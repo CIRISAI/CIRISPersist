@@ -48,6 +48,7 @@ fn terms(version: u64, prev: Option<u8>, holders: &[u8], scope: &[&str]) -> Bund
         recovery_commitments: holders.iter().map(|n| (key(*n), [*n; 32])).collect(),
         scope: scope.iter().map(|s| (*s).to_owned()).collect(),
         halt_fuse_secs: None,
+        suites: None,
     }
 }
 
@@ -203,6 +204,36 @@ fn a_first_bundle_reads_its_members() {
     assert!(B::duties(&b).contains(&"infra:attest".to_owned()));
     // 7999 ms is second 7
     assert_eq!(B::iat(&b), 7);
+}
+
+/// v63.3.0 (Kernel 0.8.0; CC 2.6.1.13): the charter's `suites` member is
+/// presented as the Kernel reads it, the signature and digest suites as COSE
+/// ids (negative ones included) and the key exchange suites as names; a
+/// charter without it presents none. The Kernel's reader in force then takes
+/// a bundle's own suites, and the default set where it names none.
+#[test]
+fn the_charters_suites_are_presented() {
+    use ciris_persist::federation::edition2::genesis::CharterSuites;
+    let (none, _) = bundle(&terms(1, None, &[1, 2, 3], SCOPE), &[1, 2, 3]);
+    assert_eq!(B::suites(&none), None);
+    let mut tm = terms(1, None, &[1, 2, 3], SCOPE);
+    tm.suites = Some(
+        CharterSuites::new(
+            vec![-70100, -70101],
+            vec!["xwing_hpke_aes256_gcm_hkdf_sha256".to_owned()],
+            vec![-16],
+        )
+        .expect("suites"),
+    );
+    let (b, _) = bundle(&tm, &[1, 2, 3]);
+    let got = B::suites(&b).expect("the member is presented");
+    assert_eq!(got.signature, BTreeSet::from([-70100, -70101]));
+    assert_eq!(
+        got.key_exchange,
+        BTreeSet::from(["xwing_hpke_aes256_gcm_hkdf_sha256".to_owned()])
+    );
+    assert_eq!(got.digest, BTreeSet::from([-16]));
+    assert_ne!(got, &k5::suites::Suites::default_set());
 }
 
 #[test]

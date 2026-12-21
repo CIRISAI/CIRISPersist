@@ -1,0 +1,47 @@
+{
+  "spec": "ciris/study/0",
+  "type": "statement",
+  "id": "ratchet.classifier",
+  "author": "CIRISStudy examples",
+  "held": "reported",
+  "kind": "fact",
+  "says": "The collapse rule reads only sigma and f. It never reads k_eff.",
+  "about": {
+    "what": "record",
+    "name": "ratchet/engines/institutional.py"
+  },
+  "when": "the code as read for correction C-8",
+  "strength": "measured",
+  "grounds": [
+    {
+      "role": "source",
+      "ref": {
+        "place": {
+          "repo": "CIRISAI/RATCHET",
+          "commit": "8e3ae80b35cd036cf9808e4339863af2457f97e8",
+          "path": "CCA_PAPER/CORRECTIONS_v3.md",
+          "at": "line 281"
+        }
+      },
+      "how": "reading the code"
+    }
+  ],
+  "numbers": [
+    {
+      "name": "runs reproduced",
+      "value": "14",
+      "unit": "runs",
+      "out_of": "14"
+    },
+    {
+      "name": "different outcomes while k and rho were swept",
+      "value": "1",
+      "unit": "outcomes",
+      "out_of": "400"
+    }
+  ],
+  "native": {
+    "id": "RAT-021",
+    "label": "c8"
+  }
+}

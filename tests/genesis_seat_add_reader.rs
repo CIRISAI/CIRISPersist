@@ -1,8 +1,9 @@
 //! v62.10.1 — a second bundle of the lineage that adds one serve seat, imported
-//! with no reader supplied, reads at the node's anchor until the node accepts
-//! it: the first bundle's seats are canonical, the added seat is not, and
-//! nothing is undecided. After the node accepts the second bundle, both seats
-//! are canonical for the node's reader. A second bundle carrying one holder
+//! with no reader supplied, held, counted and extending the node's line, is in
+//! force with no acceptance (CC 3.2 T6, Kernel 0.8.0): every seat it names is
+//! canonical, and nothing is undecided. Accepting it changes nothing that is
+//! read; a seat it drops or re-seats reads as it says from the moment it is
+//! held. A second bundle carrying one holder
 //! voice is held and in force for no reader.
 //!
 //! On sqlite, and on postgres when `CIRIS_PERSIST_TEST_PG_URL` is set.
@@ -100,13 +101,13 @@ async fn world(dsn: &str) {
     }
     let dir = node.federation_directory();
 
-    // Before any acceptance: the first bundle's seats, the added seat not.
+    // Before any acceptance: the second bundle is in force, the added seat too.
     assert!(is_canonical_by_bundle(dir.as_ref(), &old_a).await.unwrap());
     assert!(is_canonical_by_bundle(dir.as_ref(), &old_b).await.unwrap());
-    assert!(!is_canonical_by_bundle(dir.as_ref(), &new).await.unwrap());
+    assert!(is_canonical_by_bundle(dir.as_ref(), &new).await.unwrap());
     let reader = node.node_root_reader().await.expect("reader");
     assert!(reader.is_none(), "the node acknowledged nothing");
-    for (k, want) in [(&old_a, true), (&new, false)] {
+    for (k, want) in [(&old_a, true), (&new, true)] {
         assert_eq!(
             is_canonical_by_bundle_for(dir.as_ref(), reader.as_ref(), k)
                 .await
@@ -117,7 +118,7 @@ async fn world(dsn: &str) {
         assert_eq!(gate(&node, k).await, want, "the admission gate: {k}");
     }
     assert!(node.is_canonical(&old_a).await.unwrap());
-    assert!(!node.is_canonical(&new).await.unwrap());
+    assert!(node.is_canonical(&new).await.unwrap());
     let seats: Vec<String> = node
         .seats_in_force_for_node()
         .await
@@ -125,10 +126,10 @@ async fn world(dsn: &str) {
         .into_iter()
         .map(|s| s.identity_ref)
         .collect();
-    assert!(seats.contains(&old_a) && seats.contains(&old_b) && !seats.contains(&new));
+    assert!(seats.contains(&old_a) && seats.contains(&old_b) && seats.contains(&new));
     let before = listed(&node).await;
     assert!(before.contains(&old_a) && before.contains(&old_b));
-    assert!(!before.contains(&new));
+    assert!(before.contains(&new));
 
     accept(&node, 0xD1, &v2).await;
     // The edge is held: the node's own reader carries it as an acknowledgement.
@@ -206,8 +207,9 @@ async fn node_with(dsn: &str, seed: u8, v2: &TestCeremonyV2) -> Engine {
     node
 }
 
-/// A v2 that drops seat 12: before acceptance it is still canonical, at the
-/// gate and for the Engine; after acceptance it is neither.
+/// A v2 that drops seat 12: once v2 is held and counted the dropped seat is
+/// canonical neither at the gate nor for the Engine, before acceptance and
+/// after it.
 async fn drop_world(dsn: &str) {
     let v1 = bundle_v2();
     let (keep, dropped) = (
@@ -216,11 +218,14 @@ async fn drop_world(dsn: &str) {
     );
     let v2 = later_v2(v1, &[1, 2, 3], &[11], &[1, 2]);
     let node = node_with(dsn, 0xD3, &v2).await;
-    for k in [&keep, &dropped] {
-        assert!(gate(&node, k).await, "gate, before acceptance: {k}");
-        assert!(node.is_canonical(k).await.unwrap());
-    }
-    assert!(listed(&node).await.contains(&dropped));
+    assert!(gate(&node, &keep).await && node.is_canonical(&keep).await.unwrap());
+    assert!(
+        !gate(&node, &dropped).await,
+        "gate, before acceptance: dropped"
+    );
+    assert!(!node.is_canonical(&dropped).await.unwrap());
+    let before = listed(&node).await;
+    assert!(before.contains(&keep) && !before.contains(&dropped));
     accept(&node, 0xD3, &v2).await;
     assert!(gate(&node, &keep).await && node.is_canonical(&keep).await.unwrap());
     assert!(!gate(&node, &dropped).await, "gate: the dropped seat");
@@ -229,8 +234,9 @@ async fn drop_world(dsn: &str) {
     assert!(after.contains(&keep) && !after.contains(&dropped));
 }
 
-/// A v2 that re-seats seat 11 (a new binding): before acceptance the seat in
-/// force for the node is v1's placement, after it is v2's.
+/// A v2 that re-seats seat 11 (a new binding): the seat in force for the node
+/// is v2's placement as soon as v2 is held and counted, and stays so after
+/// acceptance.
 async fn reseat_world(dsn: &str) {
     let v1 = bundle_v2();
     let v2 = reseat_xwing_v2(v1, 11, 1, &[1, 2]);
@@ -244,13 +250,13 @@ async fn reseat_world(dsn: &str) {
             .expect("the seat is in force")
     };
     let before = binding_of(node.seats_in_force_for_node().await.expect("seats"));
-    assert_eq!(before.0, v1.seats[0].binding.row_id, "before: v1's binding");
-    assert_eq!(before.1, v1.seats[0].transit_xwing_pubkey);
+    assert_eq!(before.0, v2.seats[0].binding.row_id, "before: v2's binding");
+    assert_eq!(before.1, v2.seats[0].transit_xwing_pubkey);
+    assert_ne!(before.0, v1.seats[0].binding.row_id);
+    assert_ne!(before.1, v1.seats[0].transit_xwing_pubkey);
     accept(&node, 0xD4, &v2).await;
     let after = binding_of(node.seats_in_force_for_node().await.expect("seats"));
-    assert_eq!(after.0, v2.seats[0].binding.row_id, "after: v2's binding");
-    assert_ne!(after.0, before.0);
-    assert_ne!(after.1, before.1);
+    assert_eq!(after, before, "after: still v2's placement");
 }
 
 async fn one_voice_world(dsn: &str) {

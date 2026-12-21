@@ -271,9 +271,8 @@ pub mod reason {
         /// An occurrence-revocation carrier short of its self's roster
         /// majority (`malformed_row::CARRIER_WITHOUT_ROSTER_QUORUM`).
         pub const CARRIER_WITHOUT_ROSTER_QUORUM: &str = "carrier_without_roster_quorum";
-        /// An identity whose identity-ref names two or more held,
-        /// self-recorded genesis `key:record`s: rivals, so its type is not
-        /// read (no tie-break) and the row concludes nothing.
+        /// Kept by position; no longer given (63.3.0: a key's type is what
+        /// any held record of it says, Kernel 0.8.1).
         pub const GENESIS_RECORD_RIVALS: &str = "genesis_record_rivals";
         /// GC2's tokens, in append order.
         pub const ALL: &[&str] = &[

@@ -1,0 +1,39 @@
+{
+  "spec": "ciris/study/0",
+  "type": "statement",
+  "id": "holon.control_cannot_fail",
+  "author": "CIRISStudy examples",
+  "held": "reported",
+  "kind": "lesson",
+  "says": "A check passed whatever happened, and nobody had said what failing would look like.",
+  "about": {
+    "what": "method",
+    "name": "checks, plants and controls"
+  },
+  "when": "any study with a control",
+  "grounds": [
+    {
+      "role": "source",
+      "ref": {
+        "place": {
+          "repo": "CIRISAI/CIRISHolon",
+          "commit": "323e325d4298d1af61113c3ffb19ac9096db1c0f",
+          "path": "conformance/gravity/MISFITS.md",
+          "at": "line 73, M-CONTROL-CANNOT-FAIL"
+        }
+      },
+      "how": "reading the source"
+    }
+  ],
+  "lesson": {
+    "spot": "Look for a lowest value that can never be beaten, and for inputs that cannot vary.",
+    "fix": "Beside each control, name the result that would count as failing, and show it can happen.",
+    "refuses": {
+      "missing": "a text check refuses some plans; no rule file is pinned"
+    }
+  },
+  "native": {
+    "id": "M-CONTROL-CANNOT-FAIL",
+    "label": "partly armed"
+  }
+}

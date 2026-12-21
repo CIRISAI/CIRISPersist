@@ -137,6 +137,89 @@ where
     D: FederationDirectory + ?Sized,
     R: OwedRule + ?Sized,
 {
+    Ok(match owed_input(dir, person, peer, serving).await? {
+        Some((input, _)) => rule.owed(&input),
+        None => OwedAnswer::default(),
+    })
+}
+
+/// v63.3.0 (CC 3.3.6.4) — **the list rows `peer` is owed for `person`, by
+/// the Kernel's rule** (`seat::device_list_owed`), behind the gates of
+/// [`list_owed`]: the rule is read over every row of the person with its
+/// instant ([`seats::device_list_owed`]). `not_giveable` lists the ids an
+/// owed row cites that are not owed (a private row). A received row whose
+/// past is not held here is passed over for the next; where none of the
+/// first [`RECEIVED_TRIES`] reads, nothing is owed yet (logged).
+///
+/// # Errors
+/// [`PersonError`].
+pub async fn list_owed_by_the_kernel<D>(
+    dir: &D,
+    person: &Key,
+    peer: &Key,
+    serving: &Key,
+) -> Result<OwedAnswer, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rows::held(
+        dir,
+        Box::pin(list_owed_kernel_read(dir, person, peer, serving)),
+    )
+    .await
+}
+
+/// How many received rows the Kernel's rule is tried over before the answer
+/// waits: each try presents the row's past.
+pub const RECEIVED_TRIES: usize = 4;
+
+async fn list_owed_kernel_read<D>(
+    dir: &D,
+    person: &Key,
+    peer: &Key,
+    serving: &Key,
+) -> Result<OwedAnswer, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some((input, keys)) = owed_input(dir, person, peer, serving).await? else {
+        return Ok(OwedAnswer::default());
+    };
+    let mut passed = Vec::new();
+    for (_, row) in input.device_rows.iter().take(RECEIVED_TRIES) {
+        match seats::device_list_owed(dir, person, &keys, row).await {
+            Ok((owed, not_giveable)) => return Ok(OwedAnswer { owed, not_giveable }),
+            Err(
+                AskError::Waiting { .. }
+                | AskError::Undecided { .. }
+                | AskError::UndecidedAt { .. },
+            ) => passed.push(*row),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    crate::ask::verdict_log::verdict(
+        "list_owed",
+        None,
+        "waits",
+        "no received row of the person reads here yet, so nothing is owed yet",
+        &passed,
+    );
+    Ok(OwedAnswer::default())
+}
+
+/// The gates and the input of a delivery rule, with every key the person's
+/// list ever held: `None` where nothing is owed (the list is not whole here,
+/// `serving` is not the person's, the peer is the person's own, or the peer
+/// may receive no row a device signed as the person).
+async fn owed_input<D>(
+    dir: &D,
+    person: &Key,
+    peer: &Key,
+    serving: &Key,
+) -> Result<Option<(OwedInput, Vec<Key>)>, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
     // A list that is not whole yet owes nothing yet: the wait is the answer
     // of `list_waiting`.
     let devices =
@@ -156,7 +239,7 @@ where
                     "the person's own list is not whole here, so nothing is owed yet",
                     &ids,
                 );
-                return Ok(OwedAnswer::default());
+                return Ok(None);
             }
             Err(e) => return Err(e.into()),
         };
@@ -170,7 +253,7 @@ where
     // delivery rule's other function, not a gap of this one.
     let mine = |k: &Key| keys.contains(k) || owned.iter().any(|n| n.node == *k);
     if !mine(serving) || mine(peer) {
-        return Ok(OwedAnswer::default());
+        return Ok(None);
     }
     let ctx = AudienceContext::load(dir).await?;
     let mut device_rows = Vec::new();
@@ -189,13 +272,16 @@ where
         }
     }
     if device_rows.is_empty() {
-        return Ok(OwedAnswer::default());
+        return Ok(None);
     }
-    Ok(rule.owed(&OwedInput {
-        person: person.clone(),
-        peer: peer.clone(),
-        device_rows,
-    }))
+    Ok(Some((
+        OwedInput {
+            person: person.clone(),
+            peer: peer.clone(),
+            device_rows,
+        },
+        keys,
+    )))
 }
 
 /// What of a person's list still waits.

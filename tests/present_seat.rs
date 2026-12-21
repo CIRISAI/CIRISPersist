@@ -1691,6 +1691,35 @@ fn seating_kinds_never_leave_conf_none() {
 // ---------------------------------------------------------------------------
 
 const KEY_PERSON: &str = include_str!("fixtures/kernel/key_person.json");
+/// The crate's own `key_person.json` at the pinned tag (kernel-v0.8.1). Where
+/// it holds a case of the same name with the same rows and a different
+/// answer, the Kernel changed that answer since 0.5.5, and the oracle asks
+/// for the tag's: today `G1` (every founding record of a key is its one
+/// genesis head, CC 3.3.6.4).
+const KEY_PERSON_AT_PIN: &str = include_str!("vectors/kernel_expected/key_person.json");
+
+/// The tag's answer for `case`: the tag's case of the same name (or the same
+/// name with the bracketed note the Kernel adds to a changed answer) whose
+/// rows, refs and person are the old case's.
+fn answer_at_pin<'a>(
+    at_pin: &'a [serde_json::Value],
+    case: &'a serde_json::Value,
+) -> &'a serde_json::Value {
+    let name = case["name"].as_str().expect("name");
+    let same_world = |c: &serde_json::Value| {
+        c["rows"] == case["rows"] && c["refs"] == case["refs"] && c["person"] == case["person"]
+    };
+    at_pin
+        .iter()
+        .find(|c| {
+            c["name"].as_str().is_some_and(|n| {
+                n == name
+                    || n.strip_prefix(name)
+                        .is_some_and(|rest| rest.starts_with(" ["))
+            }) && same_world(c)
+        })
+        .map_or(&case["keys"], |c| &c["keys"])
+}
 const POLICY: &str = include_str!("../src/federation/namespace/governance_policy.json");
 const ACTS: &str = include_str!("../src/federation/namespace/governance_policy_acts.tsv");
 
@@ -1735,6 +1764,8 @@ fn the_law() -> SeatLaw {
 fn oracle_every_self_scope_person_keys_case_through_the_crate() {
     let fx: serde_json::Value = serde_json::from_str(KEY_PERSON).expect("fixture");
     let cases = fx["person_keys"].as_array().expect("cases");
+    let at_pin: serde_json::Value = serde_json::from_str(KEY_PERSON_AT_PIN).expect("tag file");
+    let at_pin = at_pin["person_keys"].as_array().expect("tag cases");
     let law = the_law();
     let (mut ran, mut named) = (0usize, Vec::new());
     for case in cases {
@@ -1919,7 +1950,12 @@ fn oracle_every_self_scope_person_keys_case_through_the_crate() {
         let c = conclude(kept(&rows, |_| true), &law, &SeatCut, &|_| true, None);
         let person = jstr(case, "person").expect("person");
         let got = person_keys(&c, &law, &SeatCut, &key_of(&person));
-        let want: BTreeSet<String> = jstrs(case, "keys").iter().map(|k| key_of(k)).collect();
+        let want: BTreeSet<String> = answer_at_pin(at_pin, case)
+            .as_array()
+            .expect("keys")
+            .iter()
+            .map(|k| key_of(k.as_str().expect("key")))
+            .collect();
         assert_eq!(got, want, "person_keys: {cname}");
         ran += 1;
     }
@@ -2100,6 +2136,7 @@ fn persist_cut_delegates_everything_to_seat_cut() {
         key_view: None,
         trust_root: None,
         links: None,
+        held_records: &[],
     };
     let rows = vec![
         d(roster_first(vec![], &[0, 1])),
@@ -2149,6 +2186,7 @@ fn persist_cut_delegates_everything_to_seat_cut() {
         key_view: Some(&kv),
         trust_root: None,
         links: None,
+        held_records: &[],
     };
     assert!(with.key_view().is_some());
 }

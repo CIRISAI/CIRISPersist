@@ -1,0 +1,47 @@
+{
+  "spec": "ciris/study/0",
+  "type": "statement",
+  "id": "ratchet.veto_feedback",
+  "author": "CIRISStudy examples",
+  "held": "reported",
+  "kind": "fact",
+  "says": "On retry, the action step received the override guidance in 1,384 of 1,384 calls, and the second drafting pass in 0 of 162.",
+  "about": {
+    "what": "world",
+    "name": "retries in CIRISAgent v2.22.1"
+  },
+  "when": "42,998 prompts as sent, v2.22.1",
+  "strength": "measured",
+  "grounds": [
+    {
+      "role": "source",
+      "ref": {
+        "place": {
+          "repo": "CIRISAI/RATCHET",
+          "commit": "8e3ae80b35cd036cf9808e4339863af2457f97e8",
+          "path": "experiments/claims_registry/m4_battery/ctxflow/ISSUE_BODY.md",
+          "at": "line 12"
+        }
+      },
+      "how": "counting the prompts as sent"
+    }
+  ],
+  "numbers": [
+    {
+      "name": "second pass told why",
+      "value": "0",
+      "unit": "calls",
+      "out_of": "162"
+    },
+    {
+      "name": "action step told why",
+      "value": "1384",
+      "unit": "calls",
+      "out_of": "1384"
+    }
+  ],
+  "native": {
+    "id": "RAT-080",
+    "label": "ctx"
+  }
+}

@@ -195,6 +195,40 @@ pub(crate) fn registry_pattern(family_id: &str) -> String {
         .join(":")
 }
 
+/// The family as the crate's placement reads it: the registry pattern, its
+/// `{stage}` filled in from the row's own `dimension` where that dimension
+/// spells the pattern's literal segments (`membership:{stage}` with
+/// `membership:acceptance:v1` is `membership:acceptance`). The crate places a
+/// stage by its name (CC 3.1.2.1: of the `membership` family only a grant's
+/// acceptance and its decline are placed outside a group); the bare pattern
+/// names no stage, so a row of every stage read as refused at the commons.
+/// Any other pattern, or a dimension that does not line up, is kept as is.
+pub(crate) fn stage_named(pattern: &str, dimension: Option<&str>) -> String {
+    const STAGE: &str = "{stage}";
+    let Some(dim) = dimension else {
+        return pattern.to_owned();
+    };
+    let p: Vec<&str> = pattern.split(':').collect();
+    let d: Vec<&str> = dim.split(':').collect();
+    if !p.contains(&STAGE) || d.len() < p.len() {
+        return pattern.to_owned();
+    }
+    let mut out = Vec::with_capacity(p.len());
+    for (a, b) in p.iter().zip(&d) {
+        if *a == STAGE {
+            if b.is_empty() || b.starts_with('{') {
+                return pattern.to_owned();
+            }
+            out.push(*b);
+        } else if a == b {
+            out.push(*a);
+        } else {
+            return pattern.to_owned();
+        }
+    }
+    out.join(":")
+}
+
 // is the family id's registry pattern a `follows` family of the crate's table?
 fn follows_family(family_id: &str) -> bool {
     use super::k5::audience::{family_of, FOLLOWS};
@@ -349,7 +383,7 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
         None => (None, Vec::new()),
     };
     let facts = AudFacts {
-        family: registry_pattern(&r.family),
+        family: stage_named(&registry_pattern(&r.family), text(r, "dimension")),
         scope,
         room,
         named,
@@ -514,4 +548,32 @@ pub fn audiences_of(
     joins: &Joins<'_, Id, Key>,
 ) -> std::collections::BTreeMap<Id, Placed<Id, Key>> {
     super::k5::audience::audiences(rows, roster, person, joins)
+}
+
+#[cfg(test)]
+mod stage_named_tests {
+    use super::stage_named;
+
+    #[test]
+    fn a_stage_is_named_from_the_dimension() {
+        let m = "membership:{stage}";
+        assert_eq!(
+            stage_named(m, Some("membership:acceptance:v1")),
+            "membership:acceptance"
+        );
+        assert_eq!(
+            stage_named(m, Some("membership:decline:v1")),
+            "membership:decline"
+        );
+        assert_eq!(
+            stage_named(m, Some("membership:proposal:v1")),
+            "membership:proposal"
+        );
+        // No dimension, or one that does not spell the pattern: kept.
+        assert_eq!(stage_named(m, None), m);
+        assert_eq!(stage_named(m, Some("consent:decay:v1")), m);
+        assert_eq!(stage_named(m, Some("membership")), m);
+        // A pattern with no stage is never respelled.
+        assert_eq!(stage_named("chat:{x}", Some("chat:general")), "chat:{x}");
+    }
 }

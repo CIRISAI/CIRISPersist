@@ -2835,12 +2835,14 @@ async fn parked_file_bytes_are_kept_when_their_row_lands() {
     );
 }
 
-/// Edge's fixture (v62.0.0): a node that registered its key founds a public
-/// room it is the only member of, through the engine. Founded at or after the
-/// key record's instant it lands; dated before it (Verify 23.9.0: no record
-/// covers that instant) it waits on a covering record, never lands.
+/// A node that registered its key founds a public room it is the only member
+/// of, through the engine. Founded at or after the key record's instant the
+/// row is admitted, and it seats nobody: a founding stands only where a
+/// founder is a person (CC 3.1.3.2 "A node at founding"; Kernel 0.7.16).
+/// Dated before the record (Verify 23.9.0: no record covers that instant) it
+/// waits on a covering record.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sole_node_founder_lands_its_room() {
+async fn a_sole_node_founders_room_is_admitted_and_seats_nobody() {
     use ciris_persist::federation::edition2::group::CommunityFounding;
     use ciris_persist::federation::edition2::ingest::StatementOutcome;
     use ciris_persist::federation::types::CommunityMember;
@@ -2872,15 +2874,15 @@ async fn a_sole_node_founder_lands_its_room() {
         "founded after the key record: {:?}",
         landed.outcome
     );
-    // v62.0.3 — the founder's caller admission names the room it founded
-    // (`build_caller_admission`, on the seat lane), and itself as identity.
+    // The founder's caller admission (`build_caller_admission`, on the seat
+    // lane) names itself as identity and no room: the node is seated in none.
     let adm = ciris_persist::scope::build_caller_admission(e, &key)
         .await
         .expect("caller admission");
     println!("admission: {adm:?}");
     assert!(
-        format!("{adm:?}").contains("group-"),
-        "the founder's room is in its community set: {adm:?}"
+        !format!("{adm:?}").contains("group-"),
+        "a room no person founded is in nobody's community set: {adm:?}"
     );
     let early = chrono::Utc::now() - chrono::Duration::minutes(5);
     let held = e

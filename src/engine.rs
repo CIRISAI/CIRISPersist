@@ -5773,12 +5773,16 @@ impl Engine {
     /// the root `family_key_id`**: its OWN `trust:accepts:v1` edge to the
     /// lineage of a genesis bundle (`sub` = `family_key_id`), signed by THIS
     /// engine's composite key and admitted through the statement door like
-    /// every host producer (`attestation_emit::emit_statement`). When a
-    /// bundle of that lineage is held, the edge names its newest tip for
-    /// audit (`attached_head_digest`); when none is, it names none (optional
-    /// to Verify) and WAITS: held, kept, and landing with no further act when
-    /// the bundle is imported (`put_genesis_bundle`). A later bundle of the
-    /// lineage (an amend, a re-seat, a recovery) needs no new edge.
+    /// every host producer (`attestation_emit::emit_statement`). v63.3.0
+    /// (CC 3.2 T4a): for the anchor's lineage the edge names the node's
+    /// anchored bundle (`reader_anchor`, `attached_head_digest`), held or not;
+    /// a new edge naming a head that is neither the anchored one nor a counted
+    /// bundle descending from it concludes nothing. When the bundle is not
+    /// held the edge WAITS: held, kept, and landing with no further act when
+    /// the bundle is imported (`put_genesis_bundle`). Another lineage has no
+    /// anchored head here: the edge names none.
+    /// A later bundle of the lineage (an amend, a re-seat, a recovery) needs
+    /// no new edge: held, counted and extending the line, it is in force.
     ///
     /// A node's own act: no person's consent is asked (KR-fix10's consent
     /// reader, `admission::consenting_identity`, is not on this door). When
@@ -5792,17 +5796,10 @@ impl Engine {
         &self,
         family_key_id: &str,
     ) -> Result<RootAcceptance, crate::federation::Error> {
-        // v62: `ask::produce::accept_root`, signed by this node's own key and put
-        // through the door. When a bundle of the lineage is held its newest tip
-        // is named for audit (`attached_head_digest`).
+        // v63.3.0 (CC 3.2 T4a): the edge names the node's anchored head, the
+        // pinned anchor (`reader_anchor`), for the anchor's lineage.
         let pen = self.own_pen("accept_root").await?;
-        let dir = self.federation_directory();
-        let tip = crate::federation::edition2::genesis::bundles_in_force(dir.as_ref())
-            .await?
-            .into_iter()
-            .filter(|t| t.family_key_id == family_key_id)
-            .max_by_key(|t| t.asserted_at)
-            .map(|t| t.object_id);
+        let tip = crate::federation::edition2::genesis::anchored_head_of(family_key_id);
         let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
         let cites = self.seating_cites(&pen).await?;
         let draft = crate::ask::produce::accept_root_citing(
@@ -7271,6 +7268,72 @@ impl Engine {
             limit,
         )
         .await
+    }
+
+    /// v63.3.0 (CIRISServer#1050) — **the accord's invocations and lifecycle
+    /// rows since `since_ms`**, read for this node (`ask::accord::accord_history_for`
+    /// at the node's reader). `in_force_here` is this node's reading of the
+    /// halt: a halt's fuse is local to the node.
+    ///
+    /// # Errors
+    /// [`crate::ask::seats::AskError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn accord_history(
+        &self,
+        since_ms: u64,
+    ) -> Result<Vec<crate::ask::accord::AccordEvent>, crate::ask::seats::AskError> {
+        let reader =
+            self.node_root_reader()
+                .await
+                .map_err(|_| crate::ask::seats::AskError::Undecided {
+                    what: "the node's root reader cannot be read",
+                })?;
+        crate::ask::accord::accord_history_for(
+            self.federation_directory().as_ref(),
+            reader.as_ref(),
+            since_ms,
+        )
+        .await
+    }
+
+    /// v63.3.0 (CIRISServer#1050) — **the held rows waiting on a voice that
+    /// any of `keys` may give** (`ask::pending::pending_for_at`, at the node's
+    /// reader).
+    ///
+    /// # Errors
+    /// [`crate::ask::seats::AskError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn pending_for(
+        &self,
+        keys: &std::collections::BTreeSet<String>,
+    ) -> Result<Vec<crate::ask::pending::PendingVoice>, crate::ask::seats::AskError> {
+        let reader =
+            self.node_root_reader()
+                .await
+                .map_err(|_| crate::ask::seats::AskError::Undecided {
+                    what: "the node's root reader cannot be read",
+                })?;
+        crate::ask::pending::pending_for_at(
+            self.federation_directory().as_ref(),
+            reader.as_ref(),
+            keys,
+        )
+        .await
+    }
+
+    /// v63.3.0 (CIRISServer#1052) — **the successor trust-root bundles held
+    /// short of their count**, with the voices held and the count needed
+    /// (`genesis::held_successors`).
+    ///
+    /// # Errors
+    /// Storage failures.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn held_successors(
+        &self,
+    ) -> Result<Vec<crate::federation::edition2::genesis::HeldSuccessor>, crate::federation::Error>
+    {
+        crate::federation::edition2::genesis::held_successors(self.federation_directory().as_ref())
+            .await
     }
 
     /// v13.0.0 (CIRISPersist#372, CC 3.4.7.1) — is `key_id` a **canonical /

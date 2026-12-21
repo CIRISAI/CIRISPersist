@@ -264,6 +264,22 @@ async fn recipe(dsn: &str) {
     let acc = owner.engine.sign_draft(&acc).await.expect("owner signs");
     hub.submit_voice(&acc).await.expect("acceptance submitted");
 
+    // A serve node is sent the acceptance as it is sent the grant: both are
+    // placed at the federation, so any peer may receive them.
+    {
+        use ciris_persist::ask::audience::{may_receive, MayReceive};
+        let acc_row = RowId::of_statement(&acc).expect("acceptance row");
+        let peer = keyed(0xC3, &["node"], now_ms() - 86_400_000).await.pen.iss;
+        let dir = hub.federation_directory();
+        for (row, what) in [(grant, "the grant"), (acc_row, "the acceptance")] {
+            let m = may_receive(dir.as_ref(), &row, &peer).await.expect("read");
+            assert!(
+                matches!(m, MayReceive::Yes),
+                "{what} to a serve node: {m:?}"
+            );
+        }
+    }
+
     // The grant reads in force: by its row and by the pipeline's key.
     hub.root_grant_confers(
         &grant_hex,

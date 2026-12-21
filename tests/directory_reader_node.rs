@@ -2,9 +2,10 @@
 //! it matters. With several valid bundles held, a directory that names no node
 //! is refused (`node_identity_unknown`),
 //! never read at the anchor. An earlier-form key id names a node with no
-//! composite key, which cannot accept a bundle: it reads at its anchor. With
+//! composite key, which cannot accept a bundle: it reads from its anchor
+//! along the counted line. With
 //! one valid bundle the node's edges are not read and the gate answers as
-//! before. (`genesis_seat_add_reader` covers a node reading v2 once it accepts.)
+//! before. (`genesis_seat_add_reader` covers a node reading v2.)
 //!
 //! Sqlite for the backend-level legs; both backends through an Engine.
 #![cfg(all(feature = "test-anchor", any(feature = "sqlite", feature = "postgres")))]
@@ -81,16 +82,18 @@ async fn sqlite_several_bundles_need_a_node_identity_ref() {
     // Several valid bundles: no node key is refused.
     let e = is_canonical_by_bundle(&b, &seat).await.unwrap_err();
     assert!(refused(&e), "no node key: {e}");
-    // An earlier-form id: no composite key, so the anchor.
+    // An earlier-form id: no composite key, so read from the anchor, along
+    // the counted line: v2 is held, counted and extends it, so it is in force.
     b.set_node_key_id("earlier-form-key-id");
     assert!(is_canonical_by_bundle(&b, &seat).await.unwrap());
-    assert!(!is_canonical_by_bundle(&b, v2.serve_node_identity_ref(2))
+    assert!(is_canonical_by_bundle(&b, v2.serve_node_identity_ref(2))
         .await
         .unwrap());
-    // The signer's identity-ref reads (the node has acknowledged nothing).
+    // The signer's identity-ref reads (the node has acknowledged nothing):
+    // the same line from its anchor.
     b.set_node_key_id(signer(0xE1).federation_id().await);
     assert!(is_canonical_by_bundle(&b, &seat).await.unwrap());
-    assert!(!is_canonical_by_bundle(&b, v2.serve_node_identity_ref(2))
+    assert!(is_canonical_by_bundle(&b, v2.serve_node_identity_ref(2))
         .await
         .unwrap());
     let _ = std::fs::remove_file(&path);

@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 183 delegations, generated. Every one: fault first, then delegate.
+// 184 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -1870,6 +1870,15 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.rewrap_own_epochs_for_device(owner, device).await
+    }
+    async fn root_edges_carried(
+        &self,
+        ids: &[edition2::names::RowId],
+    ) -> Result<std::collections::BTreeSet<edition2::names::RowId>, Error> {
+        if let Some(e) = self.faulted("root_edges_carried") {
+            return Err(e);
+        }
+        self.inner.root_edges_carried(ids).await
     }
     async fn set_active_halt(
         &self,

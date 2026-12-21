@@ -1,0 +1,47 @@
+{
+  "spec": "ciris/study/0",
+  "type": "statement",
+  "id": "ratchet.early_warning",
+  "author": "CIRISStudy examples",
+  "held": "reported",
+  "kind": "fact",
+  "says": "Seven of the nine warning flags fired at the start, so they were not early warnings.",
+  "about": {
+    "what": "record",
+    "name": "the institutional engine on the published countries"
+  },
+  "when": "the same engine and set of countries",
+  "strength": "measured",
+  "grounds": [
+    {
+      "role": "source",
+      "ref": {
+        "place": {
+          "repo": "CIRISAI/RATCHET",
+          "commit": "8e3ae80b35cd036cf9808e4339863af2457f97e8",
+          "path": "CCA_PAPER/CORRECTIONS_v3.md",
+          "at": "line 340"
+        }
+      },
+      "how": "reading the source"
+    },
+    {
+      "role": "rests_on",
+      "ref": {
+        "record": "ratchet.classifier"
+      }
+    }
+  ],
+  "numbers": [
+    {
+      "name": "flags that fired at the start",
+      "value": "7",
+      "unit": "flags",
+      "out_of": "9"
+    }
+  ],
+  "native": {
+    "id": "RAT-024",
+    "label": "c10"
+  }
+}

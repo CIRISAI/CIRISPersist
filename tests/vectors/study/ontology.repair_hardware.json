@@ -1,0 +1,50 @@
+{
+  "spec": "ciris/study/0",
+  "type": "statement",
+  "id": "ontology.repair_hardware",
+  "author": "CIRISStudy examples",
+  "held": "reported",
+  "kind": "fact",
+  "says": "On real hardware, one repair created 0.6180 nat, starting from 0.00025.",
+  "about": {
+    "what": "instrument",
+    "name": "one repair on ibm_marrakesh"
+  },
+  "when": "ibm_marrakesh, one repair, measured part-way through the circuit",
+  "strength": "measured",
+  "grounds": [
+    {
+      "role": "source",
+      "ref": {
+        "place": {
+          "repo": "CIRISAI/CIRISOntology",
+          "commit": "16273e22d46dd53c64dc2b5cdec7cb324cc8ce2f",
+          "path": "CIRISOntology/Stance.lean",
+          "at": "line 636"
+        }
+      },
+      "how": "reading the source"
+    }
+  ],
+  "numbers": [
+    {
+      "name": "pattern before",
+      "value": "0.00025",
+      "unit": "nat"
+    },
+    {
+      "name": "pattern after",
+      "value": "0.6180",
+      "unit": "nat"
+    },
+    {
+      "name": "pattern after, wrong-code control",
+      "value": "0.00015",
+      "unit": "nat"
+    }
+  ],
+  "native": {
+    "id": "ONT-012",
+    "label": "mint: proved"
+  }
+}

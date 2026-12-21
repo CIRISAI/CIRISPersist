@@ -608,17 +608,21 @@ pub fn view_consent(
 /// The config key of a node's refused peers: the row is `config:admission:v1`.
 pub const ADMISSION_CONFIG_KEY: &str = "admission";
 
-/// The `body` member listing the refused peers.
+/// The `body` member listing the refused peers (read only: CC 3.4, "a
+/// producer writes none").
 const REFUSED_PEERS: &str = "refused_peers";
 
-/// A node's refused peers as one `config:admission:v1` row states them (the
-/// inputs of [`peer_refusal`], [`peer_refusal_update`], [`peer_readmission`]).
+pub use super::claims::{
+    refusals_in_force, refused_at, refused_list, Refusals, RefusedAt, REFUSED_PEER_KEY,
+};
+
+/// One refusal of one peer (the inputs of [`refuse_peer`]).
 #[derive(Clone, Copy, Debug)]
-pub struct PeerRefusal<'a> {
-    /// The node the configuration is for (`sub`).
+pub struct RefusedPeer<'a> {
+    /// The node that refuses (`sub`).
     pub node: &'a str,
-    /// The refused peers' identity references (`body.refused_peers`, a set).
-    pub refused: &'a BTreeSet<String>,
+    /// The refused peer's identity reference (`body.refused_peer`).
+    pub peer: &'a str,
     /// `refs.head`: on the node's OWNER's row, the owner binding it stands
     /// on (else `act_names_no_head`); `None` on the node's own row.
     pub head: Option<&'a Digest32>,
@@ -626,80 +630,33 @@ pub struct PeerRefusal<'a> {
     pub asserted_at_ms: u64,
 }
 
-fn refusal_row(pen: &Pen, r: &PeerRefusal<'_>, replaces: Option<&[u8]>) -> Result<Draft, Error> {
-    if r.refused.iter().any(String::is_empty) {
-        return Err(bad("peer_refusal: an empty identity reference"));
+/// **REFUSE ONE PEER** (CC 3.4): a `config:refused_peer:v1` row about the
+/// node, signed by the node or its live owner, whose `body` carries exactly
+/// `refused_peer`. It supersedes nothing: two rows naming one peer both
+/// stand, and each is lifted only by its own withdrawal
+/// ([`crate::ask::produce::claim_withdraw`] of this row; the owner may
+/// withdraw a row its node signed). This is the one refusal a producer
+/// writes; a legacy `refused_peers` set is read ([`refused_peers`]) and no
+/// longer written.
+///
+/// # Errors
+/// As [`config_set`]; `InvalidArgument` for an empty peer.
+pub fn refuse_peer(pen: &Pen, r: &RefusedPeer<'_>) -> Result<Draft, Error> {
+    if r.peer.is_empty() {
+        return Err(bad("refuse_peer: an empty identity reference"));
     }
-    let value = sorted_map(vec![(
-        t(REFUSED_PEERS),
-        Value::Array(r.refused.iter().map(|p| t(p)).collect()),
-    )]);
+    let value = sorted_map(vec![(t(REFUSED_PEER_KEY), t(r.peer))]);
     config_set(
         pen,
         &ConfigSet {
             node: r.node,
-            key: ADMISSION_CONFIG_KEY,
+            key: REFUSED_PEER_KEY,
             value: &value,
             scope: ClaimScope::SelfCollective,
             head: r.head,
-            replaces,
+            replaces: None,
             asserted_at_ms: r.asserted_at_ms,
         },
-    )
-}
-
-/// **REFUSE PEERS** (0.5 `/v1/admin/refuse-writes`; CC's ruling on
-/// CIRISServer#914): the node's own configuration, a `config:admission:v1`
-/// row ([`config_set`], the one config producer) about the node, authored by
-/// the node or its owner, placed at `self`, `body.refused_peers` the set. A
-/// peer refusal is not a `revocation:*` row. Which of the node's and its
-/// owner's rows is in force is the slot rule's
-/// ([`live_config`](super::claims::live_config)), read by [`refused_peers`].
-///
-/// # Errors
-/// As [`config_set`]; `InvalidArgument` for an empty identity reference.
-pub fn peer_refusal(pen: &Pen, r: &PeerRefusal<'_>) -> Result<Draft, Error> {
-    refusal_row(pen, r, None)
-}
-
-/// **CHANGE THE REFUSED PEERS**: a `supersedes` of the signer's own earlier
-/// `config:admission:v1` row (`replaces`, its statement) stating the whole
-/// new set.
-///
-/// # Errors
-/// As [`peer_refusal`]; `InvalidArgument` for a `replaces` that is not the
-/// signer's own row of this node and key.
-pub fn peer_refusal_update(
-    pen: &Pen,
-    r: &PeerRefusal<'_>,
-    replaces: &[u8],
-) -> Result<Draft, Error> {
-    refusal_row(pen, r, Some(replaces))
-}
-
-/// **RE-ADMIT A PEER** (0.5 `/v1/admin/accept-writes`): a superseding
-/// `config:admission:v1` row stating `r.refused` without `peer`.
-///
-/// # Errors
-/// As [`peer_refusal_update`]; `InvalidArgument` when `peer` is not in the
-/// set.
-pub fn peer_readmission(
-    pen: &Pen,
-    r: &PeerRefusal<'_>,
-    peer: &str,
-    replaces: &[u8],
-) -> Result<Draft, Error> {
-    let mut rest = r.refused.clone();
-    if !rest.remove(peer) {
-        return Err(bad("peer_readmission: the peer is not refused"));
-    }
-    refusal_row(
-        pen,
-        &PeerRefusal {
-            refused: &rest,
-            ..*r
-        },
-        Some(replaces),
     )
 }
 
@@ -2107,6 +2064,164 @@ where
     if act_standing(dir, room, act, now_ms).await?.standing != Standing::Lifted {
         return Ok(None);
     }
+    let spec = policy_window(FAMILY_ACTION)?;
+    let state = kreport_state(
+        &spec,
+        &Readings {
+            opened: None,
+            keep: false,
+            withhold: false,
+            lifted: true,
+            taken_down: false,
+            vote: Vote::None,
+        },
+        now_ms,
+    );
+    view_of(dir, room, item, viewer, class, state)
+        .await
+        .map(Some)
+}
+
+/// What a reader is shown of a reported item, with the state that decides
+/// it (CIRISServer#911).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemView {
+    /// The report's state ([`report_state`]).
+    pub state: ReportState,
+    /// What the reader is shown (the Kernel's `moderation::held_for`).
+    pub viewer: Viewer,
+}
+
+/// **WHAT A READER IS SHOWN OF A REPORTED ITEM** (CC 4.5.13; CIRISServer#911):
+/// the report's state ([`report_state`] of `report`, the `content_class`
+/// flag raised on `item`, with the members' lift of `lifted_act` when the
+/// caller names one), then the Kernel's `moderation::held_for` for `viewer`:
+/// Shown while the report is open or kept, Held when it was removed or taken
+/// down, and, when it is gated, Held unless the viewer's OWN live
+/// `view_consent` of `class` naming the item is held (ShownByChoice). Only a
+/// gated item reads the viewer's consents, so only a gated item can wait on
+/// the viewer's device list.
+///
+/// # Errors
+/// As [`report_state`]; [`AskError::Waiting`] naming `item` when it is not
+/// held in the room, or the viewer's rows a gated view waits on.
+#[allow(clippy::too_many_arguments)]
+pub async fn item_view<D>(
+    dir: &D,
+    room: &GroupId32,
+    report: &RowId,
+    item: &RowId,
+    viewer: &Key,
+    class: &str,
+    lifted_act: Option<&RowId>,
+    now_ms: i64,
+) -> Result<ItemView, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let state = report_state(dir, room, report, lifted_act, now_ms).await?;
+    let viewer = view_of(dir, room, item, viewer, class, state).await?;
+    Ok(ItemView { state, viewer })
+}
+
+/// What the Kernel's `moderation::held_for` gives `viewer` of `item` in
+/// `state`. Only a `Gated` item is read against consents, so only then are
+/// the viewer's consents gathered (and only then can the view wait on the
+/// viewer's device list); otherwise the room is read with the item alone.
+async fn view_of<D>(
+    dir: &D,
+    room: &GroupId32,
+    item: &RowId,
+    viewer: &Key,
+    class: &str,
+    state: ReportState,
+) -> Result<Viewer, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let fam_consent = family_id(crate::present::moderation::P_VIEW_CONSENT);
+    let mut seed = vec![*item];
+    if state == ReportState::Gated {
+        seed = consent_seed(dir, item, viewer).await?;
+    }
+    let cr = seats::concluded_room_with(dir, room, seed.clone()).await?;
+    let Some(item_row) = cr.presented().rows().iter().find(|r| r.id == *item) else {
+        return Err(AskError::Waiting {
+            lacks: vec![*item],
+            not_presentable: Vec::new(),
+        });
+    };
+    let at = placement_of(item_row);
+    let pres = cr.presented().mapped(|r| {
+        if r.family == fam_consent {
+            r.seat.view_placed = at.is_some() && placement_of(r) == at;
+        }
+    });
+    for i in seed.iter().filter(|i| **i != *item) {
+        if !cr.presented().rows().iter().any(|r| r.id == *i) {
+            crate::ask::verdict_log::verdict(
+                "consent",
+                Some(i),
+                "left_out",
+                "the room's reading did not present the row",
+                &[],
+            );
+        }
+    }
+    let keys = cr.keys_of().clone();
+    let law = pres.law();
+    Ok(pres.read(|c, spec| {
+        // The viewer and the signer of a consent are the same person when
+        // they are one seat's keys: a consent taken back on another device
+        // of the viewer is taken back.
+        let seat_of = |k: &Key| -> Key {
+            keys.iter()
+                .find(|(_, ks)| ks.contains(k))
+                .map_or_else(|| k.clone(), |(m, _)| m.clone())
+        };
+        // 63.1.0 (Kernel 0.7.6): a device is the viewer's for a row where it
+        // signed that row as the viewer (`seat::author_person_at` at the row),
+        // not only while it is live: what a device did before its own end or
+        // its removal stays the viewer's. A key read both ways over the seed
+        // is read by its live seat, as before.
+        let (mut spoke, mut not) = (BTreeSet::new(), BTreeSet::new());
+        for i in seed.iter().filter(|i| **i != *item) {
+            let Some(at) = c.g.idx(i).filter(|&at| c.concluded(at)) else {
+                continue;
+            };
+            let Some(k) = pres
+                .rows()
+                .iter()
+                .find(|r| r.id == *i)
+                .and_then(|r| r.voices.first())
+                .map(|v| v.key.clone())
+            else {
+                continue;
+            };
+            if kseat::author_person_at(c, at, law, spec, &k).as_ref() == Some(viewer) {
+                spoke.insert(k);
+            } else {
+                not.insert(k);
+            }
+        }
+        let viewers = |k: &Key| *k == *viewer || (spoke.contains(k) && !not.contains(k));
+        held_for(
+            c,
+            &|a: &Key, b: &Key| a == b || seat_of(a) == seat_of(b) || (viewers(a) && viewers(b)),
+            state,
+            viewer,
+            item,
+            class,
+        )
+    }))
+}
+
+/// The item and the viewer's own consents naming it, with the viewer's rows
+/// naming those consents: the seed of a gated item's view.
+async fn consent_seed<D>(dir: &D, item: &RowId, viewer: &Key) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let scan = Scan::shared(dir).await?;
     let fam_consent = family_id(crate::present::moderation::P_VIEW_CONSENT);
     // Only the viewer's own consent counts (`consented`: the row's signer is
@@ -2191,89 +2306,7 @@ where
     let own: BTreeSet<RowId> = seed.iter().copied().filter(|i| i != item).collect();
     let gaps = seats::waits_among(dir, &own, &BTreeMap::new()).await?;
     wait_for_kept(&gaps, &own.iter().copied().collect::<Vec<_>>())?;
-    let cr = seats::concluded_room_with(dir, room, seed.clone()).await?;
-    let Some(item_row) = cr.presented().rows().iter().find(|r| r.id == *item) else {
-        return Err(AskError::Waiting {
-            lacks: vec![*item],
-            not_presentable: Vec::new(),
-        });
-    };
-    let at = placement_of(item_row);
-    let pres = cr.presented().mapped(|r| {
-        if r.family == fam_consent {
-            r.seat.view_placed = at.is_some() && placement_of(r) == at;
-        }
-    });
-    for i in seed.iter().filter(|i| **i != *item) {
-        if !cr.presented().rows().iter().any(|r| r.id == *i) {
-            crate::ask::verdict_log::verdict(
-                "consent",
-                Some(i),
-                "left_out",
-                "the room's reading did not present the row",
-                &[],
-            );
-        }
-    }
-    let spec = policy_window(FAMILY_ACTION)?;
-    let state = kreport_state(
-        &spec,
-        &Readings {
-            opened: None,
-            keep: false,
-            withhold: false,
-            lifted: true,
-            taken_down: false,
-            vote: Vote::None,
-        },
-        now_ms,
-    );
-    let keys = cr.keys_of().clone();
-    let law = pres.law();
-    Ok(Some(pres.read(|c, spec| {
-        // The viewer and the signer of a consent are the same person when
-        // they are one seat's keys: a consent taken back on another device
-        // of the viewer is taken back.
-        let seat_of = |k: &Key| -> Key {
-            keys.iter()
-                .find(|(_, ks)| ks.contains(k))
-                .map_or_else(|| k.clone(), |(m, _)| m.clone())
-        };
-        // 63.1.0 (Kernel 0.7.6): a device is the viewer's for a row where it
-        // signed that row as the viewer (`seat::author_person_at` at the row),
-        // not only while it is live: what a device did before its own end or
-        // its removal stays the viewer's. A key read both ways over the seed
-        // is read by its live seat, as before.
-        let (mut spoke, mut not) = (BTreeSet::new(), BTreeSet::new());
-        for i in seed.iter().filter(|i| **i != *item) {
-            let Some(at) = c.g.idx(i).filter(|&at| c.concluded(at)) else {
-                continue;
-            };
-            let Some(k) = pres
-                .rows()
-                .iter()
-                .find(|r| r.id == *i)
-                .and_then(|r| r.voices.first())
-                .map(|v| v.key.clone())
-            else {
-                continue;
-            };
-            if kseat::author_person_at(c, at, law, spec, &k).as_ref() == Some(viewer) {
-                spoke.insert(k);
-            } else {
-                not.insert(k);
-            }
-        }
-        let viewers = |k: &Key| *k == *viewer || (spoke.contains(k) && !not.contains(k));
-        held_for(
-            c,
-            &|a: &Key, b: &Key| a == b || seat_of(a) == seat_of(b) || (viewers(a) && viewers(b)),
-            state,
-            viewer,
-            item,
-            class,
-        )
-    })))
+    Ok(seed)
 }
 
 // ---------------------------------------------------------------------------

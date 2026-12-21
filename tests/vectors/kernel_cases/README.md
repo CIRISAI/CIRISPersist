@@ -75,8 +75,32 @@ ones only in the line that stamps their source (every case is the same).
 Then to kernel-v0.7.14 (d9463bd3): nothing here moved. The one fixture the
 Kernel changed between the two tags is its own `seat.json`, not vendored here.
 
+2026-12-19 (persist 63.3.0): the Kernel pin moved to kernel-v0.7.16
+(65262c6d). `key_person.json` is re-vendored from that tag, and its sha256
+pin in `ask_seats` moved with it. `seats.json` and `audience.json` differ
+from the tag's only in the lines that stamp their source.
+
 `persons_074_minted.json`, `persons_074_minted_pool_0.json` and
 `persons_074_expected.txt` are Verify's mint of kernel-v0.7.4's persons cases
 (CIRISVerify fc5ed507, branch kernel-persons-0.7.4, on top of v24.1.3:
 17 cases, `keys_device_revoked_all` retired). They replace `persons_minted.json`
 in every replay; the older mint stays in the tree unreplayed.
+
+2026-12-19 (persist 63.3.0): the Kernel pin moved to kernel-v0.8.1 (df9998e7).
+`kernel_persons_0_8_1.json` (the tag's `tests/vectors/persons.json`, 28 cases)
+replaces `kernel_persons_0_7_4.json`, and `key_person.json` is re-vendored from
+the tag; their sha256 pins in `ask_seats` moved with them. Every founding
+record of a key, its first or a renewal, is that key's genesis head; a key's
+type is what any held record of it says. `seats.json` and `audience.json`
+differ from the tag's only in the lines that stamp their source. The
+Verify-minted `persons_074_*` cases are not re-minted.
+
+2026-12-20 (persist 63.3.0): `persons_081_minted.json`,
+`persons_081_minted_pool_0.json`, `persons_081_minted_pool_1.json` and
+`persons_081_expected.txt` are Verify's mint of kernel-v0.8.1's persons cases
+(CIRISVerify main at 1aebd746, PR #398, byte-identical at tag v25.1.0,
+bfe907d6; 28 cases, two pool files). They
+replace `persons_074_*` in every replay; the older mints stay in the tree
+unreplayed. In `persons.two_persons_two_records` and
+`persons.two_persons_key_kept`, k2 is added to two persons' lists, and its own
+record (`rec.k2/k2`) waits, as Verify's expected file says.

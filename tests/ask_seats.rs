@@ -19,7 +19,7 @@
 //!   minted persons case by the case's `source.case` text and the question's
 //!   key.
 //! - the voices and persons cases: `kernel_cases/kernel_voices_69bcd6a.json` and
-//!   `kernel_persons_0_7_4.json` (sha256 pinned in the first test).
+//!   `kernel_persons_0_8_1.json` (sha256 pinned in the first test).
 //!
 //! Where the crate's file does not hold a question (the persons set's
 //! abstract file is not in the crate's tree), the minted file's `expected`
@@ -29,34 +29,27 @@
 //! These tests compile and lint clean and have NOT been run by their author.
 #![cfg(any(feature = "sqlite", feature = "postgres"))]
 
+#[path = "common/kernel_cases.rs"]
+mod kernel_cases;
+
 use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::ask::seats::{
-    concluded_room, devices_of, group_view, occurrence_concluded, pending_of, person_at,
-    person_keys, person_of_key, room_member, room_removals, rooms_of, roster_change, roster_heads,
-    row_concluded, wrap_set, AskError, Member,
+    concluded_room, devices_of, group_view, occurrence_concluded, pending_of, person_of_key,
+    room_member, room_removals, rooms_of, roster_change, roster_heads, wrap_set, AskError, Member,
 };
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::FederationDirectory;
 use ciris_persist::present::k5::seat::{Obj, RosterChange};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
-use ciris_verify_core::edition2::{identity_ref, identity_ref_thumbprint};
+use ciris_verify_core::edition2::identity_ref_thumbprint;
 use ed25519_dalek::SigningKey;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors")
-}
-
-fn load_in(dir: &str, name: &str) -> Value {
-    let p = root().join(dir).join(name);
-    serde_json::from_slice(&std::fs::read(&p).unwrap_or_else(|e| panic!("{p:?}: {e}")))
-        .unwrap_or_else(|e| panic!("{p:?}: {e}"))
-}
+use kernel_cases::{ask, cases_of, load_in, norm, root, Case, Outcome};
 
 fn sha256_of(dir: &str, name: &str) -> String {
     let p = root().join(dir).join(name);
@@ -76,121 +69,25 @@ async fn engine() -> Engine {
         .expect("construct engine")
 }
 
-fn hex32(s: &str) -> [u8; 32] {
-    let v = hex::decode(s).unwrap_or_else(|e| panic!("hex {s}: {e}"));
-    v.try_into().unwrap_or_else(|_| panic!("not 32 bytes: {s}"))
-}
-
 // ---------------------------------------------------------------------------
 // The minted cases
 // ---------------------------------------------------------------------------
 
-struct Stmt {
-    label: String,
-    bytes: Vec<u8>,
-    statement_id: [u8; 32],
-    row_id: Option<RowId>,
+/// The identity thumbprint of a key of a case.
+trait Thumbprint {
+    fn thumbprint(&self, name: &str) -> [u8; 32];
 }
 
-struct Case {
-    id: String,
-    source: String,
-    stmts: Vec<Stmt>,
-    /// Row labels (`names`) to row ids; objects are not rows and are left out.
-    names: BTreeMap<String, RowId>,
-    /// Key names to their identity references, read off the statements.
-    key_ref: BTreeMap<String, String>,
-    questions: Vec<Value>,
-}
-
-impl Case {
-    fn name_of(&self, key: &str) -> String {
-        self.key_ref
-            .iter()
-            .find(|(_, r)| r.as_str() == key)
-            .map_or_else(|| key.to_owned(), |(n, _)| n.clone())
-    }
-    fn key(&self, name: &str) -> String {
-        self.key_ref
-            .get(name)
-            .unwrap_or_else(|| panic!("{}: no key named {name}", self.id))
-            .clone()
-    }
-    fn row(&self, label: &str) -> RowId {
-        *self
-            .names
-            .get(label)
-            .unwrap_or_else(|| panic!("{}: no row labelled {label}", self.id))
-    }
+impl Thumbprint for Case {
     fn thumbprint(&self, name: &str) -> [u8; 32] {
         identity_ref_thumbprint(&self.key(name)).expect("an identity reference")
     }
 }
 
-fn cases_of(file: &str) -> Vec<Case> {
-    let index = load_in("kernel_cases", file);
-    let mut pools: BTreeMap<String, String> = BTreeMap::new();
-    for f in index["pools"].as_array().expect("pools") {
-        for (k, v) in load_in("kernel_cases", f.as_str().unwrap())
-            .as_object()
-            .expect("pool object")
-        {
-            pools.insert(k.clone(), v.as_str().expect("hex").to_owned());
-        }
-    }
-    index["cases"]
-        .as_array()
-        .expect("cases")
-        .iter()
-        .map(|c| {
-            let mut seen = BTreeSet::new();
-            let mut stmts = Vec::new();
-            let mut key_ref = BTreeMap::new();
-            for s in c["statements"].as_array().expect("statements") {
-                let pool_key = s["statement"].as_str().expect("pool key");
-                let bytes = hex::decode(pools.get(pool_key).expect("pooled")).expect("hex");
-                let statement_id = hex32(s["statement_id_hex"].as_str().unwrap());
-                if !seen.insert(statement_id) {
-                    continue; // one statement given twice is one voice
-                }
-                let row_id = s["row_id_hex"].as_str().map(|h| RowId(hex32(h)));
-                if row_id.is_some() {
-                    let a = decode_statement(&bytes).expect("decode");
-                    if let Some(k) = s["key"].as_str() {
-                        key_ref
-                            .entry(k.to_owned())
-                            .or_insert_with(|| identity_ref(&a.kid));
-                    }
-                }
-                stmts.push(Stmt {
-                    label: s["label"].as_str().unwrap().to_owned(),
-                    bytes,
-                    statement_id,
-                    row_id,
-                });
-            }
-            let names = c["names"]
-                .as_object()
-                .expect("names")
-                .iter()
-                .filter_map(|(l, v)| Some((l.clone(), RowId(hex32(v["row_id_hex"].as_str()?)))))
-                .collect();
-            Case {
-                id: c["id"].as_str().unwrap().to_owned(),
-                source: c["source"]["case"].as_str().unwrap_or_default().to_owned(),
-                stmts,
-                names,
-                key_ref,
-                questions: c["questions"].as_array().expect("questions").clone(),
-            }
-        })
-        .collect()
-}
-
 fn all_cases() -> Vec<Case> {
     [
         "seats_minted.json",
-        "persons_074_minted.json",
+        "persons_081_minted.json",
         "voices_minted.json",
     ]
     .iter()
@@ -231,36 +128,24 @@ async fn stored(id: &str, withhold: &[&str]) -> (Engine, Case) {
 
 /// The cases this lane does not answer, by name, with the reason. The test
 /// asserts the skipped set equals this list.
-const NOT_ANSWERED: [(&str, &str); 7] = [
+const NOT_ANSWERED: [(&str, &str); 3] = [
     ("seat.root.r8_grant_seats_grantee", "the root lane: the case names a genesis bundle (a signed object, not a row) and trust:confers rows; the ask answers Waiting or Undecided, never over fewer rows"),
     ("seat.root.r9_hop_not_accepted", "the root lane, as above"),
     ("seat.root.r10_depth_cap", "the root lane, as above"),
-    ("persons.nodes_two_bound", "asks seat::nodes_of / Seats::owner: the node set is not one of this lane's asks"),
-    ("persons.nodes_rebound_new_owner", "nodes_of / Seats::owner, as above"),
-    ("persons.nodes_rebound_old_owner", "nodes_of / Seats::owner, as above"),
-    ("persons.nodes_two_owners", "nodes_of / Seats::owner, as above"),
 ];
 
 /// Questions this lane does not answer the crate's way, each as the exact
 /// failure line. The oracle asserts the differing set equals this list: a
 /// new difference fails, and so does a fixed one (remove it here).
 ///
-/// Since the Kernel 0.6.12 mint (Verify v23.12.0, 2026-12-02): in
-/// `persons.device_evicted` and `persons.others_keep_person` the reader's
-/// position `at` is an `act:ack` naming TWO acts (the assent and the
-/// eviction). The seat lane reads a receipt of one act (`SeatRow::of` is one
-/// id) and refuses a row that would need several crate rows under one id
-/// (`SeatPresentError::SplitNotReadable`), so `seat::person_at` at that row
-/// answers Undecided: never a different answer. Open with Kernel (a receipt
-/// over several acts); remove these when the crate reads one.
-const OPEN_DISAGREEMENTS: [&str; 6] = [
-    r#"persons.device_evicted: {"args":{"at":{"id":"row","label":"at"}},"expected":"k1","fn":"seat::person_at","subject":{"key":"k1"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
-    r#"persons.device_evicted: {"args":{"at":{"id":"row","label":"at"}},"expected":"k1","fn":"seat::person_at","subject":{"key":"k2"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
-    r#"persons.device_evicted: {"args":{"at":{"id":"row","label":"at"}},"expected":null,"fn":"seat::person_at","subject":{"key":"k3"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
-    r#"persons.others_keep_person: {"args":{"at":{"id":"row","label":"at"}},"expected":"k1","fn":"seat::person_at","subject":{"key":"k1"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
-    r#"persons.others_keep_person: {"args":{"at":{"id":"row","label":"at"}},"expected":"k1","fn":"seat::person_at","subject":{"key":"k2"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
-    r#"persons.others_keep_person: {"args":{"at":{"id":"row","label":"at"}},"expected":null,"fn":"seat::person_at","subject":{"key":"k3"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
-];
+/// Empty since 63.3.0. The six `seat::person_at` questions of
+/// `persons.device_evicted` and `persons.others_keep_person` asked at an
+/// `act:ack` naming two acts were refused as Undecided (a receipt over
+/// several acts cannot be presented as one crate row). `person_at` reads the
+/// asked row for its past alone and now reads that receipt as a row of no
+/// kind naming both acts, as the Kernel's vectors present it (the Kernel,
+/// 2026-12-18).
+const OPEN_DISAGREEMENTS: [&str; 0] = [];
 
 /// A question about a DUTY seat in a case that confers duties by an authored
 /// `self:delegates_to`: that row is presented as a seat offer only with
@@ -279,93 +164,10 @@ fn has_delegations(c: &Case) -> bool {
     })
 }
 
-enum Outcome {
-    Answer(Value),
-    Refused(AskError),
-    Unsupported(String),
-}
-
-fn names_array(c: &Case, keys: impl IntoIterator<Item = String>) -> Value {
-    let mut v: Vec<String> = keys.into_iter().map(|k| c.name_of(&k)).collect();
-    v.sort();
-    Value::Array(v.into_iter().map(Value::String).collect())
-}
-
-async fn ask(d: &dyn FederationDirectory, c: &Case, q: &Value) -> Outcome {
-    let f = q["fn"].as_str().unwrap_or_default();
-    let subject = &q["subject"];
-    let key = || c.key(subject["key"].as_str().expect("a key subject"));
-    let obj_row = || c.row(subject["obj"]["label"].as_str().expect("an obj subject"));
-    let row_label = || c.row(subject["label"].as_str().expect("a row subject"));
-    macro_rules! tried {
-        ($e:expr) => {
-            match $e.await {
-                Ok(v) => v,
-                Err(e) => return Outcome::Refused(e),
-            }
-        };
-    }
-    match f {
-        "seat::person_keys" => {
-            let ks = tried!(person_keys(d, &key()));
-            Outcome::Answer(names_array(c, ks))
-        }
-        "seat::person_at" => {
-            let at = c.row(q["args"]["at"]["label"].as_str().expect("an at row"));
-            let got = tried!(person_at(d, &key(), &at));
-            Outcome::Answer(match got {
-                Some(Obj::Key(k)) => Value::String(c.name_of(&k)),
-                Some(Obj::Row(_)) => Value::String("a row object".into()),
-                None => Value::Null,
-            })
-        }
-        "seat::conclude" | "layers::conclude" => {
-            Outcome::Answer(Value::Bool(tried!(row_concluded(d, &row_label()))))
-        }
-        "seat::Seats::roster" => {
-            let cr = tried!(concluded_room(d, &obj_row().0));
-            Outcome::Answer(names_array(c, cr.roster().iter().cloned()))
-        }
-        "seat::Seats::stands" => {
-            let cr = tried!(concluded_room(d, &obj_row().0));
-            let obj = Obj::Row(obj_row());
-            let scope = subject["scope"].as_str().expect("a scope");
-            let k = key();
-            Outcome::Answer(Value::Bool(cr.read(|s, _| s.stands(&k, scope, &obj, None))))
-        }
-        "seat::Seats::holders" => {
-            let cr = tried!(concluded_room(d, &obj_row().0));
-            let obj = Obj::Row(obj_row());
-            let scope = subject["scope"].as_str().expect("a scope");
-            Outcome::Answer(names_array(c, cr.read(|s, _| s.holders(scope, &obj, None))))
-        }
-        "seat::Seats::dissolved" => {
-            let cr = tried!(concluded_room(d, &obj_row().0));
-            let obj = Obj::Row(obj_row());
-            Outcome::Answer(Value::Bool(cr.read(|s, _| s.dissolved(&obj))))
-        }
-        other => Outcome::Unsupported(other.to_owned()),
-    }
-}
-
-fn norm(v: &Value) -> Value {
-    match v {
-        Value::Array(a) => {
-            let mut s: Vec<String> = a
-                .iter()
-                .map(|x| x.as_str().unwrap_or("?").to_owned())
-                .collect();
-            s.sort();
-            Value::Array(s.into_iter().map(Value::String).collect())
-        }
-        o => o.clone(),
-    }
-}
-
 /// The crate's own expected answer for a minted question, where its vendored
 /// file holds the question.
 fn crate_expected(c: &Case, q: &Value, seats: &Value, key_person: &Value) -> Option<Value> {
-    for file in ["kernel_voices_69bcd6a.json", "kernel_persons_0_7_4.json"] {
+    for file in ["kernel_voices_69bcd6a.json", "kernel_persons_0_8_1.json"] {
         let kc = load_in("kernel_cases", file);
         if let Some(vc) = kc["cases"]
             .as_array()?
@@ -424,15 +226,15 @@ fn the_expected_answer_files_are_the_pinned_ones() {
     );
     assert_eq!(
         sha256_of("kernel_expected", "key_person.json"),
-        "f35049657f5dc15bb64f446fab4bd42805c341c0c31a2993079c48978ca217a3"
+        "f45712e46de7f5b061bc3775ea082e4d58621cbe1248f5ab5680fd7dfc8c6bf4"
     );
     assert_eq!(
         sha256_of("kernel_cases", "kernel_voices_69bcd6a.json"),
         "d073d26520599af7c89cb5ec5f1f504b6fe5bce28ab65c444435b1e13ed8a04e"
     );
     assert_eq!(
-        sha256_of("kernel_cases", "kernel_persons_0_7_4.json"),
-        "c426179af15f2dfae3d66280206e8795988d8ee64f264dd9191d9331a4e808ee"
+        sha256_of("kernel_cases", "kernel_persons_0_8_1.json"),
+        "0848cc0769b16a1ec25da54c05b2328ca032e450ff6ac24f55c7ce47ecc04d97"
     );
 }
 
@@ -543,16 +345,8 @@ async fn every_unanswered_case_is_refused_and_never_answered_over_fewer_rows() {
             }
         }
         println!("{id}: refused {refused}, no ask {unsupported}, answered {answered} ({why})");
-        if id.starts_with("persons.nodes_") {
-            assert_eq!(
-                unsupported,
-                c.questions.len(),
-                "{id}: no ask is built for the node set (each question is asked once)"
-            );
-        } else {
-            assert_eq!(answered, 0, "{id}: nothing is answered over fewer rows");
-            assert!(refused > 0, "{id}");
-        }
+        assert_eq!(answered, 0, "{id}: nothing is answered over fewer rows");
+        assert!(refused > 0, "{id}");
     }
 }
 

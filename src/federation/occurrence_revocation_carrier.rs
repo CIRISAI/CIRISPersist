@@ -257,9 +257,8 @@ where
 /// decides both.
 ///
 /// # Errors
-/// Directory reads; an edition-2 identity whose genesis `key:record` is not
-/// held is held (`link_unheld`, the retryable unknown signer), and one with
-/// rival genesis records is held (`genesis_record_rivals`).
+/// Directory reads; an edition-2 identity none of whose own `key:record`s is
+/// held is held (`link_unheld`, the retryable unknown signer).
 pub(crate) async fn is_single_signer_identity<D>(dir: &D, identity: &str) -> Result<bool, Error>
 where
     D: FederationDirectory + ?Sized,
@@ -275,26 +274,20 @@ where
         for row in rows.keys() {
             super::edition2::fold::reads(super::edition2::fold::Dep::Row(*row));
         }
-        let mut it = rows.into_values();
-        return match (it.next(), it.next()) {
-            (None, _) => Err(super::edition2::fold::hold(
+        // 63.3.0 (Kernel 0.8.1; CC 2.4.1.1, CC 2.6.1.7) — a key's type is
+        // what ANY held record of it says, in any arrival order: every
+        // founding record of the key, its first or a renewal, is the same
+        // genesis head, and none is picked.
+        if rows.is_empty() {
+            return Err(super::edition2::fold::hold(
                 super::edition2::fold::reason::LINK_UNHELD,
                 Error::unknown_signer(identity, "occurrence_revocation_genesis_record"),
-            )),
-            // Two self-recorded genesis records of one key are rivals: the
-            // row waits and concludes nothing. No tie-break (a signer-chosen
-            // instant is not a selection axis).
-            (Some(_), Some(_)) => Err(super::edition2::fold::hold(
-                super::edition2::fold::reason::GENESIS_RECORD_RIVALS,
-                Error::InvalidArgument(format!(
-                    "{GENESIS_RECORD_RIVALS_TOKEN}: identity {identity:?} has rival genesis \
-                     key:records; its type is not read until one is withdrawn"
-                )),
-            )),
-            (Some(types), None) => Ok(types
-                .iter()
-                .any(|t| t == identity_type::NODE || t == identity_type::AGENT)),
-        };
+            ));
+        }
+        return Ok(rows
+            .values()
+            .flatten()
+            .any(|t| t == identity_type::NODE || t == identity_type::AGENT));
     }
     // An earlier-form identity (the JSON carrier, never inside a fold
     // attempt): its stored key row, declared as `key:<identity>`.
@@ -305,16 +298,11 @@ where
     }))
 }
 
-/// v62.0.0 (wave GC2) — the refusal-detail token for rival genesis records
-/// (the fold reason `reason::GENESIS_RECORD_RIVALS`).
-const GENESIS_RECORD_RIVALS_TOKEN: &str = "genesis_record_rivals";
-
-/// v62.0.0 (wave GC2) — **the GENESIS `key:record`s of the identity whose
+/// v62.0.0 (wave GC2) — **the founding `key:record`s of the identity whose
 /// thumbprint is `kid`**: the identity-ref NAMES its genesis key, so these are
-/// the held self-recorded `key:record` statements of `kid` itself that name
-/// no predecessor (`refs.target`). By row id, each with its `identity_type`.
-/// Unique by key: one is the genesis; none waits; two or more are rivals
-/// (the caller selects none of them, by any instant).
+/// the held `key:record` statements of `kid` itself, its first record and
+/// every renewal (63.3.0, Kernel 0.8.1: each is the same genesis head). By
+/// row id, each with its `identity_type`. None held: the caller waits.
 ///
 /// # Errors
 /// Directory reads.
@@ -325,7 +313,7 @@ async fn genesis_records<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    use super::edition2::names::{names_of, single, RowId};
+    use super::edition2::names::RowId;
     let subject = ciris_verify_core::edition2::identity_ref(kid);
     let mut out = std::collections::BTreeMap::new();
     for st in dir
@@ -343,10 +331,6 @@ where
         };
         if rec.kid != *kid {
             continue;
-        }
-        let names = names_of(&payload).unwrap_or_default();
-        if single(&names, "target").is_some() {
-            continue; // a rotation names its predecessor; not the genesis
         }
         let Some(row) = RowId::of_statement(&st) else {
             continue;
@@ -439,4 +423,66 @@ where
     verify_framed(dir, &framed).await?;
     check_carrier_admission(dir, row, &framed).await?;
     Ok(true)
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod founding_record_type_tests {
+    use super::is_single_signer_identity;
+    use crate::federation::edition2::emit::key_record_draft;
+    use crate::federation::edition2::produce::{composite_public_key, signer_identity};
+    use crate::signing::LocalSigner;
+    use crate::Engine;
+    use std::sync::Arc;
+
+    /// 63.3.0 (Kernel 0.8.1; CC 2.4.1.1, CC 2.6.1.7): a key with two founding
+    /// records reads its type from any held record of it, in either arrival
+    /// order; neither record is picked and nothing waits.
+    async fn type_of(types: [&[&str]; 2]) -> bool {
+        let seed = [0x5A; 32];
+        let mldsa =
+            ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(&seed, "two-founding").unwrap();
+        let signer = Arc::new(LocalSigner::from_parts(
+            ed25519_dalek::SigningKey::from_bytes(&seed),
+            "two-founding".into(),
+            Some(Arc::new(mldsa)),
+            Some("two-founding".into()),
+        ));
+        let engine = Engine::with_signer_pre_genesis(signer.clone(), "sqlite::memory:")
+            .await
+            .expect("engine");
+        let (_, iss) = signer_identity(&signer).await.expect("identity");
+        let key = composite_public_key(&signer).await.expect("key");
+        for (at, t) in types.iter().enumerate() {
+            let draft = key_record_draft(&key, t, 1_000 + at as u64, None, None).expect("draft");
+            let rec = engine.sign_draft(&draft).await.expect("sign");
+            engine
+                .put_edition2_statement(&rec, None)
+                .await
+                .expect("record kept");
+        }
+        let dir = engine.federation_directory();
+        is_single_signer_identity(dir.as_ref(), &iss)
+            .await
+            .expect("the type is read; nothing waits")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_key_is_a_nodes_where_any_founding_record_says_node() {
+        assert!(
+            Box::pin(type_of([&["user"], &["node"]])).await,
+            "user first, node second"
+        );
+        assert!(
+            Box::pin(type_of([&["node"], &["user"]])).await,
+            "node first, user second"
+        );
+        assert!(
+            Box::pin(type_of([&["agent"], &["user"]])).await,
+            "agent first"
+        );
+        assert!(
+            !Box::pin(type_of([&["user"], &["user"]])).await,
+            "two user records"
+        );
+    }
 }

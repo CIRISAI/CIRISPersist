@@ -23,6 +23,7 @@
 
 pub mod envelope;
 pub mod events;
+pub mod study;
 pub mod trace;
 pub mod trace_format;
 pub mod version;

@@ -1103,7 +1103,7 @@ where
 /// (`refs.further_heads`, a merge). With no landed roster row, the genesis
 /// key's own FIRST `key:record` row (the lowest row id among the held
 /// records of that key that name no other of them) and no further heads. A
-/// renewal is never named: under the pinned Kernel (0.7.14) a bind whose
+/// renewal is never named: under the pinned Kernel a bind whose
 /// head is a renewal concludes nothing. The least first record is the
 /// presentation's handle where no bind stands on any. `None` when neither
 /// is held. For producers (Server) and the fixtures.

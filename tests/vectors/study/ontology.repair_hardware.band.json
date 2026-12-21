@@ -1,0 +1,24 @@
+{
+  "spec": "ciris/study/0",
+  "type": "comparison",
+  "id": "ontology.repair_hardware.band",
+  "author": "CIRISStudy examples",
+  "statement": {
+    "record": "ontology.repair_hardware"
+  },
+  "stake": {
+    "missing": "the source calls the range pre-registered; the stake file was not looked up"
+  },
+  "clause": "amount created by one repair",
+  "expected": "a range fixed beforehand",
+  "chance": {
+    "missing": "the source gives none"
+  },
+  "sealed": "unknown",
+  "runs": {
+    "missing": "the source does not give a number of runs"
+  },
+  "state": "scored",
+  "match": "missed",
+  "why": "about four standard deviations below the range"
+}

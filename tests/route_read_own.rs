@@ -135,7 +135,8 @@ async fn world(dsn: &str) {
     assert_eq!(read(&node, &seat, at).await, (Some(seat_binding), true));
     assert_eq!(read(&node, &stranger, at).await, (None, false));
 
-    // Two held, the node has accepted nothing: it reads at its anchor.
+    // Two held, the node has accepted nothing: the second is counted and
+    // extends the node's line, so it is in force and its added seat is read.
     import(&node, &v2).await;
     // The seats' own key records, as the seat-add witness holds them.
     for seat in v2.seats.iter() {
@@ -145,9 +146,9 @@ async fn world(dsn: &str) {
     }
     assert_eq!(read(&node, &seat, at).await, (Some(seat_binding), true));
     assert_eq!(read(&node, &stranger, at).await, (None, false));
-    assert_eq!(read(&node, &added, at).await.0, None);
+    assert_eq!(read(&node, &added, at).await, (Some(added_binding), true));
 
-    // Two held, the second accepted: the seat the second bundle adds is read.
+    // Two held, the second accepted: the same.
     accept(&node, 0xD1, &v2).await;
     let reader = node.node_root_reader().await.expect("reader");
     assert_eq!(

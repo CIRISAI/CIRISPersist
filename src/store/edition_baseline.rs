@@ -81,6 +81,9 @@ pub(crate) const EDITION_TWO_ADDITIONS: &[&str] = &[
     "file_tree_cache",
     // v63.1.0 (V314) — the removal requests this node's person answered.
     "local_removal_acks",
+    // v63.3.0 (V315) — the acceptance edges carried from before the
+    // anchored-head gate.
+    "local_root_edges_carried",
 ];
 
 /// The functions edition 2 adds to persist's schemas, in `cirislens`: the

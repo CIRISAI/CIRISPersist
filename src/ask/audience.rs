@@ -148,6 +148,11 @@ pub struct AudienceContext {
     pub counted: BTreeSet<RowId>,
     /// Rows any counted bundle cites.
     pub cited: BTreeSet<RowId>,
+    /// 63.3.0 — object ids of the later bundles held short of their count
+    /// (`genesis::held_successors`). CC 2.6.1.11 with 3.3.4 (rc24): a node
+    /// may serve one with its voices to anyone, as pending; it places and
+    /// counts nothing until its count is met.
+    pub pending: BTreeSet<RowId>,
     /// v62.3.1 — each peer's standing, read once per context (see
     /// `PeerStanding`). Shared by clones of the context.
     peers: Arc<std::sync::Mutex<BTreeMap<Key, KeptStanding>>>,
@@ -189,10 +194,16 @@ impl AudienceContext {
         // its token (the next load then builds again), never older.
         let build = || async {
             let (counted, cited) = crate::ask::accord::bundle_facts(dir).await?;
+            let pending = crate::federation::edition2::genesis::held_successors(dir)
+                .await?
+                .into_iter()
+                .map(|h| h.object)
+                .collect();
             counters::bump(&counters::CONTEXTS_BUILT);
             Ok::<_, AudienceError>(Self {
                 counted,
                 cited,
+                pending,
                 peers: Arc::default(),
                 held: rows::Scan::kept(dir).await?,
             })
@@ -323,8 +334,10 @@ where
         }
         Loaded::Object { .. } => {
             // A bundle that counts on this node is a signed object the crate
-            // places (commons); any other object has no placement.
-            return if ctx.counted.contains(row) {
+            // places (commons), and so is a later bundle held short of its
+            // count, served as pending (CC 2.6.1.11, 3.3.4); any other object
+            // has no placement.
+            return if ctx.counted.contains(row) || ctx.pending.contains(row) {
                 Ok(bundle_placed())
             } else {
                 Err(AudienceError::SignedObject(*row))

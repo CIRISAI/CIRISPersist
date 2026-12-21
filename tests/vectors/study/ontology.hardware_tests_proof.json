@@ -1,0 +1,14 @@
+{
+  "spec": "ciris/study/0",
+  "type": "link",
+  "id": "ontology.hardware_tests_proof",
+  "author": "CIRISStudy examples",
+  "from": {
+    "record": "ontology.repair_hardware"
+  },
+  "relation": "tests",
+  "to": {
+    "record": "ontology.repair_proof"
+  },
+  "because": "The hardware run tries the repaired step the theorem describes. A miss on the hardware does not touch the theorem."
+}

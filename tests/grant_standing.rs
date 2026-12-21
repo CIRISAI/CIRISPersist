@@ -160,6 +160,16 @@ async fn world_over(
     case: Case,
     later: Option<&ciris_persist::federation::edition2::fixture_genesis::TestCeremonyV2>,
 ) -> World {
+    world_scoped(dsn, case, later, &["infra:attest"]).await
+}
+
+/// [`world_over`], its grant giving `scopes`.
+async fn world_scoped(
+    dsn: &str,
+    case: Case,
+    later: Option<&ciris_persist::federation::edition2::fixture_genesis::TestCeremonyV2>,
+    scopes: &[&str],
+) -> World {
     // The fixture genesis's custody evidence chains to the MOCK attestation root.
     std::env::set_var("CIRIS_TESTING_MODE", "true");
     ciris_persist::federation::edition2::genesis::add_test_attestation_root(
@@ -217,7 +227,7 @@ async fn world_over(
     let g = pipeline_grant(
         &holder_pen(1),
         &node_key,
-        &["infra:attest"],
+        scopes,
         &["agent"],
         &bundle,
         now_ms(),
@@ -1667,24 +1677,35 @@ async fn a_manifest_names_a_later_bundle(dsn: &str) {
 }
 
 /// A later bundle that drops enough of the grant's signers: the manifest
-/// naming it stands while the node reads at the first bundle, and stops
-/// standing once the node accepts the later one (the kernel's own reason is
-/// the grant's verdict).
+/// registered while only the first bundle is held stands; once the later one
+/// is held and counted it is in force with no acceptance, and the manifest
+/// stops standing (the kernel's own reason is the grant's verdict). A reading
+/// as of the registration does not move.
 async fn a_later_bundle_that_drops_the_grants_signers(dsn: &str) {
     use ciris_persist::federation::edition2::fixture_genesis::{bundle_v2, later_v2};
     let w = world(dsn, Case::OwnerAccepts).await;
     let v2 = later_v2(bundle_v2(), &[1, 3, 4], &[11, 12, 13], &[1, 2, 4]);
-    import_bundle(&w.node, &v2).await;
-    let (row, _) = slot_build_at(&w, "later-2", &[], true, 4, None, &v2.object_id).await;
+    let row = slot_build(&w, "later-2", &[], true, 4, None).await;
     let e = w.node.build_standing(&row).await.expect("read");
     assert!(
         e.standing.stands,
-        "the node reads at the first bundle: {:?}",
+        "only the first bundle held: {:?}",
         e.standing
     );
+    import_bundle(&w.node, &v2).await;
     assert!(
         standing_as_of(&w, &row).await,
         "as of its registration: stands"
+    );
+    let e = w.node.build_standing(&row).await.expect("read");
+    assert!(
+        !e.standing.stands
+            && e.standing
+                .grant_verdict
+                .as_deref()
+                .is_some_and(|v| v.starts_with("refused:grant_")),
+        "the later bundle held and counted: the grant is not in force: {:?}",
+        e.standing
     );
     accept_bundle(&w.node, &v2).await;
     assert!(
@@ -1808,5 +1829,58 @@ async fn postgres_a_manifest_naming_an_older_bundle_than_its_grant() {
         return;
     };
     a_manifest_naming_an_older_bundle_than_its_grant(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+/// CIRISPersist#1356 (Kernel 0.8.2): a grant of a sub-scope of a charter's
+/// duty counts, and confers its own scope. A scope covers its sub-scopes and
+/// never the reverse: the sub-scope grant confers neither its parent nor a
+/// sibling.
+async fn a_sub_scope_grant_confers_its_scope_only(dsn: &str) {
+    use ciris_persist::ask::accord_root::KeyConfers;
+    use ciris_persist::ask::builds::BUILD_MANIFEST_SCOPE;
+    use ciris_persist::ask::file_trees::FILE_MANIFEST_SCOPE;
+    let w = Box::pin(world_scoped(
+        dsn,
+        Case::OwnerAccepts,
+        None,
+        &[BUILD_MANIFEST_SCOPE],
+    ))
+    .await;
+    let k = w
+        .node
+        .key_confers(&w.node_key, BUILD_MANIFEST_SCOPE, Some("agent"))
+        .await
+        .expect("read");
+    assert!(
+        matches!(&k, KeyConfers::Yes(_, a) if *a == w.answer),
+        "the sub-scope grant confers its scope: {k:?}"
+    );
+    for wider in ["infra:attest", FILE_MANIFEST_SCOPE] {
+        let k = w
+            .node
+            .key_confers(&w.node_key, wider, Some("agent"))
+            .await
+            .expect("read");
+        assert!(
+            matches!(&k, KeyConfers::No(r) if !r.is_empty()),
+            "a sub-scope grant does not confer {wider}: {k:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_sub_scope_grant_confers_its_scope_only() {
+    a_sub_scope_grant_confers_its_scope_only("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_sub_scope_grant_confers_its_scope_only() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_sub_scope_grant_confers_its_scope_only(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
 }

@@ -3719,8 +3719,9 @@ async fn the_bind_path_refuses_dial_hints_in_a_group_too(_dsn: &str) {
 }
 
 /// CC 5.4.6 (only a peer the owner addressed): people who only share a room
-/// do not see each other's address. PA owns NA, PB owns NB; NA founds a
-/// public room and NB joins it; each node's route row is placed in the room.
+/// do not see each other's address. PA owns NA, PB owns NB; PA founds a
+/// public room and PB joins it (a node is seated in no such room, CC
+/// 3.1.3.2); each node's route row is placed in the room.
 /// Route: shown to the co-member (the room's audience). Address: `No` both
 /// sides, with no wait. After PA accepts PB: NA's address is shown to NB
 /// (through the contact, not the room), NB's to NA still `No`; after PB
@@ -3741,8 +3742,8 @@ async fn people_who_only_share_a_room_do_not_see_each_others_address(dsn: &str) 
     bind_node(&store, &pa, &na).await;
     bind_node(&store, &pb, &nb).await;
     bind_node_at(&store, &pa, &na2, 600).await;
-    let (group, founding) = public_room(&store, &na).await;
-    let head = join_room(&store, &na, &nb, &group, &founding, 1_500).await;
+    let (group, founding) = public_room(&store, &pa).await;
+    let head = join_room(&store, &pa, &pb, &group, &founding, 1_500).await;
     route_of_node(&store, &na, head, BindingScope::Community(&group), None).await;
     route_of_node(&store, &nb, head, BindingScope::Community(&group), None).await;
     let both = |label: &'static str| {

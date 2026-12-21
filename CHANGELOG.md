@@ -5,7 +5,340 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [63.2.1] - unreleased
+## [63.3.0] - unreleased
+
+**Summary.** A person's contacts are now owed the person's device list by the
+Kernel's rule; before, persist owed nothing. A genesis bundle can carry the
+charter's `suites` (CIRISPersist#1353), ahead of the bundle that adds them.
+`person_at` answers at a receipt over several acts. The model-world harness
+replays the Kernel's cases through the door, as consumers call it. The Kernel
+pin moves to 0.8.0: a room no person founded concludes nothing, a device added
+back to a person's list counts only by rows that name its new place, and the
+charter's suites are read by the Kernel. No store migration.
+
+**Upgrade.** One breaking change: `BundleTerms` has a new field, `suites`.
+A struct literal names it. A successor bundle carries its predecessor's
+suites (`CharterSuites::of_charter(&head.charter.suites)`, or `None` where
+the head names none); leaving them out changes the charter. **Server:**
+`ceremony_seat::seat_bundle_terms` builds `BundleTerms` field by field.
+One reading changes: a room whose founders are all `node` keys is admitted
+and concludes nothing, so nobody is seated in it. A fixture that founds a
+room with node keys founds it with a person's key instead.
+
+### Added
+
+- **Pending trust-root rows go to everyone** (CC 3.3.4 and 2.6.1.11 at
+  rc24 c31dc103). A later trust-root bundle held short of its count is
+  placed at the commons as pending, so `may_receive` answers Yes for it to
+  any peer, and any holder on any node can add a voice. It places and
+  counts nothing until its count is met. A root grant short of its count
+  already answered Yes; the tests now witness both.
+
+- **The rows waiting on a voice a person may give** (`ask::pending::pending_for`,
+  `Engine::pending_for`; CIRISServer#1050): every held row short of its count
+  where one of the keys asked about may still voice it. Each names the row,
+  what it is (a root grant with its scope and projects, an accord lifecycle
+  row with the halt it names, an owner binding, or a successor trust-root
+  bundle with its version), the voices held, how many its count asks for, and
+  everyone who may still voice it. A root grant's voices are the Kernel's
+  (`Root::grant_voices`): `GrantReading` has a new field, `voices`. The count
+  for a grant or a successor bundle is the one the door counts a later bundle
+  against (`genesis::root_count_needed`).
+- **The successor trust-root bundles held short of their count**
+  (`genesis::held_successors`, `Engine::held_successors`; CIRISServer#1052):
+  each later bundle whose valid voices the door keeps while it waits for more,
+  with its object, version, predecessor, the payload every voice signs, the
+  signers held and the number of voices the count asks for (a strict majority
+  of the predecessor's live holders, with the floor of two; CC 2.6.1.11).
+- **The accord's invocations and lifecycle rows since an instant**
+  (`ask::accord::accord_history`, `Engine::accord_history`; CIRISServer#1050):
+  every held halt, drill, notify, `confirmed` and `active` row asserted at or
+  after the instant, oldest first, each with its kind, signer, the accord root
+  it names, whether a held withdrawal of it stands, whether its signer is a
+  holder in force, and `in_force_here`: whether it is the halt this node holds
+  in force. That last is this node's reading only; a halt's fuse is local to
+  the node.
+- **What a reader is shown of a reported item** (`ask::moderation::item_view`;
+  CIRISServer#911): the report's state, then the Kernel's
+  `moderation::held_for` for the reader: shown while the report is open or
+  kept, held when it was removed or taken down, and when it is gated, held
+  unless the reader's own live `view_consent` names the item (shown by
+  choice). Only a gated item reads the reader's consents, so only a gated
+  item can wait on the reader's device list. `lifted_item_view` now shares
+  the same reading.
+
+- **Study records** (`schema::study`; CIRISStudy's `ciris/study/0`, for
+  the four families of the draft entry CC 3.1.12: `study:statement`,
+  `study:comparison`, `study:link`, `study:use`).
+  - `check_row(dimension, payload)`: the row's own members, which refuse
+    the row (CC 3.1.12, `family_payloads_v2.cddl` at CIRISConstitution
+    5134916d): a study family's `:v1`, a score of +1 or -1, `spec` and
+    `record` (1 to 128 bytes), `evidence_refs` led by a `[-16, digest]`, and
+    `refs` naming only `prev`, `further_prev`, `target` and `also.cites`.
+    Refusals: `study_row_family`, `study_row_score`, `study_row_record`,
+    `study_row_evidence`, `study_row_refs`. The blob is not read, so a study row never waits
+    for it.
+  - `check_blob(row, blob)` and `check_record(blob)`: a held blob is one
+    JSON record that the vendored schema takes
+    (`src/schema/study_0.schema.json`: CIRISStudy's schema at 77074cff with
+    the six additions of CIRISHolon#513: an owed test, `decided_by`, the
+    `replay` ground role, the `sealed_by` form, the `replaces` relation and
+    `paper`), that breaks none of its own rules (Study's checker's, by name,
+    and the additions'), and that is the blob its row names. A report beside
+    the row, never a refusal of it (CC on 3.1.12): `study_record_not_json`,
+    `study_record_schema`, `study_record_fails`, `study_blob_not_the_rows`,
+    and `study_spec_not_vendored` for a format other than `ciris/study/0`.
+  - Every one of 14,801 real records (CIRISStudy's examples and fields,
+    CIRISHolon's forward store) is taken. Twenty are vendored in
+    `tests/vectors/study`.
+  - The door takes study rows once the families are registered: CC publishes
+    3.1.12, Verify re-vendors the registry, and the Kernel places the
+    families and answers the read of a record's rows.
+
+- **The refusal door** (CC 3.4, "A node's refusal of a peer"). A row whose
+  proven signer is a peer the node refuses (the peer, a device of theirs or
+  a node they own; never who carried it) is refused at the statement door,
+  between the proof and the keep, and nothing of it is kept
+  (`refused_peer`; the node's own record, never a verdict on the peer: a
+  host does not relay it to the sender). The node still takes every row of
+  a room both are in, and the rows it needs to read what it holds: a row a
+  held row names; a row that ends something held (a withdrawal, a
+  revocation, an eviction, an erasure, a takedown); a key record, a roster
+  row or an owner binding of the peer or of a node they own. A row whose
+  signer's owner cannot be told yet, while a held binding names the
+  refused peer, waits (the retryable unknown-signer answer). A legacy
+  `refused_peers` set is read as one refusal of each peer it names while
+  its `config:admission` row is in force; where the slot gives no single
+  row in force, no set is. No producer writes the set any more:
+  `ask::moderation::peer_refusal`, `peer_refusal_update` and
+  `peer_readmission` are removed; `refuse_peer` writes one
+  `config:refused_peer:v1` row per peer. A file's bytes are kept only for a
+  held file row, so bytes every committing row of which is refused are not
+  kept.
+
+- **The device list is owed by the Kernel's rule (CC 3.3.6.4).**
+  `Engine::list_owed(person, peer)` passed `NoRule` and owed nothing, so a
+  contact was handed no device list through persist. It now runs the Kernel's
+  `seat::device_list_owed` (`ask::list_owed::list_owed_by_the_kernel`, with
+  `ask::seats::device_list_owed`) behind the same gates: the serving node must
+  be the person's, the peer must not be the person's own, and the peer must
+  be able to receive some row a device signed as the person. The rule is read
+  over every row of the person, each with its instant, and every key the list
+  ever held. `not_giveable` lists the ids an owed row cites that are not
+  owed, such as a private row the peer can never be given.
+  `Engine::list_owed_with` still takes another rule.
+- **A node's refusal of one peer (CC 3.4).** `ask::moderation::refuse_peer`
+  writes a `config:refused_peer:v1` row about the node, signed by the node or
+  its live owner, naming one peer. It supersedes nothing: two rows naming one
+  peer both stand, and each is lifted only by a withdrawal of that row
+  (`claim_withdraw`). The owner may withdraw a row its node signed, and the
+  node one its owner signed about it. `refusals_in_force(node)` reads the
+  rows that stand, `refused_list(node)` adds the peers of the earlier
+  `refused_peers` set while its `config:admission` row is in force, and
+  `refused_at(node, signer)` answers whether a signer is refused: it is the
+  peer, a device of theirs, or a node they own. It answers `Waiting` where
+  that cannot be told yet. `live_config` does not read a refusal row as a
+  slot. **No door applies a refusal yet:** this release reads it, and the
+  doors follow. The earlier set producers (`peer_refusal`,
+  `peer_refusal_update`, `peer_readmission`) still work; a new admission row
+  ends every refusal of the earlier set, so write one `refuse_peer` row per
+  peer first.
+- **The charter's `suites` (CIRISPersist#1353; CC 2.1, CC 2.6.1.13).**
+  `BundleTerms::suites: Option<CharterSuites>`, written into `charter`.
+  `None` writes no member, so the bundle's bytes are those of a bundle built
+  before the member existed. Only `CharterSuites::new` and
+  `CharterSuites::of_charter` build one. They refuse an empty set as
+  `genesis_bundle_malformed` (led by `genesis_bundle_schema`) and a set that
+  names a member twice as `federation_set_semantics_unsorted`. Sets given in
+  any order are written in the encoding's set order.
+  - `CharterSuites::text_default()` is the suites the text names: the
+    composite signature -70100, the key exchanges
+    `x25519_mlkem768_aes256_gcm_hkdf_sha256` and
+    `xwing_hpke_aes256_gcm_hkdf_sha256`, and SHA-256 -16.
+  - The reader returns the member as Verify's `GenesisSuites`, in each
+    placement's `charter.suites`; `ceremony` re-exports both types.
+  - Verify's reader refuses a recovery that changes `suites` as
+    `recovery_changes_other_seat`.
+  - `ask::root::RootInForce::suites`: the suites in force, as the Kernel
+    reads them (`Root::suites_in_force`): the bundle in force's member, the
+    default set where it names none, the suites every tip names where several
+    stand. Tested across re-signings (`tests/root_suites.rs`, sqlite and
+    postgres): a successor naming no suites, one naming its own, and one
+    that leaves the member out again, each taken through the door.
+  - Charter members the builder does not carry yet: `transparency_services`,
+    `receipt_quorum` and `receipt_cadence_secs` (which stand together or not
+    at all), `transparency_members_partial`, and `attach_window_secs`.
+
+### Changed
+
+- **CIRISVerify v25.2.0** (7118d798; all seven CIRISVerify lines move
+  together). It re-vendors CC rc24 at 5134916d, which registers the four
+  study families (`study:statement`, `study:comparison`, `study:link`,
+  `study:use`). No API change Persist uses.
+
+- **Verify v25.1.0** (bfe907d6), all four crates on one tag: the registry
+  client cools down per host and never sleeps (every host cooling returns
+  `RateLimited` at once). No API change. The persons 0.8.1 mint in
+  `tests/vectors/kernel_cases` is byte-identical at this tag.
+- **Kernel 0.8.1** (tag `kernel-v0.8.1`, df9998e7). Rule readings; no API
+  change.
+  - **Every founding record of a key is its genesis head** (CC 2.4.1.1, CC
+    3.3.6.4): its first record and each renewal of the same key. A key's
+    roster is read at that one head, and none of the records is picked.
+    Persist's seat lane now presents every first record of a key as a
+    founding, and reads a self and a voice of one key apart; it no longer
+    presents one of them and leaves the others undecided. Replayed against
+    Verify's mint of the 0.8.1 persons cases (CIRISVerify 1aebd746): every
+    `person_at` and `person_keys` answer is the model's.
+  - **A key's type is what any held record of it says** (CC 2.6.1.7), in any
+    arrival order: a key is a node's where any held record says node, and an
+    agent's where any says agent. Persist's own occurrence-revocation door
+    reads the type this way: a key with two founding records no longer
+    waits there (`genesis_record_rivals` is no longer given).
+  - A key that founds a self and is a voice in a room is read as both.
+  - The Kernel's answer files are vendored from the tag
+    (`tests/vectors/kernel_cases/kernel_persons_0_8_1.json`, 28 cases;
+    `tests/vectors/kernel_expected/key_person.json`).
+- **Kernel 0.8.0** (tag `kernel-v0.8.0`, de1888aa; from 0.7.14, through
+  0.7.16). The rules below are the Kernel's to read, and persist presents
+  what they ask for:
+  - **A founding stands only where a founder whose signature counts is a
+    person** (CC 3.1.3.2 "A node at founding", CC 3.2). Persist tells the
+    Kernel which key records are a node's (`SeatRow::node_registration`) and
+    hands it every held key record (`CutSpec::held_records`), so a founder's
+    type is read from its record wherever that record is held. A person's
+    room key is a person founder.
+  - **A device added back to a person's list** (CC 3.3.6.4 "A device added
+    back"). A row the device signs after its return counts only where it
+    names, under `voice`, a head of the list that seats it again. What it
+    signed before the removal stays ended. The two vouch readings
+    (`Engine::mls_vouch_ends`, `Engine::mls_uncited_key_endings`) ask the
+    Kernel per vouch (`seat::key_evicted_at`); `Engine::mls_signer_voice`
+    hands a returned device its new place. At a Commit, `mls_vouch_ends` and
+    `mls_leaf_vouches` also take the Kernel's own Commit reading
+    (`mls::vouches_for_commit`): it reads the return over every held row, so
+    a vouch naming the new place counts where the answer that landed the
+    return is held but in neither the Commit's past nor the vouch's. A
+    Commit not yet placed (`mls_vouch_ends_draft`) and `mls_uncited_key_endings`
+    still read the past alone, and wait for a Commit that names that answer.
+  - **The suites in force** (CC 2.6.1.13). A genesis bundle's `charter.suites`
+    is presented to the Kernel (`RootBundle::suites`). No door asks which
+    suites are in force yet.
+  - **A counted successor bundle is in force without its own
+    acknowledgement** (CC 3.2 T6, CC 2.7.9). A later bundle that is held with
+    its predecessor, counted, and extends the node's line is in force for the
+    node as soon as it is held: its seats are canonical, a seat it drops is
+    not, a seat it re-seats reads at its new placement, and the bootstrap
+    hints, the node's own route read and a build's standing follow it. Until
+    now a node read the older bundle until it accepted the newer one. An
+    acceptance closes what is behind it and admits nothing ahead, so a node
+    that accepted the older bundle still reads the newer one. Persist reads
+    through the Kernel's reading; the tests that pinned the older reading
+    (`bootstrap_hints_follow_acceptance`, `directory_reader_node`,
+    `genesis_seat_add_reader`, `route_read_own`, `grant_standing`) now pin
+    this one.
+- **The anchored-head gate on acceptance edges** (CC 3.2 T4a, T6; V315).
+  A `trust:accepts:v1` edge first held on this release attaches only the
+  node's anchored head (`reader_anchor`) or a bundle that counts and descends
+  from it. An edge naming any other head is held, never refused, and
+  concludes nothing; one naming a later bundle not yet held waits and
+  attaches once that bundle is held and counted. Edges held when the node is
+  upgraded are carried: migration V315 records them in the node-local
+  `local_root_edges_carried`, and each keeps attaching the head it names, as
+  under the code that admitted it. A store rebuilt from peers holds no such
+  record, so its edges are gated. Both the node's own edges and its owner's
+  are carried. `Engine::accept_root` now names the anchored bundle, not the
+  newest tip, for the anchor's lineage (`BAKED_GENESIS_FAMILY_KEY_ID`), held
+  or not: an edge it writes always carries the `attached_head_digest`, and
+  waits for the bundle where it is not held. For another lineage it names no
+  head. The reader still passes an edge that names no head, written before
+  this release.
+
+### Fixed
+
+- **A grant's acceptance and decline reach every peer** (CIRISPersist#1357;
+  Kernel 0.8.3, CC 3.1.2.1 at rc24). The owner's acceptance of a root grant
+  is placed at the commons, as the grant is, so a serve node is sent it
+  (`may_receive` read `Undecided`). Of the `membership` family only an
+  acceptance and a decline are placed outside a group; every other stage
+  at the commons is refused. The placement reads a row's family by its
+  concrete name: a `membership` row's stage is taken from its own
+  `dimension`.
+
+- **A pipeline grant of a sub-scope counts** (CIRISPersist#1356; Kernel
+  0.8.2). A root grant of `infra:attest:provenance:build_manifest` read
+  `grant_count_short` while the bare `infra:attest` conferred: a charter's
+  duty now covers its sub-scopes. The grant confers its own scope and never
+  its parent or a sibling.
+
+- **A KeyPackage, a Welcome and a leaf vouch name the voice head alone.**
+  Since 63.1.0 `Engine::mls_signer_voice` returns the head with the answers
+  that place landed through, to pass to the four MLS drafts. Only a Commit's
+  shape takes those answers as cites (CC 5.1). A vouch written with them was
+  refused at the door (`malformed:refs`); a KeyPackage or a Welcome carried
+  more cites than its shape's one, the Commit. This reached a device whose
+  place on its person's list landed through another device's answer. The
+  three drafts now write the head alone, and a host passes the voice as
+  before.
+
+- **`maintain` asks again when a reader blocks the log's truncation
+  (CIRISPersist#1319).** After a VACUUM the SQLite log is truncated, and the
+  truncation waits only briefly for readers. Under short overlapping reads
+  it was sometimes reported `blocked`, leaving the log at the database's
+  size until the write door's next retry; on macOS's system SQLite this
+  failed the bound's test in 2 of 12 CI runs. `maintain` now asks up to
+  four times. A reader that holds a snapshot open still blocks it, and the
+  report still says `blocked`.
+
+- **`person_at` at a receipt over several acts.** An `act:ack` that names
+  several acts cannot be presented as one crate row, so
+  `ask::seats::person_at` at one answered `UndecidedAt`. `person_at` reads
+  the asked row for its past alone, so it now reads such a receipt as a row
+  of no kind that names each act. This is how the Kernel's vectors present
+  the row asked at (the Kernel, 2026-12-18). A reading that counts the
+  receipt itself still refuses it.
+- **`Engine::list_owed`'s future is `Send`.** `list_owed_with` held a
+  `&dyn OwedRule`, which is not `Sync`, across an await, so Edge's
+  `#[async_trait]` store port could not await the door (E0277). The door is
+  now generic over the rule (`R: OwedRule + ?Sized`), so the future is `Send`
+  wherever the rule is `Sync`. `tests/ask_send.rs` names the five
+  device-list doors.
+
+### Tests
+
+- **The model-world harness** (`tests/model_worlds.rs`). The Kernel's model
+  cases (seats, persons, voices) go through the statement door as a consumer's
+  node receives them, in many arrival orders, on sqlite and postgres. Every
+  order must give one outcome, and that outcome must be the model's answer.
+  `tests/common/kernel_cases.rs` loads the cases and maps each question to the
+  persist read a consumer calls. `tests/vectors/kernel_cases/MAP.md` lists that
+  map for the Kernel to check. A planted withheld row and a planted wrong answer
+  are each reported.
+- **World #1** (`tests/world_in_room_node_binding.rs`): a node bound by a
+  room's founder, read as Edge reads it. A binding's owner must be a person
+  (CC 3.2 "Who owns a key"), so a `node`-typed founder owns nothing, and a
+  person's key gives the bound node the room's rows.
+- The scenes of `tests/common/unread_world.rs` run on a 256 MiB stack. The
+  v63.2.0 tag run's macOS leg overflowed the 2 MiB test thread in
+  `ask_trusted_unheld`.
+- **The harness, after the Kernel's review of the map.**
+  - `seat::Seats::owner` and `seat::nodes_of` are asked (the four
+    `persons.nodes_*` cases).
+  - A `conclude` question about a change of a device list fails as unmapped,
+    because `row_concluded` answers `seat::stands`.
+  - `tests/ask_seats.rs` uses the same map, `tests/common/kernel_cases.rs`.
+  - The six `person_at` questions it listed as open now give the model's
+    answers.
+- **The suites in the fixture ceremony.**
+  - A later bundle and a recovery carry their predecessor's suites.
+  - `suites_v2` changes them alone, and `recover_v2_changing_suites` builds
+    the recovery the reader must refuse.
+  - A version 3 over a version 2 adds the text's suites with two of three
+    holders signing, and Verify's reader reads them back.
+- `tests/list_owed_contact.rs`: the Kernel's rule owes the contact every
+  landed change of the list, and no row it may receive anyway.
+
+## [63.2.1] - 2026-12-18
 
 **Summary.** A fix for nodes that read no owner. When a key issued itself two first `key:record`s (both typed `user`, no `room`, naming nothing of each other), every node holding both read no owner, and no person or device of that key. This happens when a claim mints a second record of an owner key that already has one. The Constitution ruled (2026-12-18) that such records are one founding. A node recovers once it runs this release: the reading comes from the rows it holds, and nothing new needs signing. No store migration, no breaking signature.
 

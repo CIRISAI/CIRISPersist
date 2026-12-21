@@ -53,8 +53,8 @@ use ciris_verify_core::edition2::genesis::{
     follow_to_head, in_force, read_genesis_bundles, GenesisInput, Head, Inconclusive, Predecessor,
 };
 pub use ciris_verify_core::edition2::genesis::{
-    Anchor, BundleReading, Fork, GenesisCharter, GenesisPlacement, GenesisVerdict, PlacedHolder,
-    PlacedSeat, PlacedTransparencyService,
+    Anchor, BundleReading, Fork, GenesisCharter, GenesisPlacement, GenesisSuites, GenesisVerdict,
+    PlacedHolder, PlacedSeat, PlacedTransparencyService,
 };
 use ciris_verify_core::edition2::keys::{check_key_record, KEY_RECORD_FAMILY};
 use ciris_verify_core::edition2::{
@@ -1909,6 +1909,147 @@ pub struct BundleTerms {
     pub scope: Vec<String>,
     /// `charter.halt_fuse_secs`; `None` leaves the reader's default.
     pub halt_fuse_secs: Option<u32>,
+    /// v63.3.0 (CIRISPersist#1353; CC 2.6.1.13) — `charter.suites`, the
+    /// suites in force. `None` writes no member, so the bundle's bytes are
+    /// those of a bundle built before the member existed, and the reader
+    /// takes the suites the text names. A successor carries its
+    /// predecessor's ([`CharterSuites::of_charter`]): leaving it out changes
+    /// the charter.
+    pub suites: Option<CharterSuites>,
+}
+
+/// v63.3.0 (CIRISPersist#1353; CC 2.1, CC 2.6.1.13) — **the charter's
+/// `suites`**: the signature, key-exchange and digest suites in force, each
+/// a non-empty set, kept in the encoding's set order. Only
+/// [`CharterSuites::new`] and [`CharterSuites::of_charter`] build one, and
+/// they refuse what Verify's reader refuses, so a bundle that carries one
+/// reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CharterSuites {
+    signature: Vec<i64>,
+    key_exchange: Vec<String>,
+    digest: Vec<i64>,
+}
+
+/// The CBOR value of a COSE identifier.
+fn cose_int(n: i64) -> Value {
+    match u64::try_from(n) {
+        Ok(u) => Value::Uint(u),
+        // -1 - n for a negative n is in 0..=i64::MAX.
+        Err(_) => Value::Nint(u64::try_from(-1 - i128::from(n)).unwrap_or(u64::MAX)),
+    }
+}
+
+/// One member of `charter.suites`: refused when empty or naming a member
+/// twice, else sorted by encoding.
+fn suite_set<T>(member: &str, xs: Vec<T>, enc: impl Fn(&T) -> Value) -> Result<Vec<T>, Error> {
+    if xs.is_empty() {
+        return Err(Error::malformed_row(
+            PLANE,
+            malformed_row::GENESIS_BUNDLE_MALFORMED,
+            format!("genesis_bundle_schema: charter.suites.{member} is empty"),
+        ));
+    }
+    let mut keyed: Vec<(Vec<u8>, T)> = xs.into_iter().map(|x| (cde::encode(&enc(&x)), x)).collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    if keyed.windows(2).any(|w| w[0].0 == w[1].0) {
+        return Err(Error::SetSemanticsUnsorted(format!(
+            "charter.suites.{member} names a member twice"
+        )));
+    }
+    Ok(keyed.into_iter().map(|(_, x)| x).collect())
+}
+
+impl CharterSuites {
+    /// The suites from their three sets, given in any order.
+    ///
+    /// # Errors
+    /// `genesis_bundle_malformed` led by `genesis_bundle_schema` for an empty
+    /// set; `federation_set_semantics_unsorted` for a set that names a member
+    /// twice.
+    pub fn new(
+        signature: Vec<i64>,
+        key_exchange: Vec<String>,
+        digest: Vec<i64>,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            signature: suite_set("signature", signature, |n| cose_int(*n))?,
+            key_exchange: suite_set("key_exchange", key_exchange, |k| Value::Text(k.clone()))?,
+            digest: suite_set("digest", digest, |n| cose_int(*n))?,
+        })
+    }
+
+    /// The suites the text names, what a bundle without the member is read
+    /// as (CC 2.6.1.13): the composite signature (-70100), the two key
+    /// exchanges `x25519_mlkem768_aes256_gcm_hkdf_sha256` and
+    /// `xwing_hpke_aes256_gcm_hkdf_sha256`, SHA-256 (-16).
+    #[must_use]
+    pub fn text_default() -> Self {
+        Self::new(
+            vec![-70100],
+            vec![
+                "x25519_mlkem768_aes256_gcm_hkdf_sha256".to_owned(),
+                "xwing_hpke_aes256_gcm_hkdf_sha256".to_owned(),
+            ],
+            vec![-16],
+        )
+        .unwrap_or_else(|_| unreachable!("the text's suites are well formed"))
+    }
+
+    /// The suites a placed bundle's charter names, to carry into its
+    /// successor.
+    ///
+    /// # Errors
+    /// As [`CharterSuites::new`]; `genesis_bundle_schema` for an identifier
+    /// outside the 64-bit range.
+    pub fn of_charter(s: &GenesisSuites) -> Result<Self, Error> {
+        let ints = |member: &str, xs: &[i128]| -> Result<Vec<i64>, Error> {
+            xs.iter()
+                .map(|n| {
+                    i64::try_from(*n).map_err(|_| {
+                        Error::malformed_row(
+                            PLANE,
+                            malformed_row::GENESIS_BUNDLE_MALFORMED,
+                            format!("genesis_bundle_schema: charter.suites.{member} holds {n}"),
+                        )
+                    })
+                })
+                .collect()
+        };
+        Self::new(
+            ints("signature", &s.signature)?,
+            s.key_exchange.clone(),
+            ints("digest", &s.digest)?,
+        )
+    }
+
+    /// The COSE signature algorithm identifiers, in set order.
+    #[must_use]
+    pub fn signature(&self) -> &[i64] {
+        &self.signature
+    }
+
+    /// The `wrap_algorithm` wire strings, in set order.
+    #[must_use]
+    pub fn key_exchange(&self) -> &[String] {
+        &self.key_exchange
+    }
+
+    /// The COSE hash algorithm identifiers, in set order.
+    #[must_use]
+    pub fn digest(&self) -> &[i64] {
+        &self.digest
+    }
+
+    /// The member as Verify's reader reads it back.
+    #[must_use]
+    pub fn to_genesis(&self) -> GenesisSuites {
+        GenesisSuites {
+            signature: self.signature.iter().map(|n| i128::from(*n)).collect(),
+            key_exchange: self.key_exchange.clone(),
+            digest: self.digest.iter().map(|n| i128::from(*n)).collect(),
+        }
+    }
 }
 
 /// A CBOR set: members sorted by their encodings, no duplicate.
@@ -1954,6 +2095,9 @@ pub fn bundle_payload(t: &BundleTerms) -> Value {
     ];
     if let Some(f) = t.halt_fuse_secs {
         charter.push((text("halt_fuse_secs"), Value::Uint(u64::from(f))));
+    }
+    if let Some(s) = &t.suites {
+        charter.push((text("suites"), s.to_genesis().to_value()));
     }
     sorted_map(vec![
         (text("refs"), sorted_map(refs)),
@@ -2171,6 +2315,13 @@ pub const BAKED_BUNDLES: &[(&str, &[u8])] = &[(
 pub const BAKED_GENESIS_OBJECT_ID: &str =
     "cb9ada31fbce34103a8b01acecc67bbb8cb0e96c1210bb83e40c5f34d8e6deb5";
 
+/// v63.3.0 (CC 3.2 T4a) — the lineage name (`family_key_id`) of the baked
+/// bundle and of every bundle descending from it, so a node's acceptance
+/// names its anchored head ([`anchored_head_of`]) before the bundle is held.
+/// The fixture genesis of a `test-anchor` build carries the same name.
+/// Checked against the imported bundle by `accept_root_withdraw`.
+pub const BAKED_GENESIS_FAMILY_KEY_ID: &str = "humanity-accord";
+
 /// v62.0.0 (GB-fix1) — the baked bundle's statements in put order, by their
 /// file in the ceremony package and its SHA-256 (the package's `SHA256SUMS`):
 /// the three holders' key records, the seat's key record and its occurrence
@@ -2262,6 +2413,21 @@ pub fn reader_anchor() -> Anchor {
         }
     }
     baked_genesis_anchor()
+}
+
+/// v63.3.0 (CC 3.2 T4a) — **the head a node's new acceptance names**: the
+/// object id of the node's anchored bundle ([`reader_anchor`]), held or not,
+/// for the anchor's lineage ([`BAKED_GENESIS_FAMILY_KEY_ID`]); an edge naming
+/// it before the bundle is held waits for it. `None` for any other lineage,
+/// which has no anchored head on this node. Never the newest tip: a later
+/// bundle held, counted and extending the line is in force with no edge. CC
+/// 3.2 T4a: an edge carries the `attached_head_digest`.
+#[must_use]
+pub fn anchored_head_of(family_key_id: &str) -> Option<Digest32> {
+    let Anchor::ObjectId(anchor) = reader_anchor() else {
+        return None;
+    };
+    (family_key_id == BAKED_GENESIS_FAMILY_KEY_ID).then_some(anchor)
 }
 
 /// **`test-anchor` builds only.** The object id [`reader_anchor`] answers:
@@ -3280,6 +3446,138 @@ where
         unreadable,
         in_force,
     })
+}
+
+/// How many distinct voices a trust root's count asks for over `live` holders
+/// (`seats` the distinct holders listed, live or not): the number the door
+/// counts a later bundle against, `ciris_verify_core::edition2::count::root_majority`
+/// (a strict majority of the live holders, with the floor of two; CC 2.6.1.11).
+#[must_use]
+pub fn root_count_needed<'a>(live: impl IntoIterator<Item = &'a str>, seats: usize) -> usize {
+    use ciris_verify_core::edition2::count::{root_majority, Count};
+    match root_majority(std::iter::empty::<&str>(), live, seats, 0) {
+        Count::Unmet { need, .. } => need,
+        Count::Counted { .. } => 0,
+    }
+}
+
+/// One successor trust-root bundle held short of its count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldSuccessor {
+    /// The bundle's object id.
+    pub object: RowId,
+    /// Its `version`.
+    pub version: u64,
+    /// The bundle it extends (`refs.prev`).
+    pub prev: RowId,
+    /// The CDE payload every voice of the bundle signs.
+    pub payload: Vec<u8>,
+    /// The identity references that signed the held voices (each voice was
+    /// checked against the keys its predecessor seats before it was kept).
+    pub voices_held: Vec<String>,
+    /// How many distinct holders of its predecessor the count asks for: the
+    /// number the door counts against, a strict majority of the predecessor's
+    /// live holders with the floor of two (CC 2.6.1.11).
+    pub voices_needed: usize,
+}
+
+/// **The successor trust-root bundles this node holds short of their
+/// count.** Each is a later bundle whose valid voices the door keeps while it
+/// waits for more (`put_genesis_bundle`); none is in force. A bundle whose
+/// predecessor is not in force here is not listed: its voices are not kept. The
+/// needed count is `ciris_verify_core::edition2::count::root_majority`'s,
+/// the one the door counts a later bundle with, over each predecessor it names
+/// (the largest when it names several). Ordered by version, then object id.
+///
+/// # Errors
+/// Storage failures.
+pub async fn held_successors<F>(dir: &F) -> Result<Vec<HeldSuccessor>, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let (_, short) = held_voices(dir).await?;
+    if short.is_empty() {
+        return Ok(Vec::new());
+    }
+    let in_force = genesis_in_force(dir).await?;
+    let mut by_object: BTreeMap<Digest32, Vec<CoseParts>> = BTreeMap::new();
+    for v in &short {
+        if let Some(p) = cose_parts(v) {
+            if let Some((oid, Some(_))) = voice_of(&p) {
+                by_object.entry(oid).or_default().push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (oid, voices) in by_object {
+        let Some(first) = voices.first() else {
+            continue;
+        };
+        let Some((_, Some(prev))) = voice_of(first) else {
+            continue;
+        };
+        let mut pred_ids = vec![prev];
+        if let Ok(names) = names_of(&first.payload) {
+            pred_ids.extend(
+                names
+                    .iter()
+                    .filter(|n| n.role == "further_prev")
+                    .map(|n| n.row.0),
+            );
+        }
+        let preds: Vec<&GenesisPlacement> = pred_ids
+            .iter()
+            .filter_map(|id| in_force.valid.iter().find(|p| p.object_id == *id))
+            .collect();
+        if preds.len() != pred_ids.len() {
+            continue;
+        }
+        let join = preds.len() > 1;
+        let mut needed = 0usize;
+        for pp in &preds {
+            let seats = pp
+                .holders
+                .iter()
+                .map(|h| h.identity_ref.as_str())
+                .collect::<BTreeSet<_>>()
+                .len();
+            let live = || {
+                pp.holders.iter().filter(|h| {
+                    !(join
+                        && pp
+                            .recovery_retired_keys
+                            .get(h.identity_ref.as_str())
+                            .is_some_and(|g| g.contains(&h.kid)))
+                })
+            };
+            let n = root_count_needed(live().map(|h| h.identity_ref.as_str()), seats);
+            needed = needed.max(n);
+        }
+        let signers: BTreeSet<String> = voices
+            .iter()
+            .filter_map(|p| {
+                p.protected
+                    .get_int(15)
+                    .and_then(|c| c.get_int(1))
+                    .and_then(Value::as_text)
+                    .map(str::to_owned)
+            })
+            .collect();
+        out.push(HeldSuccessor {
+            object: RowId(oid),
+            version: first
+                .payload
+                .get_text("version")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            prev: RowId(prev),
+            payload: first.payload_raw.clone(),
+            voices_held: signers.into_iter().collect(),
+            voices_needed: needed,
+        });
+    }
+    out.sort_by_key(|h| (h.version, h.object));
+    Ok(out)
 }
 
 // ──────────────────────────────────────────────────────────────────────────

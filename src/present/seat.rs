@@ -349,6 +349,10 @@ pub struct SeatFacts {
     pub asserted: Option<i64>,
     /// Kernel 0.6 `user_registration`: a key's own record typed `user`.
     pub user_registration: bool,
+    /// Kernel 0.7.16 `node_registration`: a key record (scope `registered`
+    /// over its key) whose identity types include `node`. A key any held
+    /// record of which says `node` or `agent` is no person.
+    pub node_registration: bool,
     /// Kernel 0.6 `resigns`: a membership resignation (no target).
     pub resigns: bool,
     /// `target_key`.
@@ -454,6 +458,7 @@ impl Default for SeatFacts {
             expires: None,
             asserted: None,
             user_registration: false,
+            node_registration: false,
             resigns: false,
             target_key: None,
             protocol_entrenched: None,
@@ -791,6 +796,7 @@ fn by_family(
                 f.agent_registration = texts_of(member(p, "identity_type"))
                     .iter()
                     .any(|t| t == "agent");
+                f.node_registration = is("node");
                 f.user_registration = row.signer == row.sub && is("user");
             }
             KeyRecordRole::KeyLaneOnly => {}
@@ -1324,6 +1330,20 @@ pub struct PersistCut<'a> {
     /// a row's own past. Always the links of a reading concluded WITHOUT links
     /// (`seat::Links::of`), never of one that had them.
     pub links: Option<&'a super::k5::seat::Links<'a, PRow>>,
+    /// Kernel 0.7.16 `held_records`: the key records the reader holds
+    /// beside a row's own past ([`is_key_record`] over every presented row).
+    /// A key's identity type is read from every record held, never from a
+    /// founding's own past alone.
+    pub held_records: &'a [&'a PRow],
+}
+
+/// A row presented as a key record: an offer of scope `registered` over a
+/// key (the shape the crate's `held_records` reads).
+#[must_use]
+pub fn is_key_record(r: &PRow) -> bool {
+    r.seat.kind == SeatKind::Offer
+        && r.seat.scope.as_deref() == Some(SCOPE_REGISTERED)
+        && matches!(r.seat.obj, Some(Obj::Key(_)))
 }
 
 impl CutSpec<PRow> for PersistCut<'_> {
@@ -1331,6 +1351,9 @@ impl CutSpec<PRow> for PersistCut<'_> {
     type Say = <SeatCut as CutSpec<PRow>>::Say;
     fn key_slot(&self, k: &Key) -> Self::Slot {
         <SeatCut as CutSpec<PRow>>::key_slot(&SeatCut, k)
+    }
+    fn held_records(&self) -> &[&PRow] {
+        self.held_records
     }
     fn on_slots(&self, r: &PRow) -> BTreeSet<Self::Slot> {
         SeatCut.on_slots(r)
@@ -1470,6 +1493,9 @@ impl super::k5::seat::SeatRow for PRow {
     }
     fn user_registration(&self) -> bool {
         self.seat.user_registration
+    }
+    fn node_registration(&self) -> bool {
+        self.seat.node_registration
     }
     fn resigns(&self) -> bool {
         self.seat.resigns

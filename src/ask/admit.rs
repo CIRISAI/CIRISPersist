@@ -857,6 +857,13 @@ where
         role,
         bytes: statement.to_vec(),
     };
+    // 63.3.0 (CC 3.4) — a row from a peer this node refuses is not taken,
+    // except a row of a room both are in and a row the node needs to read
+    // what it holds. Between the proof and the keep; the read-only form
+    // (`recheck`) never refuses what it already holds.
+    if store {
+        super::refusal_door::refuse_refused_peer(dir, &admitted).await?;
+    }
     let new = if store {
         dir.put_edition2_statement(&admitted).await?
     } else {

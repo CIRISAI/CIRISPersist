@@ -503,39 +503,61 @@ pub async fn held_and_landed(who: &Person, opener: &RowId, at: u64) -> (Vec<u8>,
     (held, landed)
 }
 
+/// Run `$body(dsn)` on a 256 MiB thread with 64 MiB tokio worker stacks.
+/// The default 2 MiB test thread overflows in debug builds where ML-DSA
+/// frames are large (macOS frames are larger still: CI v63.2.0 tag run).
+macro_rules! on_a_big_stack {
+    ($body:ident, $dsn:expr) => {{
+        let dsn: String = $dsn;
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || {
+                tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .thread_stack_size(64 << 20)
+                    .build()
+                    .expect("runtime")
+                    .block_on($body(&dsn));
+            })
+            .expect("thread")
+            .join()
+            .expect("the test body");
+    }};
+}
+
 macro_rules! both {
     ($sq:ident, $pg:ident, $body:ident) => {
-        #[tokio::test(flavor = "multi_thread")]
-        async fn $sq() {
-            $body("sqlite::memory:").await;
+        #[test]
+        fn $sq() {
+            on_a_big_stack!($body, "sqlite::memory:".to_string());
         }
 
         #[cfg(feature = "postgres")]
-        #[tokio::test(flavor = "multi_thread")]
-        async fn $pg() {
+        #[test]
+        fn $pg() {
             let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
                 eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
                 return;
             };
-            $body(&dsn).await;
+            on_a_big_stack!($body, dsn);
         }
     };
     ($sq:ident, $pg:ident, $body:ident, ignore = $why:literal) => {
         #[ignore = $why]
-        #[tokio::test(flavor = "multi_thread")]
-        async fn $sq() {
-            $body("sqlite::memory:").await;
+        #[test]
+        fn $sq() {
+            on_a_big_stack!($body, "sqlite::memory:".to_string());
         }
 
         #[cfg(feature = "postgres")]
         #[ignore = $why]
-        #[tokio::test(flavor = "multi_thread")]
-        async fn $pg() {
+        #[test]
+        fn $pg() {
             let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
                 eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
                 return;
             };
-            $body(&dsn).await;
+            on_a_big_stack!($body, dsn);
         }
     };
 }

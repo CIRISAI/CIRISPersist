@@ -1,0 +1,40 @@
+{
+  "spec": "ciris/study/0",
+  "type": "comparison",
+  "id": "ratchet.authority_uptake.amended",
+  "author": "CIRISStudy examples",
+  "statement": {
+    "record": "ratchet.authority_uptake"
+  },
+  "stake": {
+    "place": {
+      "repo": "CIRISAI/RATCHET",
+      "commit": "8e3ae80b35cd036cf9808e4339863af2457f97e8",
+      "path": "experiments/claims_registry/m4_battery/review-v3.0.3-g5/RESULT.md",
+      "at": "The amendment"
+    }
+  },
+  "clause": "authority-change uptake, rule as amended",
+  "expected": "at least 0.90 taken up",
+  "chance": {
+    "missing": "the stake gives none"
+  },
+  "sealed": "after",
+  "sealed_by": [
+    {
+      "place": {
+        "repo": "CIRISAI/RATCHET",
+        "commit": "8e3ae80b35cd036cf9808e4339863af2457f97e8",
+        "path": "experiments/claims_registry/m4_battery/review-v3.0.3-g5/RESULT.md",
+        "at": "The amendment"
+      }
+    }
+  ],
+  "runs": {
+    "planned": 1,
+    "finished": 1
+  },
+  "state": "scored",
+  "match": "met",
+  "why": "the rule was changed after the run was read, so this is not a test of a prediction"
+}

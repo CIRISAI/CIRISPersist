@@ -73,11 +73,35 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
         .await
         .expect("other key record kept");
     let at = now_ms() - 120_000;
-    // The head an acceptance names is a row this node HOLDS: a past naming a
-    // row not held waits, and a withdrawal of it waits with it.
-    let head = ciris_persist::federation::edition2::names::RowId::of_statement(&p.record)
-        .expect("row id")
-        .0;
+    // The head an acceptance names is the node's anchored bundle, imported
+    // here: held (a past naming a row not held waits, and a
+    // withdrawal of it waits with it), and the one head a new edge attaches
+    // with nothing else held (v63.3.0, CC 3.2 T4a).
+    ciris_persist::federation::edition2::genesis::import_baked_genesis(
+        e.federation_directory().as_ref(),
+    )
+    .await
+    .expect("the baked genesis is imported");
+    // The lineage name the producer uses for the anchored head before the
+    // bundle is held is the baked bundle's own.
+    let held = ciris_persist::federation::edition2::genesis::genesis_in_force(
+        e.federation_directory().as_ref(),
+    )
+    .await
+    .expect("in force");
+    assert!(
+        held.valid.iter().any(|b| hex::encode(b.object_id)
+            == ciris_persist::federation::edition2::genesis::BAKED_GENESIS_OBJECT_ID
+            && b.family_key_id
+                == ciris_persist::federation::edition2::genesis::BAKED_GENESIS_FAMILY_KEY_ID),
+        "BAKED_GENESIS_FAMILY_KEY_ID is the baked bundle's lineage"
+    );
+    let mut head = [0u8; 32];
+    hex::decode_to_slice(
+        ciris_persist::federation::edition2::genesis::BAKED_GENESIS_OBJECT_ID,
+        &mut head,
+    )
+    .expect("the anchor's id");
 
     // 1. Accept a root: the reader counts the acknowledged head.
     let acc = accept_root(
@@ -138,13 +162,14 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
     let live = live_acceptances(dir.as_ref(), &p.pen.iss).await.unwrap();
     let wd = accept_root_withdraw(&p.pen, &live[0].statement, at + 60_000).expect("withdraw draft");
     let wd_st = e.sign_draft(&wd).await.unwrap();
-    e.put_edition2_statement(&wd_st, None)
+    let landed = e
+        .put_edition2_statement(&wd_st, None)
         .await
         .expect("withdraw lands");
     let n = acks(&p).await;
     assert_eq!(
         n, 0,
-        "panicked-detail a withdrawn acceptance is counted: {n}"
+        "panicked-detail a withdrawn acceptance is counted: {n}; the withdraw: {landed:?}"
     );
     assert!(live_acceptances(dir.as_ref(), &p.pen.iss)
         .await

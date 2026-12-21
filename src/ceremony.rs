@@ -78,7 +78,7 @@ use crate::federation::{malformed_row, Error};
 
 pub use crate::federation::edition2::emit::Draft;
 pub use crate::federation::edition2::genesis::{
-    bundle_payload, Anchor, BundleTerms, GenesisPlacement,
+    bundle_payload, Anchor, BundleTerms, CharterSuites, GenesisPlacement, GenesisSuites,
 };
 pub use crate::federation::edition2::halt::{InvocationRow, InvocationTerms, InvokeKind};
 pub use crate::federation::edition2::occurrence::BindTransport;

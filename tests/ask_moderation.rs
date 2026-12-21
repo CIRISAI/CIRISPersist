@@ -13,12 +13,11 @@
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::moderation::{
-    act_standing, content_class_flag, content_class_flags, lifted_item_view, lone_act_in_force,
-    members_action_tombstone, members_count, members_vote, members_window_step, moderation_ballot,
-    objection_raised, peer_readmission, peer_refusal, peer_refusal_update, quarantine_release,
-    quarantine_withhold, refused_peers, report_state, slashing_verdict, view_consent, window_held,
-    window_landing, Flag, Landing, PeerRefusal, RoomAct, Standing, WindowAt, WindowStep,
-    MEMBERS_ACTION_BASIS,
+    act_standing, content_class_flag, content_class_flags, item_view, lifted_item_view,
+    lone_act_in_force, members_action_tombstone, members_count, members_vote, members_window_step,
+    moderation_ballot, objection_raised, quarantine_release, quarantine_withhold, refused_peers,
+    report_state, slashing_verdict, view_consent, window_held, window_landing, Flag, ItemView,
+    Landing, RoomAct, Standing, WindowAt, WindowStep, MEMBERS_ACTION_BASIS,
 };
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, counted_removal, found_room, further_voice, Change,
@@ -418,6 +417,35 @@ async fn postgres_flags_name_their_item_and_the_crate_reads_the_moderator() {
 
 // ------------------------------------------------------------ peer refusal
 
+/// A legacy `config:admission:v1` row stating a `refused_peers` set. No
+/// producer writes one since 63.3.0 (CC 3.4); nodes still hold them, and the
+/// set is read while its row is in force.
+fn legacy_refusal(
+    pen: &Pen,
+    node: &str,
+    refused: &BTreeSet<String>,
+    replaces: Option<&[u8]>,
+    asserted_at_ms: u64,
+) -> Draft {
+    let value = sorted_map(vec![(
+        Value::Text("refused_peers".into()),
+        Value::Array(refused.iter().map(|p| Value::Text(p.clone())).collect()),
+    )]);
+    ciris_persist::ask::produce::config_set(
+        pen,
+        &ciris_persist::ask::produce::ConfigSet {
+            node,
+            key: "admission",
+            value: &value,
+            scope: ciris_persist::ask::produce::ClaimScope::SelfCollective,
+            head: None,
+            replaces,
+            asserted_at_ms,
+        },
+    )
+    .unwrap()
+}
+
 async fn refusal_body(dsn: &str) {
     let ps = people(dsn, 3).await;
     let (n, b, c) = (&ps[0], &ps[1], &ps[2]);
@@ -434,47 +462,14 @@ async fn refusal_body(dsn: &str) {
 
     // The node refuses b and c: its own `config:admission` row at self.
     let both = set(&[b, c]);
-    let first = sign(
-        n,
-        &peer_refusal(
-            &n.pen,
-            &PeerRefusal {
-                node: &n.pen.iss,
-                refused: &both,
-                head: None,
-                asserted_at_ms: 1000,
-            },
-        )
-        .unwrap(),
-    )
-    .await;
+    let first = sign(n, &legacy_refusal(&n.pen, &n.pen.iss, &both, None, 1000)).await;
     put(e, &first).await;
     assert_eq!(refused_peers(dir.as_ref(), &n.pen.iss).await.unwrap(), both);
 
-    // An owner-less node's row naming a head is refused by the producer
-    // (the node's own row names none).
-    assert!(peer_refusal(
-        &n.pen,
-        &PeerRefusal {
-            node: &n.pen.iss,
-            refused: &both,
-            head: Some(&fresh()),
-            asserted_at_ms: 1000,
-        },
-    )
-    .is_err());
-
-    // Re-admitting b supersedes the row with the set without b.
-    let r = PeerRefusal {
-        node: &n.pen.iss,
-        refused: &both,
-        head: None,
-        asserted_at_ms: 2000,
-    };
-    assert!(peer_readmission(&n.pen, &r, "nobody", &first).is_err());
+    // A superseding row with the set without b: b is no longer refused.
     let second = sign(
         n,
-        &peer_readmission(&n.pen, &r, &b.pen.iss, &first).unwrap(),
+        &legacy_refusal(&n.pen, &n.pen.iss, &set(&[c]), Some(&first), 2000),
     )
     .await;
     put(e, &second).await;
@@ -483,21 +478,10 @@ async fn refusal_body(dsn: &str) {
         set(&[c])
     );
 
-    // A change states the whole new set.
-    let none = BTreeSet::new();
+    // An empty set: nobody is refused.
     let third = sign(
         n,
-        &peer_refusal_update(
-            &n.pen,
-            &PeerRefusal {
-                node: &n.pen.iss,
-                refused: &none,
-                head: None,
-                asserted_at_ms: 3000,
-            },
-            &second,
-        )
-        .unwrap(),
+        &legacy_refusal(&n.pen, &n.pen.iss, &BTreeSet::new(), Some(&second), 3000),
     )
     .await;
     put(e, &third).await;
@@ -2015,6 +1999,10 @@ struct Read {
     vote: Vote,
     contested: bool,
     tombstone: Result<bool, AskError>,
+    /// `item_view` for the reporter, who holds no consent.
+    reporter_sees: ItemView,
+    /// `item_view` for person 3, whose own `view_consent` names the item.
+    consenter_sees: ItemView,
 }
 
 /// A report in a room of five whose window the steps run (persons 1..=4 are
@@ -2134,6 +2122,39 @@ async fn scenario(dsn: &str, steps: &[Step<'_>]) -> Read {
     )
     .await
     .expect("state");
+    let d = &ps[3];
+    let consent = sign(
+        d,
+        &view_consent(
+            &d.pen,
+            &act(&group, &head, u64::try_from(now).unwrap()),
+            "reported",
+            &item.0,
+        )
+        .unwrap(),
+    )
+    .await;
+    put(&a.engine, &consent).await;
+    let sees = |who: String| {
+        let (dir, gid, proposal, item) = (dir.clone(), gid, proposal, item);
+        async move {
+            item_view(
+                dir.as_ref(),
+                &gid,
+                &proposal,
+                &item,
+                &who,
+                "reported",
+                None,
+                later.timestamp_millis(),
+            )
+            .await
+            .expect("item_view")
+        }
+    };
+    let reporter_sees = sees(c.pen.iss.clone()).await;
+    let consenter_sees = sees(d.pen.iss.clone()).await;
+    assert_eq!(reporter_sees.state, state, "item_view reads report_state");
     let sha = hex::encode(fresh());
     let tombstone =
         members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
@@ -2144,6 +2165,8 @@ async fn scenario(dsn: &str, steps: &[Step<'_>]) -> Read {
         vote: count.vote,
         contested: count.contested,
         tombstone,
+        reporter_sees,
+        consenter_sees,
     }
 }
 
@@ -2194,6 +2217,14 @@ async fn recount_body(dsn: &str) {
     )
     .await;
     assert_eq!(r.state, ReportState::Gated, "(a) the against count carried");
+    // CIRISServer#911: gated, the reporter is held back; the member whose own
+    // consent names the item is shown it by choice.
+    assert_eq!(r.reporter_sees.viewer, Viewer::Held, "(a) no consent");
+    assert_eq!(
+        r.consenter_sees.viewer,
+        Viewer::ShownByChoice,
+        "(a) own consent"
+    );
     assert!(
         matches!(r.tombstone, Err(AskError::Undecided { .. })),
         "(a) {:?}",
@@ -2219,6 +2250,12 @@ async fn recount_body(dsn: &str) {
     ] {
         let r = scenario(dsn, &steps).await;
         assert_eq!(r.state, ReportState::Removed, "(b) {name}");
+        assert_eq!(r.reporter_sees.viewer, Viewer::Held, "(b) {name}");
+        assert_eq!(
+            r.consenter_sees.viewer,
+            Viewer::Held,
+            "(b) {name}: a consent opens no removed item"
+        );
         assert!(r.tombstone.expect("(b) tombstone written"), "(b) {name}");
     }
     // (c) a landed keep: kept, no tombstone
@@ -2232,6 +2269,11 @@ async fn recount_body(dsn: &str) {
     )
     .await;
     assert_eq!(r.state, ReportState::Keep, "(c)");
+    assert_eq!(
+        r.reporter_sees.viewer,
+        Viewer::Shown,
+        "(c) kept: plain view"
+    );
     assert!(
         matches!(r.tombstone, Err(AskError::Undecided { .. })),
         "(c)"
