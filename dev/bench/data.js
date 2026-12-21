@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797306828140,
+  "lastUpdate": 1797873090949,
   "repoUrl": "https://github.com/CIRISAI/CIRISPersist",
   "entries": {
     "ciris-persist criterion benchmarks": [
@@ -103728,6 +103728,328 @@ window.BENCHMARK_DATA = {
           {
             "name": "projection_for/publish_sweep",
             "value": 172,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "projection_for/self_live",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "projection_for/unrecognized_scope",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Eric",
+            "username": "emooreatx",
+            "email": "mooreericnyc@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "ae1cb37e7545f8265ecf7449f6ae44de358df11c",
+          "message": "63.3: Kernel 0.8.3, Verify 25.2.0, trust-root suites, study records, Server's accord and moderation reads (#1354)\n\nMerged on green (35 checks). Not tagged: 63.3.0 is tagged separately.",
+          "timestamp": "2026-12-21T15:07:00Z",
+          "url": "https://github.com/CIRISAI/CIRISPersist/commit/ae1cb37e7545f8265ecf7449f6ae44de358df11c"
+        },
+        "date": 1797873088860,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "calibration/splitmix64_10m",
+            "value": 29889434,
+            "range": "± 613804",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "calibration/dram_random_walk_500k",
+            "value": 2194577,
+            "range": "± 55707",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_python/small",
+            "value": 5,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_python/typical",
+            "value": 25,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_python/large",
+            "value": 137,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sign_256_bytes",
+            "value": 448,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sign_1024_bytes",
+            "value": 502,
+            "range": "± 24",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sign_16384_bytes",
+            "value": 1580,
+            "range": "± 45",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "decompose/1",
+            "value": 5,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "decompose/6",
+            "value": 73,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "decompose/16",
+            "value": 225,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "decompose/64",
+            "value": 1088,
+            "range": "± 21",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "dedup_key_per_row",
+            "value": 8,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "engine_cold_start/sqlite_open_and_migrate",
+            "value": 1135549,
+            "range": "± 42754",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/list_trace_summaries/1000",
+            "value": 2487744,
+            "range": "± 175000",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/aggregate_llm_costs/1000",
+            "value": 474455,
+            "range": "± 8805",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/cross_agent_divergence/1000",
+            "value": 776660,
+            "range": "± 54885",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/list_trace_summaries/10000",
+            "value": 6280603,
+            "range": "± 815396",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/aggregate_llm_costs/10000",
+            "value": 1911614,
+            "range": "± 178361",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/cross_agent_divergence/10000",
+            "value": 4197482,
+            "range": "± 405090",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/list_trace_summaries/25000",
+            "value": 12027933,
+            "range": "± 671437",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/aggregate_llm_costs/25000",
+            "value": 4654896,
+            "range": "± 293236",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/cross_agent_divergence/25000",
+            "value": 14228109,
+            "range": "± 537918",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/door_exact_dimension/1000",
+            "value": 178007,
+            "range": "± 9041",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v62_exact_dimension/1000",
+            "value": 68956,
+            "range": "± 1421",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v61_4_1_exact_dimension/1000",
+            "value": 115729,
+            "range": "± 1245",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/door_dimension_prefix/1000",
+            "value": 285419,
+            "range": "± 14153",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v62_dimension_prefix/1000",
+            "value": 98425,
+            "range": "± 3172",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v61_4_1_dimension_prefix/1000",
+            "value": 573594,
+            "range": "± 16132",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/door_exact_dimension/16000",
+            "value": 308889,
+            "range": "± 4544",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v62_exact_dimension/16000",
+            "value": 119963,
+            "range": "± 3621",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v61_4_1_exact_dimension/16000",
+            "value": 215935,
+            "range": "± 11681",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/door_dimension_prefix/16000",
+            "value": 1507020,
+            "range": "± 22715",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v62_dimension_prefix/16000",
+            "value": 1119146,
+            "range": "± 39463",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v61_4_1_dimension_prefix/16000",
+            "value": 1914016,
+            "range": "± 73084",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/door_exact_dimension/100000",
+            "value": 323757,
+            "range": "± 10136",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v62_exact_dimension/100000",
+            "value": 119671,
+            "range": "± 2706",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v61_4_1_exact_dimension/100000",
+            "value": 206409,
+            "range": "± 2339",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/door_dimension_prefix/100000",
+            "value": 8344312,
+            "range": "± 406006",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v62_dimension_prefix/100000",
+            "value": 7844126,
+            "range": "± 291808",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v61_4_1_dimension_prefix/100000",
+            "value": 9379128,
+            "range": "± 124203",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "secrets_encrypt/64",
+            "value": 6,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "secrets_encrypt/1024",
+            "value": 10,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "secrets_encrypt/16384",
+            "value": 60,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "secrets_decrypt/64",
+            "value": 6,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "secrets_decrypt/1024",
+            "value": 9,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "secrets_decrypt/16384",
+            "value": 55,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "projection_for/publish_sweep",
+            "value": 122,
             "range": "± 1",
             "unit": "ns/iter"
           },
