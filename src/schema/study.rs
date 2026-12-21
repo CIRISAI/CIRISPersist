@@ -5,18 +5,23 @@
 //! `study:use`; type `scores`, dimension the family with `:v1`) says that its
 //! signer ran the Study format's checks on one record and they held (+1) or
 //! did not (-1). The record is an unsigned blob, hashed as its stored bytes
-//! with SHA-256. This module checks both halves:
+//! with SHA-256. This module checks both halves, and they are not alike (CC
+//! on 3.1.12, 2026-12-20, after CC 3.1.11):
 //!
-//! - [`check_record`]: the blob is one JSON record that the vendored schema
-//!   ([`STUDY_0_PIN`]) takes, and that breaks none of the record's own rules
-//!   (`format/study.py`'s, by their names, and the rules the six additions
-//!   bring). Rules that read other records (what a `rests_on` names, a record
-//!   resting on itself, one rule scored twice) are a reader's, never the
-//!   door's: the door holds one record.
-//! - [`check_row`]: the row's payload names that blob as the entry asks: its
-//!   `spec`, its `record` (the record's id, at most 128 bytes), its
-//!   `evidence_refs` led by the blob's digest, a score of +1 or -1, and a
-//!   family that is the record's type.
+//! - [`check_row`]: the row's OWN members, which refuse the row: a study
+//!   family's `:v1`, a score of +1 or -1, `spec`, `record` (at most 128
+//!   bytes), and `evidence_refs` led by a `[-16, digest]`. The blob is not
+//!   read: a study row never waits for it.
+//! - [`check_record`] and [`check_blob`]: a held blob is one JSON record that
+//!   the vendored schema ([`STUDY_0_PIN`]) takes, that breaks none of the
+//!   record's own rules (`format/study.py`'s, by their names, and the rules
+//!   the six additions bring), and that is the blob its row names (digest,
+//!   type, id). A REPORT beside the row, never a refusal of it and never a
+//!   reason to store nothing: a -1 row says its signer found the checks did
+//!   not hold, and the format is a draft, so two nodes on two versions of it
+//!   must still take the same row. Rules that read other records (what a
+//!   `rests_on` names, a record resting on itself, one rule scored twice)
+//!   are a reader's.
 //!
 //! **The vendored schema.** `study_0.schema.json` is CIRISStudy's
 //! `format/study.schema.json` at 77074cf with the six additions of
@@ -361,18 +366,33 @@ fn names_a_statement(r: &Json) -> BTreeSet<&'static str> {
     bad
 }
 
-/// **Check a study row's payload against its blob** (CC 3.1.12 draft):
-/// `dimension` is a study family's `:v1`, the record's type; `score` is +1 or
-/// -1 (fixed six); `spec` and `record` are the blob's; `evidence_refs` is led
-/// by `[-16, sha256(blob)]`. The blob is checked by [`check_record`].
+/// A study row's own members, as [`check_row`] read them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StudyRow {
+    /// The family (`study:statement`, ...).
+    pub family: &'static str,
+    /// The record type the family carries.
+    pub record_type: StudyType,
+    /// `record`: the record's id.
+    pub record: String,
+    /// The digest `evidence_refs` leads with: the record blob's.
+    pub blob: [u8; 32],
+    /// `score`, fixed six: +1 000 000 or -1 000 000.
+    pub score: i64,
+}
+
+/// **Check a study row's own members** (CC 3.1.12 draft): `dimension` is a
+/// study family's `:v1`; `score` is +1 or -1 (fixed six); `spec` is
+/// [`STUDY_SPEC`]; `record` is text of at most 128 bytes; `evidence_refs`
+/// is led by a `[-16, digest]`. These are the row's own members, so a row
+/// that breaks one is refused. Nothing here reads the blob: a study row
+/// never waits for it, and its content is no reason to refuse the row (CC
+/// on 3.1.12, 2026-12-20; CC 3.1.11).
 ///
 /// # Errors
-/// [`StudyRefusal`].
-pub fn check_row(
-    dimension: &str,
-    payload: &Value,
-    blob: &[u8],
-) -> Result<StudyRecord, StudyRefusal> {
+/// [`STUDY_ROW_FAMILY`], [`STUDY_ROW_SCORE`], [`STUDY_ROW_RECORD`] or
+/// [`STUDY_ROW_EVIDENCE`].
+pub fn check_row(dimension: &str, payload: &Value) -> Result<StudyRow, StudyRefusal> {
     let family = dimension
         .strip_suffix(":v1")
         .and_then(|f| STUDY_FAMILIES.iter().find(|(x, _)| *x == f))
@@ -387,41 +407,78 @@ pub fn check_row(
         Some(Value::Nint(n)) => i64::try_from(*n).ok().map(|n| -1 - n),
         _ => None,
     };
-    if !matches!(score, Some(x) if x == SCORE_HELD || x == -SCORE_HELD) {
-        return Err(refuse(STUDY_ROW_SCORE, format!("{score:?}")));
-    }
-    let rec = check_record(blob)?;
-    if StudyType::of(family.1) != Some(rec.kind) {
-        return Err(refuse(
-            STUDY_ROW_FAMILY,
-            format!("{} carries a {:?} record", family.0, rec.kind),
-        ));
-    }
+    let score = match score {
+        Some(x) if x == SCORE_HELD || x == -SCORE_HELD => x,
+        other => return Err(refuse(STUDY_ROW_SCORE, format!("{other:?}"))),
+    };
     let text = |k: &str| payload.get_text(k).and_then(Value::as_text);
     if text("spec") != Some(STUDY_SPEC) {
         return Err(refuse(STUDY_ROW_RECORD, "spec"));
     }
-    match text("record") {
-        Some(id) if id.len() <= MAX_RECORD_ID_BYTES && id == rec.id => {}
+    let record = match text("record") {
+        Some(id) if !id.is_empty() && id.len() <= MAX_RECORD_ID_BYTES => id.to_owned(),
         other => return Err(refuse(STUDY_ROW_RECORD, format!("record {other:?}"))),
-    }
+    };
     let first = payload
         .get_text("evidence_refs")
         .and_then(Value::as_array)
         .and_then(|a| a.first())
         .and_then(Value::as_array);
-    match first {
-        Some([alg, d])
-            if alg.as_i64() == Some(-16) && d.as_bytes() == Some(rec.digest.as_slice()) => {}
+    let blob = match first {
+        Some([alg, d]) if alg.as_i64() == Some(-16) => d
+            .as_bytes()
+            .and_then(|b| <[u8; 32]>::try_from(b).ok())
+            .ok_or_else(|| refuse(STUDY_ROW_EVIDENCE, "the lead digest is not 32 bytes"))?,
         _ => {
             return Err(refuse(
                 STUDY_ROW_EVIDENCE,
-                format!(
-                    "evidence_refs is not led by [-16, {}]",
-                    hex::encode(rec.digest)
-                ),
+                "evidence_refs is not led by [-16, digest]",
             ))
         }
+    };
+    let record_type = StudyType::of(family.1).unwrap_or(StudyType::Statement);
+    Ok(StudyRow {
+        family: family.0,
+        record_type,
+        record,
+        blob,
+        score,
+    })
+}
+
+/// The blob held is not the one its row names: its digest, its type or its
+/// id differ from the row's.
+pub const STUDY_BLOB_NOT_THE_ROWS: &str = "study_blob_not_the_rows";
+
+/// **Check a held blob against its row**: [`check_record`], then that the
+/// blob is the row's (its digest is the one `evidence_refs` leads with, its
+/// type the family's, its id the row's `record`). A REPORT beside the row,
+/// never a refusal of it: a -1 row over a record that fails is a valid row,
+/// and a +1 row over one is worth reporting (CC on 3.1.12, 2026-12-20).
+///
+/// # Errors
+/// The finding: [`STUDY_RECORD_NOT_JSON`], [`STUDY_RECORD_SCHEMA`],
+/// [`STUDY_RECORD_FAILS`] or [`STUDY_BLOB_NOT_THE_ROWS`].
+pub fn check_blob(row: &StudyRow, blob: &[u8]) -> Result<StudyRecord, StudyRefusal> {
+    let digest: [u8; 32] = Sha256::digest(blob).into();
+    if digest != row.blob {
+        return Err(refuse(
+            STUDY_BLOB_NOT_THE_ROWS,
+            format!("the blob hashes to {}", hex::encode(digest)),
+        ));
+    }
+    let rec = check_record(blob)?;
+    if rec.kind != row.record_type {
+        return Err(refuse(
+            STUDY_BLOB_NOT_THE_ROWS,
+            format!("{} carries a {:?} record", row.family, rec.kind),
+        ));
+    }
+    if rec.id != row.record {
+        return Err(refuse(
+            STUDY_BLOB_NOT_THE_ROWS,
+            format!("the record's id is {:?}", rec.id),
+        ));
     }
     Ok(rec)
 }
@@ -579,34 +636,64 @@ mod tests {
     }
 
     #[test]
-    fn a_row_names_its_blob() {
+    fn a_row_is_checked_by_its_own_members() {
         let rec = proof();
         let blob = bytes(&rec);
         let d: [u8; 32] = Sha256::digest(&blob).into();
-        assert!(check_row("study:statement:v1", &payload(&rec, SCORE_HELD, d), &blob).is_ok());
-        assert!(check_row("study:statement:v1", &payload(&rec, -SCORE_HELD, d), &blob).is_ok());
-        let r = |dim: &str, p: &Value| check_row(dim, p, &blob).unwrap_err().reason;
+        let row = check_row("study:statement:v1", &payload(&rec, SCORE_HELD, d)).expect("row");
         assert_eq!(
-            r("study:link:v1", &payload(&rec, SCORE_HELD, d)),
+            (row.record.as_str(), row.blob, row.score),
+            ("a.proof", d, SCORE_HELD)
+        );
+        assert!(check_row("study:statement:v1", &payload(&rec, -SCORE_HELD, d)).is_ok());
+        // The row's own members are checked without the blob: any digest leads.
+        assert!(check_row("study:statement:v1", &payload(&rec, SCORE_HELD, [7; 32])).is_ok());
+        let r = |dim: &str, p: &Value| check_row(dim, p).unwrap_err().reason;
+        assert_eq!(
+            r("chat:general:v1", &payload(&rec, SCORE_HELD, d)),
             STUDY_ROW_FAMILY
         );
         assert_eq!(
-            r("chat:general:v1", &payload(&rec, SCORE_HELD, d)),
+            r("study:statement:v2", &payload(&rec, SCORE_HELD, d)),
             STUDY_ROW_FAMILY
         );
         assert_eq!(
             r("study:statement:v1", &payload(&rec, 500_000, d)),
             STUDY_ROW_SCORE
         );
+        let mut long = rec.clone();
+        long["id"] = json!("a".repeat(MAX_RECORD_ID_BYTES + 1));
         assert_eq!(
-            r("study:statement:v1", &payload(&rec, SCORE_HELD, [7; 32])),
-            STUDY_ROW_EVIDENCE
-        );
-        let mut other = rec.clone();
-        other["id"] = json!("another.id");
-        assert_eq!(
-            r("study:statement:v1", &payload(&other, SCORE_HELD, d)),
+            r("study:statement:v1", &payload(&long, SCORE_HELD, d)),
             STUDY_ROW_RECORD
         );
+    }
+
+    #[test]
+    fn a_held_blob_is_reported_against_its_row() {
+        let rec = proof();
+        let blob = bytes(&rec);
+        let d: [u8; 32] = Sha256::digest(&blob).into();
+        let row = check_row("study:statement:v1", &payload(&rec, SCORE_HELD, d)).expect("row");
+        assert!(check_blob(&row, &blob).is_ok());
+        let f = |row: &StudyRow, b: &[u8]| check_blob(row, b).unwrap_err().reason;
+        // Another blob than the one the row names.
+        assert_eq!(f(&row, b"{}"), STUDY_BLOB_NOT_THE_ROWS);
+        // The row's blob, under the wrong family or id.
+        let as_link = check_row("study:link:v1", &payload(&rec, SCORE_HELD, d)).expect("row");
+        assert_eq!(f(&as_link, &blob), STUDY_BLOB_NOT_THE_ROWS);
+        let mut other = rec.clone();
+        other["id"] = json!("another.id");
+        let wrong_id =
+            check_row("study:statement:v1", &payload(&other, SCORE_HELD, d)).expect("row");
+        assert_eq!(f(&wrong_id, &blob), STUDY_BLOB_NOT_THE_ROWS);
+        // A blob that is the row's and fails the format: a finding, at -1 too.
+        let mut bad = rec.clone();
+        bad.as_object_mut().unwrap().remove("wrong_if");
+        let bb = bytes(&bad);
+        let bd: [u8; 32] = Sha256::digest(&bb).into();
+        let row = check_row("study:statement:v1", &payload(&bad, -SCORE_HELD, bd))
+            .expect("the row stands");
+        assert_eq!(f(&row, &bb), STUDY_RECORD_FAILS);
     }
 }

@@ -30,18 +30,21 @@ room with node keys founds it with a person's key instead.
 - **Study records** (`schema::study`; CIRISStudy's `ciris/study/0`, for
   the four families of the draft entry CC 3.1.12: `study:statement`,
   `study:comparison`, `study:link`, `study:use`).
-  - `check_record(blob)`: the blob is one JSON record that the vendored
-    schema takes (`src/schema/study_0.schema.json`: CIRISStudy's schema at
-    77074cff with the six additions of CIRISHolon#513: an owed test,
-    `decided_by`, the `replay` ground role, the `sealed_by` form, the
-    `replaces` relation and `paper`), and that breaks none of its own rules
-    (Study's checker's, by name, and the additions'). Refusals:
-    `study_record_not_json`, `study_record_schema`, `study_record_fails`.
-  - `check_row(dimension, payload, blob)`: a study row names its blob: a
-    score of +1 or -1, the blob's `spec` and `record` (at most 128 bytes),
-    `evidence_refs` led by `[-16, sha256(blob)]`, and a family that is the
-    record's type. Refusals: `study_row_family`, `study_row_score`,
-    `study_row_record`, `study_row_evidence`.
+  - `check_row(dimension, payload)`: the row's own members, which refuse
+    the row: a study family's `:v1`, a score of +1 or -1, `spec`, `record`
+    (at most 128 bytes), and `evidence_refs` led by a `[-16, digest]`.
+    Refusals: `study_row_family`, `study_row_score`, `study_row_record`,
+    `study_row_evidence`. The blob is not read, so a study row never waits
+    for it.
+  - `check_blob(row, blob)` and `check_record(blob)`: a held blob is one
+    JSON record that the vendored schema takes
+    (`src/schema/study_0.schema.json`: CIRISStudy's schema at 77074cff with
+    the six additions of CIRISHolon#513: an owed test, `decided_by`, the
+    `replay` ground role, the `sealed_by` form, the `replaces` relation and
+    `paper`), that breaks none of its own rules (Study's checker's, by name,
+    and the additions'), and that is the blob its row names. A report beside
+    the row, never a refusal of it (CC on 3.1.12): `study_record_not_json`,
+    `study_record_schema`, `study_record_fails`, `study_blob_not_the_rows`.
   - Every one of 14,801 real records (CIRISStudy's examples and fields,
     CIRISHolon's forward store) is taken. Twenty are vendored in
     `tests/vectors/study`.
