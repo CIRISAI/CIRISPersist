@@ -13,11 +13,11 @@
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::moderation::{
-    act_standing, content_class_flag, content_class_flags, lifted_item_view, lone_act_in_force,
-    members_action_tombstone, members_count, members_vote, members_window_step, moderation_ballot,
-    objection_raised, quarantine_release, quarantine_withhold, refused_peers, report_state,
-    slashing_verdict, view_consent, window_held, window_landing, Flag, Landing, RoomAct, Standing,
-    WindowAt, WindowStep, MEMBERS_ACTION_BASIS,
+    act_standing, content_class_flag, content_class_flags, item_view, lifted_item_view,
+    lone_act_in_force, members_action_tombstone, members_count, members_vote, members_window_step,
+    moderation_ballot, objection_raised, quarantine_release, quarantine_withhold, refused_peers,
+    report_state, slashing_verdict, view_consent, window_held, window_landing, Flag, ItemView,
+    Landing, RoomAct, Standing, WindowAt, WindowStep, MEMBERS_ACTION_BASIS,
 };
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, counted_removal, found_room, further_voice, Change,
@@ -1999,6 +1999,10 @@ struct Read {
     vote: Vote,
     contested: bool,
     tombstone: Result<bool, AskError>,
+    /// `item_view` for the reporter, who holds no consent.
+    reporter_sees: ItemView,
+    /// `item_view` for person 3, whose own `view_consent` names the item.
+    consenter_sees: ItemView,
 }
 
 /// A report in a room of five whose window the steps run (persons 1..=4 are
@@ -2118,6 +2122,39 @@ async fn scenario(dsn: &str, steps: &[Step<'_>]) -> Read {
     )
     .await
     .expect("state");
+    let d = &ps[3];
+    let consent = sign(
+        d,
+        &view_consent(
+            &d.pen,
+            &act(&group, &head, u64::try_from(now).unwrap()),
+            "reported",
+            &item.0,
+        )
+        .unwrap(),
+    )
+    .await;
+    put(&a.engine, &consent).await;
+    let sees = |who: String| {
+        let (dir, gid, proposal, item) = (dir.clone(), gid, proposal, item);
+        async move {
+            item_view(
+                dir.as_ref(),
+                &gid,
+                &proposal,
+                &item,
+                &who,
+                "reported",
+                None,
+                later.timestamp_millis(),
+            )
+            .await
+            .expect("item_view")
+        }
+    };
+    let reporter_sees = sees(c.pen.iss.clone()).await;
+    let consenter_sees = sees(d.pen.iss.clone()).await;
+    assert_eq!(reporter_sees.state, state, "item_view reads report_state");
     let sha = hex::encode(fresh());
     let tombstone =
         members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
@@ -2128,6 +2165,8 @@ async fn scenario(dsn: &str, steps: &[Step<'_>]) -> Read {
         vote: count.vote,
         contested: count.contested,
         tombstone,
+        reporter_sees,
+        consenter_sees,
     }
 }
 
@@ -2178,6 +2217,14 @@ async fn recount_body(dsn: &str) {
     )
     .await;
     assert_eq!(r.state, ReportState::Gated, "(a) the against count carried");
+    // CIRISServer#911: gated, the reporter is held back; the member whose own
+    // consent names the item is shown it by choice.
+    assert_eq!(r.reporter_sees.viewer, Viewer::Held, "(a) no consent");
+    assert_eq!(
+        r.consenter_sees.viewer,
+        Viewer::ShownByChoice,
+        "(a) own consent"
+    );
     assert!(
         matches!(r.tombstone, Err(AskError::Undecided { .. })),
         "(a) {:?}",
@@ -2203,6 +2250,12 @@ async fn recount_body(dsn: &str) {
     ] {
         let r = scenario(dsn, &steps).await;
         assert_eq!(r.state, ReportState::Removed, "(b) {name}");
+        assert_eq!(r.reporter_sees.viewer, Viewer::Held, "(b) {name}");
+        assert_eq!(
+            r.consenter_sees.viewer,
+            Viewer::Held,
+            "(b) {name}: a consent opens no removed item"
+        );
         assert!(r.tombstone.expect("(b) tombstone written"), "(b) {name}");
     }
     // (c) a landed keep: kept, no tombstone
@@ -2216,6 +2269,11 @@ async fn recount_body(dsn: &str) {
     )
     .await;
     assert_eq!(r.state, ReportState::Keep, "(c)");
+    assert_eq!(
+        r.reporter_sees.viewer,
+        Viewer::Shown,
+        "(c) kept: plain view"
+    );
     assert!(
         matches!(r.tombstone, Err(AskError::Undecided { .. })),
         "(c)"

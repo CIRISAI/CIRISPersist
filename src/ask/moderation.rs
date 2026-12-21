@@ -2064,6 +2064,164 @@ where
     if act_standing(dir, room, act, now_ms).await?.standing != Standing::Lifted {
         return Ok(None);
     }
+    let spec = policy_window(FAMILY_ACTION)?;
+    let state = kreport_state(
+        &spec,
+        &Readings {
+            opened: None,
+            keep: false,
+            withhold: false,
+            lifted: true,
+            taken_down: false,
+            vote: Vote::None,
+        },
+        now_ms,
+    );
+    view_of(dir, room, item, viewer, class, state)
+        .await
+        .map(Some)
+}
+
+/// What a reader is shown of a reported item, with the state that decides
+/// it (CIRISServer#911).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemView {
+    /// The report's state ([`report_state`]).
+    pub state: ReportState,
+    /// What the reader is shown (the Kernel's `moderation::held_for`).
+    pub viewer: Viewer,
+}
+
+/// **WHAT A READER IS SHOWN OF A REPORTED ITEM** (CC 4.5.13; CIRISServer#911):
+/// the report's state ([`report_state`] of `report`, the `content_class`
+/// flag raised on `item`, with the members' lift of `lifted_act` when the
+/// caller names one), then the Kernel's `moderation::held_for` for `viewer`:
+/// Shown while the report is open or kept, Held when it was removed or taken
+/// down, and, when it is gated, Held unless the viewer's OWN live
+/// `view_consent` of `class` naming the item is held (ShownByChoice). Only a
+/// gated item reads the viewer's consents, so only a gated item can wait on
+/// the viewer's device list.
+///
+/// # Errors
+/// As [`report_state`]; [`AskError::Waiting`] naming `item` when it is not
+/// held in the room, or the viewer's rows a gated view waits on.
+#[allow(clippy::too_many_arguments)]
+pub async fn item_view<D>(
+    dir: &D,
+    room: &GroupId32,
+    report: &RowId,
+    item: &RowId,
+    viewer: &Key,
+    class: &str,
+    lifted_act: Option<&RowId>,
+    now_ms: i64,
+) -> Result<ItemView, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let state = report_state(dir, room, report, lifted_act, now_ms).await?;
+    let viewer = view_of(dir, room, item, viewer, class, state).await?;
+    Ok(ItemView { state, viewer })
+}
+
+/// What the Kernel's `moderation::held_for` gives `viewer` of `item` in
+/// `state`. Only a `Gated` item is read against consents, so only then are
+/// the viewer's consents gathered (and only then can the view wait on the
+/// viewer's device list); otherwise the room is read with the item alone.
+async fn view_of<D>(
+    dir: &D,
+    room: &GroupId32,
+    item: &RowId,
+    viewer: &Key,
+    class: &str,
+    state: ReportState,
+) -> Result<Viewer, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let fam_consent = family_id(crate::present::moderation::P_VIEW_CONSENT);
+    let mut seed = vec![*item];
+    if state == ReportState::Gated {
+        seed = consent_seed(dir, item, viewer).await?;
+    }
+    let cr = seats::concluded_room_with(dir, room, seed.clone()).await?;
+    let Some(item_row) = cr.presented().rows().iter().find(|r| r.id == *item) else {
+        return Err(AskError::Waiting {
+            lacks: vec![*item],
+            not_presentable: Vec::new(),
+        });
+    };
+    let at = placement_of(item_row);
+    let pres = cr.presented().mapped(|r| {
+        if r.family == fam_consent {
+            r.seat.view_placed = at.is_some() && placement_of(r) == at;
+        }
+    });
+    for i in seed.iter().filter(|i| **i != *item) {
+        if !cr.presented().rows().iter().any(|r| r.id == *i) {
+            crate::ask::verdict_log::verdict(
+                "consent",
+                Some(i),
+                "left_out",
+                "the room's reading did not present the row",
+                &[],
+            );
+        }
+    }
+    let keys = cr.keys_of().clone();
+    let law = pres.law();
+    Ok(pres.read(|c, spec| {
+        // The viewer and the signer of a consent are the same person when
+        // they are one seat's keys: a consent taken back on another device
+        // of the viewer is taken back.
+        let seat_of = |k: &Key| -> Key {
+            keys.iter()
+                .find(|(_, ks)| ks.contains(k))
+                .map_or_else(|| k.clone(), |(m, _)| m.clone())
+        };
+        // 63.1.0 (Kernel 0.7.6): a device is the viewer's for a row where it
+        // signed that row as the viewer (`seat::author_person_at` at the row),
+        // not only while it is live: what a device did before its own end or
+        // its removal stays the viewer's. A key read both ways over the seed
+        // is read by its live seat, as before.
+        let (mut spoke, mut not) = (BTreeSet::new(), BTreeSet::new());
+        for i in seed.iter().filter(|i| **i != *item) {
+            let Some(at) = c.g.idx(i).filter(|&at| c.concluded(at)) else {
+                continue;
+            };
+            let Some(k) = pres
+                .rows()
+                .iter()
+                .find(|r| r.id == *i)
+                .and_then(|r| r.voices.first())
+                .map(|v| v.key.clone())
+            else {
+                continue;
+            };
+            if kseat::author_person_at(c, at, law, spec, &k).as_ref() == Some(viewer) {
+                spoke.insert(k);
+            } else {
+                not.insert(k);
+            }
+        }
+        let viewers = |k: &Key| *k == *viewer || (spoke.contains(k) && !not.contains(k));
+        held_for(
+            c,
+            &|a: &Key, b: &Key| a == b || seat_of(a) == seat_of(b) || (viewers(a) && viewers(b)),
+            state,
+            viewer,
+            item,
+            class,
+        )
+    }))
+}
+
+/// The item and the viewer's own consents naming it, with the viewer's rows
+/// naming those consents: the seed of a gated item's view.
+async fn consent_seed<D>(dir: &D, item: &RowId, viewer: &Key) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let scan = Scan::shared(dir).await?;
     let fam_consent = family_id(crate::present::moderation::P_VIEW_CONSENT);
     // Only the viewer's own consent counts (`consented`: the row's signer is
@@ -2148,89 +2306,7 @@ where
     let own: BTreeSet<RowId> = seed.iter().copied().filter(|i| i != item).collect();
     let gaps = seats::waits_among(dir, &own, &BTreeMap::new()).await?;
     wait_for_kept(&gaps, &own.iter().copied().collect::<Vec<_>>())?;
-    let cr = seats::concluded_room_with(dir, room, seed.clone()).await?;
-    let Some(item_row) = cr.presented().rows().iter().find(|r| r.id == *item) else {
-        return Err(AskError::Waiting {
-            lacks: vec![*item],
-            not_presentable: Vec::new(),
-        });
-    };
-    let at = placement_of(item_row);
-    let pres = cr.presented().mapped(|r| {
-        if r.family == fam_consent {
-            r.seat.view_placed = at.is_some() && placement_of(r) == at;
-        }
-    });
-    for i in seed.iter().filter(|i| **i != *item) {
-        if !cr.presented().rows().iter().any(|r| r.id == *i) {
-            crate::ask::verdict_log::verdict(
-                "consent",
-                Some(i),
-                "left_out",
-                "the room's reading did not present the row",
-                &[],
-            );
-        }
-    }
-    let spec = policy_window(FAMILY_ACTION)?;
-    let state = kreport_state(
-        &spec,
-        &Readings {
-            opened: None,
-            keep: false,
-            withhold: false,
-            lifted: true,
-            taken_down: false,
-            vote: Vote::None,
-        },
-        now_ms,
-    );
-    let keys = cr.keys_of().clone();
-    let law = pres.law();
-    Ok(Some(pres.read(|c, spec| {
-        // The viewer and the signer of a consent are the same person when
-        // they are one seat's keys: a consent taken back on another device
-        // of the viewer is taken back.
-        let seat_of = |k: &Key| -> Key {
-            keys.iter()
-                .find(|(_, ks)| ks.contains(k))
-                .map_or_else(|| k.clone(), |(m, _)| m.clone())
-        };
-        // 63.1.0 (Kernel 0.7.6): a device is the viewer's for a row where it
-        // signed that row as the viewer (`seat::author_person_at` at the row),
-        // not only while it is live: what a device did before its own end or
-        // its removal stays the viewer's. A key read both ways over the seed
-        // is read by its live seat, as before.
-        let (mut spoke, mut not) = (BTreeSet::new(), BTreeSet::new());
-        for i in seed.iter().filter(|i| **i != *item) {
-            let Some(at) = c.g.idx(i).filter(|&at| c.concluded(at)) else {
-                continue;
-            };
-            let Some(k) = pres
-                .rows()
-                .iter()
-                .find(|r| r.id == *i)
-                .and_then(|r| r.voices.first())
-                .map(|v| v.key.clone())
-            else {
-                continue;
-            };
-            if kseat::author_person_at(c, at, law, spec, &k).as_ref() == Some(viewer) {
-                spoke.insert(k);
-            } else {
-                not.insert(k);
-            }
-        }
-        let viewers = |k: &Key| *k == *viewer || (spoke.contains(k) && !not.contains(k));
-        held_for(
-            c,
-            &|a: &Key, b: &Key| a == b || seat_of(a) == seat_of(b) || (viewers(a) && viewers(b)),
-            state,
-            viewer,
-            item,
-            class,
-        )
-    })))
+    Ok(seed)
 }
 
 // ---------------------------------------------------------------------------

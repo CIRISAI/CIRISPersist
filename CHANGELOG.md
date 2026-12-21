@@ -27,6 +27,15 @@ room with node keys founds it with a person's key instead.
 
 ### Added
 
+- **What a reader is shown of a reported item** (`ask::moderation::item_view`;
+  CIRISServer#911): the report's state, then the Kernel's
+  `moderation::held_for` for the reader: shown while the report is open or
+  kept, held when it was removed or taken down, and when it is gated, held
+  unless the reader's own live `view_consent` names the item (shown by
+  choice). Only a gated item reads the reader's consents, so only a gated
+  item can wait on the reader's device list. `lifted_item_view` now shares
+  the same reading.
+
 - **Study records** (`schema::study`; CIRISStudy's `ciris/study/0`, for
   the four families of the draft entry CC 3.1.12: `study:statement`,
   `study:comparison`, `study:link`, `study:use`).
