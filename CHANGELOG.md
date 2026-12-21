@@ -171,6 +171,11 @@ room with node keys founds it with a person's key instead.
 
 ### Changed
 
+- **CIRISVerify v25.2.0** (7118d798; all seven CIRISVerify lines move
+  together). It re-vendors CC rc24 at 5134916d, which registers the four
+  study families (`study:statement`, `study:comparison`, `study:link`,
+  `study:use`). No API change Persist uses.
+
 - **Verify v25.1.0** (bfe907d6), all four crates on one tag: the registry
   client cools down per host and never sleeps (every host cooling returns
   `RateLimited` at once). No API change. The persons 0.8.1 mint in
