@@ -91,6 +91,12 @@ room with node keys founds it with a person's key instead.
     placement's `charter.suites`; `ceremony` re-exports both types.
   - Verify's reader refuses a recovery that changes `suites` as
     `recovery_changes_other_seat`.
+  - `ask::root::RootInForce::suites`: the suites in force, as the Kernel
+    reads them (`Root::suites_in_force`): the bundle in force's member, the
+    default set where it names none, the suites every tip names where several
+    stand. Tested across re-signings (`tests/root_suites.rs`, sqlite and
+    postgres): a successor naming no suites, one naming its own, and one
+    that leaves the member out again, each taken through the door.
   - Charter members the builder does not carry yet: `transparency_services`,
     `receipt_quorum` and `receipt_cadence_secs` (which stand together or not
     at all), `transparency_members_partial`, and `attach_window_secs`.

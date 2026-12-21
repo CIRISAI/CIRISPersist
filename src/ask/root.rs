@@ -166,6 +166,12 @@ pub struct RootInForce {
     pub held_not_counted: Vec<RowId>,
     /// Whether a halt is in force.
     pub halts: Halts,
+    /// v63.3.0 (CIRISPersist#1353; CC 2.6.1.13) — the suites in force for the
+    /// reader, as the crate reads them (`Root::suites_in_force`): the bundle
+    /// in force's `charter.suites`, the default set where it names none, the
+    /// suites every tip names where several tips stand, and the default set
+    /// where nothing valid is held.
+    pub suites: k5::suites::Suites,
     /// Verify's reading in the old shape (`head` and `common` left to the
     /// kernel: see [`to_genesis_in_force`]).
     legacy: GenesisInForce,
@@ -852,6 +858,7 @@ where
         seats: Vec::new(),
         lacks: Vec::new(),
         held_not_counted: l.not_counted.clone(),
+        suites: k5::suites::Suites::default_set(),
         halts: if with_halts {
             Halts::Held(Vec::new())
         } else {
@@ -890,6 +897,7 @@ where
             "the reader is not anchored in the bundle lineage",
         ));
     };
+    out.suites = root.suites_in_force(&rd, &k5::suites::Suites::default_set());
     let mut heads = root
         .heads(&rd)
         .ok_or_else(|| undecided("the reader is not anchored in the bundle lineage"))?;
