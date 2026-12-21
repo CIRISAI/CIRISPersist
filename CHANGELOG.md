@@ -31,10 +31,12 @@ room with node keys founds it with a person's key instead.
   the four families of the draft entry CC 3.1.12: `study:statement`,
   `study:comparison`, `study:link`, `study:use`).
   - `check_row(dimension, payload)`: the row's own members, which refuse
-    the row: a study family's `:v1`, a score of +1 or -1, `spec`, `record`
-    (at most 128 bytes), and `evidence_refs` led by a `[-16, digest]`.
+    the row (CC 3.1.12, `family_payloads_v2.cddl` at CIRISConstitution
+    5134916d): a study family's `:v1`, a score of +1 or -1, `spec` and
+    `record` (1 to 128 bytes), `evidence_refs` led by a `[-16, digest]`, and
+    `refs` naming only `prev`, `further_prev`, `target` and `also.cites`.
     Refusals: `study_row_family`, `study_row_score`, `study_row_record`,
-    `study_row_evidence`. The blob is not read, so a study row never waits
+    `study_row_evidence`, `study_row_refs`. The blob is not read, so a study row never waits
     for it.
   - `check_blob(row, blob)` and `check_record(blob)`: a held blob is one
     JSON record that the vendored schema takes
@@ -44,7 +46,8 @@ room with node keys founds it with a person's key instead.
     `paper`), that breaks none of its own rules (Study's checker's, by name,
     and the additions'), and that is the blob its row names. A report beside
     the row, never a refusal of it (CC on 3.1.12): `study_record_not_json`,
-    `study_record_schema`, `study_record_fails`, `study_blob_not_the_rows`.
+    `study_record_schema`, `study_record_fails`, `study_blob_not_the_rows`,
+    and `study_spec_not_vendored` for a format other than `ciris/study/0`.
   - Every one of 14,801 real records (CIRISStudy's examples and fields,
     CIRISHolon's forward store) is taken. Twenty are vendored in
     `tests/vectors/study`.

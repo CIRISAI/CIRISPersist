@@ -9,8 +9,9 @@
 //! on 3.1.12, 2026-12-20, after CC 3.1.11):
 //!
 //! - [`check_row`]: the row's OWN members, which refuse the row: a study
-//!   family's `:v1`, a score of +1 or -1, `spec`, `record` (at most 128
-//!   bytes), and `evidence_refs` led by a `[-16, digest]`. The blob is not
+//!   family's `:v1`, a score of +1 or -1, `spec` and `record` (1 to 128
+//!   bytes), `evidence_refs` led by a `[-16, digest]`, and `refs` naming
+//!   only `prev`, `further_prev`, `target` and `also.cites`. The blob is not
 //!   read: a study row never waits for it.
 //! - [`check_record`] and [`check_blob`]: a held blob is one JSON record that
 //!   the vendored schema ([`STUDY_0_PIN`]) takes, that breaks none of the
@@ -107,6 +108,13 @@ pub const STUDY_ROW_SCORE: &str = "study_row_score";
 pub const STUDY_ROW_RECORD: &str = "study_row_record";
 /// The row's `evidence_refs` is not led by the blob's digest.
 pub const STUDY_ROW_EVIDENCE: &str = "study_row_evidence";
+/// The row's `refs` names a role a study row may not: anything but `prev`,
+/// `further_prev`, `target` and `also.cites` (CC 3.1.12: "no head and no
+/// other role").
+pub const STUDY_ROW_REFS: &str = "study_row_refs";
+/// The row's `spec` is a format this build has no schema for: a finding
+/// beside the row, never a refusal.
+pub const STUDY_SPEC_NOT_VENDORED: &str = "study_spec_not_vendored";
 
 /// The kind of record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,6 +381,8 @@ pub struct StudyRow {
     pub family: &'static str,
     /// The record type the family carries.
     pub record_type: StudyType,
+    /// `spec`: the format whose checks the signer ran.
+    pub spec: String,
     /// `record`: the record's id.
     pub record: String,
     /// The digest `evidence_refs` leads with: the record blob's.
@@ -381,13 +391,16 @@ pub struct StudyRow {
     pub score: i64,
 }
 
-/// **Check a study row's own members** (CC 3.1.12 draft): `dimension` is a
-/// study family's `:v1`; `score` is +1 or -1 (fixed six); `spec` is
-/// [`STUDY_SPEC`]; `record` is text of at most 128 bytes; `evidence_refs`
-/// is led by a `[-16, digest]`. These are the row's own members, so a row
-/// that breaks one is refused. Nothing here reads the blob: a study row
-/// never waits for it, and its content is no reason to refuse the row (CC
-/// on 3.1.12, 2026-12-20; CC 3.1.11).
+/// **Check a study row's own members** (CC 3.1.12, the study rules of
+/// `family_payloads_v2.cddl` at CIRISConstitution 5134916d): `dimension` is a
+/// study family's `:v1`; `score` is +1 or -1 (fixed six); `spec` and
+/// `record` are text of 1 to 128 bytes; `evidence_refs` is led by a
+/// `[-16, digest]`; `refs`, when present, names only `prev`, `further_prev`,
+/// `target` and `also.cites` ("no head and no other role"). A study row has
+/// no `confidence`; nothing here reads or wants one. These are the row's own
+/// members, so a row that breaks one is refused. Nothing here reads the
+/// blob: a study row never waits for it, and its content is no reason to
+/// refuse the row.
 ///
 /// # Errors
 /// [`STUDY_ROW_FAMILY`], [`STUDY_ROW_SCORE`], [`STUDY_ROW_RECORD`] or
@@ -412,8 +425,33 @@ pub fn check_row(dimension: &str, payload: &Value) -> Result<StudyRow, StudyRefu
         other => return Err(refuse(STUDY_ROW_SCORE, format!("{other:?}"))),
     };
     let text = |k: &str| payload.get_text(k).and_then(Value::as_text);
-    if text("spec") != Some(STUDY_SPEC) {
-        return Err(refuse(STUDY_ROW_RECORD, "spec"));
+    let spec = match text("spec") {
+        Some(x) if !x.is_empty() && x.len() <= MAX_RECORD_ID_BYTES => x.to_owned(),
+        other => return Err(refuse(STUDY_ROW_RECORD, format!("spec {other:?}"))),
+    };
+    if let Some(refs) = payload.get_text("refs") {
+        let roles = refs
+            .as_map()
+            .ok_or_else(|| refuse(STUDY_ROW_REFS, "refs is not a map"))?;
+        for (k, v) in roles {
+            match k.as_text() {
+                Some("prev" | "further_prev" | "target") => {}
+                Some("also") => {
+                    let also = v
+                        .as_map()
+                        .ok_or_else(|| refuse(STUDY_ROW_REFS, "also is not a map"))?;
+                    for (role, _) in also {
+                        if role.as_text() != Some("cites") {
+                            return Err(refuse(
+                                STUDY_ROW_REFS,
+                                format!("also.{:?}", role.as_text()),
+                            ));
+                        }
+                    }
+                }
+                other => return Err(refuse(STUDY_ROW_REFS, format!("{other:?}"))),
+            }
+        }
     }
     let record = match text("record") {
         Some(id) if !id.is_empty() && id.len() <= MAX_RECORD_ID_BYTES => id.to_owned(),
@@ -440,6 +478,7 @@ pub fn check_row(dimension: &str, payload: &Value) -> Result<StudyRow, StudyRefu
     Ok(StudyRow {
         family: family.0,
         record_type,
+        spec,
         record,
         blob,
         score,
@@ -457,9 +496,12 @@ pub const STUDY_BLOB_NOT_THE_ROWS: &str = "study_blob_not_the_rows";
 /// and a +1 row over one is worth reporting (CC on 3.1.12, 2026-12-20).
 ///
 /// # Errors
-/// The finding: [`STUDY_RECORD_NOT_JSON`], [`STUDY_RECORD_SCHEMA`],
+/// The finding: [`STUDY_SPEC_NOT_VENDORED`], [`STUDY_RECORD_NOT_JSON`], [`STUDY_RECORD_SCHEMA`],
 /// [`STUDY_RECORD_FAILS`] or [`STUDY_BLOB_NOT_THE_ROWS`].
 pub fn check_blob(row: &StudyRow, blob: &[u8]) -> Result<StudyRecord, StudyRefusal> {
+    if row.spec != STUDY_SPEC {
+        return Err(refuse(STUDY_SPEC_NOT_VENDORED, row.spec.clone()));
+    }
     let digest: [u8; 32] = Sha256::digest(blob).into();
     if digest != row.blob {
         return Err(refuse(
@@ -666,6 +708,40 @@ mod tests {
         assert_eq!(
             r("study:statement:v1", &payload(&long, SCORE_HELD, d)),
             STUDY_ROW_RECORD
+        );
+        let t = |s: &str| Value::Text(s.to_owned());
+        let with = |k: &str, v: Value| {
+            let mut p = payload(&rec, SCORE_HELD, d);
+            if let Value::Map(m) = &mut p {
+                m.retain(|(x, _)| x.as_text() != Some(k));
+                m.push((t(k), v));
+            }
+            p
+        };
+        let rr = Value::Array(vec![]);
+        let ok = Value::Map(vec![
+            (t("prev"), rr.clone()),
+            (t("further_prev"), rr.clone()),
+            (t("target"), rr.clone()),
+            (t("also"), Value::Map(vec![(t("cites"), rr.clone())])),
+        ]);
+        assert!(check_row("study:statement:v1", &with("refs", ok)).is_ok());
+        for bad in [
+            Value::Map(vec![(t("head"), rr.clone())]),
+            Value::Map(vec![(t("answers"), rr.clone())]),
+            Value::Map(vec![(
+                t("also"),
+                Value::Map(vec![(t("stands_on"), rr.clone())]),
+            )]),
+        ] {
+            assert_eq!(r("study:statement:v1", &with("refs", bad)), STUDY_ROW_REFS);
+        }
+        // Another format's spec is a row that stands; its blob is not read.
+        let row1 = check_row("study:statement:v1", &with("spec", t("ciris/study/1")))
+            .expect("a later spec stands");
+        assert_eq!(
+            check_blob(&row1, &blob).unwrap_err().reason,
+            STUDY_SPEC_NOT_VENDORED
         );
     }
 
