@@ -140,8 +140,14 @@ slow-timeout = { period = "60s", terminate-after = 12 }
 # with the 17 persons cases of kernel-v0.7.4, over the 360 s default with the
 # 28 of kernel-v0.8.1. Locally it takes the same with either mint, so the
 # reading did not slow. 12 minutes for this one test.
+#
+# v63.3.0 — and for the postgres run of the same cases in one order
+# (`postgres_the_kernels_cases_through_the_door_give_the_models_answers`):
+# 60 to 120 s locally, over 360 s on all three CI legs that run it for the
+# release PR (#1359), the runners' target cache cold. Every test of this
+# binary that sends the cases through the door gets the 12 minutes.
 [[profile.default.overrides]]
-filter = 'binary(model_worlds) and test(sqlite_the_kernels_cases_through_the_door_in_every_order_give_the_models_answers)'
+filter = 'binary(model_worlds) and test(/the_kernels_cases_through_the_door/)'
 slow-timeout = { period = "60s", terminate-after = 12 }
 
 # v63.1.0 — THE KEY WALK'S BOUND TEST.
