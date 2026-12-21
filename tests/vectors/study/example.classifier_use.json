@@ -1,0 +1,15 @@
+{
+  "spec": "ciris/study/0",
+  "type": "use",
+  "id": "example.classifier_use",
+  "author": "CIRISStudy examples",
+  "statement": {
+    "record": "ratchet.classifier"
+  },
+  "task": "CIRISHolon GANTT F10",
+  "method": {
+    "missing": "no signed method exists yet"
+  },
+  "role": "lesson",
+  "why": "A proof or a run counts for a paper only if the code reads the quantity the paper names."
+}

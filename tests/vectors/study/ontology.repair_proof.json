@@ -1,0 +1,45 @@
+{
+  "spec": "ciris/study/0",
+  "type": "statement",
+  "id": "ontology.repair_proof",
+  "author": "CIRISStudy examples",
+  "held": "reported",
+  "kind": "proof",
+  "says": "One parity-repair step on pure noise creates exactly one bit of pattern that only the whole holds.",
+  "about": {
+    "what": "model",
+    "name": "the parity repair on three binary slots"
+  },
+  "when": "one step, three binary slots",
+  "strength": "proved",
+  "grounds": [
+    {
+      "role": "source",
+      "ref": {
+        "place": {
+          "repo": "CIRISAI/CIRISOntology",
+          "commit": "16273e22d46dd53c64dc2b5cdec7cb324cc8ce2f",
+          "path": "CIRISOntology/Stance.lean",
+          "at": "line 636"
+        }
+      },
+      "how": "reading the source"
+    },
+    {
+      "role": "proof",
+      "ref": {
+        "place": {
+          "repo": "CIRISAI/CIRISOntology",
+          "commit": "16273e22d46dd53c64dc2b5cdec7cb324cc8ce2f",
+          "path": "CIRISOntology/Core/Creation.lean",
+          "at": "repair_mints_from_noise"
+        }
+      },
+      "how": "Lean theorem, not run again here"
+    }
+  ],
+  "native": {
+    "id": "ONT-011",
+    "label": "mint: proved"
+  }
+}

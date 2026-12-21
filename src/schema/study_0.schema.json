@@ -1,0 +1,809 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "ciris/study/0",
+ "$comment": "CIRISStudy format/study.schema.json at 77074cf, with the six additions of CIRISHolon#513 (study/proposal/PROPOSAL.md): the owed test, decided_by, the replay ground role, the sealed_by form, the replaces relation and paper. Every addition is optional, so a record valid before is valid here.",
+ "type": "object",
+ "required": [
+  "spec",
+  "type",
+  "id",
+  "author"
+ ],
+ "properties": {
+  "type": {
+   "enum": [
+    "statement",
+    "comparison",
+    "link",
+    "use"
+   ]
+  }
+ },
+ "oneOf": [
+  {
+   "$ref": "#/$defs/statement"
+  },
+  {
+   "$ref": "#/$defs/comparison"
+  },
+  {
+   "$ref": "#/$defs/link"
+  },
+  {
+   "$ref": "#/$defs/use"
+  }
+ ],
+ "$defs": {
+  "text": {
+   "type": "string",
+   "minLength": 1
+  },
+  "id": {
+   "type": "string",
+   "pattern": "^[a-z0-9_]+(\\.[a-z0-9_]+)*$",
+   "maxLength": 128
+  },
+  "decimal": {
+   "type": "string",
+   "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+  },
+  "chance": {
+   "type": "string",
+   "pattern": "^(0\\.[0-9]*[1-9][0-9]*|1)$"
+  },
+  "missing": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "missing"
+   ],
+   "properties": {
+    "missing": {
+     "$ref": "#/$defs/text"
+    }
+   }
+  },
+  "digest": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "alg",
+    "value"
+   ],
+   "properties": {
+    "alg": {
+     "const": "sha-256"
+    },
+    "value": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    }
+   }
+  },
+  "ref": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "record"
+     ],
+     "properties": {
+      "record": {
+       "$ref": "#/$defs/id"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "row"
+     ],
+     "properties": {
+      "row": {
+       "$ref": "#/$defs/digest"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "file"
+     ],
+     "properties": {
+      "file": {
+       "$ref": "#/$defs/digest"
+      },
+      "at": {
+       "$ref": "#/$defs/text"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "place"
+     ],
+     "properties": {
+      "place": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "repo",
+        "commit",
+        "path"
+       ],
+       "properties": {
+        "repo": {
+         "$ref": "#/$defs/text"
+        },
+        "commit": {
+         "type": "string",
+         "pattern": "^[0-9a-f]{40}$"
+        },
+        "path": {
+         "$ref": "#/$defs/text"
+        },
+        "at": {
+         "$ref": "#/$defs/text"
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  "ground": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "role",
+    "ref"
+   ],
+   "properties": {
+    "role": {
+     "enum": [
+      "proof",
+      "run",
+      "source",
+      "control",
+      "rests_on",
+      "case_of",
+      "mentions",
+      "replay"
+     ]
+    },
+    "ref": {
+     "$ref": "#/$defs/ref"
+    },
+    "how": {
+     "$ref": "#/$defs/text"
+    }
+   }
+  },
+  "number": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "name",
+    "value",
+    "unit"
+   ],
+   "properties": {
+    "name": {
+     "$ref": "#/$defs/text"
+    },
+    "value": {
+     "$ref": "#/$defs/decimal"
+    },
+    "unit": {
+     "$ref": "#/$defs/text"
+    },
+    "out_of": {
+     "$ref": "#/$defs/decimal"
+    },
+    "low": {
+     "$ref": "#/$defs/decimal"
+    },
+    "high": {
+     "$ref": "#/$defs/decimal"
+    }
+   }
+  },
+  "read": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "readers",
+    "joint"
+   ],
+   "properties": {
+    "readers": {
+     "type": "array",
+     "minItems": 1,
+     "uniqueItems": true,
+     "items": {
+      "$ref": "#/$defs/text"
+     }
+    },
+    "joint": {
+     "enum": [
+      "single",
+      "held",
+      "nothing",
+      "not_measured"
+     ]
+    },
+    "shown": {
+     "$ref": "#/$defs/text"
+    },
+    "kept_from": {
+     "$ref": "#/$defs/text"
+    }
+   }
+  },
+  "statement": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "spec",
+    "type",
+    "id",
+    "author",
+    "held",
+    "kind",
+    "says",
+    "about",
+    "when",
+    "grounds"
+   ],
+   "properties": {
+    "spec": {
+     "const": "ciris/study/0"
+    },
+    "type": {
+     "const": "statement"
+    },
+    "id": {
+     "$ref": "#/$defs/id"
+    },
+    "author": {
+     "$ref": "#/$defs/text"
+    },
+    "held": {
+     "enum": [
+      "asserted",
+      "reported"
+     ]
+    },
+    "kind": {
+     "enum": [
+      "fact",
+      "proof",
+      "conclusion",
+      "lesson",
+      "definition",
+      "choice",
+      "question"
+     ]
+    },
+    "field": {
+     "enum": [
+      "nature",
+      "agreement",
+      "models",
+      "conduct",
+      "governance",
+      "secrecy",
+      "keeping",
+      "method"
+     ]
+    },
+    "found": {
+     "type": "string",
+     "pattern": "^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](Z|[+-][0-9]{2}:[0-9]{2}))?$"
+    },
+    "harvested": {
+     "type": "string",
+     "pattern": "^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+    },
+    "says": {
+     "$ref": "#/$defs/text"
+    },
+    "about": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "what",
+      "name"
+     ],
+     "properties": {
+      "what": {
+       "enum": [
+        "world",
+        "model",
+        "instrument",
+        "record",
+        "method",
+        "value"
+       ]
+      },
+      "name": {
+       "$ref": "#/$defs/text"
+      }
+     }
+    },
+    "when": {
+     "$ref": "#/$defs/text"
+    },
+    "strength": {
+     "enum": [
+      "proved",
+      "measured",
+      "open",
+      "wager"
+     ]
+    },
+    "grounds": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "$ref": "#/$defs/ground"
+     }
+    },
+    "wrong_if": {
+     "$ref": "#/$defs/text"
+    },
+    "numbers": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "$ref": "#/$defs/number"
+     }
+    },
+    "reads": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "$ref": "#/$defs/read"
+     }
+    },
+    "lesson": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "spot",
+      "fix",
+      "refuses"
+     ],
+     "properties": {
+      "spot": {
+       "oneOf": [
+        {
+         "$ref": "#/$defs/text"
+        },
+        {
+         "$ref": "#/$defs/missing"
+        }
+       ]
+      },
+      "fix": {
+       "oneOf": [
+        {
+         "$ref": "#/$defs/text"
+        },
+        {
+         "$ref": "#/$defs/missing"
+        }
+       ]
+      },
+      "refuses": {
+       "oneOf": [
+        {
+         "$ref": "#/$defs/ref"
+        },
+        {
+         "$ref": "#/$defs/missing"
+        }
+       ]
+      }
+     }
+    },
+    "native": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "id"
+     ],
+     "properties": {
+      "id": {
+       "$ref": "#/$defs/text"
+      },
+      "label": {
+       "$ref": "#/$defs/text"
+      }
+     }
+    },
+    "decided_by": {
+     "$ref": "#/$defs/text"
+    },
+    "owed": {
+     "$ref": "#/$defs/owed"
+    },
+    "paper": {
+     "$ref": "#/$defs/paper"
+    }
+   }
+  },
+  "comparison": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "spec",
+    "type",
+    "id",
+    "author",
+    "statement",
+    "stake",
+    "clause",
+    "expected",
+    "chance",
+    "sealed",
+    "runs",
+    "state"
+   ],
+   "properties": {
+    "spec": {
+     "const": "ciris/study/0"
+    },
+    "type": {
+     "const": "comparison"
+    },
+    "id": {
+     "$ref": "#/$defs/id"
+    },
+    "author": {
+     "$ref": "#/$defs/text"
+    },
+    "statement": {
+     "$ref": "#/$defs/ref"
+    },
+    "stake": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/ref"
+      },
+      {
+       "$ref": "#/$defs/missing"
+      }
+     ]
+    },
+    "clause": {
+     "$ref": "#/$defs/text"
+    },
+    "expected": {
+     "$ref": "#/$defs/text"
+    },
+    "chance": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/chance"
+      },
+      {
+       "$ref": "#/$defs/missing"
+      }
+     ]
+    },
+    "sealed": {
+     "enum": [
+      "before",
+      "after",
+      "unknown"
+     ]
+    },
+    "sealed_by": {
+     "oneOf": [
+      {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/ref"
+       }
+      },
+      {
+       "$ref": "#/$defs/sealed_form"
+      }
+     ]
+    },
+    "runs": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "planned",
+        "finished"
+       ],
+       "properties": {
+        "planned": {
+         "type": "integer",
+         "minimum": 1
+        },
+        "finished": {
+         "type": "integer",
+         "minimum": 0
+        }
+       }
+      },
+      {
+       "$ref": "#/$defs/missing"
+      }
+     ]
+    },
+    "state": {
+     "enum": [
+      "scored",
+      "void",
+      "not_run",
+      "unfinished"
+     ]
+    },
+    "match": {
+     "enum": [
+      "met",
+      "missed",
+      "unclear"
+     ]
+    },
+    "effect": {
+     "enum": [
+      "found",
+      "none",
+      "unclear"
+     ]
+    },
+    "verdict": {
+     "$ref": "#/$defs/text"
+    },
+    "why": {
+     "$ref": "#/$defs/text"
+    }
+   }
+  },
+  "link": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "spec",
+    "type",
+    "id",
+    "author",
+    "from",
+    "relation",
+    "to",
+    "because"
+   ],
+   "properties": {
+    "spec": {
+     "const": "ciris/study/0"
+    },
+    "type": {
+     "const": "link"
+    },
+    "id": {
+     "$ref": "#/$defs/id"
+    },
+    "author": {
+     "$ref": "#/$defs/text"
+    },
+    "from": {
+     "$ref": "#/$defs/ref"
+    },
+    "relation": {
+     "enum": [
+      "tests",
+      "supports",
+      "contradicts",
+      "qualifies",
+      "corrects",
+      "repeats",
+      "same_evidence",
+      "led_to",
+      "part_of",
+      "spoils",
+      "credits",
+      "related",
+      "replaces"
+     ]
+    },
+    "to": {
+     "$ref": "#/$defs/ref"
+    },
+    "because": {
+     "$ref": "#/$defs/text"
+    },
+    "native": {
+     "$ref": "#/$defs/text"
+    }
+   }
+  },
+  "use": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "spec",
+    "type",
+    "id",
+    "author",
+    "statement",
+    "task",
+    "method",
+    "role",
+    "why"
+   ],
+   "properties": {
+    "spec": {
+     "const": "ciris/study/0"
+    },
+    "type": {
+     "const": "use"
+    },
+    "id": {
+     "$ref": "#/$defs/id"
+    },
+    "author": {
+     "$ref": "#/$defs/text"
+    },
+    "statement": {
+     "$ref": "#/$defs/ref"
+    },
+    "task": {
+     "$ref": "#/$defs/text"
+    },
+    "method": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/ref"
+      },
+      {
+       "$ref": "#/$defs/missing"
+      }
+     ]
+    },
+    "role": {
+     "enum": [
+      "premise",
+      "test",
+      "limit",
+      "lesson",
+      "background"
+     ]
+    },
+    "why": {
+     "$ref": "#/$defs/text"
+    }
+   }
+  },
+  "owed": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "what",
+    "confirms",
+    "kills",
+    "group",
+    "state"
+   ],
+   "properties": {
+    "what": {
+     "$ref": "#/$defs/text"
+    },
+    "confirms": {
+     "$ref": "#/$defs/text"
+    },
+    "kills": {
+     "$ref": "#/$defs/text"
+    },
+    "registered": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/text"
+      },
+      {
+       "$ref": "#/$defs/ref"
+      }
+     ]
+    },
+    "group": {
+     "enum": [
+      "math",
+      "computation",
+      "measurement"
+     ]
+    },
+    "state": {
+     "enum": [
+      "open",
+      "registered",
+      "read"
+     ]
+    }
+   }
+  },
+  "paper": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "ref",
+    "number",
+    "mark"
+   ],
+   "properties": {
+    "ref": {
+     "$ref": "#/$defs/ref"
+    },
+    "number": {
+     "$ref": "#/$defs/text"
+    },
+    "mark": {
+     "enum": [
+      "proved",
+      "computed",
+      "replayed",
+      "paper",
+      "ruled",
+      "open"
+     ]
+    }
+   }
+  },
+  "sealed_read": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "by",
+    "verdict"
+   ],
+   "properties": {
+    "by": {
+     "$ref": "#/$defs/text"
+    },
+    "model": {
+     "$ref": "#/$defs/text"
+    },
+    "verdict": {
+     "$ref": "#/$defs/text"
+    },
+    "ref": {
+     "$ref": "#/$defs/ref"
+    }
+   }
+  },
+  "sealed_form": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "freeze",
+    "reads"
+   ],
+   "properties": {
+    "freeze": {
+     "$ref": "#/$defs/ref"
+    },
+    "audit": {
+     "$ref": "#/$defs/ref"
+    },
+    "reads": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "$ref": "#/$defs/sealed_read"
+     }
+    }
+   }
+  }
+ }
+}

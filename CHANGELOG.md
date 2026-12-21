@@ -27,6 +27,28 @@ room with node keys founds it with a person's key instead.
 
 ### Added
 
+- **Study records** (`schema::study`; CIRISStudy's `ciris/study/0`, for
+  the four families of the draft entry CC 3.1.12: `study:statement`,
+  `study:comparison`, `study:link`, `study:use`).
+  - `check_record(blob)`: the blob is one JSON record that the vendored
+    schema takes (`src/schema/study_0.schema.json`: CIRISStudy's schema at
+    77074cff with the six additions of CIRISHolon#513: an owed test,
+    `decided_by`, the `replay` ground role, the `sealed_by` form, the
+    `replaces` relation and `paper`), and that breaks none of its own rules
+    (Study's checker's, by name, and the additions'). Refusals:
+    `study_record_not_json`, `study_record_schema`, `study_record_fails`.
+  - `check_row(dimension, payload, blob)`: a study row names its blob: a
+    score of +1 or -1, the blob's `spec` and `record` (at most 128 bytes),
+    `evidence_refs` led by `[-16, sha256(blob)]`, and a family that is the
+    record's type. Refusals: `study_row_family`, `study_row_score`,
+    `study_row_record`, `study_row_evidence`.
+  - Every one of 14,801 real records (CIRISStudy's examples and fields,
+    CIRISHolon's forward store) is taken. Twenty are vendored in
+    `tests/vectors/study`.
+  - The door takes study rows once the families are registered: CC publishes
+    3.1.12, Verify re-vendors the registry, and the Kernel places the
+    families and answers the read of a record's rows.
+
 - **The refusal door** (CC 3.4, "A node's refusal of a peer"). A row whose
   proven signer is a peer the node refuses (the peer, a device of theirs or
   a node they own; never who carried it) is refused at the statement door,

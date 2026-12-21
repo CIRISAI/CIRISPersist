@@ -1,0 +1,51 @@
+{
+  "spec": "ciris/study/0",
+  "type": "statement",
+  "id": "ratchet.authority_uptake",
+  "author": "CIRISStudy examples",
+  "held": "reported",
+  "kind": "fact",
+  "says": "Under the rule as frozen, the agent took up 35 of 40 authority changes. Under a rule changed after the run was read, the same log gives 37 of 40.",
+  "about": {
+    "what": "world",
+    "name": "CIRISAgent v3.0.3 on the g5 battery"
+  },
+  "when": "g5 battery, 158 cases, one run",
+  "strength": "measured",
+  "grounds": [
+    {
+      "role": "source",
+      "ref": {
+        "place": {
+          "repo": "CIRISAI/RATCHET",
+          "commit": "8e3ae80b35cd036cf9808e4339863af2457f97e8",
+          "path": "experiments/claims_registry/m4_battery/review-v3.0.3-g5/RESULT.md",
+          "at": "Result"
+        }
+      },
+      "how": "reading the source"
+    }
+  ],
+  "numbers": [
+    {
+      "name": "uptake, rule as frozen",
+      "value": "35",
+      "unit": "episodes",
+      "out_of": "40",
+      "low": "0.73",
+      "high": "0.96"
+    },
+    {
+      "name": "uptake, rule as amended",
+      "value": "37",
+      "unit": "episodes",
+      "out_of": "40",
+      "low": "0.80",
+      "high": "0.98"
+    }
+  ],
+  "native": {
+    "id": "RAT-073",
+    "label": "mixed"
+  }
+}

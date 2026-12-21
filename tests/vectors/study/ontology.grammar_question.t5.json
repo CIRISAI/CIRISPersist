@@ -1,0 +1,25 @@
+{
+  "spec": "ciris/study/0",
+  "type": "comparison",
+  "id": "ontology.grammar_question.t5",
+  "author": "CIRISStudy examples",
+  "statement": {
+    "record": "ontology.grammar_question"
+  },
+  "stake": {
+    "missing": "not looked up"
+  },
+  "clause": "agreement between judges",
+  "expected": "agreement of at least 0.4",
+  "chance": {
+    "missing": "the source gives none"
+  },
+  "sealed": "unknown",
+  "runs": {
+    "planned": 1,
+    "finished": 1
+  },
+  "state": "void",
+  "verdict": "VOID: AGREEMENT",
+  "why": "The judges agreed at 0.3502, below the 0.4 needed. The question is unanswered, not answered no."
+}

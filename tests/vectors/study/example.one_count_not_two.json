@@ -1,0 +1,14 @@
+{
+  "spec": "ciris/study/0",
+  "type": "link",
+  "id": "example.one_count_not_two",
+  "author": "CIRISStudy examples",
+  "from": {
+    "record": "agent.veto_feedback"
+  },
+  "relation": "same_evidence",
+  "to": {
+    "record": "ratchet.veto_feedback"
+  },
+  "because": "Both report one count of one set of prompts, so they are not two confirmations."
+}

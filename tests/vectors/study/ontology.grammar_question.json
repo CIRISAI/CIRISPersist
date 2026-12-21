@@ -1,0 +1,33 @@
+{
+  "spec": "ciris/study/0",
+  "type": "statement",
+  "id": "ontology.grammar_question",
+  "author": "CIRISStudy examples",
+  "held": "reported",
+  "kind": "question",
+  "says": "Does any grammatical distinction in long use fall outside the eleven kinds of change?",
+  "about": {
+    "what": "world",
+    "name": "grammatical distinctions in natural languages"
+  },
+  "when": "the distinctions tried in T5",
+  "strength": "open",
+  "grounds": [
+    {
+      "role": "source",
+      "ref": {
+        "place": {
+          "repo": "CIRISAI/CIRISOntology",
+          "commit": "16273e22d46dd53c64dc2b5cdec7cb324cc8ce2f",
+          "path": "scratchpad/T5/T5_RESULTS.md",
+          "at": "line 1"
+        }
+      },
+      "how": "reading the source"
+    }
+  ],
+  "native": {
+    "id": "ONT-142",
+    "label": "void"
+  }
+}

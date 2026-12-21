@@ -1,0 +1,44 @@
+{
+  "spec": "ciris/study/0",
+  "type": "statement",
+  "id": "holon.baryo0_plant",
+  "author": "CIRISStudy examples",
+  "held": "reported",
+  "kind": "fact",
+  "says": "The plant in BARYO-0 could not fail. It let a ground state evolve under its own rules and reported that nothing moved.",
+  "about": {
+    "what": "instrument",
+    "name": "the plant in BARYO-0"
+  },
+  "when": "BARYO-0, found by audit",
+  "strength": "measured",
+  "grounds": [
+    {
+      "role": "source",
+      "ref": {
+        "place": {
+          "repo": "CIRISAI/CIRISHolon",
+          "commit": "323e325d4298d1af61113c3ffb19ac9096db1c0f",
+          "path": "conformance/gravity/MISFITS.md",
+          "at": "lines 24 and 73"
+        }
+      },
+      "how": "reading the source"
+    },
+    {
+      "role": "case_of",
+      "ref": {
+        "record": "holon.control_cannot_fail"
+      }
+    },
+    {
+      "role": "case_of",
+      "ref": {
+        "record": "holon.probe_eigenstate"
+      }
+    }
+  ],
+  "native": {
+    "id": "OCC-028, OCC-121"
+  }
+}

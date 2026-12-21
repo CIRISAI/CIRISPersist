@@ -1,0 +1,71 @@
+{
+ "spec": "ciris/study/0",
+ "type": "statement",
+ "id": "paper.clean.test.comp_c_6.blind_readers_apart",
+ "author": "CIRISHolon forward study, Claude Opus 5.5",
+ "held": "reported",
+ "kind": "question",
+ "field": "nature",
+ "found": "2026-12-19",
+ "says": "Owed: a Lean proof of EncounterDraft.blind_readers_apart, a statement ENCOUNTER-1 owes (its section 3).",
+ "about": {
+  "what": "model",
+  "name": "the test of Computation C.6 (The meeting at the engine's cadence)"
+ },
+ "when": "WHAT: prove EncounterDraft.blind_readers_apart as stated (lean/CIRISHolon/EncounterDraft.lean line 427, sorry there). CONFIRMS: proved as stated, or with an added hypothesis named. KILLS: refuted: the statement false as stated. DECIDED BY: a Lean proof or refutation (the stake: proved as stated, proved with an added hypothesis, refuted, not decided). REGISTERED: A9B_ENCOUNTER1_STAKE (frozen 2026-12-19 at 0b819434, read). Stated in papers/one_walk/one_walk.tex on main at 17d86674, line 1267; written 2026-12-19 by code (make_records.mjs) from the paper's words.",
+ "strength": "open",
+ "grounds": [
+  {
+   "role": "source",
+   "ref": {
+    "place": {
+     "repo": "CIRISAI/CIRISHolon",
+     "commit": "17d86674e275154c25b68159e4a7102fda3f6720",
+     "path": "papers/one_walk/one_walk.tex",
+     "at": "line 1267, {#comp:C.6}"
+    }
+   },
+   "how": "Computation C.6 rests on the certificate; DECIDED.md records the statement not decided"
+  },
+  {
+   "role": "source",
+   "ref": {
+    "place": {
+     "repo": "CIRISAI/CIRISHolon",
+     "commit": "0b8194346062e55f405bee1e14f44e1060a8cf94",
+     "path": "conformance/unify/A9B_ENCOUNTER1_STAKE.md",
+     "at": "head: frozen 2026-12-19"
+    }
+   },
+   "how": "registered: A9B_ENCOUNTER1_STAKE, frozen 2026-12-19 at 0b819434; read by conformance/unify/A9B_ENCOUNTER1_RESULTS.md"
+  },
+  {
+   "role": "source",
+   "ref": {
+    "place": {
+     "repo": "CIRISAI/CIRISHolon",
+     "commit": "17d86674e275154c25b68159e4a7102fda3f6720",
+     "path": "conformance/unify/a9b_encounter/DECIDED.md",
+     "at": "line 17"
+    }
+   },
+   "how": "the outcome: NOT DECIDED (three recorded failed attempts); attempt 1 entrywise unfold (unsolved); attempt 2 through `product_keeps_product` (type mismatch: the meeting is not a product of lifts, then a timeout); attempt 3 the bit cases with the beat unfolded (unsolved). `owed_attempts/attempts_owed.lean.txt`, last three examples"
+  },
+  {
+   "role": "mentions",
+   "ref": {
+    "place": {
+     "repo": "CIRISAI/CIRISHolon",
+     "commit": "17d86674e275154c25b68159e4a7102fda3f6720",
+     "path": "lean/CIRISHolon/EncounterDraft.lean",
+     "at": "blind_readers_apart, line 427 (theorem, sorry)"
+    }
+   },
+   "how": "the owed statement, with sorry, outside the root import list"
+  }
+ ],
+ "native": {
+  "id": "one_walk.tex Computation C.6, its test",
+  "label": "owed test; group: math; state: open"
+ }
+}

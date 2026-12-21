@@ -1,0 +1,30 @@
+{
+  "spec": "ciris/study/0",
+  "type": "statement",
+  "id": "example.repair_conclusion",
+  "author": "CIRISStudy examples",
+  "held": "asserted",
+  "kind": "conclusion",
+  "says": "The repair is proved for the model. This hardware created less than predicted.",
+  "about": {
+    "what": "instrument",
+    "name": "one repair on ibm_marrakesh"
+  },
+  "when": "the model of three binary slots, and one run on ibm_marrakesh",
+  "strength": "measured",
+  "grounds": [
+    {
+      "role": "rests_on",
+      "ref": {
+        "record": "ontology.repair_hardware"
+      }
+    },
+    {
+      "role": "rests_on",
+      "ref": {
+        "record": "ontology.repair_proof"
+      }
+    }
+  ],
+  "wrong_if": "The range was not fixed before the run, or the same run read again falls inside it."
+}

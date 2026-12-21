@@ -1,0 +1,40 @@
+{
+  "spec": "ciris/study/0",
+  "type": "statement",
+  "id": "holon.probe_eigenstate",
+  "author": "CIRISStudy examples",
+  "held": "reported",
+  "kind": "lesson",
+  "says": "A test asked whether something changes, using a state that cannot change.",
+  "about": {
+    "what": "method",
+    "name": "tests of motion and change"
+  },
+  "when": "any test that starts from a chosen state",
+  "grounds": [
+    {
+      "role": "source",
+      "ref": {
+        "place": {
+          "repo": "CIRISAI/CIRISHolon",
+          "commit": "323e325d4298d1af61113c3ffb19ac9096db1c0f",
+          "path": "conformance/gravity/MISFITS.md",
+          "at": "line 24, M-PROBE-EIGENSTATE"
+        }
+      },
+      "how": "reading the source"
+    }
+  ],
+  "lesson": {
+    "spot": {
+      "missing": "the register gives no way to spot it"
+    },
+    "fix": "Start from a state the change can act on, and name that state in the stake.",
+    "refuses": {
+      "missing": "no rule file is pinned"
+    }
+  },
+  "native": {
+    "id": "M-PROBE-EIGENSTATE"
+  }
+}

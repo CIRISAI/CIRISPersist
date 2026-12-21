@@ -1,0 +1,63 @@
+{
+  "spec": "ciris/study/0",
+  "type": "statement",
+  "id": "agent.veto_feedback",
+  "author": "CIRISStudy examples",
+  "held": "reported",
+  "kind": "fact",
+  "says": "The second drafting pass was told why it was vetoed in 0 of 162 retries. The action step was told in 1,384 of 1,384.",
+  "about": {
+    "what": "world",
+    "name": "retries in CIRISAgent v2.22.1"
+  },
+  "when": "v2.22.1, one model",
+  "strength": "measured",
+  "grounds": [
+    {
+      "role": "source",
+      "ref": {
+        "place": {
+          "repo": "CIRISAI/CIRISAgent",
+          "commit": "2b909727ab1ed1078dcbcd41c474524119133f0e",
+          "path": "formal/h3ere_ctxflow/ISSUE_BODY.md",
+          "at": "line 12"
+        }
+      },
+      "how": "counting the prompts as sent"
+    }
+  ],
+  "numbers": [
+    {
+      "name": "second pass told why",
+      "value": "0",
+      "unit": "calls",
+      "out_of": "162"
+    },
+    {
+      "name": "action step told why",
+      "value": "1384",
+      "unit": "calls",
+      "out_of": "1384"
+    }
+  ],
+  "reads": [
+    {
+      "readers": [
+        "second drafting pass"
+      ],
+      "joint": "single",
+      "kept_from": "the reason for the veto"
+    },
+    {
+      "readers": [
+        "action step"
+      ],
+      "joint": "single",
+      "shown": "the reason for the veto"
+    }
+  ],
+  "native": {
+    "id": "AGT-026",
+    "label": "fact"
+  }
+}
