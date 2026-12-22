@@ -4,7 +4,7 @@
 //!   on a widening, a removal or a record change counts only where its place
 //!   on its voice's key list is in the past of the row, so the row names those
 //!   places before anyone signs it.
-//! - The resignations held for the room, in every room (CC 3.1.3.2): "A
+//! - The resignations held for the room, in every room (CC 3.3.4): "A
 //!   counted widening, removal or roster version names in `refs.also.cites`
 //!   every resignation its signers hold. From that row on, the resigner is
 //!   out of the members that are counted."
@@ -26,8 +26,8 @@ pub struct CountedCites {
     ///
     /// - in a private room, the newest landed entry (or entries) of every
     ///   member voice's key list;
-    /// - in every room, each resignation of the room that concluded (v63.3.1;
-    ///   CC 3.1.3.2).
+    /// - in every room, each resignation of the room that concluded (v63.4.0;
+    ///   CC 3.3.4).
     pub cites: Vec<RowId>,
     /// Rows that are held and cannot be read yet because their own past is not
     /// all held: of a member voice's key list, and resignations of the room.
@@ -57,7 +57,7 @@ fn resignation_of(row: &PRow, room: &GroupId32) -> bool {
 /// placed at `self` and the other members are not given it, so naming it
 /// would make the row wait for them.
 ///
-/// **Resignations** (v63.3.1; CC 3.1.3.2), in every room. A resignation is no
+/// **Resignations** (v63.4.0; CC 3.3.4), in every room. A resignation is no
 /// head, so no later row has it in its past until a counted row names it;
 /// until then its signer is still among the members a count is taken over.
 /// Each held resignation of the room that concluded is named. One that

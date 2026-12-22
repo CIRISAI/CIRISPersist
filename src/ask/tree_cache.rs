@@ -10,7 +10,7 @@
 //! is live for it), or a blob a typed `custody:ack:v1` `here` row of the
 //! earlier form cites.
 //!
-//! v63.3.1 -- two more things are asked before a blob is taken
+//! v63.4.0 -- two more things are asked before a blob is taken
 //! ([`BeforeTake`]). Bytes that a held file row or a trace row also names are
 //! not the cache's to take. And a node that has signed that it holds the blob
 //! (its own `here`, which the manifest doors now sign) first signs that it
@@ -174,7 +174,7 @@ pub(crate) async fn held_bytes<S: TreeCacheStore + ?Sized>(store: &S) -> Result<
         .sum())
 }
 
-/// v63.3.1 -- what an eviction pass asks of the engine before it takes a
+/// v63.4.0 -- what an eviction pass asks of the engine before it takes a
 /// blob.
 #[async_trait::async_trait]
 pub(crate) trait BeforeTake: Send + Sync {

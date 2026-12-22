@@ -31,7 +31,7 @@
 #    not the previous release's registered hash nor a known stale one, and
 #    the registry's row for (version, target) carries exactly that sha256.
 #    With VERIFY_SKIP_WHEELS=1 the bits are reported as NOT checked.
-#    v63.3.1: with VERIFY_NOT_REGISTERED=1 the registered row is not read
+#    v63.4.0: with VERIFY_NOT_REGISTERED=1 the registered row is not read
 #    (the tag run registered nothing), and the last line says so. Where the
 #    previous release has no registered row either, the line for that wheel
 #    reads `warn  bits` and the last line counts it.
@@ -173,7 +173,7 @@ declare -A TARGET_OF=(
   [linux-x86_64]=x86_64-unknown-linux-gnu [linux-aarch64]=aarch64-unknown-linux-gnu
   [darwin-aarch64]=aarch64-apple-darwin [windows-x86_64]=x86_64-pc-windows-msvc
 )
-# v63.3.1 -- a release whose tag run registered nothing (63.3.1 on, until the
+# v63.4.0 -- a release whose tag run registered nothing (63.4.0 on, until the
 # tag job is ported to the nodes' edition-2 rows) has no registered row to read
 # back: VERIFY_NOT_REGISTERED=1 leaves check 5 out, and the last line says so.
 # Without it a release with no registered row FAILS check 5, as before.

@@ -841,7 +841,7 @@ async fn receipts_of(e: &Engine, signer: &str) -> Vec<RowId> {
     out.into_iter().collect()
 }
 
-/// v63.3.1 -- a node that has signed its own `here` for a cached manifest
+/// v63.4.0 -- a node that has signed its own `here` for a cached manifest
 /// blob (the manifest door signs it) signs its `none` before the cache takes
 /// the blob. The offer gate and a peer's receive gate answer `go` before the
 /// eviction; after it the node's receipt is no longer read by either, and a
@@ -1016,7 +1016,7 @@ async fn eviction_ends_the_nodes_receipt(dsn: &str, other_signer: u8) {
     );
 }
 
-/// v63.3.1 -- bytes that a held file row also names are not the cache's to
+/// v63.4.0 -- bytes that a held file row also names are not the cache's to
 /// take: a member's file whose bytes are a tree manifest's stays through an
 /// eviction to a budget of 0. Once the member withdraws the file the bytes
 /// are a cached manifest only (the held tree row keeps them through the

@@ -692,8 +692,8 @@ dependencies = [
 
 [[package]]
 name = "ciris-crypto"
-version = "25.2.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v25.2.0#7118d79804b51e73e359e92fe61a8fec2f945f3d"
+version = "26.0.0"
+source = "git+https://github.com/CIRISAI/CIRISVerify?rev=2ffc0bca91c0cdf26c9a0de04060518f22638f8f#2ffc0bca91c0cdf26c9a0de04060518f22638f8f"
 dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
@@ -720,8 +720,8 @@ dependencies = [
 
 [[package]]
 name = "ciris-host-abi"
-version = "25.2.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v25.2.0#7118d79804b51e73e359e92fe61a8fec2f945f3d"
+version = "26.0.0"
+source = "git+https://github.com/CIRISAI/CIRISVerify?rev=2ffc0bca91c0cdf26c9a0de04060518f22638f8f#2ffc0bca91c0cdf26c9a0de04060518f22638f8f"
 dependencies = [
  "proc-macro2",
  "wasmparser",
@@ -732,13 +732,13 @@ dependencies = [
 
 [[package]]
 name = "ciris-kernel"
-version = "0.8.4"
-source = "git+https://github.com/CIRISAI/CIRISKernel?tag=kernel-v0.8.4#c213ad8833c1478bfcd7d58873ae3e7c1eaca08e"
+version = "0.9.0"
+source = "git+https://github.com/CIRISAI/CIRISKernel?rev=6ddfb47a549a7a04d968cbe7431f40789c8db3d1#6ddfb47a549a7a04d968cbe7431f40789c8db3d1"
 
 [[package]]
 name = "ciris-keyring"
-version = "25.2.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v25.2.0#7118d79804b51e73e359e92fe61a8fec2f945f3d"
+version = "26.0.0"
+source = "git+https://github.com/CIRISAI/CIRISVerify?rev=2ffc0bca91c0cdf26c9a0de04060518f22638f8f#2ffc0bca91c0cdf26c9a0de04060518f22638f8f"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -774,7 +774,7 @@ dependencies = [
 
 [[package]]
 name = "ciris-persist"
-version = "63.3.1"
+version = "63.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -833,8 +833,8 @@ dependencies = [
 
 [[package]]
 name = "ciris-verify-core"
-version = "25.2.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v25.2.0#7118d79804b51e73e359e92fe61a8fec2f945f3d"
+version = "26.0.0"
+source = "git+https://github.com/CIRISAI/CIRISVerify?rev=2ffc0bca91c0cdf26c9a0de04060518f22638f8f#2ffc0bca91c0cdf26c9a0de04060518f22638f8f"
 dependencies = [
  "android_system_properties",
  "base64 0.21.7",

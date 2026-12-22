@@ -15817,7 +15817,7 @@
     "repo": "CIRISPersist",
     "path#symbol": "src/ask/refusal_door.rs#refuse_refused_peer",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v63.3.1-reserved-ids",
+    "manifest_round": "v63.4.0-reserved-ids",
     "witness": "tests/ask_claims.rs `the_door_refuses_a_refused_peers_rows_but_what_it_needs` (sqlite, postgres): a row whose proven signer is a peer this node refuses is refused at the statement door, apart from the rows the node needs; the refusal is lifted by its own withdrawal"
    },
    {
@@ -15826,7 +15826,7 @@
     "repo": "CIRISPersist",
     "path#symbol": "src/ask/claims.rs#refused_at",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v63.3.1-reserved-ids",
+    "manifest_round": "v63.4.0-reserved-ids",
     "witness": "tests/ask_claims.rs `the_door_refuses_a_refused_peers_rows_but_what_it_needs` (sqlite, postgres); the reading of the node's `config:refused_peer` rows the door asks"
    },
    {
@@ -15835,7 +15835,7 @@
     "repo": "CIRISPersist",
     "path#symbol": "src/ask/moderation.rs#refuse_peer",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v63.3.1-reserved-ids",
+    "manifest_round": "v63.4.0-reserved-ids",
     "witness": "tests/ask_moderation.rs `a_peer_refusal_is_the_nodes_admission_config` (sqlite, postgres): the producer's row is the node's own admission config; tests/ask_claims.rs `the_door_refuses_a_refused_peers_rows_but_what_it_needs` (sqlite, postgres)"
    },
    {
@@ -15844,7 +15844,7 @@
     "repo": "CIRISPersist",
     "path#symbol": "src/ask/root.rs#in_force",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v63.3.1-reserved-ids",
+    "manifest_round": "v63.4.0-reserved-ids",
     "witness": "tests/root_suites.rs `the_suites_follow_each_re_signing` (sqlite, postgres): the suites in force are the charter's of the bundle in force, and the default set where it names none"
    },
    {
@@ -15853,7 +15853,7 @@
     "repo": "CIRISPersist",
     "path#symbol": "src/schema/study.rs#check_row",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v63.3.1-reserved-ids",
+    "manifest_round": "v63.4.0-reserved-ids",
     "witness": "src/schema/study.rs unit test `a_row_is_checked_by_its_own_members` (the row's own members refuse); tests/study_records.rs `every_vendored_study_record_is_taken`. NOT wired into the statement door yet: that waits for the Kernel's placement of the four study families"
    },
    {
@@ -15862,7 +15862,7 @@
     "repo": "CIRISPersist",
     "path#symbol": "src/schema/study.rs#check_blob",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v63.3.1-reserved-ids",
+    "manifest_round": "v63.4.0-reserved-ids",
     "witness": "src/schema/study.rs unit test `a_held_blob_is_reported_against_its_row`: a held blob is REPORTED against its row and refuses nothing (CC's ruling: the blob check is a report)"
    },
    {
@@ -15871,7 +15871,7 @@
     "repo": "CIRISPersist",
     "path#symbol": "src/schema/study.rs#check_record",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v63.3.1-reserved-ids",
+    "manifest_round": "v63.4.0-reserved-ids",
     "witness": "src/schema/study.rs unit tests `a_base_record_is_taken`, `not_json_and_off_schema_are_refused`, `the_records_own_rules_refuse_by_name`, `the_additions_are_taken`, `the_additions_rules_refuse`; tests/study_records.rs `every_vendored_study_record_is_taken`: a report on a record's bytes"
    },
    {
@@ -15880,7 +15880,7 @@
     "repo": "CIRISPersist",
     "path#symbol": "src/ask/audience.rs#placement_with_roster_in",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v63.3.1-reserved-ids",
+    "manifest_round": "v63.4.0-reserved-ids",
     "witness": "tests/held_successors.rs `a_short_successor_is_listed_until_its_count_is_met` (sqlite, postgres): a later bundle held short of its count answers `may_receive` Yes to a stranger; tests/ask_pending.rs `a_short_root_grant_is_listed_for_the_holders_who_may_voice_it` (sqlite, postgres)"
    },
    {
@@ -15889,8 +15889,8 @@
     "repo": "CIRISPersist",
     "path#symbol": "src/ask/accord.rs#accord_set",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v63.3.1-reserved-ids",
-    "witness": "v63.3.1: `AccordSet::pending` hands on the voices kept for a later bundle held short. tests/held_successors.rs (sqlite, postgres): `a_short_successor_is_listed_until_its_count_is_met` (a second node offered them with the rows the bundle cites keeps it short too, and not without them; the counted set completes it), `four_short_voices_per_key_and_the_set_bounds_what_is_pending`, `a_pending_bundle_that_does_not_fit_is_skipped`, `a_voice_that_cannot_count_is_not_kept_short`. The read serves no row because a pending bundle cites it"
+    "manifest_round": "v63.4.0-reserved-ids",
+    "witness": "v63.4.0: `AccordSet::pending` hands on the voices kept for a later bundle held short. tests/held_successors.rs (sqlite, postgres): `a_short_successor_is_listed_until_its_count_is_met` (a second node offered them with the rows the bundle cites keeps it short too, and not without them; the counted set completes it), `four_short_voices_per_key_and_the_set_bounds_what_is_pending`, `a_pending_bundle_that_does_not_fit_is_skipped`, `a_voice_that_cannot_count_is_not_kept_short`. The read serves no row because a pending bundle cites it"
    },
    {
     "decimal_id": "4.5.13",
@@ -15898,7 +15898,7 @@
     "repo": "CIRISPersist",
     "path#symbol": "src/ask/moderation.rs#item_view",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v63.3.1-reserved-ids",
+    "manifest_round": "v63.4.0-reserved-ids",
     "witness": "tests/ask_moderation.rs `the_recount_is_over_the_causal_past_and_the_concurrent` (sqlite, postgres): a reported item is held from a reader with no consent and shown by choice to the reader whose own `view_consent` names it; `only_the_viewers_own_consent_counts_for_the_view` and `a_lifted_item_returns_consent_gated` (sqlite, postgres) for the lifted item"
    },
    {
@@ -15907,7 +15907,7 @@
     "repo": "CIRISPersist",
     "path#symbol": "src/ask/accord_root.rs#attached_heads",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v63.3.1-reserved-ids",
+    "manifest_round": "v63.4.0-reserved-ids",
     "witness": "tests/root_edge_gate.rs (sqlite, postgres): `an_edge_off_the_anchors_line_concludes_nothing_unless_carried`, `an_edge_naming_a_counted_later_bundle_attaches_once_it_is_held`, `an_edge_naming_a_bundle_that_does_not_count_concludes_nothing`, `a_withdrawn_acceptance_of_the_anchor_attaches_nothing`"
    },
    {
@@ -15916,7 +15916,7 @@
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/mod.rs#root_edges_carried",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v63.3.1-reserved-ids",
+    "manifest_round": "v63.4.0-reserved-ids",
     "witness": "migration V315 records the acceptance edges held at the upgrade (node-local, never replicated); tests/root_edge_gate.rs `an_edge_off_the_anchors_line_concludes_nothing_unless_carried` (sqlite, postgres) runs the migration's INSERT and reads the carried edge"
    },
    {
@@ -15925,7 +15925,7 @@
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/edition2/genesis.rs#anchored_head_of",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v63.3.1-reserved-ids",
+    "manifest_round": "v63.4.0-reserved-ids",
     "witness": "tests/root_edge_gate.rs `the_producer_names_the_anchored_head` (sqlite, postgres): a node's new acceptance names its anchored head, never the newest tip"
    },
    {
@@ -15934,7 +15934,7 @@
     "repo": "CIRISPersist",
     "path#symbol": "src/present/root.rs#edge",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v63.3.1-reserved-ids",
+    "manifest_round": "v63.4.0-reserved-ids",
     "witness": "tests/present_root.rs `an_acceptance_edge_names_its_bundle_once_outside_refs`: a `trust:accepts:v1` row that carries no attached head is presented as no edge and names no bundle"
    },
    {
@@ -15943,7 +15943,7 @@
     "repo": "CIRISPersist",
     "path#symbol": "src/ask/accord_root.rs#edges_scan",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v63.3.1-reserved-ids",
+    "manifest_round": "v63.4.0-reserved-ids",
     "witness": "tests/root_edge_gate.rs `an_edge_that_names_no_head_is_admitted_and_attaches_no_root` (sqlite, postgres): the door keeps an acceptance edge that names no head and the node's reader attaches no root by it; a later edge that names the anchored head attaches it"
    }
   ],

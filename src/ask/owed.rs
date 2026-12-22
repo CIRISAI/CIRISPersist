@@ -432,7 +432,7 @@ where
 /// How an owner ended a binding of one of its nodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EndedBy {
-    /// The owner withdrew the binding (CC 2.6.7: "Withdrawing the binding
+    /// The owner withdrew the binding (CC 2.6.8: "Withdrawing the binding
     /// ends the contact on every node of the signer's self").
     Withdrawal,
     /// The owner's `key:revocation` names the binding in `refs.head` (CC
@@ -518,7 +518,7 @@ where
     Ok(Some((owned, owners)))
 }
 
-/// v63.3.1 (CC 2.6.7, CC 2.4.1.1) -- **the bindings of `n` that the owner
+/// v63.4.0 (CC 2.6.8, CC 2.4.1.1) -- **the bindings of `n` that the owner
 /// addressed to a contact and that are not live**, each with the owner's
 /// ends of it. The one reading of "the owner ended this binding", for the
 /// owed rule ([`owed_by`]) and for [`crate::ask::person::contact_ends`].
@@ -526,7 +526,7 @@ where
 /// Whether a binding is live is the owner reading's answer (`n.bindings`,
 /// the Kernel's); this lists what is held beside the live ones. An end is a
 /// row in the owner's name (`owners`: the person and its keys), either:
-/// - a `withdraws` or `recants` of the binding (CC 2.6.7), or
+/// - a `withdraws` or `recants` of the binding (CC 2.6.8), or
 /// - a `key:revocation` about the node that names the binding in `refs.head`
 ///   (CC 2.4.1.1).
 ///
@@ -630,7 +630,7 @@ where
 /// node that does not:
 /// - the owner ended a binding to the contact, of this node or of another of
 ///   its nodes, the end stated after the contact was accepted: the contact is
-///   ended and nothing is owed (CC 2.6.7; an end is a withdrawal or the
+///   ended and nothing is owed (CC 2.6.8; an end is a withdrawal or the
 ///   owner's revocation, [`not_live_addressed`]);
 /// - a binding of the node to the contact is held in the owner's name, is not
 ///   live and is not ended (a rival, or one the Kernel does not count yet):

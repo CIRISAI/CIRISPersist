@@ -775,7 +775,7 @@ async fn scenario(nodes: NodeMaker) {
 /// The scenario on a thread it sizes itself, as the other scenario files do.
 /// Its own poll frame is over a megabyte in a debug build, and the purge's
 /// deepest read (the door's signature check) stands on top of it: together
-/// they pass the 2 MiB a test thread has (measured at 63.3.1: 2.1 MB needed).
+/// they pass the 2 MiB a test thread has (measured at 63.4.0: 2.1 MB needed).
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,

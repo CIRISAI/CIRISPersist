@@ -4,7 +4,7 @@
 //! for, and is not in force. The second holder's voice completes it: the list
 //! is empty and the successor is in force.
 //!
-//! v63.3.1 -- **handed on as pending** (`ask::accord::accord_set`,
+//! v63.4.0 -- **handed on as pending** (`ask::accord::accord_set`,
 //! `AccordSet::pending`; CC 2.6.1.11 with 3.3.4): the voices kept for a short
 //! successor, apart from the counted set and within the bounds the counted set
 //! leaves. A second node offered them keeps the bundle short too where it has
@@ -175,7 +175,7 @@ async fn world(dsn: &str, dsn_peer: &str) {
         }
     }
 
-    // v63.3.1 -- handed on as pending: the voice kept for it, apart from the
+    // v63.4.0 -- handed on as pending: the voice kept for it, apart from the
     // counted set, with the rows it cites that the counted set does not carry
     // (the new seat's record and binding) named and not served.
     let set = set_of(&node).await;

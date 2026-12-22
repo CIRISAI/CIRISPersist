@@ -21,7 +21,7 @@
 #    verifies with `gh attestation verify` (CIRISPersist#1028, #1234), each
 #    debug file is in SHA256SUMS and carries its wheel's .so build-id, and
 #    each desktop wheel's registered row carries that wheel
-#    (scripts/bits_changed.sh, #1029). v63.3.1: the tag run registers
+#    (scripts/bits_changed.sh, #1029). v63.4.0: the tag run registers
 #    nothing until it is ported to the nodes' edition-2 rows, so export
 #    VERIFY_NOT_REGISTERED=1 for such a release; without it step 5 fails
 #    on "no registered row".

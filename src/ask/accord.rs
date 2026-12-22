@@ -45,7 +45,7 @@
 //! is its length), and `truncated` is set. Because the order is rank first,
 //! rank 0 is never dropped in favour of rank 1.
 //!
-//! PENDING (v63.3.1; CC 2.6.1.11 with 3.3.4). A later bundle held short of
+//! PENDING (v63.4.0; CC 2.6.1.11 with 3.3.4). A later bundle held short of
 //! its count places and counts nothing, and a node may hand it to anyone as
 //! pending, so a holder on any node can add a voice. Each one is listed in
 //! `AccordSet::pending` with every voice this node keeps for it, apart from
@@ -133,7 +133,7 @@ pub struct NotIncluded {
     pub kind: AccordKind,
 }
 
-/// v63.3.1 -- one later trust-root bundle held short of its count, as a node
+/// v63.4.0 -- one later trust-root bundle held short of its count, as a node
 /// hands it on: pending (CC 2.6.1.11 with 3.3.4). It places and counts
 /// nothing until its count is met.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,12 +172,12 @@ pub struct AccordSet {
     /// A row a held bundle cites that is not held, or held and not yet
     /// presentable: the receiver may hold it.
     pub lacks: Vec<RowId>,
-    /// v63.3.1 -- the later bundles held short of their count, each with the
+    /// v63.4.0 -- the later bundles held short of their count, each with the
     /// voices kept for it, by version then object id (see the module doc,
     /// PENDING). Each is also named in `uncounted`. Empty where the bounds
     /// were spent on `items`.
     pub pending: Vec<PendingBundle>,
-    /// v63.3.1 -- the pending bundles that did not fit the bounds (every one
+    /// v63.4.0 -- the pending bundles that did not fit the bounds (every one
     /// where `truncated` is set), in order, by object id.
     pub pending_not_included: Vec<RowId>,
 }

@@ -5,7 +5,7 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [63.3.1] - 2026-12-22
+## [63.4.0] - 2026-12-22
 
 **Summary.** A build's manifest blob now travels with its row
 (CIRISServer#1074; CC 3.1.2.1, CC 3.1.3.3). A build manifest row names its
@@ -22,15 +22,15 @@ v25.2.0.
 A node that refuses a peer shows it no address and takes no request from it
 (CC 3.4, CC 5.4.6). Ending a contact reaches the contact: the withdrawal of
 an addressed row carries its addressee, and `Engine::contact_ends` lists the
-contacts a person ended (CC 2.4.1.1, CC 2.6.7). A counted room row names the
-resignations held for the room (CC 3.1.3.2).
+contacts a person ended (CC 2.4.1.1, CC 2.6.8). A counted room row names the
+resignations held for the room (CC 3.3.4).
 
 **Upgrade.** No store migration. Breaking for struct literals: `AccordSet`
 has `pending` and `pending_not_included`. `Engine::pending_for` and
 `Engine::accord_history` answer `AskError::UndecidedAt` naming a row, where
 they answered `Undecided`, when the node's root reader waits on that row. A
 host that stored manifest blobs
-before 63.3.1 walks `Engine::build_blobs_held()` once and calls
+before 63.4.0 walks `Engine::build_blobs_held()` once and calls
 `Engine::sign_manifest_receipt(row)` for each, so those blobs get the
 receipt a peer needs before it takes them. A release made from this version
 on is verified with `VERIFY_NOT_REGISTERED=1 scripts/verify_release.sh`
@@ -69,7 +69,7 @@ withdrawal.
   custody reads answer for a build's manifest. Whether the manifest STANDS is not read there: a row that reads
   names its blob. A manifest row is stored under its blob's digest, so the
   gates find the rows naming a digest in one read; a row stored before
-  63.3.1 has no such address and is still found.
+  63.4.0 has no such address and is still found.
 - **The manifest doors sign the node's own receipt** (CC 3.1.3.3).
   `Engine::put_build_manifest_bytes` and `Engine::put_file_tree_bytes` sign
   this node's `here` for the manifest row once the bytes are kept, and keep
@@ -141,7 +141,7 @@ withdrawal.
   taken. A row that ends something held is read first, so an ending is
   taken whatever key it is addressed to.
 - **The withdrawal of an addressed row carries its addressee**
-  (`ask::produce::claim_withdraw`; CC 2.1, CC 2.4.1.1, CC 2.6.7: "The
+  (`ask::produce::claim_withdraw`; CC 2.1, CC 2.4.1.1, CC 2.6.8: "The
   withdrawal carries the binding's `for_key_id`, since a withdrawal reaches
   its target's audience"). A withdrawal copies its target's `for_key_id`
   beside its `cohort_scope` where the target is addressed: it states `self`,
@@ -152,7 +152,7 @@ withdrawal.
   `federation_addressed_not_recipient`. So a contact's node learns that the
   binding addressed to it was withdrawn, and reads the contact as ended.
   The withdrawal of any other row carries no `for_key_id`, as before.
-- **`Engine::contact_ends(person)`** (`ask::person::contact_ends`; CC 2.6.7,
+- **`Engine::contact_ends(person)`** (`ask::person::contact_ends`; CC 2.6.8,
   CC 2.4.1.1). The contacts a person ended, and when: each binding of a node
   the person owns that was addressed to a contact and that its owner ended,
   by a withdrawal or by the owner's revocation, as a
@@ -163,7 +163,7 @@ withdrawal.
   instant each states, until the Kernel carries the reading by the rows'
   past itself.
 - **A counted room row names the room's resignations**
-  (`ask::seats::counted_cites`; CC 3.1.3.2: "A counted widening, removal or
+  (`ask::seats::counted_cites`; CC 3.3.4: "A counted widening, removal or
   roster version names in `refs.also.cites` every resignation its signers
   hold. From that row on, the resigner is out of the members that are
   counted"). `CountedCites.cites` now also holds each resignation of the
@@ -217,6 +217,14 @@ withdrawal.
   (the signer's own copy, or bytes another kept row names) signs nothing. A
   `none` that could not be signed is logged and counted under `failed` by
   `Engine::withdrawal_sweep`, and every sweep asks again.
+- **The byte doors keep nothing for a withdrawn row**
+  (`Engine::put_file_bytes`, `put_build_manifest_bytes`,
+  `put_file_tree_bytes`; CC 2.4.1.1). Bytes that arrive after the row's
+  withdrawal were kept until the next withdrawal sweep, and a manifest door
+  signed a `here` for them. Now the withdrawal's cut is asked again once the
+  bytes are stored: where it takes them, the door refuses with
+  `PurgeRefused` and the token `row_withdrawn`. The signer's own copy, and
+  bytes another kept row names, stay.
 - **A node stamps its receipts for a manifest's blob in order**
   (`Engine::sign_manifest_receipt`, `Engine::evict_file_tree_cache`;
   CC 3.1.3.3). A receipt the node signs is stamped at the host clock, or one
@@ -253,7 +261,7 @@ withdrawal.
   nothing, and its `check` mode reads only. `docs/RELEASE.md` has the
   procedure.
 - **A contact ends with its binding, for the whole person**
-  (`ask::owed::owed_by`, `Engine::owed_by`; CC 2.6.7: "Withdrawing the
+  (`ask::owed::owed_by`, `Engine::owed_by`; CC 2.6.8: "Withdrawing the
   binding ends the contact on every node of the signer's self"). A
   withdrawal of a binding addressed to a contact ends the contact as the
   owner's revocation does. The end is the person's: a contact whose latest

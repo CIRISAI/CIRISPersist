@@ -99,7 +99,7 @@ pub enum RootError {
 }
 
 impl RootError {
-    /// v63.3.1 — **the row a waiting read waits on**: the least of the rows a
+    /// v63.4.0 — **the row a waiting read waits on**: the least of the rows a
     /// [`RootError::Waiting`] names, not held or held and not presentable
     /// yet. `None` for every other error, and for a wait that names no row.
     /// A caller whose own error carries one row names this one.

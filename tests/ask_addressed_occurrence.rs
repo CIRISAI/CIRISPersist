@@ -3822,7 +3822,7 @@ async fn withdraw(store: &Engine, signer: &Person, st: &[u8], head: Option<&RowI
     put(store, &signer.engine.sign_draft(&d).await.expect("signs")).await;
 }
 
-/// v63.3.1 (CC 5.4.6: "A yes also ends when its giver's node refuses the
+/// v63.4.0 (CC 5.4.6: "A yes also ends when its giver's node refuses the
 /// peer (CC 3.4), and the link returns to its forwarder"). P accepted C and
 /// S: N1's address is shown to each of their nodes. N1 refuses C: `No` for
 /// both of C's nodes, and S, whom N1 does not refuse, still reads `Yes`. The
@@ -3953,7 +3953,7 @@ async fn addressed_pair(
     (o, v)
 }
 
-/// v63.3.1 (CC 3.4: "A row addressed to the node's person as a request is
+/// v63.4.0 (CC 3.4: "A row addressed to the node's person as a request is
 /// none of the three, whatever its family, and it is not taken"). N1 is P's
 /// node and P has a second device D. C's contact request (its binding of NC
 /// addressed to P) is taken before N1 refuses C. After:

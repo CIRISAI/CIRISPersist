@@ -48,7 +48,7 @@ pub const FILE_MANIFEST_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// The refusal of a blob longer than [`FILE_MANIFEST_MAX_BYTES`].
 pub const FILE_MANIFEST_OVERSIZE: &str = "file_manifest_oversize";
 
-/// v63.3.1 -- **the longest tree blob this store keeps**: its own capacity,
+/// v63.4.0 -- **the longest tree blob this store keeps**: its own capacity,
 /// not a rule about the blob. The store holds a tree blob inline, so up to
 /// the inline cap (1 MiB) until chunked blobs exist (CIRISEdge#1070,
 /// CIRISServer#896). `Engine::put_file_tree_bytes` refuses a longer blob

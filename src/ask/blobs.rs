@@ -145,12 +145,12 @@ fn manifest_kind(family: &str, payload: &Value) -> Option<ManifestRowKind> {
     payload.get_text(descriptor).map(|_| *kind)
 }
 
-/// v63.3.1 -- **the held manifest rows that name the blob `sha`**: each
+/// v63.4.0 -- **the held manifest rows that name the blob `sha`**: each
 /// build manifest row and file-tree manifest row that [`file_row_of`]
 /// presents as a file at that digest (read as valid, at `federation`),
 /// ascending by row id within a family, build rows first. Candidates come by
 /// the address a manifest row is stored under (its `manifest_hash`); a row
-/// stored before 63.3.1 has no address and is a candidate of every digest, so
+/// stored before 63.4.0 has no address and is a candidate of every digest, so
 /// each is read. The one lookup the blob gates, the kept-blob read and the
 /// audience read of a receipt share.
 ///
@@ -184,7 +184,7 @@ where
 
 /// v63.0.0 -- a held, valid, public manifest row read as the file row of its
 /// manifest blob: the blob at `manifest_hash`, `manifest_size` long, at
-/// `federation`. v63.3.1 (CIRISServer#1074): a build manifest row as well as
+/// `federation`. v63.4.0 (CIRISServer#1074): a build manifest row as well as
 /// a file-tree manifest row. Only a row of one of the two manifest families
 /// that carries its family's descriptor ([`manifest_kind`]) is asked of
 /// Verify; any other non-file row is `None`. Whether the manifest STANDS is
@@ -235,7 +235,7 @@ where
     })
 }
 
-/// v63.3.1 -- the manifest family of a held row that [`file_row_of`]
+/// v63.4.0 -- the manifest family of a held row that [`file_row_of`]
 /// presents as a file (not a `file:v1` row): a build manifest or a file-tree
 /// manifest. `None` for a `file:v1` row, a row not held, and a manifest row
 /// that is not presented (not at `federation`, or not read as valid).
@@ -430,7 +430,7 @@ where
                 TreePutOutcome::Refused(_) => PutOutcome::NotTheAddress,
             });
         }
-        // v63.3.1 (CIRISServer#1074) -- a build manifest row's blob (adopted
+        // v63.4.0 (CIRISServer#1074) -- a build manifest row's blob (adopted
         // by a pull) lands through the build check, as `put_for_build_row`:
         // bytes that hash to the digest and are no manifest of the row's
         // project, version and target are not kept.
@@ -1002,7 +1002,7 @@ where
 /// - another held file row addressed by the digest that this node does not
 ///   cut (not withdrawn, or withdrawn where the Kernel's erasure reading does
 ///   not answer `Erase` for `node`);
-/// - v63.3.1: a held build manifest row or file-tree manifest row whose
+/// - v63.4.0: a held build manifest row or file-tree manifest row whose
 ///   `manifest_hash` is the digest, presented as a file ([`file_row_of`]),
 ///   whose manifest the bytes held at the digest are
 ///   ([`bytes_are_the_manifest`]), and that this node does not cut (a
@@ -1031,7 +1031,7 @@ where
     Box::pin(named_by_a_kept_manifest_row(dir, except, sha, node)).await
 }
 
-/// v63.3.1 -- the middle line of [`named_by_a_kept_row`]: **a held manifest
+/// v63.4.0 -- the middle line of [`named_by_a_kept_row`]: **a held manifest
 /// row this node does not cut, other than `except`, names the blob at `sha`
 /// and the bytes held there are its manifest.**
 ///
@@ -1046,7 +1046,7 @@ async fn named_by_a_kept_manifest_row<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    // v63.3.1 -- a held manifest row (a build manifest's, a file-tree
+    // v63.4.0 -- a held manifest row (a build manifest's, a file-tree
     // manifest's: CC 3.1.2.1) keeps the blob at its `manifest_hash` where the
     // bytes held there ARE its manifest (they pass the check its door keeps
     // bytes by, [`bytes_are_the_manifest`]) and this node does not cut that
@@ -1075,7 +1075,7 @@ where
     Ok(false)
 }
 
-/// v63.3.1 -- the first and last lines of [`named_by_a_kept_row`]: **a held
+/// v63.4.0 -- the first and last lines of [`named_by_a_kept_row`]: **a held
 /// file row this node does not cut, or a held trace row, names the blob at
 /// `sha`** (`except` is the file row being cut, where there is one). What the
 /// file-tree cache asks before it takes a blob
@@ -1410,9 +1410,9 @@ where
     }
     // v63.1.0 -- a file-tree manifest row is a file row at its manifest digest
     // (as `file_row_of` plans and serves it): the gates read it so, through the
-    // same Kernel gate, with no path of their own. v63.3.1 (CIRISServer#1074):
+    // same Kernel gate, with no path of their own. v63.4.0 (CIRISServer#1074):
     // a build manifest row as well. Candidates by the address a manifest row
-    // is stored under (its `manifest_hash`); a row stored before 63.3.1 has
+    // is stored under (its `manifest_hash`); a row stored before 63.4.0 has
     // no address and is a candidate of every digest, so each is read.
     // Boxed: the gates' own future does not lay the manifest readers out
     // inline.
@@ -1888,7 +1888,7 @@ pub struct ManifestBlobRow {
     pub target: String,
 }
 
-/// v63.3.1 (CIRISServer#1074) -- **the held manifest rows whose blob this
+/// v63.4.0 (CIRISServer#1074) -- **the held manifest rows whose blob this
 /// node does not hold**: every held build manifest row and file-tree manifest
 /// row that [`file_row_of`] presents (Verify reads the row as valid; it is at
 /// `federation`), where no blob is held at its `manifest_hash`. Build rows
@@ -1915,7 +1915,7 @@ where
     manifest_blob_rows(dir, false).await
 }
 
-/// v63.3.1 (CIRISServer#1074) -- **the held manifest rows whose blob this
+/// v63.4.0 (CIRISServer#1074) -- **the held manifest rows whose blob this
 /// node holds**: what [`manifest_blobs_missing`] leaves out, in the same
 /// order and with the same fields. A blob is "held" where one is stored at
 /// the row's `manifest_hash`.
@@ -1925,7 +1925,7 @@ where
 /// manifest stands, or that this node has signed that it holds the blob.
 /// `Engine::sign_manifest_receipt` answers the last two of those for one row,
 /// and signs where a receipt is owed: a host walks this list to give the
-/// blobs it kept before 63.3.1 their receipt.
+/// blobs it kept before 63.4.0 their receipt.
 ///
 /// One row read and one Verify reading per held manifest row whose blob is
 /// held.
@@ -2006,7 +2006,7 @@ where
     Ok(out)
 }
 
-/// v63.3.1 (CIRISServer#1074; CC 3.1.3.3) -- **what became of this node's own
+/// v63.4.0 (CIRISServer#1074; CC 3.1.3.3) -- **what became of this node's own
 /// `here` for the blob of a manifest row**
 /// ([`Engine::sign_manifest_receipt`](crate::Engine::sign_manifest_receipt),
 /// and the two manifest doors that call it). A peer takes a blob from a node
@@ -2044,7 +2044,7 @@ pub(crate) enum OwnManifestHere {
     Owed([u8; 32]),
 }
 
-/// v63.3.1 -- [`OwnManifestHere`] for the manifest row `row` and the node key
+/// v63.4.0 -- [`OwnManifestHere`] for the manifest row `row` and the node key
 /// `me`. Whether a `here` is in force is the Kernel's reading
 /// ([`holding_keys_in_force`]); the rest is what this node holds.
 ///
@@ -2078,7 +2078,7 @@ where
     })
 }
 
-/// v63.3.1 -- **the manifest rows naming the blob at `sha` under which the
+/// v63.4.0 -- **the manifest rows naming the blob at `sha` under which the
 /// node key `me` has a `here` in force** ([`holding_keys_in_force`], the
 /// Kernel's reading): the receipts that would say this node holds the blob
 /// after it is gone. Empty where there is none.
@@ -2114,7 +2114,7 @@ where
     Ok(out)
 }
 
-/// v63.3.1 (CC 3.1.3.3) -- **the digest of the blob the manifest row `row`
+/// v63.4.0 (CC 3.1.3.3) -- **the digest of the blob the manifest row `row`
 /// names, where this node does not hold it.** `None` where `row` is no held
 /// manifest row the blob gates read, and where the bytes at its digest are
 /// held (this node's own copy, or bytes another kept row names). The look
@@ -2143,7 +2143,7 @@ where
     Ok((!dir.has_blob(&d).await?).then_some(d))
 }
 
-/// v63.3.1 -- **are `bytes` the manifest of the manifest row `row`?** Verify's
+/// v63.4.0 -- **are `bytes` the manifest of the manifest row `row`?** Verify's
 /// check of a blob against the row, the one both manifest doors keep bytes
 /// by ([`put_for_build_row`], [`put_for_tree_row`]): its length, its SHA-256,
 /// its decoding, and the project, version and target the row names. `false`
@@ -2178,7 +2178,7 @@ where
     })
 }
 
-/// v63.3.1 -- [`bytes_are_the_manifest`] of the blob this node holds at
+/// v63.4.0 -- [`bytes_are_the_manifest`] of the blob this node holds at
 /// `digest`; `false` where it holds none.
 ///
 /// # Errors
@@ -2197,7 +2197,7 @@ where
     bytes_are_the_manifest(dir, row, &bytes).await
 }
 
-/// v63.3.1 -- **the instant this node stamps its next receipt for the blob
+/// v63.4.0 -- **the instant this node stamps its next receipt for the blob
 /// at `sha`**: `now_ms`, or one millisecond after the latest receipt the key
 /// `me` has signed for that digest (either state, at any placement) where
 /// that is later ([`stamp_after`]). A key's receipts for a blob are read in
@@ -2297,7 +2297,7 @@ where
         asserted_at_ms,
     };
     // v63.1.0 -- a file-tree manifest row is read as `file_row_of` reads it:
-    // a file at its manifest digest and size, its bytes a blob. v63.3.1
+    // a file at its manifest digest and size, its bytes a blob. v63.4.0
     // (CIRISServer#1074): a build manifest row the same.
     if manifest_row_kind(dir, row).await?.is_some() {
         let Some(FileRow {

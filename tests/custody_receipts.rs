@@ -1243,7 +1243,7 @@ async fn a_receipt_reaches_whoever_its_file_row_reaches_postgres() {
 
 // ── one blob in two rooms: a receipt follows the row at its own placement ──
 
-/// v63.3.1 -- one blob named by a file row in each of two rooms. A receipt
+/// v63.4.0 -- one blob named by a file row in each of two rooms. A receipt
 /// names its blob by digest only, so both file rows name the receipt's
 /// digest; the receipt follows the one that states its own placement. Each
 /// room's receipt reaches that room's member and not the other room's.

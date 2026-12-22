@@ -1245,7 +1245,7 @@ fn ids(rows: &[RowId]) -> Vec<[u8; 32]> {
     rows.iter().map(|r| r.0).collect()
 }
 
-/// CC 3.1.3.2: "A counted widening, removal or roster version names in
+/// CC 3.3.4: "A counted widening, removal or roster version names in
 /// `refs.also.cites` every resignation its signers hold. From that row on,
 /// the resigner is out of the members that are counted."
 ///
@@ -1428,6 +1428,166 @@ async fn pair_of_persons(dsn: &str, named: bool) {
         got.cites.is_empty() && got.left_out.is_empty(),
         "the head has the resignation in its past: {got:?}"
     );
+}
+
+/// CC 3.3.4, the old-shape re-admission: a member resigned, and was brought
+/// back by a widening that did not name the resignation (what a producer
+/// drafted before `counted_cites` named resignations).
+///
+/// A community of A, B and C that lists its persons directly. C resigns; A
+/// and B, two voices of three, widen C back naming no resignation. The next
+/// counted row, D's widening, names the resignation, and C is not on the
+/// roster from it on: no row says C's seat came after the resignation. A
+/// fresh re-admission, over the head that has the resignation in its past,
+/// seats C again, and a later `counted_cites` names nothing.
+async fn an_old_shape_re_admission_is_counted_out_and_a_fresh_one_stands(dsn: &str) {
+    let (a, b) = (person(dsn).await, person(dsn).await);
+    let (c, d) = (person(dsn).await, person(dsn).await);
+    let store = &a.engine;
+    for p in [&a, &b, &c, &d] {
+        put(store, &p.record, "the records").await;
+    }
+    let founders: Vec<Founder> = [&a, &b, &c]
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Founder {
+            key: p.pen.iss.clone(),
+            role: (i == 0).then(|| "founder".into()),
+        })
+        .collect();
+    let f = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "three",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &fresh(),
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found_room");
+    let fa = sign(&a, &f.draft).await;
+    let head = put(store, &fa, "the founding").await;
+    for p in [&b, &c] {
+        let v = sign(p, &further_voice(&fa, &p.pen).expect("voice")).await;
+        put(store, &v, "the founding, a further voice").await;
+    }
+    let group = f.group.clone();
+    let gid = group_id32(&group).unwrap();
+    let dir = store.federation_directory();
+    let keys =
+        |ps: &[&Person]| -> BTreeSet<String> { ps.iter().map(|p| p.pen.iss.clone()).collect() };
+    let public = || (RoomVoice::Public, RoomVoice::Public);
+    assert_eq!(
+        roster_of(store, &group).await.expect("roster"),
+        keys(&[&a, &b, &c])
+    );
+
+    let voice = store
+        .mls_signer_voice(&c.pen.iss)
+        .await
+        .expect("voice read")
+        .expect("a person's key has a voice head");
+    let leave = resign(
+        &c.pen,
+        GroupKind::Community,
+        &group,
+        &ResignRefs::PublicRoom {
+            head: &head.0,
+            voice: &voice.head,
+            voice_cites: &voice.cites,
+            trusted_through: &[],
+        },
+        None,
+        2_000,
+    )
+    .expect("resignation");
+    let left = put(store, &sign(&c, &leave).await, "the resignation").await;
+    assert_eq!(
+        roster_of(store, &group).await.expect("roster"),
+        keys(&[&a, &b])
+    );
+
+    // The old shape: C is widened back and the resignation is not named.
+    let old = invited(
+        store,
+        &a,
+        &c,
+        &group,
+        &head,
+        public(),
+        VoiceEntries::NoneCited,
+        2_100,
+    )
+    .await;
+    let old_st = sign(&a, &old).await;
+    let old_row = put(store, &old_st, "the old-shape widening").await;
+    let v = sign(&b, &further_voice(&old_st, &b.pen).expect("voice")).await;
+    put(store, &v, "the old-shape widening, B's voice").await;
+    let heads = roster_heads(dir.as_ref(), &gid).await.expect("heads").heads;
+    assert_eq!(heads, vec![old_row], "two voices of three seat it");
+    let got = counted_cites(dir.as_ref(), &gid, &heads)
+        .await
+        .expect("read");
+    assert_eq!(
+        got.cites,
+        vec![left],
+        "the head does not have it in its past"
+    );
+
+    // The next counted row names it: C is counted out.
+    let cited = ids(&got.cites);
+    let wid = invited(
+        store,
+        &a,
+        &d,
+        &group,
+        &old_row,
+        public(),
+        VoiceEntries::Cite(&cited),
+        2_200,
+    )
+    .await;
+    let wid_st = sign(&a, &wid).await;
+    let wid_row = put(store, &wid_st, "D's widening").await;
+    let v = sign(&b, &further_voice(&wid_st, &b.pen).expect("voice")).await;
+    put(store, &v, "D's widening, B's voice").await;
+    assert_eq!(
+        roster_of(store, &group).await.expect("roster"),
+        keys(&[&a, &b, &d]),
+        "from the row that names the resignation on, C is out"
+    );
+
+    // The remedy: a fresh proposal, acceptance and widening over that head.
+    let again = invited(
+        store,
+        &a,
+        &c,
+        &group,
+        &wid_row,
+        public(),
+        VoiceEntries::NoneCited,
+        2_300,
+    )
+    .await;
+    let again_st = sign(&a, &again).await;
+    let again_row = put(store, &again_st, "the fresh re-admission").await;
+    let v = sign(&b, &further_voice(&again_st, &b.pen).expect("voice")).await;
+    put(store, &v, "the fresh re-admission, B's voice").await;
+    assert_eq!(
+        roster_of(store, &group).await.expect("roster"),
+        keys(&[&a, &b, &c, &d]),
+        "a re-admission with the resignation in its past stands"
+    );
+    let got = counted_cites(dir.as_ref(), &gid, &[again_row])
+        .await
+        .expect("read");
+    assert!(got.cites.is_empty() && got.left_out.is_empty(), "{got:?}");
 }
 
 async fn a_resignation_not_named_leaves_the_resigner_counted(dsn: &str) {
@@ -1737,4 +1897,8 @@ both!(
 both!(
     private_pair_leaves_and_is_invited_back,
     one_side_of_a_private_pair_leaves_and_is_invited_back
+);
+both!(
+    old_shape_re_admission,
+    an_old_shape_re_admission_is_counted_out_and_a_fresh_one_stands
 );

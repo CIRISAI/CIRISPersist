@@ -2583,7 +2583,7 @@ jobs:
   # - `x86_64-pc-windows-msvc` (binary manifest over windows x86_64 wheel)
   #
   # Through v63.3.0 the tag run then registered them via
-  # `ciris-build-sign register` (CanonicalBuild v2). From v63.3.1 no run
+  # `ciris-build-sign register` (CanonicalBuild v2). From v63.4.0 no run
   # registers: see the comment above the job-summary step below.
   build-manifest:
     name: Sign + register multi-target build manifests (CanonicalBuild v2)
@@ -2713,7 +2713,7 @@ jobs:
         env:
           REGISTRY_URL: ${{ vars.REGISTRY_URL }}
         run: scripts/build_manifest.sh preflight --out dist
-      # v63.3.1 — NO run of this job writes the registry, the tag run included.
+      # v63.4.0 — NO run of this job writes the registry, the tag run included.
       # The registry's names now reach the federation's nodes. They hold a
       # build as a signed edition-2 row with its manifest blob (CC 3.1.2.1,
       # `ciris-build-sign register-edition2`), and do not serve the

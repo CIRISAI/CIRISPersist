@@ -116,7 +116,7 @@ A_SHA="$(sha "$WORK/a/$W")"
 echo "bits_changed.sh witnesses"
 # (a) one correct wheel
 reg_clear
-# v63.3.1 -- a 404 for the previous release compares nothing, and says so: a
+# v63.4.0 -- a 404 for the previous release compares nothing, and says so: a
 # `warn  3` line, no `ok    3`, and the last line is not `BITS CHANGED ok`.
 expect "a: no prev row (404) warns"      0 '^warn  3  no registered row .* NOTHING COMPARED' -- "$GATE" --prev "$PREV" "$V" "$T" "$WORK/a"
 expect "a: no prev row ends NOT COMPARED" 0 "^BITS NOT COMPARED with $PREV: $V $T $W" -- "$GATE" --prev "$PREV" "$V" "$T" "$WORK/a"

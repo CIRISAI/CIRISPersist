@@ -173,7 +173,7 @@ Releases before 53.2.0 carry no attestations. The wheel build clears `target/whe
 | 1 | the directory holds zero, or two or more, `ciris_persist-<version>-*.whl` for the target's platform tag | 10 |
 | 2 | the wheel's own `*.dist-info/METADATA` `Version:` is not `<version>` | 11 |
 | 2 | a `WHEEL` `Tag:` does not fit the target | 12 |
-| 3 | its sha256 is the hash the registry holds for the PREVIOUS release on this target. A 404 there compares nothing: the gate prints `warn  3 ... NOTHING COMPARED`, ends `BITS NOT COMPARED` and exits 0 (63.3.1 on; before that it printed `ok`) | 13 |
+| 3 | its sha256 is the hash the registry holds for the PREVIOUS release on this target. A 404 there compares nothing: the gate prints `warn  3 ... NOTHING COMPARED`, ends `BITS NOT COMPARED` and exits 0 (63.4.0 on; before that it printed `ok`) | 13 |
 | 4 | its sha256 is in `evidence/manifest_remediation/known_stale_hashes.txt`, unless that line names `<version>` as the hash's true version | 14 |
 | 5 | `--after-publish`: the registered row for (`<version>`, target) does not carry exactly its sha256, or there is no row | 15 |
 | — | `--attestation-digest <hex>` differs from its sha256 | 16 |
@@ -186,7 +186,7 @@ The target map is `aarch64-unknown-linux-gnu` to `manylinux*_aarch64`, `x86_64-u
 
 Where it runs: the `build-manifest` job runs checks 1 to 4 before each sign, through `scripts/build_manifest.sh`. `verify_release.sh` runs all five on each published wheel. `scripts/bits_changed_test.sh` is its offline witness set, a certify fast gate (`bitschanged`) and a CI lint step.
 
-**No run registers a release (63.3.1 on).** The registry's names now reach the federation's nodes. They hold a build as a signed edition-2 row with its manifest blob (CC 3.1.2.1, `ciris-build-sign register-edition2`) and do not serve the CanonicalBuild v2 routes that `build_manifest.sh register`, `roundtrip` and `after-publish` use. Until the job is ported:
+**No run registers a release (63.4.0 on).** The registry's names now reach the federation's nodes. They hold a build as a signed edition-2 row with its manifest blob (CC 3.1.2.1, `ciris-build-sign register-edition2`) and do not serve the CanonicalBuild v2 routes that `build_manifest.sh register`, `roundtrip` and `after-publish` use. Until the job is ported:
 
 - the tag run does not run those three steps, so check 5 does not run, and its job summary says the release was not registered;
 - check 3 finds no registered row for the previous release and prints `warn  3 ... NOTHING COMPARED`;
@@ -210,7 +210,7 @@ The wheels exist only as each tag run's `ciris_persist-wheel-<label>` artifacts.
 
 `.github/workflows/reregister-manifests.yml` repairs a registered row. The rule is check first: a dispatch with the defaults (`mode: check`, `dry_run: true`, all five targets) writes nothing.
 
-**From 63.3.1 `mode: repost` is off** (see "No run registers a release" above): a repost dispatch stops at its first step. Step 1 below still runs and writes nothing. Steps 2 and 3 describe the repost as it ran through 63.3.0 and apply again only once the workflow is ported to the nodes' rows.
+**From 63.4.0 `mode: repost` is off** (see "No run registers a release" above): a repost dispatch stops at its first step. Step 1 below still runs and writes nothing. Steps 2 and 3 describe the repost as it ran through 63.3.0 and apply again only once the workflow is ported to the nodes' rows.
 
 1. **The first dispatch is always the check pass,** over every affected version and all five targets:
    ```

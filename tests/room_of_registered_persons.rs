@@ -1,4 +1,4 @@
-//! v63.3.1 -- **a room founded by persons whose key records came from
+//! v63.4.0 -- **a room founded by persons whose key records came from
 //! `Engine::register_self_federation_key`.**
 //!
 //! A key record covers the instants from its own `asserted_at` on (CC

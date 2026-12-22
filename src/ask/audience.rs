@@ -434,10 +434,10 @@ const CUSTODY_PATTERN: &str = "custody:{kind}";
 ///
 /// - a `file:v1` row whose `digest` it is (for a chunked file, its verified
 ///   manifest's digest or a chunk's); or
-/// - v63.3.1: a build manifest row or a file-tree manifest row whose
+/// - v63.4.0: a build manifest row or a file-tree manifest row whose
 ///   `manifest_hash` it is (CC 3.1.2.1: the blob is cited by digest, never in
 ///   the row), as the blob gates read it
-///   ([`crate::ask::blobs::manifest_rows_naming`]). Before 63.3.1 a receipt
+///   ([`crate::ask::blobs::manifest_rows_naming`]). Before 63.4.0 a receipt
 ///   for a manifest's blob followed nothing, so no peer was served it.
 ///
 /// A receipt does not name its row by id. Its placement is copied from the
@@ -540,7 +540,7 @@ where
             break;
         }
     }
-    // v63.3.1 — the manifest rows that name the digest, as the blob gates
+    // v63.4.0 — the manifest rows that name the digest, as the blob gates
     // find them.
     let full = best.as_ref().is_some_and(|(r, _)| *r == BEST);
     if !full && own[0].as_deref() == Some(crate::ask::blobs::MANIFEST_SCOPE) {

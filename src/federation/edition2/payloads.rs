@@ -1494,7 +1494,7 @@ fn without_member<'a>(payload: &'a Value, member: &str) -> std::borrow::Cow<'a, 
     }
 }
 
-/// v63.3.1 (CC 2.1, "An addressed row") -- the families whose placement
+/// v63.4.0 (CC 2.1, "An addressed row") -- the families whose placement
 /// admits `addressed` and whose rows name their one recipient in
 /// `for_key_id` (an `mls:welcome` names its joiner in `sub`), as registry
 /// patterns. The family model's placement cells; `ask::addressed` pins this
@@ -1519,8 +1519,8 @@ pub fn is_addressed_family_id(family_id: &str) -> bool {
 /// The member that names an addressed row's recipient.
 const FOR_KEY_ID: &str = "for_key_id";
 
-/// v63.3.1 (CC 2.4.1.1: "The withdrawal reaches the row's audience, the
-/// named party among them"; CC 2.6.7: "The withdrawal carries the binding's
+/// v63.4.0 (CC 2.4.1.1: "The withdrawal reaches the row's audience, the
+/// named party among them"; CC 2.6.8: "The withdrawal carries the binding's
 /// `for_key_id`") -- **a composer of `family_id`**: [`check_composer`], and
 /// on a family whose rows may be addressed ([`ADDRESSED_FAMILIES`]) the
 /// composer MAY carry `for_key_id`, the recipient of the row it retires. It
@@ -1609,7 +1609,7 @@ pub fn check_by_id(family_id: &str, row_type: &str, payload: &Value) -> Result<(
     // CIRISVerify 23.4.1) — ONE predicate decides the path,
     // `emit::carries_no_dimension` (Verify's `is_composer`): a `withdraws` /
     // `recants` states its common members only ([`check_composer`]), and
-    // from v63.3.1 the recipient of an addressed target
+    // from v63.4.0 the recipient of an addressed target
     // ([`check_composer_of`]). A
     // `supersedes` is a REPLACEMENT statement carrying its own full payload:
     // it takes its FAMILY's check below (members, leaves, closed values, the
@@ -2367,7 +2367,7 @@ mod composer_addressee_tests {
         format!("{:?}", r.expect_err("refused"))
     }
 
-    /// v63.3.1 (CC 2.4.1.1, CC 2.6.7) -- a `withdraws` / `recants` of a
+    /// v63.4.0 (CC 2.4.1.1, CC 2.6.8) -- a `withdraws` / `recants` of a
     /// family whose rows may be addressed carries the addressee beside
     /// `cohort_scope: self`, and still none of the family's other members.
     #[test]

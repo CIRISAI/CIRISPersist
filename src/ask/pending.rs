@@ -181,7 +181,7 @@ where
             }
         }
     }
-    // v63.3.1 -- an owner binding held in one voice of its two. No door
+    // v63.4.0 -- an owner binding held in one voice of its two. No door
     // records a fold hold for one, so the loop above never met it.
     out.extend(owner_bindings_pending_for(dir, keys).await?);
     out.sort_by_key(|p| p.row);
@@ -189,7 +189,7 @@ where
     Ok(out)
 }
 
-/// v63.3.1 -- **the owner bindings waiting on a voice that one of `keys` may
+/// v63.4.0 -- **the owner bindings waiting on a voice that one of `keys` may
 /// give**: every held owner binding that names a key of `keys` as its bound
 /// node (`sub`) or its owner (`author`), is not presentable yet because it
 /// lacks a proven voice of one of the two

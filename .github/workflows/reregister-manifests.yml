@@ -83,16 +83,16 @@ jobs:
       rebuild: ${{ steps.p.outputs.rebuild }}
       rebuild_versions: ${{ steps.p.outputs.rebuild_versions }}
     steps:
-      # v63.3.1 -- `repost` is off. The registry's names reach the federation's
+      # v63.4.0 -- `repost` is off. The registry's names reach the federation's
       # nodes, which hold a build as a signed edition-2 row with its manifest
       # blob and do not serve the routes a repost speaks. A repost signs rows
       # (its dry run prints them), and no run signs a row for the nodes until
       # this workflow is ported (docs/RELEASE.md). `check` reads only. Every
       # other job needs this one, so nothing runs after the refusal.
-      - name: repost is off (63.3.1 on)
+      - name: repost is off (63.4.0 on)
         if: ${{ inputs.mode == 'repost' }}
         run: |
-          echo "::error title=repost is off::mode repost speaks the earlier registry routes and is off from 63.3.1 (docs/RELEASE.md). Dispatch with mode check, which writes nothing."
+          echo "::error title=repost is off::mode repost speaks the earlier registry routes and is off from 63.4.0 (docs/RELEASE.md). Dispatch with mode check, which writes nothing."
           exit 1
       - uses: actions/checkout@v6
       # The selection logic is scripts/reregister_plan.sh: among the version's

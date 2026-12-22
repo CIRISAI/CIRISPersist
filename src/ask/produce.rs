@@ -216,8 +216,8 @@ impl RoomVoice<'_> {
 /// - the places of the voices' room keys in a private room, so that a second
 ///   device's vote counts: its place on its voice's key list is then in the
 ///   row's own past;
-/// - v63.3.1 -- the resignations held for the room, in every room (CC
-///   3.1.3.2: "A counted widening, removal or roster version names in
+/// - v63.4.0 -- the resignations held for the room, in every room (CC
+///   3.3.4: "A counted widening, removal or roster version names in
 ///   `refs.also.cites` every resignation its signers hold. From that row on,
 ///   the resigner is out of the members that are counted").
 ///
@@ -1928,7 +1928,7 @@ pub fn tree_custody_ack(
     custody_ack_of(pen, &tree, r, digest, size)
 }
 
-/// v63.3.1 (CIRISServer#1074) -- **A CUSTODY RECEIPT FOR A MANIFEST'S
+/// v63.4.0 (CIRISServer#1074) -- **A CUSTODY RECEIPT FOR A MANIFEST'S
 /// BLOB**: [`tree_custody_ack`] for a row of either manifest family
 /// (CC 3.1.2.1), a `provenance:build_manifest:` row or a
 /// `provenance:file_manifest:` row. Its `evidence_refs` is the manifest's
@@ -2614,7 +2614,7 @@ pub fn revoke_key(pen: &Pen, r: &KeyRevocation<'_>) -> Result<Draft, Error> {
 /// key or a key of the owner's person, it ends that binding and no other: the
 /// node key stays live and unowned, and a later first binding stands.
 ///
-/// v63.3.1 (CC 2.4.1.1: "Only the key's own revocation ends its liveness,
+/// v63.4.0 (CC 2.4.1.1: "Only the key's own revocation ends its liveness,
 /// and only it carries `revoked_after`") -- the row carries no
 /// `revoked_after`: one given in `r` is refused. The row is a key revocation,
 /// so it is placed where the node key's record is placed, and every node
@@ -4850,7 +4850,7 @@ pub fn config_set(pen: &Pen, c: &ConfigSet<'_>) -> Result<Draft, Error> {
 /// placement states) copied from the target statement; `author` is the
 /// signer.
 ///
-/// v63.3.1 (CC 2.4.1.1, CC 2.6.7) -- the withdrawal of an ADDRESSED row (a
+/// v63.4.0 (CC 2.4.1.1, CC 2.6.8) -- the withdrawal of an ADDRESSED row (a
 /// row at `self` that names one recipient in `for_key_id`, of a family whose
 /// placement admits `addressed`: an owner binding, an `identity:occurrence`
 /// or its revocation, a census share) carries that `for_key_id`: a
@@ -4984,7 +4984,7 @@ fn withdraw_of(
     // party among them". An addressed row (CC 2.1: a row of a family whose
     // placement admits `addressed`, at `self`, naming one recipient in
     // `for_key_id`) is placed by that member, so its withdrawal carries it
-    // too (CC 2.6.7: "The withdrawal carries the binding's for_key_id ... so
+    // too (CC 2.6.8: "The withdrawal carries the binding's for_key_id ... so
     // the contact's node stops reading the binding as live"). Without it the
     // withdrawal is placed at the signer's self alone. The payload check
     // every producer runs before it signs (`payloads::check_by_id`) admits

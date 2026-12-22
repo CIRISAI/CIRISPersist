@@ -3502,7 +3502,7 @@ where
         .collect())
 }
 
-/// v63.3.1 -- [`held_successors`], each with the statements of the voices
+/// v63.4.0 -- [`held_successors`], each with the statements of the voices
 /// kept for it, by statement id: what a node hands on as pending
 /// (`ask::accord::accord_set`; CC 2.6.1.11 with 3.3.4). Each kept voice was
 /// checked at the door against the keys its predecessor seats.

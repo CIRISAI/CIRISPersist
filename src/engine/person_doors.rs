@@ -78,7 +78,7 @@ impl Engine {
         on_backend!(self, b => crate::ask::owed::owed_by(b, person, voices, contacts).await)
     }
 
-    /// v63.3.1 — **the contacts `person` ended, and when**: each binding of
+    /// v63.4.0 — **the contacts `person` ended, and when**: each binding of
     /// one of the person's nodes that was addressed to a contact and that its
     /// owner ended, by a withdrawal or by the owner's revocation, with the
     /// instant the ending row states

@@ -4526,6 +4526,7 @@ impl Engine {
         if let crate::ask::blobs::PutOutcome::Stored(sha)
         | crate::ask::blobs::PutOutcome::AlreadyHeld(sha) = &out
         {
+            Box::pin(self.refuse_withdrawn_bytes(row, sha)).await?;
             let tree = match &self.backend {
                 #[cfg(feature = "sqlite")]
                 BackendDispatch::Sqlite(b) => {
@@ -4541,6 +4542,52 @@ impl Engine {
             }
         }
         Ok(out)
+    }
+
+    /// v63.4.0 (CC 2.4.1.1, CC 3.1.3.3) -- **the byte doors keep nothing for a
+    /// row this node would cut.** A pull can land after the row's withdrawal:
+    /// the withdrawal's own cut ran first and found no bytes. So the same cut
+    /// ([`crate::ask::blobs::cut_if_withdrawn`]) is asked again once the bytes
+    /// are stored, whichever came first. Where it takes them, this node's
+    /// `here` for the row is ended and the door refuses with the token
+    /// `row_withdrawn`. Bytes the node keeps (the signer's own copy, or a blob
+    /// another kept row names) stay, and so do bytes whose withdrawal cannot
+    /// be read yet: the withdrawal sweep asks again.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn refuse_withdrawn_bytes(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+        sha: &[u8; 32],
+    ) -> Result<(), crate::ask::blobs::BlobPlaneError> {
+        use crate::ask::blobs::BlobPlaneError;
+        let node = self.local_derived_key_id().await.unwrap_or_default();
+        let cut = match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::blobs::cut_if_withdrawn(b.as_ref(), row, &node).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::blobs::cut_if_withdrawn(b.as_ref(), row, &node).await
+            }
+        };
+        match cut {
+            Ok(false) | Err(BlobPlaneError::Waiting { .. }) => return Ok(()),
+            Ok(true) => {}
+            Err(e) => return Err(e),
+        }
+        if let Err(e) = self.end_receipt_of_cut_manifest(row).await {
+            tracing::warn!(error = %e, row = %row.hex(), "this node's receipt for a withdrawn row's bytes was not ended; the withdrawal sweep asks again");
+        }
+        Err(BlobPlaneError::Directory(
+            crate::federation::Error::PurgeRefused {
+                token: "row_withdrawn",
+                body: serde_json::json!({
+                    "record_id": format!("blob:{}", hex::encode(sha)),
+                    "row_id": row.hex(),
+                }),
+            },
+        ))
     }
 
     /// v62.0.3 (CC 4.5.3 step 2, CC 4.5.5; restored from v55–v61) — **take
@@ -4728,7 +4775,7 @@ impl Engine {
     /// [`Self::put_file_tree_bytes`] keeps it again. Only blobs kept by
     /// `put_file_tree_bytes` are in scope.
     ///
-    /// v63.3.1 -- before a blob is taken:
+    /// v63.4.0 -- before a blob is taken:
     /// - bytes a held file row (one this node does not cut) or a trace row
     ///   also names stay: they are not only a cached manifest;
     /// - where this node's own `here` for the blob is in force (the manifest
@@ -4765,7 +4812,7 @@ impl Engine {
         })
     }
 
-    /// v63.3.1 -- [`crate::ask::tree_cache::BeforeTake::before_take`] for
+    /// v63.4.0 -- [`crate::ask::tree_cache::BeforeTake::before_take`] for
     /// this engine: `Ok(None)` where the blob stays.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn before_tree_blob_is_taken(
@@ -4850,7 +4897,7 @@ impl Engine {
         Ok(Some(crate::ask::produce::Pen { kid, iss }))
     }
 
-    /// v63.3.1 (CC 3.1.3.3) -- sign this node's `none` for each manifest row
+    /// v63.4.0 (CC 3.1.3.3) -- sign this node's `none` for each manifest row
     /// of `rows` under which its `here` for the blob at `sha` is in force,
     /// and keep it through the statement door. One `none` ends every `here`
     /// of the key at the same digest, scope and room, so each row is asked
@@ -4910,7 +4957,7 @@ impl Engine {
         Ok(ended)
     }
 
-    /// v63.3.1 (CC 3.1.3.3) -- **a node ends its own receipt for a manifest
+    /// v63.4.0 (CC 3.1.3.3) -- **a node ends its own receipt for a manifest
     /// blob once its copy is gone.** Run after a withdrawal's cut for the
     /// row `row`. Where `row` is a held manifest row, this node no longer
     /// holds the blob at its digest, and the node's own `here` for that blob
@@ -4999,7 +5046,7 @@ impl Engine {
         }
     }
 
-    /// v63.3.1 -- the blob is held after this node signed a `none` for
+    /// v63.4.0 -- the blob is held after this node signed a `none` for
     /// `rows` (an eviction that left it; a put that landed while a cut's
     /// `none` was signed): sign `here` again where the bytes are still the
     /// manifest's ([`Self::sign_manifest_receipt`]). A failure is logged: the
@@ -5024,7 +5071,7 @@ impl Engine {
     /// public, at the row's `manifest_hash`. Served by digest with
     /// [`Self::file_bytes`].
     ///
-    /// v63.3.1 (CIRISServer#1074; CC 3.1.3.3) -- once the bytes are kept, or
+    /// v63.4.0 (CIRISServer#1074; CC 3.1.3.3) -- once the bytes are kept, or
     /// were held already, this node signs its own `here` for the row
     /// ([`Self::sign_manifest_receipt`]). The answer is the put's: a receipt
     /// that could not be signed is logged, and `sign_manifest_receipt` says
@@ -5049,11 +5096,10 @@ impl Engine {
                 crate::ask::blobs::put_for_build_row(b.as_ref(), row, bytes).await?
             }
         };
-        if matches!(
-            out,
-            crate::ask::blobs::PutOutcome::Stored(_)
-                | crate::ask::blobs::PutOutcome::AlreadyHeld(_)
-        ) {
+        if let crate::ask::blobs::PutOutcome::Stored(sha)
+        | crate::ask::blobs::PutOutcome::AlreadyHeld(sha) = &out
+        {
+            Box::pin(self.refuse_withdrawn_bytes(row, sha)).await?;
             // Boxed: the signing step's future (the statement door is in it)
             // stays off the caller's stack.
             Box::pin(self.manifest_receipt_at_the_door("put_build_manifest_bytes", row)).await;
@@ -5068,7 +5114,7 @@ impl Engine {
     /// bytes are kept, public, at the row's `manifest_hash`. Served by digest
     /// with [`Self::file_bytes`].
     ///
-    /// v63.3.1 (CIRISServer#1074; CC 3.1.3.3) -- once the bytes are kept, or
+    /// v63.4.0 (CIRISServer#1074; CC 3.1.3.3) -- once the bytes are kept, or
     /// were held already, this node signs its own `here` for the row
     /// ([`Self::sign_manifest_receipt`]). The answer is the put's: a receipt
     /// that could not be signed is logged, and `sign_manifest_receipt` says
@@ -5097,13 +5143,14 @@ impl Engine {
         if let crate::ask::blobs::TreePutOutcome::Stored(sha)
         | crate::ask::blobs::TreePutOutcome::AlreadyHeld(sha) = &out
         {
+            Box::pin(self.refuse_withdrawn_bytes(row, sha)).await?;
             self.note_tree_cache(row, sha, bytes.len() as u64).await?;
             Box::pin(self.manifest_receipt_at_the_door("put_file_tree_bytes", row)).await;
         }
         Ok(out)
     }
 
-    /// v63.3.1 (CIRISServer#1074; CC 3.1.3.3) -- **sign this node's own `here`
+    /// v63.4.0 (CIRISServer#1074; CC 3.1.3.3) -- **sign this node's own `here`
     /// for the blob of the manifest row `row`** (a build manifest row or a
     /// file-tree manifest row) and keep it through the statement door. A peer
     /// takes a blob from a node only on that node's `here`, and the receipt
@@ -5112,7 +5159,7 @@ impl Engine {
     /// The two manifest doors ([`Self::put_build_manifest_bytes`],
     /// [`Self::put_file_tree_bytes`]) call this once the bytes are kept, so a
     /// host that uploads a manifest calls nothing more. Call it for a blob
-    /// kept before 63.3.1, or to read why a door signed nothing. The general
+    /// kept before 63.4.0, or to read why a door signed nothing. The general
     /// byte door ([`Self::put_file_bytes`]) signs nothing: the caller that
     /// adopts pulled bytes through it signs the receipt, as before.
     ///
@@ -5452,7 +5499,7 @@ impl Engine {
         }
     }
 
-    /// v63.3.1 (CIRISServer#1074) -- **the held manifest rows whose blob this
+    /// v63.4.0 (CIRISServer#1074) -- **the held manifest rows whose blob this
     /// node does not hold**: each held build manifest row and file-tree
     /// manifest row that reads, with the digest and the size it states
     /// ([`crate::ask::blobs::manifest_blobs_missing`]). A listing only: it
@@ -5479,14 +5526,14 @@ impl Engine {
         }
     }
 
-    /// v63.3.1 (CIRISServer#1074) -- **the held manifest rows whose blob this
+    /// v63.4.0 (CIRISServer#1074) -- **the held manifest rows whose blob this
     /// node holds**: what [`Self::build_blobs_missing`] leaves out, with the
     /// same fields ([`crate::ask::blobs::manifest_blobs_held`]). A listing
     /// only: it does not say the bytes are the row's manifest, that a
     /// manifest stands, or that this node has signed that it holds the blob.
     /// [`Self::sign_manifest_receipt`] answers the last of those for one row
     /// (`InForce`), and signs where a receipt is owed: walk this list with it
-    /// to give the blobs kept before 63.3.1 their receipt.
+    /// to give the blobs kept before 63.4.0 their receipt.
     ///
     /// # Errors
     /// [`crate::ask::blobs::BlobPlaneError`] for a failed read.
@@ -7686,7 +7733,7 @@ impl Engine {
     /// reads the copy as the signer's own). Best effort: a failure here leaves the bytes to the next
     /// read's check, which refuses to serve them.
     ///
-    /// v63.3.1 (CC 3.1.3.3) -- where the cut took a manifest's blob this
+    /// v63.4.0 (CC 3.1.3.3) -- where the cut took a manifest's blob this
     /// node had said `here` for, the node says `none`
     /// ([`Self::end_receipt_of_cut_manifest`]); a `none` that could not be
     /// signed counts as a failed cut.
@@ -7739,7 +7786,7 @@ impl Engine {
                 }
             };
             match cut {
-                // v63.3.1 (CC 3.1.3.3) -- the cut has run: where it took a
+                // v63.4.0 (CC 3.1.3.3) -- the cut has run: where it took a
                 // manifest's blob this node had said `here` for, the node
                 // says `none`. A `none` it could not sign is a cut that did
                 // not go through.
@@ -7854,7 +7901,7 @@ impl Engine {
     /// v63.3.0 (CIRISServer#1050) — **the held rows waiting on a voice that
     /// any of `keys` may give** (`ask::pending::pending_for_at`, at the node's
     /// reader): the accord's rows and root grants short of their count, the
-    /// later bundles held short, and (v63.3.1) the owner bindings held in one
+    /// later bundles held short, and (v63.4.0) the owner bindings held in one
     /// voice of their two
     /// ([`owner_bindings_pending_for`](Self::owner_bindings_pending_for)).
     ///
@@ -7875,7 +7922,7 @@ impl Engine {
         .await
     }
 
-    /// v63.3.1 — **the owner bindings waiting on a voice that any of `keys`
+    /// v63.4.0 — **the owner bindings waiting on a voice that any of `keys`
     /// may give** (`ask::pending::owner_bindings_pending_for`): each held
     /// owner binding that names a key of `keys` as its node or its owner and
     /// lacks that key's proven voice. The part of
@@ -9376,7 +9423,7 @@ pub struct WithdrawalSweep {
     /// one that dropped a small file under a version before 63.1.0, which kept
     /// no set.
     pub waiting: u64,
-    /// Rows that could not be read or cut because of an error. From 63.3.1
+    /// Rows that could not be read or cut because of an error. From 63.4.0
     /// also a withdrawal whose cut took a manifest's blob and this node's
     /// own `here` for it could not be ended (CC 3.1.3.3).
     pub failed: u64,
@@ -9393,7 +9440,7 @@ pub struct WithdrawalSweep {
     pub waiting_for_device_keys: u64,
 }
 
-/// v63.3.1 — what a read through the node's root reader answers where the
+/// v63.4.0 — what a read through the node's root reader answers where the
 /// reader did not read: the row it waits on where it names one
 /// ([`RootError::waited_row`](crate::ask::root::RootError::waited_row)).
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -9469,7 +9516,7 @@ struct SweepTally {
     failed: u64,
 }
 
-/// v63.3.1 -- what [`Engine::evict_file_tree_cache`] asks before the cache
+/// v63.4.0 -- what [`Engine::evict_file_tree_cache`] asks before the cache
 /// takes a blob ([`crate::ask::tree_cache::BeforeTake`]).
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 struct EvictionAsks<'a>(&'a Engine);
@@ -9508,7 +9555,7 @@ impl crate::ask::tree_cache::BeforeTake for EvictionAsks<'_> {
 
 #[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
 mod tree_cache_listing_tests {
-    //! v63.3.1 -- the file-tree cache unlists a blob only where the store no
+    //! v63.4.0 -- the file-tree cache unlists a blob only where the store no
     //! longer holds it ([`crate::ask::tree_cache::TreeCacheStore`]): a blob
     //! kept again between an eviction's take and its unlisting stays listed,
     //! so a later pass can still take it.

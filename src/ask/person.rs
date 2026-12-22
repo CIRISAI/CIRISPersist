@@ -1036,7 +1036,7 @@ where
 
 pub use crate::ask::owed::EndedBy;
 
-/// v63.3.1 (CC 2.6.7, CC 2.4.1.1) -- one end of one contact: a binding of
+/// v63.4.0 (CC 2.6.8, CC 2.4.1.1) -- one end of one contact: a binding of
 /// one of the person's nodes, addressed to the contact, that its owner ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContactEnd {
@@ -1083,7 +1083,7 @@ impl ContactEnds {
     }
 }
 
-/// v63.3.1 (CC 2.6.7: "Withdrawing the binding ends the contact on every node
+/// v63.4.0 (CC 2.6.8: "Withdrawing the binding ends the contact on every node
 /// of the signer's self"; CC 2.4.1.1: an owner's revocation under the
 /// owner-binding "ends the owner-binding's standing"; CIRISServer#956) --
 /// **the contacts `identity` ended, and when**: each binding of a node the

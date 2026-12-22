@@ -1906,7 +1906,7 @@ async fn a_later_bundle_that_drops_the_grants_signers(dsn: &str) {
         "only the first bundle held: {:?}",
         e.standing
     );
-    // v63.3.1 -- a row that cites another (CC 3.1.2.1, builds that compose).
+    // v63.4.0 -- a row that cites another (CC 3.1.2.1, builds that compose).
     // Both stand while only the first bundle is held.
     let cited = slot_build(&w, "later-2-cited", &[], true, 5, None).await;
     let citing = slot_build(&w, "later-2-citing", &[cited.0], true, 6, None).await;

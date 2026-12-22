@@ -1,4 +1,4 @@
-//! v63.3.1 (CIRISServer#1074) -- a build manifest's blob between nodes.
+//! v63.4.0 (CIRISServer#1074) -- a build manifest's blob between nodes.
 //!
 //! A build manifest row names its blob by digest (CC 3.1.2.1); the blob is
 //! never in the row. The row replicates; the blob moves on the blob plane,
@@ -730,7 +730,7 @@ async fn the_listing_covers_both_families(dsn: &str) {
         "the held listing has the tree row, as its row states"
     );
     // Each manifest door signs the node's own `here` for the row it kept the
-    // bytes for (63.3.1), and the audience gate serves that receipt to a peer
+    // bytes for (63.4.0), and the audience gate serves that receipt to a peer
     // in no room: it follows its manifest row, placed at the commons.
     let me = w.pen.iss.clone();
     let peer = "a-peer-in-no-room".to_owned();
@@ -853,7 +853,7 @@ async fn three_stores(dsn_a: &str, dsn_b: &str, dsn_c: &str) {
     );
 
     // (2) The host uploads the manifest on A. The registration door signs
-    // A's own `here` (63.3.1): the host signs nothing itself, A offers at
+    // A's own `here` (63.4.0): the host signs nothing itself, A offers at
     // once, and a second upload or an explicit call signs no second receipt.
     w.node
         .put_build_manifest_bytes(&x.row, &x.blob)
@@ -1068,6 +1068,27 @@ async fn three_stores(dsn_a: &str, dsn_b: &str, dsn_c: &str) {
     );
     let (st, _, token) = stands(&eb, &x.row).await;
     assert!(!st, "a withdrawn build does not stand on B: {token}");
+
+    // A pull that lands after the withdrawal: neither byte door keeps the
+    // blob on B, and B signs no `here` for it. The signer's own copy is not
+    // cut by putting it again.
+    let refused = |r: Result<PutOutcome, _>, door: &str| {
+        let e = format!("{:?}", r.map_err(|e| format!("{e:?}")).expect_err(door));
+        assert!(e.contains("row_withdrawn"), "{door}: {e}");
+    };
+    refused(eb.put_file_bytes(&x.row, &x.blob).await, "put_file_bytes");
+    assert_eq!(eb.file_bytes(&x.hash).await.unwrap(), None, "not kept");
+    refused(
+        eb.put_build_manifest_bytes(&x.row, &x.blob).await,
+        "put_build_manifest_bytes",
+    );
+    assert_eq!(eb.file_bytes(&x.hash).await.unwrap(), None, "not kept");
+    assert_eq!(receipts_of(&eb, &b).await, after_b, "and no `here` signed");
+    assert_eq!(
+        w.node.put_file_bytes(&x.row, &x.blob).await.unwrap(),
+        PutOutcome::AlreadyHeld(x.hash),
+        "the signer keeps its copy"
+    );
 }
 
 // ── (4) a blob a held manifest row names is kept ────────────────────────────

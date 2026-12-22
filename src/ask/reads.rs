@@ -467,7 +467,7 @@ where
 /// own addressed binding). A contact that is removed must have its addressed
 /// binding withdrawn for the answer to turn `No`: a live binding stands.
 ///
-/// v63.3.1 (CC 5.4.6: "A yes also ends when its giver's node refuses the
+/// v63.4.0 (CC 5.4.6: "A yes also ends when its giver's node refuses the
 /// peer (CC 3.4), and the link returns to its forwarder") -- **a refusal is
 /// read ahead of every ground.** Where `me` refuses `peer`
 /// ([`crate::ask::claims::refused_at`]: the peer, a device of theirs or a

@@ -228,7 +228,7 @@ if [ "$after_publish" -eq 0 ]; then
   code="$(reg_get "$(fm_url "$prev")" "$tmp/prev.json")"
   case "$code" in
     404)
-      # v63.3.1 -- nothing was compared, so this is no `ok`. A 404 is a first
+      # v63.4.0 -- nothing was compared, so this is no `ok`. A 404 is a first
       # release on the target, or a registry that does not serve this read
       # for a registered build; the gate cannot tell which.
       compared_nothing="$prev"

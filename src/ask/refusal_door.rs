@@ -16,7 +16,7 @@
 //! undecided is the peer's only while a held binding names the peer as its
 //! owner, and its rows wait."
 //!
-//! v63.3.1 -- **a request** (the sentence above): a row from a refused peer
+//! v63.4.0 -- **a request** (the sentence above): a row from a refused peer
 //! that names the node's person in `for_key_id` (the node's key, its one live
 //! owner, or a key of that owner's person) is taken only where it ends
 //! something the node holds, or is the peer's key record or device-list row.

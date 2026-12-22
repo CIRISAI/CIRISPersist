@@ -1,4 +1,4 @@
-//! Removing a contact (CC 2.6.7, CC 2.4.1.1; CIRISServer#956), over four
+//! Removing a contact (CC 2.6.8, CC 2.4.1.1; CIRISServer#956), over four
 //! stores: the remover's two nodes (N1, N2), the contact's node (NC) and a
 //! stranger's node (NT).
 //!
@@ -339,7 +339,7 @@ async fn net(dsns: [&str; 4]) -> Net {
     }
 }
 
-/// CC 2.6.7: "The withdrawal carries the binding's for_key_id, since a
+/// CC 2.6.8: "The withdrawal carries the binding's for_key_id, since a
 /// withdrawal reaches its target's audience (CC 2.4.1.1), so the contact's
 /// node stops reading the binding as live."
 ///
@@ -681,7 +681,7 @@ async fn an_owners_revocation_is_placed_as_a_key_row(dsns: [&str; 4]) {
 }
 
 /// CC 2.4.1.1: a composer states the common members and names its target;
-/// CC 2.6.7: "The withdrawal carries the binding's `for_key_id`". So the one
+/// CC 2.6.8: "The withdrawal carries the binding's `for_key_id`". So the one
 /// member of its target's family a withdrawal carries is the addressee of an
 /// addressed row, beside `cohort_scope: self` (CC 2.1), and only on a family
 /// whose rows may be addressed.
@@ -1110,7 +1110,7 @@ async fn a_listed_devices_end_is_the_persons(dsns: [&str; 4]) {
     );
 }
 
-/// CC 2.6.7 (the end by its past): "A binding concurrent with the end
+/// CC 2.6.8 (the end by its past): "A binding concurrent with the end
 /// (another device that had not seen it) stands until that device withdraws
 /// it. So on first sight of the end, a device drops the contact and signs
 /// nothing new."
@@ -1219,7 +1219,7 @@ async fn a_node_that_has_not_seen_the_end(dsns: [&str; 4]) {
     }
 }
 
-/// CC 2.6.7: "A contact is a live addressed binding, so any end of that
+/// CC 2.6.8: "A contact is a live addressed binding, so any end of that
 /// binding ends the contact"; "A binding of the same person to the same
 /// contact with the end in its past is a fresh contact, and it is owed."
 ///
