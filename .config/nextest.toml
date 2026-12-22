@@ -186,6 +186,16 @@ slow-timeout = { period = "60s", terminate-after = 20 }
 filter = 'binary(withdrawal_key_speaks)'
 slow-timeout = { period = "60s", terminate-after = 12 }
 
+# 63.3.1 — the grant-standing case that builds four anchored worlds, one per
+# acceptance. The file is `test-anchor` only, so its PostgreSQL case runs
+# where both features are on. That case takes 166 s when it runs beside its
+# sqlite twin alone, and passed the six minute default (killed at 360 s) in
+# one full run of 3178 tests on a loaded machine. The sqlite case takes 131 s
+# on a CI runner. 12 minutes for this one case on either backend.
+[[profile.default.overrides]]
+filter = 'binary(grant_standing) and test(/an_acceptance_outside_the_rule_is_admitted_and_concludes_nothing/)'
+slow-timeout = { period = "60s", terminate-after = 12 }
+
 # v54.1.0 (CIRISPersist#1051) — THE MUTATION RUN'S LEASH.
 #
 # `scripts/mutants.sh` runs the scope's witnesses under every mutant with

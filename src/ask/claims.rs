@@ -205,6 +205,52 @@ where
     Ok(out)
 }
 
+/// The family of every `config:{scope}` row: a refusal of one peer and the
+/// legacy `config:admission` set alike.
+const CONFIG_FAMILY: &str = "config:{scope}";
+
+/// **Whether any `config:{scope}` row about `node` is held.** Where none is,
+/// the node refuses no one: a refusal of one peer and the legacy
+/// `refused_peers` set are both rows of this family. One index read, for the
+/// callers that ask [`refused_at`] on a path where most nodes refuse nobody
+/// (the refusal door, the address read).
+///
+/// # Errors
+/// A read failure.
+pub(crate) async fn holds_config_rows<D>(dir: &D, node: &str) -> Result<bool, rows::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(
+        !rows::rows_about_in_family(dir, &family_id(CONFIG_FAMILY), node)
+            .await?
+            .is_empty(),
+    )
+}
+
+/// **The keys that are a node's person** (CC 3.4, "a row addressed to the
+/// node's person"; CC 5.4.6): the node's own key, its one live owner, the
+/// person that owner is, and every key of that person (its list and its
+/// devices). The walk the address read uses, and no narrower. A node with no
+/// one live owner is its own person.
+///
+/// # Errors
+/// [`AskError::Waiting`] when the owner reading or the person's list waits;
+/// directory and gather errors.
+pub(crate) async fn node_person_keys<D>(dir: &D, node: &str) -> Result<BTreeSet<Key>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let (owner, live) = owner_of(dir, node).await?;
+    let person = match &owner {
+        Some(o) => Some(owner_person_of(dir, o, &live).await?),
+        None => None,
+    };
+    let mut keys = owner_keys(dir, owner.as_ref(), person.as_ref()).await?;
+    keys.insert(node.to_owned());
+    Ok(keys)
+}
+
 /// What a signer's claim is, as `derived::claims` answers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClaimState {
@@ -564,8 +610,8 @@ where
 /// nothing: each row is read on its own, two naming one peer both stand, and
 /// each ends only by a withdrawal naming it.
 ///
-/// Composed of the Kernel's answers until it reads this itself (planned for
-/// Kernel 0.9.0): the owner reading, who a row speaks for at the row
+/// Composed of the Kernel's answers until the Kernel carries this reading
+/// itself: the owner reading, who a row speaks for at the row
 /// (`authority::speaks_for`), and the withdrawal reading with the refusal's
 /// two arms beside it. The legacy `refused_peers` set of a
 /// `config:admission` row is not read here

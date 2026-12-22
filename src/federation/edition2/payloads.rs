@@ -1478,15 +1478,83 @@ pub fn check_lifts(row_type: &str, payload: &Value) -> Result<(), Error> {
 /// `payload` without its `lifts` member (checked by [`check_lifts`]), for the
 /// closed-map check.
 fn without_lifts(payload: &Value) -> std::borrow::Cow<'_, Value> {
+    without_member(payload, LIFTS)
+}
+
+/// `payload` without `member`, where it carries it.
+fn without_member<'a>(payload: &'a Value, member: &str) -> std::borrow::Cow<'a, Value> {
     match payload {
-        Value::Map(m) if payload.get_text(LIFTS).is_some() => std::borrow::Cow::Owned(Value::Map(
+        Value::Map(m) if payload.get_text(member).is_some() => std::borrow::Cow::Owned(Value::Map(
             m.iter()
-                .filter(|(k, _)| k.as_text() != Some(LIFTS))
+                .filter(|(k, _)| k.as_text() != Some(member))
                 .cloned()
                 .collect(),
         )),
         _ => std::borrow::Cow::Borrowed(payload),
     }
+}
+
+/// v63.3.1 (CC 2.1, "An addressed row") -- the families whose placement
+/// admits `addressed` and whose rows name their one recipient in
+/// `for_key_id` (an `mls:welcome` names its joiner in `sub`), as registry
+/// patterns. The family model's placement cells; `ask::addressed` pins this
+/// list against the Kernel's table.
+pub const ADDRESSED_FAMILIES: &[&str] = &[
+    "census:member:share",
+    "census:share:{class}",
+    "identity:occurrence",
+    "identity:occurrence_revocation",
+    "ownership:{relation}:{target_kind}:{version}",
+];
+
+/// Whether `family_id` (a family id as a statement states it) is one of
+/// [`ADDRESSED_FAMILIES`].
+#[must_use]
+pub fn is_addressed_family_id(family_id: &str) -> bool {
+    ADDRESSED_FAMILIES
+        .iter()
+        .any(|f| ciris_verify_core::namespace_match::family_id(f) == family_id)
+}
+
+/// The member that names an addressed row's recipient.
+const FOR_KEY_ID: &str = "for_key_id";
+
+/// v63.3.1 (CC 2.4.1.1: "The withdrawal reaches the row's audience, the
+/// named party among them"; CC 2.6.7: "The withdrawal carries the binding's
+/// `for_key_id`") -- **a composer of `family_id`**: [`check_composer`], and
+/// on a family whose rows may be addressed ([`ADDRESSED_FAMILIES`]) the
+/// composer MAY carry `for_key_id`, the recipient of the row it retires. It
+/// then states `cohort_scope: self`, as an addressed row does (CC 2.1), so
+/// it is placed where its target is. On every other family `for_key_id` is
+/// no member of a composer.
+///
+/// This is the rule of what this crate SIGNS: every producer runs it before
+/// it signs (`produce::row_protected`), and so do the pure gates of
+/// `door::admit_row`. The statement door judges a received composer by
+/// Verify's reader.
+///
+/// # Errors
+/// `edition2_payload_invalid`, naming the member.
+fn check_composer_of(family_id: &str, row_type: &str, payload: &Value) -> Result<(), Error> {
+    let Some(to) = payload
+        .get_text(FOR_KEY_ID)
+        .filter(|_| is_addressed_family_id(family_id))
+    else {
+        return check_composer(row_type, payload);
+    };
+    let fail = |e: String| refuse(format!("{row_type} (a composer): {e}"));
+    if !Ty::IdentityRef.holds(to) {
+        return Err(fail(format!(
+            "`{FOR_KEY_ID}` is not {}",
+            Ty::IdentityRef.spelling()
+        )));
+    }
+    if text_of(payload, "cohort_scope") != Some("self") {
+        return Err(fail(format!(
+            "`{FOR_KEY_ID}` rides a composer that states `cohort_scope: self` (CC 2.1)"
+        )));
+    }
+    check_composer(row_type, &without_member(payload, FOR_KEY_ID))
 }
 
 /// v62.0.0 (wave P1e) — **a composer's payload rule**: the common members
@@ -1540,7 +1608,9 @@ pub fn check_by_id(family_id: &str, row_type: &str, payload: &Value) -> Result<(
     // v62.0.0 (PIN-fix5; the Constitution's ruling of 2026-11-21, CC 2.4.1;
     // CIRISVerify 23.4.1) — ONE predicate decides the path,
     // `emit::carries_no_dimension` (Verify's `is_composer`): a `withdraws` /
-    // `recants` states its common members only ([`check_composer`]). A
+    // `recants` states its common members only ([`check_composer`]), and
+    // from v63.3.1 the recipient of an addressed target
+    // ([`check_composer_of`]). A
     // `supersedes` is a REPLACEMENT statement carrying its own full payload:
     // it takes its FAMILY's check below (members, leaves, closed values, the
     // `also` roles closed), and still names the row it replaces
@@ -1549,7 +1619,7 @@ pub fn check_by_id(family_id: &str, row_type: &str, payload: &Value) -> Result<(
     // (`ingest::check_composer_target`, `composer_family_mismatch`), not
     // here.
     if super::emit::carries_no_dimension(row_type) {
-        return check_composer(row_type, payload);
+        return check_composer_of(family_id, row_type, payload);
     }
     if super::emit::names_a_target(row_type) {
         require_target(row_type, payload)?;
@@ -2261,5 +2331,119 @@ mod contact_code_tests {
         ]);
         let e = check(fam, &not_text).expect_err("not text: refused");
         assert!(format!("{e:?}").contains("text"), "{e:?}");
+    }
+}
+
+#[cfg(test)]
+mod composer_addressee_tests {
+    use super::*;
+    use ciris_verify_core::namespace_match::family_id;
+
+    const KEY: &str =
+        "urn:ietf:params:oauth:ckt:sha-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    fn t(s: &str) -> Value {
+        Value::Text(s.to_owned())
+    }
+
+    /// A composer's payload: `asserted_at`, `refs.target`, and `more`.
+    fn composer(more: Vec<(Value, Value)>) -> Value {
+        let target = ciris_verify_core::edition2::row_ref(&[7u8; 32]);
+        let mut m = vec![
+            (t("asserted_at"), Value::Uint(1_000)),
+            (t("refs"), Value::Map(vec![(t("target"), target)])),
+        ];
+        m.extend(more);
+        Value::Map(m)
+    }
+
+    fn addressed_to(key: Value, scope: Option<&str>) -> Value {
+        let mut more = vec![(t("for_key_id"), key)];
+        more.extend(scope.map(|s| (t("cohort_scope"), t(s))));
+        composer(more)
+    }
+
+    fn refusal(r: Result<(), Error>) -> String {
+        format!("{:?}", r.expect_err("refused"))
+    }
+
+    /// v63.3.1 (CC 2.4.1.1, CC 2.6.7) -- a `withdraws` / `recants` of a
+    /// family whose rows may be addressed carries the addressee beside
+    /// `cohort_scope: self`, and still none of the family's other members.
+    #[test]
+    fn a_composer_of_an_addressed_family_may_carry_the_addressee() {
+        assert!(
+            Ty::IdentityRef.holds(&t(KEY)),
+            "the test's key is a key reference"
+        );
+        for family in ADDRESSED_FAMILIES {
+            let family = family_id(family);
+            for row_type in ["withdraws", "recants"] {
+                let good = addressed_to(t(KEY), Some("self"));
+                assert!(
+                    check_by_id(&family, row_type, &good).is_ok(),
+                    "{family} {row_type}: the addressee at self"
+                );
+                assert!(
+                    check_by_id(&family, row_type, &composer(vec![])).is_ok(),
+                    "{family} {row_type}: no addressee"
+                );
+                for (what, payload) in [
+                    ("at federation", addressed_to(t(KEY), Some("federation"))),
+                    ("at family", addressed_to(t(KEY), Some("family"))),
+                    ("with no scope", addressed_to(t(KEY), None)),
+                    (
+                        "not a key reference",
+                        addressed_to(t("a contact"), Some("self")),
+                    ),
+                    ("not text", addressed_to(Value::Uint(7), Some("self"))),
+                ] {
+                    let e = refusal(check_by_id(&family, row_type, &payload));
+                    assert!(
+                        e.contains("edition2_payload_invalid") && e.contains("for_key_id"),
+                        "{family} {row_type}, the addressee {what}: {e}"
+                    );
+                }
+                let mut more = vec![(t("for_key_id"), t(KEY)), (t("cohort_scope"), t("self"))];
+                more.push((t("contact_code"), t("CIRIS-V4-CODE")));
+                let e = refusal(check_by_id(&family, row_type, &composer(more)));
+                assert!(
+                    e.contains("edition2_payload_invalid") && e.contains("contact_code"),
+                    "{family} {row_type}: another member of the family: {e}"
+                );
+            }
+        }
+    }
+
+    /// On every other family a composer carries the common members only:
+    /// `for_key_id` is refused, a family whose own rows carry it included
+    /// (a replication grant, a consent leaf).
+    #[test]
+    fn a_composer_of_any_other_family_carries_no_addressee() {
+        for family in [
+            "consent:replication:{version}",
+            "consent:state:{stance}",
+            "key:record",
+            "mls:welcome",
+            "group:roster",
+        ] {
+            assert!(!ADDRESSED_FAMILIES.contains(&family));
+            let family = family_id(family);
+            for row_type in ["withdraws", "recants"] {
+                let e = refusal(check_by_id(
+                    &family,
+                    row_type,
+                    &addressed_to(t(KEY), Some("self")),
+                ));
+                assert!(
+                    e.contains("edition2_payload_invalid") && e.contains("for_key_id"),
+                    "{family} {row_type}: {e}"
+                );
+                assert!(
+                    check_by_id(&family, row_type, &composer(vec![])).is_ok(),
+                    "{family} {row_type}: the common members"
+                );
+            }
+        }
     }
 }

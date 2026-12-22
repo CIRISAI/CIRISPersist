@@ -1197,7 +1197,7 @@ async fn withdrawal_by_a_former_owner(dsn: &str) {
         &w.w.pen,
         &ciris_persist::ask::produce::KeyRevocation {
             revoked_key: k,
-            revoked_after_ms: Some(1200),
+            revoked_after_ms: None,
             placement: ciris_persist::ask::produce::GrantPlacement::Federation,
             cites: &[],
             trusted_through: &[],

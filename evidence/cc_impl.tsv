@@ -217,7 +217,7 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 3.4.7.1	CLM-identity-set	CIRISPersist	src/federation/types.rs#identity_type::set_contains	ciris-persist@63.3.1	d2b77d683821cdee90df13337fc7519814f8b30677df53275b0954e17689fc27
 3.1.2.1	CLM-file-manifest	CIRISPersist	src/ask/produce.rs#file_manifest	ciris-persist@63.3.1	c2ba691360c5d244ed3d4d360ab036661affbd758ef596b56bf20159965b4a3c
 3.1.2.1	CLM-file-manifest	CIRISPersist	src/ask/file_trees.rs#file_trees_of	ciris-persist@63.3.1	49555d89481612a5c007403bc2522e8aa831b2637214f3e70ec204566650508c
-3.4	CLM-refused-peer	CIRISPersist	src/ask/refusal_door.rs#refuse_refused_peer	ciris-persist@63.3.1	eb1ea261b44dd43155158a66a2a08d07a319175b5646ddf3e06d3af17ab7d593
+3.4	CLM-refused-peer	CIRISPersist	src/ask/refusal_door.rs#refuse_refused_peer	ciris-persist@63.3.1	e07a6c410c5a3275394e781f0b8238449423f3dcf8304a8a1cfcb0b5a537fba7
 3.4	CLM-refused-peer	CIRISPersist	src/ask/claims.rs#refused_at	ciris-persist@63.3.1	6637c1383888acccaa42f270e14dcfdbeadaa8978a095024a8ca617bcbc1c36d
 3.4	CLM-refused-peer	CIRISPersist	src/ask/moderation.rs#refuse_peer	ciris-persist@63.3.1	69b664d5a4ced7f2f0fa698894b4d10d8299c418a77a9692e16c29ee4a2fc650
 2.6.1.13	CLM-charter-suites	CIRISPersist	src/ask/root.rs#in_force	ciris-persist@63.3.1	926f01f72f1aa8b746dce944caa84144a6b1ff0755bfbd6264f20234f3fadf9b

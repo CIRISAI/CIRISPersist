@@ -467,6 +467,14 @@ where
 /// own addressed binding). A contact that is removed must have its addressed
 /// binding withdrawn for the answer to turn `No`: a live binding stands.
 ///
+/// v63.3.1 (CC 5.4.6: "A yes also ends when its giver's node refuses the
+/// peer (CC 3.4), and the link returns to its forwarder") -- **a refusal is
+/// read ahead of every ground.** Where `me` refuses `peer`
+/// ([`crate::ask::claims::refused_at`]: the peer, a device of theirs or a
+/// node they own) the answer is `No`, whatever `me`'s person addressed.
+/// Where the refusal reading waits the answer is `Waiting` naming its rows,
+/// never a `Yes`. Lifting the refusal gives the grounds their answer back.
+///
 /// Otherwise as [`may_show_route`]: an error from any row, else `Waiting`
 /// naming every row waited on (never a `No` while a row is missing), else
 /// the first `Undecided`, else `No`.
@@ -483,6 +491,54 @@ where
     D: FederationDirectory + ?Sized,
 {
     rows::held(dir, Box::pin(show_read(dir, ctx, me, peer, true))).await
+}
+
+/// CC 5.4.6, CC 3.4 -- **the refusal's answer to the address read**: `No`
+/// where `me` refuses `peer`, `Waiting` where that cannot be told yet, `None`
+/// where `me` does not refuse the peer (the grounds are read).
+async fn address_refused<D>(
+    dir: &D,
+    me: &Key,
+    peer: &Key,
+) -> Result<Option<crate::ask::audience::MayReceive>, ShowError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::ask::audience::{AudienceError, MayReceive};
+    use crate::ask::claims::{self, RefusedAt};
+    use crate::ask::verdict_log::verdict;
+    if !claims::holds_config_rows(dir, me)
+        .await
+        .map_err(ReadError::from)?
+    {
+        return Ok(None);
+    }
+    let lacks = match claims::refused_at(dir, me, peer).await {
+        Ok(RefusedAt::No) => return Ok(None),
+        Ok(RefusedAt::Refused { rows, .. }) => {
+            verdict(
+                "show_address",
+                rows.first(),
+                "no_effect",
+                "the node refuses the peer: its address is not shown",
+                &[],
+            );
+            return Ok(Some(MayReceive::No));
+        }
+        Ok(RefusedAt::Waiting(lacks)) => lacks,
+        Err(e) => match AudienceError::from(e) {
+            AudienceError::Waiting { lacks } => lacks,
+            other => return Err(other.into()),
+        },
+    };
+    verdict(
+        "show_address",
+        None,
+        "waits",
+        "whether the node refuses the peer cannot be told yet",
+        &lacks,
+    );
+    Ok(Some(MayReceive::Waiting { lacks }))
 }
 
 /// [`may_show_route`] (`address` false) and [`may_show_address`] (`address`
@@ -503,6 +559,9 @@ where
     };
     let mut lacks: BTreeSet<RowId> = BTreeSet::new();
     if address {
+        if let Some(answer) = address_refused(dir, me, peer).await? {
+            return Ok(answer);
+        }
         match chosen_by_owner_read(dir, ctx, me, peer).await {
             Ok(Chosen::Yes) => return Ok(MayReceive::Yes),
             Ok(Chosen::No) => {}

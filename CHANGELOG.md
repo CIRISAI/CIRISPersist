@@ -19,6 +19,12 @@ are tightened. The tag run registers no release until it is ported to the
 nodes' edition-2 rows. The Kernel pin moves to 0.8.4; CIRISVerify stays at
 v25.2.0.
 
+A node that refuses a peer shows it no address and takes no request from it
+(CC 3.4, CC 5.4.6). Ending a contact reaches the contact: the withdrawal of
+an addressed row carries its addressee, and `Engine::contact_ends` lists the
+contacts a person ended (CC 2.4.1.1, CC 2.6.7). A counted room row names the
+resignations held for the room (CC 3.1.3.2).
+
 **Upgrade.** No store migration. Breaking for struct literals: `AccordSet`
 has `pending` and `pending_not_included`. `Engine::pending_for` and
 `Engine::accord_history` answer `AskError::UndecidedAt` naming a row, where
@@ -29,6 +35,19 @@ before 63.3.1 walks `Engine::build_blobs_held()` once and calls
 receipt a peer needs before it takes them. A release made from this version
 on is verified with `VERIFY_NOT_REGISTERED=1 scripts/verify_release.sh`
 (see "The tag run registers nothing" below).
+
+Three changes a host acts on:
+- **Ask `ask::seats::counted_cites` for every room**, before each counted
+  widening, removal or roster version, and pass its answer as
+  `VoiceEntries::Cite`. It answered nothing for a room that lists persons
+  directly; it now names the room's resignations there too. A row drafted
+  with `VoiceEntries::NoneCited` while a resignation is held still counts
+  the member who resigned.
+- **End a contact with `ask::produce::claim_withdraw`** of each live binding
+  addressed to it. The withdrawal now reaches the contact's nodes.
+  `Engine::contact_ends` lists the ends for the host's own contact list.
+- **`ask::produce::revoke_owner_binding` takes no `revoked_after`**: pass
+  `None`. A `Some` is refused with `InvalidArgument`.
 
 **Withdrawing a build row deletes its blob** at every node but the
 signer's (CC 3.1.2.1: a build manifest's bytes go with its words). A node
@@ -105,6 +124,54 @@ withdrawal.
   `owner_bindings_pending_for` is that part alone: it reads no bundle and no
   holder, so it needs no reader. A row listed for a key says a binding
   naming it is held, never that the key agreed to it.
+- **A node that refuses a peer shows it no address**
+  (`ask::reads::may_show_address`; CC 5.4.6: "A yes also ends when its
+  giver's node refuses the peer (CC 3.4), and the link returns to its
+  forwarder"). The refusal is read ahead of every ground: where the node
+  refuses the peer (the peer, a device of theirs or a node they own) the
+  answer is `No`, whatever the node's person addressed. Where the refusal
+  cannot be told yet the answer is `Waiting` naming its rows, never `Yes`.
+  Lifting the refusal gives the grounds their answer back.
+- **A refused peer's request is not taken** (`ask::refusal_door`; CC 3.4).
+  From a refused peer, a row that names the node's person in `for_key_id`
+  (the node's key, its one live owner, or a key of that owner's person) is
+  taken only where it ends something the node holds, or is the peer's key
+  record or device-list row. Every other such row is a request, and it is
+  not taken, whatever a held row names. A row of a room both are in is still
+  taken. A row that ends something held is read first, so an ending is
+  taken whatever key it is addressed to.
+- **The withdrawal of an addressed row carries its addressee**
+  (`ask::produce::claim_withdraw`; CC 2.1, CC 2.4.1.1, CC 2.6.7: "The
+  withdrawal carries the binding's `for_key_id`, since a withdrawal reaches
+  its target's audience"). A withdrawal copies its target's `for_key_id`
+  beside its `cohort_scope` where the target is addressed: it states `self`,
+  names one recipient, and its family's placement admits `addressed` (an
+  owner binding, an occurrence or its revocation, a census share). The
+  withdrawal is then placed as its target was, at the signer's own `self`
+  and at that recipient, and any other node refuses it
+  `federation_addressed_not_recipient`. So a contact's node learns that the
+  binding addressed to it was withdrawn, and reads the contact as ended.
+  The withdrawal of any other row carries no `for_key_id`, as before.
+- **`Engine::contact_ends(person)`** (`ask::person::contact_ends`; CC 2.6.7,
+  CC 2.4.1.1). The contacts a person ended, and when: each binding of a node
+  the person owns that was addressed to a contact and that its owner ended,
+  by a withdrawal or by the owner's revocation, as a
+  `ContactEnd { contact, node, binding, ended_by, how, at_ms }`.
+  `ContactEnds::latest()` gives the latest end per contact, which a host
+  compares with the instant it accepted the contact. Rows a reading waits on
+  are in `waiting`: a missing row is never "no end". Ends are read at the
+  instant each states, until the Kernel carries the reading by the rows'
+  past itself.
+- **A counted room row names the room's resignations**
+  (`ask::seats::counted_cites`; CC 3.1.3.2: "A counted widening, removal or
+  roster version names in `refs.also.cites` every resignation its signers
+  hold. From that row on, the resigner is out of the members that are
+  counted"). `CountedCites.cites` now also holds each resignation of the
+  room that concluded and that the row's heads do not have in their past,
+  in every room; `left_out` also holds a resignation that is held and
+  cannot be read yet. A resignation is therefore named by the first counted
+  row drafted after it, and by no later one. A resignation that ends no
+  stay is not named. `ask::seats::restart_pending` names them as well.
 - **Evidence** (`evidence/cc_impl.tsv`): fifteen rows for seven of the
   Constitution's claims, at its decimals: CLM-refused-peer (3.4),
   CLM-charter-suites (2.6.1.13), CLM-study-rows (3.1.12),
@@ -185,6 +252,31 @@ withdrawal.
   earlier routes: its `repost` mode stops at its first step and signs
   nothing, and its `check` mode reads only. `docs/RELEASE.md` has the
   procedure.
+- **A contact ends with its binding, for the whole person**
+  (`ask::owed::owed_by`, `Engine::owed_by`; CC 2.6.7: "Withdrawing the
+  binding ends the contact on every node of the signer's self"). A
+  withdrawal of a binding addressed to a contact ends the contact as the
+  owner's revocation does. The end is the person's: a contact whose latest
+  end, on any node the person owns, is after the instant the caller
+  accepted it is owed no binding on any of the person's nodes. A contact
+  accepted at or after its latest end is a fresh contact and is owed as
+  before. Other contacts are not touched.
+- **An owner's revocation of a binding carries no `revoked_after`**
+  (`ask::produce::revoke_owner_binding`; CC 2.4.1.1: "Only the key's own
+  revocation ends its liveness, and only it carries `revoked_after`"). A
+  `Some` is refused with `InvalidArgument`.
+- **A composer may state `for_key_id`** where it withdraws or recants an
+  addressed row (`federation::edition2::payloads`). The payload check every
+  producer runs before it signs admits the member on a `withdraws` or
+  `recants` of a family whose placement admits `addressed`, at
+  `cohort_scope: self`, as an identity reference; on a composer of any other
+  family, or at another placement, it is refused as before. The families
+  are `payloads::ADDRESSED_FAMILIES`, held equal to the Kernel's placement
+  table by a test; an `mls:welcome` names its recipient in `sub` and is not
+  among them.
+- **One test has a longer time limit** (`.config/nextest.toml`): the
+  four-worlds case of `tests/grant_standing.rs` on postgres, which passes
+  alone and ran past the default limit beside the full suite.
 - **Documentation.** `Engine::register_self_federation_key`: the record
   covers instants from the host clock at the call, so a row the key signs
   for an earlier instant is held (`waits_on_key`) until a record covers it.
@@ -221,6 +313,24 @@ sqlite only, so the postgres legs of the files gated on that feature
 (`build_blob_flow`, `tree_cache_evict`, `held_successors`, `ask_pending`,
 `accord_history`, `root_edge_gate`, `grant_standing`) run on the release
 machine.
+
+Also on sqlite and postgres: `tests/contact_removal.rs` (a withdrawal
+reaches the contact and its node and no other node; the withdrawal states
+the addressee and no other member of the binding; an owner's revocation is
+placed as a key row; a listed device's end is the person's; a node that has
+not seen the end; an end on one node ends the contact for the person, with
+the boundary at the end's own instant), `tests/ask_addressed_occurrence.rs`
+(a refusal ends the address yes; a refused peer's request is not taken),
+`tests/counted_voice_entries.rs` (a resignation is named by the next counted
+row and by no later one, in a room that lists persons and in a private room
+where the member comes back under a new room key; without it the resigner
+is still counted; a resignation that ends no stay is not named), and
+`tests/grant_standing.rs` (a file-tree row under a grant that names a later
+bundle stands on a node that accepted nothing and on one that accepted the
+first bundle; a grant heard before the bundle it names waits and then
+stands; a manifest naming the first bundle stands with a later bundle held
+and accepted). As pure checks: the composer rule for `for_key_id` over every
+addressed family, and the addressed families against the Kernel's table.
 
 ## [63.3.0] - 2026-12-21
 

@@ -2872,7 +2872,7 @@ async fn end_binding(store: &Engine, revoker: &Person, node: &Person, binding: &
         &revoker.pen,
         &ciris_persist::ask::produce::KeyRevocation {
             revoked_key: &node.pen.iss,
-            revoked_after_ms: Some(at),
+            revoked_after_ms: None,
             placement: ciris_persist::ask::produce::GrantPlacement::Federation,
             cites: &[],
             trusted_through: &[],
@@ -3789,6 +3789,300 @@ async fn people_who_only_share_a_room_do_not_see_each_others_address(dsn: &str) 
     );
 }
 
+/// `signer`'s refusal of `peer` about `node` (CC 3.4), kept in `store`: the
+/// statement. An owner's refusal names its binding of the node as `head`.
+async fn refuse(
+    store: &Engine,
+    signer: &Person,
+    node: &Person,
+    peer: &Person,
+    head: Option<&RowId>,
+    at: u64,
+) -> Vec<u8> {
+    let d = ciris_persist::ask::moderation::refuse_peer(
+        &signer.pen,
+        &ciris_persist::ask::moderation::RefusedPeer {
+            node: &node.pen.iss,
+            peer: &peer.pen.iss,
+            head: head.map(|h| &h.0),
+            asserted_at_ms: at,
+        },
+    )
+    .expect("refusal draft");
+    let st = signer.engine.sign_draft(&d).await.expect("signs");
+    put(store, &st).await;
+    st
+}
+
+/// `signer` withdraws its own row `st`, naming `head` where it stands on a
+/// binding.
+async fn withdraw(store: &Engine, signer: &Person, st: &[u8], head: Option<&RowId>, at: u64) {
+    let d = ciris_persist::ask::produce::claim_withdraw(&signer.pen, st, head.map(|h| &h.0), at)
+        .expect("withdrawal draft");
+    put(store, &signer.engine.sign_draft(&d).await.expect("signs")).await;
+}
+
+/// v63.3.1 (CC 5.4.6: "A yes also ends when its giver's node refuses the
+/// peer (CC 3.4), and the link returns to its forwarder"). P accepted C and
+/// S: N1's address is shown to each of their nodes. N1 refuses C: `No` for
+/// both of C's nodes, and S, whom N1 does not refuse, still reads `Yes`. The
+/// refusal withdrawn: `Yes` again. The owner's own refusal does the same.
+///
+/// CC 3.4: "A node whose owner is undecided is the peer's only while a held
+/// binding names the peer as its owner, and its rows wait." NX is bound by C
+/// and by S, so it has no one owner, and P addressed it by its own key: `Yes`
+/// while N1 refuses nobody; a wait naming C's binding while N1 refuses C,
+/// never a `Yes`; and `No` once S ends its binding and C is the one owner.
+async fn a_refusal_ends_the_address_yes(dsn: &str) {
+    let l = link(dsn).await;
+    let nc2 = person(dsn, "node").await;
+    let nx = person(dsn, "node").await;
+    for x in [&nc2, &nx] {
+        put(&l.store, &x.record).await;
+    }
+    let p_owns_n1 = bind_node(&l.store, &l.p, &l.n1).await;
+    bind_node(&l.store, &l.c, &l.nc).await;
+    bind_node_at(&l.store, &l.c, &nc2, 600).await;
+    bind_node(&l.store, &l.s, &l.ns).await;
+    let c_owns_nx = bind_node_at(&l.store, &l.c, &nx, 700).await;
+    let s_owns_nx = bind_node_at(&l.store, &l.s, &nx, 710).await;
+    address_to(&l.store, &l.p, &l.n1, &l.c.pen.iss, 2_000).await;
+    address_to(&l.store, &l.p, &l.n1, &l.s.pen.iss, 2_100).await;
+    address_to(&l.store, &l.p, &l.n1, &nx.pen.iss, 2_200).await;
+    let all = [("NC", &l.nc), ("NC2", &nc2), ("NS", &l.ns), ("NX", &nx)];
+    for (what, peer) in all {
+        let r = shown(&l, &format!("N1 to {what}, no refusal"), &l.n1, peer).await;
+        assert!(matches!(r, MayReceive::Yes), "{what}: {r:?}");
+    }
+
+    // N1 refuses C.
+    let refusal = refuse(&l.store, &l.n1, &l.n1, &l.c, None, 4_000).await;
+    for (what, peer) in [("NC", &l.nc), ("NC2", &nc2)] {
+        let r = shown(&l, &format!("N1 to {what}, C refused"), &l.n1, peer).await;
+        assert!(
+            matches!(r, MayReceive::No),
+            "a node of the refused peer, {what}: {r:?}"
+        );
+    }
+    let r = shown(&l, "N1 to NS, C refused", &l.n1, &l.ns).await;
+    assert!(
+        matches!(r, MayReceive::Yes),
+        "a refusal names one peer: {r:?}"
+    );
+    let r = shown(&l, "N1 to NX, C refused, two owners", &l.n1, &nx).await;
+    assert_eq!(
+        waits(&r),
+        vec![c_owns_nx],
+        "whether NX is the refused peer's cannot be told: a wait naming the peer's binding"
+    );
+
+    // The refusal withdrawn: every ground has its answer back.
+    withdraw(&l.store, &l.n1, &refusal, None, 5_000).await;
+    for (what, peer) in all {
+        let r = shown(&l, &format!("N1 to {what}, refusal lifted"), &l.n1, peer).await;
+        assert!(matches!(r, MayReceive::Yes), "lifted, {what}: {r:?}");
+    }
+
+    // The owner's refusal of C, standing on its binding of N1.
+    let by_owner = refuse(&l.store, &l.p, &l.n1, &l.c, Some(&p_owns_n1), 6_000).await;
+    let r = shown(&l, "N1 to NC, the owner refused C", &l.n1, &l.nc).await;
+    assert!(matches!(r, MayReceive::No), "the owner's refusal: {r:?}");
+    // S ends its binding of NX: C is its one owner, and NX is refused with C.
+    end_binding(&l.store, &l.s, &nx, &s_owns_nx, 6_500).await;
+    let r = shown(&l, "N1 to NX, C its one owner", &l.n1, &nx).await;
+    assert!(
+        matches!(r, MayReceive::No),
+        "a node the refused peer owns: {r:?}"
+    );
+    withdraw(&l.store, &l.p, &by_owner, Some(&p_owns_n1), 7_000).await;
+    for (what, peer) in [("NC", &l.nc), ("NX", &nx)] {
+        let r = shown(
+            &l,
+            &format!("N1 to {what}, the owner lifted it"),
+            &l.n1,
+            peer,
+        )
+        .await;
+        assert!(
+            matches!(r, MayReceive::Yes),
+            "lifted by the owner, {what}: {r:?}"
+        );
+    }
+}
+
+/// What the door of `store` answers for `st`.
+async fn offered(store: &Engine, st: &[u8]) -> Result<(), String> {
+    store
+        .put_edition2_statement(st, None)
+        .await
+        .map(|_| ())
+        .map_err(|err| format!("{err:?}"))
+}
+
+/// Refused as a refused peer's row (CC 3.4).
+fn is_refused(r: &Result<(), String>) -> bool {
+    r.as_ref().is_err_and(|m| m.contains("refused_peer"))
+}
+
+/// `owner`'s binding of `node` addressed to `contact`, not sent: the owner's
+/// statement and the node's voice. A contact request is this row.
+async fn addressed_pair(
+    owner: &Person,
+    node: &Person,
+    contact: &str,
+    at: u64,
+) -> (Vec<u8>, Vec<u8>) {
+    let draft = ciris_persist::ask::produce::owner_binding_for(
+        &owner.pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::SelfScope,
+        Some(&ciris_persist::ask::produce::Addressed {
+            contact,
+            contact_code: None,
+        }),
+        at,
+    )
+    .expect("addressed binding");
+    let o = owner.engine.sign_draft(&draft).await.expect("owner signs");
+    let v = node
+        .engine
+        .sign_draft(&further_voice(&o, &node.pen).expect("voice"))
+        .await
+        .expect("node signs");
+    (o, v)
+}
+
+/// v63.3.1 (CC 3.4: "A row addressed to the node's person as a request is
+/// none of the three, whatever its family, and it is not taken"). N1 is P's
+/// node and P has a second device D. C's contact request (its binding of NC
+/// addressed to P) is taken before N1 refuses C. After:
+///
+/// - a new request is not taken, in either voice, whether it is addressed to
+///   the owner, to the node's own key or to a key of the owner's person, and
+///   nothing of it is kept;
+/// - C's binding of a further node, addressed to nobody, is taken (the third
+///   kind), and so is C's device-list row addressed to P (the peer's own
+///   list row, addressed or not);
+/// - C's withdrawal of the request N1 holds is taken, though it names P in
+///   `for_key_id` (the second kind asks for nothing); its withdrawal of a
+///   request N1 never held ends nothing held and is not taken;
+/// - a request from S, whom N1 does not refuse, is taken in both voices;
+/// - the refusal lifted, C's request is taken again.
+async fn a_refused_peers_request_is_not_taken(dsn: &str) {
+    let l = link(dsn).await;
+    let d = person(dsn, "user").await;
+    let dc = person(dsn, "user").await;
+    let nc2 = person(dsn, "node").await;
+    put(&l.store, &nc2.record).await;
+    bind_node(&l.store, &l.p, &l.n1).await;
+    bind_node(&l.store, &l.c, &l.nc).await;
+    let p_head = RowId::of_statement(&l.p.record).expect("row id");
+    let rec = device_record(&l.store, &l.p, &d).await;
+    occurrence_of(
+        &l.store,
+        &l.p,
+        &d,
+        2_000,
+        None,
+        &Named {
+            head: p_head,
+            cites: vec![rec],
+        },
+    )
+    .await;
+    let voices = |st: &[u8]| {
+        let (store, id) = (l.store.clone(), RowId::of_statement(st).expect("row id"));
+        async move {
+            store
+                .federation_directory()
+                .edition2_voices(&id)
+                .await
+                .expect("read")
+                .len()
+        }
+    };
+
+    // Before the refusal C's request is taken, both voices.
+    let (held_o, held_v) = addressed_pair(&l.c, &l.nc, &l.p.pen.iss, 2_500).await;
+    assert_eq!(offered(&l.store, &held_o).await, Ok(()), "no refusal");
+    assert_eq!(offered(&l.store, &held_v).await, Ok(()), "no refusal");
+
+    let refusal = refuse(&l.store, &l.n1, &l.n1, &l.c, None, 4_000).await;
+
+    // A new request: not taken, whichever key of N1's person it names.
+    let mut again = Vec::new();
+    for (n, (what, to)) in [
+        ("the owner", &l.p.pen.iss),
+        ("the node", &l.n1.pen.iss),
+        ("the owner's second device", &d.pen.iss),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (o, v) = addressed_pair(&l.c, &l.nc, to, 4_100 + n as u64).await;
+        for (voice, st) in [("the peer's statement", &o), ("its node's voice", &v)] {
+            let r = offered(&l.store, st).await;
+            assert!(
+                is_refused(&r),
+                "a request addressed to {what}, {voice}: {r:?}"
+            );
+        }
+        assert_eq!(voices(&o).await, 0, "nothing of a request is kept ({what})");
+        again.push((o, v));
+    }
+
+    // The third kind: the peer's binding of a further node, addressed to
+    // nobody, and the peer's own device-list row, addressed to P.
+    bind_node_at(&l.store, &l.c, &nc2, 4_300).await;
+    let c_head = RowId::of_statement(&l.c.record).expect("row id");
+    let rec = device_record(&l.store, &l.c, &dc).await;
+    occurrence_of(
+        &l.store,
+        &l.c,
+        &dc,
+        4_400,
+        Some(&l.p.pen.iss),
+        &Named {
+            head: c_head,
+            cites: vec![rec],
+        },
+    )
+    .await;
+
+    // The second kind: C's withdrawal of the request N1 holds.
+    let ends_held = ciris_persist::ask::produce::claim_withdraw(&l.c.pen, &held_o, None, 4_500)
+        .expect("withdrawal draft");
+    let ends_held = l.c.engine.sign_draft(&ends_held).await.expect("signs");
+    assert_eq!(
+        offered(&l.store, &ends_held).await,
+        Ok(()),
+        "an ending of a held row asks for nothing: taken, whatever key it names"
+    );
+    // Its withdrawal of a request N1 never held ends nothing held.
+    let ends_unheld =
+        ciris_persist::ask::produce::claim_withdraw(&l.c.pen, &again[0].0, None, 4_600)
+            .expect("withdrawal draft");
+    let ends_unheld = l.c.engine.sign_draft(&ends_unheld).await.expect("signs");
+    let r = offered(&l.store, &ends_unheld).await;
+    assert!(is_refused(&r), "a withdrawal of a row not held: {r:?}");
+
+    // S is not refused: its request is taken, both voices.
+    let (o, v) = addressed_pair(&l.s, &l.ns, &l.p.pen.iss, 4_700).await;
+    assert_eq!(
+        offered(&l.store, &o).await,
+        Ok(()),
+        "another peer's request"
+    );
+    assert_eq!(offered(&l.store, &v).await, Ok(()), "and its node's voice");
+
+    // Lifted: C's request is taken again.
+    withdraw(&l.store, &l.n1, &refusal, None, 5_000).await;
+    let (o, v) = &again[0];
+    assert_eq!(offered(&l.store, o).await, Ok(()), "lifted");
+    assert_eq!(offered(&l.store, v).await, Ok(()), "lifted");
+}
+
 /// `signer` (a pen over the person `p`; the person's own key, or another device
 /// signing as the person) states `p`'s PAIR row (identity = occurrence = `p`)
 /// at `scope`, addressed to `to` where given, carrying a room key made of the
@@ -4596,6 +4890,11 @@ both!(
 both!(
     room_only_no_address,
     people_who_only_share_a_room_do_not_see_each_others_address
+);
+both!(refusal_ends_address, a_refusal_ends_the_address_yes);
+both!(
+    refused_request_not_taken,
+    a_refused_peers_request_is_not_taken
 );
 
 both!(first_key_room_key, the_first_key_carries_its_own_room_key);
