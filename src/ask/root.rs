@@ -791,6 +791,69 @@ where
     })
 }
 
+/// v63.4.0 -- the root as the Kernel reads it, with the held `grants`: what
+/// [`crate::ask::manifest_standing`] presents.
+pub(crate) struct PresentedRoot {
+    /// The valid bundles.
+    pub(crate) bundles: Vec<PBundle>,
+    /// The grants asked for that are held and presentable.
+    pub(crate) grants: Vec<PGrant>,
+    revocations: HolderRevocations,
+    /// The reader the answers are for.
+    pub(crate) reader: ReaderAcks,
+}
+
+impl PresentedRoot {
+    /// The Kernel's root over what is presented.
+    pub(crate) fn root(&self) -> k5::root::Root<'_, PBundle, PGrant> {
+        root_of(&self.bundles, &self.grants, &self.revocations)
+    }
+}
+
+/// [`PresentedRoot`] for `reader` (as [`grant_in_force`] reads it). A grant
+/// that is not held or not presentable is left out: the Kernel waits on it.
+///
+/// # Errors
+/// [`RootError`]: a failed read, no bundle valid, or no reader anchored.
+pub(crate) async fn presented_with<D>(
+    dir: &D,
+    reader: Option<&ReaderAcks>,
+    grants: &BTreeSet<RowId>,
+) -> Result<PresentedRoot, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let l = lineage(dir, None).await?;
+    if l.legacy.valid.is_empty() {
+        return Err(undecided("no bundle is valid"));
+    }
+    let (bundles, revocations) = presented_bundles(dir, &l).await?;
+    let reader = reader_for(&bundles, reader)?;
+    let mut out = Vec::new();
+    for id in grants {
+        let Loaded::Row(row) = rows::load_row(dir, id).await? else {
+            continue;
+        };
+        let Some(head) = row.refs.iter().find(|n| n.role == "head").map(|n| n.row) else {
+            continue;
+        };
+        let ctx = crate::present::root::RootCtx {
+            room: Some(head),
+            room_token: None,
+            issuance: Some(row.voices.iter().map(|v| v.statement_id).collect()),
+        };
+        if let Ok(g) = crate::present::root::grant_of(&row, &ctx, &revocations) {
+            out.push(g);
+        }
+    }
+    Ok(PresentedRoot {
+        bundles,
+        grants: out,
+        revocations,
+        reader,
+    })
+}
+
 /// The reader for `valid` bundles: the node's acknowledgements, or, with none
 /// supplied, a reader with no acknowledgements at the node's anchor
 /// ([`reader_anchor`]) where that names a valid bundle: a node that

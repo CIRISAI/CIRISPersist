@@ -16,8 +16,8 @@ which do not. The accord set hands on the voices of a later trust-root bundle
 held short of its count (CC 3.3.4). An owner binding waiting on a voice is
 listed for the key it waits on. Rules about blobs, receipts and build verdicts
 are tightened. The tag run registers no release until it is ported to the
-nodes' edition-2 rows. The Kernel pin moves to 0.8.4; CIRISVerify stays at
-v25.2.0.
+nodes' edition-2 rows. The pins move to CIRISVerify 26.0.0 and Kernel 0.9.0,
+and the Kernel now decides whether a manifest stands.
 
 A node that refuses a peer shows it no address and takes no request from it
 (CC 3.4, CC 5.4.6). Ending a contact reaches the contact: the withdrawal of
@@ -180,8 +180,29 @@ withdrawal.
 
 ### Changed
 
-- **Kernel 0.8.4** (tag `kernel-v0.8.4`, c213ad88). A rule reading with no
-  change to the API (CC 2.6.1.4, CC 3.1.2.1): the bytes of a blob are served
+- **The Kernel decides whether a manifest row stands**
+  (`ask::manifest_standing`; `Engine::build_standing`, `builds_of`,
+  `file_tree_standing`, `file_trees_of`, `approval_standing`; CC 3.1.2.1,
+  CC 4.2.1). Persist presents the held rows and each blob's raw facts to
+  `manifest::stands_held`; Verify reads the rows and decodes the blobs. Each
+  entry has a new `verdict` (`ManifestVerdict`: `Stands`,
+  `Refused { row, token, other }`, `Waits`, `Undecided`), and
+  `standing.stands` is that verdict with the blob compared, so a row whose
+  blob is not held here is still not reported as standing. What reads
+  differently:
+  - the grant judged is the one the row's own acceptance answers; no other
+    grant of the signer is tried;
+  - a withdrawal of the grant that acts from a bundle older than the grant's
+    ends nothing. Before, it was counted at whatever bundle it named;
+  - a grant whose count is not met at the node's root reads as waiting.
+
+  A reading as of a registration (`build_standing_in` with a past) is still
+  Verify's, and its `verdict` is `None`. A struct literal of an entry needs
+  the new field.
+- **CIRISVerify 26.0.0 and Kernel 0.9.0.** `ask::blobs::may_offer_blob` is
+  stricter: where several held rows name one digest, a blob is offered only
+  where every one of them allows the peer, else `custody_not_for_audience`.
+- **What serves a blob** (CC 2.6.1.4, CC 3.1.2.1): the bytes of a blob are served
   under the own family and audience of the row that cites it, for a row of
   `file:{version}`, `provenance:build_manifest:{target}`,
   `provenance:file_manifest:{target}` or `agent_files:build:{target}`. A

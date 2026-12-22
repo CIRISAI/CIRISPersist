@@ -28,6 +28,7 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::accord_root::GrantRefusal;
+use ciris_persist::ask::manifest_standing::ManifestVerdict;
 use ciris_persist::ask::produce::{further_voice, grant_acceptance, pipeline_grant, Pen};
 use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, sorted_map, Draft};
 use ciris_persist::federation::edition2::fixture_genesis::{identity_ref_of, kid_of, test_key};
@@ -597,6 +598,11 @@ async fn a_build_that_cites_folds_its_cited_rows(w: &World) {
     );
     assert!(e.standing.waiting.contains(&StandingWait::Cited(ghost)));
     assert_eq!(
+        e.verdict,
+        Some(ManifestVerdict::Waits(vec![("cited", RowId(ghost))])),
+        "the Kernel waits on the cited row alone"
+    );
+    assert_eq!(
         e.standing.cited_verdicts,
         vec![(ghost, "not_held".to_owned())]
     );
@@ -702,6 +708,7 @@ async fn a_slot_peer_is_seen(w: &World) {
             "refused:build_manifest_equivocation",
             "whichever is asked"
         );
+        assert_eq!(kernel_token(&e), "refused:build_manifest_equivocation");
     }
     // A legitimate supersession is not equivocation.
     let (z1, z1_st) = slot_build_st(w, "e-2", &[], true, 9, None).await;
@@ -710,6 +717,7 @@ async fn a_slot_peer_is_seen(w: &World) {
     assert!(e.standing.stands, "{:?}", e.standing);
     let e = w.node.build_standing(&z1).await.expect("read");
     assert_eq!(e.standing.token(), "refused:build_manifest_superseded");
+    assert_eq!(kernel_token(&e), "refused:build_manifest_superseded");
     // Another signer's row at the same (project, version, target) is not a
     // peer: the pipeline's own row there still stands.
     {
@@ -2062,6 +2070,104 @@ async fn a_manifest_naming_an_older_bundle_than_its_grant(dsn: &str) {
         "an older bundle is refused, not waited on: {:?}",
         e.standing
     );
+    assert_eq!(kernel_token(&e), "refused:build_row_other_head");
+    // A withdrawal of the grant that acts from a bundle older than the
+    // grant's concludes nothing, whoever signs it.
+    withdraw_grant(&w, &v1.object_id, &[1, 2]).await;
+    let e = w.node.build_standing(&at_grant).await.expect("read");
+    assert!(
+        e.standing.stands,
+        "a withdrawal from an older bundle ends nothing: {:?}",
+        e.verdict
+    );
+}
+
+/// The Kernel's own token for a read, whatever Verify measured.
+fn kernel_token(e: &ciris_persist::ask::builds::BuildEntry) -> String {
+    e.verdict.as_ref().expect("the Kernel was asked").token()
+}
+
+/// The holders `signers` withdraw the world's grant, acting from `head`.
+async fn withdraw_grant(w: &World, head: &[u8; 32], signers: &[u8]) {
+    let id = RowId(hex::decode(&w.grant_hex).unwrap().try_into().unwrap());
+    let dir = w.node.federation_directory();
+    let grant = dir.edition2_voices(&id).await.expect("the grant, as held");
+    let d = ciris_persist::ask::produce::counted_withdraw(
+        &holder_pen(signers[0]),
+        &grant[0],
+        Some(head),
+        now_ms() + 20_000,
+        &ciris_persist::ask::produce::VoiceEntries::NoneCited,
+    )
+    .expect("the withdrawal");
+    let first = holder_sign(signers[0], &d);
+    let mut all = vec![first.clone()];
+    for x in &signers[1..] {
+        all.push(holder_sign(
+            *x,
+            &further_voice(&first, &holder_pen(*x)).expect("voice"),
+        ));
+    }
+    for st in &all {
+        w.node
+            .put_edition2_statement(st, None)
+            .await
+            .expect("the door takes a holder's withdrawal");
+    }
+}
+
+/// CC 4.2.1, CC 2.4.1.1 -- a grant's withdrawal is counted as the grant is.
+/// One holder of three ends nothing. Two of three end the grant, and a build
+/// that stood on it stands no more, for a build uncited and for one that
+/// cites it.
+///
+/// `lone_first`: one holder's own withdrawal is held beside the counted one.
+/// Two withdrawal rows of one grant end it as one does.
+async fn a_counted_withdrawal_of_the_grant_ends_its_builds(dsn: &str, lone_first: bool) {
+    let w = world(dsn, Case::OwnerAccepts).await;
+    let base = cited_build(&w, "w-base", &[], true).await;
+    let on_it = cited_build(&w, "w-on", &[base.0], true).await;
+    let stands = |r: RowId| {
+        let node = &w.node;
+        async move { node.build_standing(&r).await.expect("read") }
+    };
+    for r in [base, on_it] {
+        assert!(stands(r).await.standing.stands, "before any withdrawal");
+    }
+    if lone_first {
+        withdraw_grant(&w, &w.bundle, &[1]).await;
+        for r in [base, on_it] {
+            let e = stands(r).await;
+            assert!(
+                e.standing.stands,
+                "one holder ends nothing: {:?}",
+                e.verdict
+            );
+        }
+    }
+    withdraw_grant(&w, &w.bundle, &[1, 2]).await;
+    for r in [base, on_it] {
+        let e = stands(r).await;
+        assert!(!e.standing.stands, "{:?}", e.verdict);
+        assert_eq!(kernel_token(&e), "refused:grant_withdrawn");
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_counted_withdrawal_of_the_grant_ends_its_builds() {
+    a_counted_withdrawal_of_the_grant_ends_its_builds("sqlite::memory:", false).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_counted_withdrawal_of_the_grant_ends_its_builds() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_counted_withdrawal_of_the_grant_ends_its_builds(&dsn, false).await;
+    fresh_pg::drop_pg(&base, &name).await;
 }
 
 #[cfg(feature = "sqlite")]
@@ -2131,5 +2237,22 @@ async fn postgres_a_sub_scope_grant_confers_its_scope_only() {
         return;
     };
     a_sub_scope_grant_confers_its_scope_only(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_two_withdrawals_of_one_grant_end_its_builds() {
+    a_counted_withdrawal_of_the_grant_ends_its_builds("sqlite::memory:", true).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_two_withdrawals_of_one_grant_end_its_builds() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_counted_withdrawal_of_the_grant_ends_its_builds(&dsn, true).await;
     fresh_pg::drop_pg(&base, &name).await;
 }

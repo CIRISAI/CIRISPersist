@@ -23,7 +23,8 @@
 //! kept by [`crate::ask::blobs`] (`Engine::put_file_tree_bytes`) and served
 //! by digest (`Engine::file_bytes`).
 
-use crate::ask::builds::{composed, composed_in, manifest_rows_of, Walk};
+use crate::ask::builds::{decided_in, manifest_rows_of, Walk};
+use crate::ask::manifest_standing::ManifestVerdict;
 use crate::ask::root::RootError;
 use crate::federation::edition2::names::RowId;
 use crate::federation::{BlobStorage, FederationDirectory};
@@ -65,6 +66,9 @@ pub struct TreeEntry {
     /// Verify's verdict: `stands`, with every measurement on the way, the
     /// refusal or what it waits on.
     pub standing: TreeStanding,
+    /// v63.4.0 -- the Kernel's verdict ([`crate::ask::manifest_standing`]):
+    /// `standing.stands` is this, with the blob compared.
+    pub verdict: ManifestVerdict,
     /// Whether this node holds the tree blob (at the row's `manifest_hash`).
     /// Without it the row cannot stand here: the blob is one of its links.
     pub blob_held: bool,
@@ -91,10 +95,12 @@ pub async fn file_tree_standing<D>(dir: &D, row: &RowId) -> Result<TreeEntry, Ro
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let j = composed(dir, row, bs::ManifestKind::FileTree).await?;
+    let (j, verdict) =
+        decided_in(dir, row, bs::ManifestKind::FileTree, &mut Walk::default()).await?;
     Ok(TreeEntry {
         row: *row,
         standing: j.standing,
+        verdict,
         blob_held: j.blob_held,
     })
 }
@@ -129,10 +135,11 @@ where
     )
     .await?
     {
-        let j = composed_in(dir, &id, bs::ManifestKind::FileTree, &mut walk).await?;
+        let (j, verdict) = decided_in(dir, &id, bs::ManifestKind::FileTree, &mut walk).await?;
         out.push(TreeEntry {
             row: id,
             standing: j.standing,
+            verdict,
             blob_held: j.blob_held,
         });
     }
@@ -191,6 +198,9 @@ pub struct ApprovalEntry {
     /// Verify's verdict (`evaluate_approval_standing`): the approval stands as
     /// its manifest row does, once the tree blob it names is held.
     pub standing: TreeStanding,
+    /// v63.4.0 -- the Kernel's verdict ([`crate::ask::manifest_standing`]):
+    /// `standing.stands` is this, with the blob compared.
+    pub verdict: ManifestVerdict,
     /// Whether this node holds the tree blob the approval's `evidence_refs`
     /// names. Without it the verdict waits.
     pub blob_held: bool,
@@ -208,10 +218,12 @@ pub async fn approval_standing<D>(dir: &D, row: &RowId) -> Result<ApprovalEntry,
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let j = composed(dir, row, bs::ManifestKind::Approval).await?;
+    let (j, verdict) =
+        decided_in(dir, row, bs::ManifestKind::Approval, &mut Walk::default()).await?;
     Ok(ApprovalEntry {
         row: *row,
         standing: j.standing,
+        verdict,
         blob_held: j.blob_held,
     })
 }
