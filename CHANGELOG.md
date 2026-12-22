@@ -227,6 +227,12 @@ withdrawal.
   every row those name. One such row naming a digest nobody holds made the
   key's state wait for good, and with it every route to that node. Found by
   CIRISServer.
+- **A removal closes the newest epoch key** (`Engine::owed_by`,
+  `ask::key_grants::{mint_is_open, grantable}`; CC 4.4.3.16, CC 4.4.3.22). The
+  owed list took a minter's highest epoch as current, also after a removal and
+  before the next mint, so it could list a closed epoch to a new member. It now
+  asks the Kernel whether the mint covers the room's removals. `grantable` is
+  the list to grant an epoch from; `unreached` says only who lacks it.
 - **A moderator's flag hides the item** (`ask::moderation::items_view`;
   CC 4.5.13, "A moderator's withhold"; CIRISServer#911). For a page of items
   and one reader it answers, per item, `Shown`, `ShownByChoice`,
@@ -235,9 +241,28 @@ withdrawal.
   everyone until its signer withdraws it. The members may lift it; the item
   then stays behind the interstitial, and a reader's own `view_consent` opens
   it for that reader alone. `act_standing` answers for such a flag too.
-- **CIRISVerify 26.1.0 and Kernel 0.9.0.** `ask::blobs::may_offer_blob` is
-  stricter: where several held rows name one digest, a blob is offered only
-  where every one of them allows the peer, else `custody_not_for_audience`.
+- **A blob is offered for the audience it was received for**
+  (`ask::blobs::may_offer_blob`, `Engine::put_file_bytes` and the two manifest
+  doors; migration V316; CC 3.1.3.3). Before, a row naming a digest was enough:
+  a member of one room could post a row naming a file of another room and draw
+  the bytes from any node in both. Now each byte door records the row the
+  bytes came under (`local_blob_received`, local to the node, gone with the
+  blob), and the Kernel offers a blob for a row only where a recorded row's
+  audience contains it, or the same person signed both. The new wait is
+  `custody_not_for_audience`. A blob held before the upgrade has no record and
+  is offered only where every held row naming it allows the peer; putting its
+  bytes again under a row records it.
+- **A file row that cannot be read yet keeps no bytes** (CC 3.1.3.3). It kept
+  a blob another row's withdrawal cut. The bytes are fetched again once the
+  row reads.
+- **An address read is its own answer** (V316). Rows with no address were
+  read again for every digest asked in their family, with their signatures.
+  At the first open after the upgrade each such row is read once and given its
+  address, or `none`.
+- **A recovery key signs no row in any reading that hands Verify the keys**
+  (CC 2.6.1.7): the commitments of the counted trust-root bundles are held in
+  Verify's key directory. The statement door refused such a signer already.
+- **Pins:** CIRISVerify 26.1.0, Kernel 0.9.0.
 - **What serves a blob** (CC 2.6.1.4, CC 3.1.2.1): the bytes of a blob are served
   under the own family and audience of the row that cites it, for a row of
   `file:{version}`, `provenance:build_manifest:{target}`,

@@ -449,14 +449,16 @@ where
     } else {
         CryptoTier::Plaintext
     };
-    keep(dir, &want, bytes, &f.scope, tier).await
+    keep(dir, row, &want, bytes, &f.scope, tier).await
 }
 
 /// Keep `bytes`, already checked to be the blob at `want`, at `scope` and
-/// `tier`: the one write both byte doors share.
+/// `tier`: the one write both byte doors share. v63.4.0 (CC 3.1.3.3): the row
+/// the bytes came under is recorded, also where they were held already.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 async fn keep<D>(
     dir: &D,
+    row: &RowId,
     want: &[u8; 32],
     bytes: &[u8],
     scope: &str,
@@ -481,6 +483,7 @@ where
     }
     let lifted = crate::ask::takedown::lifted_of(dir, want).await?;
     if dir.has_blob(want).await? {
+        dir.note_blob_received(want, row).await?;
         return Ok(PutOutcome::AlreadyHeld(*want));
     }
     crate::federation::blob_admit::store_blob_local_planned(
@@ -495,6 +498,7 @@ where
         lifted,
     )
     .await?;
+    dir.note_blob_received(want, row).await?;
     Ok(PutOutcome::Stored(*want))
 }
 
@@ -556,6 +560,7 @@ where
     }
     keep(
         dir,
+        row,
         &b.manifest_hash,
         bytes,
         MANIFEST_SCOPE,
@@ -631,6 +636,7 @@ where
     Ok(
         match keep(
             dir,
+            row,
             &t.manifest_hash,
             bytes,
             MANIFEST_SCOPE,
@@ -1131,8 +1137,9 @@ where
                 }
             }
             Some(_) => {}
-            // A row that states the digest and cannot be presented yet is kept.
-            None => return Ok(true),
+            // v63.4.0 (CC 3.1.3.3): a row that has not concluded keeps nothing;
+            // its bytes are fetched again once it reads.
+            None => {}
         }
     }
     let want = at;
@@ -1807,8 +1814,27 @@ where
     let holding = holding_keys(dir, me, &g.files).await?;
     let files: Vec<&PRow> = g.files.iter().collect();
     let custody: Vec<&PCustody> = g.custody.iter().collect();
+    // v63.4.0 (CC 3.1.3.3): the rows these bytes were received under. A
+    // recorded row no longer presented (withdrawn, dropped) is no entry; a
+    // blob with a record and no such row left is offered for nothing. A blob
+    // with no record is read over every held row naming it.
+    let received = match dir.blob_received_under(sha256).await {
+        Ok(r) => r,
+        Err(crate::federation::Error::Unsupported { .. }) => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let entries: Vec<&PRow> = files
+        .iter()
+        .copied()
+        .filter(|f| received.contains(&f.id))
+        .collect();
+    let held_under = if received.is_empty() {
+        kblob::HeldUnder::PreRecord
+    } else {
+        kblob::HeldUnder::Recorded(&entries)
+    };
     Ok(g.readings(me, |rd| {
-        kblob::may_offer(
+        kblob::may_offer_under(
             &files,
             &custody,
             peer,
@@ -1817,6 +1843,7 @@ where
             link,
             bytes_held,
             rd,
+            held_under,
         )
     }))
 }

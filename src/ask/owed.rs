@@ -846,25 +846,6 @@ where
     Ok(())
 }
 
-/// The `(community, minter, epoch)` of a held epoch key-grant row, `None` for
-/// any other row.
-fn mint_of(p: &crate::present::PRow) -> Option<(String, Key, u64)> {
-    let payload = p.payload.as_ref()?;
-    let text = |m: &str| payload.get_text(m).and_then(Value::as_text);
-    if text("dimension") != Some("key_grant:epoch:v1") {
-        return None;
-    }
-    let epoch = match payload.get_text("epoch")? {
-        Value::Uint(e) => *e,
-        _ => return None,
-    };
-    Some((
-        text("community")?.to_owned(),
-        text("minter")?.to_owned(),
-        epoch,
-    ))
-}
-
 /// The folded wrap set of each room asked about, once per call.
 #[derive(Default)]
 struct Wraps(BTreeMap<String, Option<Vec<seats::WrapTo>>>);
@@ -941,7 +922,8 @@ where
 }
 
 /// CC 4.4.3.22 and 4.4.3.16: the minter's own mints. For the minter's CURRENT
-/// epoch (the highest of its `(community, minter)`) every key of the wrap set
+/// epoch (the highest of its `(community, minter)`, while it covers every
+/// removal of the room: [`key_grants::mint_is_open`]) every key of the wrap set
 /// the mint has not reached is owed; for an EARLIER epoch only an unreached
 /// key whose voice already holds it through another key (a member's new
 /// device), never a new member ("and no earlier epoch's"). A key whose grant
@@ -982,7 +964,7 @@ where
             let Some(Loaded::Row(r)) = load_soft(dir, &id, out).await? else {
                 continue;
             };
-            if let Some(m) = mint_of(&r).filter(|m| m.1 == *author) {
+            if let Some(m) = key_grants::mint_named(&r).filter(|m| m.1 == *author) {
                 minted.insert(m, signer.clone());
             }
         }
@@ -1002,17 +984,22 @@ where
         };
         let is_current = current.get(&(community.clone(), minter.clone())) == Some(epoch);
         // Voices that hold the mint through a key it reached.
-        let unreached_keys: BTreeSet<&Key> = r
-            .unreached
-            .iter()
-            .chain(r.pending.iter())
-            .map(|w| &w.key)
-            .collect();
-        let holding: BTreeSet<&Key> = wrap
-            .iter()
-            .filter(|w| !unreached_keys.contains(&w.key))
-            .map(|w| &w.voice)
-            .collect();
+        let holding = r.voices_holding(&wrap);
+        // v63.4.0: a removal the mint does not cover has closed it: no new
+        // member is granted it, and the minter mints the next epoch first.
+        let is_current = is_current
+            && r.unreached.iter().any(|w| !holding.contains(&w.voice))
+            && match key_grants::mint_is_open(dir, community, minter, *epoch).await {
+                Ok(open) => open,
+                Err(AskError::Waiting { lacks, .. }) => {
+                    out.waiting.extend(lacks);
+                    false
+                }
+                Err(e) => {
+                    soft(out, community, e)?;
+                    false
+                }
+            };
         for w in r.unreached.iter() {
             if !is_current && !holding.contains(&w.voice) {
                 continue;
@@ -1078,7 +1065,7 @@ where
             let Some(Loaded::Row(r)) = load_soft(dir, &row, out).await? else {
                 continue;
             };
-            if let Some(m) = mint_of(&r) {
+            if let Some(m) = key_grants::mint_named(&r) {
                 held.entry(m).or_default().push((row, held_by));
             }
         }

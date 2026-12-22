@@ -7329,6 +7329,59 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         crate::federation::edition2::store::voices_of_postgres(&client, row_id).await
     }
 
+    async fn blob_received_under(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        let be = |e: tokio_postgres::Error| {
+            crate::federation::Error::Backend(format!("blob_received_under: {e}"))
+        };
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let sha = sha256.to_vec();
+        let mut out = Vec::new();
+        for r in client
+            .query(
+                "SELECT row_id FROM cirislens.local_blob_received WHERE sha256 = $1 \
+                 ORDER BY row_id",
+                &[&sha],
+            )
+            .await
+            .map_err(be)?
+        {
+            let id: Vec<u8> = r.try_get(0).map_err(be)?;
+            if let Ok(id) = <[u8; 32]>::try_from(id) {
+                out.push(crate::federation::edition2::names::RowId(id));
+            }
+        }
+        Ok(out)
+    }
+
+    async fn note_blob_received(
+        &self,
+        sha256: &[u8; 32],
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<(), crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let (sha, row) = (sha256.to_vec(), row.0.to_vec());
+        client
+            .execute(
+                "INSERT INTO cirislens.local_blob_received (sha256, row_id) \
+                 SELECT $1::bytea, $2::bytea WHERE EXISTS \
+                 (SELECT 1 FROM cirislens.federation_blobs WHERE sha256 = $1) \
+                 ON CONFLICT DO NOTHING",
+                &[&sha, &row],
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| crate::federation::Error::Backend(format!("note_blob_received: {e}")))
+    }
+
     async fn root_edges_carried(
         &self,
         ids: &[crate::federation::edition2::names::RowId],

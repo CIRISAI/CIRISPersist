@@ -543,8 +543,14 @@ pub fn backfill_sqlite(conn: &mut rusqlite::Connection) -> Result<u64, Error> {
                     let c = scan_columns_of(&row);
                     tx.execute(
                         "UPDATE ceg_statements SET identity_key_id = ?1, \
-                         occurrence_key_id = ?2, index_v = 1 WHERE statement_id = ?3",
-                        rusqlite::params![c.identity_key_id, c.occurrence_key_id, sid],
+                         occurrence_key_id = ?2, address = ?4, index_v = 1 \
+                         WHERE statement_id = ?3",
+                        rusqlite::params![
+                            c.identity_key_id,
+                            c.occurrence_key_id,
+                            sid,
+                            super::store::stored_address(&row)
+                        ],
                     )
                     .map_err(be)?;
                     if let Some(att) = c.attached {
@@ -871,8 +877,14 @@ pub async fn backfill_postgres(client: &mut deadpool_postgres::Object) -> Result
                     }
                     tx.execute(
                         "UPDATE cirislens.ceg_statements SET identity_key_id = $1, \
-                         occurrence_key_id = $2, index_v = 1 WHERE statement_id = $3",
-                        &[&c.identity_key_id, &c.occurrence_key_id, &sid],
+                         occurrence_key_id = $2, address = $4, index_v = 1 \
+                         WHERE statement_id = $3",
+                        &[
+                            &c.identity_key_id,
+                            &c.occurrence_key_id,
+                            &sid,
+                            &super::store::stored_address(&row),
+                        ],
                     )
                     .await
                     .map_err(be)?;

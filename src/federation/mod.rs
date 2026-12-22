@@ -1492,6 +1492,32 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v63.4.0 (CC 3.1.3.3) — **the rows the held blob `sha256` was received
+    /// under** (`local_blob_received`, V316), ascending; empty for a blob held
+    /// before the record began. Node-local, never replicated.
+    async fn blob_received_under(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Vec<edition2::names::RowId>, Error> {
+        let _ = sha256;
+        Err(Error::Unsupported {
+            method: "blob_received_under",
+        })
+    }
+
+    /// v63.4.0 — record that the held blob's bytes were received under `row`.
+    /// Nothing is written where the blob is not held.
+    async fn note_blob_received(
+        &self,
+        sha256: &[u8; 32],
+        row: &edition2::names::RowId,
+    ) -> Result<(), Error> {
+        let _ = (sha256, row);
+        Err(Error::Unsupported {
+            method: "note_blob_received",
+        })
+    }
+
     /// v62.0.0 (JSON-cut slice A, CC 2.6.1.3) — the held rows whose signed
     /// `refs` name `named` under `role` (`target`, `head`, `also:cites`, ...),
     /// from `ceg_row_names`: node-computed ids only. Refuses by default

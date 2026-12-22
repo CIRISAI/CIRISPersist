@@ -380,7 +380,7 @@ pub fn put_row_sqlite(
     // fault (`receipts::held_bytes`).
     let held = super::receipts::held_bytes(&row.bytes);
     let (placement, recipient) = placement_of(row);
-    let address = address_of(row);
+    let address = stored_address(row);
     // v62.7.0 (V309) — the columns the seat's lookups select on.
     let cols = super::index_reads::scan_columns_of(row);
     let n = tx
@@ -763,15 +763,22 @@ pub const ROWS_OF_FAMILY_POSTGRES: &str = "SELECT DISTINCT row_id FROM \
 
 /// The statement [`rows_at_address_sqlite`] runs: the rows of the family at
 /// the address, and the family's rows of unknown address (V306).
-pub const ROWS_AT_ADDRESS_SQLITE: &str = "SELECT row_id FROM ceg_statements \
-     INDEXED BY ceg_statements_address_row WHERE address = ?2 AND family = ?1 \
-     UNION SELECT row_id FROM ceg_statements INDEXED BY ceg_statements_unaddressed \
-     WHERE family = ?1 AND address IS NULL ORDER BY row_id";
+pub const ROWS_AT_ADDRESS_SQLITE: &str = "SELECT DISTINCT row_id FROM ceg_statements \
+     INDEXED BY ceg_statements_address_row WHERE address = ?2 AND family = ?1 ORDER BY row_id";
 
 /// The statement [`rows_at_address_postgres`] runs.
-pub const ROWS_AT_ADDRESS_POSTGRES: &str = "SELECT row_id FROM cirislens.ceg_statements \
-     WHERE address = $2 AND family = $1 UNION SELECT row_id FROM \
-     cirislens.ceg_statements WHERE family = $1 AND address IS NULL ORDER BY row_id";
+pub const ROWS_AT_ADDRESS_POSTGRES: &str = "SELECT DISTINCT row_id FROM \
+     cirislens.ceg_statements WHERE address = $2 AND family = $1 ORDER BY row_id";
+
+/// v63.4.0 — the address column of a row that has none: no address read asks
+/// for it. `NULL` was read as "not known", and every such row of a family was
+/// a candidate of every address read of it.
+pub const NO_ADDRESS: &str = "none";
+
+/// [`address_of`], or [`NO_ADDRESS`].
+pub(crate) fn stored_address(row: &AdmittedRow) -> String {
+    address_of(row).unwrap_or_else(|| NO_ADDRESS.to_owned())
+}
 
 /// v62.5.0 (V307), v62.5.1 (V308) — the store's generation: a random token
 /// that changes with every change to `ceg_statements`, and the count of those
@@ -1179,7 +1186,7 @@ where
     // fault (`receipts::held_bytes`).
     let held = super::receipts::held_bytes(&row.bytes);
     let (placement, recipient) = placement_of(row);
-    let address = address_of(row);
+    let address = stored_address(row);
     // v62.7.0 (V309) — the columns the seat's lookups select on.
     let cols = super::index_reads::scan_columns_of(row);
     let n = client

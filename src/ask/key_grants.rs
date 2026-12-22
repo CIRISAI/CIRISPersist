@@ -700,6 +700,8 @@ where
 /// one indexed read ([`crate::federation::edition2::store::mint_address`]);
 /// a row held before the index is read too, and its members are checked.
 ///
+/// This is who LACKS the mint, not who may have it: grant from [`grantable`].
+///
 /// # Errors
 /// As [`seats::concluded_room`]; a row read.
 pub async fn unreached<D>(
@@ -722,6 +724,172 @@ where
     Ok(all)
 }
 
+/// v63.4.0 (CC 4.4.3.16, CC 4.4.3.22) -- **whether the mint `(community,
+/// minter, epoch)` may be granted to a voice that does not hold it yet**: it is
+/// the minter's newest, and it covers every removal of the room (the Kernel's
+/// `epoch::mint_covers` over `seat::room_removals`). After a removal the
+/// newest mint is closed: the minter mints the next epoch first, and a new
+/// member is granted that one. A device removed from a member who stays is a
+/// removal here too. Only rows of the mint that conclude are read, so nobody
+/// else's row closes or opens it.
+///
+/// # Errors
+/// As [`seats::concluded_room`]; [`AskError::Waiting`] naming a row the
+/// answer needs.
+pub async fn mint_is_open<D>(
+    dir: &D,
+    community: &str,
+    minter: &Key,
+    epoch: u64,
+) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let (Some(gid), Some(family)) = (seats::group_id32(community), grant_family()) else {
+        return Ok(false);
+    };
+    for id in dir
+        .edition2_rows_authored_in_family(family, minter)
+        .await
+        .map_err(|e| AskError::Directory(Box::new(e)))?
+    {
+        let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        if let Some((c, m, e)) = mint_named(&p) {
+            if c == community && m == *minter && e > epoch {
+                return Ok(false);
+            }
+        }
+    }
+    let address = crate::federation::edition2::store::mint_address(community, minter, epoch);
+    let mut mint: Vec<MintRow> = Vec::new();
+    for id in rows::rows_at_address(dir, family, &address).await? {
+        let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        let named = mint_named(&p);
+        if named != Some((community.to_owned(), minter.clone(), epoch)) {
+            continue;
+        }
+        if matches!(
+            grant_reading_of(dir, &p).await?,
+            GrantReading::Concludes {
+                by: ConcludedBy::Sealer,
+                ..
+            }
+        ) {
+            mint.push(MintRow {
+                id,
+                community: community.to_owned(),
+                minter: minter.clone(),
+                epoch,
+            });
+        }
+    }
+    let cr = seats::concluded_room_with(dir, &gid, mint.iter().map(|m| m.id).collect()).await?;
+    let removals = cr.removals().to_vec();
+    let mints = crate::present::k5::epoch::Mint {
+        minter: minter.clone(),
+        epoch,
+        rows: mint.iter().collect(),
+    };
+    cr.ask(|c, _, _| {
+        let past = |a: &RowId, b: &RowId| -> Result<bool, RowId> {
+            let x = c.g.idx(a).ok_or(*a)?;
+            let y = c.g.idx(b).ok_or(*b)?;
+            Ok(c.g.in_past(x, y))
+        };
+        crate::present::k5::epoch::mint_covers(&past, &mints, &removals)
+    })
+    .map_err(|w| AskError::Waiting {
+        lacks: vec![w],
+        not_presentable: Vec::new(),
+    })
+}
+
+/// The `(community, minter, epoch)` an epoch grant row names.
+pub(crate) fn mint_named(p: &PRow) -> Option<(String, Key, u64)> {
+    let payload = p.payload.as_ref()?;
+    if text_of(payload, "dimension") != Some("key_grant:epoch:v1") {
+        return None;
+    }
+    let Value::Uint(epoch) = payload.get_text("epoch")? else {
+        return None;
+    };
+    Some((
+        text_of(payload, "community")?.to_owned(),
+        text_of(payload, "minter")?.to_owned(),
+        *epoch,
+    ))
+}
+
+/// An epoch grant as `epoch::EpochGrant` reads it.
+struct MintRow {
+    id: RowId,
+    community: String,
+    minter: Key,
+    epoch: u64,
+}
+
+impl crate::present::k5::epoch::EpochGrant for MintRow {
+    type Id = RowId;
+    type Group = String;
+    type Key = Key;
+    fn id(&self) -> &RowId {
+        &self.id
+    }
+    fn community(&self) -> &String {
+        &self.community
+    }
+    fn minter(&self) -> &Key {
+        &self.minter
+    }
+    fn epoch(&self) -> u64 {
+        self.epoch
+    }
+}
+
+/// v63.4.0 (CC 4.4.3.16: a new member is granted "the current epoch's key ...
+/// and no earlier epoch's") -- **the keys the mint may be granted to now**.
+/// [`unreached`] says who lacks it; a host that grants from that list hands
+/// a new member every old epoch. This is the list to grant from: an unreached
+/// key whose voice already holds the mint by another key (a member's new
+/// device), and any unreached key while the mint is open ([`mint_is_open`]).
+///
+/// # Errors
+/// As [`unreached`] and [`mint_is_open`].
+pub async fn grantable<D>(
+    dir: &D,
+    community: &str,
+    minter: &Key,
+    epoch: u64,
+) -> Result<MintReading, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(gid) = seats::group_id32(community) else {
+        return Ok(MintReading::default());
+    };
+    let wrap = seats::concluded_room(dir, &gid).await?.wrap_to();
+    let mut r = unreached_among(
+        dir,
+        community,
+        minter,
+        epoch,
+        wrap.clone(),
+        HOLDER_MAY_FORWARD,
+    )
+    .await?;
+    let holding = r.voices_holding(&wrap);
+    if r.unreached.iter().any(|w| !holding.contains(&w.voice))
+        && !mint_is_open(dir, community, minter, epoch).await?
+    {
+        r.unreached.retain(|w| holding.contains(&w.voice));
+    }
+    Ok(r)
+}
+
 /// What [`unreached_among`] found.
 #[derive(Clone, Debug, Default)]
 pub struct MintReading {
@@ -736,6 +904,22 @@ pub struct MintReading {
     /// Grant rows the Kernel could not judge (rivals, undecided, ...): their
     /// keys are neither reached nor owed.
     pub failed: Vec<(RowId, &'static str)>,
+}
+
+impl MintReading {
+    /// Of `wrap`, the voices that hold the mint through a key it reached.
+    pub(crate) fn voices_holding(&self, wrap: &[seats::WrapTo]) -> std::collections::BTreeSet<Key> {
+        let not: std::collections::BTreeSet<&Key> = self
+            .unreached
+            .iter()
+            .chain(self.pending.iter())
+            .map(|w| &w.key)
+            .collect();
+        wrap.iter()
+            .filter(|w| !not.contains(&w.key))
+            .map(|w| w.voice.clone())
+            .collect()
+    }
 }
 
 /// v62.8.0 — [`unreached`] over a wrap set the caller already folded (one

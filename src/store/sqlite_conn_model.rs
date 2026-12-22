@@ -520,6 +520,9 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("edition2_first_held_us", ConnClass::Read),
     // v63.3.0 (V315) — the acceptance edges carried from before the gate.
     ("root_edges_carried", ConnClass::Read),
+    // v63.4.0 (V316) — the rows a held blob was received under.
+    ("blob_received_under", ConnClass::Read),
+    ("note_blob_received", ConnClass::Write),
     ("edition2_rows_naming", ConnClass::Read),
     ("put_edition2_object", ConnClass::Write),
     ("put_edition2_statement", ConnClass::Write),

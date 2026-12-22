@@ -1396,6 +1396,113 @@ async fn a_receipt_follows_the_row_at_its_own_placement_postgres() {
     drop_pg(&base, &name).await;
 }
 
+// ── the bytes are offered for the audience they were received for ──
+
+/// v63.4.0 (CC 3.1.3.3): "a" holds a file received under B's row in the room
+/// of A and B. C, who shares another room with A, posts a row there naming the
+/// same digest: C has never seen the bytes. A does not offer them for C's row,
+/// whatever receipts are held, and still offers them to B. The bytes then
+/// reach A under C's row too, so C had them: A offers them for it.
+async fn run_received_under(dsn: &str, base: u64) {
+    let a = person(0xD1, dsn).await;
+    let b = person(0xD2, dsn).await;
+    let c = person(0xD3, dsn).await;
+    let e = &a.engine;
+    let (g1, h1) = room_of(e, &a, &b, base).await;
+    let (g2, h2) = room_of(e, &a, &c, base + 7).await;
+    let dir = e.federation_directory();
+    let dir = dir.as_ref();
+    let big: Vec<u8> = format!("received under one row {base} ")
+        .into_bytes()
+        .repeat(2000);
+    let sha: [u8; 32] = sha2::Sha256::digest(&big).into();
+    let mut files = Vec::new();
+    for (i, (by, group, head)) in [(&b, &g1, &h1), (&c, &g2, &h2)].into_iter().enumerate() {
+        let fr = sign(
+            by,
+            &file_row(
+                &by.pen,
+                FileAddress::Digest(&format!("sha256:{}", hex::encode(sha))),
+                big.len() as u64,
+                None,
+                &FileBody::Public {
+                    format: "text/plain",
+                    name: "one.txt",
+                    codec: None,
+                },
+                &ContentFacts {
+                    kind: GroupKind::Community,
+                    group,
+                    head,
+                    prev: None,
+                    further_prev: &[],
+                    answers: None,
+                    voice: RoomVoice::Public,
+                    asserted_at_ms: base + 100 + i as u64,
+                },
+            )
+            .unwrap()
+            .draft,
+        )
+        .await;
+        e.put_edition2_statement(&fr, None).await.expect("file row");
+        files.push(RowId::of_statement(&fr).unwrap());
+    }
+    e.put_file_bytes(&files[0], &big).await.expect("B's file");
+    // A `here` for each row: a receipt already signed makes no offer.
+    for (i, f) in files.iter().enumerate() {
+        let d = own_receipt(
+            dir,
+            &a.pen,
+            f,
+            CustodyState::Here,
+            RoomVoice::Public,
+            base + 200 + i as u64,
+        )
+        .await
+        .unwrap();
+        e.put_edition2_statement(&sign(&a, &d).await, None)
+            .await
+            .expect("a's here");
+    }
+    let offer = |to: &Person| {
+        let (to, size) = (to.pen.iss.clone(), big.len() as u64);
+        let (me, sha) = (a.pen.iss.clone(), sha);
+        async move {
+            may_offer_blob(dir, &me, &to, &sha, &link(&to, size), true)
+                .await
+                .expect("the gate answers")
+                .word()
+                .to_owned()
+        }
+    };
+    assert_eq!(offer(&b).await, "go", "the room it was received for");
+    assert_eq!(
+        offer(&c).await,
+        "custody_not_for_audience",
+        "a row that only names the digest draws no bytes"
+    );
+    e.put_file_bytes(&files[1], &big).await.expect("C's file");
+    assert_eq!(offer(&c).await, "go", "received under C's row as well");
+    assert_eq!(offer(&b).await, "go", "and still for B's");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bytes_are_offered_for_the_row_they_came_under_sqlite() {
+    run_received_under("sqlite::memory:", fresh_base()).await;
+}
+
+/// As the sqlite case.
+#[tokio::test(flavor = "multi_thread")]
+async fn bytes_are_offered_for_the_row_they_came_under_postgres() {
+    let Some((dsn, base, name)) = fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    run_received_under(&dsn, fresh_base()).await;
+    drop_pg(&base, &name).await;
+}
+
 // ── C24: the kept list binds rules 2 to 4, never the signer ──
 
 /// A row of `family` (a registry pattern) by `a`, naming `b` in

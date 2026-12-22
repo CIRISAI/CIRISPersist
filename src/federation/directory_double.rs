@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 184 delegations, generated. Every one: fault first, then delegate.
+// 186 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -229,6 +229,15 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .attestations_binding_content_with_placements(content_sha256)
             .await
+    }
+    async fn blob_received_under(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Vec<edition2::names::RowId>, Error> {
+        if let Some(e) = self.faulted("blob_received_under") {
+            return Err(e);
+        }
+        self.inner.blob_received_under(sha256).await
     }
     async fn clear_accord_skip(
         &self,
@@ -1422,6 +1431,16 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.note_accord_skip(feed, at_ms).await
+    }
+    async fn note_blob_received(
+        &self,
+        sha256: &[u8; 32],
+        row: &edition2::names::RowId,
+    ) -> Result<(), Error> {
+        if let Some(e) = self.faulted("note_blob_received") {
+            return Err(e);
+        }
+        self.inner.note_blob_received(sha256, row).await
     }
     async fn note_cosign_alias(
         &self,

@@ -2652,6 +2652,110 @@ async fn a_new_member_is_owed_only_the_current_epoch(dsn: &str) {
     assert_eq!(epochs(&r, &d.pen.iss), vec![1, 2], "D: every epoch B holds");
 }
 
+/// v63.4.0 (CC 4.4.3.16, CC 4.4.3.22): a removal closes the minter's newest
+/// epoch. B holds epoch 1 and leaves; C joins. C is owed nothing: epoch 1 is
+/// no longer the current one, and `unreached` naming C is not leave to grant.
+/// The minter's next epoch has the resignation in its past: C is owed that
+/// one and never epoch 1.
+async fn a_removal_closes_the_newest_epoch(dsn: &str) {
+    use ciris_persist::ask::key_grants::{grantable, mint_is_open, unreached};
+    use ciris_persist::ask::owed::OwedAct;
+    use ciris_persist::ask::produce::{resign, GrantTo, ResignRefs};
+    use ciris_persist::ask::seats::{group_id32, wrap_set_to};
+    let (a, b) = (person(dsn, "user").await, person(dsn, "user").await);
+    let c = person(dsn, "user").await;
+    let store = a.engine.clone();
+    for x in [&a, &b, &c] {
+        put(&store, &x.record).await;
+    }
+    let (group, founding) = public_room(&store, &a).await;
+    let wid_b = join_room(&store, &a, &b, &group, &founding, 1_200).await;
+    grant_epoch(&store, &a, &a, &group, &a.pen.iss, &founding, 1).await;
+    let dir = store.federation_directory();
+    let dir = dir.as_ref();
+    let me = &a.pen.iss;
+    assert!(mint_is_open(dir, &group, me, 1).await.expect("read"));
+    let g = grantable(dir, &group, me, 1).await.expect("read");
+    assert_eq!(g.unreached.len(), 1, "B may be granted the open epoch");
+    grant_epoch(&store, &a, &a, &group, &b.pen.iss, &wid_b, 1).await;
+
+    let voice = store
+        .mls_signer_voice(&b.pen.iss)
+        .await
+        .expect("read")
+        .expect("a voice head");
+    let leave = resign(
+        &b.pen,
+        GroupKind::Community,
+        &group,
+        &ResignRefs::PublicRoom {
+            head: &wid_b.0,
+            voice: &voice.head,
+            voice_cites: &voice.cites,
+            trusted_through: &[],
+        },
+        None,
+        1_800,
+    )
+    .expect("resignation");
+    let left = put(&store, &b.engine.sign_draft(&leave).await.expect("signs")).await;
+    let wid_c = join_room(&store, &a, &c, &group, &founding, 2_000).await;
+    assert!(!mint_is_open(dir, &group, me, 1).await.expect("read"));
+    let lacks = unreached(dir, &group, me, 1).await.expect("read");
+    assert!(lacks.iter().any(|w| w.key == c.pen.iss), "C lacks it");
+    let g = grantable(dir, &group, me, 1).await.expect("read");
+    assert!(g.unreached.is_empty(), "and may not have it: {g:?}");
+    let owed = || async {
+        let r = store.owed_by(me, &[], &[]).await.expect("read");
+        assert!(r.waiting.is_empty(), "{r:?}");
+        r.owed
+            .iter()
+            .filter_map(|o| match &o.act {
+                OwedAct::EpochGrant { epoch, to, .. } => Some((*epoch, to.key.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(owed().await, vec![], "nothing of the closed epoch");
+
+    // The next epoch, minted to A with the resignation in its past.
+    let mine = wrap_set_to(dir, &group_id32(&group).unwrap())
+        .await
+        .expect("wrap set")
+        .into_iter()
+        .find(|w| w.key == *me)
+        .expect("A");
+    let mut roster = mine.roster_heads.clone();
+    roster.push(left);
+    roster.sort_unstable();
+    let to = GrantTo {
+        voice: &mine.voice,
+        key: &mine.key,
+        roster: &roster,
+    };
+    let mint = key_grant(
+        &a.pen,
+        &to,
+        &GrantAxis::Epoch {
+            community: &group,
+            minter: me,
+            epoch: 2,
+        },
+        &GrantAt::Room {
+            kind: GroupKind::Community,
+            id: &group,
+            head: &wid_c.0,
+        },
+        "xwing_hpke_aes256_gcm_hkdf_sha256",
+        b"wrapped",
+        4_000,
+    )
+    .expect("grant draft");
+    put(&store, &a.engine.sign_draft(&mint).await.expect("signs")).await;
+    assert!(mint_is_open(dir, &group, me, 2).await.expect("read"));
+    assert_eq!(owed().await, vec![(2, c.pen.iss.clone())]);
+}
+
 /// A grant row whose reading waits (its roster head is not held) is not a
 /// key reached and not a key owed: the minter would wrap it twice.
 async fn a_waiting_grant_is_not_owed_again(dsn: &str) {
@@ -4814,6 +4918,7 @@ both!(
     new_member_current_epoch_only,
     a_new_member_is_owed_only_the_current_epoch
 );
+both!(removal_closes_the_epoch, a_removal_closes_the_newest_epoch);
 both!(waiting_grant_not_owed, a_waiting_grant_is_not_owed_again);
 
 both!(founder_voice_room_seat, a_founder_voice_owes_a_room_seat);

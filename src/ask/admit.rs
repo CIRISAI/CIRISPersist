@@ -1290,6 +1290,24 @@ where
     Ok(held.valid.iter().flat_map(|p| p.placing_rows()).collect())
 }
 
+/// v63.4.0 (CC 2.6.1.7: a recovery key signs no row) -- the holders' recovery
+/// commitments of the in-force genesis bundles, for Verify's key directory
+/// (`KeyRecordDirectory::hold_recovery_commitment`). Every counted bundle's:
+/// a commitment is never dropped by a later one. The statement door refuses
+/// such a signer itself (`edition2::recovery_signer`).
+async fn hold_recovery_commitments<D>(dir: &D, kd: &mut KeyRecordDirectory) -> Result<(), Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let held = crate::federation::edition2::genesis::genesis_in_force(dir).await?;
+    for p in &held.valid {
+        for (holder, commitment) in &p.charter.recovery_commitments {
+            kd.hold_recovery_commitment(holder, *commitment);
+        }
+    }
+    Ok(())
+}
+
 async fn types_state<D>(dir: &D, identity: &str) -> Result<TypesState, Error>
 where
     D: FederationDirectory + ?Sized,
@@ -1972,6 +1990,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let mut kd = KeyRecordDirectory::new();
+    hold_recovery_commitments(dir, &mut kd).await?;
     for s in statements {
         let g = gather_keys(dir, s, allowed).await?;
         kd.hold_genesis_placed_rows(g.genesis_placed.iter().copied());
