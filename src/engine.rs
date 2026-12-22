@@ -4561,16 +4561,21 @@ impl Engine {
     ) -> Result<(), crate::ask::blobs::BlobPlaneError> {
         use crate::ask::blobs::BlobPlaneError;
         let node = self.local_derived_key_id().await.unwrap_or_default();
-        let cut = match &self.backend {
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => {
-                crate::ask::blobs::cut_if_withdrawn(b.as_ref(), row, &node).await
-            }
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => {
-                crate::ask::blobs::cut_if_withdrawn(b.as_ref(), row, &node).await
+        // In the scope that says which device keys this node holds: without it
+        // the signer's withdrawal waits (`own_copy::decide`) and cuts nothing.
+        let ask = async {
+            match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), row, &node).await
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), row, &node).await
+                }
             }
         };
+        let cut = self.with_own_copy_keys(ask).await;
         match cut {
             Ok(false) | Err(BlobPlaneError::Waiting { .. }) => return Ok(()),
             Ok(true) => {}
