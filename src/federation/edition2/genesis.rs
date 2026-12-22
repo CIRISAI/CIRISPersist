@@ -3495,21 +3495,46 @@ pub async fn held_successors<F>(dir: &F) -> Result<Vec<HeldSuccessor>, Error>
 where
     F: FederationDirectory + ?Sized,
 {
+    Ok(held_successor_voices(dir)
+        .await?
+        .into_iter()
+        .map(|(h, _)| h)
+        .collect())
+}
+
+/// v63.3.1 -- [`held_successors`], each with the statements of the voices
+/// kept for it, by statement id: what a node hands on as pending
+/// (`ask::accord::accord_set`; CC 2.6.1.11 with 3.3.4). Each kept voice was
+/// checked at the door against the keys its predecessor seats.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn held_successor_voices<F>(
+    dir: &F,
+) -> Result<Vec<(HeldSuccessor, Vec<Vec<u8>>)>, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
     let (_, short) = held_voices(dir).await?;
     if short.is_empty() {
         return Ok(Vec::new());
     }
     let in_force = genesis_in_force(dir).await?;
-    let mut by_object: BTreeMap<Digest32, Vec<CoseParts>> = BTreeMap::new();
-    for v in &short {
-        if let Some(p) = cose_parts(v) {
+    let mut by_object: BTreeMap<Digest32, Vec<(CoseParts, Vec<u8>)>> = BTreeMap::new();
+    for v in short {
+        if let Some(p) = cose_parts(&v) {
             if let Some((oid, Some(_))) = voice_of(&p) {
-                by_object.entry(oid).or_default().push(p);
+                by_object.entry(oid).or_default().push((p, v));
             }
         }
     }
     let mut out = Vec::new();
-    for (oid, voices) in by_object {
+    for (oid, mut held) in by_object {
+        // One order whatever the directory: both backends already read a
+        // type's objects in statement-id order, and the trait states none
+        // (a proxy or a double may answer in its own).
+        held.sort_by_key(|(p, _)| statement_id(&p.protected_raw, &p.payload_raw));
+        let (voices, statements): (Vec<CoseParts>, Vec<Vec<u8>>) = held.into_iter().unzip();
         let Some(first) = voices.first() else {
             continue;
         };
@@ -3563,20 +3588,23 @@ where
                     .map(str::to_owned)
             })
             .collect();
-        out.push(HeldSuccessor {
-            object: RowId(oid),
-            version: first
-                .payload
-                .get_text("version")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-            prev: RowId(prev),
-            payload: first.payload_raw.clone(),
-            voices_held: signers.into_iter().collect(),
-            voices_needed: needed,
-        });
+        out.push((
+            HeldSuccessor {
+                object: RowId(oid),
+                version: first
+                    .payload
+                    .get_text("version")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                prev: RowId(prev),
+                payload: first.payload_raw.clone(),
+                voices_held: signers.into_iter().collect(),
+                voices_needed: needed,
+            },
+            statements,
+        ));
     }
-    out.sort_by_key(|h| (h.version, h.object));
+    out.sort_by_key(|(h, _)| (h.version, h.object));
     Ok(out)
 }
 

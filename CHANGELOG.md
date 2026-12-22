@@ -5,6 +5,223 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.3.1] - 2026-12-22
+
+**Summary.** A build's manifest blob now travels with its row
+(CIRISServer#1074; CC 3.1.2.1, CC 3.1.3.3). A build manifest row names its
+blob to the blob gates, the two manifest doors sign the node's own custody
+receipt, and a receipt for a manifest's blob is served to the peers its row
+reaches. Two listings say which held manifest rows have their blob here and
+which do not. The accord set hands on the voices of a later trust-root bundle
+held short of its count (CC 3.3.4). An owner binding waiting on a voice is
+listed for the key it waits on. Rules about blobs, receipts and build verdicts
+are tightened. The tag run registers no release until it is ported to the
+nodes' edition-2 rows. The Kernel pin moves to 0.8.4; CIRISVerify stays at
+v25.2.0.
+
+**Upgrade.** No store migration. Breaking for struct literals: `AccordSet`
+has `pending` and `pending_not_included`. `Engine::pending_for` and
+`Engine::accord_history` answer `AskError::UndecidedAt` naming a row, where
+they answered `Undecided`, when the node's root reader waits on that row. A
+host that stored manifest blobs
+before 63.3.1 walks `Engine::build_blobs_held()` once and calls
+`Engine::sign_manifest_receipt(row)` for each, so those blobs get the
+receipt a peer needs before it takes them. A release made from this version
+on is verified with `VERIFY_NOT_REGISTERED=1 scripts/verify_release.sh`
+(see "The tag run registers nothing" below).
+
+**Withdrawing a build row deletes its blob** at every node but the
+signer's (CC 3.1.2.1: a build manifest's bytes go with its words). A node
+deletes the blob when it admits the withdrawal, and its withdrawal sweep (at
+start-up and daily) deletes bytes that reach a byte door afterwards. A node
+that had signed `here` for the blob signs its `none` once the blob is gone
+(CC 3.1.3.3). The receive gate answers `withdrawn` for the blob from then
+on, which is final, so a host that asks the gate before a pull takes none.
+For a build that is outdated and not bad, sign a `supersedes`, not a
+withdrawal.
+
+### Added
+
+- **A build manifest row names its blob** (`ask::blobs::file_row_of`;
+  CC 3.1.2.1). A held `provenance:build_manifest:{target}` row at
+  `federation` goes to the blob gates at the digest of its `manifest_hash`,
+  as a file-tree manifest row already did, and both now go under their own
+  family (Kernel 0.8.4, below). So `may_receive_blob`, `may_offer` and the
+  custody reads answer for a build's manifest. Whether the manifest STANDS is not read there: a row that reads
+  names its blob. A manifest row is stored under its blob's digest, so the
+  gates find the rows naming a digest in one read; a row stored before
+  63.3.1 has no such address and is still found.
+- **The manifest doors sign the node's own receipt** (CC 3.1.3.3).
+  `Engine::put_build_manifest_bytes` and `Engine::put_file_tree_bytes` sign
+  this node's `here` for the manifest row once the bytes are kept, and keep
+  it through the statement door. A peer takes a blob from a node only on
+  that node's `here`, and the receipt replicates as a row does. The general
+  byte door (`Engine::put_file_bytes`) signs nothing, as before.
+- **`Engine::sign_manifest_receipt(row)`** signs that receipt for one
+  manifest row, or says why it did not: `ManifestReceipt::Signed(id)`,
+  `InForce` (a `here` of this node already stands), `BytesNotHeld` (no blob
+  at the row's digest, or the bytes held there are not this row's manifest),
+  `NoManifestRow`, `NoSigner`. The draft is
+  `ask::produce::manifest_custody_ack`.
+- **A receipt for a manifest's blob reaches its row's audience**
+  (`ask::audience`). A custody receipt follows a held row that names its
+  digest. A build manifest row and a file-tree manifest row now count as
+  such a row, for a receipt placed at `federation`.
+- **Two listings of held manifest rows** (`Engine::build_blobs_missing`,
+  `Engine::build_blobs_held`; `ask::blobs::manifest_blobs_missing`,
+  `manifest_blobs_held`). Each `ManifestBlobRow` gives the row, its family
+  and kind, the digest and size it states, and its project, version and
+  target. They are listings only. Neither says a manifest stands, that a
+  node owes a blob, or that a pull would be allowed: the blob gates answer
+  each pull.
+- **The longest tree blob the store keeps has a name**
+  (`ask::file_trees::FILE_MANIFEST_STORE_MAX_BYTES`, 1 MiB today). It is the
+  store's capacity, not a rule about the blob. `Engine::put_file_tree_bytes`
+  refuses a longer blob with `BlobError::InlineSizeExceeded`; a host reads
+  the constant to refuse it at its own door with a capacity reason.
+- **Pending trust-root bundles in the accord set** (`ask::accord::accord_set`;
+  CC 3.3.4, CC 2.6.1.11). `AccordSet.pending` holds each later bundle this
+  node keeps short of its count, in the order `held_successors` lists them,
+  as a `PendingBundle { object, statements, cites_beyond_items }`:
+  every voice kept for it, by statement id, and the rows it cites that the
+  set does not carry. Pending bundles come after everything that counts and
+  share the caller's bounds with it. A bundle goes whole or not at all; one
+  that does not fit is named in `pending_not_included` and the next is
+  tried. Where the counted set was cut short, nothing is pending.
+  **Limit:** the read serves no row because a pending bundle cites it, and
+  the door keeps no named row of a bundle it holds short. So a pending
+  bundle that cites a row no counted bundle cites (a new holder's or seat's
+  record, a new binding) is kept by a receiver only where the offer carries
+  that row or the receiver already holds it.
+- **An owner binding waiting on a voice is listed** (`Engine::pending_for`,
+  `Engine::owner_bindings_pending_for`; `ask::pending`). 63.3.0 had the kind
+  `PendingKind::OwnerBinding` and no read that reached it. A held owner
+  binding that lacks the proven voice of its node or of its owner is now
+  listed for the key whose voice it waits on: the bound node where the owner
+  has signed, the owner where the node has, both where neither has.
+  `voices_held` are the parties whose proven voice is held, so a statement
+  in a party's name that its key did not sign is no voice, and neither is a
+  voice of any other key (a member of the affiliation the binding names).
+  `owner_bindings_pending_for` is that part alone: it reads no bundle and no
+  holder, so it needs no reader. A row listed for a key says a binding
+  naming it is held, never that the key agreed to it.
+- **Evidence** (`evidence/cc_impl.tsv`): fifteen rows for seven of the
+  Constitution's claims, at its decimals: CLM-refused-peer (3.4),
+  CLM-charter-suites (2.6.1.13), CLM-study-rows (3.1.12),
+  CLM-federation-short-served (3.3.4), CLM-moderator-withhold (4.5.13),
+  CLM-attach-gate (3.2), CLM-attach-unlabelled (3.2).
+
+### Changed
+
+- **Kernel 0.8.4** (tag `kernel-v0.8.4`, c213ad88). A rule reading with no
+  change to the API (CC 2.6.1.4, CC 3.1.2.1): the bytes of a blob are served
+  under the own family and audience of the row that cites it, for a row of
+  `file:{version}`, `provenance:build_manifest:{target}`,
+  `provenance:file_manifest:{target}` or `agent_files:build:{target}`. A
+  `custody:{kind}` row is never a route to bytes. At 0.8.3 only a file
+  row's bytes were served, and Persist presented a manifest row to the blob
+  gates as a file row; that presentation is gone. Persist presents no
+  `agent_files:build:{target}` row to the blob gates.
+- **A read through the node's root reader names the row it waits on**
+  (`ask::root::RootError::waited_row`). `Engine::pending_for` and
+  `Engine::accord_history` answer `UndecidedAt` with the least row the
+  reader waits on, and `Undecided` where it names none.
+- **Cited rows can only lower a build verdict** (`ask::builds`; CC 3.1.2.1).
+  A build row that does not stand before the rows it cites are read does not
+  stand after.
+- **A held manifest row keeps the blob at its digest** where the bytes held
+  there are that row's manifest (`ask::blobs`; CC 3.1.3.4). The check is the
+  one both manifest doors keep bytes by: length, SHA-256, decoding, and the
+  project, version and target the row names.
+- **The file-tree cache ends the node's receipt before it takes a blob**
+  (`Engine::evict_file_tree_cache`; CC 3.1.3.3). Where this node's own
+  `here` for the blob is in force, the node first signs its `none` for the
+  same row and keeps it through the statement door. A blob whose receipt
+  cannot be ended stays. The cache also takes no bytes that a held file row
+  or a trace row names: those are not only a cached manifest. And it
+  unlists a blob only where the store no longer holds it, so a blob kept
+  again while a pass was taking it stays in the cache's reach.
+- **A node ends its own receipt for a manifest blob it has cut** (the
+  statement door, `Engine::withdrawal_sweep`; CC 3.1.3.3). Where a
+  withdrawal's cut has taken a manifest's blob and this node's own `here`
+  for it is in force, the node signs its `none` for the same row and keeps
+  it through the statement door. A holder ends its own report; another
+  key's withdrawal of the row does not end it. A node that keeps the bytes
+  (the signer's own copy, or bytes another kept row names) signs nothing. A
+  `none` that could not be signed is logged and counted under `failed` by
+  `Engine::withdrawal_sweep`, and every sweep asks again.
+- **A node stamps its receipts for a manifest's blob in order**
+  (`Engine::sign_manifest_receipt`, `Engine::evict_file_tree_cache`;
+  CC 3.1.3.3). A receipt the node signs is stamped at the host clock, or one
+  millisecond after its latest receipt for that blob where that is later. A
+  key's receipts for a blob are read in the order of their stamps, so the
+  node's `none` ends its `here`, and a later `here` is in force, also where
+  the node's clock has gone back in between. The statement door refuses a
+  stamp more than its tolerance ahead of the clock (300 s; CC 2.6.7). Across
+  a longer step back the node signs no receipt until its clock has caught
+  up: an eviction pass leaves the blob, and `sign_manifest_receipt` answers
+  the door's refusal.
+- **A manifest row's kind is read from its family** (`ask::blobs`). A row is
+  a build manifest row or a file-tree manifest row by its family, and
+  carries that family's descriptor (`build`, `tree`). A member named for the
+  other family does not move it.
+- **A custody receipt follows the row at its own placement**
+  (`ask::audience`). Where several held rows name a receipt's digest, the
+  row read is one that states the receipt's own placement and concludes;
+  failing that one that states its placement, then one that concludes.
+  Among equals a file row is read before a manifest row, then the lowest
+  row id. The choice is the same on both backends.
+- **The tag run registers nothing.** The registry's names now reach the
+  federation's nodes, which hold a build as a signed edition-2 row with its
+  manifest blob. The tag job's register, round-trip and after-publish steps
+  spoke the earlier routes, so no run performs them, and the job summary
+  says the release was not registered. `scripts/bits_changed.sh` check 3 no
+  longer reports `ok` where the previous release has no registered row: it
+  prints `warn  3 ... NOTHING COMPARED` and its last line reads
+  `BITS NOT COMPARED`. `scripts/verify_release.sh` takes
+  `VERIFY_NOT_REGISTERED=1`, which leaves the registered-row check out and
+  says so in its last line; without it a release with no registered row
+  fails that check, as before. `reregister-manifests.yml` speaks the same
+  earlier routes: its `repost` mode stops at its first step and signs
+  nothing, and its `check` mode reads only. `docs/RELEASE.md` has the
+  procedure.
+- **Documentation.** `Engine::register_self_federation_key`: the record
+  covers instants from the host clock at the call, so a row the key signs
+  for an earlier instant is held (`waits_on_key`) until a record covers it.
+  `ask::seats::node_member`: `Through` reads only an owner binding placed in
+  the room (CC 3.1.3.2), and the read is a listing, not the owner reading.
+
+### Tests
+
+On sqlite and postgres: `tests/build_blob_flow.rs` (the gates read a build
+row; a build blob moves across three stores; a node that cut a withdrawn
+build's blob signs its `none`, and a peer holding that `none` takes from it
+no more; the listings; a blob a held manifest row names is kept),
+`tests/tree_cache_evict.rs` (an eviction ends
+the node's own receipt; the node's receipts stay in order across a clock
+that went back, and none is signed that the door would refuse; a blob a
+file row names is not evicted),
+`tests/custody_receipts.rs` (a receipt follows the row at its own
+placement), `tests/held_successors.rs` (pending bundles, their bounds, the
+four-voices-per-key limit, voices that cannot count; a short bundle is
+listed for the holders who may still voice it), `tests/ask_pending.rs` (an
+owner binding is listed for the key whose voice it waits on, with either
+voice held first; a statement another key signed in a party's name is no
+voice), `tests/accord_history.rs` (a confirmation with one voice is listed
+for the other holders), `tests/root_edge_gate.rs` (an acceptance edge that
+names no head is kept and attaches no root),
+`tests/room_of_registered_persons.rs`, and the cited-row case in
+`tests/grant_standing.rs`. In the library's own tests, on both stores: the
+cache unlists only a blob the store no longer holds
+(`tree_cache_listing_tests`). And as pure checks: the stamp of a node's next
+receipt, a manifest row's kind by its family, and the parties an owner
+binding waits on. `tests/takedown_v62.rs` runs its scenario on a
+thread it sizes, as the other scenario files do. CI's `test-anchor` leg runs
+sqlite only, so the postgres legs of the files gated on that feature
+(`build_blob_flow`, `tree_cache_evict`, `held_successors`, `ask_pending`,
+`accord_history`, `root_edge_gate`, `grant_standing`) run on the release
+machine.
+
 ## [63.3.0] - 2026-12-21
 
 **Summary.** Pins move to Kernel 0.8.3 and CIRISVerify v25.2.0. A counted

@@ -1692,6 +1692,18 @@ async fn a_later_bundle_that_drops_the_grants_signers(dsn: &str) {
         "only the first bundle held: {:?}",
         e.standing
     );
+    // v63.3.1 -- a row that cites another (CC 3.1.2.1, builds that compose).
+    // Both stand while only the first bundle is held.
+    let cited = slot_build(&w, "later-2-cited", &[], true, 5, None).await;
+    let citing = slot_build(&w, "later-2-citing", &[cited.0], true, 6, None).await;
+    for r in [&cited, &citing] {
+        let e = w.node.build_standing(r).await.expect("read");
+        assert!(
+            e.standing.stands,
+            "only the first bundle held: {:?}",
+            e.standing
+        );
+    }
     import_bundle(&w.node, &v2).await;
     assert!(
         standing_as_of(&w, &row).await,
@@ -1706,6 +1718,29 @@ async fn a_later_bundle_that_drops_the_grants_signers(dsn: &str) {
                 .is_some_and(|v| v.starts_with("refused:grant_")),
         "the later bundle held and counted: the grant is not in force: {:?}",
         e.standing
+    );
+    // A row that does not stand does not stand after the rows it cites are
+    // folded in: the cited row, and the row that cites it.
+    for (what, r) in [
+        ("the cited row", &cited),
+        ("the row that cites it", &citing),
+    ] {
+        let e = w.node.build_standing(r).await.expect("read");
+        assert!(
+            !e.standing.stands,
+            "{what}: the grant is not in force: {:?}",
+            e.standing
+        );
+    }
+    let listed = w
+        .node
+        .builds_of("agent", "later-2-citing", None)
+        .await
+        .expect("read");
+    assert!(
+        listed.len() == 1 && !listed[0].standing.stands,
+        "the listing reads the same: {:?}",
+        listed.iter().map(|e| &e.standing).collect::<Vec<_>>()
     );
     accept_bundle(&w.node, &v2).await;
     assert!(

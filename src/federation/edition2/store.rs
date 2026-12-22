@@ -141,6 +141,8 @@ pub fn mint_address(community: &str, minter: &str, epoch: u64) -> String {
 /// any other row, and for a file or trace row whose member is not of that
 /// form (such a row is no file the blob plane reads, `ask::blobs::file_row_of`).
 /// v62.3.0: an epoch key grant's mint ([`mint_address`]).
+/// v63.3.1: a build manifest row's and a file-tree manifest row's
+/// `manifest_hash` (CC 3.1.2.1), as `sha256:` and 64 lowercase hex.
 /// Decides nothing: the address reads decode every row they are handed.
 #[must_use]
 pub fn address_of(row: &AdmittedRow) -> Option<String> {
@@ -177,6 +179,24 @@ pub fn address_of(row: &AdmittedRow) -> Option<String> {
     {
         let d = crate::present::blob::one_digest(row.payload.get_text("evidence_refs")?)?;
         return Some(format!("sha256:{}", hex::encode(d)));
+    }
+    // v63.3.1 (CIRISServer#1074) -- a build manifest row and a file-tree
+    // manifest row name their blob by digest (`build.manifest_hash`,
+    // `tree.manifest_hash`, CC 3.1.2.1), never in the row. Stored under it, the
+    // blob gates find the rows naming a digest by one read. A row stored
+    // before this has no address and stays a candidate of every address read
+    // of its family.
+    static MANIFEST_FAMILIES: std::sync::OnceLock<[(String, &str); 2]> = std::sync::OnceLock::new();
+    let manifests = MANIFEST_FAMILIES.get_or_init(|| {
+        let id = ciris_verify_core::namespace_match::family_id;
+        [
+            (id(crate::ask::builds::BUILD_MANIFEST_FAMILY), "build"),
+            (id(crate::ask::file_trees::FILE_MANIFEST_FAMILY), "tree"),
+        ]
+    });
+    if let Some((_, descriptor)) = manifests.iter().find(|(f, _)| *f == row.family) {
+        return crate::ask::builds::manifest_hash_of(&row.payload, descriptor)
+            .map(|d| format!("sha256:{}", hex::encode(d)));
     }
     // An epoch key grant: its mint.
     let text = |m: &str| row.payload.get_text(m).and_then(Value::as_text);

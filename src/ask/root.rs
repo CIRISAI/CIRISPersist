@@ -98,6 +98,27 @@ pub enum RootError {
     },
 }
 
+impl RootError {
+    /// v63.3.1 — **the row a waiting read waits on**: the least of the rows a
+    /// [`RootError::Waiting`] names, not held or held and not presentable
+    /// yet. `None` for every other error, and for a wait that names no row.
+    /// A caller whose own error carries one row names this one.
+    #[must_use]
+    pub fn waited_row(&self) -> Option<RowId> {
+        match self {
+            RootError::Waiting {
+                lacks,
+                not_presentable,
+            } => lacks
+                .iter()
+                .chain(not_presentable.iter().map(|(id, _)| id))
+                .min()
+                .copied(),
+            _ => None,
+        }
+    }
+}
+
 impl From<crate::federation::Error> for RootError {
     fn from(e: crate::federation::Error) -> Self {
         RootError::Directory(Box::new(e))
@@ -1059,5 +1080,41 @@ mod descent_tests {
         assert_eq!(descent_of(&l, &id(1), &id(2)), Descent::Not);
         assert_eq!(descent_of(&l, &id(3), &id(2)), Descent::Not);
         assert_eq!(descent_of(&l, &id(5), &id(1)), Descent::NotHeld);
+    }
+}
+
+#[cfg(test)]
+mod waited_row_tests {
+    use super::{not_presentable, undecided, RootError};
+    use crate::federation::edition2::names::RowId;
+
+    fn id(n: u8) -> [u8; 32] {
+        [n; 32]
+    }
+
+    #[test]
+    fn a_waiting_read_names_the_least_row_it_waits_on() {
+        let w = RootError::Waiting {
+            lacks: vec![RowId(id(7)), RowId(id(3))],
+            not_presentable: vec![(RowId(id(2)), "why".into()), (RowId(id(9)), "why".into())],
+        };
+        assert_eq!(w.waited_row(), Some(RowId(id(2))));
+        let held_only = RootError::Waiting {
+            lacks: Vec::new(),
+            not_presentable: vec![(RowId(id(5)), "why".into())],
+        };
+        assert_eq!(held_only.waited_row(), Some(RowId(id(5))));
+        let lacks_only = RootError::Waiting {
+            lacks: vec![RowId(id(4))],
+            not_presentable: Vec::new(),
+        };
+        assert_eq!(lacks_only.waited_row(), Some(RowId(id(4))));
+        let none = RootError::Waiting {
+            lacks: Vec::new(),
+            not_presentable: Vec::new(),
+        };
+        assert_eq!(none.waited_row(), None);
+        assert_eq!(undecided("x").waited_row(), None);
+        assert_eq!(not_presentable(Some(RowId(id(1))), "x").waited_row(), None);
     }
 }

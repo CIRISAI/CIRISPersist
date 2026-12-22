@@ -48,6 +48,15 @@ pub const FILE_MANIFEST_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// The refusal of a blob longer than [`FILE_MANIFEST_MAX_BYTES`].
 pub const FILE_MANIFEST_OVERSIZE: &str = "file_manifest_oversize";
 
+/// v63.3.1 -- **the longest tree blob this store keeps**: its own capacity,
+/// not a rule about the blob. The store holds a tree blob inline, so up to
+/// the inline cap (1 MiB) until chunked blobs exist (CIRISEdge#1070,
+/// CIRISServer#896). `Engine::put_file_tree_bytes` refuses a longer blob
+/// that is within [`FILE_MANIFEST_MAX_BYTES`] with
+/// `BlobError::InlineSizeExceeded`, never [`FILE_MANIFEST_OVERSIZE`]. A host
+/// reads this to refuse such a blob at its own door with a capacity reason.
+pub const FILE_MANIFEST_STORE_MAX_BYTES: usize = crate::federation::DEFAULT_INLINE_BYTES_CAP;
+
 /// One file-tree manifest row held here, with Verify's verdict on it.
 #[derive(Clone, Debug)]
 pub struct TreeEntry {

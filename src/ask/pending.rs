@@ -10,9 +10,12 @@
 //! ([`genesis::root_count_needed`]); the strict majority a lifecycle row asks
 //! for is the one every accord gate counts ([`crate::federation::admission::accord_threshold`]).
 //! A root grant short of its voices is read by the Kernel
-//! (`grant_count_short`); every other kind is a row the fold holds short of
-//! its count. A row whose state cannot be read (a grant over no bundle in
-//! force, for one) is left out: nothing is said of who may voice it.
+//! (`grant_count_short`); a lifecycle row and a later bundle are rows the
+//! fold holds short of their count. An owner binding held in one voice of
+//! its two is no fold hold (the statement door records none): it is found by
+//! the keys it names ([`owner_bindings_pending_for`]). A row whose state
+//! cannot be read (a grant over no bundle in force, for one) is left out:
+//! nothing is said of who may voice it.
 
 use crate::ask::root::{self, ReaderAcks};
 use crate::ask::seats::AskError;
@@ -24,7 +27,7 @@ use crate::federation::edition2::liveness::statement_parts;
 use crate::federation::edition2::names::{names_of, single, RowId};
 use crate::federation::FederationDirectory;
 use crate::present::root::{DELEGATES_TO, GRANT_DIMENSION, GRANT_FAMILY};
-use crate::present::Key;
+use crate::present::{Key, PresentError};
 use ciris_verify_core::cde::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,7 +48,9 @@ pub enum PendingKind {
         /// The halt it names (`refs.target`).
         halt: Option<RowId>,
     },
-    /// An owner binding: the bound node and its owner both voice it.
+    /// An owner binding: the bound node and its owner both voice it. Listed
+    /// while it holds the proven voice of one of the two only
+    /// ([`owner_bindings_pending_for`]).
     OwnerBinding {
         /// The bound node (the row's `sub`).
         subject: Key,
@@ -176,9 +181,130 @@ where
             }
         }
     }
+    // v63.3.1 -- an owner binding held in one voice of its two. No door
+    // records a fold hold for one, so the loop above never met it.
+    out.extend(owner_bindings_pending_for(dir, keys).await?);
     out.sort_by_key(|p| p.row);
     out.dedup_by_key(|p| p.row);
     Ok(out)
+}
+
+/// v63.3.1 -- **the owner bindings waiting on a voice that one of `keys` may
+/// give**: every held owner binding that names a key of `keys` as its bound
+/// node (`sub`) or its owner (`author`), is not presentable yet because it
+/// lacks a proven voice of one of the two
+/// ([`PresentError::Incomplete`], [`PresentError::VoiceUnproven`]), and whose
+/// missing voice is a key of `keys`. Found by the family's index on `sub` and
+/// its index on `author`; ordered by row id.
+///
+/// `voices_held` are the parties whose PROVEN voice is held, as the
+/// presentation reads them ([`rows::load_row`]): a held statement no key
+/// proves is no voice, and never hides a binding from the key it waits on.
+/// A proven voice of any other key (a member of the affiliation the binding
+/// names) is not one of the two the binding waits on: it is not counted, and
+/// a binding held with such a voice only is listed for both parties.
+/// The two parties are the row's own `sub` and `author`: whoever signed the
+/// first voice chose them, so a row listed for a key says only that a binding
+/// naming it is held, never that the key agreed to anything.
+///
+/// This read needs no reader: it reads no bundle and no holder.
+///
+/// # Errors
+/// [`AskError`] for a failed read.
+pub async fn owner_bindings_pending_for<D>(
+    dir: &D,
+    keys: &BTreeSet<Key>,
+) -> Result<Vec<PendingVoice>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let family =
+        ciris_verify_core::namespace_match::family_id(crate::ask::audience::OWNERSHIP_PREFIX);
+    let mut ids: BTreeSet<RowId> = BTreeSet::new();
+    for k in keys {
+        ids.extend(rows::rows_about_in_family(dir, &family, k).await?);
+        ids.extend(dir.edition2_rows_authored_in_family(&family, k).await?);
+    }
+    let mut out = Vec::new();
+    for id in ids {
+        if let Some(p) = half_binding(dir, &id).await? {
+            if p.who_may_voice.iter().any(|k| keys.contains(k)) {
+                out.push(p);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What an owner binding waits on, from its two parties and the keys whose
+/// proven voices are held: the parties whose voice is held, then the parties
+/// whose voice is owed (each as the bound node, then the owner). A voice of
+/// any other key is no party's voice and is in neither list. A binding of a
+/// key to itself waits on no one: the owner's voice is a statement of another
+/// key than the node's ([`crate::present::row`]), so no voice completes it.
+fn party_voices(subject: &Key, owner: &Key, held: &BTreeSet<Key>) -> (Vec<Key>, Vec<Key>) {
+    let (mut have, mut owed) = (Vec::new(), Vec::new());
+    for k in [subject, owner] {
+        if held.contains(k) {
+            if !have.contains(k) {
+                have.push(k.clone());
+            }
+        } else if subject != owner {
+            owed.push(k.clone());
+        }
+    }
+    (have, owed)
+}
+
+/// One owner binding that lacks a proven voice of its node or of its owner,
+/// from its proven statements. `None` for any other row, and for a binding
+/// that waits on neither party.
+async fn half_binding<D>(dir: &D, id: &RowId) -> Result<Option<PendingVoice>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let rows::Loaded::NotPresentable {
+        error: PresentError::Incomplete | PresentError::VoiceUnproven,
+        statements: proven,
+        ..
+    } = rows::load_row(dir, id).await?
+    else {
+        return Ok(None);
+    };
+    let mut held: BTreeSet<Key> = BTreeSet::new();
+    let mut parties: Option<(Key, Key, String)> = None;
+    for bytes in dir.edition2_voices(id).await? {
+        let Ok(v) = rows::decode_statement(&bytes) else {
+            continue;
+        };
+        if !proven.contains(&v.statement_id) {
+            continue;
+        }
+        if !crate::present::row::is_owner_binding(&v.row_type, &v.family) {
+            return Ok(None);
+        }
+        if parties.is_none() {
+            if let Some(owner) = v.author.clone() {
+                parties = Some((v.sub.clone(), owner, v.family.clone()));
+            }
+        }
+        held.insert(v.iss);
+    }
+    let Some((subject, owner, family)) = parties else {
+        return Ok(None);
+    };
+    let (have, who) = party_voices(&subject, &owner, &held);
+    if who.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(PendingVoice {
+        row: *id,
+        family,
+        kind: PendingKind::OwnerBinding { subject, owner },
+        voices_held: have,
+        voices_needed: 2,
+        who_may_voice: who,
+    }))
 }
 
 /// The identity references that signed the held statements of `row`.
@@ -319,4 +445,53 @@ where
     }
     // Any other row is never listed (see `PendingKind::Other`).
     Ok(None)
+}
+
+#[cfg(test)]
+mod party_voices_tests {
+    use super::{party_voices, Key};
+    use std::collections::BTreeSet;
+
+    fn set(keys: &[&str]) -> BTreeSet<Key> {
+        keys.iter().map(|k| (*k).to_owned()).collect()
+    }
+
+    #[test]
+    fn an_owner_binding_waits_on_the_party_whose_voice_is_not_held() {
+        let (node, owner) = ("node".to_owned(), "owner".to_owned());
+        let owed = |held: &[&str]| party_voices(&node, &owner, &set(held)).1;
+        assert_eq!(owed(&["owner"]), vec![node.clone()]);
+        assert_eq!(owed(&["node"]), vec![owner.clone()]);
+        // the node, then the owner
+        assert_eq!(owed(&[]), vec![node.clone(), owner.clone()]);
+        // a voice of neither party fills neither place
+        assert_eq!(owed(&["other"]), vec![node.clone(), owner.clone()]);
+        assert_eq!(owed(&["node", "other"]), vec![owner.clone()]);
+        assert!(owed(&["node", "owner"]).is_empty());
+    }
+
+    #[test]
+    fn only_a_partys_voice_is_a_voice_held() {
+        let (node, owner) = ("node".to_owned(), "owner".to_owned());
+        let have = |held: &[&str]| party_voices(&node, &owner, &set(held)).0;
+        assert_eq!(have(&["owner"]), vec![owner.clone()]);
+        assert_eq!(have(&["node"]), vec![node.clone()]);
+        // the node, then the owner
+        assert_eq!(have(&["owner", "node"]), vec![node.clone(), owner.clone()]);
+        // a member of the affiliation the binding names is no party
+        assert!(have(&["other"]).is_empty());
+        assert_eq!(have(&["other", "owner"]), vec![owner.clone()]);
+        assert!(have(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_binding_of_a_key_to_itself_waits_on_no_one() {
+        let k = "key".to_owned();
+        let owed = |held: &[&str]| party_voices(&k, &k, &set(held)).1;
+        assert!(owed(&[]).is_empty());
+        assert!(owed(&["other"]).is_empty());
+        assert!(owed(&["key"]).is_empty());
+        // its one voice is listed once
+        assert_eq!(party_voices(&k, &k, &set(&["key"])).0, vec![k.clone()]);
+    }
 }

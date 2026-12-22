@@ -7,7 +7,14 @@
 //! Eviction takes the least recently served first, until the cached bytes
 //! held are within the budget, and never takes a blob whose tree row this
 //! node's own key authored, a blob being served now (a [`TreeServeGuard`]
-//! is live for it), or a blob a `custody:ack:v1` `here` row cites.
+//! is live for it), or a blob a typed `custody:ack:v1` `here` row of the
+//! earlier form cites.
+//!
+//! v63.3.1 -- two more things are asked before a blob is taken
+//! ([`BeforeTake`]). Bytes that a held file row or a trace row also names are
+//! not the cache's to take. And a node that has signed that it holds the blob
+//! (its own `here`, which the manifest doors now sign) first signs that it
+//! holds no copy: a blob whose receipt cannot be ended stays.
 
 use crate::federation::BlobError;
 use std::collections::HashMap;
@@ -108,7 +115,9 @@ pub(crate) trait TreeCacheStore: Send + Sync {
     async fn tree_cache_touch(&self, sha256: &[u8; 32], minute: i64) -> Result<(), BlobError>;
     /// The listed blobs the store still holds.
     async fn tree_cache_entries(&self) -> Result<Vec<CacheEntry>, BlobError>;
-    /// Unlist `sha256`.
+    /// Unlist `sha256` where the store no longer holds the blob. A blob kept
+    /// again since it was taken (a put that landed between the take and
+    /// this) stays listed, in one statement with the look.
     async fn tree_cache_forget(&self, sha256: &[u8; 32]) -> Result<(), BlobError>;
     /// Delete the blob unless a custody claim cites it.
     async fn tree_cache_delete_blob(&self, sha256: &[u8; 32]) -> Result<bool, BlobError>;
@@ -165,11 +174,31 @@ pub(crate) async fn held_bytes<S: TreeCacheStore + ?Sized>(store: &S) -> Result<
         .sum())
 }
 
+/// v63.3.1 -- what an eviction pass asks of the engine before it takes a
+/// blob.
+#[async_trait::async_trait]
+pub(crate) trait BeforeTake: Send + Sync {
+    /// May the blob at `sha256` go? `None`: it stays (another kept row names
+    /// the bytes, or this node's own `here` for it could not be ended).
+    /// `Some(rows)`: it may, and `rows` are the manifest rows this node has
+    /// just signed a `none` for (empty where no `here` of its own was in
+    /// force).
+    async fn before_take(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Option<Vec<crate::federation::edition2::names::RowId>>;
+    /// The blob stayed after [`Self::before_take`] signed a `none` for
+    /// `rows`: say `here` again.
+    async fn not_taken(&self, rows: &[crate::federation::edition2::names::RowId]);
+}
+
 /// Evict, least recently served first, until the held bytes are within
-/// `budget`.
+/// `budget`. `ask` is asked of each blob the pass would take
+/// ([`BeforeTake`]).
 pub(crate) async fn evict<S: TreeCacheStore + ?Sized>(
     store: &S,
     budget: u64,
+    ask: &dyn BeforeTake,
 ) -> Result<TreeCacheEviction, BlobError> {
     let mut entries = store.tree_cache_entries().await?;
     let mut held: u64 = entries.iter().map(|e| e.size_bytes).sum();
@@ -186,7 +215,17 @@ pub(crate) async fn evict<S: TreeCacheStore + ?Sized>(
         if e.own || serving(&e.sha256) {
             continue;
         }
-        if store.tree_cache_delete_blob(&e.sha256).await? {
+        let Some(ended) = ask.before_take(&e.sha256).await else {
+            continue;
+        };
+        let taken = match store.tree_cache_delete_blob(&e.sha256).await {
+            Ok(taken) => taken,
+            Err(err) => {
+                ask.not_taken(&ended).await;
+                return Err(err);
+            }
+        };
+        if taken {
             store.tree_cache_forget(&e.sha256).await?;
             registry()
                 .lock()
@@ -196,6 +235,8 @@ pub(crate) async fn evict<S: TreeCacheStore + ?Sized>(
             held -= e.size_bytes;
             out.bytes_freed += e.size_bytes;
             out.evicted.push(e.sha256);
+        } else {
+            ask.not_taken(&ended).await;
         }
     }
     out.held_bytes = held;
@@ -281,7 +322,8 @@ impl TreeCacheStore for crate::store::sqlite::SqliteBackend {
         let sha = sha256.to_vec();
         self.write(move |conn| {
             conn.execute(
-                "DELETE FROM file_tree_cache WHERE sha256 = ?1",
+                "DELETE FROM file_tree_cache WHERE sha256 = ?1 AND NOT EXISTS \
+                 (SELECT 1 FROM federation_blobs b WHERE b.sha256 = ?1)",
                 rusqlite::params![sha],
             )
             .map(|_| ())
@@ -393,7 +435,8 @@ impl TreeCacheStore for crate::store::postgres::PostgresBackend {
         let sha = sha256.to_vec();
         client
             .execute(
-                "DELETE FROM cirislens.file_tree_cache WHERE sha256 = $1",
+                "DELETE FROM cirislens.file_tree_cache WHERE sha256 = $1 AND NOT EXISTS \
+                 (SELECT 1 FROM cirislens.federation_blobs b WHERE b.sha256 = $1)",
                 &[&sha],
             )
             .await

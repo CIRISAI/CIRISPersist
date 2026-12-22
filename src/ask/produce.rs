@@ -1920,6 +1920,37 @@ pub fn tree_custody_ack(
     custody_ack_of(pen, &tree, r, digest, size)
 }
 
+/// v63.3.1 (CIRISServer#1074) -- **A CUSTODY RECEIPT FOR A MANIFEST'S
+/// BLOB**: [`tree_custody_ack`] for a row of either manifest family
+/// (CC 3.1.2.1), a `provenance:build_manifest:` row or a
+/// `provenance:file_manifest:` row. Its `evidence_refs` is the manifest's
+/// digest and its `size` the manifest's size, both read by the caller
+/// (`ask::blobs::file_row_of`). The placement is the manifest row's
+/// (`cohort_scope`). The receipt says the bytes are held; it says nothing of
+/// whether the manifest stands.
+///
+/// # Errors
+/// `InvalidArgument` for a statement of neither family or a room privacy
+/// that is not the row's; then as [`content_row`].
+pub fn manifest_custody_ack(
+    pen: &Pen,
+    r: &Receipt<'_>,
+    digest: &[u8; 32],
+    size: u64,
+) -> Result<Draft, Error> {
+    let bad = |m: &str| Error::InvalidArgument(format!("custody:ack:v1: {m}"));
+    let id = ciris_verify_core::namespace_match::family_id;
+    let row = TargetRow::read(r.file_statement)?;
+    if row.family != id(crate::ask::builds::BUILD_MANIFEST_FAMILY)
+        && row.family != id(crate::ask::file_trees::FILE_MANIFEST_FAMILY)
+    {
+        return Err(bad(
+            "the statement named is neither a build manifest row nor a file-tree manifest row",
+        ));
+    }
+    custody_ack_of(pen, &row, r, digest, size)
+}
+
 /// The receipt's members for `digest` of `size` bytes, at `file`'s placement.
 fn custody_ack_of(
     pen: &Pen,

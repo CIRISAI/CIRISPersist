@@ -173,7 +173,7 @@ Releases before 53.2.0 carry no attestations. The wheel build clears `target/whe
 | 1 | the directory holds zero, or two or more, `ciris_persist-<version>-*.whl` for the target's platform tag | 10 |
 | 2 | the wheel's own `*.dist-info/METADATA` `Version:` is not `<version>` | 11 |
 | 2 | a `WHEEL` `Tag:` does not fit the target | 12 |
-| 3 | its sha256 is the hash the registry holds for the PREVIOUS release on this target. A 404 there means the first release on the target, and it passes | 13 |
+| 3 | its sha256 is the hash the registry holds for the PREVIOUS release on this target. A 404 there compares nothing: the gate prints `warn  3 ... NOTHING COMPARED`, ends `BITS NOT COMPARED` and exits 0 (63.3.1 on; before that it printed `ok`) | 13 |
 | 4 | its sha256 is in `evidence/manifest_remediation/known_stale_hashes.txt`, unless that line names `<version>` as the hash's true version | 14 |
 | 5 | `--after-publish`: the registered row for (`<version>`, target) does not carry exactly its sha256, or there is no row | 15 |
 | — | `--attestation-digest <hex>` differs from its sha256 | 16 |
@@ -184,7 +184,14 @@ Releases before 53.2.0 carry no attestations. The wheel build clears `target/whe
 
 The target map is `aarch64-unknown-linux-gnu` to `manylinux*_aarch64`, `x86_64-unknown-linux-gnu` to `manylinux*_x86_64`, `x86_64-pc-windows-msvc` to `win_amd64`, and `aarch64-apple-darwin` to `macosx*_arm64`. The previous version is the newest `v` tag below `<version>`, from `git tag`, or `git ls-remote` in a shallow checkout. `--prev` or `BITS_CHANGED_PREV` overrides it. The registry is `BITS_CHANGED_REGISTRY_BASE`; the tag job points it at the registry it writes to. A 429 or 5xx is retried, honouring `Retry-After`.
 
-Where it runs: the tag job runs checks 1 to 4 before each sign and check 5 after the round-trip, both through `scripts/build_manifest.sh`. `verify_release.sh` runs all five on each published wheel. `scripts/bits_changed_test.sh` is its offline witness set, a certify fast gate (`bitschanged`) and a CI lint step.
+Where it runs: the `build-manifest` job runs checks 1 to 4 before each sign, through `scripts/build_manifest.sh`. `verify_release.sh` runs all five on each published wheel. `scripts/bits_changed_test.sh` is its offline witness set, a certify fast gate (`bitschanged`) and a CI lint step.
+
+**No run registers a release (63.3.1 on).** The registry's names now reach the federation's nodes. They hold a build as a signed edition-2 row with its manifest blob (CC 3.1.2.1, `ciris-build-sign register-edition2`) and do not serve the CanonicalBuild v2 routes that `build_manifest.sh register`, `roundtrip` and `after-publish` use. Until the job is ported:
+
+- the tag run does not run those three steps, so check 5 does not run, and its job summary says the release was not registered;
+- check 3 finds no registered row for the previous release and prints `warn  3 ... NOTHING COMPARED`;
+- run `VERIFY_NOT_REGISTERED=1 scripts/verify_release.sh v<version>` (and export it for `release_finish.sh`). It leaves check 5 out and its last line says the registered rows were not checked. Without it, a release with no registered row fails check 5;
+- `reregister-manifests.yml` (below) speaks the same earlier routes. Its `repost` mode is off: a dispatch with `mode: repost` stops at its first step and signs nothing. `mode: check` reads only.
 
 ### The signer's own refusal (CIRISPersist#992)
 
@@ -202,6 +209,8 @@ CIRISRegistry keys manifest rows by (project, version, target) and upserts them 
 The wheels exist only as each tag run's `ciris_persist-wheel-<label>` artifacts. They are not on PyPI (#615), and the GitHub release carries only the iOS and Android tarballs.
 
 `.github/workflows/reregister-manifests.yml` repairs a registered row. The rule is check first: a dispatch with the defaults (`mode: check`, `dry_run: true`, all five targets) writes nothing.
+
+**From 63.3.1 `mode: repost` is off** (see "No run registers a release" above): a repost dispatch stops at its first step. Step 1 below still runs and writes nothing. Steps 2 and 3 describe the repost as it ran through 63.3.0 and apply again only once the workflow is ported to the nodes' rows.
 
 1. **The first dispatch is always the check pass,** over every affected version and all five targets:
    ```

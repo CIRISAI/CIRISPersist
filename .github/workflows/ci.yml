@@ -2582,10 +2582,9 @@ jobs:
   # - `aarch64-apple-darwin` (binary manifest over macOS arm64 wheel)
   # - `x86_64-pc-windows-msvc` (binary manifest over windows x86_64 wheel)
   #
-  # Then registers them via `ciris-build-sign register` (CanonicalBuild
-  # v2 path) so consumer-side
-  # `verify_tree(project="ciris-persist", target=...)` can pull the
-  # matching per-target manifest from `/v1/builds/<v>?project=...`.
+  # Through v63.3.0 the tag run then registered them via
+  # `ciris-build-sign register` (CanonicalBuild v2). From v63.3.1 no run
+  # registers: see the comment above the job-summary step below.
   build-manifest:
     name: Sign + register multi-target build manifests (CanonicalBuild v2)
     runs-on: ubuntu-latest
@@ -2597,9 +2596,9 @@ jobs:
     if: ${{ !cancelled() && needs.pyo3-wheel.result == 'success' }}
     # Hard-fail. A manifest failure means either the hybrid-signing secrets
     # (CIRIS_BUILD_ED25519_SECRET / CIRIS_BUILD_MLDSA_SECRET) rotated without
-    # CI being updated OR the registry is unreachable — both fail the release,
-    # so consumers always have a verifiable BuildManifest round-trip via
-    # /v1/builds/<v>?project=ciris-persist.
+    # CI being updated OR a registry read failed (the trust-root pre-flight
+    # and bits-changed check 3 read it; check 3 exits 17 on any answer but
+    # 200 or 404, an unreachable registry included) — both fail the run.
     permissions:
       contents: read
       # The `gh run download` retry block below needs
@@ -2714,37 +2713,32 @@ jobs:
         env:
           REGISTRY_URL: ${{ vars.REGISTRY_URL }}
         run: scripts/build_manifest.sh preflight --out dist
-      - name: register multi-target build with CIRISRegistry
-        # Tag runs only. PR and main runs sign and gate (the artifacts and
-        # bits_changed.sh checks 1-4) but never write the live registry, so
-        # an unmerged head can never upsert a release's rows.
+      # v63.3.1 — NO run of this job writes the registry, the tag run included.
+      # The registry's names now reach the federation's nodes. They hold a
+      # build as a signed edition-2 row with its manifest blob (CC 3.1.2.1,
+      # `ciris-build-sign register-edition2`), and do not serve the
+      # CanonicalBuild v2 routes this job's `register`, `roundtrip` and
+      # `after-publish` (bits-changed check 5) speak. Those three steps are
+      # off until this job is ported. Every run still signs and gates
+      # (bits_changed.sh checks 1-4), which is what tests the build; the tag
+      # run says in its summary that the release was not registered.
+      - name: this release is NOT registered (job summary)
         if: startsWith(github.ref, 'refs/tags/v')
-        # `ciris-build-sign register`: per target a `builds` row (POST /v1/builds)
-        # and a build-manifest row (POST /v1/verify/build-manifest), plus the one
-        # binary_manifests map. REGISTRY_ADMIN_TOKEN is read by the binary.
-        env:
-          REGISTRY_URL: ${{ vars.REGISTRY_URL }}
-          REGISTRY_ADMIN_TOKEN: ${{ secrets.REGISTRY_ADMIN_TOKEN }}
-          CIRIS_BUILD_ED25519_SECRET: ${{ secrets.CIRIS_BUILD_ED25519_SECRET }}
-          CIRIS_BUILD_MLDSA_SECRET: ${{ secrets.CIRIS_BUILD_MLDSA_SECRET }}
         run: |
-          scripts/build_manifest.sh register --version "${{ steps.version.outputs.version }}" \
-            --commit "${{ github.sha }}" --out dist
-      - name: round-trip verify GET /v1/builds/{version}
-        if: startsWith(github.ref, 'refs/tags/v')   # reads back what the tag run registered
-        env:
-          REGISTRY_URL: ${{ vars.REGISTRY_URL }}
-        run: scripts/build_manifest.sh roundtrip --version "${{ steps.version.outputs.version }}" --out dist
-      - name: bits-changed check 5 — each registered row carries this run's wheel
-        if: startsWith(github.ref, 'refs/tags/v')   # reads back what the tag run registered
-        # #1029 — the registry upserts in place, so read back what it
-        # serves for (version, target) and compare with what we signed:
-        # each wheel's sha256 and python-source-tree's tree hash.
-        env:
-          REGISTRY_URL: ${{ vars.REGISTRY_URL }}
-        run: |
-          scripts/build_manifest.sh after-publish --version "${{ steps.version.outputs.version }}" \
-            --wheels dist/wheels --out dist
+          V="${{ steps.version.outputs.version }}"
+          {
+            echo "## ciris-persist $V was NOT registered"
+            echo
+            echo "This tag run signed and gated the five manifests and wrote nothing to the registry."
+            echo
+            echo "- The registry's names now reach the federation's nodes. They hold a build as a signed edition-2 row with its manifest blob (CC 3.1.2.1), sent with \`ciris-build-sign register-edition2\`."
+            echo "- This job still produces CanonicalBuild v2 manifests. The nodes do not serve the routes its \`register\`, \`roundtrip\` and \`after-publish\` steps use, so the three steps do not run."
+            echo "- Bits-changed check 5 (the registered row carries this run's wheel) did not run."
+            echo "- Bits-changed check 3 reads the previous release's registered row. Where it found none it printed \`warn  3 ... NOTHING COMPARED\` in the sign step's log and annotated this run."
+            echo
+            echo "\`scripts/verify_release.sh v$V\` needs \`VERIFY_NOT_REGISTERED=1\` for this release (docs/RELEASE.md)."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=not registered::ciris-persist $V was signed and gated; nothing was written to the registry (see the job summary)"
       - uses: actions/upload-artifact@v7
         with:
           name: ciris-persist-build-manifest-${{ steps.version.outputs.version }}
@@ -2752,7 +2746,6 @@ jobs:
             dist/persist-extras-*.json
             dist/manifest-*.json
             dist/trust-root-statements.json
-            dist/round-trip-*.json
             dist/signed-binary-targets.txt
 
   # Mobile release assets on GitHub Releases. Tag-gated.

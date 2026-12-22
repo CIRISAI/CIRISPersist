@@ -5691,6 +5691,21 @@ pub enum NodeStanding {
 /// node naming the room is authored by a key that is a member (a private
 /// room's in-room binding). Composed from the seat lane's answers.
 ///
+/// `Through` reads only a binding PLACED IN THIS ROOM (CC 3.1.3.2: a node's
+/// room key "is a key owned in the room by a member's room key, through the
+/// in-room owner-binding"). Such a binding states the room in `community_id`
+/// or `family_id`, which is what `produce::owner_binding` writes for
+/// `BindingScope::Community(room)` and `BindingScope::Family(room)`. A
+/// binding at `BindingScope::Federation` (a plain announcement, CC 5.4.6)
+/// states no room and never answers `Through`.
+///
+/// This is a listing, not the owner reading. It returns the FIRST concluded
+/// in-room binding whose author is a member, and it does not read CC's "two
+/// live owner-bindings of one node key are none" or a revocation of the node
+/// key or of its owner. The one owner reading is the Kernel's
+/// (`seat::Seats::owner`, `seat::nodes_of`), and what a node is owed is
+/// answered by `ask::audience`, never from this.
+///
 /// # Errors
 /// [`AskError`] other than a wait.
 pub async fn node_member<D>(

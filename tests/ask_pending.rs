@@ -155,6 +155,239 @@ async fn world(dsn: &str) {
     );
 }
 
+/// One party of a binding: a key on an engine of its own, with its pen and
+/// the statements of the key record that engine registered for it.
+struct Party {
+    engine: Engine,
+    pen: Pen,
+    record: Vec<Vec<u8>>,
+}
+
+async fn party(seed: u8, identity_type: &str) -> Party {
+    let s = signer(seed);
+    let iss = s.federation_id().await;
+    let engine = Engine::with_signer(s, "sqlite::memory:")
+        .await
+        .expect("a party's engine");
+    engine
+        .register_self_federation_key(identity_type, None, None)
+        .await
+        .expect("the party's key record");
+    let dir = engine.federation_directory();
+    let rec = ciris_persist::ask::rows::rows_about_in_family(dir.as_ref(), "key:record", &iss)
+        .await
+        .expect("the party's record")[0];
+    let record = dir.edition2_voices(&rec).await.expect("voices");
+    Party {
+        engine,
+        pen: Pen::from_identity_ref(&iss).expect("an identity reference"),
+        record,
+    }
+}
+
+/// An owner binding held in one voice of its two is listed for the key whose
+/// voice it waits on, and for no other: with the owner's voice alone, for the
+/// bound node; with the node's voice alone, for the owner. A statement in the
+/// node's name that the node's key did not sign is no voice. Once both voices
+/// are held nothing is listed. The store is a third node: it is neither party.
+async fn owner_binding(dsn: &str) {
+    use ciris_persist::ask::produce::{owner_binding as binding, BindingScope};
+    std::env::set_var("CIRIS_TESTING_MODE", "true");
+    ciris_persist::federation::edition2::genesis::add_test_attestation_root(
+        ciris_persist::federation::edition2::fixture_genesis::mock_attestation_root_der(),
+    );
+    let store_sig = signer(0xD5);
+    let store_ref = store_sig.federation_id().await;
+    let store = Engine::with_signer_test_genesis(store_sig, dsn)
+        .await
+        .expect("store");
+    store
+        .register_self_federation_key("node", None, None)
+        .await
+        .expect("the store's key record");
+    let owner = party(0xA1, "user").await;
+    let node = party(0xB2, "node").await;
+    let stranger = party(0xC3, "user").await;
+    for p in [&owner, &node, &stranger] {
+        for st in &p.record {
+            store
+                .put_edition2_statement(st, None)
+                .await
+                .expect("a party's key record is held");
+        }
+    }
+    let one = |k: &str| BTreeSet::from([k.to_owned()]);
+    let scopes = |s: &str| vec![s.to_owned()];
+
+    // The owner's voice alone.
+    let d = binding(
+        &owner.pen,
+        &node.pen.iss,
+        &scopes("infra:serve"),
+        &BindingScope::Federation,
+        now_ms(),
+    )
+    .expect("binding");
+    let half = owner.engine.sign_draft(&d).await.expect("the owner signs");
+    store
+        .put_edition2_statement(&half, None)
+        .await
+        .expect("the owner's half is kept");
+    let row = RowId::of_statement(&half).expect("the binding's row");
+    let waits_on_node = |listed: &[ciris_persist::ask::pending::PendingVoice], what: &str| {
+        assert_eq!(listed.len(), 1, "{what}: {listed:?}");
+        let p = &listed[0];
+        assert_eq!(p.row, row, "{what}");
+        assert_eq!(
+            p.kind,
+            PendingKind::OwnerBinding {
+                subject: node.pen.iss.clone(),
+                owner: owner.pen.iss.clone()
+            },
+            "{what}"
+        );
+        assert_eq!(p.voices_held, vec![owner.pen.iss.clone()], "{what}");
+        assert_eq!(p.voices_needed, 2, "{what}");
+        assert_eq!(p.who_may_voice, vec![node.pen.iss.clone()], "{what}");
+    };
+    let listed = store.pending_for(&one(&node.pen.iss)).await.expect("read");
+    waits_on_node(&listed, "listed for the bound node");
+    assert_eq!(
+        store
+            .owner_bindings_pending_for(&one(&node.pen.iss))
+            .await
+            .expect("read"),
+        listed,
+        "the owner bindings alone are the same row"
+    );
+    assert!(
+        store
+            .pending_for(&one(&owner.pen.iss))
+            .await
+            .expect("read")
+            .is_empty(),
+        "not listed for the owner, who has voiced it"
+    );
+    assert!(
+        store
+            .pending_for(&BTreeSet::from([store_ref, stranger.pen.iss.clone()]))
+            .await
+            .expect("read")
+            .is_empty(),
+        "not listed for a key the binding does not name"
+    );
+
+    // A statement in the node's name, signed by another key: the door keeps
+    // it, and it is no voice of the node.
+    let forged = further_voice(
+        &half,
+        &Pen {
+            kid: stranger.pen.kid,
+            iss: node.pen.iss.clone(),
+        },
+    )
+    .expect("voice draft");
+    let forged = stranger
+        .engine
+        .sign_draft(&forged)
+        .await
+        .expect("the other key signs");
+    store
+        .put_edition2_statement(&forged, None)
+        .await
+        .expect("the door keeps it");
+    assert_eq!(
+        store
+            .federation_directory()
+            .edition2_voices(&row)
+            .await
+            .expect("voices")
+            .len(),
+        2,
+        "the row holds the owner's statement and the other key's"
+    );
+    let listed = store.pending_for(&one(&node.pen.iss)).await.expect("read");
+    waits_on_node(
+        &listed,
+        "a voice the node's key did not sign changes nothing",
+    );
+
+    // The node's own voice: both are held.
+    let voice = node
+        .engine
+        .sign_draft(&further_voice(&half, &node.pen).expect("voice draft"))
+        .await
+        .expect("the node signs");
+    store
+        .put_edition2_statement(&voice, None)
+        .await
+        .expect("the node's voice is kept");
+    let both = BTreeSet::from([node.pen.iss.clone(), owner.pen.iss.clone()]);
+    assert!(
+        store.pending_for(&both).await.expect("read").is_empty(),
+        "both voices are held: nothing is waiting"
+    );
+
+    // Another binding, with the node's voice alone: it waits on the owner.
+    let d2 = binding(
+        &owner.pen,
+        &node.pen.iss,
+        &scopes("infra:relay"),
+        &BindingScope::Federation,
+        now_ms() + 1,
+    )
+    .expect("binding");
+    let first = owner.engine.sign_draft(&d2).await.expect("the owner signs");
+    let row2 = RowId::of_statement(&first).expect("the second binding's row");
+    assert_ne!(row2, row);
+    let voice2 = node
+        .engine
+        .sign_draft(&further_voice(&first, &node.pen).expect("voice draft"))
+        .await
+        .expect("the node signs");
+    store
+        .put_edition2_statement(&voice2, None)
+        .await
+        .expect("the node's voice is kept");
+    let listed = store.pending_for(&one(&owner.pen.iss)).await.expect("read");
+    assert_eq!(listed.len(), 1, "listed for the owner: {listed:?}");
+    assert_eq!(listed[0].row, row2);
+    assert_eq!(listed[0].voices_held, vec![node.pen.iss.clone()]);
+    assert_eq!(listed[0].who_may_voice, vec![owner.pen.iss.clone()]);
+    assert!(
+        store
+            .pending_for(&one(&node.pen.iss))
+            .await
+            .expect("read")
+            .is_empty(),
+        "not listed for the node, who has voiced it"
+    );
+    store
+        .put_edition2_statement(&first, None)
+        .await
+        .expect("the owner's voice is kept");
+    assert!(
+        store.pending_for(&both).await.expect("read").is_empty(),
+        "both voices are held: nothing is waiting"
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_an_owner_binding_is_listed_for_the_key_whose_voice_it_waits_on() {
+    owner_binding("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_an_owner_binding_is_listed_for_the_key_whose_voice_it_waits_on() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        return;
+    };
+    owner_binding(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_a_short_root_grant_is_listed_for_the_holders_who_may_voice_it() {

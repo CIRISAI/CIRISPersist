@@ -772,59 +772,87 @@ async fn scenario(nodes: NodeMaker) {
     set_days(0);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn takedown_on_sqlite() {
-    let _g = SERIAL.lock().await;
-    ON_FILES.store(true, Ordering::SeqCst);
-    scenario(sqlite_nodes()).await;
+/// The scenario on a thread it sizes itself, as the other scenario files do.
+/// Its own poll frame is over a megabyte in a debug build, and the purge's
+/// deepest read (the door's signature check) stands on top of it: together
+/// they pass the 2 MiB a test thread has (measured at 63.3.1: 2.1 MB needed).
+fn big<F, Fut>(f: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(64 << 20)
+                .build()
+                .expect("runtime")
+                .block_on(f());
+        })
+        .expect("thread")
+        .join()
+        .expect("the test body");
+}
+
+#[test]
+fn takedown_on_sqlite() {
+    big(|| async {
+        let _g = SERIAL.lock().await;
+        ON_FILES.store(true, Ordering::SeqCst);
+        scenario(sqlite_nodes()).await;
+    });
 }
 
 #[cfg(feature = "postgres")]
-#[tokio::test(flavor = "multi_thread")]
-async fn takedown_on_postgres() {
-    let Some(base) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
-        eprintln!("takedown_on_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-        return;
-    };
-    let _g = SERIAL.lock().await;
-    ON_FILES.store(false, Ordering::SeqCst);
-    let (admin, conn) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
-        .await
-        .expect("connect to the base test database");
-    tokio::spawn(conn);
-    let cut = base.rfind('/').expect("dsn has a database");
-    let mut names = Vec::new();
-    let mut dsns = Vec::new();
-    for _ in 0..3 {
-        let name = format!("ciris_takedown_{}", uuid::Uuid::new_v4().simple());
-        admin
-            .batch_execute(&format!(r#"CREATE DATABASE "{name}""#))
+#[test]
+fn takedown_on_postgres() {
+    big(|| async {
+        let Some(base) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
+            eprintln!("takedown_on_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        let _g = SERIAL.lock().await;
+        ON_FILES.store(false, Ordering::SeqCst);
+        let (admin, conn) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
             .await
-            .expect("create");
-        dsns.push(format!("{}/{name}", &base[..cut]));
-        names.push(name);
-    }
-    let dsns = Arc::new(dsns);
-    let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let nodes: NodeMaker = Box::new(move |seed| {
-        let dsns = dsns.clone();
-        let made = made.clone();
-        Box::pin(async move {
-            let i = made.fetch_add(1, Ordering::SeqCst);
-            Engine::with_signer_pre_genesis(signer(seed), &dsns[i])
+            .expect("connect to the base test database");
+        tokio::spawn(conn);
+        let cut = base.rfind('/').expect("dsn has a database");
+        let mut names = Vec::new();
+        let mut dsns = Vec::new();
+        for _ in 0..3 {
+            let name = format!("ciris_takedown_{}", uuid::Uuid::new_v4().simple());
+            admin
+                .batch_execute(&format!(r#"CREATE DATABASE "{name}""#))
                 .await
-                .expect("postgres node")
-        })
-    });
-    let outcome = tokio::task::LocalSet::new()
-        .run_until(async move { tokio::task::spawn_local(scenario(nodes)).await })
-        .await;
-    for name in names {
-        let _ = admin
-            .batch_execute(&format!(r#"DROP DATABASE IF EXISTS "{name}" WITH (FORCE)"#))
+                .expect("create");
+            dsns.push(format!("{}/{name}", &base[..cut]));
+            names.push(name);
+        }
+        let dsns = Arc::new(dsns);
+        let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let nodes: NodeMaker = Box::new(move |seed| {
+            let dsns = dsns.clone();
+            let made = made.clone();
+            Box::pin(async move {
+                let i = made.fetch_add(1, Ordering::SeqCst);
+                Engine::with_signer_pre_genesis(signer(seed), &dsns[i])
+                    .await
+                    .expect("postgres node")
+            })
+        });
+        let outcome = tokio::task::LocalSet::new()
+            .run_until(async move { tokio::task::spawn_local(scenario(nodes)).await })
             .await;
-    }
-    if let Err(e) = outcome {
-        std::panic::resume_unwind(e.into_panic());
-    }
+        for name in names {
+            let _ = admin
+                .batch_execute(&format!(r#"DROP DATABASE IF EXISTS "{name}" WITH (FORCE)"#))
+                .await;
+        }
+        if let Err(e) = outcome {
+            std::panic::resume_unwind(e.into_panic());
+        }
+    });
 }

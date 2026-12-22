@@ -676,7 +676,7 @@ where
             }
         }
         path.pop();
-        let folded = bs::fold_cited(own.clone(), |c| {
+        let folded = fold_lowering(own.clone(), |c| {
             memo.get(c)
                 .filter(|s| s.manifest_row_id.is_none_or(|m| m == *c))
         });
@@ -695,12 +695,27 @@ where
         memo.get(c)
             .filter(|s| s.manifest_row_id.is_none_or(|m| m == *c))
     };
-    let standing = bs::fold_cited(own.standing, held);
+    let standing = fold_lowering(own.standing, held);
     Ok(Judged {
         standing,
         blob_held: own.blob_held,
         slot_over_cap: own.slot_over_cap,
     })
+}
+
+/// Verify's `fold_cited`, with the rule that folding cited rows in only ever
+/// LOWERS a verdict: a row that did not stand before the fold does not stand
+/// after it, whatever the fold computes. A cited row the kernel ended
+/// ([`EndedByKernel`]) is read by the fold as a row whose own verdict waits:
+/// the citing row waits, naming it.
+fn fold_lowering<'s>(
+    own: bs::BuildStanding,
+    held: impl Fn(&[u8; 32]) -> Option<&'s bs::BuildStanding>,
+) -> bs::BuildStanding {
+    let stood = own.stands;
+    let mut folded = bs::fold_cited(own, held);
+    folded.stands &= stood;
+    folded
 }
 
 async fn judge_kind_with<D>(
