@@ -30,6 +30,11 @@
 //! stream's `owner`, or be the epoch's `minter` seated at the row's heads. A row that fails it is
 //! `key_grant_signer_not_sealer`: held, concluding nothing.
 //!
+//! v63.4.0 (CC 2.4.1.1, CC 3.3.2) -- that voice must also still COUNT on the
+//! row: a key that ended itself (its own revocation, a rotation) signs for no
+//! one on a row its end reaches, also where the row names roster heads from
+//! before the end ([`seats::keys_counting_at_row`], the Kernel's end rule).
+//!
 //! Grants in the earlier shape (no `recipient_key`) are not read
 //! ([`GrantReading::EarlierShape`]): they are re-issued.
 //!
@@ -218,6 +223,14 @@ where
     let content_axis = dimension == "key_grant:content:v1";
     let stream_axis = dimension == "key_grant:stream:v1";
     let owner_axis = content_axis || stream_axis;
+    // v63.4.0 (CC 3.3.2, CC 2.4.1.1): only a proven key that still counts on
+    // this row by the Kernel's end rule speaks for anyone in the legs below.
+    let proven: Vec<Key> = p.voices.iter().map(|v| v.key.clone()).collect();
+    let counting = seats::keys_counting_at_row(dir, &proven, &p.id).await?;
+    let signers: Vec<Key> = proven
+        .into_iter()
+        .filter(|k| counting.contains(k))
+        .collect();
     let voice = p.sub.clone();
     let (key_ok, sealer, author_is_sub) = match text_of(payload, "cohort_scope") {
         // At `self` the one voice is the person whose content or stream it is.
@@ -228,7 +241,7 @@ where
             // One fold: the recipient key, then each proven voice of the row
             // that signs as the owner.
             let mut claims = vec![(key.clone(), voice.clone())];
-            claims.extend(proven_keys(p).map(|k| (k.clone(), voice.clone())));
+            claims.extend(signers.iter().map(|k| (k.clone(), voice.clone())));
             let said = seats::keys_of_voices_at_row(dir, &claims, &p.id).await?;
             let signed = said.iter().skip(1).any(|b| *b);
             // The stream axis reads the signer as a key of the owner the row
@@ -254,6 +267,7 @@ where
                 &gid,
                 &voice,
                 &key,
+                &signers,
                 epoch_axis.then_some(mint_minter).flatten(),
             )
             .await?
@@ -269,7 +283,7 @@ where
                             Some(owner) => {
                                 let owner = owner.to_owned();
                                 let claims: Vec<(Key, Key)> =
-                                    proven_keys(p).map(|k| (k.clone(), owner.clone())).collect();
+                                    signers.iter().map(|k| (k.clone(), owner.clone())).collect();
                                 seats::keys_of_voices_at_row(dir, &claims, &p.id)
                                     .await?
                                     .into_iter()
@@ -287,7 +301,7 @@ where
         None => return Ok(Core::of(GrantReading::NotSeat)),
     };
     if key_ok && content_axis {
-        match content_sealer(dir, p, payload).await? {
+        match content_sealer(dir, p, payload, &signers).await? {
             Owned::Writer => {}
             Owned::Not => {
                 return Ok(Core::of(GrantReading::NotSealer));
@@ -333,7 +347,12 @@ enum Owned {
 /// writer at the grant row (any of the writer's devices; another seated member
 /// is not). Several sealing rows for one address (different authors) conclude
 /// for a signer who authored any one of them. None held: wait.
-async fn content_sealer<D>(dir: &D, p: &PRow, payload: &Value) -> Result<Owned, AskError>
+async fn content_sealer<D>(
+    dir: &D,
+    p: &PRow,
+    payload: &Value,
+    signers: &[Key],
+) -> Result<Owned, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -375,7 +394,7 @@ where
             .filter(|x| text_of(x, "cohort_scope") == Some("family"))
             .and_then(|x| text_of(x, "family_id"));
         if owner == writer || Some(owner) == placed {
-            claims.extend(proven_keys(p).map(|k| (k.clone(), writer.clone())));
+            claims.extend(signers.iter().map(|k| (k.clone(), writer.clone())));
         }
     }
     if claims.is_empty() {
@@ -398,15 +417,6 @@ where
     })
 }
 
-/// The keys of the row's PROVEN voices (verified statements over the payload,
-/// the presenting one first): who signed. Never a payload field. Whether each
-/// key speaks for a name AT THE ROW is the fold's to say
-/// ([`seats::keys_of_voices_at_row`]); a key is judged at the row, not now, so
-/// a key revoked after the grant still speaks (CC 2.7.7).
-fn proven_keys(p: &PRow) -> impl Iterator<Item = &Key> {
-    p.voices.iter().map(|v| &v.key)
-}
-
 /// A grant at a room (family or community, identity or private): `None` where
 /// the voice is not on the room's roster at the heads the row names (the
 /// Kernel's `seat::members_at_row`), else `(the key is the voice's in the
@@ -420,6 +430,7 @@ async fn room_reading<D>(
     gid: &seats::GroupId32,
     voice: &Key,
     key: &Key,
+    signers: &[Key],
     minter: Option<Key>,
 ) -> Result<Option<(bool, bool, bool, bool)>, AskError>
 where
@@ -435,17 +446,20 @@ where
             return Ok(None);
         }
         let key_ok = seats::key_of_voice_at(c, x, law, spec, key, voice);
-        let speaks =
-            |who: &Key| proven_keys(p).any(|k| seats::key_of_voice_at(c, x, law, spec, k, who));
+        let speaks = |who: &Key| {
+            signers
+                .iter()
+                .any(|k| seats::key_of_voice_at(c, x, law, spec, k, who))
+        };
         let sealer = minter.as_ref().is_some_and(|m| {
             // The minter is the minting key itself (a device key of no
             // roster of its own) or a voice a proven key speaks for.
-            (proven_keys(p).any(|k| k == m) || speaks(m))
+            (signers.iter().any(|k| k == m) || speaks(m))
                 && seated
                     .iter()
                     .any(|v| v == m || seats::key_of_voice_at(c, x, law, spec, m, v))
         });
-        let member_signed = proven_keys(p).any(|k| {
+        let member_signed = signers.iter().any(|k| {
             seated
                 .iter()
                 .any(|v| seats::key_of_voice_at(c, x, law, spec, k, v))

@@ -1708,9 +1708,8 @@ where
         // room key was kept in, the owner reading waited on it, and the node
         // read as unowned until the node's own voice landed: on agent CI a
         // contact's direct link was retired for a minute while the pair's
-        // room formed. A half-voiced binding by any OTHER key still stays in
-        // (fail closed: the owner reading waits, never reads the node as
-        // unowned).
+        // room formed. v63.4.0: a half-voiced binding by any other key is
+        // left out by the owner reading itself (`seats::owner_left_out`).
         let by: Vec<Key> = match rows::load_row(dir, id).await? {
             Loaded::Row(r) => vec![r.author.clone().unwrap_or_else(|| r.signer.clone())],
             Loaded::NotPresentable { .. } => dir

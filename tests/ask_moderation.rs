@@ -13,11 +13,11 @@
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::moderation::{
-    act_standing, content_class_flag, content_class_flags, item_view, lifted_item_view,
+    act_standing, content_class_flag, content_class_flags, item_view, items_view, lifted_item_view,
     lone_act_in_force, members_action_tombstone, members_count, members_vote, members_window_step,
     moderation_ballot, objection_raised, quarantine_release, quarantine_withhold, refused_peers,
     report_state, slashing_verdict, view_consent, window_held, window_landing, Flag, ItemView,
-    Landing, RoomAct, Standing, WindowAt, WindowStep, MEMBERS_ACTION_BASIS,
+    Landing, PageItem, RoomAct, Standing, WindowAt, WindowStep, MEMBERS_ACTION_BASIS,
 };
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, counted_removal, found_room, further_voice, Change,
@@ -3804,3 +3804,131 @@ on_both!(
     postgres_a_strangers_complete_objection_counts_for_nothing,
     complete_stranger_objection_body
 );
+
+/// What `who` is shown of `item` on a page of the room.
+async fn page(a: &Person, gid: &[u8; 32], item: &RowId, who: &Person, now: i64) -> PageItem {
+    let dir = a.engine.federation_directory();
+    let got = items_view(dir.as_ref(), gid, &[*item], &who.pen.iss, now)
+        .await
+        .expect("the page");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, *item);
+    got[0].1.clone()
+}
+
+/// v63.4.0 (CC 4.5.13, "A moderator's withhold"): person 0 holds `moderate`.
+/// Their flag hides an item from everyone, a member's does not, and their own
+/// withdrawal of it brings the item back. Flagged again and lifted by the
+/// members, the item stays behind the interstitial, and a reader's own
+/// consent opens it for that reader alone.
+async fn withhold_body(dsn: &str) {
+    let ps = people(dsn, 4).await;
+    let a = &ps[0];
+    let (b, c, d) = (&ps[1], &ps[2], &ps[3]);
+    let (group, head) = room_n(&ps, &[0]).await;
+    let gid = group_id32(&group).expect("group id");
+    let post = |at: u64| {
+        let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(at))]);
+        let facts = ContentFacts {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at,
+        };
+        content_row(&d.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft
+    };
+    let item = put(&a.engine, &sign(d, &post(1500)).await).await;
+    let other = put(&a.engine, &sign(d, &post(1501)).await).await;
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap();
+    let flag = |by: &Person, class: &'static str, at: u64| {
+        content_class_flag(
+            &by.pen,
+            &act(&group, &head, at),
+            &Flag {
+                item: &item.0,
+                author: &d.pen.iss,
+                class,
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(page(a, &gid, &item, b, now).await, PageItem::Shown);
+    // A member with no duty: nothing is hidden.
+    put(&a.engine, &sign(c, &flag(c, "infohazard", at)).await).await;
+    assert_eq!(page(a, &gid, &item, b, now).await, PageItem::Shown);
+    // The moderator's flag: hidden, naming the flag; the other item is not.
+    let f1 = sign(a, &flag(a, "infohazard", at + 1)).await;
+    let f1_id = put(&a.engine, &f1).await;
+    match page(a, &gid, &item, b, now).await {
+        PageItem::Held { flags, classes } => {
+            assert_eq!(flags.len(), 1);
+            assert_eq!(flags[0].id, f1_id);
+            assert_eq!(flags[0].signer, a.pen.iss);
+            assert_eq!(flags[0].class, "infohazard");
+            assert_eq!(classes, ["infohazard"]);
+        }
+        got => panic!("hidden: {got:?}"),
+    }
+    assert_eq!(page(a, &gid, &other, b, now).await, PageItem::Shown);
+    // The moderator takes it back: shown again.
+    let back = content_withdraw(
+        &a.pen,
+        &Retraction {
+            target_statement: &f1,
+            head: &head.0,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at + 2,
+        },
+    )
+    .unwrap();
+    put(&a.engine, &sign(a, &back).await).await;
+    assert_eq!(page(a, &gid, &item, b, now).await, PageItem::Shown);
+    // Flagged again; two of the three others object: lifted, never plain.
+    let f2 = put(&a.engine, &sign(a, &flag(a, "infohazard", at + 3)).await).await;
+    object_to(b, a, &group, &head, &f2, now).await;
+    assert!(
+        matches!(page(a, &gid, &item, b, now).await, PageItem::Held { flags, .. } if flags.len() == 1),
+        "one objection is below the count"
+    );
+    object_to(c, a, &group, &head, &f2, now).await;
+    let gated = PageItem::Held {
+        flags: vec![],
+        classes: vec!["infohazard".into()],
+    };
+    assert_eq!(page(a, &gid, &item, b, now).await, gated, "lifted: gated");
+    let consent = view_consent(&b.pen, &act(&group, &head, at), "infohazard", &item.0).unwrap();
+    put(&a.engine, &sign(b, &consent).await).await;
+    assert_eq!(
+        page(a, &gid, &item, b, now).await,
+        PageItem::ShownByChoice {
+            classes: vec!["infohazard".into()]
+        }
+    );
+    assert_eq!(
+        page(a, &gid, &item, c, now).await,
+        gated,
+        "b's choice is b's"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_moderators_flag_hides_the_item() {
+    withhold_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_moderators_flag_hides_the_item() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    withhold_body(&dsn).await;
+}

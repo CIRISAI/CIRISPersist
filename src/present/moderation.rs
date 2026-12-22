@@ -50,4 +50,32 @@ impl ModerationRow for PRow {
             None
         }
     }
+
+    // v63.4.0 (Kernel 0.9.0; CC 4.5.13, a moderator's withhold).
+    fn flag_class(&self) -> Option<&str> {
+        if !self.is_content_flag() {
+            return None;
+        }
+        let d = self.payload.as_ref()?.get_text("dimension")?.as_text()?;
+        d.split(':').nth(1)
+    }
+
+    fn flag_item(&self) -> Option<&Id> {
+        self.is_content_flag().then_some(())?;
+        self.refs
+            .iter()
+            .find(|n| n.role == "also:cites")
+            .map(|n| &n.row)
+    }
+
+    fn flag_withdraws(&self) -> Option<&Id> {
+        self.view_withdraws()
+    }
+}
+
+impl PRow {
+    /// Whether the row is a `content_class:{class}` flag.
+    pub(crate) fn is_content_flag(&self) -> bool {
+        self.row_type != "withdraws" && self.family == family_id("content_class:{class}")
+    }
 }

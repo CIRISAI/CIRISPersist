@@ -1047,7 +1047,8 @@ async fn stranger_beside_concluded(dsn: &str) {
     );
 }
 
-/// w2: K has NO concluded binding: the half-voiced one still waits (#1327).
+/// w2 (v63.4.0, CC 3.2): K has NO concluded binding and a stranger writes a
+/// one-voice binding of it: K's own consent reads as it did before.
 async fn stranger_with_no_concluded(dsn: &str) {
     let k = person(dsn, "node").await;
     let w = World {
@@ -1060,47 +1061,31 @@ async fn stranger_with_no_concluded(dsn: &str) {
     let e = &w.k.engine;
     put(e, &w.k.record).await;
     put(e, &state(&w, &w.k, &grant("analyze", None, 1000)).await).await;
+    let k = &w.k.pen.iss;
+    let before = ask(e, &w.scorer, k, None, Some(10_000)).await;
     let s = held_stranger(dsn, &w).await;
     stranger_binding(e, &s, &w.k, false).await;
-    let r = capacity_consent(
-        e.federation_directory().as_ref(),
-        &w.scorer,
-        &w.k.pen.iss,
-        None,
-        Some(10_000),
-    )
-    .await;
-    assert!(
-        matches!(r, Err(AskError::Waiting { .. })),
-        "w2: no binding concludes, the half-voiced one waits: {r:?}"
-    );
+    let after = ask(e, &w.scorer, k, None, Some(10_000)).await;
+    assert_eq!(answer(&before), answer(&after), "w2: nothing moves");
 }
 
-/// w3: a binding carrying K's own proven voice and lacking the owner's still
-/// waits, a concluded binding beside it notwithstanding.
-async fn nodes_voice_without_owner_waits(dsn: &str) {
+/// w3 (v63.4.0, CC 3.2): a binding carrying K's own voice and lacking the
+/// owner's is no binding in force: the concluded one beside it governs.
+async fn nodes_voice_without_owner_moves_nothing(dsn: &str) {
     let (w, _) = world(dsn).await;
     let e = &w.k.engine;
     put(e, &state(&w, &w.k, &grant("analyze", None, 1000)).await).await;
+    let k = &w.k.pen.iss;
+    let before = ask(e, &w.scorer, k, None, Some(10_000)).await;
     let s = held_stranger(dsn, &w).await;
     stranger_binding(e, &s, &w.k, true).await;
-    let r = capacity_consent(
-        e.federation_directory().as_ref(),
-        &w.scorer,
-        &w.k.pen.iss,
-        None,
-        Some(10_000),
-    )
-    .await;
-    assert!(
-        matches!(r, Err(AskError::Waiting { .. })),
-        "w3: the node has spoken: {r:?}"
-    );
+    let after = ask(e, &w.scorer, k, None, Some(10_000)).await;
+    assert_eq!(answer(&before), answer(&after), "w3: nothing moves");
 }
 
 both!(stranger_binding_w1, stranger_beside_concluded);
 both!(stranger_binding_w2, stranger_with_no_concluded);
-both!(stranger_binding_w3, nodes_voice_without_owner_waits);
+both!(stranger_binding_w3, nodes_voice_without_owner_moves_nothing);
 
 /// A withdrawal of a grant by a key that may not withdraw it is read and
 /// waited on by no one, whatever it names; a withdrawal by the grant's own

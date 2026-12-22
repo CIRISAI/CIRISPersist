@@ -16,7 +16,7 @@ which do not. The accord set hands on the voices of a later trust-root bundle
 held short of its count (CC 3.3.4). An owner binding waiting on a voice is
 listed for the key it waits on. Rules about blobs, receipts and build verdicts
 are tightened. The tag run registers no release until it is ported to the
-nodes' edition-2 rows. The pins move to CIRISVerify 26.0.0 and Kernel 0.9.0,
+nodes' edition-2 rows. The pins move to CIRISVerify 26.1.0 and Kernel 0.9.0,
 and the Kernel now decides whether a manifest stands.
 
 A node that refuses a peer shows it no address and takes no request from it
@@ -199,7 +199,43 @@ withdrawal.
   A reading as of a registration (`build_standing_in` with a past) is still
   Verify's, and its `verdict` is `None`. A struct literal of an entry needs
   the new field.
-- **CIRISVerify 26.0.0 and Kernel 0.9.0.** `ask::blobs::may_offer_blob` is
+- **An owner binding held in one voice is no binding in force**
+  (`ask::seats`, every owner reading; CC 3.2: it "counts toward ownership only
+  when the node's own key cosigned it"). A node with nothing else reads as
+  having no owner, and nothing waits. Since 62.6.1 (CIRISPersist#1327) such a
+  binding made the reading wait where no other binding of the node concluded,
+  so one signed row by a stranger could stall a node's own root reader and
+  everything behind it. `Engine::owner_bindings_pending_for` still lists it.
+  **A host asks again for a node when the second voice of its binding
+  arrives**: until then answers that depend on its owner are "no", not "wait".
+- **A key that ended itself signs no key grant** (`ask::key_grants`,
+  `ask::seats::keys_counting_at_row`; CC 2.4.1.1, CC 3.3.2). Before, a device
+  that had revoked its own key could still sign a `key_grant:*` row that
+  concluded, by naming its roster heads from before the revocation. Now a
+  grant concludes only where a key that signed it still counts on the row by
+  the Kernel's end rule; otherwise it is held and concludes nothing
+  (`key_grant_signer_not_sealer`). What this does to earlier grants:
+  - a revocation with no `revoked_after` voids every grant the key signed;
+  - one that states `revoked_after` keeps the grants it names under its cites
+    that are dated before it. State both when a device retires honestly;
+  - removing a device from a person's list is not the key's own end. That
+    reading is unchanged: a grant the removal has in its past stands.
+- **Only a key's own rows say how it stands** (`ask::route_read::key_state_of`,
+  the route reads and the composite check behind it; CC 2.4.1.1: a revocation
+  by any other key "revokes nothing: it concludes nothing"). The key's state
+  was read over every `key:revocation` about it, whoever signed it, and over
+  every row those name. One such row naming a digest nobody holds made the
+  key's state wait for good, and with it every route to that node. Found by
+  CIRISServer.
+- **A moderator's flag hides the item** (`ask::moderation::items_view`;
+  CC 4.5.13, "A moderator's withhold"; CIRISServer#911). For a page of items
+  and one reader it answers, per item, `Shown`, `ShownByChoice`,
+  `Held { flags, classes }` or `Undecided { rows }`. A `content_class:{class}`
+  flag whose signer holds `moderate` at the head it names hides the item from
+  everyone until its signer withdraws it. The members may lift it; the item
+  then stays behind the interstitial, and a reader's own `view_consent` opens
+  it for that reader alone. `act_standing` answers for such a flag too.
+- **CIRISVerify 26.1.0 and Kernel 0.9.0.** `ask::blobs::may_offer_blob` is
   stricter: where several held rows name one digest, a blob is offered only
   where every one of them allows the peer, else `custody_not_for_audience`.
 - **What serves a blob** (CC 2.6.1.4, CC 3.1.2.1): the bytes of a blob are served

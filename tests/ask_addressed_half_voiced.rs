@@ -262,12 +262,11 @@ async fn the_devices_voice_alone_does_not_stop_the_owner_reading(dsn: &str) {
     );
 }
 
-/// The door keeps a statement of a row it already holds a voice of, even
-/// while this node's owner reading waits for another reason: here an
-/// addressed copy of the owner binding held in the node's voice only
-/// (CIRISPersist#1303). Before v62.1.1 the wait read as "no owner" and the
-/// author's statement was refused.
-async fn the_authors_statement_of_a_held_row_is_kept_while_the_owner_reading_waits(dsn: &str) {
+/// The door keeps a statement of a row it already holds a voice of
+/// (CIRISPersist#1303), and an addressed copy of the owner binding held in the
+/// node's voice only changes nothing about who owns the node (v63.4.0, CC
+/// 3.2). Its owner's voice is still kept when it lands.
+async fn the_authors_statement_of_a_held_row_is_kept_beside_a_half_binding(dsn: &str) {
     let w = world(dsn).await;
     let node = w.nb.pen.iss.as_str();
     w.store
@@ -292,21 +291,17 @@ async fn the_authors_statement_of_a_held_row_is_kept_while_the_owner_reading_wai
     let ao = w.b.engine.sign_draft(&abd).await.expect("sign");
     // The node's own voice over the binding copy lands FIRST (this node is the
     // signer): the copy carries the node's proven voice and lacks the
-    // owner's. A binding with no voice of the node would be left out of the
-    // reading while the claimed binding concludes (v62.8.0, #1327); one the
-    // node has spoken on is not.
+    // owner's.
     let voice =
         w.nb.engine
             .sign_draft(&further_voice(&ao, &w.nb.pen).expect("voice"))
             .await
             .expect("node signs");
     put(&w.store, &voice).await;
-    // The premise: a binding held in one voice makes the owner reading wait
-    // (#1303). If that changes, this test needs another cause of waiting.
-    let waiting = owner_of(&w.store, node, &[]).await;
-    assert!(
-        matches!(waiting, Err(AskError::Waiting { .. })),
-        "the premise: the owner reading waits on the half-voiced binding: {waiting:?}"
+    assert_eq!(
+        owner_of(&w.store, node, &[]).await.expect("no wait"),
+        Some(w.b.pen.iss.clone()),
+        "the claimed binding governs"
     );
 
     w.store
@@ -382,5 +377,5 @@ both!(
 );
 both!(
     door,
-    the_authors_statement_of_a_held_row_is_kept_while_the_owner_reading_waits
+    the_authors_statement_of_a_held_row_is_kept_beside_a_half_binding
 );

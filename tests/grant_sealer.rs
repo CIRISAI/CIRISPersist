@@ -729,7 +729,7 @@ async fn content_family(dsn: &str) {
 
 /// A grant signed by a device that is revoked AFTER the grant still
 /// concludes: the key is judged at the row.
-async fn device_signed_then_revoked(dsn: &str) {
+async fn device_signed_then_revoked_at(dsn: &str, revoked_after_ms: Option<u64>) {
     let p = person(dsn).await;
     let dev = person(dsn).await;
     let store = &p.engine;
@@ -778,15 +778,22 @@ async fn device_signed_then_revoked(dsn: &str) {
         "a device of the owner speaks for the owner"
     );
 
+    // An honest revocation names the last rows its key signed: a row is
+    // before the end where the end has it in its past, whatever it is dated.
+    let named = [id.0];
     // The device revokes ITSELF afterwards (the door ends a key's liveness on
     // a revocation the key signs itself).
     let rev = revoke_key(
         &dev.pen,
         &KeyRevocation {
             revoked_key: &dev.pen.iss,
-            revoked_after_ms: None,
+            revoked_after_ms,
             placement: GrantPlacement::Federation,
-            cites: &[],
+            cites: if revoked_after_ms.is_some() {
+                &named
+            } else {
+                &[]
+            },
             trusted_through: &[],
             asserted_at_ms: 9_000,
         },
@@ -808,15 +815,110 @@ async fn device_signed_then_revoked(dsn: &str) {
     );
     assert_eq!(
         gr(dir.as_ref(), &id).await.expect("reading"),
-        want,
-        "the grant stands: its signer is judged at the row, not now"
+        if revoked_after_ms.is_some() {
+            want
+        } else {
+            GrantReading::NotSealer
+        },
+        "a revocation that states a bound and names the grant keeps it; one \
+         with no bound voids every row the key signed (CC 2.4.1.1)"
     );
 }
 
-/// RESIDUAL (a ruling is pending): a device evicted BEFORE it signs, citing
-/// its pre-eviction roster heads through `key_grant_signed`. The reading
-/// judges a key AT THE ROW, and the row cites a past in which the key was
-/// live, so today it reads as the owner's key. The test EXPECTS refusal.
+async fn device_signed_then_revoked(dsn: &str) {
+    device_signed_then_revoked_at(dsn, None).await;
+}
+
+async fn device_signed_then_revoked_with_a_bound(dsn: &str) {
+    device_signed_then_revoked_at(dsn, Some(5_000)).await;
+}
+
+/// A roster eviction is not the key's own end (CC 2.4.1.1, CC 3.3.2): the
+/// person removes a device from their list, by a removal that has the grant in
+/// its past, and the grant the device signed while it was listed stands.
+async fn device_signed_then_removed(dsn: &str) {
+    use ciris_persist::ask::produce::{evict_device, Eviction};
+    let p = person(dsn).await;
+    let (dev, other) = (person(dsn).await, person(dsn).await);
+    let store = &p.engine;
+    put(store, &p.record).await;
+    let (added, record) = add_device(store, &p, &dev).await;
+    let (other_added, _) = add_device(store, &p, &other).await;
+    let dir = store.federation_directory();
+    let live = || async {
+        devices_of(
+            store.federation_directory().as_ref(),
+            &p.pen.iss,
+            false,
+            ciris_persist::ask::seats::Reader::Everyone,
+        )
+        .await
+        .expect("devices")
+    };
+    let roster = live()
+        .await
+        .iter()
+        .find(|d| d.key == dev.pen.iss)
+        .expect("live")
+        .roster_heads
+        .clone();
+    let to = GrantTo {
+        voice: &p.pen.iss,
+        key: &p.pen.iss,
+        roster: &roster,
+    };
+    let sha = [13u8; 32];
+    seal(store, &p, &sha).await;
+    let st = content_grant(&dev, &dev.pen, &to, &p.pen.iss, sha, b"listed", 3_000).await;
+    let id = put(store, &st).await;
+    let mut heads = [added.0, other_added.0];
+    heads.sort_unstable();
+    let ev = evict_device(
+        &p.pen,
+        &Eviction {
+            placement: GrantPlacement::SelfScope,
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: 4_000,
+            effective_at_ms: 4_000,
+            head: &heads[0],
+            further_heads: &heads[1..],
+            cites: &[record.0, added.0, id.0],
+            trusted_through: &[],
+            asserted_at_ms: 4_000,
+        },
+    )
+    .expect("eviction");
+    let by_p = p.engine.sign_draft(&ev).await.expect("the person signs");
+    put(store, &by_p).await;
+    let as_p = Pen {
+        kid: other.pen.kid,
+        iss: p.pen.iss.clone(),
+    };
+    let more = further_voice(&by_p, &as_p).expect("voice");
+    put(store, &other.engine.sign_draft(&more).await.expect("signs")).await;
+    let after = live().await;
+    assert!(
+        after.iter().all(|d| d.key != dev.pen.iss),
+        "PRECONDITION: the device is off the list: {after:?}"
+    );
+    assert_eq!(
+        grant_reading(dir.as_ref(), &id).await.expect("reading"),
+        GrantReading::Concludes {
+            voice: p.pen.iss.clone(),
+            key: p.pen.iss.clone(),
+            by: ConcludedBy::Sealer,
+        },
+        "what a listed device granted stands after it is removed"
+    );
+}
+
+/// v63.4.0 (CC 2.4.1.1, CC 3.3.2): a device that revoked itself, with no
+/// `revoked_after`, signs a grant that names its roster heads from before the
+/// end. The key is live at those heads and its signature does not count: the
+/// grant is held and concludes nothing.
 async fn stale_past(dsn: &str) {
     let p = person(dsn).await;
     let dev = person(dsn).await;
@@ -881,12 +983,6 @@ async fn stale_past(dsn: &str) {
         GrantReading::NotSealer,
         "an evicted device's later grant is not the owner's"
     );
-}
-
-#[test]
-#[ignore = "stale past: ruling pending"]
-fn stale_past_sqlite() {
-    big(|| stale_past("sqlite::memory:"));
 }
 
 /// `sealed_slot` over the engine's backend: the wrap a slot serves.
@@ -1961,11 +2057,20 @@ where
 
 both!(content_at_self_by_a_stranger, content_self);
 both!(
-    device_signed_then_revoked_still_concludes,
+    a_revocation_with_no_bound_voids_what_the_device_signed,
     device_signed_then_revoked
 );
+both!(
+    a_revocation_with_a_bound_keeps_what_was_signed_before_it,
+    device_signed_then_revoked_with_a_bound
+);
+both!(a_grant_signed_after_the_keys_own_end, stale_past);
 both!(a_slots_provenance, slot_provenance);
 both!(content_in_a_family, content_family);
 both!(content_owner_is_the_blobs_writer, content_owner_binding);
 both!(epoch_in_a_public_room, epoch_public);
 both!(epoch_in_a_private_room, epoch_private);
+both!(
+    a_removed_devices_earlier_grant_stands,
+    device_signed_then_removed
+);

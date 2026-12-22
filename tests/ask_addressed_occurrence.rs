@@ -3231,58 +3231,52 @@ async fn a_stranger_holding_the_code_is_no(dsn: &str) {
     );
 }
 
-/// A row about ME not held is a wait that names it, and the answer is `Yes`
-/// once it arrives: N2's only binding is addressed to C and held in the
-/// owner's voice alone.
-async fn a_missing_row_of_mine_is_a_wait_then_yes(dsn: &str) {
+/// v63.4.0 (CC 3.2) -- a binding of MINE held in the owner's voice alone is no
+/// binding in force: N2's only binding is addressed to C, and N2 shows C
+/// nothing and waits on nothing. The node's voice lands: `Yes`.
+async fn a_half_binding_of_mine_is_a_no_then_yes(dsn: &str) {
     let l = link(dsn).await;
     bind_node(&l.store, &l.c, &l.nc).await;
     // The store is N1's: it keeps P's addressed row once N1 is P's node.
     bind_node(&l.store, &l.p, &l.n1).await;
-    let (held, voice) = half_binding(&l.store, &l.p, &l.n2, Some(&l.c.pen.iss), 2_000).await;
+    let (_, voice) = half_binding(&l.store, &l.p, &l.n2, Some(&l.c.pen.iss), 2_000).await;
     let before = shown(&l, "N2 to NC, its binding half-voiced", &l.n2, &l.nc).await;
-    assert!(
-        waits(&before).contains(&held),
-        "the wait names the binding: {before:?}"
-    );
+    assert!(matches!(before, MayReceive::No), "one voice: {before:?}");
     put(&l.store, &voice).await;
     let after = shown(&l, "N2 to NC, the node's voice landed", &l.n2, &l.nc).await;
     assert!(matches!(after, MayReceive::Yes), "{after:?}");
 }
 
 /// The same for a row about the PEER: C's binding of NC is held in C's voice
-/// alone, so the peer's owner (the contact P addressed) is not known yet.
-async fn a_missing_row_of_the_peer_is_a_wait_then_yes(dsn: &str) {
+/// alone, so NC has no owner and is no node of the contact P addressed.
+async fn a_half_binding_of_the_peer_is_a_no_then_yes(dsn: &str) {
     let l = link(dsn).await;
     bind_node(&l.store, &l.p, &l.n1).await;
     address_to(&l.store, &l.p, &l.n1, &l.c.pen.iss, 2_000).await;
-    let (held, voice) = half_binding(&l.store, &l.c, &l.nc, None, 1_500).await;
+    let (_, voice) = half_binding(&l.store, &l.c, &l.nc, None, 1_500).await;
     let before = shown(&l, "N1 to NC, NC's binding half-voiced", &l.n1, &l.nc).await;
-    assert!(
-        waits(&before).contains(&held),
-        "the wait names the peer's binding: {before:?}"
-    );
+    assert!(matches!(before, MayReceive::No), "one voice: {before:?}");
     put(&l.store, &voice).await;
     let after = shown(&l, "N1 to NC, the peer's node voice landed", &l.n1, &l.nc).await;
     assert!(matches!(after, MayReceive::Yes), "{after:?}");
 }
 
-/// A node of mine that waits never blocks another node's `Yes`; with no
-/// `Yes` anywhere it is a wait naming that node's row, not a no.
-async fn a_waiting_node_never_blocks_anothers_yes(dsn: &str) {
+/// A node of mine whose binding is held in one voice is not mine yet: it
+/// gives no `Yes`, it makes nothing wait, and it blocks no other node's `Yes`.
+async fn a_half_bound_node_never_blocks_anothers_yes(dsn: &str) {
     let l = link(dsn).await;
     let n3 = person(dsn, "node").await;
     put(&l.store, &n3.record).await;
     bind_node(&l.store, &l.c, &l.nc).await;
     bind_node(&l.store, &l.p, &l.n1).await;
-    // N3's only binding is addressed to C and half-voiced: N3 waits.
-    let (held3, voice3) = half_binding(&l.store, &l.p, &n3, Some(&l.c.pen.iss), 2_000).await;
-    let r = shown(&l, "N1 to NC, N3 waits, nothing addressed", &l.n1, &l.nc).await;
-    assert!(waits(&r).contains(&held3), "names N3's binding: {r:?}");
-    // N2's binding addressed to C is whole: Yes at N1, though N3 still waits.
+    // N3's only binding is addressed to C and half-voiced: N3 is not P's.
+    let (_, voice3) = half_binding(&l.store, &l.p, &n3, Some(&l.c.pen.iss), 2_000).await;
+    let r = shown(&l, "N1 to NC, N3 half-bound", &l.n1, &l.nc).await;
+    assert!(matches!(r, MayReceive::No), "nothing addressed: {r:?}");
+    // N2's binding addressed to C is whole: Yes at N1, N3 still half-bound.
     bind_node_at(&l.store, &l.p, &l.n2, 600).await;
     address_to(&l.store, &l.p, &l.n2, &l.c.pen.iss, 2_500).await;
-    let r = shown(&l, "N1 to NC, N2 addressed, N3 waits", &l.n1, &l.nc).await;
+    let r = shown(&l, "N1 to NC, N2 addressed, N3 half-bound", &l.n1, &l.nc).await;
     assert!(matches!(r, MayReceive::Yes), "{r:?}");
     put(&l.store, &voice3).await;
     let r = shown(&l, "N1 to NC, all held", &l.n1, &l.nc).await;
@@ -4842,16 +4836,16 @@ both!(cost_is_linear, owed_by_costs_linearly_in_the_grants);
 
 both!(direct_stranger, a_stranger_holding_the_code_is_no);
 both!(
-    direct_my_row_waits,
-    a_missing_row_of_mine_is_a_wait_then_yes
+    direct_my_half_binding,
+    a_half_binding_of_mine_is_a_no_then_yes
 );
 both!(
-    direct_peer_row_waits,
-    a_missing_row_of_the_peer_is_a_wait_then_yes
+    direct_peer_half_binding,
+    a_half_binding_of_the_peer_is_a_no_then_yes
 );
 both!(
-    direct_waiting_node,
-    a_waiting_node_never_blocks_anothers_yes
+    direct_half_bound_node,
+    a_half_bound_node_never_blocks_anothers_yes
 );
 both!(
     direct_room_forming,
