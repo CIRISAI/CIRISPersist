@@ -1028,6 +1028,61 @@ impl SqliteBackend {
     }
 }
 
+/// The migration whose one statement marks every row without an address
+/// ([`crate::federation::edition2::index_reads::fill_addresses_sqlite`]).
+const V_MARKS_UNADDRESSED: i32 = 316;
+
+/// v63.4.1 -- run the migrations with the row work of V316 done before it, in
+/// small transactions. A process killed at any point goes on from there at the
+/// next open: each migration and each batch commits by itself.
+pub(crate) fn migrate_in_pieces(
+    conn: &mut Connection,
+) -> Result<Vec<i32>, crate::store::migration_runner::MigrationError> {
+    use crate::store::migration_runner::{run_sqlite, sqlite_migrations, MigrationError};
+    let all = sqlite_migrations();
+    let now = &crate::host::clock::now;
+    let mut versions = Vec::new();
+    let step = |e: crate::federation::Error| MigrationError::Apply {
+        version: V_MARKS_UNADDRESSED,
+        name: "before local_blob_received".to_owned(),
+        detail: e.to_string(),
+        sqlstate: None,
+    };
+    if !is_applied(conn, V_MARKS_UNADDRESSED)? {
+        versions = run_sqlite(conn, &all, Some(V_MARKS_UNADDRESSED - 1), now)?.versions();
+        crate::federation::edition2::index_reads::backfill_sqlite(conn).map_err(step)?;
+        crate::federation::edition2::index_reads::fill_addresses_sqlite(conn, None)
+            .map_err(step)?;
+    }
+    versions.extend(run_sqlite(conn, &all, None, now)?.versions());
+    Ok(versions)
+}
+
+/// Whether migration `version` is in the store's history.
+fn is_applied(
+    conn: &Connection,
+    version: i32,
+) -> Result<bool, crate::store::migration_runner::MigrationError> {
+    let hist =
+        |e: rusqlite::Error| crate::store::migration_runner::MigrationError::History(e.to_string());
+    let table: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'refinery_schema_history')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(hist)?;
+    if !table {
+        return Ok(false);
+    }
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM refinery_schema_history WHERE version = ?1)",
+        [version],
+        |r| r.get(0),
+    )
+    .map_err(hist)
+}
+
 impl Backend for SqliteBackend {
     /// v62.0.5 — see [`Backend::trace_blob_held`].
     async fn trace_blob_held(&self, sha256: &[u8; 32]) -> Result<bool, Error> {
@@ -1441,17 +1496,12 @@ impl Backend for SqliteBackend {
         // `crate::store::migration_timing` for the format.
         self.write(
             move |conn| -> Result<(), crate::store::migration_runner::MigrationError> {
+                crate::store::sqlite_temp::use_a_temporary_directory(conn);
                 let timing =
                     crate::store::migration_timing::MigrationTiming::from_run("sqlite", || {
                         // v62.0.0 (P6) — persist's runner; the instant is
                         // the caller's (the Clock seam wires it).
-                        crate::store::migration_runner::run_sqlite(
-                            conn,
-                            &crate::store::migration_runner::sqlite_migrations(),
-                            None,
-                            &crate::host::clock::now,
-                        )
-                        .map(|r| r.versions())
+                        migrate_in_pieces(conn)
                     })?;
                 crate::store::migration_timing::append(&timing);
                 Ok(())

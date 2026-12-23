@@ -691,6 +691,69 @@ pub fn backfill_sqlite(conn: &mut rusqlite::Connection) -> Result<u64, Error> {
     }
 }
 
+/// v63.4.1 -- sqlite: give every row statement with no address its address, or
+/// the word for "none", in transactions of [`ADDRESS_BATCH`] rows, BEFORE
+/// migration V316. V316 marks every such row to be read again in ONE
+/// statement: on a full store that rewrote the whole table twice, in one
+/// transaction that a kill undid, and spilled to a temporary file that a phone
+/// has no folder for. With no such row left it marks none. Resumable: what a
+/// batch wrote is not read again. Returns the rows written.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub(crate) fn fill_addresses_sqlite(
+    conn: &mut rusqlite::Connection,
+    max_batches: Option<usize>,
+) -> Result<u64, Error> {
+    let be = |e: rusqlite::Error| backend("ceg_statements addresses", e);
+    let mut total = 0u64;
+    let mut batches = 0usize;
+    while max_batches.is_none_or(|m| batches < m) {
+        let batch: Vec<(Vec<u8>, Vec<u8>)> = {
+            let mut st = conn
+                .prepare_cached(
+                    "SELECT statement_id, bytes FROM ceg_statements \
+                     INDEXED BY ceg_statements_unaddressed \
+                     WHERE address IS NULL AND family IS NOT NULL AND index_v = 1 LIMIT ?1",
+                )
+                .map_err(be)?;
+            let rows = st
+                .query_map([ADDRESS_BATCH], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(be)?;
+            rows.collect::<Result<_, _>>().map_err(be)?
+        };
+        if batch.is_empty() {
+            break;
+        }
+        let tx = crate::store::sqlite_conn_model::write_tx(conn).map_err(be)?;
+        for (sid, bytes) in &batch {
+            let address = crate::ask::rows::decode_statement(bytes).map_or_else(
+                |_| super::store::NO_ADDRESS.to_owned(),
+                |row| super::store::stored_address(&row),
+            );
+            tx.prepare_cached("UPDATE ceg_statements SET address = ?1 WHERE statement_id = ?2")
+                .and_then(|mut st| st.execute(rusqlite::params![address, sid]))
+                .map_err(be)?;
+        }
+        tx.commit().map_err(be)?;
+        batches += 1;
+        total += u64::try_from(batch.len()).unwrap_or(u64::MAX);
+        if batches % 10 == 1 {
+            tracing::info!(rows = total, "store upgrade: rows given their address");
+        }
+    }
+    Ok(total)
+}
+
+/// The rows one transaction of [`fill_addresses_sqlite`] writes: a kill loses
+/// at most these. Small on purpose: every page a batch changes is written to
+/// the log and again to the store, and past 1,000 pages the log is copied back
+/// in the middle of the work (17,100 rows: 446 MB written at 100, 662 at 250,
+/// 914 at 1,000).
+#[cfg(feature = "sqlite")]
+pub(crate) const ADDRESS_BATCH: i64 = 100;
+
 // ---- postgres ----------------------------------------------------------------
 
 #[cfg(feature = "postgres")]

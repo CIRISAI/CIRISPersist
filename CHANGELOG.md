@@ -7,12 +7,29 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [63.4.1] - 2026-12-23
 
-**Summary.** A security fix. One very large number in a trace made Persist
-panic (CIRISPersist#1363). No store migration and no change to the API: a host
-on 63.4.0 changes the pin and nothing else.
+**Summary.** Two fixes. A phone with a full store could not open it after the
+update to 63.4.0 (found by CIRISServer and CIRISAgent). And one very large
+number in a trace made Persist panic (CIRISPersist#1363).
+
+**Upgrade.** From 63.3 and earlier, take this release and not 63.4.0. No
+migration of its own: the store ends at V317, as with 63.4.0, and a store that
+63.4.0 has opened stays as it is. No change to the API: a host changes the pin
+and nothing else.
 
 ### Fixed
 
+- **A full store opens on a device with no folder for temporary files.** SQLite
+  writes a temporary file for a large statement, to build an index and for a
+  VACUUM. On an Android app none of the folders it looks in can be written.
+  Migration V316 then ended with `disk I/O error`, the process stopped, and so
+  did every start after it. Where the system has no such folder, SQLite now
+  uses the store's own.
+- **The upgrade goes on where it was stopped.** V316 marked every row without
+  an address in one transaction, so an app closed during the update began
+  again from nothing. The addresses are now written before V316 runs, 100 rows
+  to a transaction, and V316 finds almost none to mark. V316 itself is
+  unchanged. A kill loses at most one batch. The first open of a store of
+  17,100 rows (166 MB) writes about 450 MB, where it wrote 2.4 GB.
 - **An integer too large for a 64-bit float is answered, not a panic**
   (CIRISPersist#1363). A trace that declares a vendored format is checked
   against that format's schema while its batch is parsed, before any signature

@@ -1015,6 +1015,9 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("replay_abandoned", ConnClass::Write),
     ("revocations_for_subject", ConnClass::Read),
     ("run_migrations", ConnClass::Write),
+    // v63.4.1 — the migrations, with the row work of V316 done in pieces.
+    ("migrate_in_pieces", ConnClass::HelperWrite),
+    ("is_applied", ConnClass::HelperRead),
     ("scoring_ingest_watermark_ms", ConnClass::Read),
     ("seal_stream", ConnClass::Write),
     ("set_active_halt", ConnClass::Write),

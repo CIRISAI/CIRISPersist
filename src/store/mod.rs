@@ -111,6 +111,10 @@ pub mod sqlite_conn_model;
 /// door after an erasure write (`SqliteBackend::write_erasing`).
 #[cfg(feature = "sqlite")]
 pub(crate) mod sqlite_erasure_floor;
+#[cfg(feature = "sqlite")]
+pub(crate) mod sqlite_temp;
+#[cfg(all(test, feature = "sqlite"))]
+mod sqlite_upgrade_invariants;
 // v62.0.0 (v62 P8-fix16) — I3523b: every production writer of
 // `federation_attestations` stores the row's restatement key.
 #[cfg(test)]
