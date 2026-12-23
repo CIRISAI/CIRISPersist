@@ -667,7 +667,11 @@ where
         let Some(row) = RowId::of_statement(&statement) else {
             continue;
         };
-        if !seen.insert(row) || wanted(dir, me, &row).await? != Some(true) {
+        // v63.4.0 — a row that commits to no blind digest wants none: read from
+        // the bytes in hand, so a stranger's records are not loaded and proven.
+        let blind = crate::federation::edition2::liveness::statement_parts(&statement)
+            .is_some_and(|(_, payload)| !erasable::digests(&payload).is_empty());
+        if !blind || !seen.insert(row) || wanted(dir, me, &row).await? != Some(true) {
             continue;
         }
         out.push(row);

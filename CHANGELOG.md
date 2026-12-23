@@ -229,6 +229,11 @@ withdrawal.
   - The votes and window rows of a room are found from those rows up, where the
     store holds few of them. Before, everything a member had ever written, in
     every room, was walked for each room.
+  - `Engine::disclosures_wanted_since` loads only a row that commits to a
+    blind digest. Before, it loaded and proved every row it passed.
+  - `Engine::lists_missing_here` loads no stranger's row to find that the
+    stranger gave this node nothing. It still looks once at each key that
+    names itself a person's device.
 - **The Kernel decides whether a manifest row stands**
   (`ask::manifest_standing`; `Engine::build_standing`, `builds_of`,
   `file_tree_standing`, `file_trees_of`, `approval_standing`; CC 3.1.2.1,

@@ -643,6 +643,10 @@ pub struct Kept {
     proven_new: Arc<std::sync::Mutex<Vec<[u8; 32]>>>,
     /// v62.8.0 — the statement ids read unproven AT this generation.
     unproven: ProofSet,
+    /// v63.4.0 — the ROW ids found to state that they are for everyone
+    /// (`ask::list_owed`). What a row states never changes, so this is carried
+    /// across generations.
+    for_everyone: Arc<ProofSet>,
 }
 
 /// How many proofs are written to the store in one go.
@@ -659,6 +663,18 @@ fn proof_set_has(set: &ProofSet, id: &[u8; 32]) -> bool {
     set.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .contains(id)
+}
+
+/// v63.4.0 — was `id` found to state that it is for everyone, by a read of
+/// this store under a read door ([`held`])? `false`: not known.
+pub(crate) fn known_for_everyone(id: &RowId) -> bool {
+    HELD.try_with(|k| proof_set_has(&k.for_everyone, &id.0))
+        .unwrap_or(false)
+}
+
+/// Remember that `id` states that it is for everyone ([`known_for_everyone`]).
+pub(crate) fn note_for_everyone(id: &RowId) {
+    let _ = HELD.try_with(|k| proof_set_put(&k.for_everyone, id.0));
 }
 
 fn proof_set_put(set: &ProofSet, id: [u8; 32]) {
@@ -1561,6 +1577,7 @@ impl Scan {
                 scan: tokio::sync::OnceCell::new(),
                 proven: base.proven.clone(),
                 proven_new: base.proven_new.clone(),
+                for_everyone: base.for_everyone.clone(),
                 unproven: ProofSet::default(),
             }));
         }
@@ -1578,6 +1595,7 @@ impl Scan {
             scan: tokio::sync::OnceCell::new(),
             proven: Arc::new(proven),
             proven_new: Arc::default(),
+            for_everyone: Arc::default(),
             unproven: ProofSet::default(),
         }))
     }
