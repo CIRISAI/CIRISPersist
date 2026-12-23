@@ -5,6 +5,29 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.4.1] - 2026-12-23
+
+**Summary.** A security fix. One very large number in a trace made Persist
+panic (CIRISPersist#1363). No store migration and no change to the API: a host
+on 63.4.0 changes the pin and nothing else.
+
+### Fixed
+
+- **An integer too large for a 64-bit float is answered, not a panic**
+  (CIRISPersist#1363). A trace that declares a vendored format is checked
+  against that format's schema while its batch is parsed, before any signature
+  is checked. The schema library was built without its `arbitrary-precision`
+  feature while `serde_json` keeps every number as written, so an integer of
+  more than 309 digits in a member typed as an integer ended the task that
+  parsed it. Anyone who could send a node a batch could do that, with no key.
+  By reading, every version with the format gate (56.0.0 on) is affected. The library now
+  reads such a number, and the trace is judged as any other.
+- The doc of `ask::seats::owner_reading` said that a binding held in one voice
+  waits. Since 63.4.0 it is left out, and a node with nothing else has no
+  owner.
+- A test that counts loaded rows counted those of other tests where one
+  process runs them side by side (the macOS leg). It has its own file.
+
 ## [63.4.0] - 2026-12-22
 
 **Summary.** A build's manifest blob now travels with its row

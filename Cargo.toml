@@ -1,6 +1,6 @@
 [package]
 name = "ciris-persist"
-version = "63.4.0"
+version = "63.4.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 description = "Unified Rust persistence for the CIRIS federation — signed events, time-series, runtime state."
@@ -604,7 +604,12 @@ uuid          = { version = "1", features = ["serde", "v4", "v5", "rng-getrandom
 # the trade-off favors a uniform code path. Default features OFF —
 # the file-fetch / network-fetch surfaces aren't needed; persist
 # hands the validator a pre-loaded `serde_json::Value`.
-jsonschema    = { version = "0.46", default-features = false }
+#
+# v63.4.1 (CIRISPersist#1363) -- `arbitrary-precision` goes with serde_json's
+# `arbitrary_precision` above. Without it the library takes every number to
+# fit u64, i64 or f64 and panics on an integer that does not, and the trace
+# format gate asks it of a batch before any signature is checked.
+jsonschema    = { version = "0.46", default-features = false, features = ["arbitrary-precision"] }
 
 # Phase 1 — postgres feature
 # v5.5.5 — security floors. Three newly-published rust-postgres

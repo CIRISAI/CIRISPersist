@@ -5449,8 +5449,9 @@ where
 /// here decides which binding is live.
 ///
 /// # Errors
-/// As [`person_keys`]: an incomplete set (a binding held in one voice, a named
-/// row not held) is [`AskError::Waiting`], never an empty answer.
+/// As [`person_keys`]: a named row not held is [`AskError::Waiting`], never an
+/// empty answer. A binding held in one voice is left out and nothing waits on
+/// it (v63.4.0, CC 3.2): a node with nothing else has no owner.
 pub async fn owner_reading<D>(
     dir: &D,
     node: &Key,
