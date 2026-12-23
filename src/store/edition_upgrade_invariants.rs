@@ -499,7 +499,7 @@ mod postgres {
         .await
         .unwrap();
         for t in crate::store::edition_baseline::EDITION_TWO_ADDITIONS {
-            c.batch_execute(&format!("DROP TABLE cirislens.{t};"))
+            c.batch_execute(&format!("DROP TABLE cirislens.{t} CASCADE;"))
                 .await
                 .unwrap();
         }
