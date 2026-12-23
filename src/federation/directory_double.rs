@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 186 delegations, generated. Every one: fault first, then delegate.
+// 188 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -1481,6 +1481,16 @@ impl FederationDirectory for FaultInjectingDirectory {
             .note_self_roster_proposal(proposal_id, identity_key_id, received_at)
             .await
     }
+    async fn note_voice_proofs(
+        &self,
+        statement_ids: &[[u8; 32]],
+        rules: &str,
+    ) -> Result<(), Error> {
+        if let Some(e) = self.faulted("note_voice_proofs") {
+            return Err(e);
+        }
+        self.inner.note_voice_proofs(statement_ids, rules).await
+    }
     async fn purge_attestation_projections(&self, attestation_id: &str) -> Result<(), Error> {
         if let Some(e) = self.faulted("purge_attestation_projections") {
             return Err(e);
@@ -1992,6 +2002,12 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.upsert_edition2_key_projection(set).await
+    }
+    async fn voice_proofs(&self, rules: &str) -> Result<Vec<[u8; 32]>, Error> {
+        if let Some(e) = self.faulted("voice_proofs") {
+            return Err(e);
+        }
+        self.inner.voice_proofs(rules).await
     }
     async fn vote_window_first_held(
         &self,

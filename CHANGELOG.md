@@ -37,8 +37,14 @@ Security fixes, each described under "Changed":
 A moderator's flag hides an item at once, and removing a phone no longer cuts
 off the people it had granted access to.
 
-**Upgrade.** One store migration, V316, on both stores: a small table, and
-one read of every stored row that has no address, at the first open. An older
+A node with many strangers' records, or many messages, answers its lists
+sooner and does not prove every stored row again after each start (see "Reads
+that grew with the store" under "Changed").
+
+**Upgrade.** Two store migrations on both stores. V316 is a small table, and
+one read of every stored row that has no address, at the first open. V317 is
+an index and a small table. The first run after the upgrade still proves each
+stored row once, as it is first read; later starts do not. An older
 Persist does not open the store afterwards. Breaking for struct literals:
 `AccordSet` has `pending` and `pending_not_included`, `BuildEntry`,
 `TreeEntry` and `ApprovalEntry` have `verdict`, and `PRow` has `grant`. `Engine::pending_for` and
@@ -205,6 +211,24 @@ withdrawal.
 
 ### Changed
 
+- **Reads that grew with the store.** The answers are the same; what they
+  read is less.
+  - A statement proven to be a voice of its issuer is written down
+    (`local_voice_proofs`, V317) and is not proven again after a start. A
+    proof is kept under the rules it was run by (`ask::voice_gate::PROOF_RULES`,
+    which names the CIRISVerify release), so another release proves each row
+    once more. A statement that is not proven is never written down. A proof
+    was already kept for as long as a process ran, whatever became of the row
+    that proved the key; it now also stands after a start. The table is local
+    to the node and is not replicated.
+  - The trust-root bundles are found by an index, and they and the rows they
+    name are not read again while no statement of the store has changed. Before,
+    each proof walked every stored row to find them.
+  - Whether a row is a withheld small file is answered from its family. Every
+    other row was loaded and proven for that question.
+  - The votes and window rows of a room are found from those rows up, where the
+    store holds few of them. Before, everything a member had ever written, in
+    every room, was walked for each room.
 - **The Kernel decides whether a manifest row stands**
   (`ask::manifest_standing`; `Engine::build_standing`, `builds_of`,
   `file_tree_standing`, `file_trees_of`, `approval_standing`; CC 3.1.2.1,

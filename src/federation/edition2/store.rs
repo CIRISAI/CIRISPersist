@@ -1501,7 +1501,10 @@ pub fn objects_of_sqlite(
 ) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
     let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
     let mut st = conn
-        .prepare_cached("SELECT bytes FROM ceg_statements WHERE typ = ?1 ORDER BY statement_id")
+        .prepare_cached(
+            "SELECT bytes FROM ceg_statements INDEXED BY ceg_statements_typ WHERE typ = ?1 \
+             ORDER BY statement_id",
+        )
         .map_err(be)?;
     let rows = st
         .query_map(rusqlite::params![typ], |r| r.get::<_, Vec<u8>>(0))

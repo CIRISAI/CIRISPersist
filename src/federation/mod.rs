@@ -1505,6 +1505,29 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v63.4.0 — the held statements proven a voice of their issuer under
+    /// `rules` (`local_voice_proofs`, V317), for
+    /// [`crate::ask::voice_gate`]. Node-local, never replicated.
+    async fn voice_proofs(&self, rules: &str) -> Result<Vec<[u8; 32]>, Error> {
+        let _ = rules;
+        Err(Error::Unsupported {
+            method: "voice_proofs",
+        })
+    }
+
+    /// v63.4.0 — record statements proven under `rules`. One no longer held is
+    /// passed over.
+    async fn note_voice_proofs(
+        &self,
+        statement_ids: &[[u8; 32]],
+        rules: &str,
+    ) -> Result<(), Error> {
+        let _ = (statement_ids, rules);
+        Err(Error::Unsupported {
+            method: "note_voice_proofs",
+        })
+    }
+
     /// v63.4.0 — record that the held blob's bytes were received under `row`.
     /// Nothing is written where the blob is not held.
     async fn note_blob_received(

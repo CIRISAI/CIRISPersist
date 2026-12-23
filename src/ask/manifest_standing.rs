@@ -19,7 +19,7 @@ use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::names::{single, RowId};
 use crate::federation::{BlobStorage, FederationDirectory};
 use crate::present::k5::manifest::{self as km, Blob, Kind, ManifestRow, Part, Verdict};
-use crate::present::k5::root::{Identity, RootBundle};
+use crate::present::k5::root::{Identity, RootBundle, RootGrant};
 use crate::present::k5::standing::{self, StandingRow};
 use crate::present::k5::withdraws::{Parties, WithdrawRow};
 use crate::present::{Id, Key, PRow};
@@ -702,7 +702,14 @@ where
             node: is("node"),
         }
     };
-    let holders: BTreeSet<&Key> = p.bundles.iter().flat_map(|b| b.holders()).collect();
+    // The conferring side of a grant: the holders of the bundles it names.
+    let named: BTreeSet<&Id> = p.grants.iter().flat_map(RootGrant::bundles).collect();
+    let holders: BTreeSet<&Key> = p
+        .bundles
+        .iter()
+        .filter(|b| named.contains(RootBundle::id(*b)))
+        .flat_map(|b| b.holders())
+        .collect();
     let conferrer = |k: &Key| holders.contains(k);
     let misplaced = |id: &Id| g.misplaced.contains(id);
     let blobs = |id: &Id| g.blobs.get(id).cloned().unwrap_or(Blob::NotHeld);

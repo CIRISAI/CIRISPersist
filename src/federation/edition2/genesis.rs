@@ -131,6 +131,12 @@ pub fn attestation_roots() -> TrustAnchorStore {
     }
 }
 
+/// How many roots a test has added ([`attestation_roots`]): part of what a
+/// kept reading of the bundles was read under.
+pub(crate) fn attestation_roots_set() -> usize {
+    test_attestation_roots().len()
+}
+
 /// **Test builds only.** Add a YubiKey PIV key-attestation root (DER) to
 /// [`attestation_roots`] for the rest of the process. Roots are only ever
 /// added, so a test never narrows another's. A test ceremony whose holders
@@ -969,6 +975,84 @@ where
 /// # Errors
 /// Directory read failures.
 pub async fn genesis_in_force<F>(dir: &F) -> Result<GenesisInForce, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    Ok((*genesis_in_force_shared(dir).await?).clone())
+}
+
+/// v63.4.0 -- one reading kept for one state of one store: the generation, how
+/// many test roots were set, and each held bundle's object id with whether it
+/// was held short of its count.
+struct KeptReading {
+    token: [u8; 16],
+    test_roots: usize,
+    bundles: Vec<(Digest32, bool)>,
+    reading: std::sync::Arc<GenesisInForce>,
+}
+
+/// The readings kept, newest first: a process has one store, a test several.
+static KEPT_READINGS: Mutex<Vec<KeptReading>> = Mutex::new(Vec::new());
+
+/// [`genesis_in_force`], shared. v63.4.0 -- while no statement of the store has
+/// changed the bundles and the rows they name are not read again. Whether a
+/// bundle is held short is kept beside the statements (the fold), so that is
+/// asked each time.
+///
+/// # Errors
+/// As [`genesis_in_force`].
+pub(crate) async fn genesis_in_force_shared<F>(
+    dir: &F,
+) -> Result<std::sync::Arc<GenesisInForce>, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let Some(generation) = dir.edition2_generation().await? else {
+        return Ok(std::sync::Arc::new(read_genesis_in_force(dir).await?));
+    };
+    let test_roots = attestation_roots_set();
+    let known = KEPT_READINGS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|k| k.token == generation.token && k.test_roots == test_roots)
+        .map(|k| (k.bundles.clone(), k.reading.clone()));
+    if let Some((bundles, reading)) = known {
+        let mut same = true;
+        for (oid, short) in &bundles {
+            same &= super::fold::why_held(dir, &RowId(*oid)).await?.is_some() == *short;
+        }
+        if same {
+            return Ok(reading);
+        }
+    }
+    // The bundles' states are taken before the reading, so a change between
+    // the two is seen by the next asker.
+    let mut bundles: BTreeMap<Digest32, bool> = BTreeMap::new();
+    for v in dir.edition2_objects(GENESIS_BUNDLE_TYP).await? {
+        if let Some((oid, _)) = cose_parts(&v).as_ref().and_then(voice_of) {
+            if let std::collections::btree_map::Entry::Vacant(e) = bundles.entry(oid) {
+                e.insert(super::fold::why_held(dir, &RowId(oid)).await?.is_some());
+            }
+        }
+    }
+    let reading = std::sync::Arc::new(read_genesis_in_force(dir).await?);
+    let mut kept = KEPT_READINGS.lock().unwrap_or_else(PoisonError::into_inner);
+    kept.retain(|k| k.token != generation.token);
+    kept.insert(
+        0,
+        KeptReading {
+            token: generation.token,
+            test_roots,
+            bundles: bundles.into_iter().collect(),
+            reading: reading.clone(),
+        },
+    );
+    kept.truncate(CACHE_LEN);
+    Ok(reading)
+}
+
+async fn read_genesis_in_force<F>(dir: &F) -> Result<GenesisInForce, Error>
 where
     F: FederationDirectory + ?Sized,
 {

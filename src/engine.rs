@@ -9642,7 +9642,10 @@ mod tree_cache_listing_tests {
         let backend = build_backend("sqlite::memory:", crate::store::HostStoreProfile::Native)
             .await
             .expect("a backend");
-        let BackendDispatch::Sqlite(b) = backend else {
+        // With one backend compiled the pattern always matches.
+        #[allow(irrefutable_let_patterns)]
+        let BackendDispatch::Sqlite(b) = backend
+        else {
             panic!("a sqlite dsn builds a sqlite backend");
         };
         body(b.as_ref()).await;

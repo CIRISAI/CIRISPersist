@@ -40,8 +40,9 @@
 
 use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::genesis::{
-    attestation_roots, in_force_of, read_lineage, reader_anchor, Anchor, GenesisInForce,
-    GenesisPlacement, LineageInput, LineageReading, RootChoice, TipsInCommon, GENESIS_BUNDLE_TYP,
+    attestation_roots, attestation_roots_set, in_force_of, read_lineage, reader_anchor, Anchor,
+    GenesisInForce, GenesisPlacement, LineageInput, LineageReading, RootChoice, TipsInCommon,
+    GENESIS_BUNDLE_TYP,
 };
 use crate::federation::edition2::names::{names_of, RowId};
 use crate::federation::edition2::store::HeldObject;
@@ -329,6 +330,54 @@ fn lineage_key(held: &[Vec<u8>], named: &BTreeMap<Digest32, Vec<u8>>) -> [u8; 32
 }
 
 async fn lineage<D>(dir: &D, anchor: Option<&Anchor>) -> Result<std::sync::Arc<Lineage>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // v63.4.0 — the reading is a function of the held statements (and, in a
+    // test build, of the roots set), so while none has changed it is the same.
+    let state = match anchor {
+        None => dir
+            .edition2_generation()
+            .await?
+            .map(|g| (g.token, attestation_roots_set())),
+        Some(_) => None,
+    };
+    if let Some(s) = &state {
+        let kept = LINEAGE_AT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, l)) = kept.iter().find(|(k, _)| k == s) {
+            crate::ask::counters::bump(&crate::ask::counters::LINEAGE_SHARED);
+            return Ok(l.clone());
+        }
+    }
+    let l = read_held_lineage(dir, anchor).await?;
+    if let Some(s) = state {
+        let mut kept = LINEAGE_AT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.retain(|(k, _)| *k != s);
+        kept.insert(0, (s, l.clone()));
+        kept.truncate(LINEAGE_AT_MAX);
+    }
+    Ok(l)
+}
+
+/// The state of one store a lineage was read at: its generation token and how
+/// many test roots were set.
+type LineageState = ([u8; 16], usize);
+
+/// The lineages kept by the state they were read at, newest first.
+static LINEAGE_AT: std::sync::Mutex<Vec<(LineageState, std::sync::Arc<Lineage>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// A process has one store; a test several.
+const LINEAGE_AT_MAX: usize = 8;
+
+async fn read_held_lineage<D>(
+    dir: &D,
+    anchor: Option<&Anchor>,
+) -> Result<std::sync::Arc<Lineage>, RootError>
 where
     D: FederationDirectory + ?Sized,
 {

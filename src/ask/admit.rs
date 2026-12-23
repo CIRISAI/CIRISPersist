@@ -1279,33 +1279,35 @@ where
     Ok(None)
 }
 
-/// The rows the in-force genesis bundles place (CC 2.6.1.11, pre12): a key
-/// record or seat binding that states no `cohort_scope` is placed at
-/// `federation` only by one of them.
-async fn genesis_placed_rows<D>(dir: &D) -> Result<Vec<Digest32>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let held = crate::federation::edition2::genesis::genesis_in_force(dir).await?;
-    Ok(held.valid.iter().flat_map(|p| p.placing_rows()).collect())
+/// What the in-force genesis bundles state for Verify's key directory.
+struct GenesisFacts {
+    /// The rows they place (CC 2.6.1.11, pre12): a key record or seat binding
+    /// that states no `cohort_scope` is placed at `federation` only by one of
+    /// them.
+    placed: Vec<Digest32>,
+    /// v63.4.0 (CC 2.6.1.7: a recovery key signs no row) -- the holders'
+    /// recovery commitments (`KeyRecordDirectory::hold_recovery_commitment`),
+    /// every counted bundle's: one is never dropped by a later bundle. The
+    /// statement door refuses such a signer itself
+    /// (`edition2::recovery_signer`).
+    recovery: Vec<(String, Digest32)>,
 }
 
-/// v63.4.0 (CC 2.6.1.7: a recovery key signs no row) -- the holders' recovery
-/// commitments of the in-force genesis bundles, for Verify's key directory
-/// (`KeyRecordDirectory::hold_recovery_commitment`). Every counted bundle's:
-/// a commitment is never dropped by a later one. The statement door refuses
-/// such a signer itself (`edition2::recovery_signer`).
-async fn hold_recovery_commitments<D>(dir: &D, kd: &mut KeyRecordDirectory) -> Result<(), Error>
+/// [`GenesisFacts`], in one read.
+async fn genesis_placed_rows<D>(dir: &D) -> Result<GenesisFacts, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    let held = crate::federation::edition2::genesis::genesis_in_force(dir).await?;
-    for p in &held.valid {
-        for (holder, commitment) in &p.charter.recovery_commitments {
-            kd.hold_recovery_commitment(holder, *commitment);
-        }
-    }
-    Ok(())
+    let held = crate::federation::edition2::genesis::genesis_in_force_shared(dir).await?;
+    Ok(GenesisFacts {
+        placed: held.valid.iter().flat_map(|p| p.placing_rows()).collect(),
+        recovery: held
+            .valid
+            .iter()
+            .flat_map(|p| p.charter.recovery_commitments.iter())
+            .map(|(h, c)| (h.clone(), *c))
+            .collect(),
+    })
 }
 
 async fn types_state<D>(dir: &D, identity: &str) -> Result<TypesState, Error>
@@ -1328,7 +1330,7 @@ where
     // in-force bundles' placed rows are held here as the door holds them
     // (`possession_proven`). Without them a seated node's record never read
     // and its transport binding stayed held.
-    let placed = genesis_placed_rows(dir).await?;
+    let placed = genesis_placed_rows(dir).await?.placed;
     for st in records {
         if statement_kid(&st) != Some(genesis) || recorded_kid(&st) != Some(genesis) {
             continue;
@@ -1767,6 +1769,7 @@ impl Walk {
             occurrences: self.occurrences.clone(),
             truncated,
             genesis_placed: placed.to_vec(),
+            recovery: Vec::new(),
         }
     }
 }
@@ -1812,7 +1815,10 @@ where
     // row and, resolving the key that signed it, about that key's record (a
     // grant voiced by a holder whose record the bundle places), so the placed
     // rows are held for every statement. The verifier decides when to ask.
-    let genesis_placed = genesis_placed_rows(dir).await?;
+    let GenesisFacts {
+        placed: genesis_placed,
+        recovery,
+    } = genesis_placed_rows(dir).await?;
     let at = statement_parts(statement)
         .and_then(|(_, p)| p.get_text("asserted_at").and_then(Value::as_u64));
     let mut walk = Walk {
@@ -1927,7 +1933,9 @@ where
             Verdict::Valid(_)
         );
     }
-    Ok(walk.gathered(&genesis_placed, at, truncated))
+    let mut g = walk.gathered(&genesis_placed, at, truncated);
+    g.recovery = recovery;
+    Ok(g)
 }
 
 /// What the walk found: the key records in insert order, every occurrence
@@ -1938,6 +1946,8 @@ struct Gathered {
     truncated: bool,
     /// The rows Valid genesis bundles place (`GenesisPlacement::placing_rows`).
     genesis_placed: Vec<Digest32>,
+    /// The recovery commitments of those bundles, by holder.
+    recovery: Vec<(String, Digest32)>,
 }
 
 impl Gathered {
@@ -1945,6 +1955,9 @@ impl Gathered {
     fn directory(&self, include: &BTreeSet<RowId>) -> KeyRecordDirectory {
         let mut kd = KeyRecordDirectory::new();
         kd.hold_genesis_placed_rows(self.genesis_placed.iter().copied());
+        for (holder, commitment) in &self.recovery {
+            kd.hold_recovery_commitment(holder, *commitment);
+        }
         for r in &self.records {
             kd.insert(r.clone());
         }
@@ -1990,10 +2003,12 @@ where
     D: FederationDirectory + ?Sized,
 {
     let mut kd = KeyRecordDirectory::new();
-    hold_recovery_commitments(dir, &mut kd).await?;
     for s in statements {
         let g = gather_keys(dir, s, allowed).await?;
         kd.hold_genesis_placed_rows(g.genesis_placed.iter().copied());
+        for (holder, commitment) in &g.recovery {
+            kd.hold_recovery_commitment(holder, *commitment);
+        }
         for r in &g.records {
             kd.insert(r.clone());
         }

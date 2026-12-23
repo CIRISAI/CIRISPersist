@@ -66,3 +66,5 @@ sqlite	315	local_root_edges_carried	12371622377981130742
 postgres	315	local_root_edges_carried	12316355653422400484
 sqlite	316	local_blob_received	5266640207873226422
 postgres	316	local_blob_received	5664212351354564477
+sqlite	317	voice_proofs	2396945963446863635
+postgres	317	voice_proofs	8998999974585415299

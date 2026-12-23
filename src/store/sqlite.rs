@@ -2935,6 +2935,57 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .await
     }
 
+    async fn voice_proofs(&self, rules: &str) -> Result<Vec<[u8; 32]>, crate::federation::Error> {
+        let rules = rules.to_owned();
+        self.read(move |conn| {
+            let be = |e: rusqlite::Error| {
+                crate::federation::Error::Backend(format!("voice_proofs: {e}"))
+            };
+            let mut stmt = conn
+                .prepare("SELECT statement_id FROM local_voice_proofs WHERE rules = ?1")
+                .map_err(be)?;
+            let rows = stmt
+                .query_map([rules], |r| r.get::<_, Vec<u8>>(0))
+                .map_err(be)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.extend(<[u8; 32]>::try_from(r.map_err(be)?).ok());
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    async fn note_voice_proofs(
+        &self,
+        statement_ids: &[[u8; 32]],
+        rules: &str,
+    ) -> Result<(), crate::federation::Error> {
+        let (ids, rules) = (statement_ids.to_vec(), rules.to_owned());
+        self.write(move |conn| {
+            let be = |e: rusqlite::Error| {
+                crate::federation::Error::Backend(format!("note_voice_proofs: {e}"))
+            };
+            let tx = crate::store::sqlite_conn_model::write_tx(conn).map_err(be)?;
+            {
+                let mut stmt = tx
+                    .prepare(
+                        "INSERT INTO local_voice_proofs (statement_id, rules) \
+                         SELECT ?1, ?2 WHERE EXISTS \
+                         (SELECT 1 FROM ceg_statements WHERE statement_id = ?1) \
+                         ON CONFLICT (statement_id) DO UPDATE SET rules = excluded.rules",
+                    )
+                    .map_err(be)?;
+                for id in &ids {
+                    stmt.execute(rusqlite::params![&id[..], rules])
+                        .map_err(be)?;
+                }
+            }
+            tx.commit().map_err(be)
+        })
+        .await
+    }
+
     async fn note_blob_received(
         &self,
         sha256: &[u8; 32],

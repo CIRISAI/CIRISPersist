@@ -473,6 +473,12 @@ async fn small_file_digest<D>(dir: &D, row: &RowId) -> Result<Option<[u8; 32]>, 
 where
     D: FederationDirectory + ?Sized,
 {
+    // v63.4.0 — the family first, from the store's own column: a row of any
+    // other family carries no file, and loading it proves its voices.
+    let heads = rows::heads(dir, &[*row]).await.map_err(rows_err)?;
+    if heads.get(row).is_some_and(|h| h.family != FILE_FAMILY) {
+        return Ok(None);
+    }
     let Loaded::Row(r) = rows::load_row(dir, row).await.map_err(rows_err)? else {
         return Ok(None);
     };
