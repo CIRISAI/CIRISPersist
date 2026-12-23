@@ -5,6 +5,25 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.5.0] - unreleased
+
+**Summary.** The Kernel pin moves to 0.9.1.
+
+### Changed
+
+- **Whoever holds a revoked key can no longer date an act back** (Kernel
+  0.9.1; CC 2.4.1.1 "An end is a cut"). Where a key revokes itself and states
+  `revoked_after`, a takedown, a resignation or an owner binding it signed was
+  taken on its own date alone. Now such an act stands where the revocation has
+  it in its past and it is dated before the moment, or where this node held it
+  before it held the revocation. A producer of such a revocation names in
+  `KeyRevocation::cites` the acts that are to stand: for one it does not name,
+  two nodes may answer differently for good. No producer in Persist signs such
+  a revocation by itself.
+- The row loader knows when each voice of a row was first held
+  (`FederationDirectory::edition2_first_held_each`). It knew it only for a row
+  of one voice.
+
 ## [63.4.2] - 2026-12-23
 
 **Summary.** A message sent after a restart arrives sooner in a long chat

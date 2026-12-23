@@ -249,13 +249,31 @@ pub enum Loaded {
     },
 }
 
-/// Is every voice's first-held instant known? `load_row` knows it only for a
-/// row held in ONE statement: the directory reads the row's least
-/// first-held instant (`edition2_first_held_us`), not one per statement.
-/// Where this is false the per-voice instants are UNKNOWN (`None`), and a
-/// rule that reads them (the root grant's issuance rule) must not be asked.
-// MISSING READ: `SELECT statement_id, first_held_us FROM ceg_statements
-// WHERE row_id = ?` (pg: cirislens.), as a `FederationDirectory` method.
+/// When this node first held each of `voices`, by statement id.
+async fn first_held_of<D>(
+    dir: &D,
+    row_id: &RowId,
+    voices: &[AdmittedRow],
+) -> Result<Vec<Option<i64>>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let each: BTreeMap<[u8; 32], i64> = match dir.edition2_first_held_each(row_id).await {
+        Ok(e) => e.into_iter().collect(),
+        Err(crate::federation::Error::Unsupported { .. }) => BTreeMap::new(),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(voices
+        .iter()
+        .map(|v| each.get(&v.statement_id).copied())
+        .collect())
+}
+
+/// Is every voice's first-held instant known? It is for every row loaded from
+/// a store (v63.5.0, `edition2_first_held_each`; before, only for a row held
+/// in ONE statement). Where this is false (a directory that cannot say, an
+/// erased row's kept set) the instants are UNKNOWN (`None`), and a rule that
+/// reads them must not be asked.
 #[must_use]
 pub fn first_held_known(row: &PRow) -> bool {
     row.voices.iter().all(|v| v.first_held_us.is_some())
@@ -263,10 +281,8 @@ pub fn first_held_known(row: &PRow) -> bool {
 
 /// Load one row: every held statement of `row_id`, as one [`PRow`].
 ///
-/// `first_held_us` per voice: the directory reads only the row's least
-/// first-held instant (`edition2_first_held_us`), so it is given when the
-/// row holds ONE statement (it is then that statement's), and `None` for
-/// every voice of a row held in several (never a guess).
+/// `first_held_us` per voice is the instant this node first held that
+/// statement; `None` where the directory cannot say (never a guess).
 ///
 /// # Errors
 /// [`Error::Directory`]; [`Error::Undecodable`] for a held statement that no
@@ -377,11 +393,7 @@ where
         ));
     }
     let voices = proven;
-    let first_held = if all_voices == 1 {
-        vec![dir.edition2_first_held_us(row_id).await?]
-    } else {
-        vec![None; voices.len()]
-    };
+    let first_held = first_held_of(dir, row_id, &voices).await?;
     let loaded = match PRow::from_voices(&voices, &first_held) {
         Ok(p) => Loaded::Row(Box::new(p)),
         Err(error) => {
@@ -2794,11 +2806,7 @@ where
             statements: statement_ids(&held, row_id)?,
         });
     }
-    let first_held = if voices.len() == 1 {
-        vec![dir.edition2_first_held_us(row_id).await?]
-    } else {
-        vec![None; voices.len()]
-    };
+    let first_held = first_held_of(dir, row_id, &voices).await?;
     Ok(match PRow::from_voices_as_stored(&voices, &first_held) {
         Ok(p) => Loaded::Row(Box::new(p)),
         Err(error) => {

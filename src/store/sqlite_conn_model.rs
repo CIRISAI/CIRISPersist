@@ -518,6 +518,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("edition2_voices", ConnClass::Read),
     // v62.0.0 (AU-fix1) — the first-held instant of a row.
     ("edition2_first_held_us", ConnClass::Read),
+    ("edition2_first_held_each", ConnClass::Read),
     // v63.3.0 (V315) — the acceptance edges carried from before the gate.
     ("root_edges_carried", ConnClass::Read),
     // v63.4.0 (V316) — the rows a held blob was received under.

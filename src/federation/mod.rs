@@ -1477,6 +1477,21 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v63.5.0 (CC 2.4.1.1 "An end is a cut") — when THIS node first held each
+    /// voice of `row_id`: (statement id, `ceg_statements.first_held_us`), in
+    /// statement-id order; empty when none is held. Node-local. Read by the
+    /// row loader, for the one question of who held an act before its key's end
+    /// (`SeatRow::held_first`).
+    async fn edition2_first_held_each(
+        &self,
+        row_id: &edition2::names::RowId,
+    ) -> Result<Vec<([u8; 32], i64)>, Error> {
+        let _ = row_id;
+        Err(Error::Unsupported {
+            method: "edition2_first_held_each",
+        })
+    }
+
     /// v63.3.0 (CC 3.2 T4a) — **the acceptance edges among `ids` this node
     /// carries** from before the anchored-head gate (`local_root_edges_carried`,
     /// V315): an edge recorded there keeps attaching the head it names.

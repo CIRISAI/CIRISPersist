@@ -1413,6 +1413,29 @@ impl super::k5::seat::SeatRow for PRow {
             .and_then(|(_, moment)| *moment)
             .is_some_and(|m| act.asserted_at_ms < m)
     }
+    /// Does a key's own revocation state a moment (`revoked_after`)?
+    fn revocation_bounded(&self) -> bool {
+        matches!(self.key.revocation, Some((_, Some(_))))
+    }
+    /// v63.5.0 (Kernel 0.9.1; CC 2.4.1.1 "An end is a cut") — did this node
+    /// hold the act before it held its key's end? The statement the REVOKED key
+    /// signed on this row against that key's own revocation; another key's
+    /// statement says nothing of it, equal instants are not first, and an
+    /// unknown instant is no. This node's fact: another may answer otherwise. A
+    /// count final by acknowledgement is not read here (the act then falls).
+    fn held_first(&self, end: &Self) -> bool {
+        let Some((k, _)) = &end.key.revocation else {
+            return false;
+        };
+        let first = |r: &Self| {
+            r.voices
+                .iter()
+                .filter(|v| v.key == *k)
+                .filter_map(|v| v.first_held_us)
+                .min()
+        };
+        matches!((first(self), first(end)), (Some(a), Some(e)) if a < e)
+    }
     fn trusted_through(&self) -> &[Id] {
         &self.seat.trusted_through
     }

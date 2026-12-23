@@ -3081,6 +3081,17 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .await
     }
 
+    async fn edition2_first_held_each(
+        &self,
+        row_id: &crate::federation::edition2::names::RowId,
+    ) -> Result<Vec<([u8; 32], i64)>, crate::federation::Error> {
+        let row_id = *row_id;
+        self.read(move |conn| {
+            crate::federation::edition2::store::first_held_each_sqlite(conn, &row_id)
+        })
+        .await
+    }
+
     async fn edition2_first_held_us(
         &self,
         row_id: &crate::federation::edition2::names::RowId,

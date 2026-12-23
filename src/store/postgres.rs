@@ -7467,6 +7467,17 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         Ok(out)
     }
 
+    async fn edition2_first_held_each(
+        &self,
+        row_id: &crate::federation::edition2::names::RowId,
+    ) -> Result<Vec<([u8; 32], i64)>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        crate::federation::edition2::store::first_held_each_postgres(&client, row_id).await
+    }
+
     async fn edition2_first_held_us(
         &self,
         row_id: &crate::federation::edition2::names::RowId,
