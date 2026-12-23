@@ -7232,10 +7232,16 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         family: &str,
         address: &str,
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
-        let client = self
+        use crate::federation::edition2::index_reads as ix;
+        // v63.4.0 — see the sqlite impl.
+        let mut client = self
             .get_client()
             .await
             .map_err(crate::store::Error::into_federation)?;
+        if ix::guard_postgres(&client).await? {
+            ix::backfill_postgres(&mut client).await?;
+            ix::guard_postgres(&client).await?;
+        }
         crate::federation::edition2::store::rows_at_address_postgres(&client, family, address).await
     }
 

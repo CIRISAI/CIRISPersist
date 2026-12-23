@@ -2779,9 +2779,27 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         family: &str,
         address: &str,
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        use crate::federation::edition2::index_reads as ix;
+        use crate::federation::edition2::store::rows_at_address_sqlite;
+        // v63.4.0 — a statement an older persist wrote after the open has no
+        // address yet: it is read for its columns first, as `row_heads` does.
         let (family, address) = (family.to_owned(), address.to_owned());
+        let again = (family.clone(), address.clone());
+        let first = self
+            .read(move |conn| {
+                if ix::guard_sqlite(conn)? {
+                    return Ok(None);
+                }
+                rows_at_address_sqlite(conn, &family, &address).map(Some)
+            })
+            .await?;
+        if let Some(r) = first {
+            return Ok(r);
+        }
+        self.write(ix::backfill_sqlite).await?;
         self.read(move |conn| {
-            crate::federation::edition2::store::rows_at_address_sqlite(conn, &family, &address)
+            ix::guard_sqlite(conn)?;
+            rows_at_address_sqlite(conn, &again.0, &again.1)
         })
         .await
     }

@@ -128,6 +128,9 @@ pub struct PRow {
     pub standing: super::standing::StandingFacts,
     /// MLS facts ([`super::mls`]).
     pub mls: super::mls::MlsFacts,
+    /// v63.4.0 — key-grant facts ([`super::key_grant`]), on a row a key-grant
+    /// reading presents.
+    pub grant: Option<Box<super::key_grant::GrantView>>,
 }
 
 impl PRow {
@@ -327,6 +330,7 @@ impl PRow {
             aud: Default::default(),
             standing: Default::default(),
             mls: Default::default(),
+            grant: None,
         })
     }
 }

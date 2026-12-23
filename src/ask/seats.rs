@@ -4556,43 +4556,33 @@ where
     }))
 }
 
-/// v63.4.0 (CC 2.4.1.1, CC 3.3.2) -- **which of `keys` still count as signers
-/// of the held row `at`**: the Kernel's end rule (`key_end::counts_by`) for
-/// each, over the row and everything held about the keys. A key that ended
-/// itself (its own revocation, a rotation, a self-unseat) does not count on a
-/// row its end reaches, whatever heads that row names. A roster eviction is
-/// not a key's own end: what an evicted device signed earlier keeps counting.
+/// v63.4.0 — the rows a key-grant reading asks the Kernel over: `rows` and the
+/// key lanes of `keys`, with the rows of `room` where the grant is placed in
+/// one (its founding row's id is answered beside them).
 ///
 /// # Errors
-/// As [`person_keys`]; [`AskError::Waiting`] naming `at` where it is not held
-/// or did not conclude.
-pub async fn keys_counting_at_row<D>(
+/// As [`concluded_room_with`] and [`person_keys`].
+pub(crate) async fn presented_for_grant<D>(
     dir: &D,
-    keys: &[Key],
-    at: &RowId,
-) -> Result<BTreeSet<Key>, AskError>
+    room: Option<&GroupId32>,
+    rows: Vec<RowId>,
+    keys: Vec<Key>,
+) -> Result<(Presented, Option<RowId>), AskError>
 where
     D: FederationDirectory + ?Sized,
 {
+    let founding = match room {
+        Some(r) => Some(find_room(dir, r).await?),
+        None => None,
+    };
     let seed = Seed {
-        rows: vec![*at],
-        keys: keys.to_vec(),
+        founding,
+        rows,
+        keys,
+        prune_stalled: founding.is_some(),
         ..Seed::default()
     };
-    let p = present_for(dir, &seed).await?;
-    p.read(|sc, _| {
-        let i = sc.g.idx(at).filter(|i| sc.concluded(*i))?;
-        Some(
-            keys.iter()
-                .filter(|k| crate::present::k5::key_end::counts_by(sc, i, k))
-                .cloned()
-                .collect(),
-        )
-    })
-    .ok_or_else(|| AskError::Waiting {
-        lacks: vec![*at],
-        not_presentable: Vec::new(),
-    })
+    Ok((present_for(dir, &seed).await?, founding))
 }
 
 /// v62.0.3 — `seat::deferral_seat_at`: the seat `attester` holds for

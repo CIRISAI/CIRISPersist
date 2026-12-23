@@ -208,8 +208,8 @@ withdrawal.
   everything behind it. `Engine::owner_bindings_pending_for` still lists it.
   **A host asks again for a node when the second voice of its binding
   arrives**: until then answers that depend on its owner are "no", not "wait".
-- **A key that ended itself signs no key grant** (`ask::key_grants`,
-  `ask::seats::keys_counting_at_row`; CC 2.4.1.1, CC 3.3.2). Before, a device
+- **A key that ended itself signs no key grant** (`ask::key_grants`, now the
+  Kernel's `key_grant::concludes`; CC 2.4.1.1, CC 3.3.2). Before, a device
   that had revoked its own key could still sign a `key_grant:*` row that
   concluded, by naming its roster heads from before the revocation. Now a
   grant concludes only where a key that signed it still counts on the row by
@@ -218,8 +218,10 @@ withdrawal.
   - a revocation with no `revoked_after` voids every grant the key signed;
   - one that states `revoked_after` keeps the grants it names under its cites
     that are dated before it. State both when a device retires honestly;
-  - removing a device from a person's list is not the key's own end. That
-    reading is unchanged: a grant the removal has in its past stands.
+  - removing a device from a person's list is not the key's own end: what the
+    device granted while it was listed stands. Before, such a grant stopped
+    concluding unless the removal had it in its past, so removing a lost phone
+    could cut off the people it had granted to.
 - **Only a key's own rows say how it stands** (`ask::route_read::key_state_of`,
   the route reads and the composite check behind it; CC 2.4.1.1: a revocation
   by any other key "revokes nothing: it concludes nothing"). The key's state

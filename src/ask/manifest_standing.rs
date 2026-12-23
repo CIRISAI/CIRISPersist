@@ -727,46 +727,13 @@ where
     };
     let held: Vec<MRow> = g.rows.values().cloned().collect();
     let root = p.root();
-    let ask_over = |held: &[MRow]| {
-        km::stands_held(
-            row,
-            &km::Held::new(
-                held, &root, &p.reader, &identity, &past, &parties, &conferrer, &misplaced, &blobs,
-                &complete,
-            ),
-        )
-    };
-    let mut answer = ask_over(&held);
-    // Until the Kernel reads several ends of one grant itself: over two
-    // withdrawals of a grant its conferral reading says nothing of either
-    // (`SeveralEnds`), and the row would stand. Each is asked alone, with the
-    // voices of every withdrawal of the grant at its head, as the count reads
-    // them; a refusal under any one is the answer.
-    let ends: Vec<&MRow> = held
-        .iter()
-        .filter(|r| r.kind == standing::Kind::GrantEnd)
-        .collect();
-    if matches!(answer.verdict, Verdict::Stands) && ends.len() > 1 {
-        for e in &ends {
-            let mut alone = (*e).clone();
-            alone.voices = ends
-                .iter()
-                .filter(|o| o.withdraws == e.withdraws && o.head == e.head)
-                .flat_map(|o| o.voices.iter().cloned())
-                .collect();
-            let mut one: Vec<MRow> = held
-                .iter()
-                .filter(|r| r.kind != standing::Kind::GrantEnd || r.withdraws != e.withdraws)
-                .cloned()
-                .collect();
-            one.push(alone);
-            let a = ask_over(&one);
-            if !matches!(a.verdict, Verdict::Stands) {
-                answer = a;
-                break;
-            }
-        }
-    }
+    let answer = km::stands_held(
+        row,
+        &km::Held::new(
+            &held, &root, &p.reader, &identity, &past, &parties, &conferrer, &misplaced, &blobs,
+            &complete,
+        ),
+    );
     let verdict = match answer.verdict {
         Verdict::Stands => ManifestVerdict::Stands,
         Verdict::Refused { row, token, other } => ManifestVerdict::Refused {

@@ -46,6 +46,7 @@ fn row(family: &str, row_type: &str, signer: &str, author: Option<&str>, refs: V
         aud: Default::default(),
         standing: Default::default(),
         mls: Default::default(),
+        grant: None,
     }
 }
 

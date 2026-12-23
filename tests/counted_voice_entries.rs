@@ -1430,6 +1430,138 @@ async fn pair_of_persons(dsn: &str, named: bool) {
     );
 }
 
+/// v63.4.0 (CC 4.5.13): the moderator's withhold in a PRIVATE room, where the
+/// members are room keys. A holds `moderate`; its flag hides B's message. The
+/// reader asked about is the ROOM KEY: B's own consent, signed by its room
+/// key, opens the item for that key at once. Asked with the person B is, the
+/// item stays hidden: no row of the room says who a room key belongs to.
+async fn a_private_rooms_reader_is_its_room_key(dsn: &str) {
+    use ciris_persist::ask::moderation::{
+        content_class_flag, items_view, view_consent, Flag, PageItem, RoomAct,
+    };
+    use ciris_persist::ask::produce::{content_row, ContentFacts};
+    use ciris_verify_core::cde::Value;
+    let (a, b) = (person(dsn).await, person(dsn).await);
+    let (pa, pb) = (person(dsn).await, person(dsn).await);
+    let store = &a.engine;
+    for p in [&pa, &pb] {
+        put(store, &p.record, "the persons' records").await;
+    }
+    let nonce: [u8; 32] = sha2::Sha256::digest(fresh()).into();
+    let group = ciris_persist::federation::edition2::group_id::derive_group_id(
+        "community",
+        &[a.pen.iss.as_str()],
+        1000,
+        &nonce,
+    );
+    let (rec_a, head_a) = room_key(&a, &group, &pa.pen.iss, 5, 900, None).await;
+    let (rec_b, head_b) = room_key(&b, &group, &pb.pen.iss, 6, 1100, None).await;
+    put(store, &rec_a, "A's room key").await;
+    put(store, &rec_b, "B's room key").await;
+    let founders = [Founder {
+        key: a.pen.iss.clone(),
+        role: Some("founder".into()),
+    }];
+    let holders: [&str; 1] = [a.pen.iss.as_str()];
+    let duties: [(&str, &[&str]); 1] = [("moderate", &holders)];
+    let f = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "chat",
+            founders: &founders,
+            duty_holders: &duties,
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &nonce,
+            membership: Some("private"),
+            cites: &[head_a.0],
+            voice: Some(&head_a.0),
+        },
+    )
+    .expect("private found_room");
+    let founding = put(store, &sign(&a, &f.draft).await, "the founding").await;
+    let gid = group_id32(&group).unwrap();
+    let dir = store.federation_directory();
+    let (voice_a, voice_b) = (RoomVoice::Private(&head_a.0), RoomVoice::Private(&head_b.0));
+    let wid = invited(
+        store,
+        &a,
+        &b,
+        &group,
+        &founding,
+        (voice_a, voice_b),
+        VoiceEntries::NoneCited,
+        1_200,
+    )
+    .await;
+    let head = put(store, &sign(&a, &wid).await, "B joins").await;
+    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let msg = content_row(
+        &b.pen,
+        "chat:message:v1",
+        &body,
+        &ContentFacts {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: voice_b,
+            asserted_at_ms: 1_500,
+        },
+    )
+    .expect("message")
+    .draft;
+    let item = put(store, &sign(&b, &msg).await, "B's message").await;
+    let act = |voice, at| RoomAct {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        voice,
+        asserted_at_ms: at,
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    let see = |who: String| {
+        let dir = dir.clone();
+        async move {
+            items_view(dir.as_ref(), &gid, &[item], &who, now)
+                .await
+                .expect("the page")
+                .remove(0)
+                .1
+        }
+    };
+    assert_eq!(see(b.pen.iss.clone()).await, PageItem::Shown);
+    let flag = content_class_flag(
+        &a.pen,
+        &act(voice_a, 1_600),
+        &Flag {
+            item: &item.0,
+            author: &b.pen.iss,
+            class: "infohazard",
+        },
+    )
+    .expect("flag");
+    let flag = put(store, &sign(&a, &flag).await, "A's flag").await;
+    let hidden = see(b.pen.iss.clone()).await;
+    assert!(
+        matches!(&hidden, PageItem::Held { flags, .. } if flags.len() == 1 && flags[0].id == flag),
+        "hidden from B's room key, and not undecided: {hidden:?}"
+    );
+    let consent = view_consent(&b.pen, &act(voice_b, 1_700), "infohazard", &item.0).expect("draft");
+    put(store, &sign(&b, &consent).await, "B's own consent").await;
+    assert_eq!(
+        see(b.pen.iss.clone()).await,
+        PageItem::ShownByChoice {
+            classes: vec!["infohazard".into()]
+        }
+    );
+    assert_eq!(see(a.pen.iss.clone()).await, hidden, "B's choice is B's");
+    assert_eq!(see(pb.pen.iss.clone()).await, hidden, "the person's key");
+}
+
 /// CC 3.3.4, the old-shape re-admission: a member resigned, and was brought
 /// back by a widening that did not name the resignation (what a producer
 /// drafted before `counted_cites` named resignations).
@@ -1901,4 +2033,8 @@ both!(
 both!(
     old_shape_re_admission,
     an_old_shape_re_admission_is_counted_out_and_a_fresh_one_stands
+);
+both!(
+    private_room_page_reader,
+    a_private_rooms_reader_is_its_room_key
 );

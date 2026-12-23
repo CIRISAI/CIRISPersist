@@ -834,8 +834,9 @@ async fn device_signed_then_revoked_with_a_bound(dsn: &str) {
 }
 
 /// A roster eviction is not the key's own end (CC 2.4.1.1, CC 3.3.2): the
-/// person removes a device from their list, by a removal that has the grant in
-/// its past, and the grant the device signed while it was listed stands.
+/// person removes a device from their list, and the grant it signed while it
+/// was listed stands. The removal does not name the grant, as an ordinary one
+/// does not: the two are concurrent.
 async fn device_signed_then_removed(dsn: &str) {
     use ciris_persist::ask::produce::{evict_device, Eviction};
     let p = person(dsn).await;
@@ -885,7 +886,7 @@ async fn device_signed_then_removed(dsn: &str) {
             effective_at_ms: 4_000,
             head: &heads[0],
             further_heads: &heads[1..],
-            cites: &[record.0, added.0, id.0],
+            cites: &[record.0, added.0],
             trusted_through: &[],
             asserted_at_ms: 4_000,
         },
@@ -1503,8 +1504,9 @@ async fn edges(env: &Env<'_>) {
         .await;
     env.nothing(&wrong, "a `community` that is not the placement id")
         .await;
-    // The forward chain: 8 hops of cites reach the minter's row, the 9th
-    // WAITS (never concludes, never refused).
+    // The forward chain: every hop of cites that reaches the minter's row
+    // concludes. v63.4.0: the Kernel follows it with no depth bound (the 9th
+    // hop waited before).
     let root = env.row(a, a_voice, &b_key, 6, None, "").await;
     let keys = [env.b_second.clone(), b_key.clone()];
     let mut prev = root;
@@ -1537,13 +1539,13 @@ async fn edges(env: &Env<'_>) {
         matches!(judge(chain[7]).await, Ok(GrantReading::Concludes { .. })),
         "8 hops conclude"
     );
-    assert!(
-        matches!(
-            judge(chain[8]).await,
-            Err(ciris_persist::ask::seats::AskError::Waiting { .. })
-        ),
-        "the 9th hop waits"
-    );
+    match judge(chain[8]).await {
+        Ok(GrantReading::Concludes {
+            by: ConcludedBy::Holder { entitling },
+            ..
+        }) => assert_eq!(entitling, root, "the 9th hop reaches the minter's row"),
+        other => panic!("the 9th hop: {other:?}"),
+    }
 }
 
 /// A key reached by BOTH the minter's grant and a holder's forward: the list

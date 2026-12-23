@@ -43,6 +43,7 @@ fn row(dim: Option<&str>, sub: &str, refs: Vec<Name>, at: i64) -> PRow {
         aud: Default::default(),
         standing: Default::default(),
         mls: Default::default(),
+        grant: None,
     }
 }
 

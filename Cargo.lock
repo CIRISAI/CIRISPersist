@@ -733,7 +733,7 @@ dependencies = [
 [[package]]
 name = "ciris-kernel"
 version = "0.9.0"
-source = "git+https://github.com/CIRISAI/CIRISKernel?rev=6a99089abbffcec7227e16c35ae64a34b062251b#6a99089abbffcec7227e16c35ae64a34b062251b"
+source = "git+https://github.com/CIRISAI/CIRISKernel?rev=793fcf053cb0e748f56981555c0853f92fe63ddc#793fcf053cb0e748f56981555c0853f92fe63ddc"
 
 [[package]]
 name = "ciris-keyring"
