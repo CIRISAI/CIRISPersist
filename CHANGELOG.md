@@ -7,9 +7,10 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [63.4.1] - 2026-12-23
 
-**Summary.** Two fixes. A phone with a full store could not open it after the
-update to 63.4.0 (found by CIRISServer and CIRISAgent). And one very large
-number in a trace made Persist panic (CIRISPersist#1363).
+**Summary.** Two fixes. On a system with no writable folder for temporary
+files, such as a container with a read-only root, a full store did not open
+after the update to 63.4.0 (found by CIRISServer). And one very large number in
+a trace made Persist panic (CIRISPersist#1363).
 
 **Upgrade.** From 63.3 and earlier, take this release and not 63.4.0. No
 migration of its own: the store ends at V317, as with 63.4.0, and a store that
@@ -18,10 +19,10 @@ and nothing else.
 
 ### Fixed
 
-- **A full store opens on a device with no folder for temporary files.** SQLite
+- **A full store opens on a system with no folder for temporary files.** SQLite
   writes a temporary file for a large statement, to build an index and for a
-  VACUUM. On an Android app none of the folders it looks in can be written.
-  Migration V316 then ended with `disk I/O error`, the process stopped, and so
+  VACUUM. Where none of the folders it looks in can be written, and `TMPDIR`
+  names none, migration V316 ended with `disk I/O error`, the process stopped, and so
   did every start after it. Where the system has no such folder, SQLite now
   uses the store's own.
 - **The upgrade goes on where it was stopped.** V316 marked every row without

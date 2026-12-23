@@ -1,10 +1,11 @@
-//! v63.4.1 -- **where SQLite puts its temporary files on a device that offers no
+//! v63.4.1 -- **where SQLite puts its temporary files on a system that offers no
 //! folder for them.**
 //!
 //! SQLite writes a temporary file when a statement's undo journal outgrows
 //! memory, when it sorts to build an index, and for a VACUUM. On Unix it looks
 //! in `SQLITE_TMPDIR`, `TMPDIR`, `/var/tmp`, `/usr/tmp`, `/tmp` and the working
-//! directory. An Android app has none of these, so such a statement ends with
+//! directory. In a container with a read-only root none can be written, and nor
+//! in an Android app whose host sets no `TMPDIR`. Such a statement then ends with
 //! `disk I/O error`: an upgrade of a full store failed at every start. Where
 //! none can be written, the store's own folder is used: it is writable, and it
 //! is private to the app.
@@ -69,10 +70,10 @@ pub(crate) fn directory(conn: &Connection) -> PathBuf {
 
 /// Give SQLite the store's own folder for its temporary files, where the system
 /// has none for them. The setting is the process's; one made before stays. A
-/// store in memory has no folder. Unix only: elsewhere the system always names
-/// one.
+/// store in memory has no folder, and a build with no file system can write
+/// none: nothing is set for either.
 pub(crate) fn use_a_temporary_directory(conn: &Connection) {
-    if !cfg!(unix) || set_directory(conn).is_some() {
+    if set_directory(conn).is_some() {
         return;
     }
     let Some(own) = crate::store::sqlite_erasure_floor::main_file(conn)

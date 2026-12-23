@@ -695,8 +695,8 @@ pub fn backfill_sqlite(conn: &mut rusqlite::Connection) -> Result<u64, Error> {
 /// the word for "none", in transactions of [`ADDRESS_BATCH`] rows, BEFORE
 /// migration V316. V316 marks every such row to be read again in ONE
 /// statement: on a full store that rewrote the whole table twice, in one
-/// transaction that a kill undid, and spilled to a temporary file that a phone
-/// has no folder for. With no such row left it marks none. Resumable: what a
+/// transaction that a kill undid, and spilled to a temporary file that not
+/// every system has a folder for. With no such row left it marks none. Resumable: what a
 /// batch wrote is not read again. Returns the rows written.
 ///
 /// # Errors
