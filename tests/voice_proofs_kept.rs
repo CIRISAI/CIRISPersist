@@ -141,7 +141,11 @@ async fn owned(e: &Engine, o: &Person) -> usize {
         .len()
 }
 
+/// One case at a time: the counter is the process's.
+static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn proofs_are_kept(dsn: &str) {
+    let _alone = ALONE.lock().await;
     use ciris_persist::ask::rows::forget_kept_for_tests;
     use ciris_persist::ask::voice_gate::PROOF_RULES;
     let (o, n) = (person(dsn).await, person(dsn).await);
