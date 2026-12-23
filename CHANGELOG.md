@@ -25,8 +25,23 @@ an addressed row carries its addressee, and `Engine::contact_ends` lists the
 contacts a person ended (CC 2.4.1.1, CC 2.6.8). A counted room row names the
 resignations held for the room (CC 3.3.4).
 
-**Upgrade.** No store migration. Breaking for struct literals: `AccordSet`
-has `pending` and `pending_not_included`. `Engine::pending_for` and
+Security fixes, each described under "Changed":
+- a row signed by a stranger could make a node's key, or who owns it, wait for
+  good, and with it every route to the node;
+- a member of one room could draw a file of another room from a node in both;
+- a key that had revoked itself could still grant access to content;
+- one holder's withdrawal, or one from an outdated trust root, is no longer
+  read as ending a grant, and a majority's ends every build under it;
+- a new room member could be listed for an epoch key a removal had closed.
+
+A moderator's flag hides an item at once, and removing a phone no longer cuts
+off the people it had granted access to.
+
+**Upgrade.** One store migration, V316, on both stores: a small table, and
+one read of every stored row that has no address, at the first open. An older
+Persist does not open the store afterwards. Breaking for struct literals:
+`AccordSet` has `pending` and `pending_not_included`, `BuildEntry`,
+`TreeEntry` and `ApprovalEntry` have `verdict`, and `PRow` has `grant`. `Engine::pending_for` and
 `Engine::accord_history` answer `AskError::UndecidedAt` naming a row, where
 they answered `Undecided`, when the node's root reader waits on that row. A
 host that stored manifest blobs
@@ -36,7 +51,17 @@ receipt a peer needs before it takes them. A release made from this version
 on is verified with `VERIFY_NOT_REGISTERED=1 scripts/verify_release.sh`
 (see "The tag run registers nothing" below).
 
-Three changes a host acts on:
+What a host acts on:
+- **Ask again for a node when the second voice of its owner binding arrives.**
+  Until then what depends on its owner is "no", not "wait".
+- **Grant an epoch key from `ask::key_grants::grantable`**, never from
+  `unreached`, and mint the next epoch after a removal with that removal in
+  each grant's past (`ask::seats::room_removals`).
+- **Pass `put_file_bytes` the row the bytes were pulled for.** A blob is
+  offered for that row's audience. Expect `custody_not_for_audience` (a wait),
+  and the refusal `row_withdrawn` for bytes that arrive after a withdrawal.
+- **Show a page through `ask::moderation::items_view`**, with the reader's
+  room key as the viewer in a private room; treat `Undecided` as hidden.
 - **Ask `ask::seats::counted_cites` for every room**, before each counted
   widening, removal or roster version, and pass its answer as
   `VoiceEntries::Cite`. It answered nothing for a room that lists persons
@@ -65,11 +90,11 @@ withdrawal.
   CC 3.1.2.1). A held `provenance:build_manifest:{target}` row at
   `federation` goes to the blob gates at the digest of its `manifest_hash`,
   as a file-tree manifest row already did, and both now go under their own
-  family (Kernel 0.8.4, below). So `may_receive_blob`, `may_offer` and the
+  family (see "What serves a blob" below). So `may_receive_blob`, `may_offer` and the
   custody reads answer for a build's manifest. Whether the manifest STANDS is not read there: a row that reads
   names its blob. A manifest row is stored under its blob's digest, so the
   gates find the rows naming a digest in one read; a row stored before
-  63.4.0 has no such address and is still found.
+  63.4.0 is given its address at the first open.
 - **The manifest doors sign the node's own receipt** (CC 3.1.3.3).
   `Engine::put_build_manifest_bytes` and `Engine::put_file_tree_bytes` sign
   this node's `here` for the manifest row once the bytes are kept, and keep
