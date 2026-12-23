@@ -1241,6 +1241,268 @@ async fn a_receipt_reaches_whoever_its_file_row_reaches_postgres() {
     drop_pg(&base, &name).await;
 }
 
+// ── one blob in two rooms: a receipt follows the row at its own placement ──
+
+/// v63.4.0 -- one blob named by a file row in each of two rooms. A receipt
+/// names its blob by digest only, so both file rows name the receipt's
+/// digest; the receipt follows the one that states its own placement. Each
+/// room's receipt reaches that room's member and not the other room's.
+async fn run_two_rooms(dsn: &str, base: u64) {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    let a = person(0xC1, dsn).await;
+    let b = person(0xC2, dsn).await;
+    let c = person(0xC3, dsn).await;
+    let e = &a.engine;
+    let (g1, h1) = room_of(e, &a, &b, base).await;
+    let (g2, h2) = room_of(e, &a, &c, base + 7).await;
+    let dir = e.federation_directory();
+    let dir = dir.as_ref();
+    let big: Vec<u8> = format!("one blob, two rooms {base} ")
+        .into_bytes()
+        .repeat(2000);
+    let sha: [u8; 32] = sha2::Sha256::digest(&big).into();
+    let mut heres = Vec::new();
+    for (i, (group, head)) in [(&g1, &h1), (&g2, &h2)].into_iter().enumerate() {
+        let fr = sign(
+            &a,
+            &file_row(
+                &a.pen,
+                FileAddress::Digest(&format!("sha256:{}", hex::encode(sha))),
+                big.len() as u64,
+                None,
+                &FileBody::Public {
+                    format: "text/plain",
+                    name: "shared.txt",
+                    codec: None,
+                },
+                &ContentFacts {
+                    kind: GroupKind::Community,
+                    group,
+                    head,
+                    prev: None,
+                    further_prev: &[],
+                    answers: None,
+                    voice: RoomVoice::Public,
+                    asserted_at_ms: base + 100 + i as u64,
+                },
+            )
+            .unwrap()
+            .draft,
+        )
+        .await;
+        let file = RowId::of_statement(&fr).unwrap();
+        e.put_edition2_statement(&fr, None)
+            .await
+            .expect("the file row");
+        let here = sign(
+            &a,
+            &own_receipt(
+                dir,
+                &a.pen,
+                &file,
+                CustodyState::Here,
+                RoomVoice::Public,
+                base + 200 + i as u64,
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        heres.push(RowId::of_statement(&here).unwrap());
+        e.put_edition2_statement(&here, None)
+            .await
+            .expect("a's here");
+    }
+    assert_ne!(heres[0], heres[1], "one receipt per room");
+    assert_eq!(
+        may_receive(dir, &heres[0], &b.pen.iss).await.unwrap(),
+        MayReceive::Yes,
+        "the first room's receipt reaches the first room's member"
+    );
+    assert_eq!(
+        may_receive(dir, &heres[1], &c.pen.iss).await.unwrap(),
+        MayReceive::Yes,
+        "the second room's receipt reaches the second room's member"
+    );
+    assert_ne!(
+        may_receive(dir, &heres[0], &c.pen.iss).await.unwrap(),
+        MayReceive::Yes,
+        "the first room's receipt does not reach the second room's member"
+    );
+    assert_ne!(
+        may_receive(dir, &heres[1], &b.pen.iss).await.unwrap(),
+        MayReceive::Yes,
+        "the second room's receipt does not reach the first room's member"
+    );
+
+    // A reader that resolves BOTH rooms (a host's own resolver, through the
+    // public placement read): both file rows are candidates for each
+    // receipt. Each receipt still follows the row that states its own
+    // placement, so it is placed with its own room's roster. Followed by the
+    // other room's row it would be refused (its audience is not within that
+    // row's).
+    use ciris_persist::ask::audience::{placement_with_roster_in, AudienceContext};
+    use ciris_persist::ask::seats::{concluded_room, group_id32};
+    use ciris_persist::present::k5::audience::{Audience, Placed, Placement};
+    let mut rooms: Vec<(String, RowId, std::collections::BTreeSet<String>)> = Vec::new();
+    for g in [&g1, &g2] {
+        let cr = concluded_room(dir, &group_id32(g).expect("a group id"))
+            .await
+            .expect("the room concludes");
+        rooms.push((g.clone(), cr.room(), cr.wrap_keys()));
+    }
+    let rog = |g: &str| rooms.iter().find(|(x, ..)| x == g).map(|(_, f, _)| *f);
+    let roster = |f: &RowId| {
+        rooms
+            .iter()
+            .find(|(_, x, _)| x == f)
+            .map(|(.., k)| k.clone())
+            .unwrap_or_default()
+    };
+    let ctx = AudienceContext::load(dir).await.expect("context");
+    for (here, member, other) in [(&heres[0], &b, &c), (&heres[1], &c, &b)] {
+        match placement_with_roster_in(dir, &ctx, here, &rog, &roster)
+            .await
+            .expect("placement")
+        {
+            Placed::Placed(Placement::TargetedRoom, Audience::Keys(ks)) => {
+                assert!(
+                    ks.contains(&member.pen.iss),
+                    "the receipt is placed for its own room's member: {ks:?}"
+                );
+                assert!(
+                    !ks.contains(&other.pen.iss),
+                    "and not for the other room's member: {ks:?}"
+                );
+            }
+            other => panic!("a receipt read with both rooms resolved: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receipt_follows_the_row_at_its_own_placement_sqlite() {
+    run_two_rooms("sqlite::memory:", fresh_base()).await;
+}
+
+/// As the sqlite case.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receipt_follows_the_row_at_its_own_placement_postgres() {
+    let Some((dsn, base, name)) = fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    run_two_rooms(&dsn, fresh_base()).await;
+    drop_pg(&base, &name).await;
+}
+
+// ── the bytes are offered for the audience they were received for ──
+
+/// v63.4.0 (CC 3.1.3.3): "a" holds a file received under B's row in the room
+/// of A and B. C, who shares another room with A, posts a row there naming the
+/// same digest: C has never seen the bytes. A does not offer them for C's row,
+/// whatever receipts are held, and still offers them to B. The bytes then
+/// reach A under C's row too, so C had them: A offers them for it.
+async fn run_received_under(dsn: &str, base: u64) {
+    let a = person(0xD1, dsn).await;
+    let b = person(0xD2, dsn).await;
+    let c = person(0xD3, dsn).await;
+    let e = &a.engine;
+    let (g1, h1) = room_of(e, &a, &b, base).await;
+    let (g2, h2) = room_of(e, &a, &c, base + 7).await;
+    let dir = e.federation_directory();
+    let dir = dir.as_ref();
+    let big: Vec<u8> = format!("received under one row {base} ")
+        .into_bytes()
+        .repeat(2000);
+    let sha: [u8; 32] = sha2::Sha256::digest(&big).into();
+    let mut files = Vec::new();
+    for (i, (by, group, head)) in [(&b, &g1, &h1), (&c, &g2, &h2)].into_iter().enumerate() {
+        let fr = sign(
+            by,
+            &file_row(
+                &by.pen,
+                FileAddress::Digest(&format!("sha256:{}", hex::encode(sha))),
+                big.len() as u64,
+                None,
+                &FileBody::Public {
+                    format: "text/plain",
+                    name: "one.txt",
+                    codec: None,
+                },
+                &ContentFacts {
+                    kind: GroupKind::Community,
+                    group,
+                    head,
+                    prev: None,
+                    further_prev: &[],
+                    answers: None,
+                    voice: RoomVoice::Public,
+                    asserted_at_ms: base + 100 + i as u64,
+                },
+            )
+            .unwrap()
+            .draft,
+        )
+        .await;
+        e.put_edition2_statement(&fr, None).await.expect("file row");
+        files.push(RowId::of_statement(&fr).unwrap());
+    }
+    e.put_file_bytes(&files[0], &big).await.expect("B's file");
+    // A `here` for each row: a receipt already signed makes no offer.
+    for (i, f) in files.iter().enumerate() {
+        let d = own_receipt(
+            dir,
+            &a.pen,
+            f,
+            CustodyState::Here,
+            RoomVoice::Public,
+            base + 200 + i as u64,
+        )
+        .await
+        .unwrap();
+        e.put_edition2_statement(&sign(&a, &d).await, None)
+            .await
+            .expect("a's here");
+    }
+    let offer = |to: &Person| {
+        let (to, size) = (to.pen.iss.clone(), big.len() as u64);
+        let (me, sha) = (a.pen.iss.clone(), sha);
+        async move {
+            may_offer_blob(dir, &me, &to, &sha, &link(&to, size), true)
+                .await
+                .expect("the gate answers")
+                .word()
+                .to_owned()
+        }
+    };
+    assert_eq!(offer(&b).await, "go", "the room it was received for");
+    assert_eq!(
+        offer(&c).await,
+        "custody_not_for_audience",
+        "a row that only names the digest draws no bytes"
+    );
+    e.put_file_bytes(&files[1], &big).await.expect("C's file");
+    assert_eq!(offer(&c).await, "go", "received under C's row as well");
+    assert_eq!(offer(&b).await, "go", "and still for B's");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bytes_are_offered_for_the_row_they_came_under_sqlite() {
+    run_received_under("sqlite::memory:", fresh_base()).await;
+}
+
+/// As the sqlite case.
+#[tokio::test(flavor = "multi_thread")]
+async fn bytes_are_offered_for_the_row_they_came_under_postgres() {
+    let Some((dsn, base, name)) = fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    run_received_under(&dsn, fresh_base()).await;
+    drop_pg(&base, &name).await;
+}
+
 // ── C24: the kept list binds rules 2 to 4, never the signer ──
 
 /// A row of `family` (a registry pattern) by `a`, naming `b` in

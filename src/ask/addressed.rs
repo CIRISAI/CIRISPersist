@@ -162,3 +162,33 @@ where
         format!("{me} is neither the signer's nor {contact}'s (CC 6.1.9)"),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::federation::edition2::payloads::{is_addressed_family_id, ADDRESSED_FAMILIES};
+    use crate::present::k5::audience::{FamilyPlacement, Placement, FAMILIES};
+
+    /// The families whose withdrawal may carry `for_key_id`
+    /// (`payloads::ADDRESSED_FAMILIES`) are the Kernel's: every family whose
+    /// placement cell admits `addressed`, but `mls:welcome`, which names its
+    /// recipient in `sub`. The three families this door governs are among
+    /// them.
+    #[test]
+    fn the_addressed_families_are_the_placement_tables() {
+        let mut table: Vec<&str> = FAMILIES
+            .iter()
+            .filter(|(_, cell)| {
+                matches!(cell, FamilyPlacement::Allowed(a) if a.contains(&Placement::Addressed))
+            })
+            .map(|(family, _)| *family)
+            .filter(|family| *family != "mls:welcome")
+            .collect();
+        table.sort_unstable();
+        let mut ours = ADDRESSED_FAMILIES.to_vec();
+        ours.sort_unstable();
+        assert_eq!(ours, table);
+        for family in super::addressed_families() {
+            assert!(is_addressed_family_id(&family), "{family}");
+        }
+    }
+}

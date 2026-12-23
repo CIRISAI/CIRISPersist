@@ -428,10 +428,40 @@ where
 /// The custody family's registry pattern.
 const CUSTODY_PATTERN: &str = "custody:{kind}";
 
-/// The row a custody receipt follows: the held `file:v1` row that names the
-/// receipt's `evidence_refs` (its `digest`, or for a chunked file its verified
-/// manifest's digest or a chunk's; the least id where several name it),
-/// presented, with whether it concludes. `None` when none is held.
+/// The row a custody receipt follows: a held row that names the receipt's
+/// `evidence_refs`, presented, with whether it concludes. `None` when none is
+/// held. A row names the digest when it is
+///
+/// - a `file:v1` row whose `digest` it is (for a chunked file, its verified
+///   manifest's digest or a chunk's); or
+/// - v63.4.0: a build manifest row or a file-tree manifest row whose
+///   `manifest_hash` it is (CC 3.1.2.1: the blob is cited by digest, never in
+///   the row), as the blob gates read it
+///   ([`crate::ask::blobs::manifest_rows_naming`]). Before 63.4.0 a receipt
+///   for a manifest's blob followed nothing, so no peer was served it.
+///
+/// A receipt does not name its row by id. Its placement is copied from the
+/// row it is for (`ask::produce::custody_ack_of`), so where several held rows
+/// name the digest, the one presented is one that states the receipt's own
+/// placement (`cohort_scope`, `community_id`, `family_id`), and among those
+/// one that concludes; else one that concludes; then file rows before
+/// manifest rows, by row id. The crate holds the receipt to the presented
+/// row's placement and audience (`Follows::Same`), so a row at another
+/// placement is never the row a receipt is for.
+///
+/// Manifest rows are placed only at `federation`: they are read only for a
+/// receipt that states `federation` and has no file row that both states its
+/// placement and concludes. A receipt of an ordinary file reads none.
+///
+/// The choice is fixed by the held rows: every candidate list is ascending by
+/// row id on both backends, and the first of the best rank is taken. A
+/// candidate whose room `room_of_group` does not resolve is not presentable
+/// and is passed over, so under [`may_receive`] (which resolves only the
+/// rooms the receipt itself names) a file row of another room is never a
+/// candidate. The placement term decides for a reader that resolves several
+/// rooms ([`placement_with_roster_in`] with the host's own resolver): there
+/// two rooms' file rows naming one digest are both candidates, and a receipt
+/// followed by the other room's row would be refused (`follows_wider`).
 async fn followed_file_row<D>(
     dir: &D,
     receipt: &crate::present::PRow,
@@ -440,26 +470,41 @@ async fn followed_file_row<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    /// A candidate that states the receipt's placement and concludes.
+    const BEST: u8 = 3;
     let Some(want) = crate::present::blob::PCustody::of(receipt, false).and_then(|c| c.digest)
     else {
         return Ok(None);
     };
+    let derived = |f: &mut crate::present::PRow| {
+        let ctx = AudCtx {
+            room_of_group,
+            placed_scope: None,
+            concluded: false,
+            evidence: None,
+            stream: None,
+        };
+        derive(f, &ctx).is_ok()
+    };
+    // The placement a row states, as the receipt's producer copies it.
+    let stated = |p: &crate::present::PRow| -> [Option<String>; 3] {
+        ["cohort_scope", "community_id", "family_id"].map(|m| {
+            p.payload
+                .as_ref()
+                .and_then(|v| v.get_text(m))
+                .and_then(ciris_verify_core::cde::Value::as_text)
+                .map(str::to_owned)
+        })
+    };
+    let own = stated(receipt);
+    let mut best: Option<(u8, crate::present::PRow)> = None;
     // v62.2.0 (V306) — the file rows that may name the digest, by address.
     for id in rows::file_rows_naming(dir, &want).await? {
         let Loaded::Row(mut f) = rows::load_row(dir, &id).await? else {
             continue;
         };
-        {
-            let ctx = AudCtx {
-                room_of_group,
-                placed_scope: None,
-                concluded: false,
-                evidence: None,
-                stream: None,
-            };
-            if derive(&mut f, &ctx).is_err() {
-                continue;
-            }
+        if !derived(&mut f) {
+            continue;
         }
         // A chunked file row names a stream and carries no digest: it names
         // the receipt's blob when its VERIFIED manifest does (Kernel K41: the
@@ -483,12 +528,57 @@ where
                 }
             }
         }
-        if f.aud.digest == Some(want) {
-            f.aud.concluded = crate::ask::seats::row_concluded(dir, &id).await?;
-            return Ok(Some(*f));
+        if f.aud.digest != Some(want) {
+            continue;
+        }
+        f.aud.concluded = crate::ask::seats::row_concluded(dir, &id).await?;
+        let rank = u8::from(stated(&f) == own) * 2 + u8::from(f.aud.concluded);
+        if best.as_ref().is_none_or(|(r, _)| rank > *r) {
+            best = Some((rank, *f));
+        }
+        if rank == BEST {
+            break;
         }
     }
-    Ok(None)
+    // v63.4.0 — the manifest rows that name the digest, as the blob gates
+    // find them.
+    let full = best.as_ref().is_some_and(|(r, _)| *r == BEST);
+    if !full && own[0].as_deref() == Some(crate::ask::blobs::MANIFEST_SCOPE) {
+        // Boxed: this read sits inside every audience answer for a custody
+        // receipt, and the manifest readers are not laid out inline in it.
+        let manifest_rows = Box::pin(crate::ask::blobs::manifest_rows_naming(dir, &want))
+            .await
+            .map_err(|e| {
+                use crate::ask::blobs::BlobPlaneError as B;
+                match e {
+                    B::Rows(g) => AudienceError::Gather(g),
+                    B::Audience(a) => a,
+                    B::Waiting { lacks } => AudienceError::Waiting { lacks },
+                    B::Directory(d) => AudienceError::Gather(rows::Error::Directory(Box::new(d))),
+                    other => AudienceError::Gather(rows::Error::Directory(Box::new(
+                        crate::federation::Error::Backend(other.to_string()),
+                    ))),
+                }
+            })?;
+        for id in manifest_rows {
+            let Loaded::Row(mut f) = rows::load_row(dir, &id).await? else {
+                continue;
+            };
+            if !derived(&mut f) {
+                continue;
+            }
+            f.aud.digest = Some(want);
+            f.aud.concluded = crate::ask::seats::row_concluded(dir, &id).await?;
+            let rank = u8::from(stated(&f) == own) * 2 + u8::from(f.aud.concluded);
+            if best.as_ref().is_none_or(|(r, _)| rank > *r) {
+                best = Some((rank, *f));
+            }
+            if rank == BEST {
+                break;
+            }
+        }
+    }
+    Ok(best.map(|(_, f)| f))
 }
 
 /// The family id of an owner binding (`ownership:{relation}:{target_kind}:{version}`).
@@ -1618,9 +1708,8 @@ where
         // room key was kept in, the owner reading waited on it, and the node
         // read as unowned until the node's own voice landed: on agent CI a
         // contact's direct link was retired for a minute while the pair's
-        // room formed. A half-voiced binding by any OTHER key still stays in
-        // (fail closed: the owner reading waits, never reads the node as
-        // unowned).
+        // room formed. v63.4.0: a half-voiced binding by any other key is
+        // left out by the owner reading itself (`seats::owner_left_out`).
         let by: Vec<Key> = match rows::load_row(dir, id).await? {
             Loaded::Row(r) => vec![r.author.clone().unwrap_or_else(|| r.signer.clone())],
             Loaded::NotPresentable { .. } => dir

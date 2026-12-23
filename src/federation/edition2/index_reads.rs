@@ -341,6 +341,120 @@ fn ids_where_sqlite(
     super::store::ids_sqlite(conn, sql, params).map(|v| v.into_iter().collect())
 }
 
+/// v63.4.0 -- the most rows of the asked families the store may hold for an
+/// "over" read to start from THEM and not from its seeds ([`FewOver`]).
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+const FEW: usize = 256;
+
+/// v63.4.0 -- **which of a few candidate rows lie over the seeds, read from the
+/// candidates up.**
+///
+/// The rows over a member's key record are everything the member ever wrote, in
+/// every room, so a read from the seeds down walked every message of the store
+/// for each room, to find the few votes and window rows among them. A store
+/// holds few rows of those families. From each, the rows it names are
+/// followed (only a held row's names, as the walk down does) until none is
+/// new; a candidate is over the seeds where it reaches one. The answer is the
+/// walk down's: "`c` is over `s`" and "`s` is in the past of `c`" are one
+/// relation.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+#[derive(Default)]
+struct FewOver {
+    /// For each row id, the held rows found naming it.
+    named_by: BTreeMap<RowId, Vec<RowId>>,
+    seen: BTreeSet<RowId>,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+impl FewOver {
+    /// The rows of `ids` not followed yet, each to be asked for its names. A
+    /// seed is not followed: a row that reached it is over the seeds already.
+    fn next(
+        &mut self,
+        ids: impl IntoIterator<Item = RowId>,
+        seeds: &BTreeSet<RowId>,
+    ) -> Vec<RowId> {
+        ids.into_iter()
+            .filter(|i| self.seen.insert(*i) && !seeds.contains(i))
+            .collect()
+    }
+
+    /// `row` names `named`.
+    fn names(&mut self, row: RowId, named: RowId) {
+        self.named_by.entry(named).or_default().push(row);
+    }
+
+    /// The candidates that reach a seed, and those that are one.
+    fn over(self, candidates: &BTreeSet<RowId>, seeds: &BTreeSet<RowId>) -> BTreeSet<RowId> {
+        let mut reach: BTreeSet<RowId> = BTreeSet::new();
+        let mut todo: Vec<RowId> = seeds.iter().copied().collect();
+        while let Some(x) = todo.pop() {
+            for r in self.named_by.get(&x).into_iter().flatten() {
+                if reach.insert(*r) {
+                    todo.push(*r);
+                }
+            }
+        }
+        candidates
+            .iter()
+            .filter(|c| reach.contains(c) || seeds.contains(c))
+            .copied()
+            .collect()
+    }
+}
+
+/// sqlite: [`FewOver`]'s answer, `None` where the store holds more than
+/// [`FEW`] rows of `families`.
+#[cfg(feature = "sqlite")]
+fn few_over_sqlite(
+    conn: &rusqlite::Connection,
+    seeds: &[RowId],
+    families: &[String],
+) -> Result<Option<BTreeSet<RowId>>, Error> {
+    let be = |e: rusqlite::Error| backend("ceg_statements over", e);
+    let params: Vec<&dyn rusqlite::ToSql> =
+        families.iter().map(|f| f as &dyn rusqlite::ToSql).collect();
+    let candidates = ids_where_sqlite(
+        conn,
+        &format!(
+            "SELECT DISTINCT row_id FROM ceg_statements INDEXED BY ceg_statements_family_row \
+             WHERE family IN ({}) LIMIT {}",
+            marks(families.len()),
+            FEW + 1
+        ),
+        &params,
+    )?;
+    if candidates.len() > FEW {
+        return Ok(None);
+    }
+    let seeds: BTreeSet<RowId> = seeds.iter().copied().collect();
+    let mut walk = FewOver::default();
+    let mut frontier = walk.next(candidates.iter().copied(), &seeds);
+    while !frontier.is_empty() {
+        let mut named = Vec::new();
+        for chunk in frontier.chunks(CHUNK) {
+            let mut st = conn
+                .prepare_cached(&format!(
+                    "SELECT n.row_id, n.named_row_id FROM ceg_row_names n \
+                     WHERE n.row_id IN ({}) AND {HELD_N}",
+                    marks(chunk.len())
+                ))
+                .map_err(be)?;
+            let mut rows = st
+                .query(rusqlite::params_from_iter(chunk.iter().map(|i| &i.0[..])))
+                .map_err(be)?;
+            while let Some(r) = rows.next().map_err(be)? {
+                let row = row_id_of(&r.get::<_, Vec<u8>>(0).map_err(be)?, "over")?;
+                let to = row_id_of(&r.get::<_, Vec<u8>>(1).map_err(be)?, "over")?;
+                walk.names(row, to);
+                named.push(to);
+            }
+        }
+        frontier = walk.next(named, &seeds);
+    }
+    Ok(Some(walk.over(&candidates, &seeds)))
+}
+
 /// sqlite: the held seeds and the rows over them, kept to `families` when
 /// any are given.
 #[cfg(feature = "sqlite")]
@@ -349,6 +463,11 @@ fn over_sqlite(
     seeds: &[RowId],
     families: &[String],
 ) -> Result<BTreeSet<RowId>, Error> {
+    if !families.is_empty() {
+        if let Some(few) = few_over_sqlite(conn, seeds, families)? {
+            return Ok(few);
+        }
+    }
     let mut out = BTreeSet::new();
     let narrow = if families.is_empty() {
         String::new()
@@ -376,7 +495,8 @@ fn over_sqlite(
                 "WITH RECURSIVE d(id) AS (SELECT n.row_id FROM ceg_row_names n \
                  WHERE n.named_row_id IN ({}) AND {HELD_N} UNION SELECT n.row_id FROM d \
                  JOIN ceg_row_names n ON n.named_row_id = d.id WHERE {HELD_N}) \
-                 SELECT DISTINCT s.row_id FROM d JOIN ceg_statements s ON s.row_id = d.id \
+                 SELECT DISTINCT s.row_id FROM d CROSS JOIN ceg_statements s \
+                 INDEXED BY ceg_statements_row_id ON s.row_id = d.id \
                  WHERE s.row_type IS NOT NULL{narrow}",
                 marks(chunk.len())
             ),
@@ -446,7 +566,9 @@ pub fn rows_where_sqlite(
         )?,
         RowSelector::TargetedByRecord(id) => ids_where_sqlite(
             conn,
-            "SELECT DISTINCT n.row_id FROM ceg_row_names n JOIN ceg_statements s \
+            // CROSS JOIN: from the rows that name `id`, never from every
+            // `key:record` the store holds (v63.4.0).
+            "SELECT DISTINCT n.row_id FROM ceg_row_names n CROSS JOIN ceg_statements s \
              ON s.row_id = n.row_id WHERE n.named_row_id = ?1 AND n.role = 'target' \
              AND s.family = ?2",
             &[&&id.0[..], &record_family()],
@@ -543,8 +665,14 @@ pub fn backfill_sqlite(conn: &mut rusqlite::Connection) -> Result<u64, Error> {
                     let c = scan_columns_of(&row);
                     tx.execute(
                         "UPDATE ceg_statements SET identity_key_id = ?1, \
-                         occurrence_key_id = ?2, index_v = 1 WHERE statement_id = ?3",
-                        rusqlite::params![c.identity_key_id, c.occurrence_key_id, sid],
+                         occurrence_key_id = ?2, address = ?4, index_v = 1 \
+                         WHERE statement_id = ?3",
+                        rusqlite::params![
+                            c.identity_key_id,
+                            c.occurrence_key_id,
+                            sid,
+                            super::store::stored_address(&row)
+                        ],
                     )
                     .map_err(be)?;
                     if let Some(att) = c.attached {
@@ -640,6 +768,59 @@ where
         .map(|v| v.into_iter().collect())
 }
 
+/// postgres: [`few_over_sqlite`].
+#[cfg(feature = "postgres")]
+async fn few_over_postgres<C>(
+    client: &C,
+    seeds: &[RowId],
+    families: &[String],
+) -> Result<Option<BTreeSet<RowId>>, Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let be = |e: tokio_postgres::Error| backend("ceg_statements over", e);
+    let fams = families.to_vec();
+    let candidates = ids_where_postgres(
+        client,
+        &format!(
+            "SELECT DISTINCT row_id FROM cirislens.ceg_statements WHERE family = ANY($1) LIMIT {}",
+            FEW + 1
+        ),
+        &[&fams],
+    )
+    .await?;
+    if candidates.len() > FEW {
+        return Ok(None);
+    }
+    let seeds: BTreeSet<RowId> = seeds.iter().copied().collect();
+    let mut walk = FewOver::default();
+    let mut frontier = walk.next(candidates.iter().copied(), &seeds);
+    while !frontier.is_empty() {
+        let mut named = Vec::new();
+        for chunk in frontier.chunks(CHUNK) {
+            let list = byte_list(chunk);
+            for r in client
+                .query(
+                    &format!(
+                        "SELECT n.row_id, n.named_row_id FROM cirislens.ceg_row_names n \
+                         WHERE n.row_id = ANY($1) AND {HELD_N_PG}"
+                    ),
+                    &[&list],
+                )
+                .await
+                .map_err(be)?
+            {
+                let row = row_id_of(&r.try_get::<_, Vec<u8>>(0).map_err(be)?, "over")?;
+                let to = row_id_of(&r.try_get::<_, Vec<u8>>(1).map_err(be)?, "over")?;
+                walk.names(row, to);
+                named.push(to);
+            }
+        }
+        frontier = walk.next(named, &seeds);
+    }
+    Ok(Some(walk.over(&candidates, &seeds)))
+}
+
 /// postgres: [`over_sqlite`].
 #[cfg(feature = "postgres")]
 async fn over_postgres<C>(
@@ -650,6 +831,11 @@ async fn over_postgres<C>(
 where
     C: deadpool_postgres::GenericClient + Sync,
 {
+    if !families.is_empty() {
+        if let Some(few) = few_over_postgres(client, seeds, families).await? {
+            return Ok(few);
+        }
+    }
     let mut out = BTreeSet::new();
     let fams = families.to_vec();
     let narrow = if families.is_empty() {
@@ -871,8 +1057,14 @@ pub async fn backfill_postgres(client: &mut deadpool_postgres::Object) -> Result
                     }
                     tx.execute(
                         "UPDATE cirislens.ceg_statements SET identity_key_id = $1, \
-                         occurrence_key_id = $2, index_v = 1 WHERE statement_id = $3",
-                        &[&c.identity_key_id, &c.occurrence_key_id, &sid],
+                         occurrence_key_id = $2, address = $4, index_v = 1 \
+                         WHERE statement_id = $3",
+                        &[
+                            &c.identity_key_id,
+                            &c.occurrence_key_id,
+                            &sid,
+                            &super::store::stored_address(&row),
+                        ],
                     )
                     .await
                     .map_err(be)?;

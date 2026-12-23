@@ -139,6 +139,13 @@ fn not_presentable(row: Option<RowId>, why: impl Into<String>) -> RouteReadError
 /// Gather the key lane of `key` (its `key:record` and `key:revocation` rows,
 /// WIRE_MAP section 8 item 2, and everything those rows name, transitively),
 /// closed and presented.
+///
+/// v63.4.0 (CC 2.4.1.1: "Only the key's own revocation ends its liveness"; a
+/// row signed by any other key "revokes nothing: it concludes nothing") --
+/// only the rows `key` ITSELF signed are gathered: its records, its rotation
+/// and its own revocation. A row another key signed about it changes nothing
+/// here, and neither does a row that one names: it was gathered, and a row it
+/// named that nobody holds made the key's state wait for good.
 async fn key_lane_set<D>(dir: &D, key: &Key) -> Result<RowSet, RouteReadError>
 where
     D: FederationDirectory + ?Sized,
@@ -148,14 +155,15 @@ where
     let rec = family_id("key:record");
     let rev = family_id("key:revocation");
     let heads = rows::heads(dir, &lane.iter().copied().collect::<Vec<_>>()).await?;
-    let ids: Vec<RowId> = lane
-        .into_iter()
-        .filter(|i| {
-            heads
-                .get(i)
-                .is_some_and(|h| h.family == rec || h.family == rev)
-        })
-        .collect();
+    let mut ids: Vec<RowId> = Vec::new();
+    for i in lane {
+        let of_lane = heads
+            .get(&i)
+            .is_some_and(|h| h.family == rec || h.family == rev);
+        if of_lane && signed_by(dir, &i, key).await? {
+            ids.push(i);
+        }
+    }
     let mut asked: BTreeSet<RowId> = ids.iter().copied().collect();
     let mut set = RowSet::gather(dir, &ids).await?;
     loop {
@@ -180,6 +188,20 @@ where
         set.objects.extend(got.objects);
         set.statements.extend(got.statements);
     }
+}
+
+/// Whether a held statement of `row` is signed by `key` itself: by the
+/// signing key of the statement (its `kid`), never by an issuer it names.
+async fn signed_by<D>(dir: &D, row: &RowId, key: &Key) -> Result<bool, RouteReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(dir
+        .edition2_voices(row)
+        .await?
+        .iter()
+        .filter_map(|st| rows::decode_statement(st).ok())
+        .any(|v| ciris_verify_core::edition2::identity_ref(&v.kid) == *key))
 }
 
 /// How `key` stands at `at_ms`, from the key lane, by the crate's own

@@ -500,8 +500,8 @@ async fn run(dsn: &str, base: u64) {
             .is_empty(),
         "a refused manifest names nothing"
     );
-    // v62.2.0 (V306) — a row held before the address column has none: the
-    // reads still find it among the family's rows of unknown address.
+    // v62.2.0 (V306), v63.4.0 (V316) — a row held before the address column
+    // has none: it is given one at the first read.
     forget_addresses(e, dsn).await;
     assert_eq!(
         e.file_blobs_of(&plan.manifest_sha256).await.unwrap(),
@@ -1072,7 +1072,7 @@ async fn forget_addresses(e: &Engine, dsn: &str) {
     use ciris_persist::engine::BackendDispatch;
     match e.backend() {
         BackendDispatch::Sqlite(b) => b
-            .write(|c| c.execute("UPDATE ceg_statements SET address = NULL", []))
+            .write(|c| c.execute("UPDATE ceg_statements SET address = NULL, index_v = 0", []))
             .await
             .map(|_| ())
             .expect("forget addresses (sqlite)"),
@@ -1082,7 +1082,7 @@ async fn forget_addresses(e: &Engine, dsn: &str) {
                 .expect("connect");
             tokio::spawn(conn);
             client
-                .batch_execute("UPDATE cirislens.ceg_statements SET address = NULL")
+                .batch_execute("UPDATE cirislens.ceg_statements SET address = NULL, index_v = 0")
                 .await
                 .expect("forget addresses (postgres)");
         }

@@ -33,7 +33,7 @@ use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::Key;
 use ciris_verify_core::edition2::identity_ref;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What the rule is asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +89,68 @@ where
             continue;
         };
         if a.iss == *person && identity_ref(&a.kid) == *device {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// v63.4.0 — [`signed_as_person`], and `id` is not placed for everyone by what
+/// it states: such a row never names a peer ([`may_receive_named_in`]), so its
+/// audience is not asked. The commons is read as the Kernel's `place` reads
+/// it: a stated scope of the commons, or a key record that states no `room`.
+/// A revocation is placed by its key's records and a `follows` family by
+/// another row, so neither is judged here.
+async fn signed_and_named<D>(
+    dir: &D,
+    id: &RowId,
+    device: &Key,
+    person: &Key,
+) -> Result<bool, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if rows::known_for_everyone(id) {
+        return Ok(false);
+    }
+    for bytes in dir.edition2_voices(id).await? {
+        let Ok(a) = rows::decode_statement(&bytes) else {
+            continue;
+        };
+        if stated_for_everyone(&a) {
+            rows::note_for_everyone(id);
+            return Ok(false);
+        }
+        if a.iss == *person && identity_ref(&a.kid) == *device {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn stated_for_everyone(a: &crate::federation::edition2::door::AdmittedRow) -> bool {
+    use crate::present::k5::audience::Placement;
+    use ciris_verify_core::cde::Value;
+    match a.family.as_str() {
+        "key:record" => matches!(a.payload.get_text("room"), None | Some(Value::Null)),
+        "key:revocation" => false,
+        f if crate::present::audience::follows_family(f) => false,
+        _ => a
+            .payload
+            .get_text("cohort_scope")
+            .and_then(Value::as_text)
+            .and_then(Placement::of_scope)
+            .is_some_and(|p| p == Placement::Commons),
+    }
+}
+
+/// Does any of these rows load as a row (held, and with a proven voice)?
+async fn any_loads<D>(dir: &D, ids: &[RowId]) -> Result<bool, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    for id in ids {
+        if matches!(rows::load_row(dir, id).await?, rows::Loaded::Row(_)) {
             return Ok(true);
         }
     }
@@ -424,43 +486,46 @@ async fn lists_missing_read<D>(dir: &D, me: &Key) -> Result<Vec<ListMissing>, Pe
 where
     D: FederationDirectory + ?Sized,
 {
-    // (person -> the keys that name themselves its devices), from the two
-    // occurrence families' index reads.
-    let mut named: std::collections::BTreeMap<Key, BTreeSet<Key>> =
-        std::collections::BTreeMap::new();
+    // (person -> the keys that name themselves its devices, each by the rows
+    // that say so), from the columns of the two occurrence families' rows.
+    // v63.4.0 — no row is loaded for it: most are strangers'. A row that says
+    // so counts only where it loads, which is asked for a key with a row that
+    // could make a claim.
+    let mut ids: Vec<RowId> = Vec::new();
     for fam in ["identity:occurrence", "identity:occurrence_revocation"] {
-        for id in
-            rows::rows_by_family(dir, &ciris_verify_core::namespace_match::family_id(fam)).await?
-        {
-            let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? else {
-                continue;
-            };
-            let text = |m: &str| {
-                r.payload
-                    .as_ref()
-                    .and_then(|p| p.get_text(m))
-                    .and_then(|v| v.as_text())
-                    .map(str::to_owned)
-            };
-            if let Some(person) = text("identity_key_id") {
-                let e = named.entry(person).or_default();
-                if let Some(d) = text("occurrence_key_id") {
-                    e.insert(d);
-                }
-            }
+        ids.extend(
+            rows::rows_by_family(dir, &ciris_verify_core::namespace_match::family_id(fam)).await?,
+        );
+    }
+    let mut named: BTreeMap<Key, BTreeMap<Key, Vec<RowId>>> = BTreeMap::new();
+    for (id, h) in rows::heads(dir, &ids).await? {
+        let Some(person) = h.identity_key_id.clone() else {
+            continue;
+        };
+        let of = named.entry(person.clone()).or_default();
+        of.entry(person).or_default().push(id);
+        if let Some(d) = h.occurrence_key_id.clone() {
+            of.entry(d).or_default().push(id);
         }
     }
     let ctx = AudienceContext::load(dir).await?;
     let mut out = Vec::new();
-    for (person, devices) in named {
+    for (person, keys) in named {
         let mut claim = false;
-        let mut keys: Vec<Key> = vec![person.clone()];
-        keys.extend(devices);
-        'claim: for key in &keys {
+        'claim: for (key, says) in &keys {
+            let mut said = None;
             for id in rows::select(dir, &RowSelector::Signer(key.clone())).await? {
-                if signed_as_person(dir, &id, key, &person).await?
-                    && may_receive_named_in(dir, &ctx, &id, me).await? == MayReceive::Yes
-                {
+                if !signed_and_named(dir, &id, key, &person).await? {
+                    continue;
+                }
+                let loads = match said {
+                    Some(l) => l,
+                    None => *said.insert(any_loads(dir, says).await?),
+                };
+                if !loads {
+                    continue 'claim;
+                }
+                if may_receive_named_in(dir, &ctx, &id, me).await? == MayReceive::Yes {
                     claim = true;
                     break 'claim;
                 }

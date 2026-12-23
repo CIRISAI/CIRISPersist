@@ -77,7 +77,7 @@ TIMELESS_WALKERS = ("scoped_delegation_reach", "issuer_reaches_target_via_scoped
 
 RULES: dict[str, re.Pattern] = {
     "founder": re.compile(r"\bMEMBER_ROLE_FOUNDER\b"),
-    "bundle": re.compile(r"\bgenesis_in_force\s*\(|\.holders\(\s*\)|\.is_holder\s*\(|\.halt_roster\s*\("),
+    "bundle": re.compile(r"\bgenesis_in_force(?:_shared)?\s*\(|\.holders\(\s*\)|\.is_holder\s*\(|\.halt_roster\s*\("),
     "walk": re.compile(
         r"(?<!fn )\b(?:scoped_delegation_reach(?:_at|_in)?|issuer_reaches_target_via_scoped_delegation"
         r"|enumerate_scoped_delegation_reach|moderation_reach_of_at(?:_within)?)\s*(?:::<[^>]*>)?\s*\("),
@@ -98,6 +98,7 @@ RATCHET: dict[tuple[str, str, str], tuple[int, str]] = {
     # v62.0.4 — reviewed by the lead (Eric, 12-03): two v62.0.3 sites, added
     # until the one reader lands.
     ('bundle', 'src/ask/admit.rs', 'genesis_placed_rows'): (1, "pre12 genesis placement (CC 2.6.1.11): the rows a Valid bundle places; -> standing::bundle_holders (CLEAN S1)"),
+    ('bundle', 'src/ask/manifest_standing.rs', 'ask'): (1, "v63.4.0: a fact the Kernel asks for (manifest::Held::new `conferrer`): the holders of the bundles a grant names; nothing is counted here"),
     ('bundle', 'src/ask/root.rs', 'holder_revocations'): (1, "Kernel 0.6.13: the revocations of a seated holder key; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/engine.rs', '<top>'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/engine.rs', 'genesis_in_force'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),

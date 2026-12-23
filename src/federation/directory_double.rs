@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 184 delegations, generated. Every one: fault first, then delegate.
+// 188 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -229,6 +229,15 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .attestations_binding_content_with_placements(content_sha256)
             .await
+    }
+    async fn blob_received_under(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Vec<edition2::names::RowId>, Error> {
+        if let Some(e) = self.faulted("blob_received_under") {
+            return Err(e);
+        }
+        self.inner.blob_received_under(sha256).await
     }
     async fn clear_accord_skip(
         &self,
@@ -1423,6 +1432,16 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.note_accord_skip(feed, at_ms).await
     }
+    async fn note_blob_received(
+        &self,
+        sha256: &[u8; 32],
+        row: &edition2::names::RowId,
+    ) -> Result<(), Error> {
+        if let Some(e) = self.faulted("note_blob_received") {
+            return Err(e);
+        }
+        self.inner.note_blob_received(sha256, row).await
+    }
     async fn note_cosign_alias(
         &self,
         alias_attestation_id: &str,
@@ -1461,6 +1480,16 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .note_self_roster_proposal(proposal_id, identity_key_id, received_at)
             .await
+    }
+    async fn note_voice_proofs(
+        &self,
+        statement_ids: &[[u8; 32]],
+        rules: &str,
+    ) -> Result<(), Error> {
+        if let Some(e) = self.faulted("note_voice_proofs") {
+            return Err(e);
+        }
+        self.inner.note_voice_proofs(statement_ids, rules).await
     }
     async fn purge_attestation_projections(&self, attestation_id: &str) -> Result<(), Error> {
         if let Some(e) = self.faulted("purge_attestation_projections") {
@@ -1973,6 +2002,12 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.upsert_edition2_key_projection(set).await
+    }
+    async fn voice_proofs(&self, rules: &str) -> Result<Vec<[u8; 32]>, Error> {
+        if let Some(e) = self.faulted("voice_proofs") {
+            return Err(e);
+        }
+        self.inner.voice_proofs(rules).await
     }
     async fn vote_window_first_held(
         &self,

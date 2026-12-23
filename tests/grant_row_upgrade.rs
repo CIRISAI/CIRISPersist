@@ -72,7 +72,11 @@ async fn v310_applies_over_held_slots_sqlite() {
         sql.execute_batch("DELETE FROM refinery_schema_history WHERE version = 313;")
             .expect("undo V313");
         sql.execute_batch(
-            "DROP TABLE local_root_edges_carried; \
+            "DROP INDEX ceg_statements_typ; DROP TABLE local_voice_proofs; \
+             DELETE FROM refinery_schema_history WHERE version = 317; \
+             DROP TABLE local_blob_received; \
+             DELETE FROM refinery_schema_history WHERE version = 316; \
+             DROP TABLE local_root_edges_carried; \
              DELETE FROM refinery_schema_history WHERE version = 315; \
              DROP TABLE local_removal_acks; \
              DELETE FROM refinery_schema_history WHERE version = 314;",
@@ -167,7 +171,11 @@ async fn v310_applies_over_held_slots_postgres() {
         .expect("undo V313");
     client
         .batch_execute(
-            "DROP TABLE cirislens.local_root_edges_carried; \
+            "DROP INDEX cirislens.ceg_statements_typ; DROP TABLE cirislens.local_voice_proofs; \
+             DELETE FROM ciris_persist_schema_history WHERE version = 317; \
+             DROP TABLE cirislens.local_blob_received; \
+             DELETE FROM ciris_persist_schema_history WHERE version = 316; \
+             DROP TABLE cirislens.local_root_edges_carried; \
              DELETE FROM ciris_persist_schema_history WHERE version = 315; \
              DROP TABLE cirislens.local_removal_acks; \
              DELETE FROM ciris_persist_schema_history WHERE version = 314",

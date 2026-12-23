@@ -11,16 +11,26 @@
 //! names. The second is a row that ends something the node holds: a
 //! withdrawal, a revocation, an eviction, an erasure or a takedown. The third
 //! is a key record, a roster row or an owner-binding of the peer or of a node
-//! they own. A node whose owner is undecided is the peer's only while a held
-//! binding names the peer as its owner, and its rows wait."
+//! they own. A row addressed to the node's person as a request is none of the
+//! three, whatever its family, and it is not taken. A node whose owner is
+//! undecided is the peer's only while a held binding names the peer as its
+//! owner, and its rows wait."
+//!
+//! v63.4.0 -- **a request** (the sentence above): a row from a refused peer
+//! that names the node's person in `for_key_id` (the node's key, its one live
+//! owner, or a key of that owner's person) is taken only where it ends
+//! something the node holds, or is the peer's key record or device-list row.
+//! Every other such row is a request: a contact request is one. It is not
+//! taken, whatever a held row names. A row of a room both are in is still
+//! taken.
 //!
 //! Persist composes the answer from the Kernel's readings
-//! ([`claims::refused_at`]) until the Kernel reads `refused_at` itself
-//! (planned for Kernel 0.9.0). A refused row is refused and nothing of it is
-//! kept; the refusal is the node's own record, never a verdict on the peer,
-//! so a host MUST NOT relay its reason to the sender. A row whose signer
-//! cannot be told yet waits: it is answered with the retryable
-//! unknown-signer error and nothing is kept, so the sender offers it again.
+//! ([`claims::refused_at`]) until the Kernel carries the reading itself. A
+//! refused row is refused and nothing of it is kept; the refusal is the
+//! node's own record, never a verdict on the peer, so a host MUST NOT relay
+//! its reason to the sender. A row whose signer cannot be told yet waits: it
+//! is answered with the retryable unknown-signer error and nothing is kept,
+//! so the sender offers it again.
 
 use crate::ask::claims::{self, RefusedAt};
 use crate::ask::rows;
@@ -29,15 +39,9 @@ use crate::federation::edition2::door::AdmittedRow;
 use crate::federation::edition2::names::RowId;
 use crate::federation::{Error, FederationDirectory};
 use ciris_verify_core::cde::Value;
-use ciris_verify_core::namespace_match::family_id;
 
 /// The plane named on a refusal or a wait of this door.
 const PLANE: &str = "edition2";
-
-/// The family of every `config:{scope}` row: a refusal of one peer and the
-/// legacy `config:admission` set alike. No such row about the node, and the
-/// node refuses no one: the door's one cheap read for every other row.
-const CONFIG: &str = "config:{scope}";
 
 /// The row families a node takes from a refused peer because it needs them
 /// to read what it holds (the text's third kind): a key record, a roster row
@@ -55,6 +59,11 @@ const NEEDED_FAMILIES: [&str; 5] = [
 /// A vote on a change of a list: a roster row where the list is the peer's
 /// own (its `sub` is the peer, or the signer's own self).
 const ROSTER_VOTE_FAMILY: &str = "objection:{state}";
+
+/// The peer's key record and device-list row: taken from a refused peer
+/// addressed or not (CC 3.4, the third kind). They ask for nothing, and they
+/// are how the node tells that a device is the peer's.
+const PEER_LIST_FAMILIES: [&str; 2] = ["key:record", "identity:occurrence"];
 
 /// The families whose row ends something it names (the text's second kind,
 /// beside every `withdraws` / `recants`): a revocation and a takedown. An
@@ -96,11 +105,9 @@ where
     if row.iss == me {
         return Ok(());
     }
-    if rows::rows_about_in_family(dir, &family_id(CONFIG), &me)
-        .await
-        .map_err(gather)?
-        .is_empty()
-    {
+    // No `config:{scope}` row about the node, and the node refuses no one:
+    // the door's one cheap read for every other row.
+    if !claims::holds_config_rows(dir, &me).await.map_err(gather)? {
         return Ok(());
     }
     let (peer, waits) = match claims::refused_at(dir, &me, &row.iss).await {
@@ -139,25 +146,57 @@ where
     D: FederationDirectory + ?Sized,
 {
     let pattern = crate::present::kind::registry_pattern(&row.family);
-    // The third kind: a key record, a roster row or an owner binding. The
-    // signer already resolves to the peer, so the row is the peer's own or
-    // that of a node they own.
-    if NEEDED_FAMILIES.contains(&pattern.as_str()) {
-        return Ok(Taken::Yes);
-    }
-    if pattern == ROSTER_VOTE_FAMILY && (row.sub == row.iss || Some(row.sub.as_str()) == peer) {
-        return Ok(Taken::Yes);
-    }
-    // The first kind: a row that a held row names.
-    if !rows::rows_naming(dir, &row.row_id).await?.is_empty() {
-        return Ok(Taken::Yes);
-    }
-    // The second kind: a row that ends something held.
+    // The second kind: a row that ends something held. Read first: an ending
+    // asks for nothing, so it is taken whatever key it is addressed to.
     if ends_something_held(dir, row, &pattern).await? {
         return Ok(Taken::Yes);
     }
+    // "A row addressed to the node's person as a request is none of the
+    // three, whatever its family, and it is not taken": from a signer that
+    // resolves to a refused peer, neither the third kind nor the first is
+    // read for it. A signer that cannot be told yet is not known to be the
+    // peer's, and the rows that decide it are among these kinds.
+    let request = peer.is_some() && is_request(dir, me, row, &pattern).await?;
+    if !request {
+        // The third kind: a key record, a roster row or an owner binding.
+        // The signer already resolves to the peer, so the row is the peer's
+        // own or that of a node they own.
+        if NEEDED_FAMILIES.contains(&pattern.as_str()) {
+            return Ok(Taken::Yes);
+        }
+        if pattern == ROSTER_VOTE_FAMILY && (row.sub == row.iss || Some(row.sub.as_str()) == peer) {
+            return Ok(Taken::Yes);
+        }
+        // The first kind: a row that a held row names.
+        if !rows::rows_naming(dir, &row.row_id).await?.is_empty() {
+            return Ok(Taken::Yes);
+        }
+    }
     // A room both are in.
     room_both_are_in(dir, me, row).await
+}
+
+/// Whether `row` is **addressed to the node's person as a request** (CC
+/// 3.4): it names a key of the node's person in `for_key_id`
+/// ([`claims::node_person_keys`]), and it is not the peer's key record or
+/// device-list row. The caller has already taken a row that ends something
+/// held. A row that names no one, or someone else, is no request here.
+async fn is_request<D>(
+    dir: &D,
+    me: &str,
+    row: &AdmittedRow,
+    pattern: &str,
+) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(to) = row.payload.get_text("for_key_id").and_then(Value::as_text) else {
+        return Ok(false);
+    };
+    if PEER_LIST_FAMILIES.contains(&pattern) {
+        return Ok(false);
+    }
+    Ok(claims::node_person_keys(dir, me).await?.contains(to))
 }
 
 /// Whether `row` ends a row (or a key record) this node holds.
@@ -198,9 +237,9 @@ where
 /// seated in the room the row names, and the row's signer is seated there.
 ///
 /// Read at the room's concluded roster: CC 3.4 reads the signer's seat at the
-/// head the row names, which the Kernel's 0.9.0 `refused_at` reads; until
-/// then a row whose signer is seated now and whose node's person is seated
-/// now is taken.
+/// head the row names, which the Kernel's own reading will read; until then
+/// a row whose signer is seated now and whose node's person is seated now is
+/// taken.
 async fn room_both_are_in<D>(dir: &D, me: &str, row: &AdmittedRow) -> Result<Taken, AskError>
 where
     D: FederationDirectory + ?Sized,

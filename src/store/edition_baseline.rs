@@ -84,6 +84,10 @@ pub(crate) const EDITION_TWO_ADDITIONS: &[&str] = &[
     // v63.3.0 (V315) — the acceptance edges carried from before the
     // anchored-head gate.
     "local_root_edges_carried",
+    // v63.4.0 (V316) — the rows a held blob was received under.
+    "local_blob_received",
+    // v63.4.0 (V317) — the statements proven a voice of their issuer.
+    "local_voice_proofs",
 ];
 
 /// The functions edition 2 adds to persist's schemas, in `cirislens`: the

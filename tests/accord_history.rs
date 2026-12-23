@@ -158,6 +158,41 @@ async fn world(dsn: &str) {
         "only the halt is the one this node holds in force"
     );
 
+    // The confirmation holds one voice where a strict majority of the three
+    // holders is asked: it waits on a voice, and is listed for the holders
+    // who have not given one (`pending_for`), not for the one who has.
+    {
+        use ciris_persist::ask::pending::PendingKind;
+        use std::collections::BTreeSet;
+        let holder = |i: usize| s.holder_identity_ref(i).to_string();
+        let asks = |i: usize| BTreeSet::from([holder(i)]);
+        let waiting = node.pending_for(&asks(0)).await.expect("pending_for");
+        assert_eq!(waiting.len(), 1, "listed for the first holder: {waiting:?}");
+        let w = &waiting[0];
+        assert_eq!(w.row, RowId::of_statement(&confirm).expect("confirm row"));
+        assert_eq!(
+            w.kind,
+            PendingKind::AccordLifecycle {
+                kind: "confirmed".to_owned(),
+                halt: Some(halt_row)
+            }
+        );
+        assert_eq!(w.voices_held, vec![holder(2)]);
+        assert_eq!(w.voices_needed, 2, "a strict majority of three");
+        assert_eq!(
+            w.who_may_voice.iter().cloned().collect::<BTreeSet<_>>(),
+            BTreeSet::from([holder(0), holder(1)]),
+            "the holders who have not voiced"
+        );
+        assert!(
+            node.pending_for(&asks(2))
+                .await
+                .expect("pending_for")
+                .is_empty(),
+            "not listed for the holder who voiced it"
+        );
+    }
+
     let later = node.accord_history(at + 1).await.expect("read");
     assert_eq!(
         later.iter().map(|e| e.kind).collect::<Vec<_>>(),

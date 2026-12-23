@@ -47,6 +47,12 @@ pub async fn fixture_voices_as_stored<F: std::future::Future>(f: F) -> F::Output
     AS_STORED.scope((), f).await
 }
 
+/// v63.4.0 — the rules a kept proof was run under (`local_voice_proofs`): the
+/// CIRISVerify release whose reader proved it, and the revision of this
+/// module's own reading ([`crate::ask::admit::voice_reading`]). Change it with
+/// either, and every proof is run once more.
+pub const PROOF_RULES: &str = "verify-26.1.0/1";
+
 /// **Is this held statement a voice?** `kept` is where the answer is
 /// remembered ([`crate::ask::rows::proof_state`]).
 ///
@@ -74,6 +80,7 @@ where
     }
     if let Some(k) = kept {
         k.proof_note(voice.statement_id, ok);
+        k.proofs_write(dir, crate::ask::rows::PROOFS_BATCH).await;
     }
     Ok(ok)
 }
@@ -104,4 +111,25 @@ where
         ));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod proof_rules_tests {
+    /// The rules a proof is kept under name the CIRISVerify release pinned: a
+    /// new pin proves every row once more.
+    #[test]
+    fn the_proof_rules_name_the_pinned_verify() {
+        let manifest = include_str!("../../Cargo.toml");
+        let line = manifest
+            .lines()
+            .find(|l| l.starts_with("ciris-verify-core") && l.contains("tag = \"v"))
+            .expect("the pin");
+        let tag = line.split("tag = \"v").nth(1).expect("tag");
+        let tag = tag.split('"').next().expect("tag");
+        assert!(
+            super::PROOF_RULES.starts_with(&format!("verify-{tag}/")),
+            "PROOF_RULES is {} and Cargo.toml pins v{tag}",
+            super::PROOF_RULES
+        );
+    }
 }

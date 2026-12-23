@@ -131,6 +131,12 @@ pub fn attestation_roots() -> TrustAnchorStore {
     }
 }
 
+/// How many roots a test has added ([`attestation_roots`]): part of what a
+/// kept reading of the bundles was read under.
+pub(crate) fn attestation_roots_set() -> usize {
+    test_attestation_roots().len()
+}
+
 /// **Test builds only.** Add a YubiKey PIV key-attestation root (DER) to
 /// [`attestation_roots`] for the rest of the process. Roots are only ever
 /// added, so a test never narrows another's. A test ceremony whose holders
@@ -969,6 +975,84 @@ where
 /// # Errors
 /// Directory read failures.
 pub async fn genesis_in_force<F>(dir: &F) -> Result<GenesisInForce, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    Ok((*genesis_in_force_shared(dir).await?).clone())
+}
+
+/// v63.4.0 -- one reading kept for one state of one store: the generation, how
+/// many test roots were set, and each held bundle's object id with whether it
+/// was held short of its count.
+struct KeptReading {
+    token: [u8; 16],
+    test_roots: usize,
+    bundles: Vec<(Digest32, bool)>,
+    reading: std::sync::Arc<GenesisInForce>,
+}
+
+/// The readings kept, newest first: a process has one store, a test several.
+static KEPT_READINGS: Mutex<Vec<KeptReading>> = Mutex::new(Vec::new());
+
+/// [`genesis_in_force`], shared. v63.4.0 -- while no statement of the store has
+/// changed the bundles and the rows they name are not read again. Whether a
+/// bundle is held short is kept beside the statements (the fold), so that is
+/// asked each time.
+///
+/// # Errors
+/// As [`genesis_in_force`].
+pub(crate) async fn genesis_in_force_shared<F>(
+    dir: &F,
+) -> Result<std::sync::Arc<GenesisInForce>, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let Some(generation) = dir.edition2_generation().await? else {
+        return Ok(std::sync::Arc::new(read_genesis_in_force(dir).await?));
+    };
+    let test_roots = attestation_roots_set();
+    let known = KEPT_READINGS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|k| k.token == generation.token && k.test_roots == test_roots)
+        .map(|k| (k.bundles.clone(), k.reading.clone()));
+    if let Some((bundles, reading)) = known {
+        let mut same = true;
+        for (oid, short) in &bundles {
+            same &= super::fold::why_held(dir, &RowId(*oid)).await?.is_some() == *short;
+        }
+        if same {
+            return Ok(reading);
+        }
+    }
+    // The bundles' states are taken before the reading, so a change between
+    // the two is seen by the next asker.
+    let mut bundles: BTreeMap<Digest32, bool> = BTreeMap::new();
+    for v in dir.edition2_objects(GENESIS_BUNDLE_TYP).await? {
+        if let Some((oid, _)) = cose_parts(&v).as_ref().and_then(voice_of) {
+            if let std::collections::btree_map::Entry::Vacant(e) = bundles.entry(oid) {
+                e.insert(super::fold::why_held(dir, &RowId(oid)).await?.is_some());
+            }
+        }
+    }
+    let reading = std::sync::Arc::new(read_genesis_in_force(dir).await?);
+    let mut kept = KEPT_READINGS.lock().unwrap_or_else(PoisonError::into_inner);
+    kept.retain(|k| k.token != generation.token);
+    kept.insert(
+        0,
+        KeptReading {
+            token: generation.token,
+            test_roots,
+            bundles: bundles.into_iter().collect(),
+            reading: reading.clone(),
+        },
+    );
+    kept.truncate(CACHE_LEN);
+    Ok(reading)
+}
+
+async fn read_genesis_in_force<F>(dir: &F) -> Result<GenesisInForce, Error>
 where
     F: FederationDirectory + ?Sized,
 {
@@ -3495,21 +3579,46 @@ pub async fn held_successors<F>(dir: &F) -> Result<Vec<HeldSuccessor>, Error>
 where
     F: FederationDirectory + ?Sized,
 {
+    Ok(held_successor_voices(dir)
+        .await?
+        .into_iter()
+        .map(|(h, _)| h)
+        .collect())
+}
+
+/// v63.4.0 -- [`held_successors`], each with the statements of the voices
+/// kept for it, by statement id: what a node hands on as pending
+/// (`ask::accord::accord_set`; CC 2.6.1.11 with 3.3.4). Each kept voice was
+/// checked at the door against the keys its predecessor seats.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn held_successor_voices<F>(
+    dir: &F,
+) -> Result<Vec<(HeldSuccessor, Vec<Vec<u8>>)>, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
     let (_, short) = held_voices(dir).await?;
     if short.is_empty() {
         return Ok(Vec::new());
     }
     let in_force = genesis_in_force(dir).await?;
-    let mut by_object: BTreeMap<Digest32, Vec<CoseParts>> = BTreeMap::new();
-    for v in &short {
-        if let Some(p) = cose_parts(v) {
+    let mut by_object: BTreeMap<Digest32, Vec<(CoseParts, Vec<u8>)>> = BTreeMap::new();
+    for v in short {
+        if let Some(p) = cose_parts(&v) {
             if let Some((oid, Some(_))) = voice_of(&p) {
-                by_object.entry(oid).or_default().push(p);
+                by_object.entry(oid).or_default().push((p, v));
             }
         }
     }
     let mut out = Vec::new();
-    for (oid, voices) in by_object {
+    for (oid, mut held) in by_object {
+        // One order whatever the directory: both backends already read a
+        // type's objects in statement-id order, and the trait states none
+        // (a proxy or a double may answer in its own).
+        held.sort_by_key(|(p, _)| statement_id(&p.protected_raw, &p.payload_raw));
+        let (voices, statements): (Vec<CoseParts>, Vec<Vec<u8>>) = held.into_iter().unzip();
         let Some(first) = voices.first() else {
             continue;
         };
@@ -3563,20 +3672,23 @@ where
                     .map(str::to_owned)
             })
             .collect();
-        out.push(HeldSuccessor {
-            object: RowId(oid),
-            version: first
-                .payload
-                .get_text("version")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-            prev: RowId(prev),
-            payload: first.payload_raw.clone(),
-            voices_held: signers.into_iter().collect(),
-            voices_needed: needed,
-        });
+        out.push((
+            HeldSuccessor {
+                object: RowId(oid),
+                version: first
+                    .payload
+                    .get_text("version")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                prev: RowId(prev),
+                payload: first.payload_raw.clone(),
+                voices_held: signers.into_iter().collect(),
+                voices_needed: needed,
+            },
+            statements,
+        ));
     }
-    out.sort_by_key(|h| (h.version, h.object));
+    out.sort_by_key(|(h, _)| (h.version, h.object));
     Ok(out)
 }
 

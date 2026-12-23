@@ -1416,6 +1416,9 @@ impl super::k5::seat::SeatRow for PRow {
     fn trusted_through(&self) -> &[Id] {
         &self.seat.trusted_through
     }
+    fn content_flag(&self) -> bool {
+        self.is_content_flag()
+    }
     fn seat_kind(&self) -> SeatKind {
         self.seat.kind
     }

@@ -116,7 +116,24 @@ A_SHA="$(sha "$WORK/a/$W")"
 echo "bits_changed.sh witnesses"
 # (a) one correct wheel
 reg_clear
-expect "a: correct, no prev row (404)"   0 'first release on this target' -- "$GATE" --prev "$PREV" "$V" "$T" "$WORK/a"
+# v63.4.0 -- a 404 for the previous release compares nothing, and says so: a
+# `warn  3` line, no `ok    3`, and the last line is not `BITS CHANGED ok`.
+expect "a: no prev row (404) warns"      0 '^warn  3  no registered row .* NOTHING COMPARED' -- "$GATE" --prev "$PREV" "$V" "$T" "$WORK/a"
+expect "a: no prev row ends NOT COMPARED" 0 "^BITS NOT COMPARED with $PREV: $V $T $W" -- "$GATE" --prev "$PREV" "$V" "$T" "$WORK/a"
+# The output is captured first: under `pipefail`, a grep that stops at its
+# first match would fail the pipeline and turn either answer around.
+n=$((n + 1)); out404="$("$GATE" --prev "$PREV" "$V" "$T" "$WORK/a" 2>&1)"
+if grep -qE '^ok    3|^BITS CHANGED ok' <<<"$out404"; then
+  echo "  FAIL  a: no prev row (404) still reads as a pass on check 3"; fails=$((fails + 1))
+else
+  echo "  ok    a: no prev row prints no 'ok    3' and no 'BITS CHANGED ok'"
+fi
+n=$((n + 1)); out404="$(GITHUB_ACTIONS=true "$GATE" --prev "$PREV" "$V" "$T" "$WORK/a" 2>&1)"
+if grep -q '^::warning title=bits_changed check 3::' <<<"$out404"; then
+  echo "  ok    a: no prev row annotates the run under GitHub Actions"
+else
+  echo "  FAIL  a: no prev row gives no ::warning:: under GitHub Actions"; fails=$((fails + 1))
+fi
 reg_row "$PREV" "$T" "$(printf '0%.0s' $(seq 64))"
 expect "a: correct, prev row differs"    0 "^BITS CHANGED ok $V $T $W"     -- "$GATE" --prev "$PREV" "$V" "$T" "$WORK/a"
 expect "a: wheel given as a file"        0 "^BITS CHANGED ok"              -- "$GATE" --prev "$PREV" "$V" "$T" "$WORK/a/$W"

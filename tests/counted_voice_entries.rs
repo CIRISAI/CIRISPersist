@@ -17,9 +17,9 @@ use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     accept_invitation, counted_removal, counted_widening, counted_withdraw, dissolve_room,
     duty_conferral, evict_device, found_room, further_voice, key_record, occurrence,
-    propose_member, roster_version, BindingScope, Change, DutyConferral, Eviction, Founder,
+    propose_member, resign, roster_version, BindingScope, Change, DutyConferral, Eviction, Founder,
     Founding, GrantPlacement, GroupKind, KeyRecord, Occurrence, OccurrenceKind, Pen, Proposal,
-    RecordChange, RoomKeyFacts, RoomVoice, RosterMember, VoiceEntries,
+    RecordChange, ResignRefs, RoomKeyFacts, RoomVoice, RosterMember, VoiceEntries,
 };
 use ciris_persist::ask::seats::{
     concluded_room, counted_cites, group_id32, pending_of, restart_pending, roster_heads, AskError,
@@ -1179,6 +1179,717 @@ async fn widening_names_entries_and_the_second_device_decides(dsn: &str) {
     );
 }
 
+/// A member invited into `group` over `head`, as far as the counted
+/// widening: A proposes, the joiner accepts, and A drafts the widening naming
+/// `entries`. The proposal and the acceptance are put; the widening's draft
+/// is returned for the caller to sign and put.
+#[allow(clippy::too_many_arguments)]
+async fn invited(
+    store: &Engine,
+    a: &Person,
+    joiner: &Person,
+    group: &str,
+    head: &RowId,
+    voices: (RoomVoice<'_>, RoomVoice<'_>),
+    entries: VoiceEntries<'_>,
+    at: u64,
+) -> Draft {
+    let (voice_a, voice_joiner) = voices;
+    let prop = propose_member(
+        &a.pen,
+        &joiner.pen.iss,
+        &Proposal {
+            voice_entries: VoiceEntries::NoneCited,
+            kind: GroupKind::Community,
+            group,
+            head: &head.0,
+            role: None,
+            asserted_at_ms: at,
+            expires_at_ms: 9_000_000,
+            voice: voice_a,
+        },
+    )
+    .expect("proposal");
+    let prop_row = put(store, &sign(a, &prop).await, "the proposal").await;
+    let acc = accept_invitation(
+        &joiner.pen,
+        GroupKind::Community,
+        group,
+        &prop_row.0,
+        None,
+        &voice_joiner,
+        at + 10,
+    )
+    .expect("acceptance");
+    let acc_row = put(store, &sign(joiner, &acc).await, "the acceptance").await;
+    counted_widening(
+        &a.pen,
+        &Change {
+            voice_entries: entries,
+            kind: GroupKind::Community,
+            group,
+            member: &joiner.pen.iss,
+            head: &head.0,
+            effective_at_ms: at + 20,
+            asserted_at_ms: at + 20,
+            voice: voice_a,
+        },
+        &acc_row.0,
+        None,
+        at + 20,
+    )
+    .expect("widening")
+}
+
+fn ids(rows: &[RowId]) -> Vec<[u8; 32]> {
+    rows.iter().map(|r| r.0).collect()
+}
+
+/// CC 3.3.4: "A counted widening, removal or roster version names in
+/// `refs.also.cites` every resignation its signers hold. From that row on,
+/// the resigner is out of the members that are counted."
+///
+/// A community of two that lists its persons directly, A and B. Before
+/// anyone leaves, `counted_cites` answers nothing. B resigns: the roster is A
+/// alone, and `counted_cites` over the room's head answers the resignation.
+/// A invites D and D accepts.
+///
+/// - `named: false`: A's widening names no resignation, so it is counted
+///   over A and B. One voice of two does not conclude it: D is not seated
+///   and the widening is listed as pending.
+/// - `named: true`: the widening names what `counted_cites` answered, so it
+///   is counted over A alone. A's voice concludes it and D is seated. Over
+///   the new head `counted_cites` answers nothing: that head has the
+///   resignation in its past, so it is named once.
+async fn pair_of_persons(dsn: &str, named: bool) {
+    let (a, b, d) = (person(dsn).await, person(dsn).await, person(dsn).await);
+    let stranger = person(dsn).await;
+    let store = &a.engine;
+    for p in [&a, &b, &d, &stranger] {
+        put(store, &p.record, "step 1: the records").await;
+    }
+    let founders = [
+        Founder {
+            key: a.pen.iss.clone(),
+            role: Some("founder".into()),
+        },
+        Founder {
+            key: b.pen.iss.clone(),
+            role: None,
+        },
+    ];
+    let f = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "pair",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &fresh(),
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found_room");
+    let fa = sign(&a, &f.draft).await;
+    let fb = sign(&b, &further_voice(&fa, &b.pen).expect("voice")).await;
+    let head = put(store, &fa, "step 2: the founding").await;
+    put(store, &fb, "step 2: the founding, B's voice").await;
+    let group = f.group.clone();
+    let gid = group_id32(&group).unwrap();
+    let dir = store.federation_directory();
+    let both: BTreeSet<String> = [a.pen.iss.clone(), b.pen.iss.clone()].into();
+    assert_eq!(roster_of(store, &group).await.expect("roster"), both);
+    let got = counted_cites(dir.as_ref(), &gid, &[head])
+        .await
+        .expect("step 3: read");
+    assert!(
+        got.cites.is_empty() && got.left_out.is_empty(),
+        "nobody has resigned: {got:?}"
+    );
+
+    // A resignation signed by someone who has no seat in the room ends no
+    // stay. It is held, and no counted row names it, here or below.
+    let voice = store
+        .mls_signer_voice(&stranger.pen.iss)
+        .await
+        .expect("voice read")
+        .expect("a person's key has a voice head");
+    let stray = resign(
+        &stranger.pen,
+        GroupKind::Community,
+        &group,
+        &ResignRefs::PublicRoom {
+            head: &head.0,
+            voice: &voice.head,
+            voice_cites: &voice.cites,
+            trusted_through: &[],
+        },
+        None,
+        1_900,
+    )
+    .expect("a stranger's resignation");
+    let stray = put(
+        store,
+        &sign(&stranger, &stray).await,
+        "step 3: a stranger's resignation",
+    )
+    .await;
+    assert_eq!(roster_of(store, &group).await.expect("roster"), both);
+    let got = counted_cites(dir.as_ref(), &gid, &[head])
+        .await
+        .expect("step 3: read");
+    assert!(
+        got.cites.is_empty() && got.left_out.is_empty(),
+        "a resignation that ends no stay is not named: {got:?}"
+    );
+
+    // B resigns.
+    let voice = store
+        .mls_signer_voice(&b.pen.iss)
+        .await
+        .expect("voice read")
+        .expect("a person's key has a voice head");
+    let leave = resign(
+        &b.pen,
+        GroupKind::Community,
+        &group,
+        &ResignRefs::PublicRoom {
+            head: &head.0,
+            voice: &voice.head,
+            voice_cites: &voice.cites,
+            trusted_through: &[],
+        },
+        None,
+        2_000,
+    )
+    .expect("resignation");
+    let left = put(store, &sign(&b, &leave).await, "step 4: the resignation").await;
+    let alone: BTreeSet<String> = [a.pen.iss.clone()].into();
+    assert_eq!(
+        roster_of(store, &group).await.expect("roster"),
+        alone,
+        "B has left the roster"
+    );
+    let got = counted_cites(dir.as_ref(), &gid, &[head])
+        .await
+        .expect("step 5: read");
+    assert_eq!(
+        got.cites,
+        vec![left],
+        "the next counted row names B's resignation, and not the stranger's ({stray:?})"
+    );
+    assert!(got.left_out.is_empty(), "{got:?}");
+
+    let cited = ids(&got.cites);
+    let entries = if named {
+        VoiceEntries::Cite(&cited)
+    } else {
+        VoiceEntries::NoneCited
+    };
+    let public = (RoomVoice::Public, RoomVoice::Public);
+    let wid = invited(store, &a, &d, &group, &head, public, entries, 2_100).await;
+    assert_eq!(
+        names_all(&wid.payload, &cited),
+        named,
+        "the widening names the resignation exactly where it was given it"
+    );
+    let wid_row = put(store, &sign(&a, &wid).await, "step 6: the widening").await;
+    let roster = roster_of(store, &group).await.expect("roster");
+    let pending: Vec<RowId> = pending_of(dir.as_ref(), &gid)
+        .await
+        .expect("pending")
+        .into_iter()
+        .map(|p| p.row)
+        .collect();
+    if !named {
+        assert_eq!(
+            roster, alone,
+            "counted over A and B, one voice of two seats nobody"
+        );
+        assert_eq!(pending, vec![wid_row], "and the widening is pending");
+        return;
+    }
+    let seated: BTreeSet<String> = [a.pen.iss.clone(), d.pen.iss.clone()].into();
+    assert_eq!(
+        roster, seated,
+        "counted over A alone, A's voice seats the new member"
+    );
+    assert!(pending.is_empty(), "nothing is pending: {pending:?}");
+    let heads = roster_heads(dir.as_ref(), &gid).await.expect("heads").heads;
+    assert_eq!(heads, vec![wid_row], "the widening is the room's head");
+    let got = counted_cites(dir.as_ref(), &gid, &heads)
+        .await
+        .expect("step 7: read");
+    assert!(
+        got.cites.is_empty() && got.left_out.is_empty(),
+        "the head has the resignation in its past: {got:?}"
+    );
+}
+
+/// v63.4.0 (CC 4.5.13): the moderator's withhold in a PRIVATE room, where the
+/// members are room keys. A holds `moderate`; its flag hides B's message. The
+/// reader asked about is the ROOM KEY: B's own consent, signed by its room
+/// key, opens the item for that key at once. Asked with the person B is, the
+/// item stays hidden: no row of the room says who a room key belongs to.
+async fn a_private_rooms_reader_is_its_room_key(dsn: &str) {
+    use ciris_persist::ask::moderation::{
+        content_class_flag, items_view, view_consent, Flag, PageItem, RoomAct,
+    };
+    use ciris_persist::ask::produce::{content_row, ContentFacts};
+    use ciris_verify_core::cde::Value;
+    let (a, b) = (person(dsn).await, person(dsn).await);
+    let (pa, pb) = (person(dsn).await, person(dsn).await);
+    let store = &a.engine;
+    for p in [&pa, &pb] {
+        put(store, &p.record, "the persons' records").await;
+    }
+    let nonce: [u8; 32] = sha2::Sha256::digest(fresh()).into();
+    let group = ciris_persist::federation::edition2::group_id::derive_group_id(
+        "community",
+        &[a.pen.iss.as_str()],
+        1000,
+        &nonce,
+    );
+    let (rec_a, head_a) = room_key(&a, &group, &pa.pen.iss, 5, 900, None).await;
+    let (rec_b, head_b) = room_key(&b, &group, &pb.pen.iss, 6, 1100, None).await;
+    put(store, &rec_a, "A's room key").await;
+    put(store, &rec_b, "B's room key").await;
+    let founders = [Founder {
+        key: a.pen.iss.clone(),
+        role: Some("founder".into()),
+    }];
+    let holders: [&str; 1] = [a.pen.iss.as_str()];
+    let duties: [(&str, &[&str]); 1] = [("moderate", &holders)];
+    let f = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "chat",
+            founders: &founders,
+            duty_holders: &duties,
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &nonce,
+            membership: Some("private"),
+            cites: &[head_a.0],
+            voice: Some(&head_a.0),
+        },
+    )
+    .expect("private found_room");
+    let founding = put(store, &sign(&a, &f.draft).await, "the founding").await;
+    let gid = group_id32(&group).unwrap();
+    let dir = store.federation_directory();
+    let (voice_a, voice_b) = (RoomVoice::Private(&head_a.0), RoomVoice::Private(&head_b.0));
+    let wid = invited(
+        store,
+        &a,
+        &b,
+        &group,
+        &founding,
+        (voice_a, voice_b),
+        VoiceEntries::NoneCited,
+        1_200,
+    )
+    .await;
+    let head = put(store, &sign(&a, &wid).await, "B joins").await;
+    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let msg = content_row(
+        &b.pen,
+        "chat:message:v1",
+        &body,
+        &ContentFacts {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: voice_b,
+            asserted_at_ms: 1_500,
+        },
+    )
+    .expect("message")
+    .draft;
+    let item = put(store, &sign(&b, &msg).await, "B's message").await;
+    let act = |voice, at| RoomAct {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        voice,
+        asserted_at_ms: at,
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    let see = |who: String| {
+        let dir = dir.clone();
+        async move {
+            items_view(dir.as_ref(), &gid, &[item], &who, now)
+                .await
+                .expect("the page")
+                .remove(0)
+                .1
+        }
+    };
+    assert_eq!(see(b.pen.iss.clone()).await, PageItem::Shown);
+    let flag = content_class_flag(
+        &a.pen,
+        &act(voice_a, 1_600),
+        &Flag {
+            item: &item.0,
+            author: &b.pen.iss,
+            class: "infohazard",
+        },
+    )
+    .expect("flag");
+    let flag = put(store, &sign(&a, &flag).await, "A's flag").await;
+    let hidden = see(b.pen.iss.clone()).await;
+    assert!(
+        matches!(&hidden, PageItem::Held { flags, .. } if flags.len() == 1 && flags[0].id == flag),
+        "hidden from B's room key, and not undecided: {hidden:?}"
+    );
+    let consent = view_consent(&b.pen, &act(voice_b, 1_700), "infohazard", &item.0).expect("draft");
+    put(store, &sign(&b, &consent).await, "B's own consent").await;
+    assert_eq!(
+        see(b.pen.iss.clone()).await,
+        PageItem::ShownByChoice {
+            classes: vec!["infohazard".into()]
+        }
+    );
+    assert_eq!(see(a.pen.iss.clone()).await, hidden, "B's choice is B's");
+    assert_eq!(see(pb.pen.iss.clone()).await, hidden, "the person's key");
+}
+
+/// CC 3.3.4, the old-shape re-admission: a member resigned, and was brought
+/// back by a widening that did not name the resignation (what a producer
+/// drafted before `counted_cites` named resignations).
+///
+/// A community of A, B and C that lists its persons directly. C resigns; A
+/// and B, two voices of three, widen C back naming no resignation. The next
+/// counted row, D's widening, names the resignation, and C is not on the
+/// roster from it on: no row says C's seat came after the resignation. A
+/// fresh re-admission, over the head that has the resignation in its past,
+/// seats C again, and a later `counted_cites` names nothing.
+async fn an_old_shape_re_admission_is_counted_out_and_a_fresh_one_stands(dsn: &str) {
+    let (a, b) = (person(dsn).await, person(dsn).await);
+    let (c, d) = (person(dsn).await, person(dsn).await);
+    let store = &a.engine;
+    for p in [&a, &b, &c, &d] {
+        put(store, &p.record, "the records").await;
+    }
+    let founders: Vec<Founder> = [&a, &b, &c]
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Founder {
+            key: p.pen.iss.clone(),
+            role: (i == 0).then(|| "founder".into()),
+        })
+        .collect();
+    let f = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "three",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &fresh(),
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found_room");
+    let fa = sign(&a, &f.draft).await;
+    let head = put(store, &fa, "the founding").await;
+    for p in [&b, &c] {
+        let v = sign(p, &further_voice(&fa, &p.pen).expect("voice")).await;
+        put(store, &v, "the founding, a further voice").await;
+    }
+    let group = f.group.clone();
+    let gid = group_id32(&group).unwrap();
+    let dir = store.federation_directory();
+    let keys =
+        |ps: &[&Person]| -> BTreeSet<String> { ps.iter().map(|p| p.pen.iss.clone()).collect() };
+    let public = || (RoomVoice::Public, RoomVoice::Public);
+    assert_eq!(
+        roster_of(store, &group).await.expect("roster"),
+        keys(&[&a, &b, &c])
+    );
+
+    let voice = store
+        .mls_signer_voice(&c.pen.iss)
+        .await
+        .expect("voice read")
+        .expect("a person's key has a voice head");
+    let leave = resign(
+        &c.pen,
+        GroupKind::Community,
+        &group,
+        &ResignRefs::PublicRoom {
+            head: &head.0,
+            voice: &voice.head,
+            voice_cites: &voice.cites,
+            trusted_through: &[],
+        },
+        None,
+        2_000,
+    )
+    .expect("resignation");
+    let left = put(store, &sign(&c, &leave).await, "the resignation").await;
+    assert_eq!(
+        roster_of(store, &group).await.expect("roster"),
+        keys(&[&a, &b])
+    );
+
+    // The old shape: C is widened back and the resignation is not named.
+    let old = invited(
+        store,
+        &a,
+        &c,
+        &group,
+        &head,
+        public(),
+        VoiceEntries::NoneCited,
+        2_100,
+    )
+    .await;
+    let old_st = sign(&a, &old).await;
+    let old_row = put(store, &old_st, "the old-shape widening").await;
+    let v = sign(&b, &further_voice(&old_st, &b.pen).expect("voice")).await;
+    put(store, &v, "the old-shape widening, B's voice").await;
+    let heads = roster_heads(dir.as_ref(), &gid).await.expect("heads").heads;
+    assert_eq!(heads, vec![old_row], "two voices of three seat it");
+    let got = counted_cites(dir.as_ref(), &gid, &heads)
+        .await
+        .expect("read");
+    assert_eq!(
+        got.cites,
+        vec![left],
+        "the head does not have it in its past"
+    );
+
+    // The next counted row names it: C is counted out.
+    let cited = ids(&got.cites);
+    let wid = invited(
+        store,
+        &a,
+        &d,
+        &group,
+        &old_row,
+        public(),
+        VoiceEntries::Cite(&cited),
+        2_200,
+    )
+    .await;
+    let wid_st = sign(&a, &wid).await;
+    let wid_row = put(store, &wid_st, "D's widening").await;
+    let v = sign(&b, &further_voice(&wid_st, &b.pen).expect("voice")).await;
+    put(store, &v, "D's widening, B's voice").await;
+    assert_eq!(
+        roster_of(store, &group).await.expect("roster"),
+        keys(&[&a, &b, &d]),
+        "from the row that names the resignation on, C is out"
+    );
+
+    // The remedy: a fresh proposal, acceptance and widening over that head.
+    let again = invited(
+        store,
+        &a,
+        &c,
+        &group,
+        &wid_row,
+        public(),
+        VoiceEntries::NoneCited,
+        2_300,
+    )
+    .await;
+    let again_st = sign(&a, &again).await;
+    let again_row = put(store, &again_st, "the fresh re-admission").await;
+    let v = sign(&b, &further_voice(&again_st, &b.pen).expect("voice")).await;
+    put(store, &v, "the fresh re-admission, B's voice").await;
+    assert_eq!(
+        roster_of(store, &group).await.expect("roster"),
+        keys(&[&a, &b, &c, &d]),
+        "a re-admission with the resignation in its past stands"
+    );
+    let got = counted_cites(dir.as_ref(), &gid, &[again_row])
+        .await
+        .expect("read");
+    assert!(got.cites.is_empty() && got.left_out.is_empty(), "{got:?}");
+}
+
+async fn a_resignation_not_named_leaves_the_resigner_counted(dsn: &str) {
+    pair_of_persons(dsn, false).await;
+}
+
+async fn a_resignation_is_named_by_the_next_counted_row(dsn: &str) {
+    pair_of_persons(dsn, true).await;
+}
+
+/// The same in a PRIVATE room of two, where each member is a voice with a
+/// room key (CIRISServer's `one_side_of_a_pair_leaves_and_is_invited_back`):
+/// B resigns and is invited back under a new room key.
+///
+/// `counted_cites` answers the resignation beside the voices' key list
+/// entries. A's widening that names it is counted over A alone and seats B's
+/// new key; one that does not is counted over A and B's old key and seats
+/// nobody.
+async fn private_pair(dsn: &str, named: bool) {
+    let (a, b, b_again) = (person(dsn).await, person(dsn).await, person(dsn).await);
+    let (pa, pb) = (person(dsn).await, person(dsn).await);
+    let store = &a.engine;
+    for p in [&pa, &pb] {
+        put(store, &p.record, "step 1: the persons' records").await;
+    }
+    let nonce: [u8; 32] = sha2::Sha256::digest(fresh()).into();
+    let group = ciris_persist::federation::edition2::group_id::derive_group_id(
+        "community",
+        &[a.pen.iss.as_str()],
+        1000,
+        &nonce,
+    );
+    let (rec_a, head_a) = room_key(&a, &group, &pa.pen.iss, 5, 900, None).await;
+    let (rec_b, head_b) = room_key(&b, &group, &pb.pen.iss, 6, 1100, None).await;
+    put(store, &rec_a, "step 2: A's room key").await;
+    put(store, &rec_b, "step 2: B's room key").await;
+    let founders = [Founder {
+        key: a.pen.iss.clone(),
+        role: Some("founder".into()),
+    }];
+    let holders: [&str; 1] = [a.pen.iss.as_str()];
+    let duties: [(&str, &[&str]); 1] = [("founding", &holders)];
+    let f = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "chat",
+            founders: &founders,
+            duty_holders: &duties,
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &nonce,
+            membership: Some("private"),
+            cites: &[head_a.0],
+            voice: Some(&head_a.0),
+        },
+    )
+    .expect("private found_room");
+    let founding = put(store, &sign(&a, &f.draft).await, "step 3: the founding").await;
+    let gid = group_id32(&group).unwrap();
+    let dir = store.federation_directory();
+    let voice_a = RoomVoice::Private(&head_a.0);
+    let first = invited(
+        store,
+        &a,
+        &b,
+        &group,
+        &founding,
+        (voice_a, RoomVoice::Private(&head_b.0)),
+        VoiceEntries::NoneCited,
+        1_200,
+    )
+    .await;
+    let head = put(store, &sign(&a, &first).await, "step 4: B joins").await;
+    let both: BTreeSet<String> = [a.pen.iss.clone(), b.pen.iss.clone()].into();
+    assert_eq!(roster_of(store, &group).await.expect("roster"), both);
+    let before = counted_cites(dir.as_ref(), &gid, &[head])
+        .await
+        .expect("step 5: read");
+    assert!(before.left_out.is_empty(), "{before:?}");
+
+    // B resigns, signed by its room key.
+    let leave = resign(
+        &b.pen,
+        GroupKind::Community,
+        &group,
+        &ResignRefs::PrivateRoom {
+            head: &head.0,
+            voice: &head_b.0,
+            trusted_through: &[],
+        },
+        None,
+        2_000,
+    )
+    .expect("resignation");
+    let left = put(store, &sign(&b, &leave).await, "step 6: the resignation").await;
+    let alone: BTreeSet<String> = [a.pen.iss.clone()].into();
+    assert_eq!(
+        roster_of(store, &group).await.expect("roster"),
+        alone,
+        "B has left the roster"
+    );
+    let got = counted_cites(dir.as_ref(), &gid, &[head])
+        .await
+        .expect("step 7: read");
+    assert!(
+        got.cites.contains(&left),
+        "the next counted row names the resignation: {got:?}"
+    );
+    let mut with_it = before.cites.clone();
+    with_it.push(left);
+    with_it.sort();
+    assert_eq!(
+        got.cites, with_it,
+        "beside the key list entries it named before"
+    );
+
+    // B is invited back under a new room key.
+    let (rec_again, head_again) = room_key(&b_again, &group, &pb.pen.iss, 7, 2_050, None).await;
+    put(store, &rec_again, "step 8: B's new room key").await;
+    let cited = ids(&got.cites);
+    let entries = if named {
+        VoiceEntries::Cite(&cited)
+    } else {
+        VoiceEntries::NoneCited
+    };
+    let wid = invited(
+        store,
+        &a,
+        &b_again,
+        &group,
+        &head,
+        (voice_a, RoomVoice::Private(&head_again.0)),
+        entries,
+        2_100,
+    )
+    .await;
+    let wid_row = put(store, &sign(&a, &wid).await, "step 9: the widening").await;
+    let roster = roster_of(store, &group).await.expect("roster");
+    if !named {
+        assert_eq!(
+            roster, alone,
+            "counted over A and B's old key, one voice of two seats nobody"
+        );
+        return;
+    }
+    let seated: BTreeSet<String> = [a.pen.iss.clone(), b_again.pen.iss.clone()].into();
+    assert_eq!(
+        roster, seated,
+        "counted over A alone, A's voice seats B's new key"
+    );
+    let heads = roster_heads(dir.as_ref(), &gid).await.expect("heads").heads;
+    assert_eq!(heads, vec![wid_row], "the widening is the room's head");
+    let got = counted_cites(dir.as_ref(), &gid, &heads)
+        .await
+        .expect("step 10: read");
+    assert!(
+        !got.cites.contains(&left),
+        "the head has the resignation in its past: {got:?}"
+    );
+}
+
+async fn a_private_pair_without_the_resignation_named(dsn: &str) {
+    private_pair(dsn, false).await;
+}
+
+async fn one_side_of_a_private_pair_leaves_and_is_invited_back(dsn: &str) {
+    private_pair(dsn, true).await;
+}
+
 /// A row of a member voice's key list whose own past is not held is left out
 /// of the answer and reported, not read and not lost.
 async fn left_out_is_reported(dsn: &str) {
@@ -1302,4 +2013,28 @@ both!(
 both!(
     a_key_list_row_with_an_unheld_past_is_left_out_and_reported,
     left_out_is_reported
+);
+both!(
+    resignation_not_named_resigner_counted,
+    a_resignation_not_named_leaves_the_resigner_counted
+);
+both!(
+    resignation_named_by_next_counted_row,
+    a_resignation_is_named_by_the_next_counted_row
+);
+both!(
+    private_pair_resignation_not_named,
+    a_private_pair_without_the_resignation_named
+);
+both!(
+    private_pair_leaves_and_is_invited_back,
+    one_side_of_a_private_pair_leaves_and_is_invited_back
+);
+both!(
+    old_shape_re_admission,
+    an_old_shape_re_admission_is_counted_out_and_a_fresh_one_stands
+);
+both!(
+    private_room_page_reader,
+    a_private_rooms_reader_is_its_room_key
 );

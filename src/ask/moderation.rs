@@ -1912,9 +1912,10 @@ where
     if !matches!(
         a.seat.kind,
         SeatKind::Quarantine | SeatKind::Slashing | SeatKind::TakedownNotice
-    ) {
+    ) && !a.is_content_flag()
+    {
         return Err(AskError::Undecided {
-            what: "the row asked about is not a duty holder's lone act (quarantine, slashing, takedown)",
+            what: "the row asked about is not a duty holder's lone act (quarantine, slashing, takedown, content flag)",
         });
     }
     let heads = a.seat.head.clone();
@@ -2124,6 +2125,199 @@ where
     Ok(ItemView { state, viewer })
 }
 
+/// A withhold that hides an item: the flag row, who signed it and its class.
+pub type Withhold = crate::present::k5::moderation::Flag<RowId, Key>;
+
+/// What a reader is shown of one item of a page ([`items_view`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageItem {
+    /// In plain view.
+    Shown,
+    /// Behind the interstitial, and the reader's own consent opens it.
+    ShownByChoice {
+        /// The classes the reader consented to.
+        classes: Vec<String>,
+    },
+    /// Hidden from this reader.
+    Held {
+        /// The withholds that stand, ascending by id. Empty where the item is
+        /// held for another reason: a withhold the members lifted, a vote
+        /// against it, or a report that closed undefended.
+        flags: Vec<Withhold>,
+        /// The classes a reader's own consent must answer to see it. Empty
+        /// where no consent opens it.
+        classes: Vec<String>,
+    },
+    /// It cannot be told yet: the rows waited on. Never shown as `Shown`.
+    Undecided {
+        /// The rows to fetch; the item itself where none is named.
+        rows: Vec<RowId>,
+    },
+}
+
+/// v63.4.0 (CC 4.5.13, "A moderator's withhold"; CIRISServer#911) -- **what
+/// `viewer` is shown of each item of a page of `room`**, in the order given.
+///
+/// A `content_class:{class}` flag whose signer holds `moderate` at the head it
+/// names hides the item from everyone at once (the Kernel's
+/// `moderation::item_state`). It ends by its signer's withdrawal. The members
+/// may lift it ([`act_standing`]); the item then stays behind the
+/// interstitial and is never plain again. A reader's own `view_consent` of
+/// every class asked opens it for that reader alone. A flag by a member with
+/// no such duty hides nothing by itself: it opens the members' window, whose
+/// outcome is read here too ([`members_report_removed`]).
+///
+/// An item no flag names costs one index look. One item that cannot be read
+/// is [`PageItem::Undecided`] and does not fail the page.
+///
+/// # Errors
+/// A storage failure.
+pub async fn items_view<D>(
+    dir: &D,
+    room: &GroupId32,
+    items: &[RowId],
+    viewer: &Key,
+    now_ms: i64,
+) -> Result<Vec<(RowId, PageItem)>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let scan = Scan::shared(dir).await?;
+    let fam = family_id(P_CONTENT_CLASS);
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let flagged = scan
+            .naming(item)
+            .into_iter()
+            .any(|i| scan.rows.get(&i).is_some_and(|r| r.family == fam));
+        let answer = if flagged {
+            match Box::pin(page_item(dir, room, item, viewer, now_ms)).await {
+                Ok(a) => a,
+                Err(e) if super::key_grants::is_storage_failure(&e) => return Err(e),
+                Err(AskError::Waiting {
+                    mut lacks,
+                    not_presentable,
+                }) => {
+                    lacks.extend(not_presentable.into_iter().map(|(i, _)| i));
+                    if lacks.is_empty() {
+                        lacks.push(*item);
+                    }
+                    PageItem::Undecided { rows: lacks }
+                }
+                Err(_) => PageItem::Undecided { rows: vec![*item] },
+            }
+        } else {
+            PageItem::Shown
+        };
+        out.push((*item, answer));
+    }
+    Ok(out)
+}
+
+async fn page_item<D>(
+    dir: &D,
+    room: &GroupId32,
+    item: &RowId,
+    viewer: &Key,
+    now_ms: i64,
+) -> Result<PageItem, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::present::k5::moderation::{item_held_for, item_state, Item};
+    let read = content_class_flags(dir, room, item).await?;
+    // The members' window over each report: a vote against gates the item; a
+    // report that closed undefended removed it, and no consent opens that.
+    let mut vote = Vote::None;
+    for f in read.flags.iter().filter(|f| f.class == "reported") {
+        if f.by_moderator {
+            continue;
+        }
+        let v = vote_of(dir, room, &f.flag).await?;
+        if !v.contested && v.vote == Vote::Against {
+            vote = Vote::Against;
+        }
+        if members_report_removed(dir, room, &f.flag, now_ms).await? == ReportState::Removed {
+            return Ok(PageItem::Held {
+                flags: Vec::new(),
+                classes: Vec::new(),
+            });
+        }
+    }
+    let mut seed: BTreeSet<RowId> = consent_seed(dir, item, viewer).await?.into_iter().collect();
+    let consents: Vec<RowId> = seed.iter().copied().collect();
+    for f in &read.flags {
+        seed.insert(f.flag);
+        seed.extend(f.retractions.iter().copied());
+    }
+    let cr = seats::concluded_room_with(dir, room, seed.into_iter().collect()).await?;
+    let pres = placed_beside(cr.presented(), item)?;
+    let ask = Viewing {
+        keys: cr.keys_of(),
+        pres: &pres,
+        seed: &consents,
+        item,
+        viewer,
+    };
+    let mut state =
+        ask.read(|c, spec, law, same| item_state(c, law, spec, same, item, None, vote, "reported"));
+    // The members' lift of a withhold: its window opens at the instant this
+    // node first held the flag, which the Kernel's row reading does not see.
+    let mut stands = Vec::new();
+    for f in state.flags {
+        if act_standing(dir, room, &f.id, now_ms).await?.standing != Standing::Lifted {
+            stands.push(f);
+        }
+    }
+    if stands.is_empty() && state.item == Item::Held {
+        state.item = Item::Gated;
+    }
+    state.flags = stands;
+    Ok(
+        match ask.read(|c, _, _, same| item_held_for(c, same, &state, viewer, item)) {
+            Viewer::Shown => PageItem::Shown,
+            Viewer::ShownByChoice => PageItem::ShownByChoice {
+                classes: state.needs,
+            },
+            Viewer::Held => PageItem::Held {
+                flags: state.flags,
+                classes: state.needs,
+            },
+        },
+    )
+}
+
+/// `presented` with each `view_consent` row marked by whether it is placed
+/// where `item` is.
+///
+/// # Errors
+/// [`AskError::Waiting`] naming `item` where it is not held in the room.
+fn placed_beside(presented: &seats::Presented, item: &RowId) -> Result<seats::Presented, AskError> {
+    let fam_consent = family_id(crate::present::moderation::P_VIEW_CONSENT);
+    let Some(item_row) = presented.rows().iter().find(|r| r.id == *item) else {
+        return Err(AskError::Waiting {
+            lacks: vec![*item],
+            not_presentable: Vec::new(),
+        });
+    };
+    let at = placement_of(item_row);
+    Ok(presented.mapped(|r| {
+        if r.family == fam_consent {
+            r.seat.view_placed = at.is_some() && placement_of(r) == at;
+        }
+    }))
+}
+
+/// The reading of one item for one viewer, and who is the same person in it.
+struct Viewing<'a> {
+    keys: &'a BTreeMap<Key, BTreeSet<Key>>,
+    pres: &'a seats::Presented,
+    /// The viewer's consent rows (the item among them is passed over).
+    seed: &'a [RowId],
+    item: &'a RowId,
+    viewer: &'a Key,
+}
+
 /// What the Kernel's `moderation::held_for` gives `viewer` of `item` in
 /// `state`. Only a `Gated` item is read against consents, so only then are
 /// the viewer's consents gathered (and only then can the view wait on the
@@ -2139,24 +2333,12 @@ async fn view_of<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let fam_consent = family_id(crate::present::moderation::P_VIEW_CONSENT);
     let mut seed = vec![*item];
     if state == ReportState::Gated {
         seed = consent_seed(dir, item, viewer).await?;
     }
     let cr = seats::concluded_room_with(dir, room, seed.clone()).await?;
-    let Some(item_row) = cr.presented().rows().iter().find(|r| r.id == *item) else {
-        return Err(AskError::Waiting {
-            lacks: vec![*item],
-            not_presentable: Vec::new(),
-        });
-    };
-    let at = placement_of(item_row);
-    let pres = cr.presented().mapped(|r| {
-        if r.family == fam_consent {
-            r.seat.view_placed = at.is_some() && placement_of(r) == at;
-        }
-    });
+    let pres = placed_beside(cr.presented(), item)?;
     for i in seed.iter().filter(|i| **i != *item) {
         if !cr.presented().rows().iter().any(|r| r.id == *i) {
             crate::ask::verdict_log::verdict(
@@ -2168,52 +2350,76 @@ where
             );
         }
     }
-    let keys = cr.keys_of().clone();
-    let law = pres.law();
-    Ok(pres.read(|c, spec| {
-        // The viewer and the signer of a consent are the same person when
-        // they are one seat's keys: a consent taken back on another device
-        // of the viewer is taken back.
-        let seat_of = |k: &Key| -> Key {
-            keys.iter()
-                .find(|(_, ks)| ks.contains(k))
-                .map_or_else(|| k.clone(), |(m, _)| m.clone())
-        };
-        // 63.1.0 (Kernel 0.7.6): a device is the viewer's for a row where it
-        // signed that row as the viewer (`seat::author_person_at` at the row),
-        // not only while it is live: what a device did before its own end or
-        // its removal stays the viewer's. A key read both ways over the seed
-        // is read by its live seat, as before.
-        let (mut spoke, mut not) = (BTreeSet::new(), BTreeSet::new());
-        for i in seed.iter().filter(|i| **i != *item) {
-            let Some(at) = c.g.idx(i).filter(|&at| c.concluded(at)) else {
-                continue;
-            };
-            let Some(k) = pres
-                .rows()
-                .iter()
-                .find(|r| r.id == *i)
-                .and_then(|r| r.voices.first())
-                .map(|v| v.key.clone())
-            else {
-                continue;
-            };
-            if kseat::author_person_at(c, at, law, spec, &k).as_ref() == Some(viewer) {
-                spoke.insert(k);
-            } else {
-                not.insert(k);
-            }
-        }
-        let viewers = |k: &Key| *k == *viewer || (spoke.contains(k) && !not.contains(k));
-        held_for(
-            c,
-            &|a: &Key, b: &Key| a == b || seat_of(a) == seat_of(b) || (viewers(a) && viewers(b)),
-            state,
-            viewer,
+    let ask = Viewing {
+        keys: cr.keys_of(),
+        pres: &pres,
+        seed: &seed,
+        item,
+        viewer,
+    };
+    Ok(ask.read(|c, _, _, same| held_for(c, same, state, viewer, item, class)))
+}
+
+impl Viewing<'_> {
+    /// `f` over the concluded rows, with the test of two keys being one
+    /// person's in this reading.
+    fn read<T>(
+        &self,
+        f: impl FnOnce(
+            &crate::present::k5::layers::Concluded<'_, PRow>,
+            &crate::present::seat::PersistCut<'_>,
+            &kseat::SeatLaw,
+            &dyn Fn(&Key, &Key) -> bool,
+        ) -> T,
+    ) -> T {
+        let Self {
+            keys,
+            pres,
+            seed,
             item,
-            class,
-        )
-    }))
+            viewer,
+        } = *self;
+        let law = pres.law();
+        pres.read(|c, spec| {
+            // The viewer and the signer of a consent are the same person when
+            // they are one seat's keys: a consent taken back on another device
+            // of the viewer is taken back.
+            let seat_of = |k: &Key| -> Key {
+                keys.iter()
+                    .find(|(_, ks)| ks.contains(k))
+                    .map_or_else(|| k.clone(), |(m, _)| m.clone())
+            };
+            // 63.1.0 (Kernel 0.7.6): a device is the viewer's for a row where it
+            // signed that row as the viewer (`seat::author_person_at` at the row),
+            // not only while it is live: what a device did before its own end or
+            // its removal stays the viewer's. A key read both ways over the seed
+            // is read by its live seat, as before.
+            let (mut spoke, mut not) = (BTreeSet::new(), BTreeSet::new());
+            for i in seed.iter().filter(|i| **i != *item) {
+                let Some(at) = c.g.idx(i).filter(|&at| c.concluded(at)) else {
+                    continue;
+                };
+                let Some(k) = pres
+                    .rows()
+                    .iter()
+                    .find(|r| r.id == *i)
+                    .and_then(|r| r.voices.first())
+                    .map(|v| v.key.clone())
+                else {
+                    continue;
+                };
+                if kseat::author_person_at(c, at, law, spec, &k).as_ref() == Some(viewer) {
+                    spoke.insert(k);
+                } else {
+                    not.insert(k);
+                }
+            }
+            let viewers = |k: &Key| *k == *viewer || (spoke.contains(k) && !not.contains(k));
+            f(c, spec, law, &|a: &Key, b: &Key| {
+                a == b || seat_of(a) == seat_of(b) || (viewers(a) && viewers(b))
+            })
+        })
+    }
 }
 
 /// The item and the viewer's own consents naming it, with the viewer's rows

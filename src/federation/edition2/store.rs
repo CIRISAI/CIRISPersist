@@ -141,6 +141,8 @@ pub fn mint_address(community: &str, minter: &str, epoch: u64) -> String {
 /// any other row, and for a file or trace row whose member is not of that
 /// form (such a row is no file the blob plane reads, `ask::blobs::file_row_of`).
 /// v62.3.0: an epoch key grant's mint ([`mint_address`]).
+/// v63.4.0: a build manifest row's and a file-tree manifest row's
+/// `manifest_hash` (CC 3.1.2.1), as `sha256:` and 64 lowercase hex.
 /// Decides nothing: the address reads decode every row they are handed.
 #[must_use]
 pub fn address_of(row: &AdmittedRow) -> Option<String> {
@@ -177,6 +179,24 @@ pub fn address_of(row: &AdmittedRow) -> Option<String> {
     {
         let d = crate::present::blob::one_digest(row.payload.get_text("evidence_refs")?)?;
         return Some(format!("sha256:{}", hex::encode(d)));
+    }
+    // v63.4.0 (CIRISServer#1074) -- a build manifest row and a file-tree
+    // manifest row name their blob by digest (`build.manifest_hash`,
+    // `tree.manifest_hash`, CC 3.1.2.1), never in the row. Stored under it, the
+    // blob gates find the rows naming a digest by one read. A row stored
+    // before this has no address and stays a candidate of every address read
+    // of its family.
+    static MANIFEST_FAMILIES: std::sync::OnceLock<[(String, &str); 2]> = std::sync::OnceLock::new();
+    let manifests = MANIFEST_FAMILIES.get_or_init(|| {
+        let id = ciris_verify_core::namespace_match::family_id;
+        [
+            (id(crate::ask::builds::BUILD_MANIFEST_FAMILY), "build"),
+            (id(crate::ask::file_trees::FILE_MANIFEST_FAMILY), "tree"),
+        ]
+    });
+    if let Some((_, descriptor)) = manifests.iter().find(|(f, _)| *f == row.family) {
+        return crate::ask::builds::manifest_hash_of(&row.payload, descriptor)
+            .map(|d| format!("sha256:{}", hex::encode(d)));
     }
     // An epoch key grant: its mint.
     let text = |m: &str| row.payload.get_text(m).and_then(Value::as_text);
@@ -360,7 +380,7 @@ pub fn put_row_sqlite(
     // fault (`receipts::held_bytes`).
     let held = super::receipts::held_bytes(&row.bytes);
     let (placement, recipient) = placement_of(row);
-    let address = address_of(row);
+    let address = stored_address(row);
     // v62.7.0 (V309) — the columns the seat's lookups select on.
     let cols = super::index_reads::scan_columns_of(row);
     let n = tx
@@ -743,15 +763,22 @@ pub const ROWS_OF_FAMILY_POSTGRES: &str = "SELECT DISTINCT row_id FROM \
 
 /// The statement [`rows_at_address_sqlite`] runs: the rows of the family at
 /// the address, and the family's rows of unknown address (V306).
-pub const ROWS_AT_ADDRESS_SQLITE: &str = "SELECT row_id FROM ceg_statements \
-     INDEXED BY ceg_statements_address_row WHERE address = ?2 AND family = ?1 \
-     UNION SELECT row_id FROM ceg_statements INDEXED BY ceg_statements_unaddressed \
-     WHERE family = ?1 AND address IS NULL ORDER BY row_id";
+pub const ROWS_AT_ADDRESS_SQLITE: &str = "SELECT DISTINCT row_id FROM ceg_statements \
+     INDEXED BY ceg_statements_address_row WHERE address = ?2 AND family = ?1 ORDER BY row_id";
 
 /// The statement [`rows_at_address_postgres`] runs.
-pub const ROWS_AT_ADDRESS_POSTGRES: &str = "SELECT row_id FROM cirislens.ceg_statements \
-     WHERE address = $2 AND family = $1 UNION SELECT row_id FROM \
-     cirislens.ceg_statements WHERE family = $1 AND address IS NULL ORDER BY row_id";
+pub const ROWS_AT_ADDRESS_POSTGRES: &str = "SELECT DISTINCT row_id FROM \
+     cirislens.ceg_statements WHERE address = $2 AND family = $1 ORDER BY row_id";
+
+/// v63.4.0 — the address column of a row that has none: no address read asks
+/// for it. `NULL` was read as "not known", and every such row of a family was
+/// a candidate of every address read of it.
+pub const NO_ADDRESS: &str = "none";
+
+/// [`address_of`], or [`NO_ADDRESS`].
+pub(crate) fn stored_address(row: &AdmittedRow) -> String {
+    address_of(row).unwrap_or_else(|| NO_ADDRESS.to_owned())
+}
 
 /// v62.5.0 (V307), v62.5.1 (V308) — the store's generation: a random token
 /// that changes with every change to `ceg_statements`, and the count of those
@@ -1159,7 +1186,7 @@ where
     // fault (`receipts::held_bytes`).
     let held = super::receipts::held_bytes(&row.bytes);
     let (placement, recipient) = placement_of(row);
-    let address = address_of(row);
+    let address = stored_address(row);
     // v62.7.0 (V309) — the columns the seat's lookups select on.
     let cols = super::index_reads::scan_columns_of(row);
     let n = client
@@ -1474,7 +1501,10 @@ pub fn objects_of_sqlite(
 ) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
     let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
     let mut st = conn
-        .prepare_cached("SELECT bytes FROM ceg_statements WHERE typ = ?1 ORDER BY statement_id")
+        .prepare_cached(
+            "SELECT bytes FROM ceg_statements INDEXED BY ceg_statements_typ WHERE typ = ?1 \
+             ORDER BY statement_id",
+        )
         .map_err(be)?;
     let rows = st
         .query_map(rusqlite::params![typ], |r| r.get::<_, Vec<u8>>(0))

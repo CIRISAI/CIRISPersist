@@ -44,6 +44,28 @@
 //! everything after it are named in `not_included`, in order (`not_included_count`
 //! is its length), and `truncated` is set. Because the order is rank first,
 //! rank 0 is never dropped in favour of rank 1.
+//!
+//! PENDING (v63.4.0; CC 2.6.1.11 with 3.3.4). A later bundle held short of
+//! its count places and counts nothing, and a node may hand it to anyone as
+//! pending, so a holder on any node can add a voice. Each one is listed in
+//! `AccordSet::pending` with every voice this node keeps for it, apart from
+//! `items`: a reader of `items` alone sees what it saw before. The bundles
+//! are those of `genesis::held_successors` (every predecessor counts here),
+//! by version then object id. They come AFTER everything that counts: where
+//! the counted set was truncated none is included; otherwise the bounds left
+//! over by `items` are theirs, each bundle whole or not at all, in order. One
+//! that does not fit is named in `pending_not_included` and the next is tried
+//! (no pending bundle depends on another: every predecessor of each counts).
+//! `truncated` and `not_included` speak of `items` alone.
+//!
+//! This read serves NO row because a pending bundle cites it. A row a counted
+//! bundle cites is at the commons; a bundle that does not count places
+//! nothing there, so each such row goes to a peer by its own audience
+//! (`ask::audience::may_receive`). The rows a pending bundle cites that
+//! `items` does not carry are named in `PendingBundle::cites_beyond_items`,
+//! held here or not: a receiver keeps the bundle only where it holds them or
+//! the offer carries them, and the door does not keep the named rows of a
+//! bundle held short.
 
 use crate::ask::root::{counted_bundles, held_object};
 use crate::ask::rows::{self, Loaded};
@@ -111,6 +133,23 @@ pub struct NotIncluded {
     pub kind: AccordKind,
 }
 
+/// v63.4.0 -- one later trust-root bundle held short of its count, as a node
+/// hands it on: pending (CC 2.6.1.11 with 3.3.4). It places and counts
+/// nothing until its count is met.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingBundle {
+    /// The bundle's object id.
+    pub object: RowId,
+    /// Every voice of it this node keeps, by statement id. Each was checked
+    /// at the door against the keys its predecessor seats; a voice of any
+    /// other key is not kept.
+    pub statements: Vec<Vec<u8>>,
+    /// The rows it cites (`refs.also.cites`) that [`AccordSet::items`] does
+    /// not carry, held here or not, by row id. This read serves none of them
+    /// (see the module doc, PENDING).
+    pub cites_beyond_items: Vec<RowId>,
+}
+
 /// The accord set.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AccordSet {
@@ -133,6 +172,14 @@ pub struct AccordSet {
     /// A row a held bundle cites that is not held, or held and not yet
     /// presentable: the receiver may hold it.
     pub lacks: Vec<RowId>,
+    /// v63.4.0 -- the later bundles held short of their count, each with the
+    /// voices kept for it, by version then object id (see the module doc,
+    /// PENDING). Each is also named in `uncounted`. Empty where the bounds
+    /// were spent on `items`.
+    pub pending: Vec<PendingBundle>,
+    /// v63.4.0 -- the pending bundles that did not fit the bounds (every one
+    /// where `truncated` is set), in order, by object id.
+    pub pending_not_included: Vec<RowId>,
 }
 
 /// Why the set could not be read.
@@ -458,6 +505,38 @@ where
         out.items.extend(g.items);
     }
     out.not_included_count = out.not_included.len();
+
+    // 4. the later bundles held short of their count: pending, after
+    // everything that counts, within what the bounds leave.
+    if !out.uncounted.is_empty() {
+        let in_items: BTreeSet<RowId> = out.items.iter().filter_map(|i| i.row).collect();
+        for (h, statements) in
+            crate::federation::edition2::genesis::held_successor_voices(dir).await?
+        {
+            let n = statements.len();
+            let b: usize = statements.iter().map(Vec::len).sum();
+            if out.truncated || count + n > max_statements || bytes + b > max_bytes {
+                out.pending_not_included.push(h.object);
+                continue;
+            }
+            count += n;
+            bytes += b;
+            let payload =
+                ciris_verify_core::cde::decode(&h.payload).map_err(|_| AccordError::Present {
+                    id: Some(h.object),
+                    why: "a held bundle voice's payload does not decode".into(),
+                })?;
+            let cites: BTreeSet<RowId> = names_with_role(&payload, &["also:cites"])?
+                .into_iter()
+                .filter(|id| !in_items.contains(id))
+                .collect();
+            out.pending.push(PendingBundle {
+                object: h.object,
+                statements,
+                cites_beyond_items: cites.into_iter().collect(),
+            });
+        }
+    }
     Ok(out)
 }
 

@@ -887,7 +887,7 @@ async fn config_former_owner_body(dsn: &str) {
         &owner.pen,
         &ciris_persist::ask::produce::KeyRevocation {
             revoked_key: &node.pen.iss,
-            revoked_after_ms: Some(2000),
+            revoked_after_ms: None,
             placement: ciris_persist::ask::produce::GrantPlacement::Federation,
             cites: &[],
             trusted_through: &[],

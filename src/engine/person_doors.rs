@@ -62,7 +62,10 @@ impl Engine {
     /// later device or contact must be brought. `contacts` are the contacts
     /// the caller accepted, each with the instant it accepted it (POSIX ms):
     /// an acceptance is no signed row, so the caller states it. An empty list
-    /// owes no owner binding.
+    /// owes no owner binding. A contact the owner ended after that instant
+    /// (a withdrawal or the owner's revocation of a binding addressed to it,
+    /// on any node of the person) owes none either, until it is accepted
+    /// again ([`Self::contact_ends`]).
     ///
     /// # Errors
     /// [`PersonError`].
@@ -73,6 +76,21 @@ impl Engine {
         contacts: &[(Key, u64)],
     ) -> Result<crate::ask::owed::OwedReading, PersonError> {
         on_backend!(self, b => crate::ask::owed::owed_by(b, person, voices, contacts).await)
+    }
+
+    /// v63.4.0 — **the contacts `person` ended, and when**: each binding of
+    /// one of the person's nodes that was addressed to a contact and that its
+    /// owner ended, by a withdrawal or by the owner's revocation, with the
+    /// instant the ending row states
+    /// ([`crate::ask::person::contact_ends`]). A host compares
+    /// [`crate::ask::person::ContactEnds::latest`] with the instant it
+    /// accepted each contact: a contact ended since is dropped, and nothing
+    /// new is signed for it.
+    ///
+    /// # Errors
+    /// [`PersonError`].
+    pub async fn contact_ends(&self, person: &Key) -> Result<person::ContactEnds, PersonError> {
+        on_backend!(self, b => person::contact_ends(b, person).await)
     }
 
     /// (CIRISPersist#1331) — **how a room invitation stands** over

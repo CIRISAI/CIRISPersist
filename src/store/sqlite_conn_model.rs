@@ -504,7 +504,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("edition2_rows_addressed_to", ConnClass::Read),
     ("edition2_rows_of_family", ConnClass::Read),
     ("edition2_subs_of_family", ConnClass::Read),
-    ("edition2_rows_at_address", ConnClass::Read),
+    ("edition2_rows_at_address", ConnClass::Write),
     // v62.5.0 (V307) and v62.5.1 (V308) — the generation token and its log;
     // classified by v62.7.0 (the gate was red since).
     ("edition2_generation", ConnClass::Read),
@@ -520,6 +520,12 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("edition2_first_held_us", ConnClass::Read),
     // v63.3.0 (V315) — the acceptance edges carried from before the gate.
     ("root_edges_carried", ConnClass::Read),
+    // v63.4.0 (V316) — the rows a held blob was received under.
+    ("blob_received_under", ConnClass::Read),
+    ("note_blob_received", ConnClass::Write),
+    // v63.4.0 (V317) — the statements proven a voice of their issuer.
+    ("voice_proofs", ConnClass::Read),
+    ("note_voice_proofs", ConnClass::Write),
     ("edition2_rows_naming", ConnClass::Read),
     ("put_edition2_object", ConnClass::Write),
     ("put_edition2_statement", ConnClass::Write),

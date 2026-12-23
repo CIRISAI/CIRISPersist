@@ -21,7 +21,10 @@
 #    verifies with `gh attestation verify` (CIRISPersist#1028, #1234), each
 #    debug file is in SHA256SUMS and carries its wheel's .so build-id, and
 #    each desktop wheel's registered row carries that wheel
-#    (scripts/bits_changed.sh, #1029).
+#    (scripts/bits_changed.sh, #1029). v63.4.0: the tag run registers
+#    nothing until it is ported to the nodes' edition-2 rows, so export
+#    VERIFY_NOT_REGISTERED=1 for such a release; without it step 5 fails
+#    on "no registered row".
 #    Needs gh 2.49+ (GH=...).
 #
 # Idempotent: re-run the same command after a kill or a timeout; it picks the

@@ -31,6 +31,10 @@
 #    not the previous release's registered hash nor a known stale one, and
 #    the registry's row for (version, target) carries exactly that sha256.
 #    With VERIFY_SKIP_WHEELS=1 the bits are reported as NOT checked.
+#    v63.4.0: with VERIFY_NOT_REGISTERED=1 the registered row is not read
+#    (the tag run registered nothing), and the last line says so. Where the
+#    previous release has no registered row either, the line for that wheel
+#    reads `warn  bits` and the last line counts it.
 #
 # Needs a gh with `gh attestation` (2.49+). GH=/path/to/gh selects one.
 #
@@ -169,11 +173,27 @@ declare -A TARGET_OF=(
   [linux-x86_64]=x86_64-unknown-linux-gnu [linux-aarch64]=aarch64-unknown-linux-gnu
   [darwin-aarch64]=aarch64-apple-darwin [windows-x86_64]=x86_64-pc-windows-msvc
 )
+# v63.4.0 -- a release whose tag run registered nothing (63.4.0 on, until the
+# tag job is ported to the nodes' edition-2 rows) has no registered row to read
+# back: VERIFY_NOT_REGISTERED=1 leaves check 5 out, and the last line says so.
+# Without it a release with no registered row FAILS check 5, as before.
+modes=("" --after-publish)
+if [ "${VERIFY_NOT_REGISTERED:-0}" = 1 ]; then
+  modes=("")
+  bits_note="the registered rows were NOT checked (VERIFY_NOT_REGISTERED=1)"
+fi
+uncompared=0
 bits() {  # $1 label, then bits_changed.sh's arguments after <version> <target>
-  local label="$1" t; shift; t="${TARGET_OF[$label]}"
-  for mode in "" --after-publish; do
+  local label="$1" t last; shift; t="${TARGET_OF[$label]}"
+  for mode in "${modes[@]}"; do
     if "$here/bits_changed.sh" $mode "$v" "$t" "$@" >"$tmp/bits" 2>&1; then
-      echo "ok    bits${mode:+ (registered)}  $label: $(tail -1 "$tmp/bits" | cut -c1-120)"
+      last="$(tail -1 "$tmp/bits" | cut -c1-120)"
+      case "$last" in
+        # Check 3 found no registered row for the previous release: every
+        # other check passed, and nothing was compared with it.
+        "BITS NOT COMPARED"*) echo "warn  bits  $label: $last"; uncompared=$((uncompared + 1));;
+        *) echo "ok    bits${mode:+ (registered)}  $label: $last";;
+      esac
     else
       echo "FAIL  bits${mode:+ (registered)}  $label: $(grep -m1 '^FAIL' "$tmp/bits" || tail -1 "$tmp/bits")"; fails=$((fails + 1))
     fi
@@ -181,6 +201,8 @@ bits() {  # $1 label, then bits_changed.sh's arguments after <version> <target>
 }
 if [ "${VERIFY_SKIP_WHEELS:-0}" != 1 ]; then
   for label in "${!TARGET_OF[@]}"; do bits "$label" "$tmp/wheels/ciris_persist-wheel-$label"; done
+  [ "$uncompared" -eq 0 ] \
+    || bits_note="$bits_note; $uncompared wheel(s) were NOT compared with the previous release (no registered row for it)"
 else
   echo "SKIP  bits  (VERIFY_SKIP_WHEELS=1) — the registered wheel hashes are NOT checked"
   bits_note="the wheels' bits were NOT checked"

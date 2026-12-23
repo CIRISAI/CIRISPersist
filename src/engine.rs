@@ -2513,6 +2513,14 @@ impl Engine {
     /// evidence, and (with no `valid_until` asked) still has more than 30
     /// days to run, nothing is signed and the held record stands.
     ///
+    /// The record covers the instants from its own `asserted_at`, which is
+    /// the host clock at this call (CC 2.4.1.1). A row this key signs for an
+    /// EARLIER instant has no covering record: the door keeps the row and
+    /// holds it (`waits_on_key`, naming the instant) until a record that
+    /// covers that instant is held. A caller that states an instant of its
+    /// own (a founding's `founded_at_ms`) states one at or after this call
+    /// (`tests/room_of_registered_persons.rs`).
+    ///
     /// # Errors
     /// `composite_signing_unavailable` on a classical-only engine; the
     /// door's refusals (`key_record_out_of_window`, a mixed identity set).
@@ -2858,7 +2866,7 @@ impl Engine {
     /// until the NODE's own voice. The node voices it with
     /// [`Self::voice_held_row`] (its key in this Engine) or
     /// [`Self::voice_draft`] + [`Self::submit_voice`]; it finds the row with
-    /// `held_rows_for(Some(node), Some("bound_node"), ..)`. Then
+    /// [`Self::owner_bindings_pending_for`] asked about the node's key. Then
     /// `Self::owner_of` names the owner and
     /// [`Self::serve_seat_owner_announced`] is true.
     ///
@@ -4518,6 +4526,7 @@ impl Engine {
         if let crate::ask::blobs::PutOutcome::Stored(sha)
         | crate::ask::blobs::PutOutcome::AlreadyHeld(sha) = &out
         {
+            Box::pin(self.refuse_withdrawn_bytes(row, sha)).await?;
             let tree = match &self.backend {
                 #[cfg(feature = "sqlite")]
                 BackendDispatch::Sqlite(b) => {
@@ -4533,6 +4542,57 @@ impl Engine {
             }
         }
         Ok(out)
+    }
+
+    /// v63.4.0 (CC 2.4.1.1, CC 3.1.3.3) -- **the byte doors keep nothing for a
+    /// row this node would cut.** A pull can land after the row's withdrawal:
+    /// the withdrawal's own cut ran first and found no bytes. So the same cut
+    /// ([`crate::ask::blobs::cut_if_withdrawn`]) is asked again once the bytes
+    /// are stored, whichever came first. Where it takes them, this node's
+    /// `here` for the row is ended and the door refuses with the token
+    /// `row_withdrawn`. Bytes the node keeps (the signer's own copy, or a blob
+    /// another kept row names) stay, and so do bytes whose withdrawal cannot
+    /// be read yet: the withdrawal sweep asks again.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn refuse_withdrawn_bytes(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+        sha: &[u8; 32],
+    ) -> Result<(), crate::ask::blobs::BlobPlaneError> {
+        use crate::ask::blobs::BlobPlaneError;
+        let node = self.local_derived_key_id().await.unwrap_or_default();
+        // In the scope that says which device keys this node holds: without it
+        // the signer's withdrawal waits (`own_copy::decide`) and cuts nothing.
+        let ask = async {
+            match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), row, &node).await
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), row, &node).await
+                }
+            }
+        };
+        let cut = self.with_own_copy_keys(ask).await;
+        match cut {
+            Ok(false) | Err(BlobPlaneError::Waiting { .. }) => return Ok(()),
+            Ok(true) => {}
+            Err(e) => return Err(e),
+        }
+        if let Err(e) = self.end_receipt_of_cut_manifest(row).await {
+            tracing::warn!(error = %e, row = %row.hex(), "this node's receipt for a withdrawn row's bytes was not ended; the withdrawal sweep asks again");
+        }
+        Err(BlobPlaneError::Directory(
+            crate::federation::Error::PurgeRefused {
+                token: "row_withdrawn",
+                body: serde_json::json!({
+                    "record_id": format!("blob:{}", hex::encode(sha)),
+                    "row_id": row.hex(),
+                }),
+            },
+        ))
     }
 
     /// v62.0.3 (CC 4.5.3 step 2, CC 4.5.5; restored from v55–v61) — **take
@@ -4714,10 +4774,28 @@ impl Engine {
     /// are within `budget_bytes`, least recently served first (last-served at
     /// minute resolution; the caller tightens the budget under disk pressure,
     /// persist reads none). Never taken: a blob whose tree row this node's own
-    /// key authored, a blob being served now (a live guard), a blob a custody
-    /// claim cites. After eviction [`Self::file_bytes`] answers `None` for the
-    /// digest and [`Self::put_file_tree_bytes`] keeps it again. Only blobs kept
-    /// by `put_file_tree_bytes` are in scope.
+    /// key authored, a blob being served now (a live guard), a blob a typed
+    /// custody claim of the earlier form cites. After eviction
+    /// [`Self::file_bytes`] answers `None` for the digest and
+    /// [`Self::put_file_tree_bytes`] keeps it again. Only blobs kept by
+    /// `put_file_tree_bytes` are in scope.
+    ///
+    /// v63.4.0 -- before a blob is taken:
+    /// - bytes a held file row (one this node does not cut) or a trace row
+    ///   also names stay: they are not only a cached manifest;
+    /// - where this node's own `here` for the blob is in force (the manifest
+    ///   doors sign one: [`Self::sign_manifest_receipt`]), the node signs its
+    ///   `none` for the same row and keeps it through the statement door, so
+    ///   no peer is told the blob is here after it is gone. A blob whose
+    ///   receipt cannot be ended (the door refused the `none`, or a `here` of
+    ///   this node is in force after it) stays. A later put through the door
+    ///   signs `here` again.
+    ///
+    /// The node stamps each of its receipts for a blob after its last one
+    /// ([`Self::sign_manifest_receipt`]), so its `none` ends its `here` also
+    /// where its clock has gone back since. The statement door refuses a
+    /// stamp more than its tolerance ahead of the clock (CC 2.6.7): across a
+    /// longer step back the blob stays and nothing is signed.
     ///
     /// # Errors
     /// [`crate::ask::blobs::BlobPlaneError`].
@@ -4726,16 +4804,269 @@ impl Engine {
         &self,
         budget_bytes: u64,
     ) -> Result<crate::ask::tree_cache::TreeCacheEviction, crate::ask::blobs::BlobPlaneError> {
+        let ask = EvictionAsks(self);
         Ok(match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
-                crate::ask::tree_cache::evict(b.as_ref(), budget_bytes).await?
+                crate::ask::tree_cache::evict(b.as_ref(), budget_bytes, &ask).await?
             }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
-                crate::ask::tree_cache::evict(b.as_ref(), budget_bytes).await?
+                crate::ask::tree_cache::evict(b.as_ref(), budget_bytes, &ask).await?
             }
         })
+    }
+
+    /// v63.4.0 -- [`crate::ask::tree_cache::BeforeTake::before_take`] for
+    /// this engine: `Ok(None)` where the blob stays.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn before_tree_blob_is_taken(
+        &self,
+        sha: &[u8; 32],
+    ) -> Result<
+        Option<Vec<crate::federation::edition2::names::RowId>>,
+        crate::ask::blobs::BlobPlaneError,
+    > {
+        let node = self.local_derived_key_id().await.unwrap_or_default();
+        let kept = match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                Box::pin(crate::ask::blobs::named_by_a_kept_file_or_trace_row(
+                    b.as_ref(),
+                    None,
+                    sha,
+                    &node,
+                ))
+                .await?
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                Box::pin(crate::ask::blobs::named_by_a_kept_file_or_trace_row(
+                    b.as_ref(),
+                    None,
+                    sha,
+                    &node,
+                ))
+                .await?
+            }
+        };
+        if kept {
+            return Ok(None);
+        }
+        // This node's own receipts are the ones its key signs as itself
+        // ([`Self::sign_manifest_receipt`]). An engine with no such key has
+        // signed none.
+        let Some(pen) = self.own_receipt_pen().await? else {
+            return Ok(Some(Vec::new()));
+        };
+        let dir = self.federation_directory();
+        let in_force = Box::pin(crate::ask::blobs::own_manifest_heres(
+            dir.as_ref(),
+            &pen.iss,
+            sha,
+        ))
+        .await?;
+        let ended = Box::pin(self.sign_own_manifest_nones(&pen, sha, &in_force)).await?;
+        // A `here` of this node in force now was signed while the pass ran
+        // (a put of the same blob): the blob stays.
+        let still = Box::pin(crate::ask::blobs::own_manifest_heres(
+            dir.as_ref(),
+            &pen.iss,
+            sha,
+        ))
+        .await?;
+        if !still.is_empty() {
+            self.say_here_again(&ended).await;
+            return Ok(None);
+        }
+        Ok(Some(ended))
+    }
+
+    /// The pen this node signs its own receipts with: the node key as itself
+    /// (a peer's gates count the receipt of the key the link is attributed
+    /// to). `None` for an engine that holds no composite signing key.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn own_receipt_pen(
+        &self,
+    ) -> Result<Option<crate::ask::produce::Pen>, crate::ask::blobs::BlobPlaneError> {
+        let Ok(signer) = self.composite_signer("custody_ack") else {
+            return Ok(None);
+        };
+        let (kid, iss) = crate::federation::edition2::produce::signer_identity(signer)
+            .await
+            .map_err(|e| {
+                crate::ask::blobs::BlobPlaneError::Directory(crate::federation::Error::Backend(
+                    format!("custody_ack: signer: {e}"),
+                ))
+            })?;
+        Ok(Some(crate::ask::produce::Pen { kid, iss }))
+    }
+
+    /// v63.4.0 (CC 3.1.3.3) -- sign this node's `none` for each manifest row
+    /// of `rows` under which its `here` for the blob at `sha` is in force,
+    /// and keep it through the statement door. One `none` ends every `here`
+    /// of the key at the same digest, scope and room, so each row is asked
+    /// again before another is signed. Answers the rows a `none` was signed
+    /// for.
+    ///
+    /// Each is stamped after this node's last receipt for the blob
+    /// ([`crate::ask::blobs::own_receipt_stamp`]), so it ends the `here` it
+    /// answers also where the node's clock has gone back since. The door
+    /// refuses a stamp too far ahead of the clock: that is this call's error,
+    /// and nothing is signed.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn sign_own_manifest_nones(
+        &self,
+        pen: &crate::ask::produce::Pen,
+        sha: &[u8; 32],
+        rows: &[crate::federation::edition2::names::RowId],
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::ask::blobs::BlobPlaneError>
+    {
+        use crate::ask::blobs::BlobPlaneError;
+        let backend = |m: String| BlobPlaneError::Directory(crate::federation::Error::Backend(m));
+        let dir = self.federation_directory();
+        let mut ended = Vec::new();
+        for row in rows {
+            let still = Box::pin(crate::ask::blobs::own_manifest_heres(
+                dir.as_ref(),
+                &pen.iss,
+                sha,
+            ))
+            .await?;
+            if !still.contains(row) {
+                continue;
+            }
+            let at = Box::pin(crate::ask::blobs::own_receipt_stamp(
+                dir.as_ref(),
+                &pen.iss,
+                sha,
+                crate::federation::edition2::composite_verify::now_ms(),
+            ))
+            .await?;
+            let draft = Box::pin(crate::ask::blobs::own_receipt(
+                dir.as_ref(),
+                pen,
+                row,
+                crate::federation::custody_ack::CustodyState::None,
+                crate::ask::produce::RoomVoice::Public,
+                at,
+            ))
+            .await?;
+            let statement = self
+                .sign_draft(&draft)
+                .await
+                .map_err(|e| backend(format!("custody_ack: sign: {e}")))?;
+            Box::pin(self.keep_own_receipt(&statement)).await?;
+            ended.push(*row);
+        }
+        Ok(ended)
+    }
+
+    /// v63.4.0 (CC 3.1.3.3) -- **a node ends its own receipt for a manifest
+    /// blob once its copy is gone.** Run after a withdrawal's cut for the
+    /// row `row`. Where `row` is a held manifest row, this node no longer
+    /// holds the blob at its digest, and the node's own `here` for that blob
+    /// is in force, the node signs its `none` and keeps it through the
+    /// statement door: a holder ends its own report, and no other key's
+    /// withdrawal ends it. A node that still holds the bytes (the signer's
+    /// own copy; bytes another kept row names) signs nothing.
+    ///
+    /// An error is the caller's to count: a wait as a cut that waits, any
+    /// other as a cut that did not go through, so the withdrawal sweep (which
+    /// runs the cut of every held withdrawal again) reports it and asks
+    /// again.
+    ///
+    /// The future's type is declared: this step runs inside the statement
+    /// door and keeps the receipt through that door, so an inferred type
+    /// would name itself.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    fn end_receipt_of_cut_manifest<'a>(
+        &'a self,
+        row: &'a crate::federation::edition2::names::RowId,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<(), crate::ask::blobs::BlobPlaneError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(self.end_receipt_of_cut_manifest_inner(row))
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn end_receipt_of_cut_manifest_inner(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<(), crate::ask::blobs::BlobPlaneError> {
+        // The row and the blob store first: most withdrawals name no
+        // manifest row, and no key is asked for those.
+        let Some(sha) = self.manifest_blob_not_held(row).await? else {
+            return Ok(());
+        };
+        let Some(pen) = self.own_receipt_pen().await? else {
+            return Ok(());
+        };
+        let dir = self.federation_directory();
+        let in_force = Box::pin(crate::ask::blobs::own_manifest_heres(
+            dir.as_ref(),
+            &pen.iss,
+            &sha,
+        ))
+        .await?;
+        let ended = Box::pin(self.sign_own_manifest_nones(&pen, &sha, &in_force)).await?;
+        if ended.is_empty() {
+            return Ok(());
+        }
+        crate::ask::verdict_log::verdict(
+            "manifest_receipt",
+            Some(row),
+            "counts",
+            "the node signed its none for a blob it cut",
+            &[],
+        );
+        // A put of the same blob may have landed while this ran, and the
+        // door that kept it read the `here` this call has now ended. Where
+        // the bytes are held again, the node says `here` again.
+        if self.manifest_blob_not_held(row).await?.is_none() {
+            self.say_here_again(&ended).await;
+        }
+        Ok(())
+    }
+
+    /// [`crate::ask::blobs::manifest_blob_not_held`] on this engine's store.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn manifest_blob_not_held(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<Option<[u8; 32]>, crate::ask::blobs::BlobPlaneError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::blobs::manifest_blob_not_held(b.as_ref(), row).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::blobs::manifest_blob_not_held(b.as_ref(), row).await
+            }
+        }
+    }
+
+    /// v63.4.0 -- the blob is held after this node signed a `none` for
+    /// `rows` (an eviction that left it; a put that landed while a cut's
+    /// `none` was signed): sign `here` again where the bytes are still the
+    /// manifest's ([`Self::sign_manifest_receipt`]). A failure is logged: the
+    /// bytes are held either way, and the next put through the door signs.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn say_here_again(&self, rows: &[crate::federation::edition2::names::RowId]) {
+        for row in rows {
+            if let Err(e) = Box::pin(self.manifest_receipt(row, false)).await {
+                tracing::warn!(
+                    row = %row.hex(),
+                    error = %e,
+                    "a manifest blob is held; this node's here for it was not signed again"
+                );
+            }
+        }
     }
 
     /// v62.6.0 (CIRISPersist#1325; CC 3.1.2.1) — keep a build manifest blob
@@ -4744,6 +5075,12 @@ impl Engine {
     /// 1 MiB, project, version and target) before the bytes are kept,
     /// public, at the row's `manifest_hash`. Served by digest with
     /// [`Self::file_bytes`].
+    ///
+    /// v63.4.0 (CIRISServer#1074; CC 3.1.3.3) -- once the bytes are kept, or
+    /// were held already, this node signs its own `here` for the row
+    /// ([`Self::sign_manifest_receipt`]). The answer is the put's: a receipt
+    /// that could not be signed is logged, and `sign_manifest_receipt` says
+    /// why.
     ///
     /// # Errors
     /// [`crate::ask::blobs::BlobPlaneError`]; `Waiting` naming the row where
@@ -4754,16 +5091,25 @@ impl Engine {
         row: &crate::federation::edition2::names::RowId,
         bytes: &[u8],
     ) -> Result<crate::ask::blobs::PutOutcome, crate::ask::blobs::BlobPlaneError> {
-        match &self.backend {
+        let out = match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
-                crate::ask::blobs::put_for_build_row(b.as_ref(), row, bytes).await
+                crate::ask::blobs::put_for_build_row(b.as_ref(), row, bytes).await?
             }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
-                crate::ask::blobs::put_for_build_row(b.as_ref(), row, bytes).await
+                crate::ask::blobs::put_for_build_row(b.as_ref(), row, bytes).await?
             }
+        };
+        if let crate::ask::blobs::PutOutcome::Stored(sha)
+        | crate::ask::blobs::PutOutcome::AlreadyHeld(sha) = &out
+        {
+            Box::pin(self.refuse_withdrawn_bytes(row, sha)).await?;
+            // Boxed: the signing step's future (the statement door is in it)
+            // stays off the caller's stack.
+            Box::pin(self.manifest_receipt_at_the_door("put_build_manifest_bytes", row)).await;
         }
+        Ok(out)
     }
 
     /// v62.8.0 (CIRISPersist#1325; CC rc24, 3.1.2.1) — keep a file-tree
@@ -4772,6 +5118,12 @@ impl Engine {
     /// read, then Verify reads the row and checks the blob against it, and the
     /// bytes are kept, public, at the row's `manifest_hash`. Served by digest
     /// with [`Self::file_bytes`].
+    ///
+    /// v63.4.0 (CIRISServer#1074; CC 3.1.3.3) -- once the bytes are kept, or
+    /// were held already, this node signs its own `here` for the row
+    /// ([`Self::sign_manifest_receipt`]). The answer is the put's: a receipt
+    /// that could not be signed is logged, and `sign_manifest_receipt` says
+    /// why.
     ///
     /// # Errors
     /// [`crate::ask::blobs::BlobPlaneError`]; `Waiting` naming the row where
@@ -4796,9 +5148,198 @@ impl Engine {
         if let crate::ask::blobs::TreePutOutcome::Stored(sha)
         | crate::ask::blobs::TreePutOutcome::AlreadyHeld(sha) = &out
         {
+            Box::pin(self.refuse_withdrawn_bytes(row, sha)).await?;
             self.note_tree_cache(row, sha, bytes.len() as u64).await?;
+            Box::pin(self.manifest_receipt_at_the_door("put_file_tree_bytes", row)).await;
         }
         Ok(out)
+    }
+
+    /// v63.4.0 (CIRISServer#1074; CC 3.1.3.3) -- **sign this node's own `here`
+    /// for the blob of the manifest row `row`** (a build manifest row or a
+    /// file-tree manifest row) and keep it through the statement door. A peer
+    /// takes a blob from a node only on that node's `here`, and the receipt
+    /// replicates as a row does, to whoever the manifest row reaches.
+    ///
+    /// The two manifest doors ([`Self::put_build_manifest_bytes`],
+    /// [`Self::put_file_tree_bytes`]) call this once the bytes are kept, so a
+    /// host that uploads a manifest calls nothing more. Call it for a blob
+    /// kept before 63.4.0, or to read why a door signed nothing. The general
+    /// byte door ([`Self::put_file_bytes`]) signs nothing: the caller that
+    /// adopts pulled bytes through it signs the receipt, as before.
+    ///
+    /// Signed by this engine's own key as itself (the node key), at the
+    /// manifest row's placement, only where:
+    /// - `row` is a held manifest row the blob gates read
+    ///   ([`ManifestReceipt::NoManifestRow`](crate::ask::blobs::ManifestReceipt) otherwise);
+    /// - this node holds the blob at the row's digest and those bytes pass
+    ///   the row's own door check (`BytesNotHeld` otherwise: bytes that came
+    ///   in under another row and are not this row's manifest are not signed
+    ///   for);
+    /// - no `here` of this node for it is in force already (`InForce`);
+    /// - the engine holds a composite signing key (`NoSigner`).
+    ///
+    /// The receipt is stamped at the host clock, or one millisecond after the
+    /// latest receipt this node has signed for the blob where that is later:
+    /// a key's receipts for a blob are read in the order of their stamps, so
+    /// a `here` signed after the node's `none` is in force also where the
+    /// node's clock has gone back in between.
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`]: a read failed, or the statement
+    /// door refused the receipt (a node whose own key record is not held; a
+    /// stamp more than the door's tolerance ahead of the node's clock, where
+    /// the clock has gone back further than that since the node's last
+    /// receipt for the blob). Nothing is signed for then; a later call signs.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn sign_manifest_receipt(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::blobs::ManifestReceipt, crate::ask::blobs::BlobPlaneError> {
+        Box::pin(self.manifest_receipt(row, false)).await
+    }
+
+    /// [`Self::sign_manifest_receipt`] from a manifest door, which has just
+    /// put the bytes through the row's check. The bytes are kept whatever
+    /// this comes to: a receipt that could not be signed is logged, and the
+    /// door's answer stays the put's.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn manifest_receipt_at_the_door(
+        &self,
+        door: &'static str,
+        row: &crate::federation::edition2::names::RowId,
+    ) {
+        use crate::ask::blobs::ManifestReceipt as R;
+        use crate::ask::verdict_log::verdict;
+        const Q: &str = "manifest_receipt";
+        match Box::pin(self.manifest_receipt(row, true)).await {
+            Ok(R::Signed(_)) => verdict(Q, Some(row), "counts", "the node signed its here", &[]),
+            Ok(R::InForce) => verdict(Q, Some(row), "no_effect", "a here is in force", &[]),
+            Ok(R::NoSigner) => verdict(Q, Some(row), "left_out", "no composite signer", &[]),
+            Ok(R::BytesNotHeld | R::NoManifestRow) => {
+                verdict(Q, Some(row), "left_out", "no manifest blob held", &[])
+            }
+            Err(e) => {
+                tracing::warn!(
+                    door,
+                    row = %row.hex(),
+                    error = %e,
+                    "the manifest blob is kept; this node's own receipt for it was not signed"
+                );
+            }
+        }
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn manifest_receipt(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+        checked: bool,
+    ) -> Result<crate::ask::blobs::ManifestReceipt, crate::ask::blobs::BlobPlaneError> {
+        use crate::ask::blobs::{BlobPlaneError, ManifestReceipt as R, OwnManifestHere as H};
+        let backend = |m: String| BlobPlaneError::Directory(crate::federation::Error::Backend(m));
+        let Some(pen) = self.own_receipt_pen().await? else {
+            return Ok(R::NoSigner);
+        };
+        let state = match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                Box::pin(crate::ask::blobs::own_manifest_here(
+                    b.as_ref(),
+                    &pen.iss,
+                    row,
+                ))
+                .await?
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                Box::pin(crate::ask::blobs::own_manifest_here(
+                    b.as_ref(),
+                    &pen.iss,
+                    row,
+                ))
+                .await?
+            }
+        };
+        let digest = match state {
+            H::NoManifestRow => return Ok(R::NoManifestRow),
+            H::BytesNotHeld => return Ok(R::BytesNotHeld),
+            H::InForce => return Ok(R::InForce),
+            H::Owed(d) => d,
+        };
+        if !checked {
+            let passes = match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    Box::pin(crate::ask::blobs::held_bytes_are_the_manifest(
+                        b.as_ref(),
+                        row,
+                        &digest,
+                    ))
+                    .await?
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    Box::pin(crate::ask::blobs::held_bytes_are_the_manifest(
+                        b.as_ref(),
+                        row,
+                        &digest,
+                    ))
+                    .await?
+                }
+            };
+            if !passes {
+                return Ok(R::BytesNotHeld);
+            }
+        }
+        let dir = self.federation_directory();
+        // Stamped after this node's last receipt for the blob, so the `here`
+        // is in force where an earlier `none` of the node is stamped at or
+        // after the node's clock (the clock went back, or the two fall in
+        // one millisecond).
+        let at = Box::pin(crate::ask::blobs::own_receipt_stamp(
+            dir.as_ref(),
+            &pen.iss,
+            &digest,
+            crate::federation::edition2::composite_verify::now_ms(),
+        ))
+        .await?;
+        let draft = Box::pin(crate::ask::blobs::own_receipt(
+            dir.as_ref(),
+            &pen,
+            row,
+            crate::federation::custody_ack::CustodyState::Here,
+            crate::ask::produce::RoomVoice::Public,
+            at,
+        ))
+        .await?;
+        let statement = self
+            .sign_draft(&draft)
+            .await
+            .map_err(|e| backend(format!("custody_ack: sign: {e}")))?;
+        let id = crate::federation::edition2::names::RowId::of_statement(&statement)
+            .ok_or_else(|| backend("custody_ack: the signed receipt is not a row".to_owned()))?;
+        Box::pin(self.keep_own_receipt(&statement)).await?;
+        Ok(R::Signed(id))
+    }
+
+    /// Keep a receipt this node has just signed, through the statement door.
+    /// An answer that kept nothing is an error: the caller reports a receipt
+    /// as signed only where it is held.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn keep_own_receipt(
+        &self,
+        statement: &[u8],
+    ) -> Result<(), crate::ask::blobs::BlobPlaneError> {
+        use crate::federation::edition2::ingest::StatementOutcome as O;
+        match Box::pin(self.put_edition2_statement(statement, None)).await? {
+            O::KeyPlane { .. } | O::Voice { .. } | O::Row { .. } | O::Pending { .. } => Ok(()),
+            O::Dropped { .. } => Err(crate::ask::blobs::BlobPlaneError::Directory(
+                crate::federation::Error::Backend(
+                    "custody_ack: the statement door kept nothing for the receipt".to_owned(),
+                ),
+            )),
+        }
     }
 
     /// v63.0.0 -- list a kept tree blob in the cache table, noting whether
@@ -4959,6 +5500,58 @@ impl Engine {
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::builds::builds_of(b.as_ref(), project, version, target).await
+            }
+        }
+    }
+
+    /// v63.4.0 (CIRISServer#1074) -- **the held manifest rows whose blob this
+    /// node does not hold**: each held build manifest row and file-tree
+    /// manifest row that reads, with the digest and the size it states
+    /// ([`crate::ask::blobs::manifest_blobs_missing`]). A listing only: it
+    /// does not say a manifest stands, that this node owes the blob, or that
+    /// a pull would be allowed (the blob gates answer each pull). The list
+    /// obliges no node, and a node that never asks loses nothing; which of
+    /// these blobs a serve node is to keep is not decided here.
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`] for a failed read.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn build_blobs_missing(
+        &self,
+    ) -> Result<Vec<crate::ask::blobs::ManifestBlobRow>, crate::ask::blobs::BlobPlaneError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::blobs::manifest_blobs_missing(b.as_ref()).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::blobs::manifest_blobs_missing(b.as_ref()).await
+            }
+        }
+    }
+
+    /// v63.4.0 (CIRISServer#1074) -- **the held manifest rows whose blob this
+    /// node holds**: what [`Self::build_blobs_missing`] leaves out, with the
+    /// same fields ([`crate::ask::blobs::manifest_blobs_held`]). A listing
+    /// only: it does not say the bytes are the row's manifest, that a
+    /// manifest stands, or that this node has signed that it holds the blob.
+    /// [`Self::sign_manifest_receipt`] answers the last of those for one row
+    /// (`InForce`), and signs where a receipt is owed: walk this list with it
+    /// to give the blobs kept before 63.4.0 their receipt.
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`] for a failed read.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn build_blobs_held(
+        &self,
+    ) -> Result<Vec<crate::ask::blobs::ManifestBlobRow>, crate::ask::blobs::BlobPlaneError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => crate::ask::blobs::manifest_blobs_held(b.as_ref()).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::blobs::manifest_blobs_held(b.as_ref()).await
             }
         }
     }
@@ -7144,6 +7737,11 @@ impl Engine {
     /// (`ask::blobs::cut_if_withdrawn`, which cuts nowhere the Kernel
     /// reads the copy as the signer's own). Best effort: a failure here leaves the bytes to the next
     /// read's check, which refuses to serve them.
+    ///
+    /// v63.4.0 (CC 3.1.3.3) -- where the cut took a manifest's blob this
+    /// node had said `here` for, the node says `none`
+    /// ([`Self::end_receipt_of_cut_manifest`]); a `none` that could not be
+    /// signed counts as a failed cut.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn cut_retracted_file_bytes(&self, statement: &[u8]) -> SweepTally {
         let mut tally = SweepTally::default();
@@ -7157,7 +7755,7 @@ impl Engine {
             tracing::warn!(
                 attempt,
                 of = CUT_ATTEMPTS,
-                "a withdrawn file's bytes failed to cut"
+                "a withdrawn file's bytes failed to cut, or this node's receipt for them was not ended"
             );
         }
         tally
@@ -7193,7 +7791,21 @@ impl Engine {
                 }
             };
             match cut {
-                Ok(_) => {}
+                // v63.4.0 (CC 3.1.3.3) -- the cut has run: where it took a
+                // manifest's blob this node had said `here` for, the node
+                // says `none`. A `none` it could not sign is a cut that did
+                // not go through.
+                Ok(_) => match self.end_receipt_of_cut_manifest(&n.row).await {
+                    Ok(()) => {}
+                    Err(crate::ask::blobs::BlobPlaneError::Waiting { .. }) => {
+                        tracing::warn!(row = %hex::encode(n.row.0), "this node's receipt for a cut manifest blob waits on a row not held yet");
+                        tally.waiting += 1;
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, row = %hex::encode(n.row.0), "this node's receipt for a cut manifest blob was not ended; the withdrawal sweep asks again");
+                        tally.failed += 1;
+                    }
+                },
                 // A row the reading lacks is a wait, not an error: asked again
                 // when it arrives.
                 Err(crate::ask::blobs::BlobPlaneError::Waiting { .. }) => {
@@ -7282,12 +7894,7 @@ impl Engine {
         &self,
         since_ms: u64,
     ) -> Result<Vec<crate::ask::accord::AccordEvent>, crate::ask::seats::AskError> {
-        let reader =
-            self.node_root_reader()
-                .await
-                .map_err(|_| crate::ask::seats::AskError::Undecided {
-                    what: "the node's root reader cannot be read",
-                })?;
+        let reader = self.node_root_reader().await.map_err(reader_unread)?;
         crate::ask::accord::accord_history_for(
             self.federation_directory().as_ref(),
             reader.as_ref(),
@@ -7298,27 +7905,44 @@ impl Engine {
 
     /// v63.3.0 (CIRISServer#1050) — **the held rows waiting on a voice that
     /// any of `keys` may give** (`ask::pending::pending_for_at`, at the node's
-    /// reader).
+    /// reader): the accord's rows and root grants short of their count, the
+    /// later bundles held short, and (v63.4.0) the owner bindings held in one
+    /// voice of their two
+    /// ([`owner_bindings_pending_for`](Self::owner_bindings_pending_for)).
     ///
     /// # Errors
-    /// [`crate::ask::seats::AskError`].
+    /// [`crate::ask::seats::AskError`]. Where the node's root reader waits on
+    /// a row, `UndecidedAt` names it (the least of the rows waited on).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn pending_for(
         &self,
         keys: &std::collections::BTreeSet<String>,
     ) -> Result<Vec<crate::ask::pending::PendingVoice>, crate::ask::seats::AskError> {
-        let reader =
-            self.node_root_reader()
-                .await
-                .map_err(|_| crate::ask::seats::AskError::Undecided {
-                    what: "the node's root reader cannot be read",
-                })?;
+        let reader = self.node_root_reader().await.map_err(reader_unread)?;
         crate::ask::pending::pending_for_at(
             self.federation_directory().as_ref(),
             reader.as_ref(),
             keys,
         )
         .await
+    }
+
+    /// v63.4.0 — **the owner bindings waiting on a voice that any of `keys`
+    /// may give** (`ask::pending::owner_bindings_pending_for`): each held
+    /// owner binding that names a key of `keys` as its node or its owner and
+    /// lacks that key's proven voice. The part of
+    /// [`pending_for`](Self::pending_for) that reads no bundle and no holder,
+    /// so it needs no reader.
+    ///
+    /// # Errors
+    /// [`crate::ask::seats::AskError`] for a failed read.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn owner_bindings_pending_for(
+        &self,
+        keys: &std::collections::BTreeSet<String>,
+    ) -> Result<Vec<crate::ask::pending::PendingVoice>, crate::ask::seats::AskError> {
+        crate::ask::pending::owner_bindings_pending_for(self.federation_directory().as_ref(), keys)
+            .await
     }
 
     /// v63.3.0 (CIRISServer#1052) — **the successor trust-root bundles held
@@ -8804,7 +9428,9 @@ pub struct WithdrawalSweep {
     /// one that dropped a small file under a version before 63.1.0, which kept
     /// no set.
     pub waiting: u64,
-    /// Rows that could not be read or cut because of an error.
+    /// Rows that could not be read or cut because of an error. From 63.4.0
+    /// also a withdrawal whose cut took a manifest's blob and this node's
+    /// own `here` for it could not be ended (CC 3.1.3.3).
     pub failed: u64,
     /// Rows that name a target and are held but not presentable, or whose
     /// signature is no one's, so they were not read.
@@ -8817,6 +9443,22 @@ pub struct WithdrawalSweep {
     /// Withdrawn by their author and kept, because the host has not reported
     /// the keys this device holds ([`Engine::set_local_device_keys`]).
     pub waiting_for_device_keys: u64,
+}
+
+/// v63.4.0 — what a read through the node's root reader answers where the
+/// reader did not read: the row it waits on where it names one
+/// ([`RootError::waited_row`](crate::ask::root::RootError::waited_row)).
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+fn reader_unread(e: crate::ask::root::RootError) -> crate::ask::seats::AskError {
+    match e.waited_row() {
+        Some(row) => crate::ask::seats::AskError::UndecidedAt {
+            what: "the node's root reader waits on this row",
+            row,
+        },
+        None => crate::ask::seats::AskError::Undecided {
+            what: "the node's root reader cannot be read",
+        },
+    }
 }
 
 /// Whether the withdrawal `statement` withdraws a row that is not held here
@@ -8877,6 +9519,153 @@ const CUT_ATTEMPTS: u32 = 3;
 struct SweepTally {
     waiting: u64,
     failed: u64,
+}
+
+/// v63.4.0 -- what [`Engine::evict_file_tree_cache`] asks before the cache
+/// takes a blob ([`crate::ask::tree_cache::BeforeTake`]).
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+struct EvictionAsks<'a>(&'a Engine);
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[async_trait::async_trait]
+impl crate::ask::tree_cache::BeforeTake for EvictionAsks<'_> {
+    async fn before_take(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Option<Vec<crate::federation::edition2::names::RowId>> {
+        // The reported device keys are in scope, as for every cut: whether a
+        // withdrawn file row still keeps its bytes here is the one rule's
+        // answer ([`crate::ask::own_copy::decide`]).
+        match self
+            .0
+            .with_own_copy_keys(self.0.before_tree_blob_is_taken(sha256))
+            .await
+        {
+            Ok(answer) => answer,
+            Err(e) => {
+                tracing::warn!(
+                    sha256 = %hex::encode(sha256),
+                    error = %e,
+                    "a cached manifest blob stays: what must hold before it is taken could not be read"
+                );
+                None
+            }
+        }
+    }
+
+    async fn not_taken(&self, rows: &[crate::federation::edition2::names::RowId]) {
+        self.0.say_here_again(rows).await;
+    }
+}
+
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
+mod tree_cache_listing_tests {
+    //! v63.4.0 -- the file-tree cache unlists a blob only where the store no
+    //! longer holds it ([`crate::ask::tree_cache::TreeCacheStore`]): a blob
+    //! kept again between an eviction's take and its unlisting stays listed,
+    //! so a later pass can still take it.
+    use super::*;
+    use crate::ask::tree_cache::TreeCacheStore;
+    use crate::federation::blob_admit::{store_blob_local_planned, BlobWriteStore};
+    use crate::federation::blobs::{BlobBody, StorageFloor};
+    use crate::federation::types::cohort_scope::CryptoTier;
+    use crate::federation::{BlobStorage, FederationDirectory};
+    use sha2::{Digest, Sha256};
+
+    async fn keep<S>(store: &S, sha: &[u8; 32], blob: &[u8])
+    where
+        S: BlobWriteStore + FederationDirectory,
+    {
+        let lifted = crate::ask::takedown::lifted_of(store, sha)
+            .await
+            .expect("the takedown look");
+        store_blob_local_planned(
+            store,
+            sha,
+            BlobBody::Inline(blob.to_vec()),
+            None,
+            "federation",
+            StorageFloor::resolved(CryptoTier::Plaintext),
+            None,
+            None,
+            lifted,
+        )
+        .await
+        .expect("the blob is kept");
+    }
+
+    async fn listed<S: TreeCacheStore>(store: &S, sha: &[u8; 32]) -> bool {
+        store
+            .tree_cache_entries()
+            .await
+            .expect("the listing")
+            .iter()
+            .any(|e| e.sha256 == *sha)
+    }
+
+    async fn body<S>(store: &S)
+    where
+        S: BlobWriteStore + FederationDirectory + BlobStorage + TreeCacheStore,
+    {
+        let blob = format!("tree-cache-listing-{}", uuid::Uuid::new_v4()).into_bytes();
+        let sha: [u8; 32] = Sha256::digest(&blob).into();
+        keep(store, &sha, &blob).await;
+        store
+            .tree_cache_note(&sha, &"00".repeat(32), false, blob.len() as u64, 1)
+            .await
+            .expect("listed");
+        assert!(listed(store, &sha).await, "a kept blob is listed");
+
+        // The store holds the blob: it stays listed.
+        store.tree_cache_forget(&sha).await.expect("forget");
+        assert!(
+            listed(store, &sha).await,
+            "a blob the store holds stays listed"
+        );
+
+        // The blob is gone: it is unlisted. The listing reads only blobs the
+        // store holds, so the blob is kept again (and not listed again) to
+        // see that the entry itself went.
+        assert!(store.delete_blob(&sha).await.expect("delete"), "taken");
+        store.tree_cache_forget(&sha).await.expect("forget");
+        keep(store, &sha, &blob).await;
+        assert!(
+            !listed(store, &sha).await,
+            "a blob the store no longer held was unlisted"
+        );
+        assert!(store.delete_blob(&sha).await.expect("delete"), "cleaned up");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_blob_kept_again_stays_listed_sqlite() {
+        let backend = build_backend("sqlite::memory:", crate::store::HostStoreProfile::Native)
+            .await
+            .expect("a backend");
+        // With one backend compiled the pattern always matches.
+        #[allow(irrefutable_let_patterns)]
+        let BackendDispatch::Sqlite(b) = backend
+        else {
+            panic!("a sqlite dsn builds a sqlite backend");
+        };
+        body(b.as_ref()).await;
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn a_blob_kept_again_stays_listed_postgres() {
+        let Some(dsn) = crate::test_pg::dsn() else {
+            eprintln!("skipping: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        let backend = build_backend(&dsn, crate::store::HostStoreProfile::Native)
+            .await
+            .expect("a backend");
+        let BackendDispatch::Postgres(b) = backend else {
+            panic!("a postgres dsn builds a postgres backend");
+        };
+        body(b.as_ref()).await;
+    }
 }
 
 #[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]

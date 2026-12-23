@@ -42,8 +42,9 @@ pub enum RestartError {
 /// **A PENDING CHANGE, DRAFTED AGAIN.** `old` is a held `membership:widening`
 /// or `membership:removal` of `room` that has not concluded. The draft is the
 /// same change (same leaf, member and, for a widening, acceptance; the stated
-/// instants of the old row), over the room's newest head, naming the voices'
-/// key list entries ([`counted_cites`]) and every landed removal of a voice's
+/// instants of the old row), over the room's newest head, naming what a
+/// counted row of the room names ([`counted_cites`]: the voices' key list
+/// entries and the room's resignations) and every landed removal of a voice's
 /// room key that the old row's past lacks. Nothing of the old row's signatures
 /// is carried over: every voice signs the new row, `pen` first.
 ///

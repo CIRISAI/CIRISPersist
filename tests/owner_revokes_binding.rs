@@ -159,7 +159,7 @@ async fn revoke(revoker: &Person, node: &Person, binding: &RowId, at: u64) -> Ve
         &revoker.pen,
         &KeyRevocation {
             revoked_key: &node.pen.iss,
-            revoked_after_ms: Some(at),
+            revoked_after_ms: None,
             placement: GrantPlacement::Federation,
             cites: &[],
             trusted_through: &[],

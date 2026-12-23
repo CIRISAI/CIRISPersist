@@ -1,43 +1,72 @@
-//! The places of a private room's voices' room keys a counted room row names
-//! (`ask::seats`): a second device's vote on a widening, a removal or a record
-//! change counts only where its place on its voice's key list is in the past
-//! of the row, so the row names those places before anyone signs it.
+//! What a counted room row names under `refs.also.cites` (`ask::seats`).
+//!
+//! - The places of a private room's voices' room keys: a second device's vote
+//!   on a widening, a removal or a record change counts only where its place
+//!   on its voice's key list is in the past of the row, so the row names those
+//!   places before anyone signs it.
+//! - The resignations held for the room, in every room (CC 3.3.4): "A
+//!   counted widening, removal or roster version names in `refs.also.cites`
+//!   every resignation its signers hold. From that row on, the resigner is
+//!   out of the members that are counted."
 
 use super::{
-    concluded_room, fam, text_member, voice_roster_heads, AskError, GroupId32, P_KEY_RECORD,
-    P_OCCURRENCE, P_OCCURRENCE_REVOCATION,
+    concluded_room, fam, group_id32, membership_leaf, text_member, voice_roster_heads, AskError,
+    GroupId32, P_KEY_RECORD, P_MEMBERSHIP, P_OCCURRENCE, P_OCCURRENCE_REVOCATION,
 };
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
+use crate::present::PRow;
 
 /// What [`counted_cites`] answers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CountedCites {
-    /// The newest landed entry (or entries) of every member voice's key list,
-    /// less any the row's own heads already have in their past, in id order:
-    /// what a counted row names under `refs.also.cites`
-    /// ([`crate::ask::produce::VoiceEntries::Cite`]).
+    /// What a counted row names under `refs.also.cites`
+    /// ([`crate::ask::produce::VoiceEntries::Cite`]), in id order, less any
+    /// row the counted row's own heads already have in their past:
+    ///
+    /// - in a private room, the newest landed entry (or entries) of every
+    ///   member voice's key list;
+    /// - in every room, each resignation of the room that concluded (v63.4.0;
+    ///   CC 3.3.4).
     pub cites: Vec<RowId>,
-    /// Rows of a member voice's key list that are held and cannot be read yet
-    /// because their own past is not all held. They are not in `cites`, so the
-    /// change can still be drafted; ask the voice's holder for what they name.
+    /// Rows that are held and cannot be read yet because their own past is not
+    /// all held: of a member voice's key list, and resignations of the room.
+    /// They are not in `cites`, so the change can still be drafted; ask the
+    /// signer's holder for what they name.
     pub left_out: Vec<RowId>,
 }
 
-/// **The voices' key list entries a counted row of `room` names**, over the
-/// row's own `heads` (`refs.head`).
+/// Is `row` a `membership:resignation` of `room`?
+fn resignation_of(row: &PRow, room: &GroupId32) -> bool {
+    fam(row, P_MEMBERSHIP)
+        && membership_leaf(row).as_deref() == Some("resignation")
+        && text_member(row, "group").and_then(|g| group_id32(&g)) == Some(*room)
+}
+
+/// **The rows a counted row of `room` names under `refs.also.cites`**, over
+/// the row's own `heads` (`refs.head`).
 ///
-/// A private room's members are voices, each with a list of room keys; the
-/// newest entry of each list (several where a list has more than one newest
-/// entry) is what the Kernel's `Seats::tips` gives over the voice's roster.
-/// Only entries that landed count, never an open request, and no stated time is
-/// read. An entry that `heads` already have in their past is left out, as is
-/// an entry whose own past is not all held ([`CountedCites::left_out`] lists
-/// such rows, whichever of the voice's keys signed them).
+/// **Key list entries.** A private room's members are voices, each with a
+/// list of room keys; the newest entry of each list (several where a list has
+/// more than one newest entry) is what the Kernel's `Seats::tips` gives over
+/// the voice's roster. Only entries that landed count, never an open request,
+/// and no stated time is read. An entry whose own past is not all held is
+/// left out ([`CountedCites::left_out`] lists such rows, whichever of the
+/// voice's keys signed them). A room that lists persons directly (a community
+/// or a household) names no key list entry: a person's own device list is
+/// placed at `self` and the other members are not given it, so naming it
+/// would make the row wait for them.
 ///
-/// A room that lists persons directly (a community or a household) answers an
-/// empty list: a person's own device list is placed at `self` and the other
-/// members are not given it, so naming it would make the row wait for them.
+/// **Resignations** (v63.4.0; CC 3.3.4), in every room. A resignation is no
+/// head, so no later row has it in its past until a counted row names it;
+/// until then its signer is still among the members a count is taken over.
+/// Each held resignation of the room that concluded is named. One that
+/// concluded nothing ends no stay and is not named; one whose own past is not
+/// all held is in [`CountedCites::left_out`].
+///
+/// A row that `heads` already have in their past is left out, so a
+/// resignation is named by the first counted row drafted after it and by no
+/// later one.
 ///
 /// # Errors
 /// As [`concluded_room`]; [`AskError::Waiting`] naming a head that is not held.
@@ -56,14 +85,21 @@ where
         .iter()
         .find(|r| r.id == cr.room())
         .is_some_and(|f| text_member(f, "membership").as_deref() == Some("private"));
-    if !private {
-        return Ok(CountedCites::default());
-    }
-    let voices: Vec<_> = cr
-        .roster()
+    let voices: Vec<_> = if private {
+        cr.roster()
+            .iter()
+            .filter(|v| !cr.own.contains(*v))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let resignations: Vec<RowId> = cr
+        .presented()
+        .rows()
         .iter()
-        .filter(|v| !cr.own.contains(*v))
-        .cloned()
+        .filter(|r| resignation_of(r, room))
+        .map(|r| r.id)
         .collect();
     let cites = cr
         .read(|seats, c| {
@@ -71,14 +107,21 @@ where
             for h in heads {
                 at.push(c.g.idx(h).ok_or(*h)?);
             }
+            let behind_heads = |e: usize| at.iter().any(|&h| h == e || c.g.in_past(e, h));
             let mut out = std::collections::BTreeSet::new();
             for voice in &voices {
                 for id in voice_roster_heads(seats, c, voice) {
                     let Some(e) = c.g.idx(&id) else { continue };
-                    if at.iter().any(|&h| h == e || c.g.in_past(e, h)) {
+                    if behind_heads(e) {
                         continue;
                     }
                     out.insert(id);
+                }
+            }
+            for id in &resignations {
+                let Some(e) = c.g.idx(id) else { continue };
+                if c.concluded(e) && !behind_heads(e) {
+                    out.insert(*id);
                 }
             }
             Ok::<_, RowId>(out.into_iter().collect::<Vec<_>>())
@@ -100,10 +143,12 @@ where
         .stalled
         .iter()
         .filter(|st| {
-            speaking.contains(&st.row.signer)
-                && (fam(&st.row, P_KEY_RECORD)
-                    || fam(&st.row, P_OCCURRENCE)
-                    || fam(&st.row, P_OCCURRENCE_REVOCATION))
+            resignation_of(&st.row, room)
+                || (private
+                    && speaking.contains(&st.row.signer)
+                    && (fam(&st.row, P_KEY_RECORD)
+                        || fam(&st.row, P_OCCURRENCE)
+                        || fam(&st.row, P_OCCURRENCE_REVOCATION)))
         })
         .map(|st| st.row.id)
         .collect();

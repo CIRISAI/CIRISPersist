@@ -2779,9 +2779,27 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         family: &str,
         address: &str,
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        use crate::federation::edition2::index_reads as ix;
+        use crate::federation::edition2::store::rows_at_address_sqlite;
+        // v63.4.0 — a statement an older persist wrote after the open has no
+        // address yet: it is read for its columns first, as `row_heads` does.
         let (family, address) = (family.to_owned(), address.to_owned());
+        let again = (family.clone(), address.clone());
+        let first = self
+            .read(move |conn| {
+                if ix::guard_sqlite(conn)? {
+                    return Ok(None);
+                }
+                rows_at_address_sqlite(conn, &family, &address).map(Some)
+            })
+            .await?;
+        if let Some(r) = first {
+            return Ok(r);
+        }
+        self.write(ix::backfill_sqlite).await?;
         self.read(move |conn| {
-            crate::federation::edition2::store::rows_at_address_sqlite(conn, &family, &address)
+            ix::guard_sqlite(conn)?;
+            rows_at_address_sqlite(conn, &again.0, &again.1)
         })
         .await
     }
@@ -2889,6 +2907,101 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         let row_id = *row_id;
         self.read(move |conn| crate::federation::edition2::store::voices_of_sqlite(conn, &row_id))
             .await
+    }
+
+    async fn blob_received_under(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        let sha = sha256.to_vec();
+        self.read(move |conn| {
+            let be = |e: rusqlite::Error| {
+                crate::federation::Error::Backend(format!("blob_received_under: {e}"))
+            };
+            let mut stmt = conn
+                .prepare("SELECT row_id FROM local_blob_received WHERE sha256 = ?1 ORDER BY row_id")
+                .map_err(be)?;
+            let rows = stmt
+                .query_map([sha], |r| r.get::<_, Vec<u8>>(0))
+                .map_err(be)?;
+            let mut out = Vec::new();
+            for r in rows {
+                if let Ok(id) = <[u8; 32]>::try_from(r.map_err(be)?) {
+                    out.push(crate::federation::edition2::names::RowId(id));
+                }
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    async fn voice_proofs(&self, rules: &str) -> Result<Vec<[u8; 32]>, crate::federation::Error> {
+        let rules = rules.to_owned();
+        self.read(move |conn| {
+            let be = |e: rusqlite::Error| {
+                crate::federation::Error::Backend(format!("voice_proofs: {e}"))
+            };
+            let mut stmt = conn
+                .prepare("SELECT statement_id FROM local_voice_proofs WHERE rules = ?1")
+                .map_err(be)?;
+            let rows = stmt
+                .query_map([rules], |r| r.get::<_, Vec<u8>>(0))
+                .map_err(be)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.extend(<[u8; 32]>::try_from(r.map_err(be)?).ok());
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    async fn note_voice_proofs(
+        &self,
+        statement_ids: &[[u8; 32]],
+        rules: &str,
+    ) -> Result<(), crate::federation::Error> {
+        let (ids, rules) = (statement_ids.to_vec(), rules.to_owned());
+        self.write(move |conn| {
+            let be = |e: rusqlite::Error| {
+                crate::federation::Error::Backend(format!("note_voice_proofs: {e}"))
+            };
+            let tx = crate::store::sqlite_conn_model::write_tx(conn).map_err(be)?;
+            {
+                let mut stmt = tx
+                    .prepare(
+                        "INSERT INTO local_voice_proofs (statement_id, rules) \
+                         SELECT ?1, ?2 WHERE EXISTS \
+                         (SELECT 1 FROM ceg_statements WHERE statement_id = ?1) \
+                         ON CONFLICT (statement_id) DO UPDATE SET rules = excluded.rules",
+                    )
+                    .map_err(be)?;
+                for id in &ids {
+                    stmt.execute(rusqlite::params![&id[..], rules])
+                        .map_err(be)?;
+                }
+            }
+            tx.commit().map_err(be)
+        })
+        .await
+    }
+
+    async fn note_blob_received(
+        &self,
+        sha256: &[u8; 32],
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<(), crate::federation::Error> {
+        let (sha, row) = (sha256.to_vec(), row.0.to_vec());
+        self.write(move |conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO local_blob_received (sha256, row_id) \
+                 SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM federation_blobs WHERE sha256 = ?1)",
+                rusqlite::params![sha, row],
+            )
+            .map(|_| ())
+            .map_err(|e| crate::federation::Error::Backend(format!("note_blob_received: {e}")))
+        })
+        .await
     }
 
     async fn root_edges_carried(

@@ -40,8 +40,9 @@
 
 use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::genesis::{
-    attestation_roots, in_force_of, read_lineage, reader_anchor, Anchor, GenesisInForce,
-    GenesisPlacement, LineageInput, LineageReading, RootChoice, TipsInCommon, GENESIS_BUNDLE_TYP,
+    attestation_roots, attestation_roots_set, in_force_of, read_lineage, reader_anchor, Anchor,
+    GenesisInForce, GenesisPlacement, LineageInput, LineageReading, RootChoice, TipsInCommon,
+    GENESIS_BUNDLE_TYP,
 };
 use crate::federation::edition2::names::{names_of, RowId};
 use crate::federation::edition2::store::HeldObject;
@@ -96,6 +97,27 @@ pub enum RootError {
         /// reason it does not.
         not_presentable: Vec<(RowId, String)>,
     },
+}
+
+impl RootError {
+    /// v63.4.0 — **the row a waiting read waits on**: the least of the rows a
+    /// [`RootError::Waiting`] names, not held or held and not presentable
+    /// yet. `None` for every other error, and for a wait that names no row.
+    /// A caller whose own error carries one row names this one.
+    #[must_use]
+    pub fn waited_row(&self) -> Option<RowId> {
+        match self {
+            RootError::Waiting {
+                lacks,
+                not_presentable,
+            } => lacks
+                .iter()
+                .chain(not_presentable.iter().map(|(id, _)| id))
+                .min()
+                .copied(),
+            _ => None,
+        }
+    }
 }
 
 impl From<crate::federation::Error> for RootError {
@@ -308,6 +330,54 @@ fn lineage_key(held: &[Vec<u8>], named: &BTreeMap<Digest32, Vec<u8>>) -> [u8; 32
 }
 
 async fn lineage<D>(dir: &D, anchor: Option<&Anchor>) -> Result<std::sync::Arc<Lineage>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // v63.4.0 — the reading is a function of the held statements (and, in a
+    // test build, of the roots set), so while none has changed it is the same.
+    let state = match anchor {
+        None => dir
+            .edition2_generation()
+            .await?
+            .map(|g| (g.token, attestation_roots_set())),
+        Some(_) => None,
+    };
+    if let Some(s) = &state {
+        let kept = LINEAGE_AT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, l)) = kept.iter().find(|(k, _)| k == s) {
+            crate::ask::counters::bump(&crate::ask::counters::LINEAGE_SHARED);
+            return Ok(l.clone());
+        }
+    }
+    let l = read_held_lineage(dir, anchor).await?;
+    if let Some(s) = state {
+        let mut kept = LINEAGE_AT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.retain(|(k, _)| *k != s);
+        kept.insert(0, (s, l.clone()));
+        kept.truncate(LINEAGE_AT_MAX);
+    }
+    Ok(l)
+}
+
+/// The state of one store a lineage was read at: its generation token and how
+/// many test roots were set.
+type LineageState = ([u8; 16], usize);
+
+/// The lineages kept by the state they were read at, newest first.
+static LINEAGE_AT: std::sync::Mutex<Vec<(LineageState, std::sync::Arc<Lineage>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// A process has one store; a test several.
+const LINEAGE_AT_MAX: usize = 8;
+
+async fn read_held_lineage<D>(
+    dir: &D,
+    anchor: Option<&Anchor>,
+) -> Result<std::sync::Arc<Lineage>, RootError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -770,6 +840,69 @@ where
     })
 }
 
+/// v63.4.0 -- the root as the Kernel reads it, with the held `grants`: what
+/// [`crate::ask::manifest_standing`] presents.
+pub(crate) struct PresentedRoot {
+    /// The valid bundles.
+    pub(crate) bundles: Vec<PBundle>,
+    /// The grants asked for that are held and presentable.
+    pub(crate) grants: Vec<PGrant>,
+    revocations: HolderRevocations,
+    /// The reader the answers are for.
+    pub(crate) reader: ReaderAcks,
+}
+
+impl PresentedRoot {
+    /// The Kernel's root over what is presented.
+    pub(crate) fn root(&self) -> k5::root::Root<'_, PBundle, PGrant> {
+        root_of(&self.bundles, &self.grants, &self.revocations)
+    }
+}
+
+/// [`PresentedRoot`] for `reader` (as [`grant_in_force`] reads it). A grant
+/// that is not held or not presentable is left out: the Kernel waits on it.
+///
+/// # Errors
+/// [`RootError`]: a failed read, no bundle valid, or no reader anchored.
+pub(crate) async fn presented_with<D>(
+    dir: &D,
+    reader: Option<&ReaderAcks>,
+    grants: &BTreeSet<RowId>,
+) -> Result<PresentedRoot, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let l = lineage(dir, None).await?;
+    if l.legacy.valid.is_empty() {
+        return Err(undecided("no bundle is valid"));
+    }
+    let (bundles, revocations) = presented_bundles(dir, &l).await?;
+    let reader = reader_for(&bundles, reader)?;
+    let mut out = Vec::new();
+    for id in grants {
+        let Loaded::Row(row) = rows::load_row(dir, id).await? else {
+            continue;
+        };
+        let Some(head) = row.refs.iter().find(|n| n.role == "head").map(|n| n.row) else {
+            continue;
+        };
+        let ctx = crate::present::root::RootCtx {
+            room: Some(head),
+            room_token: None,
+            issuance: Some(row.voices.iter().map(|v| v.statement_id).collect()),
+        };
+        if let Ok(g) = crate::present::root::grant_of(&row, &ctx, &revocations) {
+            out.push(g);
+        }
+    }
+    Ok(PresentedRoot {
+        bundles,
+        grants: out,
+        revocations,
+        reader,
+    })
+}
+
 /// The reader for `valid` bundles: the node's acknowledgements, or, with none
 /// supplied, a reader with no acknowledgements at the node's anchor
 /// ([`reader_anchor`]) where that names a valid bundle: a node that
@@ -1059,5 +1192,41 @@ mod descent_tests {
         assert_eq!(descent_of(&l, &id(1), &id(2)), Descent::Not);
         assert_eq!(descent_of(&l, &id(3), &id(2)), Descent::Not);
         assert_eq!(descent_of(&l, &id(5), &id(1)), Descent::NotHeld);
+    }
+}
+
+#[cfg(test)]
+mod waited_row_tests {
+    use super::{not_presentable, undecided, RootError};
+    use crate::federation::edition2::names::RowId;
+
+    fn id(n: u8) -> [u8; 32] {
+        [n; 32]
+    }
+
+    #[test]
+    fn a_waiting_read_names_the_least_row_it_waits_on() {
+        let w = RootError::Waiting {
+            lacks: vec![RowId(id(7)), RowId(id(3))],
+            not_presentable: vec![(RowId(id(2)), "why".into()), (RowId(id(9)), "why".into())],
+        };
+        assert_eq!(w.waited_row(), Some(RowId(id(2))));
+        let held_only = RootError::Waiting {
+            lacks: Vec::new(),
+            not_presentable: vec![(RowId(id(5)), "why".into())],
+        };
+        assert_eq!(held_only.waited_row(), Some(RowId(id(5))));
+        let lacks_only = RootError::Waiting {
+            lacks: vec![RowId(id(4))],
+            not_presentable: Vec::new(),
+        };
+        assert_eq!(lacks_only.waited_row(), Some(RowId(id(4))));
+        let none = RootError::Waiting {
+            lacks: Vec::new(),
+            not_presentable: Vec::new(),
+        };
+        assert_eq!(none.waited_row(), None);
+        assert_eq!(undecided("x").waited_row(), None);
+        assert_eq!(not_presentable(Some(RowId(id(1))), "x").waited_row(), None);
     }
 }

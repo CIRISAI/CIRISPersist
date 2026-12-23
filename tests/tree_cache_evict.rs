@@ -333,6 +333,26 @@ fn minute(n: i64) {
     MINUTES.store(n, Ordering::SeqCst);
 }
 
+/// The test clock, `n` minutes from the system clock while this lives. When
+/// it is dropped (a failing assertion drops it too) the process is back on
+/// the system clock.
+struct ClockAt;
+
+impl ClockAt {
+    fn minutes(n: i64) -> Self {
+        install(Arc::new(Moving(AtomicI64::new(0))));
+        minute(n);
+        Self
+    }
+}
+
+impl Drop for ClockAt {
+    fn drop(&mut self) {
+        uninstall();
+        minute(0);
+    }
+}
+
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn run(dsn: &str, other_signer: u8) {
@@ -346,7 +366,7 @@ async fn run(dsn: &str, other_signer: u8) {
     let (r_a, b_a, h_a) = tree(&w, "t-a", &["bin/a", "lib/a.so"]).await;
     let (r_b, b_b, h_b) = tree(&w, "t-b", &["bin/b"]).await;
     let (r_c, b_c, h_c) = tree(&w, "t-c", &["bin/c", "lib/c.so", "x/c"]).await;
-    install(Arc::new(Moving(AtomicI64::new(0))));
+    let _clock = ClockAt::minutes(0);
     let sizes = |bs: &[&Vec<u8>]| bs.iter().map(|b| b.len() as u64).sum::<u64>();
     // Keep: a at minute 100, b at 101, c at 102 (non-own, through the second
     // node), the own tree at 100 (through the authoring node).
@@ -405,7 +425,6 @@ async fn run(dsn: &str, other_signer: u8) {
         w.node.file_tree_cache_held_bytes().await.unwrap(),
         sizes(&[&b_own, &b_c])
     );
-    uninstall();
 }
 
 /// v63.0.0 -- a held, public tree row is served to any peer (`may_serve`
@@ -795,6 +814,380 @@ async fn file_regression_and_withdrawn(dsn: &str) {
         MayServe::No,
         "a withdrawn tree row is served to nobody"
     );
+}
+
+/// The rows of the custody receipts `e` holds that `signer` signed, by row id.
+async fn receipts_of(e: &Engine, signer: &str) -> Vec<RowId> {
+    let fd = e.federation_directory();
+    let mut out = std::collections::BTreeSet::new();
+    let mut cur = None;
+    loop {
+        let page = fd
+            .edition2_statements_since(cur.as_ref(), 500)
+            .await
+            .expect("feed");
+        if page.is_empty() {
+            break;
+        }
+        for s in &page {
+            if let Ok(r) = ciris_persist::ask::rows::decode_statement(&s.bytes) {
+                if r.family.starts_with("custody:") && r.iss == signer {
+                    out.insert(r.row_id);
+                }
+            }
+        }
+        cur = page.last().map(|s| s.cursor);
+    }
+    out.into_iter().collect()
+}
+
+/// v63.4.0 -- a node that has signed its own `here` for a cached manifest
+/// blob (the manifest door signs it) signs its `none` before the cache takes
+/// the blob. The offer gate and a peer's receive gate answer `go` before the
+/// eviction; after it the node's receipt is no longer read by either, and a
+/// later put through the door signs `here` again.
+async fn eviction_ends_the_nodes_receipt(dsn: &str, other_signer: u8) {
+    use ciris_persist::ask::blobs::{may_offer_blob, may_receive_blob, ManifestReceipt};
+    use ciris_persist::present::k5::copy::{LinkFacts, Want};
+    use ciris_persist::present::k5::planes::LinkShaping;
+    let _one = ONE_AT_A_TIME.lock().await;
+    let w = world(dsn, Case::OwnerAccepts).await;
+    // The same store, held by a second node with its own key record (its
+    // receipts are kept) that authored none of the trees.
+    let other = Engine::with_signer_pre_genesis(signer(other_signer), dsn)
+        .await
+        .expect("second node");
+    other
+        .register_self_federation_key("node", None, None)
+        .await
+        .expect("the second node's key record");
+    let (_, b) = signer_identity(&signer(other_signer))
+        .await
+        .expect("identity");
+    let a = node_pen().await.iss;
+    let (row, blob, hash) = tree(&w, "t-receipted", &["bin/r", "lib/r.so"]).await;
+    let dir = other.federation_directory();
+    let dir = dir.as_ref();
+    let size = blob.len() as u64;
+    let link = |peer: &str| LinkFacts {
+        attributed: Some(peer.to_owned()),
+        key_matches_row: true,
+        announced: false,
+        shaping: LinkShaping::None,
+        wants: Want::Bytes,
+        whole_size: size,
+    };
+    let (to_a, to_b) = (link(&a), link(&b));
+    // The second node offers to the first; the first receives from it.
+    let offer = || may_offer_blob(dir, &b, &a, &hash, &to_a, true);
+    let receive = || may_receive_blob(dir, &a, &b, &hash, &to_b);
+    word_is(offer().await.unwrap().word(), "own_receipt_pending");
+    word_is(receive().await.unwrap().word(), "sender_no_receipt");
+
+    // The door keeps the blob and signs the node's `here`.
+    put(&other, &row, &blob, hash).await;
+    let signed = receipts_of(&other, &b).await;
+    assert_eq!(signed.len(), 1, "the door signed one receipt: {signed:?}");
+    word_is(offer().await.unwrap().word(), "go");
+    word_is(receive().await.unwrap().word(), "go");
+    assert_eq!(
+        other.sign_manifest_receipt(&row).await.unwrap(),
+        ManifestReceipt::InForce
+    );
+
+    // The cache takes the blob: the node says first that it holds no copy.
+    let ev = other.evict_file_tree_cache(0).await.expect("evict");
+    assert_eq!(ev.evicted, vec![hash], "the receipted blob is evicted");
+    assert!(other.file_bytes(&hash).await.unwrap().is_none(), "not held");
+    let after = receipts_of(&other, &b).await;
+    assert_eq!(
+        after.len(),
+        2,
+        "the eviction signed one more receipt, the node's `none`: {after:?}"
+    );
+    word_is(offer().await.unwrap().word(), "own_receipt_pending");
+    word_is(receive().await.unwrap().word(), "sender_no_receipt");
+    assert_eq!(
+        other.sign_manifest_receipt(&row).await.unwrap(),
+        ManifestReceipt::BytesNotHeld
+    );
+
+    // A later put keeps the blob again and signs `here` again.
+    put(&other, &row, &blob, hash).await;
+    assert_eq!(receipts_of(&other, &b).await.len(), 3, "a new `here`");
+    word_is(offer().await.unwrap().word(), "go");
+    word_is(receive().await.unwrap().word(), "go");
+
+    // The node's clock goes back an hour. Its `none` must be stamped after
+    // the `here` it answers, and the node's own door takes no statement
+    // stamped that far ahead of its clock: nothing is signed, and the blob
+    // and its receipt stay.
+    let before = receipts_of(&other, &b).await.len();
+    let far_back = ClockAt::minutes(-60);
+    let ev = other.evict_file_tree_cache(0).await;
+    drop(far_back);
+    let ev = ev.expect("evict");
+    assert_eq!(
+        ev.evicted,
+        Vec::<[u8; 32]>::new(),
+        "a receipt that cannot be ended keeps the blob"
+    );
+    assert!(other.file_bytes(&hash).await.unwrap().is_some(), "held");
+    assert_eq!(
+        receipts_of(&other, &b).await.len(),
+        before,
+        "no receipt was signed that ends nothing"
+    );
+    word_is(offer().await.unwrap().word(), "go");
+    word_is(receive().await.unwrap().word(), "go");
+    // With the clock right again the pass ends the receipt and takes it.
+    let ev = other.evict_file_tree_cache(0).await.expect("evict");
+    assert_eq!(ev.evicted, vec![hash]);
+    word_is(offer().await.unwrap().word(), "own_receipt_pending");
+    word_is(receive().await.unwrap().word(), "sender_no_receipt");
+    // And a `here` the door cannot stamp after that `none` is not signed:
+    // the bytes are kept, and the node says nothing it cannot mean.
+    let before = receipts_of(&other, &b).await.len();
+    let far_back = ClockAt::minutes(-60);
+    put(&other, &row, &blob, hash).await;
+    let refused = other.sign_manifest_receipt(&row).await;
+    drop(far_back);
+    assert!(
+        refused.is_err(),
+        "a receipt stamped an hour ahead of the clock is refused: {refused:?}"
+    );
+    assert!(other.file_bytes(&hash).await.unwrap().is_some(), "kept");
+    assert_eq!(
+        receipts_of(&other, &b).await.len(),
+        before,
+        "no receipt was signed that is not in force"
+    );
+    word_is(offer().await.unwrap().word(), "own_receipt_pending");
+    // With the clock right again the node signs its `here`.
+    assert!(
+        matches!(
+            other.sign_manifest_receipt(&row).await.unwrap(),
+            ManifestReceipt::Signed(_)
+        ),
+        "the node signs once its clock has caught up"
+    );
+    word_is(offer().await.unwrap().word(), "go");
+    word_is(receive().await.unwrap().word(), "go");
+
+    // The node's clock goes back two minutes, inside the door's tolerance.
+    // The node's receipts stay in order: each is stamped after its last one
+    // for the blob. So the pass still ends the `here` and takes the blob.
+    let before = receipts_of(&other, &b).await.len();
+    let back = ClockAt::minutes(-2);
+    let ev = other.evict_file_tree_cache(0).await;
+    drop(back);
+    let ev = ev.expect("evict");
+    assert_eq!(
+        ev.evicted,
+        vec![hash],
+        "the `none` is stamped after the `here` it ends"
+    );
+    assert_eq!(
+        receipts_of(&other, &b).await.len(),
+        before + 1,
+        "the node's `none`"
+    );
+    word_is(offer().await.unwrap().word(), "own_receipt_pending");
+    word_is(receive().await.unwrap().word(), "sender_no_receipt");
+    // A put while the clock is still behind signs a `here` that is in force:
+    // it is stamped after that `none`.
+    let back = ClockAt::minutes(-2);
+    put(&other, &row, &blob, hash).await;
+    drop(back);
+    assert_eq!(
+        receipts_of(&other, &b).await.len(),
+        before + 2,
+        "the node's `here`"
+    );
+    assert!(
+        other.file_bytes(&hash).await.unwrap().is_some(),
+        "held again"
+    );
+    word_is(offer().await.unwrap().word(), "go");
+    word_is(receive().await.unwrap().word(), "go");
+    assert_eq!(
+        other.sign_manifest_receipt(&row).await.unwrap(),
+        ManifestReceipt::InForce
+    );
+}
+
+/// v63.4.0 -- bytes that a held file row also names are not the cache's to
+/// take: a member's file whose bytes are a tree manifest's stays through an
+/// eviction to a budget of 0. Once the member withdraws the file the bytes
+/// are a cached manifest only (the held tree row keeps them through the
+/// withdrawal), and the next pass takes them.
+async fn a_blob_a_file_row_names_is_not_evicted(dsn: &str, other_signer: u8) {
+    use ciris_persist::ask::produce::{
+        content_withdraw, file_row, found_room, ContentFacts, FileAddress, FileBody, Founder,
+        Founding, GroupKind, Retraction, RoomVoice,
+    };
+    let _one = ONE_AT_A_TIME.lock().await;
+    let w = world(dsn, Case::OwnerAccepts).await;
+    let other = Engine::with_signer_pre_genesis(signer(other_signer), dsn)
+        .await
+        .expect("second node");
+    other
+        .register_self_federation_key("node", None, None)
+        .await
+        .expect("the second node's key record");
+    other
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("keys told");
+    // A manifest over 16 KiB: a smaller file carries its bytes in its row.
+    let long: Vec<String> = (0..400)
+        .map(|i| format!("usr/lib/ciris/agent/payload/file-number-{i:04}-with-a-long-name.so"))
+        .collect();
+    let long: Vec<&str> = long.iter().map(String::as_str).collect();
+    let (row, blob, hash) = tree(&w, "t-shared", &long).await;
+    assert!(blob.len() > 16_384, "the manifest is {} bytes", blob.len());
+
+    // A member's public room, and a file in it whose bytes are the manifest.
+    let m = owner().await;
+    let base = now_ms() - 600_000;
+    let founded = found_room(
+        &m.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "a member's room",
+            founders: &[Founder {
+                key: m.pen.iss.clone(),
+                role: None,
+            }],
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: base,
+            nonce: &[0x51; 32],
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found_room");
+    let fa = m.engine.sign_draft(&founded.draft).await.expect("signs");
+    let head = RowId::of_statement(&fa).unwrap().0;
+    other.put_edition2_statement(&fa, None).await.expect("room");
+    let digest = format!("sha256:{}", hex::encode(hash));
+    let d = file_row(
+        &m.pen,
+        FileAddress::Digest(&digest),
+        blob.len() as u64,
+        None,
+        &FileBody::Public {
+            format: "application/octet-stream",
+            name: "manifest.bin",
+            codec: None,
+        },
+        &ContentFacts {
+            kind: GroupKind::Community,
+            group: &founded.group,
+            head: &head,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: base + 1_000,
+        },
+    )
+    .expect("file row");
+    let st = m.engine.sign_blind_draft(&d).await.expect("signs");
+    let frow = RowId::of_statement(&st).unwrap();
+    other
+        .put_edition2_statement(&st, None)
+        .await
+        .expect("file row");
+    other
+        .put_file_bytes(&frow, &blob)
+        .await
+        .expect("the member's bytes kept");
+    // The same bytes come in through the tree door: listed in the cache.
+    put(&other, &row, &blob, hash).await;
+    assert_eq!(
+        other.file_tree_cache_held_bytes().await.unwrap(),
+        blob.len() as u64
+    );
+
+    let ev = other.evict_file_tree_cache(0).await.expect("evict");
+    assert_eq!(
+        ev.evicted,
+        Vec::<[u8; 32]>::new(),
+        "the member's file names the bytes: the cache does not take them"
+    );
+    assert_eq!(ev.held_bytes, blob.len() as u64);
+    assert_eq!(
+        other.file_bytes(&hash).await.unwrap().as_deref(),
+        Some(blob.as_slice()),
+        "the member's file is still held"
+    );
+
+    // The member withdraws the file: the held tree row keeps the bytes, and
+    // they are a cached manifest only.
+    let wd = content_withdraw(
+        &m.pen,
+        &Retraction {
+            target_statement: &st,
+            head: &head,
+            voice: RoomVoice::Public,
+            asserted_at_ms: base + 6_000,
+        },
+    )
+    .expect("withdraw");
+    let wd = m.engine.sign_draft(&wd).await.expect("signs");
+    other
+        .put_edition2_statement(&wd, None)
+        .await
+        .expect("withdrawal kept");
+    assert_eq!(
+        other.file_bytes(&hash).await.unwrap().as_deref(),
+        Some(blob.as_slice()),
+        "the tree row keeps its manifest through the file's withdrawal"
+    );
+    let ev = other.evict_file_tree_cache(0).await.expect("evict");
+    assert_eq!(ev.evicted, vec![hash], "now the cache takes it");
+    assert!(other.file_bytes(&hash).await.unwrap().is_none());
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_an_eviction_ends_the_nodes_own_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsn = format!("sqlite:///{}", dir.path().join("te.db").display());
+    eviction_ends_the_nodes_receipt(&dsn, 0xEB).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_an_eviction_ends_the_nodes_own_receipt() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    eviction_ends_the_nodes_receipt(&dsn, 0xEC).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_blob_a_file_row_names_is_not_evicted() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsn = format!("sqlite:///{}", dir.path().join("tk.db").display());
+    a_blob_a_file_row_names_is_not_evicted(&dsn, 0xED).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_blob_a_file_row_names_is_not_evicted() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_blob_a_file_row_names_is_not_evicted(&dsn, 0xEE).await;
+    fresh_pg::drop_pg(&base, &name).await;
 }
 
 #[cfg(feature = "sqlite")]

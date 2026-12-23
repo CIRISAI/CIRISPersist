@@ -638,9 +638,19 @@ pub struct Kept {
     /// v62.8.0 — the statement ids proven a voice of their `iss`
     /// ([`crate::ask::voice_gate`]), carried across generations of this store.
     proven: Arc<ProofSet>,
+    /// v63.4.0 — proven since the store was last told (V317): written at the
+    /// end of a read door, or [`PROOFS_BATCH`] at a time.
+    proven_new: Arc<std::sync::Mutex<Vec<[u8; 32]>>>,
     /// v62.8.0 — the statement ids read unproven AT this generation.
     unproven: ProofSet,
+    /// v63.4.0 — the ROW ids found to state that they are for everyone
+    /// (`ask::list_owed`). What a row states never changes, so this is carried
+    /// across generations.
+    for_everyone: Arc<ProofSet>,
 }
+
+/// How many proofs are written to the store in one go.
+pub(crate) const PROOFS_BATCH: usize = 256;
 
 /// v62.8.0 — a bounded set of statement ids; past [`PROOFS_MAX`] it is
 /// emptied and the proofs are run again as they are asked.
@@ -653,6 +663,18 @@ fn proof_set_has(set: &ProofSet, id: &[u8; 32]) -> bool {
     set.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .contains(id)
+}
+
+/// v63.4.0 — was `id` found to state that it is for everyone, by a read of
+/// this store under a read door ([`held`])? `false`: not known.
+pub(crate) fn known_for_everyone(id: &RowId) -> bool {
+    HELD.try_with(|k| proof_set_has(&k.for_everyone, &id.0))
+        .unwrap_or(false)
+}
+
+/// Remember that `id` states that it is for everyone ([`known_for_everyone`]).
+pub(crate) fn note_for_everyone(id: &RowId) {
+    let _ = HELD.try_with(|k| proof_set_put(&k.for_everyone, id.0));
 }
 
 fn proof_set_put(set: &ProofSet, id: [u8; 32]) {
@@ -696,8 +718,38 @@ impl Kept {
     pub(crate) fn proof_note(&self, statement_id: [u8; 32], proven: bool) {
         if proven {
             proof_set_put(&self.proven, statement_id);
+            self.proven_new
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(statement_id);
         } else {
             proof_set_put(&self.unproven, statement_id);
+        }
+    }
+
+    /// v63.4.0 — write the proofs run since the last write to the store, where
+    /// there are at least `at_least`. A store that cannot be written keeps
+    /// answering: the proofs are run again after the next start.
+    pub(crate) async fn proofs_write<D>(&self, dir: &D, at_least: usize)
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        let new = {
+            let mut n = self
+                .proven_new
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if n.is_empty() || n.len() < at_least {
+                return;
+            }
+            std::mem::take(&mut *n)
+        };
+        match dir
+            .note_voice_proofs(&new, crate::ask::voice_gate::PROOF_RULES)
+            .await
+        {
+            Ok(()) | Err(crate::federation::Error::Unsupported { .. }) => {}
+            Err(e) => tracing::warn!(error = %e, proofs = new.len(), "voice proofs were not kept"),
         }
     }
 }
@@ -1071,7 +1123,11 @@ where
         return f.await;
     }
     match Scan::kept(dir).await {
-        Ok(Some(k)) => HELD.scope(k, f).await,
+        Ok(Some(k)) => {
+            let out = HELD.scope(k.clone(), f).await;
+            k.proofs_write(dir, 1).await;
+            out
+        }
         // v62.7.0 — no generation: one scan for the door, read on first use.
         Ok(None) => DOOR.scope(DoorScan::default(), f).await,
         Err(_) => f.await,
@@ -1099,6 +1155,16 @@ type KeptOf = ([u8; 16], SharedScan);
 /// The scans kept by [`Scan::shared`], newest first, by generation token.
 static SHARED_SCANS: std::sync::LazyLock<std::sync::Mutex<Vec<KeptOf>>> =
     std::sync::LazyLock::new(Default::default);
+
+/// Test support: forget every kept state, as a process that has just started
+/// has none.
+#[doc(hidden)]
+pub fn forget_kept_for_tests() {
+    SHARED_SCANS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
 
 /// The most generations [`SHARED_SCANS`] keeps: the present one and the one
 /// just passed (an asker still reading it, and the base the next advance
@@ -1510,16 +1576,26 @@ impl Scan {
                 verdicts: base.verdicts.clone(),
                 scan: tokio::sync::OnceCell::new(),
                 proven: base.proven.clone(),
+                proven_new: base.proven_new.clone(),
+                for_everyone: base.for_everyone.clone(),
                 unproven: ProofSet::default(),
             }));
         }
+        // v63.4.0 — the proofs an earlier run of this store wrote down.
+        let proven: ProofSet = match dir.voice_proofs(crate::ask::voice_gate::PROOF_RULES).await {
+            Ok(p) => std::sync::Mutex::new(p.into_iter().take(PROOFS_MAX).collect()),
+            Err(crate::federation::Error::Unsupported { .. }) => ProofSet::default(),
+            Err(e) => return Err(e.into()),
+        };
         Ok(Arc::new(Kept {
             generation,
             rows: new_row_cache(),
             heads: new_head_cache(),
             verdicts: Arc::default(),
             scan: tokio::sync::OnceCell::new(),
-            proven: Arc::default(),
+            proven: Arc::new(proven),
+            proven_new: Arc::default(),
+            for_everyone: Arc::default(),
             unproven: ProofSet::default(),
         }))
     }

@@ -15,6 +15,7 @@
 //! served by digest (`Engine::file_bytes`).
 
 use crate::ask::accord_root::{grant_bytes, held_bundles};
+use crate::ask::manifest_standing::{self, ManifestVerdict};
 use crate::ask::root::RootError;
 use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::emit::is_of_target_family;
@@ -36,9 +37,13 @@ pub const BUILD_MANIFEST_SCOPE: &str = "infra:attest:provenance:build_manifest";
 pub struct BuildEntry {
     /// The build row.
     pub row: RowId,
-    /// Verify's verdict: `stands`, with every measurement on the way, the
-    /// refusal or what it waits on.
+    /// Verify's measurements on the way, with `stands` as the Kernel decides
+    /// it and the blob compared (v63.4.0).
     pub standing: bs::BuildStanding,
+    /// v63.4.0 -- the Kernel's verdict ([`crate::ask::manifest_standing`]);
+    /// `None` for a reading as of a registration, which Verify's reading over
+    /// that past decides.
+    pub verdict: Option<ManifestVerdict>,
     /// Whether this node holds the manifest blob (at the row's
     /// `manifest_hash`). Without it the row cannot stand here: the blob is
     /// one of its links.
@@ -600,18 +605,8 @@ impl Walk {
 /// the row) with a visited set; Verify's `fold_cited` decides. Not held, not a
 /// manifest row, past the bound, a cycle, or more than [`CITES_CAP`] cites:
 /// reads as not held, so the citing row waits.
-pub(crate) async fn composed<D>(
-    dir: &D,
-    row: &RowId,
-    kind: bs::ManifestKind,
-) -> Result<Judged<bs::BuildStanding>, RootError>
-where
-    D: FederationDirectory + BlobStorage + ?Sized,
-{
-    composed_in(dir, row, kind, &mut Walk::default()).await
-}
-
-/// [`composed`] over a [`Walk`] shared across a listing.
+///
+/// Over a [`Walk`] shared across a listing.
 pub(crate) async fn composed_in<D>(
     dir: &D,
     row: &RowId,
@@ -676,7 +671,7 @@ where
             }
         }
         path.pop();
-        let folded = bs::fold_cited(own.clone(), |c| {
+        let folded = fold_lowering(own.clone(), |c| {
             memo.get(c)
                 .filter(|s| s.manifest_row_id.is_none_or(|m| m == *c))
         });
@@ -695,12 +690,55 @@ where
         memo.get(c)
             .filter(|s| s.manifest_row_id.is_none_or(|m| m == *c))
     };
-    let standing = bs::fold_cited(own.standing, held);
+    let standing = fold_lowering(own.standing, held);
     Ok(Judged {
         standing,
         blob_held: own.blob_held,
         slot_over_cap: own.slot_over_cap,
     })
+}
+
+/// v63.4.0 (CC 3.1.2.1) -- **the standing of a manifest row as a host reads
+/// it**: Verify's measurements ([`composed_in`]) with the Kernel's verdict
+/// ([`manifest_standing::ask`]) as `stands`. A row whose blob is not held here
+/// stands for the Kernel and is not reported as standing: nothing was
+/// compared.
+pub(crate) async fn decided_in<D>(
+    dir: &D,
+    row: &RowId,
+    kind: bs::ManifestKind,
+    walk: &mut Walk,
+) -> Result<(Judged<bs::BuildStanding>, ManifestVerdict), RootError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let mut j = composed_in(dir, row, kind, walk).await?;
+    // Boxed: the presentation is large and every host read awaits it.
+    let asked = Box::pin(manifest_standing::ask(dir, row)).await?;
+    let stands = asked.verdict.stands() && asked.blob_checked;
+    if stands {
+        j.standing.refusal = None;
+        j.standing.waiting.clear();
+    } else if j.standing.stands {
+        j.standing.grant_verdict = Some(asked.verdict.token());
+    }
+    j.standing.stands = stands;
+    Ok((j, asked.verdict))
+}
+
+/// Verify's `fold_cited`, with the rule that folding cited rows in only ever
+/// LOWERS a verdict: a row that did not stand before the fold does not stand
+/// after it, whatever the fold computes. A cited row the kernel ended
+/// ([`EndedByKernel`]) is read by the fold as a row whose own verdict waits:
+/// the citing row waits, naming it.
+fn fold_lowering<'s>(
+    own: bs::BuildStanding,
+    held: impl Fn(&[u8; 32]) -> Option<&'s bs::BuildStanding>,
+) -> bs::BuildStanding {
+    let stood = own.stands;
+    let mut folded = bs::fold_cited(own, held);
+    folded.stands &= stood;
+    folded
 }
 
 async fn judge_kind_with<D>(
@@ -754,9 +792,10 @@ pub async fn build_standing<D>(dir: &D, row: &RowId) -> Result<BuildEntry, RootE
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let j = composed(dir, row, bs::ManifestKind::Build).await?;
+    let (j, verdict) = decided_in(dir, row, bs::ManifestKind::Build, &mut Walk::default()).await?;
     Ok(BuildEntry {
         row: *row,
+        verdict: Some(verdict),
         standing: j.standing,
         blob_held: j.blob_held,
     })
@@ -853,6 +892,7 @@ where
     }
     Ok(BuildEntry {
         row: *row,
+        verdict: None,
         standing: j.standing,
         blob_held: j.blob_held,
     })
@@ -889,9 +929,10 @@ where
     )
     .await?
     {
-        let j = composed_in(dir, &id, bs::ManifestKind::Build, &mut walk).await?;
+        let (j, verdict) = decided_in(dir, &id, bs::ManifestKind::Build, &mut walk).await?;
         out.push(BuildEntry {
             row: id,
+            verdict: Some(verdict),
             standing: j.standing,
             blob_held: j.blob_held,
         });

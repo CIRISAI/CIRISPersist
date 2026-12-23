@@ -95,11 +95,101 @@ pub struct FileRow {
     pub bytes: Option<Vec<u8>>,
 }
 
-/// v63.0.0 -- a held, valid, public file-tree manifest row read as the file
-/// row of its manifest blob: the blob at `manifest_hash`, `manifest_size`
-/// long, at `federation`. Only a row carrying a `tree` descriptor is asked of
-/// Verify; any other non-file row is `None`.
-async fn tree_as_file_row<D>(
+/// The two manifest families whose row names a blob by digest (CC 3.1.2.1):
+/// a build manifest (`build`) and a file-tree manifest (`tree`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManifestRowKind {
+    /// `provenance:build_manifest:{target}`.
+    Build,
+    /// `provenance:file_manifest:{target}`.
+    Tree,
+}
+
+/// The two manifest families ([`ManifestRowKind`]), as the registry writes
+/// them.
+const MANIFEST_FAMILIES: [&str; 2] = [
+    crate::ask::builds::BUILD_MANIFEST_FAMILY,
+    crate::ask::file_trees::FILE_MANIFEST_FAMILY,
+];
+
+/// The one scope a manifest row is presented at (CC 3.1.2.1: the two
+/// manifest families are placed only at the commons).
+pub(crate) const MANIFEST_SCOPE: &str = "federation";
+
+/// Which manifest family a row is in, by its family: `None` for a row of any
+/// other family, and for a row of a manifest family that carries no
+/// descriptor of that family (`build` in a build manifest row, `tree` in a
+/// file-tree manifest row; a retraction carries neither). The family decides
+/// and never a member of the payload, as the address a row is stored under
+/// is chosen (`edition2::store::address_of`). Verify's row reader then
+/// checks the family and the dimension themselves.
+fn manifest_kind(family: &str, payload: &Value) -> Option<ManifestRowKind> {
+    static FAMILIES: std::sync::OnceLock<[(String, ManifestRowKind, &str); 2]> =
+        std::sync::OnceLock::new();
+    let families = FAMILIES.get_or_init(|| {
+        let id = ciris_verify_core::namespace_match::family_id;
+        [
+            (
+                id(crate::ask::builds::BUILD_MANIFEST_FAMILY),
+                ManifestRowKind::Build,
+                "build",
+            ),
+            (
+                id(crate::ask::file_trees::FILE_MANIFEST_FAMILY),
+                ManifestRowKind::Tree,
+                "tree",
+            ),
+        ]
+    });
+    let (_, kind, descriptor) = families.iter().find(|(f, _, _)| f == family)?;
+    payload.get_text(descriptor).map(|_| *kind)
+}
+
+/// v63.4.0 -- **the held manifest rows that name the blob `sha`**: each
+/// build manifest row and file-tree manifest row that [`file_row_of`]
+/// presents as a file at that digest (read as valid, at `federation`),
+/// ascending by row id within a family, build rows first. Candidates come by
+/// the address a manifest row is stored under (its `manifest_hash`); a row
+/// stored before 63.4.0 has no address and is a candidate of every digest, so
+/// each is read. The one lookup the blob gates, the kept-blob read and the
+/// audience read of a receipt share.
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub(crate) async fn manifest_rows_naming<D>(
+    dir: &D,
+    sha: &[u8; 32],
+) -> Result<Vec<RowId>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let at = rows::digest_address(sha);
+    let mut out = Vec::new();
+    for family in MANIFEST_FAMILIES {
+        let family = ciris_verify_core::namespace_match::family_id(family);
+        for id in rows::rows_at_address(dir, &family, &at).await? {
+            if let Some(FileRow {
+                address: FileAddress::Digest(d),
+                ..
+            }) = file_row_of(dir, &id).await?
+            {
+                if d == *sha {
+                    out.push(id);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// v63.0.0 -- a held, valid, public manifest row read as the file row of its
+/// manifest blob: the blob at `manifest_hash`, `manifest_size` long, at
+/// `federation`. v63.4.0 (CIRISServer#1074): a build manifest row as well as
+/// a file-tree manifest row. Only a row of one of the two manifest families
+/// that carries its family's descriptor ([`manifest_kind`]) is asked of
+/// Verify; any other non-file row is `None`. Whether the manifest STANDS is
+/// not read here: a row that reads names its blob.
+async fn manifest_as_file_row<D>(
     dir: &D,
     row: &RowId,
     p: &crate::present::PRow,
@@ -107,36 +197,75 @@ async fn tree_as_file_row<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    Ok(presented_manifest_row(dir, row, p)
+        .await?
+        .map(|(_, t)| FileRow {
+            address: FileAddress::Digest(t.manifest_hash),
+            size: t.manifest_size,
+            scope: MANIFEST_SCOPE.to_owned(),
+            sealed: false,
+            bytes: None,
+        }))
+}
+
+/// The manifest row [`manifest_as_file_row`] presents, as Verify read it:
+/// one of a manifest family carrying that family's descriptor
+/// ([`manifest_kind`]), at `federation`, whose statement reads as valid.
+/// `None` for any other row.
+async fn presented_manifest_row<D>(
+    dir: &D,
+    row: &RowId,
+    p: &crate::present::PRow,
+) -> Result<Option<(ManifestRowKind, Box<crate::ask::file_trees::seam::TreeRow>)>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let Some(payload) = p.payload.as_ref() else {
         return Ok(None);
     };
-    if payload.get_text("tree").is_none()
-        || payload.get_text("cohort_scope").and_then(Value::as_text) != Some("federation")
-    {
+    let Some(kind) = manifest_kind(&p.family, payload) else {
+        return Ok(None);
+    };
+    if payload.get_text("cohort_scope").and_then(Value::as_text) != Some(MANIFEST_SCOPE) {
         return Ok(None);
     }
-    Ok(match read_tree_row(dir, row).await? {
-        TreeRead::Valid(t) => Some(FileRow {
-            address: FileAddress::Digest(t.manifest_hash),
-            size: t.manifest_size,
-            scope: "federation".to_owned(),
-            sealed: false,
-            bytes: None,
-        }),
+    Ok(match read_manifest_row(dir, row, kind).await? {
+        TreeRead::Valid(t) => Some((kind, t)),
         TreeRead::Waiting | TreeRead::NoRow => None,
     })
 }
 
-/// v63.0.0 -- is `row` a held file-tree manifest row (not a `file:v1` row)
-/// that [`file_row_of`] presents as a file?
-pub(crate) async fn is_tree_row<D>(dir: &D, row: &RowId) -> Result<bool, BlobPlaneError>
+/// v63.4.0 -- the manifest family of a held row that [`file_row_of`]
+/// presents as a file (not a `file:v1` row): a build manifest or a file-tree
+/// manifest. `None` for a `file:v1` row, a row not held, and a manifest row
+/// that is not presented (not at `federation`, or not read as valid).
+pub(crate) async fn manifest_row_kind<D>(
+    dir: &D,
+    row: &RowId,
+) -> Result<Option<ManifestRowKind>, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
 {
     let Loaded::Row(p) = rows::load_row(dir, row).await? else {
-        return Ok(false);
+        return Ok(None);
     };
-    Ok(p.family != FILE_FAMILY && file_row_of(dir, row).await?.is_some())
+    if p.family == FILE_FAMILY {
+        return Ok(None);
+    }
+    let Some(kind) = p.payload.as_ref().and_then(|v| manifest_kind(&p.family, v)) else {
+        return Ok(None);
+    };
+    Ok(manifest_as_file_row(dir, row, &p).await?.map(|_| kind))
+}
+
+/// v63.0.0 -- is `row` a held file-tree manifest row (not a `file:v1` row)
+/// that [`file_row_of`] presents as a file? A build manifest row is not one:
+/// its blob is never listed for eviction.
+pub(crate) async fn is_tree_row<D>(dir: &D, row: &RowId) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(manifest_row_kind(dir, row).await? == Some(ManifestRowKind::Tree))
 }
 
 /// What Verify's reading of a tree row's held statements came to.
@@ -150,7 +279,24 @@ async fn read_tree_row<D>(dir: &D, row: &RowId) -> Result<TreeRead, BlobPlaneErr
 where
     D: FederationDirectory + ?Sized,
 {
+    read_manifest_row(dir, row, ManifestRowKind::Tree).await
+}
+
+/// Verify's reading of a manifest row's held statements, by family: the
+/// file-tree reader behind [`crate::ask::file_trees::seam`], or
+/// `build_standing::read_build_row` for a build manifest row (the reader
+/// [`put_for_build_row`] keeps a blob by). The first statement that reads
+/// decides; one that waits on a key record not held yet waits.
+async fn read_manifest_row<D>(
+    dir: &D,
+    row: &RowId,
+    kind: ManifestRowKind,
+) -> Result<TreeRead, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
     use crate::ask::file_trees::seam;
+    use ciris_verify_core::edition2::build_standing as bs;
     let voices = dir.edition2_voices(row).await?;
     if voices.is_empty() {
         return Ok(TreeRead::NoRow);
@@ -159,7 +305,15 @@ where
     let keys = crate::ask::admit::key_directory_over(dir, &all).await?;
     let mut waits = false;
     for v in &voices {
-        match seam::read_row(v, &keys) {
+        let read = match kind {
+            ManifestRowKind::Tree => seam::read_row(v, &keys),
+            ManifestRowKind::Build => match bs::read_build_row(v, &keys) {
+                bs::Reading::Valid(b) => seam::RowRead::Valid(Box::new(b)),
+                bs::Reading::Waiting(_) => seam::RowRead::Waiting,
+                bs::Reading::Refused(_) => seam::RowRead::Refused,
+            },
+        };
+        match read {
             seam::RowRead::Valid(t) => return Ok(TreeRead::Valid(t)),
             seam::RowRead::Waiting => waits = true,
             seam::RowRead::Refused => {}
@@ -184,7 +338,7 @@ where
         return Ok(None);
     };
     if p.family != FILE_FAMILY {
-        return tree_as_file_row(dir, row, &p).await;
+        return manifest_as_file_row(dir, row, &p).await;
     }
     let Some(payload) = p.payload.as_ref() else {
         return Ok(None);
@@ -265,15 +419,23 @@ where
     let Some(f) = file_row_of(dir, row).await? else {
         return Ok(PutOutcome::NoFileRow);
     };
-    // v63.0.0 -- a file-tree manifest row's blob lands through the tree
-    // check (Verify reads the blob against the row), as `put_for_tree_row`.
-    if is_tree_row(dir, row).await? {
-        return Ok(match put_for_tree_row(dir, row, bytes).await? {
-            TreePutOutcome::Stored(h) => PutOutcome::Stored(h),
-            TreePutOutcome::AlreadyHeld(h) => PutOutcome::AlreadyHeld(h),
-            TreePutOutcome::NoTreeRow => PutOutcome::NoFileRow,
-            TreePutOutcome::Refused(_) => PutOutcome::NotTheAddress,
-        });
+    match manifest_row_kind(dir, row).await? {
+        // v63.0.0 -- a file-tree manifest row's blob lands through the tree
+        // check (Verify reads the blob against the row), as `put_for_tree_row`.
+        Some(ManifestRowKind::Tree) => {
+            return Ok(match put_for_tree_row(dir, row, bytes).await? {
+                TreePutOutcome::Stored(h) => PutOutcome::Stored(h),
+                TreePutOutcome::AlreadyHeld(h) => PutOutcome::AlreadyHeld(h),
+                TreePutOutcome::NoTreeRow => PutOutcome::NoFileRow,
+                TreePutOutcome::Refused(_) => PutOutcome::NotTheAddress,
+            });
+        }
+        // v63.4.0 (CIRISServer#1074) -- a build manifest row's blob (adopted
+        // by a pull) lands through the build check, as `put_for_build_row`:
+        // bytes that hash to the digest and are no manifest of the row's
+        // project, version and target are not kept.
+        Some(ManifestRowKind::Build) => return put_for_build_row(dir, row, bytes).await,
+        None => {}
     }
     let FileAddress::Digest(want) = f.address else {
         return Ok(PutOutcome::ChunkedNotServed);
@@ -287,14 +449,16 @@ where
     } else {
         CryptoTier::Plaintext
     };
-    keep(dir, &want, bytes, &f.scope, tier).await
+    keep(dir, row, &want, bytes, &f.scope, tier).await
 }
 
 /// Keep `bytes`, already checked to be the blob at `want`, at `scope` and
-/// `tier`: the one write both byte doors share.
+/// `tier`: the one write both byte doors share. v63.4.0 (CC 3.1.3.3): the row
+/// the bytes came under is recorded, also where they were held already.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 async fn keep<D>(
     dir: &D,
+    row: &RowId,
     want: &[u8; 32],
     bytes: &[u8],
     scope: &str,
@@ -319,6 +483,7 @@ where
     }
     let lifted = crate::ask::takedown::lifted_of(dir, want).await?;
     if dir.has_blob(want).await? {
+        dir.note_blob_received(want, row).await?;
         return Ok(PutOutcome::AlreadyHeld(*want));
     }
     crate::federation::blob_admit::store_blob_local_planned(
@@ -333,6 +498,7 @@ where
         lifted,
     )
     .await?;
+    dir.note_blob_received(want, row).await?;
     Ok(PutOutcome::Stored(*want))
 }
 
@@ -394,9 +560,10 @@ where
     }
     keep(
         dir,
+        row,
         &b.manifest_hash,
         bytes,
-        "federation",
+        MANIFEST_SCOPE,
         CryptoTier::Plaintext,
     )
     .await
@@ -438,7 +605,9 @@ pub(crate) async fn put_for_tree_row<D>(
 where
     D: crate::federation::blob_admit::BlobWriteStore,
 {
-    use crate::ask::file_trees::{seam, FILE_MANIFEST_MAX_BYTES, FILE_MANIFEST_OVERSIZE};
+    use crate::ask::file_trees::{
+        seam, FILE_MANIFEST_MAX_BYTES, FILE_MANIFEST_OVERSIZE, FILE_MANIFEST_STORE_MAX_BYTES,
+    };
     // The bound comes first (CC rc24, 3.1.2.1: "a reader checks its length
     // before it decodes it"): no byte of an over-long blob is hashed or read.
     if bytes.len() > FILE_MANIFEST_MAX_BYTES {
@@ -449,7 +618,7 @@ where
     // until chunked blobs (CIRISEdge#1070, CIRISServer#896); a blob between
     // the cap and 8 MiB is refused `InlineSizeExceeded`, not
     // `file_manifest_oversize` (which is a verdict about the blob).
-    let cap = crate::federation::DEFAULT_INLINE_BYTES_CAP;
+    let cap = FILE_MANIFEST_STORE_MAX_BYTES;
     if bytes.len() > cap {
         return Err(BlobPlaneError::Store(BlobError::InlineSizeExceeded {
             size: bytes.len(),
@@ -467,9 +636,10 @@ where
     Ok(
         match keep(
             dir,
+            row,
             &t.manifest_hash,
             bytes,
-            "federation",
+            MANIFEST_SCOPE,
             CryptoTier::Plaintext,
         )
         .await?
@@ -838,6 +1008,11 @@ where
 /// - another held file row addressed by the digest that this node does not
 ///   cut (not withdrawn, or withdrawn where the Kernel's erasure reading does
 ///   not answer `Erase` for `node`);
+/// - v63.4.0: a held build manifest row or file-tree manifest row whose
+///   `manifest_hash` is the digest, presented as a file ([`file_row_of`]),
+///   whose manifest the bytes held at the digest are
+///   ([`bytes_are_the_manifest`]), and that this node does not cut (a
+///   manifest's blob sits at its SHA-256 in the same blob plane);
 /// - a held `trace:complete:v1` row whose `manifest.content_hash` is the
 ///   digest (a trace body sits at its SHA-256 in the same blob plane).
 ///
@@ -850,11 +1025,83 @@ pub(crate) async fn named_by_a_kept_row<D>(
     node: &str,
 ) -> Result<bool, BlobPlaneError>
 where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    if named_by_a_kept_file_or_trace_row(dir, Some(except), sha, node).await? {
+        return Ok(true);
+    }
+    // Boxed: this is awaited inside every cut (a withdrawal's, a takedown's,
+    // a purge's), and Verify's manifest readers must not be laid out inline
+    // in each of those futures (`tests/takedown_v62.rs` runs the purge on a
+    // 2 MiB thread).
+    Box::pin(named_by_a_kept_manifest_row(dir, except, sha, node)).await
+}
+
+/// v63.4.0 -- the middle line of [`named_by_a_kept_row`]: **a held manifest
+/// row this node does not cut, other than `except`, names the blob at `sha`
+/// and the bytes held there are its manifest.**
+///
+/// # Errors
+/// [`BlobPlaneError`].
+async fn named_by_a_kept_manifest_row<D>(
+    dir: &D,
+    except: &RowId,
+    sha: &[u8; 32],
+    node: &str,
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    // v63.4.0 -- a held manifest row (a build manifest's, a file-tree
+    // manifest's: CC 3.1.2.1) keeps the blob at its `manifest_hash` where the
+    // bytes held there ARE its manifest (they pass the check its door keeps
+    // bytes by, [`bytes_are_the_manifest`]) and this node does not cut that
+    // row. A manifest row keeps nothing that is not its manifest, whatever
+    // digest it states; and only a row presented as a file (`file_row_of`:
+    // read as valid, at `federation`) is asked.
+    let mut held: Option<Vec<u8>> = None;
+    for id in manifest_rows_naming(dir, sha).await? {
+        if id == *except {
+            continue;
+        }
+        if held.is_none() {
+            match get(dir, sha).await? {
+                Some(b) => held = Some(b),
+                // Nothing held at the digest: nothing for a row to keep.
+                None => break,
+            }
+        }
+        let bytes = held.as_deref().unwrap_or_default();
+        if bytes_are_the_manifest(dir, &id, bytes).await?
+            && cutting_withdrawal(dir, &id, node).await?.is_none()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// v63.4.0 -- the first and last lines of [`named_by_a_kept_row`]: **a held
+/// file row this node does not cut, or a held trace row, names the blob at
+/// `sha`** (`except` is the file row being cut, where there is one). What the
+/// file-tree cache asks before it takes a blob
+/// ([`crate::ask::tree_cache::evict`]): bytes that are also a member's file or
+/// a trace body are not the cache's to take.
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub(crate) async fn named_by_a_kept_file_or_trace_row<D>(
+    dir: &D,
+    except: Option<&RowId>,
+    sha: &[u8; 32],
+    node: &str,
+) -> Result<bool, BlobPlaneError>
+where
     D: FederationDirectory + ?Sized,
 {
     let at = rows::digest_address(sha);
     for id in rows::rows_at_address(dir, FILE_FAMILY, &at).await? {
-        if id == *except {
+        if Some(&id) == except {
             continue;
         }
         // Only a row that states this digest itself, and is not a retraction,
@@ -890,8 +1137,9 @@ where
                 }
             }
             Some(_) => {}
-            // A row that states the digest and cannot be presented yet is kept.
-            None => return Ok(true),
+            // v63.4.0 (CC 3.1.3.3): a row that has not concluded keeps nothing;
+            // its bytes are fetched again once it reads.
+            None => {}
         }
     }
     let want = at;
@@ -1169,28 +1417,21 @@ where
     }
     // v63.1.0 -- a file-tree manifest row is a file row at its manifest digest
     // (as `file_row_of` plans and serves it): the gates read it so, through the
-    // same Kernel gate, with no path of their own. Found by the tree family
-    // (a few rows per release; no address index is kept for them).
-    let tree_family =
-        ciris_verify_core::namespace_match::family_id(crate::ask::file_trees::FILE_MANIFEST_FAMILY);
-    let mut tree_ids = Vec::new();
-    for id in rows::rows_by_family(dir, &tree_family).await? {
-        if let Some(FileRow {
-            address: FileAddress::Digest(d),
-            ..
-        }) = file_row_of(dir, &id).await?
-        {
-            if d == *sha {
-                tree_ids.push(id);
-            }
-        }
-    }
-    for mut t in rows_for(dir, tree_ids, &mut rooms, |_| true).await? {
-        // The Kernel's blob gates serve the bytes of a FILE family's row; the
-        // tree row is the file `file_row_of` reads it as, so it is presented
-        // as one: the manifest's digest, the file family.
+    // same Kernel gate, with no path of their own. v63.4.0 (CIRISServer#1074):
+    // a build manifest row as well. Candidates by the address a manifest row
+    // is stored under (its `manifest_hash`); a row stored before 63.4.0 has
+    // no address and is a candidate of every digest, so each is read.
+    // Boxed: the gates' own future does not lay the manifest readers out
+    // inline.
+    let manifest_ids = Box::pin(manifest_rows_naming(dir, sha)).await?;
+    for mut t in rows_for(dir, manifest_ids, &mut rooms, |_| true).await? {
+        // Kernel 0.8.4 (CC 2.6.1.4, CC 3.1.2.1): the bytes of a blob are
+        // served under the own family and audience of the row that cites it,
+        // a manifest row's as a file row's (`planes::blob_family`). So the
+        // row goes to the gates under its own family, at the digest
+        // `file_row_of` reads it at. (At Kernel 0.8.3 only a file family's
+        // bytes were served, and the row was presented as one.)
         t.aud.digest = Some(*sha);
-        t.aud.family = "file:{version}".to_owned();
         // CC 3.1.2.1: its blob is cited by digest, never in the row, at any size.
         t.aud.blob_by_digest = true;
         files.push(t);
@@ -1573,8 +1814,27 @@ where
     let holding = holding_keys(dir, me, &g.files).await?;
     let files: Vec<&PRow> = g.files.iter().collect();
     let custody: Vec<&PCustody> = g.custody.iter().collect();
+    // v63.4.0 (CC 3.1.3.3): the rows these bytes were received under. A
+    // recorded row no longer presented (withdrawn, dropped) is no entry; a
+    // blob with a record and no such row left is offered for nothing. A blob
+    // with no record is read over every held row naming it.
+    let received = match dir.blob_received_under(sha256).await {
+        Ok(r) => r,
+        Err(crate::federation::Error::Unsupported { .. }) => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let entries: Vec<&PRow> = files
+        .iter()
+        .copied()
+        .filter(|f| received.contains(&f.id))
+        .collect();
+    let held_under = if received.is_empty() {
+        kblob::HeldUnder::PreRecord
+    } else {
+        kblob::HeldUnder::Recorded(&entries)
+    };
     Ok(g.readings(me, |rd| {
-        kblob::may_offer(
+        kblob::may_offer_under(
             &files,
             &custody,
             peer,
@@ -1583,6 +1843,7 @@ where
             link,
             bytes_held,
             rd,
+            held_under,
         )
     }))
 }
@@ -1631,6 +1892,406 @@ where
     }))
 }
 
+/// One held manifest row and the blob it names, as the two listings give it
+/// ([`manifest_blobs_missing`], [`manifest_blobs_held`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManifestBlobRow {
+    /// The manifest row.
+    pub row: RowId,
+    /// Which manifest family the row is of.
+    pub kind: ManifestRowKind,
+    /// The row's family, as it is held (`provenance:build_manifest:.target`
+    /// or `provenance:file_manifest:.target`).
+    pub family: String,
+    /// The blob the row names (`manifest_hash`).
+    pub digest: [u8; 32],
+    /// The length the row states for it (`manifest_size`).
+    pub size: u64,
+    /// The project the row states (`build.project`, or `tree.project`).
+    pub project: String,
+    /// The version the row states.
+    pub version: String,
+    /// The target the row states (its family's `{target}`).
+    pub target: String,
+}
+
+/// v63.4.0 (CIRISServer#1074) -- **the held manifest rows whose blob this
+/// node does not hold**: every held build manifest row and file-tree manifest
+/// row that [`file_row_of`] presents (Verify reads the row as valid; it is at
+/// `federation`), where no blob is held at its `manifest_hash`. Build rows
+/// first, then tree rows, each by row id. An `agent_files:build` approval is
+/// not listed: the tree blob it names is its tree row's.
+///
+/// A LISTING, and nothing more. It does not say the manifest stands, that
+/// this node owes the blob, or that a pull would be allowed: a row is listed
+/// whether or not it is withdrawn, superseded or under a grant in force, and
+/// the blob gates ([`may_receive_blob`]) answer each pull. It is the same
+/// list on every node; which of these blobs a node is to keep is not decided
+/// here. A tree blob the host evicted (`Engine::evict_file_tree_cache`) is
+/// listed again.
+///
+/// One row read per held manifest row, and one Verify reading per row whose
+/// blob is not held.
+///
+/// # Errors
+/// [`BlobPlaneError`] for a failed read.
+pub async fn manifest_blobs_missing<D>(dir: &D) -> Result<Vec<ManifestBlobRow>, BlobPlaneError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    manifest_blob_rows(dir, false).await
+}
+
+/// v63.4.0 (CIRISServer#1074) -- **the held manifest rows whose blob this
+/// node holds**: what [`manifest_blobs_missing`] leaves out, in the same
+/// order and with the same fields. A blob is "held" where one is stored at
+/// the row's `manifest_hash`.
+///
+/// A LISTING, and nothing more. It does not say the bytes are the row's
+/// manifest (bytes kept under another row sit at the same digest), that the
+/// manifest stands, or that this node has signed that it holds the blob.
+/// `Engine::sign_manifest_receipt` answers the last two of those for one row,
+/// and signs where a receipt is owed: a host walks this list to give the
+/// blobs it kept before 63.4.0 their receipt.
+///
+/// One row read and one Verify reading per held manifest row whose blob is
+/// held.
+///
+/// # Errors
+/// [`BlobPlaneError`] for a failed read.
+pub async fn manifest_blobs_held<D>(dir: &D) -> Result<Vec<ManifestBlobRow>, BlobPlaneError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    manifest_blob_rows(dir, true).await
+}
+
+/// The held manifest rows [`file_row_of`] presents whose blob is held
+/// (`held`) or is not, build rows first, each by row id.
+async fn manifest_blob_rows<D>(dir: &D, held: bool) -> Result<Vec<ManifestBlobRow>, BlobPlaneError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let mut out = Vec::new();
+    for (family, descriptor, kind) in [
+        (
+            crate::ask::builds::BUILD_MANIFEST_FAMILY,
+            "build",
+            ManifestRowKind::Build,
+        ),
+        (
+            crate::ask::file_trees::FILE_MANIFEST_FAMILY,
+            "tree",
+            ManifestRowKind::Tree,
+        ),
+    ] {
+        let family = ciris_verify_core::namespace_match::family_id(family);
+        for id in rows::rows_by_family(dir, &family).await? {
+            let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
+                continue;
+            };
+            // The cheap look first: the digest the payload states. Where a
+            // blob held at it settles which list the row is on, the row is
+            // not read further for the other list.
+            let Some(stated) = p
+                .payload
+                .as_ref()
+                .and_then(|v| crate::ask::builds::manifest_hash_of(v, descriptor))
+            else {
+                continue;
+            };
+            let stated_held = dir.has_blob(&stated).await?;
+            if stated_held && !held {
+                continue;
+            }
+            let Some((_, read)) = presented_manifest_row(dir, &id, &p).await? else {
+                continue;
+            };
+            // Verify's reading names the blob; where it is not the digest
+            // looked up above, ask again for the one it names.
+            let digest = read.manifest_hash;
+            let is_held = if digest == stated {
+                stated_held
+            } else {
+                dir.has_blob(&digest).await?
+            };
+            if is_held != held {
+                continue;
+            }
+            out.push(ManifestBlobRow {
+                row: id,
+                kind,
+                family: family.clone(),
+                digest,
+                size: read.manifest_size,
+                project: read.project.clone(),
+                version: read.version.clone(),
+                target: read.target.clone(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// v63.4.0 (CIRISServer#1074; CC 3.1.3.3) -- **what became of this node's own
+/// `here` for the blob of a manifest row**
+/// ([`Engine::sign_manifest_receipt`](crate::Engine::sign_manifest_receipt),
+/// and the two manifest doors that call it). A peer takes a blob from a node
+/// only on that node's `here`; a blob a host stores through a door has none
+/// until the node signs one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ManifestReceipt {
+    /// Signed by this node's key and kept now: the receipt's row.
+    Signed(RowId),
+    /// A `here` of this node for the row's blob is already in force: nothing
+    /// was signed.
+    InForce,
+    /// This node does not hold the blob the row names, or the bytes it holds
+    /// at that digest are not the row's manifest: there is nothing to sign
+    /// for.
+    BytesNotHeld,
+    /// `row` is not a held manifest row the blob gates read (not held, not
+    /// read as valid, or not at `federation`).
+    NoManifestRow,
+    /// This engine holds no composite signing key: it signs nothing.
+    NoSigner,
+}
+
+/// Where this node's own `here` for a manifest row stands, before any
+/// signing ([`ManifestReceipt`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OwnManifestHere {
+    /// Not a held manifest row the blob gates read.
+    NoManifestRow,
+    /// The blob at the row's digest is not held.
+    BytesNotHeld,
+    /// A `here` of `me` for the blob is in force.
+    InForce,
+    /// The blob (this digest) is held and no `here` of `me` is in force.
+    Owed([u8; 32]),
+}
+
+/// v63.4.0 -- [`OwnManifestHere`] for the manifest row `row` and the node key
+/// `me`. Whether a `here` is in force is the Kernel's reading
+/// ([`holding_keys_in_force`]); the rest is what this node holds.
+///
+/// # Errors
+/// [`BlobPlaneError`].
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn own_manifest_here<D>(
+    dir: &D,
+    me: &Key,
+    row: &RowId,
+) -> Result<OwnManifestHere, BlobPlaneError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    if manifest_row_kind(dir, row).await?.is_none() {
+        return Ok(OwnManifestHere::NoManifestRow);
+    }
+    let Some(FileRow {
+        address: FileAddress::Digest(d),
+        ..
+    }) = file_row_of(dir, row).await?
+    else {
+        return Ok(OwnManifestHere::NoManifestRow);
+    };
+    if !dir.has_blob(&d).await? {
+        return Ok(OwnManifestHere::BytesNotHeld);
+    }
+    Ok(match holding_keys_in_force(dir, row, &d, &[]).await? {
+        Some(h) if h.keys.contains(me) => OwnManifestHere::InForce,
+        _ => OwnManifestHere::Owed(d),
+    })
+}
+
+/// v63.4.0 -- **the manifest rows naming the blob at `sha` under which the
+/// node key `me` has a `here` in force** ([`holding_keys_in_force`], the
+/// Kernel's reading): the receipts that would say this node holds the blob
+/// after it is gone. Empty where there is none.
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub(crate) async fn own_manifest_heres<D>(
+    dir: &D,
+    me: &Key,
+    sha: &[u8; 32],
+) -> Result<Vec<RowId>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = Vec::new();
+    // The cheap look first: a key that has signed no `here` for the blob
+    // has none in force, and the Kernel's reading is not asked.
+    if !own_receipts(dir, me, sha)
+        .await?
+        .iter()
+        .any(|(here, _)| *here)
+    {
+        return Ok(out);
+    }
+    for row in manifest_rows_naming(dir, sha).await? {
+        if holding_keys_in_force(dir, &row, sha, &[])
+            .await?
+            .is_some_and(|h| h.keys.contains(me))
+        {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+/// v63.4.0 (CC 3.1.3.3) -- **the digest of the blob the manifest row `row`
+/// names, where this node does not hold it.** `None` where `row` is no held
+/// manifest row the blob gates read, and where the bytes at its digest are
+/// held (this node's own copy, or bytes another kept row names). The look
+/// that comes before a node ends its own receipt for a blob it has cut:
+/// reads the row and the blob store, no receipt.
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub(crate) async fn manifest_blob_not_held<D>(
+    dir: &D,
+    row: &RowId,
+) -> Result<Option<[u8; 32]>, BlobPlaneError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    if manifest_row_kind(dir, row).await?.is_none() {
+        return Ok(None);
+    }
+    let Some(FileRow {
+        address: FileAddress::Digest(d),
+        ..
+    }) = file_row_of(dir, row).await?
+    else {
+        return Ok(None);
+    };
+    Ok((!dir.has_blob(&d).await?).then_some(d))
+}
+
+/// v63.4.0 -- **are `bytes` the manifest of the manifest row `row`?** Verify's
+/// check of a blob against the row, the one both manifest doors keep bytes
+/// by ([`put_for_build_row`], [`put_for_tree_row`]): its length, its SHA-256,
+/// its decoding, and the project, version and target the row names. `false`
+/// for bytes that came in under another row and are not this row's manifest,
+/// and for a row that is no held manifest row read as valid. Reads no store
+/// but the row.
+///
+/// # Errors
+/// A read failure.
+pub(crate) async fn bytes_are_the_manifest<D>(
+    dir: &D,
+    row: &RowId,
+    bytes: &[u8],
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::ask::file_trees::{seam, FILE_MANIFEST_MAX_BYTES};
+    use ciris_verify_core::edition2::build_standing as bs;
+    let Some(kind) = manifest_row_kind(dir, row).await? else {
+        return Ok(false);
+    };
+    let TreeRead::Valid(t) = read_manifest_row(dir, row, kind).await? else {
+        return Ok(false);
+    };
+    Ok(match kind {
+        ManifestRowKind::Build => bs::check_blob(&t, bytes).is_ok(),
+        // The bound comes first, as at the tree door.
+        ManifestRowKind::Tree => {
+            bytes.len() <= FILE_MANIFEST_MAX_BYTES && seam::check_blob(&t, bytes).is_ok()
+        }
+    })
+}
+
+/// v63.4.0 -- [`bytes_are_the_manifest`] of the blob this node holds at
+/// `digest`; `false` where it holds none.
+///
+/// # Errors
+/// A read failure.
+pub(crate) async fn held_bytes_are_the_manifest<D>(
+    dir: &D,
+    row: &RowId,
+    digest: &[u8; 32],
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let Some(bytes) = get(dir, digest).await? else {
+        return Ok(false);
+    };
+    bytes_are_the_manifest(dir, row, &bytes).await
+}
+
+/// v63.4.0 -- **the instant this node stamps its next receipt for the blob
+/// at `sha`**: `now_ms`, or one millisecond after the latest receipt the key
+/// `me` has signed for that digest (either state, at any placement) where
+/// that is later ([`stamp_after`]). A key's receipts for a blob are read in
+/// the order of their stamps (the Kernel's `blob::held_here`: a `none`
+/// stamped at or after a `here` ends it), so a node's later receipt is never
+/// stamped before its earlier one, also where its clock has gone back. The
+/// statement door refuses a stamp further ahead of the node's clock than its
+/// tolerance (CC 2.6.7), so across a longer step back nothing is signed
+/// until the clock is within the tolerance of the last receipt.
+///
+/// # Errors
+/// [`BlobPlaneError`] for a failed read.
+pub(crate) async fn own_receipt_stamp<D>(
+    dir: &D,
+    me: &Key,
+    sha: &[u8; 32],
+    now_ms: u64,
+) -> Result<u64, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let last = own_receipts(dir, me, sha)
+        .await?
+        .into_iter()
+        .map(|(_, at)| at)
+        .max();
+    Ok(stamp_after(now_ms, last))
+}
+
+/// Every held receipt the key `me` signed for the blob at `sha`, at any
+/// placement and in force or not: whether it says `here`, and its stamp.
+/// Read by the address a receipt is stored under (its one digest), each as
+/// the gates read a receipt ([`PCustody::of`]).
+async fn own_receipts<D>(
+    dir: &D,
+    me: &Key,
+    sha: &[u8; 32],
+) -> Result<Vec<(bool, crate::present::Ms)>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let at = rows::digest_address(sha);
+    let mut out = Vec::new();
+    for id in rows::rows_at_address(dir, &custody_family(), &at).await? {
+        let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        let Some(c) = PCustody::of(&r, false) else {
+            continue;
+        };
+        if c.holder == *me && c.digest == Some(*sha) {
+            out.push((c.here, c.instant));
+        }
+    }
+    Ok(out)
+}
+
+/// `now_ms`, or one millisecond after `last` where that is later. A `here`
+/// stamped at the instant of a `none` is ended by it (the Kernel reads a tie
+/// for the `none`), so the next receipt is stamped strictly after the last.
+fn stamp_after(now_ms: u64, last: Option<crate::present::Ms>) -> u64 {
+    let after = last
+        .and_then(|l| u64::try_from(l).ok())
+        .map_or(0, |l| l.saturating_add(1));
+    now_ms.max(after)
+}
+
 /// **This node's own receipt for the file row `row`**: a draft the host has
 /// the holding key sign (the node key at a clear scope, the room key in a
 /// private room) and submits through the door. `here` once the bytes verify
@@ -1663,8 +2324,9 @@ where
         asserted_at_ms,
     };
     // v63.1.0 -- a file-tree manifest row is read as `file_row_of` reads it:
-    // a file at its manifest digest and size, its bytes a blob.
-    if is_tree_row(dir, row).await? {
+    // a file at its manifest digest and size, its bytes a blob. v63.4.0
+    // (CIRISServer#1074): a build manifest row the same.
+    if manifest_row_kind(dir, row).await?.is_some() {
         let Some(FileRow {
             address: FileAddress::Digest(d),
             size,
@@ -1673,7 +2335,7 @@ where
         else {
             return Err(BlobPlaneError::Waiting { lacks: vec![*row] });
         };
-        return Ok(crate::ask::produce::tree_custody_ack(
+        return Ok(crate::ask::produce::manifest_custody_ack(
             pen, &receipt, &d, size,
         )?);
     }
@@ -1749,5 +2411,86 @@ impl FilePark {
         let (b, _) = self.items.remove(sha)?;
         self.bytes -= b.len();
         Some(b)
+    }
+}
+
+#[cfg(test)]
+mod receipt_stamp_tests {
+    use super::stamp_after;
+
+    #[test]
+    fn a_first_receipt_is_stamped_now() {
+        assert_eq!(stamp_after(1_000, None), 1_000);
+    }
+
+    #[test]
+    fn a_receipt_is_stamped_now_where_the_last_is_earlier() {
+        assert_eq!(stamp_after(1_000, Some(999)), 1_000);
+        assert_eq!(stamp_after(1_000, Some(0)), 1_000);
+        // an instant before the epoch is no later instant
+        assert_eq!(stamp_after(1_000, Some(-5)), 1_000);
+    }
+
+    #[test]
+    fn a_receipt_is_stamped_after_the_last_where_the_clock_is_not_past_it() {
+        // the same millisecond: a tie would be read for the `none`
+        assert_eq!(stamp_after(1_000, Some(1_000)), 1_001);
+        // the clock went back
+        assert_eq!(stamp_after(1_000, Some(61_000)), 61_001);
+        assert_eq!(stamp_after(0, Some(i64::MAX)), 9_223_372_036_854_775_808);
+    }
+}
+
+#[cfg(test)]
+mod manifest_kind_tests {
+    use super::{manifest_kind, ManifestRowKind};
+    use ciris_verify_core::cde::Value;
+    use ciris_verify_core::namespace_match::family_id;
+
+    fn payload(members: &[&str]) -> Value {
+        Value::Map(
+            members
+                .iter()
+                .map(|m| (Value::Text((*m).to_owned()), Value::Map(Vec::new())))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn the_family_decides_the_kind() {
+        let build = family_id(crate::ask::builds::BUILD_MANIFEST_FAMILY);
+        let tree = family_id(crate::ask::file_trees::FILE_MANIFEST_FAMILY);
+        assert_eq!(
+            manifest_kind(&build, &payload(&["build"])),
+            Some(ManifestRowKind::Build)
+        );
+        assert_eq!(
+            manifest_kind(&tree, &payload(&["tree"])),
+            Some(ManifestRowKind::Tree)
+        );
+        // a member of the other family's name does not move the row
+        assert_eq!(
+            manifest_kind(&build, &payload(&["build", "tree"])),
+            Some(ManifestRowKind::Build)
+        );
+        assert_eq!(
+            manifest_kind(&tree, &payload(&["build", "tree"])),
+            Some(ManifestRowKind::Tree)
+        );
+    }
+
+    #[test]
+    fn a_row_without_its_familys_descriptor_is_no_manifest_row() {
+        let build = family_id(crate::ask::builds::BUILD_MANIFEST_FAMILY);
+        let tree = family_id(crate::ask::file_trees::FILE_MANIFEST_FAMILY);
+        // a retraction in the family
+        assert_eq!(manifest_kind(&build, &payload(&[])), None);
+        assert_eq!(manifest_kind(&build, &payload(&["tree"])), None);
+        assert_eq!(manifest_kind(&tree, &payload(&["build"])), None);
+        // a row of any other family, whatever it carries
+        assert_eq!(
+            manifest_kind(super::FILE_FAMILY, &payload(&["build", "tree"])),
+            None
+        );
     }
 }

@@ -210,18 +210,26 @@ impl RoomVoice<'_> {
     }
 }
 
-/// The places of the voices' room keys a counted room row names under
-/// `refs.also.cites`, so that a second device's vote counts: its place on its
-/// voice's key list is then in the row's own past. A private room's row takes
-/// the answer of [`crate::ask::seats::counted_cites`]; a row of any other room
-/// states `NoneCited` and says so. There is no default.
+/// The rows a counted room row names under `refs.also.cites`, as
+/// [`crate::ask::seats::counted_cites`] answers them for the room:
+///
+/// - the places of the voices' room keys in a private room, so that a second
+///   device's vote counts: its place on its voice's key list is then in the
+///   row's own past;
+/// - v63.4.0 -- the resignations held for the room, in every room (CC
+///   3.3.4: "A counted widening, removal or roster version names in
+///   `refs.also.cites` every resignation its signers hold. From that row on,
+///   the resigner is out of the members that are counted").
+///
+/// A caller asks [`crate::ask::seats::counted_cites`] for every room and
+/// passes what it answers; `NoneCited` says the row names none. There is no
+/// default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VoiceEntries<'a> {
-    /// The row names no voice key list entry: a public room, a room whose
-    /// members are persons listed directly, or a private room read for it by
-    /// [`crate::ask::seats::counted_cites`] that answered none.
+    /// The row names none: [`crate::ask::seats::counted_cites`] answered none
+    /// for the room, or the row is not one that names them.
     NoneCited,
-    /// The entries to name, as [`crate::ask::seats::counted_cites`] returns them.
+    /// The rows to name, as [`crate::ask::seats::counted_cites`] returns them.
     Cite(&'a [Digest32]),
 }
 
@@ -1920,6 +1928,37 @@ pub fn tree_custody_ack(
     custody_ack_of(pen, &tree, r, digest, size)
 }
 
+/// v63.4.0 (CIRISServer#1074) -- **A CUSTODY RECEIPT FOR A MANIFEST'S
+/// BLOB**: [`tree_custody_ack`] for a row of either manifest family
+/// (CC 3.1.2.1), a `provenance:build_manifest:` row or a
+/// `provenance:file_manifest:` row. Its `evidence_refs` is the manifest's
+/// digest and its `size` the manifest's size, both read by the caller
+/// (`ask::blobs::file_row_of`). The placement is the manifest row's
+/// (`cohort_scope`). The receipt says the bytes are held; it says nothing of
+/// whether the manifest stands.
+///
+/// # Errors
+/// `InvalidArgument` for a statement of neither family or a room privacy
+/// that is not the row's; then as [`content_row`].
+pub fn manifest_custody_ack(
+    pen: &Pen,
+    r: &Receipt<'_>,
+    digest: &[u8; 32],
+    size: u64,
+) -> Result<Draft, Error> {
+    let bad = |m: &str| Error::InvalidArgument(format!("custody:ack:v1: {m}"));
+    let id = ciris_verify_core::namespace_match::family_id;
+    let row = TargetRow::read(r.file_statement)?;
+    if row.family != id(crate::ask::builds::BUILD_MANIFEST_FAMILY)
+        && row.family != id(crate::ask::file_trees::FILE_MANIFEST_FAMILY)
+    {
+        return Err(bad(
+            "the statement named is neither a build manifest row nor a file-tree manifest row",
+        ));
+    }
+    custody_ack_of(pen, &row, r, digest, size)
+}
+
 /// The receipt's members for `digest` of `size` bytes, at `file`'s placement.
 fn custody_ack_of(
     pen: &Pen,
@@ -2574,15 +2613,27 @@ pub fn revoke_key(pen: &Pen, r: &KeyRevocation<'_>) -> Result<Draft, Error> {
 /// `refs.head` naming the owner-binding `binding` it ends. Signed by the owner
 /// key or a key of the owner's person, it ends that binding and no other: the
 /// node key stays live and unowned, and a later first binding stands.
-/// `revoked_after` is not read.
+///
+/// v63.4.0 (CC 2.4.1.1: "Only the key's own revocation ends its liveness,
+/// and only it carries `revoked_after`") -- the row carries no
+/// `revoked_after`: one given in `r` is refused. The row is a key revocation,
+/// so it is placed where the node key's record is placed, and every node
+/// that holds the record receives it. To end a binding addressed to one
+/// contact and tell nobody else, withdraw the binding ([`claim_withdraw`]).
 ///
 /// # Errors
-/// As [`revoke_key`].
+/// As [`revoke_key`]; `InvalidArgument` for a `revoked_after_ms`.
 pub fn revoke_owner_binding(
     pen: &Pen,
     r: &KeyRevocation<'_>,
     binding: &Digest32,
 ) -> Result<Draft, Error> {
+    if r.revoked_after_ms.is_some() {
+        return Err(Error::InvalidArgument(
+            "revoke_owner_binding: an owner's revocation carries no `revoked_after` (CC 2.4.1.1)"
+                .into(),
+        ));
+    }
     revoke_key_naming(pen, r, Some(binding))
 }
 
@@ -4798,6 +4849,14 @@ pub fn config_set(pen: &Pen, c: &ConfigSet<'_>) -> Result<Draft, Error> {
 /// placement (`cohort_scope`, and the `community_id` or `family_id` a room
 /// placement states) copied from the target statement; `author` is the
 /// signer.
+///
+/// v63.4.0 (CC 2.4.1.1, CC 2.6.8) -- the withdrawal of an ADDRESSED row (a
+/// row at `self` that names one recipient in `for_key_id`, of a family whose
+/// placement admits `addressed`: an owner binding, an `identity:occurrence`
+/// or its revocation, a census share) carries that `for_key_id`: a
+/// withdrawal reaches its target's audience, so the contact that holds the
+/// row holds its end too. Removing a contact is this withdrawal of each
+/// binding addressed to it.
 /// Who may withdraw is the crate's reading (for a grant,
 /// `consent::may_withdraw`: the grant's signer as a person, the peer, the
 /// node it is for, the signer's owner); this draft does not decide it.
@@ -4919,6 +4978,22 @@ fn withdraw_of(
     if let Some(member) = id_member {
         if let Some(v) = target.text(member) {
             m.push((t(member), t(&v)));
+        }
+    }
+    // CC 2.4.1.1: "The withdrawal reaches the row's audience, the named
+    // party among them". An addressed row (CC 2.1: a row of a family whose
+    // placement admits `addressed`, at `self`, naming one recipient in
+    // `for_key_id`) is placed by that member, so its withdrawal carries it
+    // too (CC 2.6.8: "The withdrawal carries the binding's for_key_id ... so
+    // the contact's node stops reading the binding as live"). Without it the
+    // withdrawal is placed at the signer's self alone. The payload check
+    // every producer runs before it signs (`payloads::check_by_id`) admits
+    // the member on a composer of these families only.
+    if scope.as_deref() == Some("self")
+        && crate::federation::edition2::payloads::is_addressed_family_id(&target.family)
+    {
+        if let Some(k) = target.text("for_key_id") {
+            m.push((t("for_key_id"), t(&k)));
         }
     }
     m.push((

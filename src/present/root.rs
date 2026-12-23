@@ -719,6 +719,7 @@ pub struct PGrant {
     duty: Word,
     signers: Vec<Key>,
     later: Vec<PVoice>,
+    projects: Option<Vec<String>>,
 }
 
 impl PGrant {
@@ -747,6 +748,10 @@ impl PGrant {
             duty: row.family.clone(),
             signers: row.voices.iter().map(|v| v.key.clone()).collect(),
             later: Vec::new(),
+            projects: row
+                .payload
+                .as_ref()
+                .and_then(|p| texts(p.get_text("projects"))),
         }
     }
 
@@ -1102,5 +1107,9 @@ impl k5::root::RootGrant for PGrant {
     }
     fn duty(&self) -> &Word {
         &self.duty
+    }
+    // v63.4.0 (CC 3.1.2.1): the projects a pipeline's grant lists.
+    fn projects(&self) -> Option<&[String]> {
+        self.projects.as_deref()
     }
 }

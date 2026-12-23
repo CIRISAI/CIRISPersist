@@ -1131,21 +1131,25 @@ where
     Ok(out)
 }
 
-/// v62.8.0 -- the owner bindings an owner reading about `seed.owner_node`
-/// leaves out: those with no proven voice of the node
-/// ([`foreign_owner_bindings`]), ONLY WHEN some other binding of the node in
-/// the read already CONCLUDES. Where none concludes nothing changes: the
-/// half-voiced binding stays in and the reading waits, never reads the node
-/// as unowned (CIRISPersist#1327). "Concludes" is decided by an inner
-/// reading with the candidates left out, so it never consults them.
+/// The owner bindings an owner reading about `seed.owner_node` leaves out.
+///
+/// v63.4.0 (CC 3.2: an owner binding "counts toward ownership only when the
+/// node's own key cosigned it") -- every binding of the node held in ONE
+/// voice, the owner's or the node's ([`half_owner_bindings`]): it is held and
+/// no binding in force, no reading counts it and none waits on it. A node
+/// with nothing else reads as having no owner. Until 63.3.0 such a binding
+/// made the reading wait where no other binding of the node concluded
+/// (CIRISPersist#1327), so one row by any stranger stalled every read behind
+/// the node's owner. The pending listing names it
+/// (`Engine::owner_bindings_pending_for`). When the second voice arrives the
+/// binding is read; a host asks again for that node then.
 async fn owner_left_out<D>(dir: &D, node: &Key, seed: &Seed) -> Result<BTreeSet<RowId>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
     // The candidates are owner bindings whose `sub` is the node: the rows the
     // reading was given, and every other one the lane would find, by the
-    // family index on `sub` (one indexed read; the whole key lane was walked
-    // here a second time before).
+    // family index on `sub`.
     let mut pool: BTreeSet<RowId> = seed.rows.iter().copied().collect();
     pool.extend(
         rows::rows_about_in_family(
@@ -1155,35 +1159,9 @@ where
         )
         .await?,
     );
-    let strangers = unheld_withdrawals_that_cannot_count(dir, pool.iter()).await?;
-    let cands = foreign_owner_bindings(dir, node, pool.iter()).await?;
-    if cands.is_empty() {
-        return Ok(strangers);
-    }
-    let rest: Vec<RowId> = seed
-        .rows
-        .iter()
-        .copied()
-        .filter(|i| !cands.contains(i))
-        .collect();
-    let mut left: BTreeSet<RowId> = cands.clone();
-    left.extend(strangers.iter().copied());
-    match owner_reading_seeded(
-        dir,
-        node,
-        &rest,
-        seed.allowed.as_ref(),
-        Some(left),
-        Reader::Everyone,
-    )
-    .await
-    {
-        Ok(r) if r.owner.is_some() && !r.live.is_empty() => {
-            Ok(cands.union(&strangers).copied().collect())
-        }
-        Ok(_) | Err(AskError::Waiting { .. }) => Ok(strangers),
-        Err(e) => Err(e),
-    }
+    let mut out = unheld_withdrawals_that_cannot_count(dir, pool.iter()).await?;
+    out.extend(half_owner_bindings(dir, node, pool.iter()).await?);
+    Ok(out)
 }
 
 /// Of `pool`, the `withdraws` rows of an owner binding that are by neither a
@@ -1229,11 +1207,9 @@ where
     Ok(out)
 }
 
-/// v62.8.0 -- of `bindings` (owner bindings found about `node` by the `sub`
-/// index), the ones a SEAT reading over them leaves out: those with no proven
-/// voice of `node`, ONLY WHEN another binding of `node` concludes
-/// ([`owner_left_out`], the one rule). Where none concludes the set is empty
-/// and the reading waits (CIRISPersist#1327).
+/// Of `bindings` (owner bindings found about `node` by the `sub` index), the
+/// ones a SEAT reading over them leaves out: those held in one voice
+/// ([`owner_left_out`], the one rule).
 ///
 /// # Errors
 /// As [`owner_reading`].
@@ -1322,20 +1298,12 @@ where
     .await
 }
 
-/// v62.8.0 -- **an owner binding changes a node's standing only with the
-/// node's own voice.** Of `ids`, the owner bindings (`ownership:*`) whose
-/// `sub` is `node` and that hold NO proven voice of it (a statement whose
-/// `iss` is the node and whose kid is a key of that `iss`): a stranger's or
-/// the claimed owner's one voice. They are no part of an owner reading about
-/// the node. A binding with the node's proven voice (lacking the owner's) is
-/// kept, so the reading waits as before: the node has spoken.
-///
-/// "Proven" is the loader's own proof (`rows::read_row` presents a row from
-/// its proven statements, `ask::voice_gate`, memoised per store): a presented
-/// binding that carries the node's voice is settled from memory, and a
-/// binding that does not present is asked statement by statement through the
-/// same memo. No key directory is gathered here.
-async fn foreign_owner_bindings<'a, D>(
+/// v62.8.0, v63.4.0 -- of `ids`, the owner bindings (`ownership:*`) whose
+/// `sub` is `node` and that are held in fewer than both PROVEN voices, the
+/// owner's and the node's. "Proven" is the loader's own proof
+/// (`rows::read_row` presents a row from its proven statements): a binding
+/// that presents carries both.
+async fn half_owner_bindings<'a, D>(
     dir: &D,
     node: &Key,
     ids: impl Iterator<Item = &'a RowId>,
@@ -1366,26 +1334,15 @@ where
         {
             continue;
         }
-        if let rows::Loaded::Row(r) = rows::load_row(dir, id).await? {
-            if r.voices.iter().any(|v| v.iss == *node) {
-                continue;
+        let half = match rows::load_row(dir, id).await? {
+            rows::Loaded::Row(r) => !r.voices.iter().any(|v| v.iss == *node),
+            rows::Loaded::Unproven { .. } => true,
+            rows::Loaded::NotPresentable { error, .. } => {
+                matches!(error, PresentError::Incomplete) || error.is_no_row_yet()
             }
-        }
-        let state = rows::proof_state(dir).await;
-        let mut proven = false;
-        for v in &decoded {
-            if v.iss != *node {
-                continue;
-            }
-            if crate::ask::voice_gate::is_proven(dir, state.as_deref(), v)
-                .await
-                .map_err(|e| AskError::Directory(Box::new(e)))?
-            {
-                proven = true;
-                break;
-            }
-        }
-        if !proven {
+            _ => false,
+        };
+        if half {
             out.insert(*id);
         }
     }
@@ -4599,6 +4556,35 @@ where
     }))
 }
 
+/// v63.4.0 — the rows a key-grant reading asks the Kernel over: `rows` and the
+/// key lanes of `keys`, with the rows of `room` where the grant is placed in
+/// one (its founding row's id is answered beside them).
+///
+/// # Errors
+/// As [`concluded_room_with`] and [`person_keys`].
+pub(crate) async fn presented_for_grant<D>(
+    dir: &D,
+    room: Option<&GroupId32>,
+    rows: Vec<RowId>,
+    keys: Vec<Key>,
+) -> Result<(Presented, Option<RowId>), AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let founding = match room {
+        Some(r) => Some(find_room(dir, r).await?),
+        None => None,
+    };
+    let seed = Seed {
+        founding,
+        rows,
+        keys,
+        prune_stalled: founding.is_some(),
+        ..Seed::default()
+    };
+    Ok((present_for(dir, &seed).await?, founding))
+}
+
 /// v62.0.3 — `seat::deferral_seat_at`: the seat `attester` holds for
 /// `agent`'s deferrals at the held row `head` (the head a `deferral:response`
 /// names in `refs.head`), read over the concluded rows in `head`'s past, in
@@ -5690,6 +5676,21 @@ pub enum NodeStanding {
 /// own key is a member ([`room_member`]), or a concluded owner binding of the
 /// node naming the room is authored by a key that is a member (a private
 /// room's in-room binding). Composed from the seat lane's answers.
+///
+/// `Through` reads only a binding PLACED IN THIS ROOM (CC 3.1.3.2: a node's
+/// room key "is a key owned in the room by a member's room key, through the
+/// in-room owner-binding"). Such a binding states the room in `community_id`
+/// or `family_id`, which is what `produce::owner_binding` writes for
+/// `BindingScope::Community(room)` and `BindingScope::Family(room)`. A
+/// binding at `BindingScope::Federation` (a plain announcement, CC 5.4.6)
+/// states no room and never answers `Through`.
+///
+/// This is a listing, not the owner reading. It returns the FIRST concluded
+/// in-room binding whose author is a member, and it does not read CC's "two
+/// live owner-bindings of one node key are none" or a revocation of the node
+/// key or of its owner. The one owner reading is the Kernel's
+/// (`seat::Seats::owner`, `seat::nodes_of`), and what a node is owed is
+/// answered by `ask::audience`, never from this.
 ///
 /// # Errors
 /// [`AskError`] other than a wait.

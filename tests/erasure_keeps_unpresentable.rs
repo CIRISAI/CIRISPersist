@@ -1,5 +1,6 @@
-//! A row at a withdrawn file's digest that cannot be presented yet keeps the
-//! bytes (SQLite).
+//! v63.4.0 (CC 3.1.3.3) -- a row at a withdrawn file's digest that cannot be
+//! read yet keeps nothing: the withdrawal cuts the bytes. Once the row reads,
+//! the bytes are kept for it again, and its own withdrawal cuts them.
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
@@ -48,7 +49,7 @@ async fn person(seed: u8, dsn: &str) -> Person {
 /// A row at the same digest that cannot be presented yet keeps the bytes; once
 /// it is presented and withdrawn too, the bytes go.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_row_at_the_digest_that_cannot_be_presented_keeps_the_bytes() {
+async fn a_row_that_cannot_be_read_yet_keeps_no_bytes() {
     let home = tempfile::tempdir().expect("home");
     let dsn = format!("sqlite:///{}", home.path().join("node.db").display());
     let signers = tempfile::tempdir().expect("signers");
@@ -58,7 +59,7 @@ async fn a_row_at_the_digest_that_cannot_be_presented_keeps_the_bytes() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_row_at_the_digest_that_cannot_be_presented_keeps_the_bytes_on_postgres() {
+async fn a_row_that_cannot_be_read_yet_keeps_no_bytes_on_postgres() {
     let Some(base) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
         eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
@@ -202,14 +203,15 @@ async fn body(dsn: &str, sdsn: &str) {
     e.put_edition2_statement(&w1, None)
         .await
         .expect("first withdrawal");
-    assert!(
-        e.file_bytes(&sha).await.unwrap().is_some(),
-        "a row at the digest that cannot be presented yet keeps the bytes"
-    );
-    // The missing key record arrives, and its row is withdrawn as well.
+    let cut = || async { e.file_bytes(&sha).await.unwrap().is_none() };
+    assert!(cut().await, "a row that cannot be read yet keeps nothing");
+    // The missing key record arrives: the row reads, and its bytes are kept.
     e.put_edition2_statement(&c.record, None)
         .await
         .expect("c's record");
+    let row = RowId::of_statement(&second).expect("row");
+    e.put_file_bytes(&row, &bytes).await.expect("fetched again");
+    assert!(!cut().await, "kept for the row that reads");
     let w2 = c
         .engine
         .sign_draft(&withdraw(&c, &second, 3100))

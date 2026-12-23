@@ -1034,6 +1034,127 @@ where
     .await
 }
 
+pub use crate::ask::owed::EndedBy;
+
+/// v63.4.0 (CC 2.6.8, CC 2.4.1.1) -- one end of one contact: a binding of
+/// one of the person's nodes, addressed to the contact, that its owner ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContactEnd {
+    /// The contact (`for_key_id` of the ended binding).
+    pub contact: Key,
+    /// The person's node the binding bound.
+    pub node: Key,
+    /// The ended binding row.
+    pub binding: RowId,
+    /// The row that ends it.
+    pub ended_by: RowId,
+    /// How it was ended.
+    pub how: EndedBy,
+    /// The instant the ending row states (`asserted_at`, POSIX ms).
+    pub at_ms: u64,
+}
+
+/// What [`contact_ends`] found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContactEnds {
+    /// Every end, ordered by contact, node, binding, instant, ending row.
+    pub ends: Vec<ContactEnd>,
+    /// Rows a reading waited on: ends that rest on them are not listed yet.
+    /// Never "no end" while a row is missing.
+    pub waiting: Vec<RowId>,
+    /// Rows that could not be judged: `(subject, reason token)`. The read
+    /// went on without them.
+    pub failed: Vec<(String, String)>,
+}
+
+impl ContactEnds {
+    /// The latest instant at which each contact was ended: the instant a
+    /// host compares with the one at which it accepted the contact. An end
+    /// after the acceptance ends the contact; an acceptance after the end is
+    /// a fresh contact.
+    #[must_use]
+    pub fn latest(&self) -> BTreeMap<Key, u64> {
+        let mut out: BTreeMap<Key, u64> = BTreeMap::new();
+        for e in &self.ends {
+            let at = out.entry(e.contact.clone()).or_insert(e.at_ms);
+            *at = (*at).max(e.at_ms);
+        }
+        out
+    }
+}
+
+/// v63.4.0 (CC 2.6.8: "Withdrawing the binding ends the contact on every node
+/// of the signer's self"; CC 2.4.1.1: an owner's revocation under the
+/// owner-binding "ends the owner-binding's standing"; CIRISServer#956) --
+/// **the contacts `identity` ended, and when**: each binding of a node the
+/// person owns that was addressed to a contact, is no longer live, and was
+/// ended in the owner's name, with the ending row and the instant it states.
+/// A contact is a live addressed binding ([`contacts_of`]), so any end of
+/// that binding ends the contact.
+///
+/// The same reading [`crate::ask::owed::owed_by`] rests on: a contact ended
+/// after the caller accepted it owes no binding on any node, until it is
+/// accepted again. A node on first sight of an end drops the contact and
+/// signs nothing new for it; it does not take the contact back from a
+/// binding older than the end. A binding of another node that is still live
+/// stands until it is ended in turn ([`contacts_of`] still lists it).
+///
+/// Ends are read at the instant each states. The Constitution's reading is
+/// by the rows' past, and for one person's rows the instants agree; Persist
+/// reads the instants until the Kernel carries that reading itself. Ends on
+/// a node the person no longer owns are not listed.
+///
+/// # Errors
+/// [`PersonError`] for a failed read; a reading that waits is listed in
+/// [`ContactEnds::waiting`], never an error.
+pub async fn contact_ends<D>(dir: &D, identity: &Key) -> Result<ContactEnds, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rows::held(dir, Box::pin(contact_ends_read(dir, identity))).await
+}
+
+async fn contact_ends_read<D>(dir: &D, identity: &Key) -> Result<ContactEnds, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::ask::owed::{nodes_and_owners, not_live_addressed, OwedReading};
+    let mut scratch = OwedReading::default();
+    let mut out = ContactEnds::default();
+    // The nodes whose bindings are not all held are left out of the list:
+    // the rows they wait on are named, so a missing row is never "no end".
+    if let Some((owned, owners)) = nodes_and_owners(dir, identity, true, &mut scratch).await? {
+        for n in &owned {
+            for f in not_live_addressed(dir, n, &owners, None, &mut scratch).await? {
+                for e in &f.ends {
+                    out.ends.push(ContactEnd {
+                        contact: f.contact.clone(),
+                        node: n.node.clone(),
+                        binding: f.binding,
+                        ended_by: e.row,
+                        how: e.by,
+                        at_ms: u64::try_from(e.at_ms).unwrap_or(0),
+                    });
+                }
+            }
+        }
+    }
+    out.ends.sort_by(|a, b| {
+        (&a.contact, &a.node, &a.binding, a.at_ms, &a.ended_by).cmp(&(
+            &b.contact,
+            &b.node,
+            &b.binding,
+            b.at_ms,
+            &b.ended_by,
+        ))
+    });
+    scratch.waiting.sort();
+    scratch.waiting.dedup();
+    out.waiting = scratch.waiting;
+    out.failed = scratch.failed;
+    Ok(out)
+}
+
 async fn contacts_in<D>(dir: &D, owned: &[OwnedNode]) -> Result<Vec<Contact>, PersonError>
 where
     D: FederationDirectory + ?Sized,

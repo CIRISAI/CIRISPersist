@@ -7232,10 +7232,16 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         family: &str,
         address: &str,
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
-        let client = self
+        use crate::federation::edition2::index_reads as ix;
+        // v63.4.0 — see the sqlite impl.
+        let mut client = self
             .get_client()
             .await
             .map_err(crate::store::Error::into_federation)?;
+        if ix::guard_postgres(&client).await? {
+            ix::backfill_postgres(&mut client).await?;
+            ix::guard_postgres(&client).await?;
+        }
         crate::federation::edition2::store::rows_at_address_postgres(&client, family, address).await
     }
 
@@ -7327,6 +7333,108 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .await
             .map_err(crate::store::Error::into_federation)?;
         crate::federation::edition2::store::voices_of_postgres(&client, row_id).await
+    }
+
+    async fn blob_received_under(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        let be = |e: tokio_postgres::Error| {
+            crate::federation::Error::Backend(format!("blob_received_under: {e}"))
+        };
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let sha = sha256.to_vec();
+        let mut out = Vec::new();
+        for r in client
+            .query(
+                "SELECT row_id FROM cirislens.local_blob_received WHERE sha256 = $1 \
+                 ORDER BY row_id",
+                &[&sha],
+            )
+            .await
+            .map_err(be)?
+        {
+            let id: Vec<u8> = r.try_get(0).map_err(be)?;
+            if let Ok(id) = <[u8; 32]>::try_from(id) {
+                out.push(crate::federation::edition2::names::RowId(id));
+            }
+        }
+        Ok(out)
+    }
+
+    async fn voice_proofs(&self, rules: &str) -> Result<Vec<[u8; 32]>, crate::federation::Error> {
+        let be = |e: tokio_postgres::Error| {
+            crate::federation::Error::Backend(format!("voice_proofs: {e}"))
+        };
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let mut out = Vec::new();
+        for r in client
+            .query(
+                "SELECT statement_id FROM cirislens.local_voice_proofs WHERE rules = $1",
+                &[&rules],
+            )
+            .await
+            .map_err(be)?
+        {
+            let id: Vec<u8> = r.try_get(0).map_err(be)?;
+            out.extend(<[u8; 32]>::try_from(id).ok());
+        }
+        Ok(out)
+    }
+
+    async fn note_voice_proofs(
+        &self,
+        statement_ids: &[[u8; 32]],
+        rules: &str,
+    ) -> Result<(), crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        // In one order, so that two nodes' workers never wait on each other.
+        let mut ids: Vec<Vec<u8>> = statement_ids.iter().map(|i| i.to_vec()).collect();
+        ids.sort();
+        ids.dedup();
+        client
+            .execute(
+                "INSERT INTO cirislens.local_voice_proofs (statement_id, rules) \
+                 SELECT s.statement_id, $2 FROM cirislens.ceg_statements s \
+                 WHERE s.statement_id = ANY($1) ORDER BY s.statement_id \
+                 ON CONFLICT (statement_id) DO UPDATE SET rules = excluded.rules",
+                &[&ids, &rules],
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| crate::federation::Error::Backend(format!("note_voice_proofs: {e}")))
+    }
+
+    async fn note_blob_received(
+        &self,
+        sha256: &[u8; 32],
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<(), crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let (sha, row) = (sha256.to_vec(), row.0.to_vec());
+        client
+            .execute(
+                "INSERT INTO cirislens.local_blob_received (sha256, row_id) \
+                 SELECT $1::bytea, $2::bytea WHERE EXISTS \
+                 (SELECT 1 FROM cirislens.federation_blobs WHERE sha256 = $1) \
+                 ON CONFLICT DO NOTHING",
+                &[&sha, &row],
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| crate::federation::Error::Backend(format!("note_blob_received: {e}")))
     }
 
     async fn root_edges_carried(

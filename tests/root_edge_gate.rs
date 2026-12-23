@@ -72,9 +72,9 @@ async fn import(engine: &Engine, c: &TestCeremonyV2) {
         .expect("the door takes the bundle");
 }
 
-/// The node's own key record, then its `trust:accepts:v1` edge naming `head`
-/// through the producer and the door: the edge is held (never refused).
-async fn accept_naming(node: &Engine, seed: u8, head: &[u8; 32]) {
+/// The node's own key record, put through the door. Answers the instant it
+/// covers from.
+async fn node_record(node: &Engine, seed: u8) -> u64 {
     let key = composite_public_key(&signer(seed)).await.expect("node key");
     let at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() - 600_000;
     let rec = key_record_draft(&key, &["node"], at, None, None).expect("record draft");
@@ -82,13 +82,19 @@ async fn accept_naming(node: &Engine, seed: u8, head: &[u8; 32]) {
     node.put_edition2_statement(&rec, None)
         .await
         .expect("the node's key record");
+    at
+}
+
+/// The node's `trust:accepts:v1` edge, naming `head` or no head, through the
+/// producer and the door: the edge is held (never refused). Answers its row.
+async fn edge(node: &Engine, seed: u8, head: Option<&[u8; 32]>, at_ms: u64) -> RowId {
     let (kid, iss) = signer_identity(&signer(seed)).await.expect("identity");
     let draft = accept_root(
         &Pen { kid, iss },
         FAMILY_KEY_ID,
-        Some(head),
+        head,
         &[],
-        at + 300_000,
+        at_ms,
         &BindingScope::SelfScope,
     )
     .expect("acceptance draft");
@@ -96,6 +102,13 @@ async fn accept_naming(node: &Engine, seed: u8, head: &[u8; 32]) {
     node.put_edition2_statement(&edge, None)
         .await
         .expect("the acceptance is held, not refused");
+    RowId::of_statement(&edge).expect("the edge's row")
+}
+
+/// The node's own key record, then its `trust:accepts:v1` edge naming `head`.
+async fn accept_naming(node: &Engine, seed: u8, head: &[u8; 32]) {
+    let at = node_record(node, seed).await;
+    edge(node, seed, Some(head), at + 300_000).await;
 }
 
 /// The heads the node's reader acknowledges (empty: it reads at its anchor).
@@ -234,6 +247,37 @@ async fn withdrawn(dsn: &str) {
     );
 }
 
+/// An edge that names no head is admitted and attaches no root (CC 3.2 T4a).
+/// The same node's next edge, naming the anchored head, attaches it.
+async fn names_no_head(dsn: &str) {
+    mock_root();
+    let v1 = bundle_v2();
+    let node = Engine::with_signer_test_genesis(signer(0xA6), dsn)
+        .await
+        .expect("engine");
+    let at = node_record(&node, 0xA6).await;
+    let unnamed = edge(&node, 0xA6, None, at + 300_000).await;
+    let dir = node.federation_directory();
+    assert!(
+        !dir.edition2_voices(&unnamed)
+            .await
+            .expect("read")
+            .is_empty(),
+        "the edge that names no head is kept"
+    );
+    assert!(
+        acks(&node).await.is_empty(),
+        "an edge that names no head attaches no root"
+    );
+    let named = edge(&node, 0xA6, Some(&v1.object_id), at + 310_000).await;
+    assert_ne!(named, unnamed, "two rows");
+    assert_eq!(
+        acks(&node).await,
+        vec![RowId(v1.object_id)],
+        "the edge that names the anchored head attaches it, and only it"
+    );
+}
+
 /// The producer names the anchored head, not the newest tip.
 async fn producer_names_the_anchor(dsn: &str) {
     mock_root();
@@ -340,5 +384,22 @@ async fn postgres_a_withdrawn_acceptance_of_the_anchor_attaches_nothing() {
         return;
     };
     withdrawn(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_an_edge_that_names_no_head_is_admitted_and_attaches_no_root() {
+    names_no_head("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_an_edge_that_names_no_head_is_admitted_and_attaches_no_root() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    names_no_head(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
 }

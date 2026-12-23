@@ -28,6 +28,7 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::accord_root::GrantRefusal;
+use ciris_persist::ask::manifest_standing::ManifestVerdict;
 use ciris_persist::ask::produce::{further_voice, grant_acceptance, pipeline_grant, Pen};
 use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, sorted_map, Draft};
 use ciris_persist::federation::edition2::fixture_genesis::{identity_ref_of, kid_of, test_key};
@@ -170,6 +171,19 @@ async fn world_scoped(
     later: Option<&ciris_persist::federation::edition2::fixture_genesis::TestCeremonyV2>,
     scopes: &[&str],
 ) -> World {
+    world_built(dsn, case, later, scopes, true).await
+}
+
+/// [`world_scoped`]. With `import_first` false the later bundle the grant
+/// names is NOT imported: the node hears the grant before it holds the
+/// bundle, and the caller imports it.
+async fn world_built(
+    dsn: &str,
+    case: Case,
+    later: Option<&ciris_persist::federation::edition2::fixture_genesis::TestCeremonyV2>,
+    scopes: &[&str],
+    import_first: bool,
+) -> World {
     // The fixture genesis's custody evidence chains to the MOCK attestation root.
     std::env::set_var("CIRIS_TESTING_MODE", "true");
     ciris_persist::federation::edition2::genesis::add_test_attestation_root(
@@ -212,7 +226,9 @@ async fn world_scoped(
     let dir = node.federation_directory();
     let bundle = match later {
         Some(v2) => {
-            import_bundle(&node, v2).await;
+            if import_first {
+                import_bundle(&node, v2).await;
+            }
             v2.object_id
         }
         None => {
@@ -582,6 +598,11 @@ async fn a_build_that_cites_folds_its_cited_rows(w: &World) {
     );
     assert!(e.standing.waiting.contains(&StandingWait::Cited(ghost)));
     assert_eq!(
+        e.verdict,
+        Some(ManifestVerdict::Waits(vec![("cited", RowId(ghost))])),
+        "the Kernel waits on the cited row alone"
+    );
+    assert_eq!(
         e.standing.cited_verdicts,
         vec![(ghost, "not_held".to_owned())]
     );
@@ -687,6 +708,7 @@ async fn a_slot_peer_is_seen(w: &World) {
             "refused:build_manifest_equivocation",
             "whichever is asked"
         );
+        assert_eq!(kernel_token(&e), "refused:build_manifest_equivocation");
     }
     // A legitimate supersession is not equivocation.
     let (z1, z1_st) = slot_build_st(w, "e-2", &[], true, 9, None).await;
@@ -695,6 +717,7 @@ async fn a_slot_peer_is_seen(w: &World) {
     assert!(e.standing.stands, "{:?}", e.standing);
     let e = w.node.build_standing(&z1).await.expect("read");
     assert_eq!(e.standing.token(), "refused:build_manifest_superseded");
+    assert_eq!(kernel_token(&e), "refused:build_manifest_superseded");
     // Another signer's row at the same (project, version, target) is not a
     // peer: the pipeline's own row there still stands.
     {
@@ -1650,6 +1673,22 @@ async fn a_manifest_names_a_later_bundle(dsn: &str) {
     use ciris_verify_core::edition2::build_standing::StandingWait;
     let w = world(dsn, Case::OwnerAccepts).await;
     let v2 = later_v2(bundle_v2(), &[1, 2, 3], &[11, 12, 13], &[1, 2]);
+    // A manifest naming the grant's own bundle, the first: it stands at every
+    // step below (a grant is counted where it was made and stands until
+    // ended; a later bundle that keeps its signers ends nothing).
+    let first = slot_build(&w, "first-1", &[], true, 7, None).await;
+    let first_stands = |when: &'static str| {
+        let (node, first) = (&w.node, first);
+        async move {
+            let e = node.build_standing(&first).await.expect("read");
+            assert!(
+                e.standing.stands,
+                "{when}: the manifest naming the first bundle: {:?}",
+                e.standing
+            );
+        }
+    };
+    first_stands("only the first bundle held").await;
     let (row, _) = slot_build_at(&w, "later-1", &[], true, 3, None, &v2.object_id).await;
     let e = w.node.build_standing(&row).await.expect("read");
     assert!(
@@ -1667,6 +1706,7 @@ async fn a_manifest_names_a_later_bundle(dsn: &str) {
         "the bundle is held and counted: {:?}",
         e.standing
     );
+    first_stands("the later bundle held, not accepted").await;
     accept_bundle(&w.node, &v2).await;
     let e = w.node.build_standing(&row).await.expect("read");
     assert!(
@@ -1674,6 +1714,188 @@ async fn a_manifest_names_a_later_bundle(dsn: &str) {
         "accepting the bundle leaves the grant in force: {:?}",
         e.standing
     );
+    first_stands("the later bundle accepted").await;
+}
+
+/// Whether the node's reader has acknowledged the bundle `id`.
+async fn acknowledged(node: &Engine, id: &[u8; 32]) -> bool {
+    node.node_root_reader()
+        .await
+        .expect("the node's reader")
+        .is_some_and(|r| r.acks.contains(&RowId(*id)))
+}
+
+/// What a node holds and has accepted before it hears a grant that names a
+/// later bundle.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Before {
+    /// It holds the later bundle already, and has accepted nothing.
+    HoldsTheBundle,
+    /// It holds only the first bundle, and has accepted nothing.
+    AcceptedNothing,
+    /// It holds only the first bundle, and accepted it then.
+    AcceptedTheFirstBundle,
+}
+
+/// A grant that names a LATER bundle of the lineage (CC 3.2, "The bundle in
+/// force at a node": "A later bundle is in force at an attached node once the
+/// node holds it with its predecessor, it is counted, and it is not behind
+/// that reader's line. No acceptance names each bundle"; CC 3.1.2.1).
+///
+/// A file-tree row under the grant, naming that bundle, stands as soon as the
+/// node holds the bundle and it counts. The node's acceptance of the later
+/// bundle is never read: the row stands on a node that accepted nothing and
+/// on one that accepted the first bundle, the later bundle is in force for
+/// both, and accepting it afterwards changes nothing.
+///
+/// Where the node hears the grant, the owner's acceptance, the tree row and
+/// its blob BEFORE it holds the bundle, the door takes each. The tree row
+/// waits on the bundle, and stands once the bundle is held.
+async fn a_file_tree_under_a_grant_naming_a_later_bundle(dsn: &str, before: Before) {
+    use ciris_persist::ask::blobs::TreePutOutcome;
+    use ciris_persist::federation::edition2::fixture_genesis::{bundle_v2, later_v2};
+    use ciris_verify_core::edition2::build_standing::StandingWait;
+    let v1 = bundle_v2();
+    let v2 = later_v2(v1, &[1, 2, 3], &[11, 12, 13], &[1, 2]);
+    let held_first = before == Before::HoldsTheBundle;
+    let w = world_built(
+        dsn,
+        Case::OwnerAccepts,
+        Some(&v2),
+        &["infra:attest"],
+        held_first,
+    )
+    .await;
+    assert_eq!(w.bundle, v2.object_id, "the grant names the later bundle");
+    assert!(w.stored_answer, "the owner's acceptance is stored");
+    if before == Before::AcceptedTheFirstBundle {
+        accept_bundle(&w.node, v1).await;
+    }
+    assert_eq!(
+        acknowledged(&w.node, &v1.object_id).await,
+        before == Before::AcceptedTheFirstBundle,
+        "{before:?}: the node's acceptance of the first bundle"
+    );
+    assert!(
+        !acknowledged(&w.node, &v2.object_id).await,
+        "{before:?}: the node has not accepted the later bundle"
+    );
+    let target = "x86_64-unknown-linux-gnu";
+    let blob = tree_blob("agent", "3.0.2", target, &["bin/agent", "lib/x.so"]);
+    let (d, hash) = tree_draft(&node_pen().await, &w, target, &blob, &w.answer, &[]);
+    let st = w.node.sign_draft(&d).await.expect("the pipeline signs");
+    hold(&w, &st, true).await;
+    let row = RowId::of_statement(&st).expect("tree row");
+    assert_eq!(
+        w.node.put_file_tree_bytes(&row, &blob).await.expect("put"),
+        TreePutOutcome::Stored(hash)
+    );
+    let dir = w.node.federation_directory();
+    let head_in_force = || async {
+        let reader = w.node.node_root_reader().await.expect("reader");
+        ciris_persist::ask::root::in_force(dir.as_ref(), reader.as_ref(), None)
+            .await
+            .expect("the bundle in force")
+            .bundle
+    };
+    if !held_first {
+        assert_eq!(
+            head_in_force().await,
+            Some(RowId(v1.object_id)),
+            "{before:?}: only the first bundle is held"
+        );
+        let e = w.node.file_tree_standing(&row).await.expect("read");
+        assert!(
+            !e.standing.stands
+                && e.standing
+                    .waiting
+                    .contains(&StandingWait::Bundle(v2.object_id)),
+            "{before:?}: the bundle the grant names is not held, the row waits on it: {:?}",
+            e.standing
+        );
+        import_bundle(&w.node, &v2).await;
+    }
+    assert!(
+        !acknowledged(&w.node, &v2.object_id).await,
+        "{before:?}: the later bundle is held and not accepted"
+    );
+    assert_eq!(
+        head_in_force().await,
+        Some(RowId(v2.object_id)),
+        "{before:?}: the later bundle is in force for this node with no acceptance of it"
+    );
+    let e = w.node.file_tree_standing(&row).await.expect("read");
+    assert!(
+        e.blob_held && e.standing.stands,
+        "{before:?}: the bundle is held and counts: {:?}",
+        e.standing
+    );
+    accept_bundle(&w.node, &v2).await;
+    assert!(
+        acknowledged(&w.node, &v2.object_id).await,
+        "{before:?}: the node has accepted the later bundle"
+    );
+    assert_eq!(head_in_force().await, Some(RowId(v2.object_id)));
+    let e = w.node.file_tree_standing(&row).await.expect("read");
+    assert!(
+        e.standing.stands,
+        "{before:?}: accepting the bundle changes nothing: {:?}",
+        e.standing
+    );
+}
+
+/// [`a_file_tree_under_a_grant_naming_a_later_bundle`] on a postgres database
+/// of its own.
+#[cfg(feature = "postgres")]
+async fn later_bundle_grant_on_postgres(before: Before) {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_file_tree_under_a_grant_naming_a_later_bundle(&dsn, before).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_file_tree_under_a_grant_naming_a_later_bundle() {
+    a_file_tree_under_a_grant_naming_a_later_bundle("sqlite::memory:", Before::HoldsTheBundle)
+        .await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_grant_heard_before_the_bundle_it_names() {
+    a_file_tree_under_a_grant_naming_a_later_bundle("sqlite::memory:", Before::AcceptedNothing)
+        .await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_later_bundle_is_in_force_on_a_node_that_accepted_the_first() {
+    a_file_tree_under_a_grant_naming_a_later_bundle(
+        "sqlite::memory:",
+        Before::AcceptedTheFirstBundle,
+    )
+    .await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_file_tree_under_a_grant_naming_a_later_bundle() {
+    later_bundle_grant_on_postgres(Before::HoldsTheBundle).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_grant_heard_before_the_bundle_it_names() {
+    later_bundle_grant_on_postgres(Before::AcceptedNothing).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_later_bundle_is_in_force_on_a_node_that_accepted_the_first() {
+    later_bundle_grant_on_postgres(Before::AcceptedTheFirstBundle).await;
 }
 
 /// A later bundle that drops enough of the grant's signers: the manifest
@@ -1692,6 +1914,18 @@ async fn a_later_bundle_that_drops_the_grants_signers(dsn: &str) {
         "only the first bundle held: {:?}",
         e.standing
     );
+    // v63.4.0 -- a row that cites another (CC 3.1.2.1, builds that compose).
+    // Both stand while only the first bundle is held.
+    let cited = slot_build(&w, "later-2-cited", &[], true, 5, None).await;
+    let citing = slot_build(&w, "later-2-citing", &[cited.0], true, 6, None).await;
+    for r in [&cited, &citing] {
+        let e = w.node.build_standing(r).await.expect("read");
+        assert!(
+            e.standing.stands,
+            "only the first bundle held: {:?}",
+            e.standing
+        );
+    }
     import_bundle(&w.node, &v2).await;
     assert!(
         standing_as_of(&w, &row).await,
@@ -1706,6 +1940,29 @@ async fn a_later_bundle_that_drops_the_grants_signers(dsn: &str) {
                 .is_some_and(|v| v.starts_with("refused:grant_")),
         "the later bundle held and counted: the grant is not in force: {:?}",
         e.standing
+    );
+    // A row that does not stand does not stand after the rows it cites are
+    // folded in: the cited row, and the row that cites it.
+    for (what, r) in [
+        ("the cited row", &cited),
+        ("the row that cites it", &citing),
+    ] {
+        let e = w.node.build_standing(r).await.expect("read");
+        assert!(
+            !e.standing.stands,
+            "{what}: the grant is not in force: {:?}",
+            e.standing
+        );
+    }
+    let listed = w
+        .node
+        .builds_of("agent", "later-2-citing", None)
+        .await
+        .expect("read");
+    assert!(
+        listed.len() == 1 && !listed[0].standing.stands,
+        "the listing reads the same: {:?}",
+        listed.iter().map(|e| &e.standing).collect::<Vec<_>>()
     );
     accept_bundle(&w.node, &v2).await;
     assert!(
@@ -1813,6 +2070,104 @@ async fn a_manifest_naming_an_older_bundle_than_its_grant(dsn: &str) {
         "an older bundle is refused, not waited on: {:?}",
         e.standing
     );
+    assert_eq!(kernel_token(&e), "refused:build_row_other_head");
+    // A withdrawal of the grant that acts from a bundle older than the
+    // grant's concludes nothing, whoever signs it.
+    withdraw_grant(&w, &v1.object_id, &[1, 2]).await;
+    let e = w.node.build_standing(&at_grant).await.expect("read");
+    assert!(
+        e.standing.stands,
+        "a withdrawal from an older bundle ends nothing: {:?}",
+        e.verdict
+    );
+}
+
+/// The Kernel's own token for a read, whatever Verify measured.
+fn kernel_token(e: &ciris_persist::ask::builds::BuildEntry) -> String {
+    e.verdict.as_ref().expect("the Kernel was asked").token()
+}
+
+/// The holders `signers` withdraw the world's grant, acting from `head`.
+async fn withdraw_grant(w: &World, head: &[u8; 32], signers: &[u8]) {
+    let id = RowId(hex::decode(&w.grant_hex).unwrap().try_into().unwrap());
+    let dir = w.node.federation_directory();
+    let grant = dir.edition2_voices(&id).await.expect("the grant, as held");
+    let d = ciris_persist::ask::produce::counted_withdraw(
+        &holder_pen(signers[0]),
+        &grant[0],
+        Some(head),
+        now_ms() + 20_000,
+        &ciris_persist::ask::produce::VoiceEntries::NoneCited,
+    )
+    .expect("the withdrawal");
+    let first = holder_sign(signers[0], &d);
+    let mut all = vec![first.clone()];
+    for x in &signers[1..] {
+        all.push(holder_sign(
+            *x,
+            &further_voice(&first, &holder_pen(*x)).expect("voice"),
+        ));
+    }
+    for st in &all {
+        w.node
+            .put_edition2_statement(st, None)
+            .await
+            .expect("the door takes a holder's withdrawal");
+    }
+}
+
+/// CC 4.2.1, CC 2.4.1.1 -- a grant's withdrawal is counted as the grant is.
+/// One holder of three ends nothing. Two of three end the grant, and a build
+/// that stood on it stands no more, for a build uncited and for one that
+/// cites it.
+///
+/// `lone_first`: one holder's own withdrawal is held beside the counted one.
+/// Two withdrawal rows of one grant end it as one does.
+async fn a_counted_withdrawal_of_the_grant_ends_its_builds(dsn: &str, lone_first: bool) {
+    let w = world(dsn, Case::OwnerAccepts).await;
+    let base = cited_build(&w, "w-base", &[], true).await;
+    let on_it = cited_build(&w, "w-on", &[base.0], true).await;
+    let stands = |r: RowId| {
+        let node = &w.node;
+        async move { node.build_standing(&r).await.expect("read") }
+    };
+    for r in [base, on_it] {
+        assert!(stands(r).await.standing.stands, "before any withdrawal");
+    }
+    if lone_first {
+        withdraw_grant(&w, &w.bundle, &[1]).await;
+        for r in [base, on_it] {
+            let e = stands(r).await;
+            assert!(
+                e.standing.stands,
+                "one holder ends nothing: {:?}",
+                e.verdict
+            );
+        }
+    }
+    withdraw_grant(&w, &w.bundle, &[1, 2]).await;
+    for r in [base, on_it] {
+        let e = stands(r).await;
+        assert!(!e.standing.stands, "{:?}", e.verdict);
+        assert_eq!(kernel_token(&e), "refused:grant_withdrawn");
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_counted_withdrawal_of_the_grant_ends_its_builds() {
+    a_counted_withdrawal_of_the_grant_ends_its_builds("sqlite::memory:", false).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_counted_withdrawal_of_the_grant_ends_its_builds() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_counted_withdrawal_of_the_grant_ends_its_builds(&dsn, false).await;
+    fresh_pg::drop_pg(&base, &name).await;
 }
 
 #[cfg(feature = "sqlite")]
@@ -1882,5 +2237,22 @@ async fn postgres_a_sub_scope_grant_confers_its_scope_only() {
         return;
     };
     a_sub_scope_grant_confers_its_scope_only(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_two_withdrawals_of_one_grant_end_its_builds() {
+    a_counted_withdrawal_of_the_grant_ends_its_builds("sqlite::memory:", true).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_two_withdrawals_of_one_grant_end_its_builds() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_counted_withdrawal_of_the_grant_ends_its_builds(&dsn, true).await;
     fresh_pg::drop_pg(&base, &name).await;
 }

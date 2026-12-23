@@ -11,7 +11,10 @@
 #   2. the wheel's own `*.dist-info/METADATA` `Version:` is <version>, and every
 #      `Tag:` line in its `WHEEL` file fits the target;
 #   3. sha256(wheel) differs from the hash the registry holds for the PREVIOUS
-#      release on this target (a 404 there = first release on the target);
+#      release on this target. A 404 there is NOT a pass: nothing was compared
+#      (a first release on the target, or a registry that does not serve this
+#      read for a registered build). The gate then prints `warn  3`, ends
+#      `BITS NOT COMPARED` and exits 0;
 #   4. sha256(wheel) is not a known stale hash
 #      (evidence/manifest_remediation/known_stale_hashes.txt), unless that line
 #      names <version> as the hash's true version;
@@ -61,6 +64,7 @@ usage() { sed -n '2,/^set -uo/p' "$0" | sed 's/^# \{0,1\}//; /^set -uo/d' >&2; e
 die() { local code="$1"; shift; echo "FAIL  $*"; exit "$code"; }
 
 after_publish=0; att=""; prev="${BITS_CHANGED_PREV:-}"; given_sha=""; given_name=""; pos=()
+compared_nothing=""   # check 3: the previous version it found no registered row for
 while [ $# -gt 0 ]; do
   case "$1" in
     --after-publish) after_publish=1; shift;;
@@ -223,7 +227,14 @@ if [ "$after_publish" -eq 0 ]; then
   prev="${prev#v}"
   code="$(reg_get "$(fm_url "$prev")" "$tmp/prev.json")"
   case "$code" in
-    404) echo "ok    3  no registered row for $prev on $target: first release on this target";;
+    404)
+      # v63.4.0 -- nothing was compared, so this is no `ok`. A 404 is a first
+      # release on the target, or a registry that does not serve this read
+      # for a registered build; the gate cannot tell which.
+      compared_nothing="$prev"
+      echo "warn  3  no registered row for $prev on $target: NOTHING COMPARED (a first release on this target, or a registry that does not serve this read)"
+      [ -z "${GITHUB_ACTIONS:-}" ] \
+        || echo "::warning title=bits_changed check 3::$ver $target: no registered row for $prev, so nothing was compared with the previous release";;
     200)
       ph="$(row_hash "$tmp/prev.json")" || die 17 "3  registry row for $prev/$target is not JSON"
       [ -n "$ph" ] || die 17 "3  registry row for $prev/$target has no binary_hash"
@@ -278,4 +289,8 @@ else
   [ "$rh" = "$sha" ] || die 15 "5  registered binary_hash for $ver/$target is '$rh', wheel sha256 is $sha"
   echo "ok    5  registered binary_hash == sha256"
 fi
-echo "BITS CHANGED ok $ver $target $wheel_name sha256 $sha"
+if [ -n "$compared_nothing" ]; then
+  echo "BITS NOT COMPARED with $compared_nothing: $ver $target $wheel_name sha256 $sha (every other check passed)"
+else
+  echo "BITS CHANGED ok $ver $target $wheel_name sha256 $sha"
+fi

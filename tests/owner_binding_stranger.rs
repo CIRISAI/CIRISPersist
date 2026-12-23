@@ -1,7 +1,6 @@
-//! v62.8 -- an owner binding changes a node's standing only with the node's
-//! own voice: a binding that holds no proven voice of the node is no part of
-//! its owner reading (left out alone, never waited on); one that holds the
-//! node's voice and lacks the owner's still waits.
+//! v63.4.0 (CC 3.2) -- an owner binding counts only in both voices, the
+//! owner's and the node's. Held in one voice, either one, it is no binding in
+//! force: no owner reading counts it and none waits on it.
 //!
 //! Each case puts a legitimate world and reads an answer; then puts ONE
 //! statement signed by an unrelated key S with S's own `kid`, whose header
@@ -246,8 +245,8 @@ async fn stranger(dsn: &str) {
     finish(f.into_iter().collect());
 }
 
-/// N's own voice on a binding to a NEW owner O2, whose voice is missing: the
-/// reading waits (N has spoken).
+/// N's own voice on a binding to a NEW owner O2, whose voice is missing: O is
+/// still the owner. O2's voice arrives: the binding concludes, and N has two.
 async fn node_voiced_half(dsn: &str) {
     let o = person(dsn).await;
     let o2 = person(dsn).await;
@@ -272,9 +271,12 @@ async fn node_voiced_half(dsn: &str) {
     let after = owner_readings(&store, &o.pen.iss, &n.pen.iss).await;
     println!("node voiced half: {after:?}");
     assert!(
-        after[1].1.starts_with("err") && after[1].1.contains("Waiting"),
-        "the node has spoken: owner_of waits: {after:?}"
+        after[1].1.starts_with("ok") && after[1].1.contains(&o.pen.iss),
+        "a binding in the node's voice alone changes nothing: {after:?}"
     );
+    put(&store, &first).await;
+    let both = owner_readings(&store, &o.pen.iss, &n.pen.iss).await;
+    assert_ne!(after[1].1, both[1].1, "both voices held: it is read");
 }
 
 /// The owner's legitimate binding still concludes, with a stranger's row held.
@@ -303,9 +305,10 @@ async fn owner_still_concludes(dsn: &str) {
     );
 }
 
-/// N with NO concluded binding and the owner's one-voice binding: the reading
-/// WAITS as before (#1327), never reads the node as unowned.
-async fn no_concluded_waits(dsn: &str) {
+/// N with NO concluded binding and a one-voice binding naming it: N has no
+/// owner, nothing waits, and N's own root reader answers. The node's voice
+/// arrives: the owner owns it.
+async fn no_concluded_is_unowned(dsn: &str) {
     let o = person(dsn).await;
     let n = person(dsn).await;
     let store = n.engine.clone();
@@ -320,17 +323,92 @@ async fn no_concluded_waits(dsn: &str) {
         500,
     )
     .expect("binding");
-    put(&store, &sign(&o, &d).await).await;
+    let first = sign(&o, &d).await;
+    put(&store, &first).await;
+    let dir = store.federation_directory();
+    let read = accord_owner_of(
+        dir.as_ref(),
+        &n.pen.iss,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("one voice makes nothing wait");
+    assert!(read.owner.is_none() && read.live.is_empty(), "{read:?}");
+    store
+        .node_root_reader()
+        .await
+        .expect("the node's own reader answers");
+    let after = owner_readings(&store, &o.pen.iss, &n.pen.iss).await;
+    assert!(!after[0].1.contains(&n.pen.iss), "not owned: {after:?}");
+    let voice = sign(&n, &further_voice(&first, &n.pen).expect("voice")).await;
+    put(&store, &voice).await;
     let after = owner_readings(&store, &o.pen.iss, &n.pen.iss).await;
     assert!(
-        after[1].1.starts_with("err") && after[1].1.contains("Waiting"),
-        "no binding concludes: owner_of waits: {after:?}"
+        after[0].1.contains(&n.pen.iss) && after[1].1.contains(&o.pen.iss),
+        "both voices held: owned: {after:?}"
     );
 }
 
-both!(d_no_concluded_binding_waits, no_concluded_waits);
+/// v63.4.0 (CC 2.4.1.1: a revocation signed by any key but the key itself, or
+/// its owner under the binding, "revokes nothing: it concludes nothing"). A
+/// stranger revokes N and O and names a row nobody holds. How N's key stands,
+/// O's devices, and who owns N read as they did.
+async fn a_strangers_revocation(dsn: &str) {
+    use ciris_persist::ask::produce::{revoke_owner_binding, GrantPlacement, KeyRevocation};
+    use ciris_persist::ask::route_read::key_state_of;
+    use ciris_persist::ask::seats::person_keys;
+    let (o, n, s) = (person(dsn).await, person(dsn).await, person(dsn).await);
+    let store = n.engine.clone();
+    for x in [&o, &n, &s] {
+        put(&store, &x.record).await;
+    }
+    bind(&store, &o, &n).await;
+    let dir = store.federation_directory();
+    let dir = dir.as_ref();
+    let before = owner_readings(&store, &o.pen.iss, &n.pen.iss).await;
+    let keys = person_keys(dir, &o.pen.iss).await.expect("O's keys");
+    for victim in [&n, &o] {
+        assert!(matches!(
+            key_state_of(dir, &victim.pen.iss, 10_000).await,
+            Ok(ciris_persist::ask::reads::KeyState::Live)
+        ));
+        let d = revoke_owner_binding(
+            &s.pen,
+            &KeyRevocation {
+                revoked_key: &victim.pen.iss,
+                revoked_after_ms: None,
+                placement: GrantPlacement::Federation,
+                cites: &[],
+                trusted_through: &[],
+                asserted_at_ms: 9_000,
+            },
+            &fresh(),
+        )
+        .expect("draft");
+        put_foreign("revocation", backend(dsn), &store, &sign(&s, &d).await).await;
+        let after = key_state_of(dir, &victim.pen.iss, 10_000).await;
+        assert!(
+            matches!(after, Ok(ciris_persist::ask::reads::KeyState::Live)),
+            "a stranger's row changes nothing: {after:?}"
+        );
+    }
+    assert_eq!(before, owner_readings(&store, &o.pen.iss, &n.pen.iss).await);
+    assert_eq!(
+        keys,
+        person_keys(dir, &o.pen.iss).await.expect("O's keys, still")
+    );
+}
+
+both!(
+    f_a_strangers_revocation_changes_no_reading,
+    a_strangers_revocation
+);
+both!(
+    d_a_node_with_one_voice_only_is_unowned,
+    no_concluded_is_unowned
+);
 both!(a_strangers_half_voiced_binding, stranger);
-both!(b_node_voiced_half_waits, node_voiced_half);
+both!(b_a_node_voiced_half_changes_nothing, node_voiced_half);
 both!(
     c_owner_binding_concludes_beside_a_stranger,
     owner_still_concludes

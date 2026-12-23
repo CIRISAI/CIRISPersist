@@ -198,7 +198,7 @@ async fn revocations_end_contacts(dsn: &str) {
             &b.pen,
             &KeyRevocation {
                 revoked_key: &nb.pen.iss,
-                revoked_after_ms: Some(2_000 + i as u64),
+                revoked_after_ms: None,
                 placement: GrantPlacement::Federation,
                 cites: &[],
                 trusted_through: &[],
