@@ -199,3 +199,34 @@ fn the_call_digest_list_takes_none_and_refuses_null_and_strangers() {
         "a stage outside the four is refused"
     );
 }
+
+/// CIRISPersist#1363 — an integer past `f64` in a component's `data` is an
+/// answer of the format gate, never a panic. The gate runs while a batch is
+/// parsed, before any signature is checked, so anyone could send one.
+#[test]
+fn an_integer_past_f64_is_answered_and_not_a_panic() {
+    for (name, raw) in FIXTURES {
+        let batch = |tokens: &str| {
+            let mut t = recut(raw);
+            data_of(&mut t, "ACTION_RESULT").insert(
+                "tokens_input".into(),
+                serde_json::from_str(tokens).expect("a number"),
+            );
+            let level = t["trace_level"].clone();
+            let body = serde_json::json!({
+                "events": [{"event_type": "complete_trace", "trace_level": level, "trace": t}],
+                "batch_timestamp": "2026-12-23T00:00:00+00:00",
+                "consent_timestamp": "2025-01-01T00:00:00Z",
+                "trace_level": level,
+                "trace_schema_version": "4.0.0",
+            });
+            ciris_persist::schema::BatchEnvelope::from_json(&serde_json::to_vec(&body).unwrap())
+        };
+        batch("7").unwrap_or_else(|e| panic!("{name}: the trace is taken: {e}"));
+        assert!(batch("7.5").is_err(), "{name}: the gate reads the member");
+        // 309 digits fit an `f64`, 310 do not: one answer for both.
+        for n in [309, 310, 4_000] {
+            batch(&"1".repeat(n)).unwrap_or_else(|e| panic!("{name}: {n} digits: {e}"));
+        }
+    }
+}

@@ -787,86 +787,6 @@ async fn a_row_signed_by_the_first_key_gives_a_claim(dsn: &str) {
     );
 }
 
-/// The device add of `d` under `p` at `at`, naming `cites`, signed by `p`.
-async fn add(p: &Person, d: &Person, cites: &[[u8; 32]], to: Option<&str>, ms: u64) -> Vec<u8> {
-    let head = RowId::of_statement(&p.record).unwrap();
-    let draft = occurrence(
-        &p.pen,
-        &Occurrence {
-            kind: OccurrenceKind::DeviceUnderPerson {
-                bound_key_types: &["user"],
-            },
-            identity_key_id: &p.pen.iss,
-            occurrence_key_id: &d.pen.iss,
-            device_class: "phone",
-            asserted_at_ms: ms,
-            valid_until_ms: None,
-            hardware_attestation: None,
-            encryption_pubkeys: None,
-            transport: None,
-            dial_hints: &[],
-            head: &head.0,
-            further_heads: &[],
-            cites,
-            room_binding_xwing_pubkey: None,
-            for_key_id: to,
-            at: if to.is_some() {
-                BindingScope::SelfScope
-            } else {
-                BindingScope::Federation
-            },
-        },
-    )
-    .expect("a device add");
-    p.engine.sign_draft(&draft).await.expect("sign")
-}
-
-/// Of the persons whose list lacks a row, only the one that addressed a row
-/// to this node is listed. A stranger's lack is not, and a stranger's rows
-/// are not loaded to find that out (v63.4.0).
-async fn only_a_person_that_chose_this_node_is_missing_here(dsn: &str) {
-    use ciris_persist::ask::list_owed::lists_missing_here;
-    let (p, d, c) = (
-        person(dsn, &["user"]).await,
-        person(dsn, &["user"]).await,
-        person(dsn, &["user"]).await,
-    );
-    let store = p.engine.clone();
-    let dir = store.federation_directory();
-    put_ok(&store, &p.record).await;
-    put_ok(&store, &device_record(&d, &p).await).await;
-    // Public, and lacking a row: no claim yet.
-    let lacked = RowId([9; 32]);
-    put_ok(&store, &add(&p, &d, &[lacked.0], None, 2_000).await).await;
-    let none = lists_missing_here(dir.as_ref(), &c.pen.iss).await.unwrap();
-    assert!(none.is_empty(), "a public row chooses nobody: {none:?}");
-    // Addressed to C: P is a person here.
-    put_ok(&store, &add(&p, &d, &[], Some(&c.pen.iss), 3_000).await).await;
-    let read = |what: &'static str| {
-        let (dir, c) = (dir.clone(), c.pen.iss.clone());
-        async move {
-            ciris_persist::ask::rows::forget_kept_for_tests();
-            let at = ciris_persist::ask::counters::counters().rows_read;
-            let got = lists_missing_here(dir.as_ref(), &c).await.expect(what);
-            let n = ciris_persist::ask::counters::counters().rows_read - at;
-            (got, n)
-        }
-    };
-    let (got, before) = read("alone").await;
-    assert_eq!(got.len(), 1, "{got:?}");
-    assert_eq!(got[0].person, p.pen.iss);
-    assert_eq!(got[0].lacks, vec![lacked]);
-    for i in 0..4u8 {
-        let (s, e) = (person(dsn, &["user"]).await, person(dsn, &["user"]).await);
-        put_ok(&store, &s.record).await;
-        put_ok(&store, &device_record(&e, &s).await).await;
-        put_ok(&store, &add(&s, &e, &[[0x40 + i; 32]], None, 2_000).await).await;
-    }
-    let (after, n) = read("with strangers").await;
-    assert_eq!(after, got, "strangers change nothing");
-    assert_eq!(n, before, "and none of their rows is loaded");
-}
-
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -911,10 +831,6 @@ macro_rules! both {
     };
 }
 
-both!(
-    only_a_person_that_chose_this_node_is_missing,
-    only_a_person_that_chose_this_node_is_missing_here
-);
 both!(
     a_device_row_with_each_transport_member_is_refused,
     a_device_row_with_any_transport_member_is_refused

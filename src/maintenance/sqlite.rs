@@ -337,7 +337,7 @@ pub(crate) fn store_footprint(conn: &Connection, with_temp: bool) -> StoreFootpr
             file_bytes(&db),
             file_bytes(&sibling(&db, "-wal")),
             file_bytes(&sibling(&db, "-shm")),
-            if with_temp { temp_files_bytes() } else { 0 },
+            if with_temp { temp_files_bytes(conn) } else { 0 },
         ),
     };
     fp.free_inside_bytes = free_inside;
@@ -362,8 +362,8 @@ pub(crate) async fn store_space(
 /// The bytes of `etilqs_*` files in the temporary directory. Another SQLite
 /// process's files count too: the directory is shared, and the number is a
 /// best reading.
-fn temp_files_bytes() -> u64 {
-    let Ok(dir) = std::fs::read_dir(temp_dir_guess()) else {
+fn temp_files_bytes(conn: &Connection) -> u64 {
+    let Ok(dir) = std::fs::read_dir(crate::store::sqlite_temp::directory(conn)) else {
         return 0;
     };
     dir.flatten()
@@ -425,27 +425,6 @@ fn vacuum_needs(live: u64, temp_in_memory: bool) -> (u64, u64) {
     (each, if temp_in_memory { 0 } else { each })
 }
 
-/// The directory SQLite puts a VACUUM's temporary copy in: `SQLITE_TMPDIR`,
-/// `TMPDIR`, then `/var/tmp`, `/usr/tmp`, `/tmp` (its Unix search order); the
-/// process temp dir where none of those exists.
-fn temp_dir_guess() -> std::path::PathBuf {
-    for var in ["SQLITE_TMPDIR", "TMPDIR"] {
-        if let Some(v) = std::env::var_os(var) {
-            let p = std::path::PathBuf::from(v);
-            if p.is_dir() {
-                return p;
-            }
-        }
-    }
-    for d in ["/var/tmp", "/usr/tmp", "/tmp"] {
-        let p = std::path::Path::new(d);
-        if p.is_dir() {
-            return p.to_path_buf();
-        }
-    }
-    std::env::temp_dir()
-}
-
 fn check_space(conn: &Connection, free: Option<&dyn FreeBytesSource>) -> Result<Space, Error> {
     let Some(db) = crate::store::sqlite_erasure_floor::main_file(conn) else {
         return Ok(Space::NotChecked);
@@ -468,7 +447,7 @@ fn check_space(conn: &Connection, free: Option<&dyn FreeBytesSource>) -> Result<
             || std::path::PathBuf::from("."),
             std::path::Path::to_path_buf,
         );
-    let tmp_dir = temp_dir_guess();
+    let tmp_dir = crate::store::sqlite_temp::directory(conn);
     // One volume or two? Only the source can say, and only a source that is
     // CERTAIN they are two answers `false`. Anything else (one, or not
     // known) checks the SUM on the database's volume AND the temporary copy

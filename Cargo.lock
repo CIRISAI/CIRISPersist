@@ -774,7 +774,7 @@ dependencies = [
 
 [[package]]
 name = "ciris-persist"
-version = "63.4.0"
+version = "63.4.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2797,6 +2797,7 @@ dependencies = [
  "idna",
  "itoa",
  "jsonschema-regex",
+ "num-bigint",
  "num-cmp",
  "num-traits",
  "percent-encoding",
