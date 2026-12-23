@@ -5,6 +5,24 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.4.2] - 2026-12-23
+
+**Summary.** A message sent after a restart arrives sooner in a long chat
+(found and measured by CIRISServer). No store migration and no change to the
+API: a host changes the pin and nothing else.
+
+### Fixed
+
+- **A walk over a chat reads the room once, not once for each message.** After
+  a restart two nodes ask, for each row they hold, whether the other may have
+  it (`ask::audience`, `may_receive_in`). For a row that names a room, the
+  room's members were read again each time. In a chat of 500 messages that
+  delayed a new message by 15 to 20 seconds, and the delay grew with the chat.
+  A room is now read once for each `AudienceContext`, which lasts until the
+  next change to the held statements. A room read with rows left out, because
+  their past is not all held, is still read for each row: a removal among them
+  can come to count with no such change.
+
 ## [63.4.1] - 2026-12-23
 
 **Summary.** Two fixes. On a system with no writable folder for temporary
