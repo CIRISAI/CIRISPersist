@@ -3652,6 +3652,12 @@ pub(crate) fn key_of_voice_at(
 }
 
 impl ConcludedRoom {
+    /// v63.4.2 — did this reading use every row gathered for the room? `false`
+    /// where rows were left out because their past is not all held.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.presented.stalled.is_empty()
+    }
+
     /// The same room read for `reader`: the roster, the keys and the answers of
     /// [`Self::read`] are the reader's (the local device's, where it is
     /// named).

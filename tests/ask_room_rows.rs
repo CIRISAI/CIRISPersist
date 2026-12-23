@@ -627,6 +627,82 @@ async fn evicted_member_is_not_served(dsn: &str, dsn_b: &str) {
     );
 }
 
+/// v63.4.2 — a walk over a chat reads the room once, not once for each message;
+/// a room read with rows left out is read again for each, since a removal
+/// among them may come to count with no change to the held statements.
+#[cfg(feature = "test-anchor")]
+async fn a_walk_reads_a_whole_room_once(dsn: &str, dsn_b: &str) {
+    use ciris_persist::ask::audience::{may_receive_many, MayReceive};
+    use ciris_persist::federation::directory_double::FaultInjectingDirectory;
+    let w = pair(dsn, dsn_b).await;
+    seed(&w).await;
+    let j = joiner(&w, dsn).await;
+    for st in &j.rows {
+        w.store_a
+            .put_edition2_statement(st, None)
+            .await
+            .expect("join");
+    }
+    let mut rows = Vec::new();
+    for i in 0..12 {
+        let c = chat(&w, &w.ra, &w.head_a, 3_000 + i).await;
+        w.store_a
+            .put_edition2_statement(&c.presented, None)
+            .await
+            .expect("put");
+        rows.push(c.row);
+    }
+    let dir = FaultInjectingDirectory::new(w.store_a.federation_directory());
+    let who = w.nb.pen.iss.clone();
+    // The calls of one more row of the chat, once the first four are answered.
+    let one_more = || async {
+        let few = {
+            let at = dir.calls();
+            may_receive_many(&dir, &rows[..4], &who)
+                .await
+                .expect("read");
+            dir.calls() - at
+        };
+        // A new generation, so that the next walk begins with nothing kept.
+        let p = person("sqlite::memory:", "user").await;
+        w.store_a
+            .put_edition2_statement(&p.record, None)
+            .await
+            .expect("a stranger");
+        let at = dir.calls();
+        let out = may_receive_many(&dir, &rows, &who).await.expect("read");
+        assert!(out.iter().all(|(_, m)| *m == MayReceive::Yes), "{out:?}");
+        let all = dir.calls() - at;
+        (few, all, all.saturating_sub(few) / 8)
+    };
+    let whole = one_more().await;
+    // A removal of RB that names a row this node lacks: it is left out, and RB
+    // is served as before.
+    let change = Change {
+        voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+        kind: GroupKind::Community,
+        group: &w.group,
+        member: &w.rb.pen.iss,
+        head: &j.widening.0,
+        effective_at_ms: 2_000,
+        asserted_at_ms: 2_000,
+        voice: RoomVoice::Private(&w.head_a.0),
+    };
+    let rm = counted_removal(&w.ra.pen, &change, 2_000, &[[0x77; 32]], None).expect("removal");
+    let rm = w.ra.engine.sign_draft(&rm).await.expect("sign");
+    w.store_a
+        .put_edition2_statement(&rm, None)
+        .await
+        .expect("held");
+    let left_out = one_more().await;
+    println!("ROOM WALK (4 rows, 12 rows, one more row): whole {whole:?}, left out {left_out:?}");
+    assert!(whole.2 <= 8, "one more message reads no room: {whole:?}");
+    assert!(
+        left_out.2 > whole.2 * 2,
+        "a room read with rows left out is not kept: {left_out:?} against {whole:?}"
+    );
+}
+
 /// A row held BARE because the receiver's own in-room binding was not yet
 /// held: once the binding lands the receiver WANTS the set
 /// (`disclosures_wanted_since`), the sender serves it (`fetch_disclosures`)
@@ -733,4 +809,6 @@ both!(private_pair, private_pair_both_ways);
 both!(binding_decides, binding_makes_the_node);
 both!(later_joiner, later_member_is_served);
 both!(evicted, evicted_member_is_not_served);
+#[cfg(feature = "test-anchor")]
+both!(walk, a_walk_reads_a_whole_room_once);
 both!(late_binding, late_binding_set_is_fetched);

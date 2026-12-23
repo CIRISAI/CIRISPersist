@@ -156,6 +156,11 @@ pub struct AudienceContext {
     /// v62.3.1 — each peer's standing, read once per context (see
     /// `PeerStanding`). Shared by clones of the context.
     peers: Arc<std::sync::Mutex<BTreeMap<Key, KeptStanding>>>,
+    /// v63.4.2 — each room a row names, resolved once per context
+    /// ([`KeptRoom`]): the answer is the same for every row of the room, and
+    /// it was read again for each message of a chat. Shared by clones of the
+    /// context.
+    rooms: Arc<std::sync::Mutex<BTreeMap<String, KeptRoom>>>,
     /// v62.5.1 — the store's kept state of this context's generation
     /// (`rows::Kept`): each audience read runs over it, so a row is loaded
     /// once however many peers are asked about it. `None` for a directory
@@ -174,6 +179,64 @@ type KeptOf = ([u8; 16], KeptContext);
 
 /// One peer's standing in a context: read once, by whoever asks first.
 type KeptStanding = Arc<tokio::sync::OnceCell<Arc<PeerStanding>>>;
+
+/// A room's founding row and its concluded wrap set.
+type RoomOf = (Id, BTreeSet<Key>);
+
+/// A room in a context: read once, by whoever asks first.
+///
+/// Kept only where the reading left no row out ([`crate::ask::seats::ConcludedRoom::is_whole`]).
+/// A room is read without the rows whose past is not all held, and one of those
+/// can come to count with no change to the held statements (an erased row's
+/// kept set, or its tombstone, is recorded beside them). A removal is among
+/// them, so such a reading is made again for each row, as before. A read that
+/// errs is not kept either.
+type KeptRoom = Arc<tokio::sync::OnceCell<RoomOf>>;
+
+/// Why a room read is not kept in its context.
+enum NotKept {
+    /// The reading left rows out: right for this row, asked again for the next.
+    RowsLeftOut(RoomOf),
+    /// The room could not be read.
+    Failed(crate::ask::seats::AskError),
+}
+
+/// The room `gid` that rows name as `room`, kept in `ctx` where it may be.
+async fn room_in<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    room: &str,
+    gid: &crate::ask::seats::GroupId32,
+) -> Result<RoomOf, crate::ask::seats::AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let cell = ctx
+        .rooms
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(room.to_owned())
+        .or_default()
+        .clone();
+    let read = cell
+        .get_or_try_init(|| async {
+            let cr = crate::ask::seats::concluded_room(dir, gid)
+                .await
+                .map_err(NotKept::Failed)?;
+            let of = (cr.room(), cr.wrap_keys());
+            if cr.is_whole() {
+                Ok(of)
+            } else {
+                Err(NotKept::RowsLeftOut(of))
+            }
+        })
+        .await;
+    match read {
+        Ok(of) => Ok(of.clone()),
+        Err(NotKept::RowsLeftOut(of)) => Ok(of),
+        Err(NotKept::Failed(e)) => Err(e),
+    }
+}
 
 /// The most generations [`KEPT_CONTEXTS`] keeps (as `rows::Scan::shared`).
 /// v62.6.1 (CIRISPersist#1330): was 8; each context holds its generation's
@@ -205,6 +268,7 @@ impl AudienceContext {
                 cited,
                 pending,
                 peers: Arc::default(),
+                rooms: Arc::default(),
                 held: rows::Scan::kept(dir).await?,
             })
         };
@@ -946,9 +1010,9 @@ where
                         why: ROOM_NOT_RESOLVED,
                     });
                 };
-                match crate::ask::seats::concluded_room(dir, &gid).await {
-                    Ok(cr) => {
-                        rooms.insert(room, (cr.room(), cr.wrap_keys()));
+                match room_in(dir, ctx, &room, &gid).await {
+                    Ok(of) => {
+                        rooms.insert(room, of);
                     }
                     Err(crate::ask::seats::AskError::Waiting { lacks, .. })
                         if !lacks.is_empty() =>
