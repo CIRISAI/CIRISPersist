@@ -305,6 +305,30 @@ async fn self_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Person
     let again = node.regrant_content(None).await.expect("regrant");
     assert!(again.granted.is_empty(), "{again:?}");
 
+    // v63.5.0 — a run cut short between a set's seals and its wraps: the run
+    // made again finds the seals and still wraps them.
+    let (bare, st, row, _set) = self_note(p, "cut short", 3500).await;
+    put(node, &bare).await;
+    let local = crate::ask::disclosures::Presenter::Local;
+    match node.sqlite_backend() {
+        Some(b) => crate::ask::disclosures::keep(b.as_ref(), &st, local).await,
+        #[cfg(feature = "postgres")]
+        None => {
+            let b = node.postgres_backend().expect("pg");
+            crate::ask::disclosures::keep(b.as_ref(), &st, local).await
+        }
+        #[cfg(not(feature = "postgres"))]
+        None => unreachable!("a sqlite-only build has a sqlite backend"),
+    }
+    .expect("sealed");
+    let served = || async {
+        let got = node.fetch_disclosures(&d.pen.iss, &row).await;
+        matches!(got.expect("fetch"), Fetched::Sealed(_))
+    };
+    assert!(!served().await, "sealed, and wrapped to nobody yet");
+    node.after_admission_disclosures(&st, local, true).await;
+    assert!(served().await, "the run made again wraps it");
+
     let Fetched::Sealed(items) = node
         .fetch_disclosures(&d.pen.iss, &row1)
         .await
@@ -964,6 +988,17 @@ async fn returned_body(node: &Engine, p: &Person, d: &Person) {
         "the backfill gives the returned key nothing: {again:?}"
     );
     assert!(again.held_back.contains(&d.pen.iss), "{again:?}");
+
+    // Nor does a run of the earlier note's steps made again (v63.5.0).
+    node.after_admission_disclosures(&st1, crate::ask::disclosures::Presenter::Local, true)
+        .await;
+    assert_eq!(
+        node.fetch_disclosures(&d.pen.iss, &row1)
+            .await
+            .expect("fetch"),
+        Fetched::NotHeld,
+        "a run made again gives a returned device nothing earlier"
+    );
 
     // What is put from now on is granted as usual.
     let (_b2, st2, row2, set2) = self_note(p, "put after the device returned", 7000).await;

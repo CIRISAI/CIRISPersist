@@ -227,6 +227,20 @@ async fn an_announcement_is_taken_back(dsn: &str) {
     w.states(&w.o, "16_17").await;
     assert_eq!(w.stranger_gets(&public).await, MayReceive::No);
     assert!(by_row(&w.s).await.is_none(), "nor by naming the row");
+    // Strangers have copies from before: sending them again tells nothing.
+    let voices = e
+        .federation_directory()
+        .edition2_voices(&public)
+        .await
+        .unwrap();
+    assert_eq!(voices.len(), 2, "the owner's and the node's");
+    for st in &voices {
+        tells_nothing(e.put_edition2_statement(st, None).await, "a held voice");
+        tells_nothing(e.submit_voice(st).await, "by the voice door");
+    }
+    let half = w.half(&BindingScope::Federation, 1_000).await;
+    assert_eq!(RowId::of_statement(&half), Some(public));
+    tells_nothing(e.submit_owner_binding(&half).await, "a held half");
     assert_eq!(
         e.minor_announcements().await.unwrap(),
         vec![MinorAnnouncement::NeedsPrivateBinding { binding: public }],

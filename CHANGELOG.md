@@ -15,7 +15,7 @@ because it was asked for too early. The Kernel pin moves to 0.10.1.
 What a host acts on:
 - **Expect `minor_owner_binding_at_federation`** (`MalformedRow`) from
   `Engine::owner_binding_draft`, `submit_owner_binding`, `statement_draft`,
-  `voice_held_row` and `put_edition2_statement`. It tells a person's age: show
+  `voice_held_row`, `voice_draft`, `submit_voice` and `put_edition2_statement`. It tells a person's age: show
   it in the owner's own session only, and log it nowhere another person reads.
 - **Ask `Engine::minor_announcements`** at start-up and after the owner states
   an age, and have the owner's key withdraw each `ToWithdraw`.
@@ -42,14 +42,17 @@ What a host acts on:
   half. One it holds is kept and served to the person's own nodes alone. 61.x
   refused it; the check was lost at 62.0.0. No age stated is no refusal. Any
   standing minor statement counts, whatever was stated after it. The refusal
-  tells an age, so it is given only over a statement whose signer is proven.
+  tells an age, so the doors that take a statement (`submit_owner_binding`,
+  `submit_voice`, `put_edition2_statement`) give it only over one whose signer
+  is proven and that this node does not hold yet.
   **Limits:** a node that holds no such row counts the binding as any other, for
   the age stays at `self`. An age stated by a device this node cannot place with
-  its person yet does not count until it can. A witness's `age_assurance` row is not read yet. The
+  its person yet, or whose withdrawal it cannot read yet, does not count until
+  it can. A witness's `age_assurance` row is not read yet. The
   owner keeps the node: the rule that such a binding counts for nothing (CC 3.2)
   is not applied yet.
 
-- **The body of a refused trace is not written to disk first**
+- **A trace body whose signature does not verify is not stored first**
   (CIRISPersist#1302). A body of up to 64 MiB was stored before the row's
   signature was checked. The bytes now go in first only where the signature
   verifies under a key of its issuer; any other row is judged first. A refused
@@ -81,13 +84,13 @@ What a host acts on:
   set, and passed it on so: the text then came minutes later, with the late
   reader. `Engine::statement_for_peer`, `statement_for_peer_by_statement` and
   `fetch_disclosures` now wait for a set this node is keeping, at most ten
-  seconds, then answer `DisclosureError::Arriving`; `disclosures_wanted_since`
+  seconds beside the steps of that row they may run themselves, then answer `DisclosureError::Arriving`; `disclosures_wanted_since`
   leaves such a row out of the page. A row whose signer this node cannot prove
   yet is still carried without its set. A statement that waits for its signer's
   key and came without its set first no longer keeps out the copy that brings
   it. This holds between the views of one `Engine`, not between two opened on
   one store. **Limits:** a `self` or `family` row's sealed set that is being kept
-  still answers `NotHeld`, and (CIRISPersist#1374) a node that stops
+  can still answer `NotHeld`, and (CIRISPersist#1374) a node that stops
   between the two holds the row without its set, and gets it from a peer that
   has it; an author whose message no peer has yet loses the text.
 - The row loader knows when each voice of a row was first held

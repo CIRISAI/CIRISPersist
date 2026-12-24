@@ -1923,13 +1923,26 @@ async fn a_set_that_waited_for_a_proof_is_waited_for() {
         statement_id_of(&bare).unwrap(),
         RowId::of_statement(&bare).unwrap(),
     );
-    // One peer sent it bare, and the next with its words: the bare copy does
-    // not keep the words out.
-    node.put_edition2_statement(&bare, None)
+    // It comes bare, then with its words from nobody known, then from a member:
+    // only a member's set is kept, and no earlier copy keeps that one out.
+    let waiting = node.awaiting_proof_len();
+    node.apply_replicated_statement(&bare, &row.0)
         .await
         .expect("held");
-    node.put_edition2_statement(&st, None).await.expect("held");
-    assert!(node.awaiting_proof_len() > 0, "it waits for the record");
+    node.apply_replicated_statement(&st, &row.0)
+        .await
+        .expect("held");
+    assert_eq!(
+        node.awaiting_proof_len(),
+        waiting + 1,
+        "the copy with the words takes the bare one's place"
+    );
+    for _ in 0..2 {
+        node.apply_replicated_statement_from(&st, &row.0, &a.pen.iss)
+            .await
+            .expect("held");
+        assert_eq!(node.awaiting_proof_len(), waiting + 2, "a member's copy");
+    }
     // Not provable yet: carried bare, and nobody is kept waiting.
     assert_eq!(
         node.statement_for_peer(&a.pen.iss, &row).await.unwrap(),

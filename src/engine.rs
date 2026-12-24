@@ -309,7 +309,7 @@ impl Steps {
 }
 
 /// [`crate::ask::disclosures::Presenter`], owned, to wait in a queue.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum OwnedPresenter {
     Local,
     Peer(crate::present::Key),
@@ -391,19 +391,30 @@ impl AwaitingProof {
         }
     }
 
-    /// Hold `a`, unless the same bytes wait already. The statement id is not
-    /// enough: it does not cover a presented disclosure set, so a statement
-    /// that came bare first would keep out the copy that brings its set. At
-    /// most [`MAX_WAITING_PER_KEY`] statements wait per signing key: the oldest
+    /// Hold `a`, unless it waits already: the same bytes from the same
+    /// presenter (a set is kept only from one in the row's audience, so the
+    /// presenter counts). The statement id does not cover a presented set: a
+    /// copy that brings one takes the place of a bare copy, and a bare copy
+    /// adds nothing to a waiting one. At most [`MAX_WAITING_PER_KEY`] statements wait per signing key: the oldest
     /// of that key goes (counted) to make room, so one key cannot buy many
     /// re-proofs with one landing.
     fn hold(&mut self, mut a: Awaited) {
-        if self
+        let same = |x: &Awaited| x.statement_id == a.statement_id && x.steps == a.steps;
+        if self.queue.iter().any(|x| {
+            same(x)
+                && (a.row_with_set.is_none()
+                    || (x.statement == a.statement && x.presenter == a.presenter))
+        }) {
+            return;
+        }
+        if let Some(bare) = self
             .queue
             .iter()
-            .any(|x| x.statement_id == a.statement_id && x.statement == a.statement)
+            .position(|x| same(x) && x.row_with_set.is_none())
         {
-            return;
+            if let Some(x) = self.queue.remove(bare) {
+                self.bytes = self.bytes.saturating_sub(x.statement.len());
+            }
         }
         if let Some(k) = a.kid {
             let same: Vec<usize> = self
@@ -2465,11 +2476,25 @@ impl Engine {
         Ok(false)
     }
 
+    /// Is `statement` held already?
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn is_held(
+        directory: &dyn crate::federation::FederationDirectory,
+        statement: &[u8],
+    ) -> Result<bool, crate::federation::Error> {
+        match crate::federation::edition2::receipts::statement_id_of(statement) {
+            Some(id) => Ok(directory.edition2_statement(&id).await?.is_some()),
+            None => Ok(false),
+        }
+    }
+
     /// CIRISPersist#1368 — this node's own voice is not put on a minor's public
     /// owner binding, however it was signed. Another's statement is kept, and
     /// served to no stranger (`ask::age_guard`). The refusal tells a person's
     /// age, so it is given only over a statement this node is PROVEN to have
-    /// signed: anyone can write its name into the `iss`.
+    /// signed (anyone can write its name into the `iss`) and does not hold: one
+    /// it holds was announced before the age was stated, anyone may have a copy,
+    /// and putting it again changes nothing.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn refuse_own_voice_on_a_minors_binding(
         &self,
@@ -2483,7 +2508,9 @@ impl Engine {
             return Ok(());
         }
         let directory = self.federation_directory();
-        if !crate::ask::admit::voice_is_proven(directory.as_ref(), statement).await? {
+        if Self::is_held(directory.as_ref(), statement).await?
+            || !crate::ask::admit::voice_is_proven(directory.as_ref(), statement).await?
+        {
             return Ok(());
         }
         crate::ask::age_guard::refuse_statement(directory.as_ref(), statement).await
@@ -3090,9 +3117,11 @@ impl Engine {
         }
         // Before the half is kept: the node agrees to no public binding of a
         // minor (CIRISPersist#1368). The refusal tells the owner's age, so it is
-        // given over a half the owner is proven to have signed and no other.
-        let proven = crate::ask::admit::voice_is_proven(directory.as_ref(), statement).await?;
-        if proven {
+        // given over a half the owner is proven to have signed and this node
+        // does not hold: a held one can be a copy anybody sends again.
+        let tell = !Self::is_held(directory.as_ref(), statement).await?
+            && crate::ask::admit::voice_is_proven(directory.as_ref(), statement).await?;
+        if tell {
             crate::ask::age_guard::refuse_statement(directory.as_ref(), statement).await?;
         }
         let (_, out) = self.put_and_status(statement).await?;
@@ -3119,9 +3148,9 @@ impl Engine {
                 other => other,
             });
         }
-        // A half that waits for its proof: the node adds no voice to a public
-        // binding of a minor, and does not say why.
-        if !proven {
+        // Any other half: the node adds no voice to a public binding of a minor,
+        // and does not say why.
+        if !tell {
             match crate::ask::age_guard::refuse_statement(directory.as_ref(), statement).await {
                 Ok(()) => {}
                 Err(crate::federation::Error::MalformedRow { .. }) => return Ok(out),
@@ -6891,7 +6920,7 @@ impl Engine {
         steps: Steps,
         arriving: Option<crate::ask::arriving::Mark>,
     ) {
-        self.run_steps(statement, presenter, steps).await;
+        self.run_steps(statement, presenter, steps, false).await;
         let directory = self.federation_directory();
         // (a) a row statement whose voice is not proven yet waits. The proof
         // is the loader's own, memoised: a statement the steps' `load_row`
@@ -6985,7 +7014,7 @@ impl Engine {
                     continue;
                 }
                 let arriving = a.row_with_set.map(|r| self.arriving.mark_row(r));
-                self.run_steps(&a.statement, a.presenter.borrowed(), a.steps)
+                self.run_steps(&a.statement, a.presenter.borrowed(), a.steps, true)
                     .await;
                 queue().done(a.seq);
                 drop(arriving);
@@ -7093,6 +7122,7 @@ impl Engine {
         statement: &[u8],
         presenter: crate::ask::disclosures::Presenter<'_>,
         steps: Steps,
+        again: bool,
     ) {
         #[cfg(test)]
         {
@@ -7109,7 +7139,8 @@ impl Engine {
             self.adopt_parked_file_bytes(statement).await;
         }
         if steps.disclosures {
-            self.after_admission_disclosures(statement, presenter).await;
+            self.after_admission_disclosures(statement, presenter, again)
+                .await;
         }
         if steps.grants {
             self.after_admission_content_grants(statement).await;
@@ -7554,6 +7585,7 @@ impl Engine {
         let me = self.local_derived_key_id().await.map_err(|e| {
             crate::ask::content_grants::GrantError::AtRest(format!("local key: {e}"))
         })?;
+        let _arriving = self.arriving.mark_row(*row);
         match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
@@ -7578,10 +7610,11 @@ impl Engine {
     /// statement itself is held without its disclosures. A failure is
     /// logged; the row stands either way.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn after_admission_disclosures(
+    pub(crate) async fn after_admission_disclosures(
         &self,
         statement: &[u8],
         presenter: crate::ask::disclosures::Presenter<'_>,
+        again: bool,
     ) {
         let kept = match &self.backend {
             #[cfg(feature = "sqlite")]
@@ -7593,27 +7626,32 @@ impl Engine {
                 crate::ask::disclosures::keep(b.as_ref(), statement, presenter).await
             }
         };
+        let sealed = matches!(
+            &kept,
+            Ok(crate::ask::disclosures::KeepOutcome::Kept { sealed: true, .. })
+        );
         let sealed_now = matches!(
             &kept,
-            Ok(crate::ask::disclosures::KeepOutcome::Kept { sealed: true, stored, .. })
-                if !stored.is_empty()
+            Ok(crate::ask::disclosures::KeepOutcome::Kept { stored, .. }) if !stored.is_empty()
         );
         match kept {
             Ok(o) => tracing::debug!(outcome = ?o, "disclosures kept"),
             Err(e) => tracing::warn!(error = %e, "keeping a statement's disclosures failed"),
         }
         // A `self` / `family` row's disclosures were sealed: each DEK is
-        // wrapped to the cohort's recipients and the grants emitted.
-        if sealed_now {
+        // wrapped to the cohort's recipients and the grants emitted. A run
+        // that was made again finishes what a run cut short left undone: the
+        // seals are there and the wraps may not be.
+        if sealed && (sealed_now || again) {
             if let Some(row) = crate::federation::edition2::names::RowId::of_statement(statement) {
                 let granted = match &self.backend {
                     #[cfg(feature = "sqlite")]
                     BackendDispatch::Sqlite(b) => {
-                        crate::ask::content_grants::grant_row(b.as_ref(), &row).await
+                        crate::ask::content_grants::grant_row(b.as_ref(), &row, !sealed_now).await
                     }
                     #[cfg(feature = "postgres")]
                     BackendDispatch::Postgres(b) => {
-                        crate::ask::content_grants::grant_row(b.as_ref(), &row).await
+                        crate::ask::content_grants::grant_row(b.as_ref(), &row, !sealed_now).await
                     }
                 };
                 match granted {

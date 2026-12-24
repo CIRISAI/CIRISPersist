@@ -199,7 +199,7 @@ where
     if minors.is_empty() {
         return Ok(false);
     }
-    let Loaded::Row(r) = rows::load_row(dir, row)
+    let Loaded::Row(r) = rows::load_row_as_stored(dir, row)
         .await
         .map_err(|e| Error::Backend(format!("age_guard: {e}")))?
     else {
