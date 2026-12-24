@@ -49,6 +49,13 @@ What a host acts on:
   other row is judged first. A refused row takes its bytes with it also where an
   earlier attempt had left them, and never those another held row states, asked
   in the transaction of the delete.
+- **A score of another signer is asked for its consent** (CIRISPersist#1373;
+  CC 3.4.5). A `capacity:*` row that names no grant in `refs.also.cites`, or
+  whose signer is its subject, is refused at the door (`MalformedRow`,
+  `edition2_payload_invalid`), whoever signed it. Since 62.0.0 only this node's
+  own producer asked. **Limits:** a row stored before this release stays, and the
+  door does not ask whether the grant named is held and live: that is a reading,
+  and it is still owed.
 - **Whoever holds a revoked key can no longer date an act back** (Kernel
   0.10.1; CC 2.4.1.1 "An end is a cut"). Where a key revokes itself and states
   `revoked_after`, a takedown, a resignation or an owner binding it signed was

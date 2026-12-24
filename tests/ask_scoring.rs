@@ -1524,3 +1524,98 @@ fn a_seated_device_may_not_score_itself() {
         );
     }
 }
+
+/// CIRISPersist#1373 (CC 3.4.5): the door asks of ANOTHER signer's score what
+/// the producer asks of this node's: it names a grant, and its signer is not
+/// its subject. A replacement (`supersedes`) is a score as well.
+async fn score_door_body(store: &Store) {
+    let (node, agent) = scorer_and(store, 0xE1, &["agent"]).await;
+    let stranger = party(0xE7, "sqlite::memory:", &["node"]).await;
+    node.engine
+        .put_edition2_statement(&stranger.record, None)
+        .await
+        .expect("record kept");
+    let g = grants_in(&node, &stranger, &agent).await;
+    let good = capacity_score(
+        &stranger.pen,
+        &score(&agent.pen.iss, "capacity:integrity:v1", 0.5, T0, &g),
+    )
+    .expect("draft");
+    let family = ciris_verify_core::namespace_match::family_id("capacity:{factor}");
+    // The stranger's own row, past the producer's checks.
+    let raw = |row_type: &str, sub: &str, cites: bool, at: u64| {
+        let Value::Map(m) = ciris_verify_core::cde::decode(&good.payload).expect("payload") else {
+            panic!("a map");
+        };
+        let mut m: Vec<(Value, Value)> = m
+            .into_iter()
+            .filter(|(k, _)| cites || !matches!(k.as_text(), Some("refs" | "consent_basis")))
+            .map(|(k, v)| match k.as_text() {
+                Some("subject_key_ids") => (k, Value::Array(vec![Value::Text(sub.to_owned())])),
+                Some("asserted_at") => (k, Value::Uint(at)),
+                _ => (k, v),
+            })
+            .collect();
+        if row_type == "supersedes" {
+            let target = ciris_verify_core::edition2::row_ref(&[9u8; 32]);
+            let refs = Value::Map(vec![(Value::Text("target".into()), target)]);
+            m.push((Value::Text("refs".into()), refs));
+            m.sort_by_key(|(k, _)| ciris_verify_core::cde::encode(k));
+        }
+        draft_row(
+            &stranger.pen.kid,
+            &stranger.pen.iss,
+            sub,
+            row_type,
+            &family,
+            &Value::Map(m),
+        )
+        .expect("draft")
+    };
+    let (them, me) = (agent.pen.iss.as_str(), stranger.pen.iss.as_str());
+    for (d, refused) in [
+        (raw("scores", them, true, T0 + 1), None),
+        (raw("scores", them, false, T0 + 2), Some("also.cites")),
+        (raw("supersedes", them, false, T0 + 3), Some("also.cites")),
+        (raw("scores", me, true, T0 + 4), Some("score itself")),
+        (raw("scores", me, false, T0 + 5), Some("score itself")),
+    ] {
+        let st = stranger.engine.sign_draft(&d).await.expect("sign");
+        let out = node.engine.put_edition2_statement(&st, None).await;
+        match (refused, out) {
+            (None, Ok(_)) => {}
+            (Some(why), Err(e)) => assert!(format!("{e:?}").contains(why), "{why}: {e:?}"),
+            (want, got) => panic!("want refusal {want:?}, got {got:?}"),
+        }
+    }
+    let dir = node.engine.federation_directory();
+    let about = |who: String| {
+        let dir = dir.clone();
+        async move {
+            capacity_rows_about(dir.as_ref(), &who)
+                .await
+                .expect("read")
+                .len()
+        }
+    };
+    assert_eq!(
+        about(them.to_owned()).await,
+        1,
+        "the one that names a grant"
+    );
+    assert_eq!(about(me.to_owned()).await, 0, "no score of oneself");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_strangers_score_names_a_grant_and_is_not_its_own_sqlite() {
+    Box::pin(score_door_body(&sqlite())).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_strangers_score_names_a_grant_and_is_not_its_own_postgres() {
+    let Some(s) = postgres("score_door").await else {
+        return;
+    };
+    Box::pin(score_door_body(&s)).await;
+    drop_store(s).await;
+}
