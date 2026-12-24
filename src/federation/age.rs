@@ -186,7 +186,7 @@ impl AgeBand {
 /// resolves to the fail-secure floor). Returns `None` if no recognized band
 /// segment is present, or if the token is malformed (carries more than one
 /// distinct band).
-fn parse_age_band_fine_token(attestation_type: &str) -> Option<AgeBandFine> {
+pub(crate) fn parse_age_band_fine_token(attestation_type: &str) -> Option<AgeBandFine> {
     let mut found: Option<AgeBandFine> = None;
     for seg in attestation_type.split(':') {
         let b = match seg {
@@ -541,7 +541,7 @@ pub async fn age_band_fine_for_owner(
 /// row's past (`SpeaksFor`), or, where the row's past does not show the
 /// seating, a key the rows held prove a key of the subject. A row whose proven
 /// author is not the subject never counts.
-async fn signer_speaks_for(
+pub(crate) async fn signer_speaks_for(
     directory: &dyn FederationDirectory,
     r: &crate::present::PRow,
     subject: &str,

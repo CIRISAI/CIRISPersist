@@ -8847,6 +8847,10 @@ pub mod malformed_row {
     /// node needs to read what it holds). The node's own record, never a
     /// verdict on the peer: a host MUST NOT relay it to the sender.
     pub const REFUSED_PEER: &str = "refused_peer";
+    /// v63.5.0 (CIRISPersist#1368; CC 5.4.6) — an owner binding at the commons
+    /// of a person this node holds a minor statement of is not drafted or
+    /// voiced. It tells that person's age: for the owner's own session only.
+    pub const MINOR_OWNER_BINDING_AT_FEDERATION: &str = "minor_owner_binding_at_federation";
     /// Every token, for the from-disk witnesses and adopters' tables.
     pub const ALL: &[&str] = &[
         NO_SIGNER,
@@ -8951,6 +8955,7 @@ pub mod malformed_row {
         OCCURRENCE_TRANSPORT_NOT_NODE,
         // 63.3.0 (CC 3.4) — appended.
         REFUSED_PEER,
+        MINOR_OWNER_BINDING_AT_FEDERATION,
     ];
 }
 

@@ -7,9 +7,39 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [63.5.0] - unreleased
 
-**Summary.** The Kernel pin moves to 0.9.1.
+**Summary.** A person who has stated an age under 18 is not announced to the
+network (CIRISPersist#1368). The Kernel pin moves to 0.9.1.
+
+What a host acts on:
+- **Expect `minor_owner_binding_at_federation`** (`MalformedRow`) from
+  `Engine::owner_binding_draft`, `submit_owner_binding`, `statement_draft`,
+  `voice_held_row` and `put_edition2_statement`. It tells a person's age: show
+  it in the owner's own session only, and log it nowhere another person reads.
+- **Ask `Engine::minor_announcements`** at start-up and after the owner states
+  an age, and have the owner's key withdraw each `ToWithdraw`.
+
+### Added
+
+- **`Engine::minor_announcements`** (CIRISPersist#1368; CC 5.4.6): the public
+  owner bindings of this node that its owner has to take back. Only the owner
+  withdraws an owner binding, so the host has the owner's key sign
+  `ask::produce::claim_withdraw` of it. Where the public binding is the only one
+  the answer is `NeedsPrivateBinding`: the owner signs one at `self` first, so
+  nobody loses their node.
 
 ### Changed
+
+- **A minor's node is not announced** (`ask::age_guard`; CIRISPersist#1368;
+  CC 5.4.6, CC 3.4.13 Q5). A node that holds a standing `age_self_declared` row
+  placing a person in a minor band drafts and voices no owner binding of that
+  person at `federation`, `species` or `biosphere`, whoever signed the other
+  half. One it holds is kept and served to the person's own nodes alone. 61.x
+  refused it; the check was lost at 62.0.0. No age stated is no refusal. Any
+  standing minor statement counts, whatever was stated after it.
+  **Limits:** a node that holds no such row counts the binding as any other, for
+  the age stays at `self`. A witness's `age_assurance` row is not read yet. The
+  owner keeps the node: the rule that such a binding counts for nothing (CC 3.2)
+  is not applied yet.
 
 - **Whoever holds a revoked key can no longer date an act back** (Kernel
   0.9.1; CC 2.4.1.1 "An end is a cut"). Where a key revokes itself and states

@@ -2900,14 +2900,28 @@ impl Engine {
             kid,
             iss: owner_iss.to_owned(),
         };
-        crate::ask::produce::owner_binding_for(
+        let draft = crate::ask::produce::owner_binding_for(
             &pen,
             node_key_id,
             infra_scopes,
             at,
             to,
             asserted_at_ms,
-        )
+        )?;
+        self.no_public_binding_of_a_minor(&draft).await?;
+        Ok(draft)
+    }
+
+    /// v63.5.0 (CIRISPersist#1368) — [`crate::ask::age_guard`] over a draft.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn no_public_binding_of_a_minor(
+        &self,
+        draft: &crate::federation::edition2::emit::Draft,
+    ) -> Result<(), crate::federation::Error> {
+        match ciris_verify_core::cde::decode(&draft.payload) {
+            Ok(p) => crate::ask::age_guard::refuse_payload(&*self.federation_directory(), &p).await,
+            Err(_) => Ok(()),
+        }
     }
 
     /// v62.0.0 (KR-fix12; CC 3.2 "the first binding", CC 2.6.1.9) — **the
@@ -3006,6 +3020,9 @@ impl Engine {
                 crate::federation::admission::OWNER_BINDING_OWNER_NOT_A_PERSON
             )));
         }
+        // Before the half is kept: the node agrees to no public binding of a
+        // minor (CIRISPersist#1368).
+        crate::ask::age_guard::refuse_statement(directory.as_ref(), statement).await?;
         let (_, out) = self.put_and_status(statement).await?;
         if out.is_seated() {
             return Ok(out);
@@ -3038,6 +3055,36 @@ impl Engine {
             .await
             .map_err(|e| crate::federation::Error::Backend(format!("submit_owner_binding: {e}")))?;
         Ok(self.put_and_status(&signed).await?.1)
+    }
+
+    /// v63.5.0 (CIRISPersist#1368; CC 5.4.6 "withdraws it") — **the
+    /// announcements of this node its owner has to take back**: each live public
+    /// owner binding of THIS node whose owner is placed in a minor band here.
+    ///
+    /// Only the owner withdraws an owner binding (CC 2.4.1.1), so the host has
+    /// the OWNER's key sign [`crate::ask::produce::claim_withdraw`] of each
+    /// [`MinorAnnouncement::ToWithdraw`](crate::ask::age_guard::MinorAnnouncement::ToWithdraw);
+    /// the withdrawal gives no reason. Nobody loses their node by it: where the
+    /// public binding is the only one, the answer is
+    /// [`NeedsPrivateBinding`](crate::ask::age_guard::MinorAnnouncement::NeedsPrivateBinding),
+    /// and the owner signs one at `self` first ([`Self::owner_binding_draft`]).
+    /// Until it is withdrawn this node serves it to no stranger.
+    ///
+    /// A host asks at start-up and after the owner states an age. Empty where
+    /// there is nothing to take back. What it answers tells a person's age: for
+    /// the owner's own session only.
+    ///
+    /// # Errors
+    /// Directory reads; no local key.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn minor_announcements(
+        &self,
+    ) -> Result<Vec<crate::ask::age_guard::MinorAnnouncement>, crate::federation::Error> {
+        let me = self
+            .local_derived_key_id()
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("minor_announcements: {e}")))?;
+        crate::ask::age_guard::announcements_of(self.federation_directory().as_ref(), &me).await
     }
 
     /// v62 — **draft a row from its JSON members** for a signer whose key is
@@ -3129,7 +3176,7 @@ impl Engine {
                 .await
                 .map_err(|e| Self::widening_refusal(e, "statement_draft"))?;
         }
-        crate::federation::edition2::emit::draft_from_envelope(
+        let draft = crate::federation::edition2::emit::draft_from_envelope(
             &kid,
             signer_iss,
             sub,
@@ -3137,7 +3184,9 @@ impl Engine {
             envelope,
             asserted_at_ms,
             target.as_ref().map(|(r, f)| (r, f.as_str())),
-        )
+        )?;
+        self.no_public_binding_of_a_minor(&draft).await?;
+        Ok(draft)
     }
 
     /// v62 — **put one signed statement (a further voice, a drafted
@@ -3243,6 +3292,8 @@ impl Engine {
         {
             return Err(Self::widening_refusal(e, row_id_hex));
         }
+        // CIRISPersist#1368: nor does it voice a minor's public owner binding.
+        crate::ask::age_guard::refuse_statement(&*self.federation_directory(), &held).await?;
         let signed = match signer {
             None => {
                 let pen = self.own_pen("voice_held_row").await?;
@@ -6626,6 +6677,15 @@ impl Engine {
     {
         // v62: the statement door (`ask::admit`), through `ingest::put_statement`.
         let directory = self.federation_directory();
+        // CIRISPersist#1368 — this node's own voice is not put on a minor's
+        // public owner binding, however it was signed. Another's statement is
+        // kept, and served to no stranger (`ask::age_guard`).
+        if crate::federation::edition2::occurrence::statement_iss(statement).is_some()
+            && crate::federation::edition2::occurrence::statement_iss(statement)
+                == self.local_derived_key_id().await.ok()
+        {
+            crate::ask::age_guard::refuse_statement(directory.as_ref(), statement).await?;
+        }
         let out = crate::federation::edition2::ingest::put_statement(
             directory.as_ref(),
             statement,
