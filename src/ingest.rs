@@ -1148,29 +1148,50 @@ where
         )
     })?;
     let digest: [u8; 32] = Sha256::digest(blob).into();
-    // v62.0.5: the door judges the row AFTER the bytes are stored, so a row it
-    // refuses must take its bytes with it, unless they were held before this
-    // row arrived (then they are not this row's to remove).
-    let held_before = backend
-        .trace_blob_held(&digest)
+    let store = || async {
+        backend
+            .store_trace_blob(
+                &digest,
+                blob.to_vec(),
+                &cohort_scope,
+                group.as_deref(),
+                &iss,
+            )
+            .await
+            .map_err(IngestError::Store)
+    };
+    // v63.5.0 (CIRISPersist#1302) — the bytes go in first only for a statement
+    // whose signature verifies under a key of its issuer: the door's own write
+    // projects from them. Any other is judged by the door BEFORE its bytes are
+    // stored, so a sender whose signature proves nothing has up to
+    // `TRACE_BLOB_MAX_BYTES` written to this node's disk by no request.
+    let proven = crate::ask::admit::voice_reading(backend, statement)
         .await
-        .map_err(IngestError::Store)?;
-    backend
-        .store_trace_blob(
-            &digest,
-            blob.to_vec(),
-            &cohort_scope,
-            group.as_deref(),
-            &iss,
-        )
-        .await
-        .map_err(IngestError::Store)?;
+        .map_err(|e| IngestError::Store(StoreError::Backend(format!("trace door: {e}"))))?
+        == crate::ask::admit::VoiceReading::Proven;
+    if proven {
+        store().await?;
+    }
     let refused = match Box::pin(put_statement(backend, statement, None, INGEST_TIER)).await {
         Err(e) => trace_refusal(e),
-        Ok(StatementOutcome::Row { .. } | StatementOutcome::Voice { .. }) => {
-            return Ok((iss, false))
+        Ok(
+            kept @ (StatementOutcome::Row { .. }
+            | StatementOutcome::Voice { .. }
+            | StatementOutcome::Pending { .. }),
+        ) => {
+            // The row is kept and names the bytes, so no discard takes them any
+            // more. They are stored now where they were not (an unproven row
+            // that waits), or where a refused row of the same body discarded
+            // them while this one was judged.
+            if !backend
+                .trace_blob_held(&digest)
+                .await
+                .map_err(IngestError::Store)?
+            {
+                store().await?;
+            }
+            return Ok((iss, matches!(kept, StatementOutcome::Pending { .. })));
         }
-        Ok(StatementOutcome::Pending { .. }) => return Ok((iss, true)),
         Ok(StatementOutcome::Dropped { .. }) => trace_statement_refused(
             TRACE_STATEMENT_INVALID,
             "the statement's row was erased: it is not kept (CC 3.1.3.4)".to_owned(),
@@ -1181,8 +1202,10 @@ where
         ),
     };
     // A store fault is not a refusal of the row: its bytes may be wanted on
-    // the retry. A REFUSAL leaves nothing behind.
-    if !held_before && matches!(refused, IngestError::TraceRefused { .. }) {
+    // the retry. A REFUSAL leaves nothing behind, also where an earlier attempt
+    // stored the bytes; what another held trace row names stays (the discard
+    // asks in the transaction of its delete).
+    if matches!(refused, IngestError::TraceRefused { .. }) {
         backend
             .discard_trace_blob(&digest)
             .await

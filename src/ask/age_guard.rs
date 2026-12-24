@@ -222,10 +222,11 @@ pub enum MinorAnnouncement {
     },
 }
 
-/// The public owner bindings of `node` to take back, in row order.
+/// The public owner bindings of `node` to take back, in row order. Empty means
+/// there is nothing to do; what could not be read is an error.
 ///
 /// # Errors
-/// Directory reads.
+/// Directory reads; a wait where the node's owner cannot be read yet.
 pub async fn announcements_of<D>(dir: &D, node: &Key) -> Result<Vec<MinorAnnouncement>, Error>
 where
     D: FederationDirectory + ?Sized,
@@ -263,7 +264,8 @@ fn is_private_binding(row: &PRow) -> bool {
 /// The live owner bindings of `node`, as the Kernel reads them.
 ///
 /// # Errors
-/// Directory reads. A reading that waits has none.
+/// Directory reads; a wait ([`Error::is_wait`]) where the owner cannot be read
+/// yet: never an empty answer.
 async fn live_bindings_of<D>(dir: &D, node: &Key) -> Result<Vec<PRow>, Error>
 where
     D: FederationDirectory + ?Sized,
@@ -278,8 +280,13 @@ where
     .map_err(|e| bad(&e))?;
     let live = match seats::owner_reading(dir, node, &ids, Reader::Everyone).await {
         Ok(r) => r.live,
-        Err(AskError::Waiting { .. }) => Vec::new(),
-        Err(e) => return Err(bad(&e)),
+        Err(e) => {
+            return Err(crate::ask::wait_error::federation_error(
+                e,
+                "ask:minor_announcements",
+                "minor_announcements: the node's owner",
+            ))
+        }
     };
     let mut out = Vec::new();
     for id in live {

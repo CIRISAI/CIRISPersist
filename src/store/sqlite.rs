@@ -73,7 +73,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 
-use super::backend::{Backend, InsertReport};
+use super::backend::{Backend, InsertReport, KeepBlobWhere};
 use super::types::{TraceEventRow, TraceLlmCallRow};
 use super::Error;
 use crate::schema::ReasoningEventType;
@@ -1093,7 +1093,7 @@ impl Backend for SqliteBackend {
 
     /// v62.0.5 — see [`Backend::discard_trace_blob`].
     async fn discard_trace_blob(&self, sha256: &[u8; 32]) -> Result<(), Error> {
-        Self::delete_blob(self, sha256)
+        self.delete_blob_guarded(sha256, KeepBlobWhere::Stated)
             .await
             .map(|_| ())
             .map_err(|e| Error::Backend(format!("discard_trace_blob: {e}")))
@@ -12743,7 +12743,7 @@ impl SqliteBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
-        self.delete_blob_guarded(sha256, false).await
+        self.delete_blob_guarded(sha256, KeepBlobWhere::Never).await
     }
 
     /// v62.0.0 (wave T2) — [`Self::delete_blob`] **unless a holding claim
@@ -12755,13 +12755,14 @@ impl SqliteBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
-        self.delete_blob_guarded(sha256, true).await
+        self.delete_blob_guarded(sha256, KeepBlobWhere::Claimed)
+            .await
     }
 
     async fn delete_blob_guarded(
         &self,
         sha256: &[u8; 32],
-        unless_claimed: bool,
+        keep: KeepBlobWhere,
     ) -> Result<bool, crate::federation::BlobError> {
         let sha_vec = sha256.to_vec();
         let sha_hex = hex::encode(sha256);
@@ -12777,7 +12778,7 @@ impl SqliteBackend {
             let tx = write_tx(conn)?;
             // v62.0.0 (wave T2) — the guard and the delete are one
             // transaction: a claim that landed first keeps the bytes.
-            if unless_claimed {
+            if keep == KeepBlobWhere::Claimed {
                 let claimed: bool = tx.query_row(
                     "SELECT EXISTS (SELECT 1 FROM federation_attestations \
                       WHERE dimension = ?1 \
@@ -12790,6 +12791,20 @@ impl SqliteBackend {
                     |r| r.get(0),
                 )?;
                 if claimed {
+                    return Ok(0);
+                }
+            }
+            if keep == KeepBlobWhere::Stated {
+                let stated: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM ceg_statements WHERE address = ?1 \
+                      AND family <> ?2)",
+                    [
+                        format!("sha256:{sha_hex}"),
+                        super::backend::custody_family(),
+                    ],
+                    |r| r.get(0),
+                )?;
+                if stated {
                     return Ok(0);
                 }
             }

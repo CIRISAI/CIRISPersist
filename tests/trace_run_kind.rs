@@ -337,6 +337,72 @@ async fn signer_kind_is_verifys(store: &Store) {
     }
 }
 
+/// CIRISPersist#1302 — a refused trace row takes the bytes no held row states,
+/// also those an earlier attempt left behind, and never the bytes of a held
+/// trace with the same body.
+async fn a_refusal_takes_only_unstated_bytes(store: &Store) {
+    use ciris_persist::federation::BlobStorage;
+    use ciris_persist::store::Backend as _;
+    use sha2::{Digest, Sha256};
+    let (agent, user) = (
+        person(&store.dsn, "agent").await,
+        person(&store.dsn, "user").await,
+    );
+    for p in [&agent, &user] {
+        agent
+            .engine
+            .put_edition2_statement(&p.record, None)
+            .await
+            .expect("record held");
+    }
+    let (_, user_iss) = ciris_persist::federation::edition2::produce::signer_identity(&user.signer)
+        .await
+        .expect("identity");
+    let body = trace_of("t-same", 1_500_000, &[Some("production")]);
+    let row_by = |p: &Person| {
+        let (signer, body) = (p.signer.clone(), body.clone());
+        async move {
+            seal_trace_row(&signer, &body, TraceLevel::Generic, &no_heads())
+                .await
+                .expect("sealed")
+        }
+    };
+    let (good, bad) = (row_by(&agent).await, row_by(&user).await);
+    let digest: [u8; 32] = Sha256::digest(&bad.trace_blob).into();
+    macro_rules! on {
+        ($b:ident => $e:expr) => {
+            match agent.engine.backend() {
+                BackendDispatch::Sqlite($b) => $e,
+                BackendDispatch::Postgres($b) => $e,
+            }
+        };
+    }
+    // An attempt that ended in a store fault left the bytes. The retry is
+    // refused, and takes them.
+    on!(b => b
+        .store_trace_blob(&digest, bad.trace_blob.clone(), "federation", None, &user_iss)
+        .await)
+    .expect("an earlier attempt");
+    let refused = on!(b => admit_trace_row(b.as_ref(), &bad).await);
+    assert!(refused.is_err(), "a person signs no trace: {refused:?}");
+    assert!(
+        !on!(b => b.has_blob(&digest).await).expect("read"),
+        "nothing states these bytes"
+    );
+    // A held trace of the same body keeps it.
+    assert_eq!(
+        good.trace_blob, bad.trace_blob,
+        "the two rows seal one body"
+    );
+    on!(b => admit_trace_row(b.as_ref(), &good).await).expect("the agent's row");
+    let refused = on!(b => admit_trace_row(b.as_ref(), &bad).await);
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(
+        on!(b => b.has_blob(&digest).await).expect("read"),
+        "the held trace keeps its body"
+    );
+}
+
 /// The residue of persist's own signer-kind rule ("agent AND no person") is
 /// the key plane's: a key record naming both an agent and a person type is
 /// itself refused, so no such signer exists to sign a trace.
@@ -375,6 +441,10 @@ macro_rules! both {
 
 both!(the_run_kind_is_derived_at_seal, derives);
 both!(the_signer_kind_is_verifys_door, signer_kind_is_verifys);
+both!(
+    a_refused_trace_takes_only_its_own_bytes,
+    a_refusal_takes_only_unstated_bytes
+);
 both!(
     a_mixed_role_key_record_is_refused,
     a_mixed_signer_cannot_exist

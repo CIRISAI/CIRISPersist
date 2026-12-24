@@ -3075,7 +3075,9 @@ impl Engine {
     /// the owner's own session only.
     ///
     /// # Errors
-    /// Directory reads; no local key.
+    /// Directory reads; no local key; a wait
+    /// ([`Error::is_wait`](crate::federation::Error::is_wait)) where the owner
+    /// cannot be read yet. An empty answer is always "nothing to do".
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn minor_announcements(
         &self,

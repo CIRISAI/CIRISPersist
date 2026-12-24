@@ -44,6 +44,8 @@ Usage:
     scripts/ci_feature_matrix.py legs            # matrix-leg names, one per line
     scripts/ci_feature_matrix.py set <name>      # space-separated cargo feature string
                                                  # (a leg, a rider, or `lint`)
+    scripts/ci_feature_matrix.py anchor-tests    # `--test X` for each file that needs
+                                                 # `postgres` and `test-anchor` together
     scripts/ci_feature_matrix.py report          # human-readable coverage table
     scripts/ci_feature_matrix.py alone           # features that must compile ALONE
                                                  # (CIRISPersist#1030), one per line
@@ -99,8 +101,17 @@ LINT_SHIPPED = BASE + AXIS_LEGS
 #: leg would certify nothing — with the env unset the relaxation is inert. It
 #: needs its own invocation, and nextest's process isolation is load-bearing
 #: because the genesis fixtures use `std::env::set_var`.
+#:
+#: v63.5.0 (CIRISPersist#1322) — `test-anchor-pg` rides that row as a second
+#: step. A test file gated on both `postgres` and `test-anchor`, or the postgres
+#: half of one, was compiled by clippy and run by nothing: no invocation enabled
+#: the two together. It runs only those files (`anchor-tests` lists them).
 RIDERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "test-anchor": ("test-anchor", ("sqlite", "test-anchor")),
+    "test-anchor-pg": (
+        "test-anchor",
+        ("postgres", "scrub", "sqlite", "test-anchor"),
+    ),
 }
 
 #: Features deliberately held out of every TEST leg, each with the reason.
@@ -183,7 +194,9 @@ def legs() -> dict[str, list[str]]:
         set(BASE)
         | set(AXIS_LEGS)
         | set(NOT_TESTED)
-        | {f for _host, fs in RIDERS.values() for f in fs}
+        # Only a rider with a row of its own takes its features out of `rest`:
+        # one that rides another row runs a few files, not the suite.
+        | {f for name, (host, fs) in RIDERS.items() if host == name for f in fs}
     )
     # `secrets` rides `rest` too: the `secrets_crypto` bench needs it, and the
     # `secrets-server` / `secrets-client` features that used to carry it into
@@ -202,6 +215,77 @@ def test_invocations() -> dict[str, list[str]]:
     for name, (_host, fs) in RIDERS.items():
         plan[name] = list(fs)
     return plan
+
+
+# ── Which test files can run at all (CIRISPersist#1322) ─────────────────────
+
+TESTS = REPO / "tests"
+_CFG = re.compile(r"#(!?)\[cfg\(")
+
+
+def _cfg_expr(text: str, start: int) -> str:
+    """The balanced expression of a `cfg(` whose `(` ends at `start`."""
+    depth, i = 1, start
+    while depth:
+        depth += {"(": 1, ")": -1}.get(text[i], 0)
+        i += 1
+    return text[start : i - 1]
+
+
+def cfg_holds(expr: str, on: set[str]) -> bool:
+    """Whether a `cfg` expression holds with the features `on`. A predicate that
+    names no feature (`unix`, `debug_assertions`) is taken to hold."""
+    expr = expr.strip().rstrip(",").strip()
+    m = re.match(r"(all|any|not)\s*\(", expr)
+    if not m:
+        f = re.fullmatch(r'feature\s*=\s*"([^"]+)"', expr)
+        return f.group(1) in on if f else True
+    body, parts, depth, cur = _cfg_expr(expr, m.end()), [], 0, ""
+    for ch in body:
+        depth += {"(": 1, ")": -1}.get(ch, 0)
+        if ch == "," and depth == 0:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    parts = [p for p in (*parts, cur) if p.strip()]
+    if m.group(1) == "not":
+        # `not(unix)` names no feature: it is taken to hold too.
+        return "feature" not in parts[0] or not cfg_holds(parts[0], on)
+    held = [cfg_holds(p, on) for p in parts]
+    return all(held) if m.group(1) == "all" else any(held)
+
+
+def never_run() -> list[str]:
+    """Every `#[cfg]` in `tests/*.rs` that no test invocation satisfies together
+    with its file's own gate: code CI compiles and never runs."""
+    sets = [closure(fs) for fs in test_invocations().values()]
+    out = []
+    for path in sorted(TESTS.glob("*.rs")):
+        text = path.read_text()
+        gates, items = [], []
+        for m in _CFG.finditer(text):
+            (gates if m.group(1) else items).append(
+                (text[: m.start()].count("\n") + 1, _cfg_expr(text, m.end()))
+            )
+        whole = [s for s in sets if all(cfg_holds(e, s) for _l, e in gates)]
+        rel = path.relative_to(REPO)
+        if gates and not whole:
+            out.append(f"{rel}:{gates[0][0]}")
+            continue
+        for line, expr in items:
+            if not any(cfg_holds(expr, s) for s in whole):
+                out.append(f"{rel}:{line}")
+    return out
+
+
+def anchor_tests() -> list[str]:
+    """The test files `test-anchor-pg` runs: each that names both features."""
+    return [
+        p.stem
+        for p in sorted(TESTS.glob("*.rs"))
+        if '"test-anchor"' in (t := p.read_text()) and '"postgres"' in t
+    ]
 
 
 def feature_set(leg: str) -> str:
@@ -295,6 +379,20 @@ def check() -> int:
                 f"NOT_TESTED. Either it belongs in a leg or a rider, or add it to "
                 f"NOT_TESTED with a reason."
             )
+
+    # 2b. CIRISPersist#1322 — nothing in tests/ is gated so that no invocation
+    #     runs it. Three files had run nowhere since they were written.
+    for where in never_run():
+        problems.append(
+            f"{where}: this `cfg` holds in NO test invocation, so CI compiles the "
+            f"code and never runs it (CIRISPersist#1322). Loosen the gate, or give "
+            f"it an invocation."
+        )
+    if "ci_feature_matrix.py anchor-tests" not in CI_YML.read_text():
+        problems.append(
+            "ci.yml no longer runs the files `ci_feature_matrix.py anchor-tests` "
+            "lists: their postgres halves run nowhere (CIRISPersist#1322)."
+        )
 
     # 3. COMPILE coverage: the totality anchor is still in the workflow.
     ci = CI_YML.read_text()
@@ -512,6 +610,9 @@ def main(argv: list[str]) -> int:
         if len(argv) != 3:
             raise SystemExit("usage: ci_feature_matrix.py set <leg>")
         print(feature_set(argv[2]))
+        return 0
+    if cmd == "anchor-tests":
+        print(" ".join(f"--test {n}" for n in anchor_tests()))
         return 0
     if cmd == "alone":
         print("\n".join(ALONE_COMPILE))

@@ -41,6 +41,13 @@ What a host acts on:
   owner keeps the node: the rule that such a binding counts for nothing (CC 3.2)
   is not applied yet.
 
+- **A trace body is written to disk for a proven sender only**
+  (CIRISPersist#1302). A body of up to 64 MiB was stored before the row's
+  signature was checked, so anyone could make a node write it. The bytes now go
+  in first only where the signature verifies under a key of its issuer; any
+  other row is judged first. A refused row takes its bytes with it also where an
+  earlier attempt had left them, and never those another held row states, asked
+  in the transaction of the delete.
 - **Whoever holds a revoked key can no longer date an act back** (Kernel
   0.9.1; CC 2.4.1.1 "An end is a cut"). Where a key revokes itself and states
   `revoked_after`, a takedown, a resignation or an owner binding it signed was
@@ -53,6 +60,14 @@ What a host acts on:
 - The row loader knows when each voice of a row was first held
   (`FederationDirectory::edition2_first_held_each`). It knew it only for a row
   of one voice.
+
+### Tests
+
+- **CI runs every test file it compiles** (CIRISPersist#1322). Three files and
+  the postgres half of many more needed `postgres` and `test-anchor` together,
+  which no job enabled: 85 places were compiled and never run. The `test-anchor`
+  job has a second step for them, and `scripts/ci_feature_matrix.py check` fails
+  on a `cfg` in `tests/` that no job satisfies.
 
 ## [63.4.2] - 2026-12-23
 

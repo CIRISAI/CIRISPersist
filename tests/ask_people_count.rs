@@ -512,10 +512,11 @@ async fn body(store: &Store, case: Case) {
                 Err(PeopleCountError::NoOwnerAtCompletion { at_ms: 1_200_000 })
             ));
         }
-        // The owner is named by a device key of the person (its own key's
-        // binding), then by the person (a binding by the person's own key,
-        // after the device's binding is withdrawn): one person throughout,
-        // so the window is one owner and the count stands.
+        // The node is bound by the person on their second device (the
+        // device's key, in the person's name), then by the person's first key,
+        // after the first binding is withdrawn: one person throughout, so the
+        // window is one owner and the count stands. A device that binds in its
+        // OWN name owns nothing: a device is no person (CC 3.2).
         Case::OwnerKeyThenPerson => {
             let dev = person("sqlite::memory:", "user").await;
             seat_device::seat(
@@ -529,9 +530,12 @@ async fn body(store: &Store, case: Case) {
                 100,
             )
             .await;
-            let b1 = bind(&k.engine, &dev, &k, 500).await;
+            let mut on_dev = dev;
+            on_dev.pen.iss = w1.pen.iss.clone();
+            // The device is on the person's list from 1_100 on.
+            let b1 = bind(&k.engine, &on_dev, &k, 2_000).await;
             seal(&k, "a1", 1_200_000, "r-A").await;
-            withdraw(&k, &dev, &b1, 1_250_000).await;
+            withdraw(&k, &on_dev, &b1, 1_250_000).await;
             bind(&k.engine, &w1, &k, 1_300_000).await;
             seal(&k, "b1", 1_400_000, "r-B").await;
             assert_eq!(
@@ -838,23 +842,46 @@ async fn body(store: &Store, case: Case) {
     }
 }
 
+/// The bodies outgrow the 2 MiB test thread of a debug build.
+fn big<F, Fut>(f: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(64 << 20)
+                .build()
+                .expect("runtime")
+                .block_on(f());
+        })
+        .expect("thread")
+        .join()
+        .expect("the test body");
+}
+
 macro_rules! both {
     ($name:ident, $case:expr) => {
         mod $name {
             use super::*;
 
-            #[tokio::test(flavor = "multi_thread")]
-            async fn sqlite() {
-                body(&super::sqlite(), $case).await;
+            #[test]
+            fn sqlite() {
+                big(|| async { body(&super::sqlite(), $case).await });
             }
 
-            #[tokio::test(flavor = "multi_thread")]
-            async fn postgres() {
-                let Some(s) = super::postgres(stringify!($name)).await else {
-                    return;
-                };
-                body(&s, $case).await;
-                drop_store(s).await;
+            #[test]
+            fn postgres() {
+                big(|| async {
+                    let Some(s) = super::postgres(stringify!($name)).await else {
+                        return;
+                    };
+                    body(&s, $case).await;
+                    drop_store(s).await;
+                });
             }
         }
     };
