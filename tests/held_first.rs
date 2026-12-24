@@ -1,7 +1,9 @@
-//! v63.5.0 (Kernel 0.9.1; CC 2.4.1.1 "An end is a cut") -- a key that ended
-//! itself with a stated moment: an act it signed that the end does not name
-//! stands only at a node that held the act BEFORE the end. The act's own date
-//! holds nothing up: whoever has the key writes it.
+//! v63.5.0 (Kernel 0.10.1; CC 2.4.1.1 "An end is a cut") -- a key that ended
+//! itself with a stated moment: an act it signed stands where it is dated before
+//! the moment, and the end names it or this node held it before the end. The
+//! date alone holds nothing up (whoever has the key writes it), and held first
+//! saves no act that says itself it is later than the moment. An end that states
+//! no moment voids the act in every case.
 //!
 //! The act here is an owner binding, a row of TWO voices, so the instant of the
 //! revoked key's own statement has to be known, not only the row's. Both
@@ -116,15 +118,15 @@ macro_rules! both {
     };
 }
 
-async fn ended(o: &Person, moment: u64, at: u64) -> Vec<u8> {
+async fn ended(o: &Person, moment: Option<u64>, cites: &[[u8; 32]], at: u64) -> Vec<u8> {
     use ciris_persist::ask::produce::{revoke_key, GrantPlacement, KeyRevocation};
     let d = revoke_key(
         &o.pen,
         &KeyRevocation {
             revoked_key: &o.pen.iss,
-            revoked_after_ms: Some(moment),
+            revoked_after_ms: moment,
             placement: GrantPlacement::Federation,
-            cites: &[],
+            cites,
             trusted_through: &[],
             asserted_at_ms: at,
         },
@@ -133,8 +135,22 @@ async fn ended(o: &Person, moment: u64, at: u64) -> Vec<u8> {
     sign(o, &d).await
 }
 
+/// Every case of the cut: the end states a moment or none, the act is dated
+/// before the moment or after it, the end names the act or not, and this node
+/// held the act first or the end.
 async fn held_before_and_after(dsn: &str) {
-    for act_first in [true, false] {
+    const MOMENT: u64 = 3_000;
+    let cases = [Some(MOMENT), None].into_iter().flat_map(|m| {
+        [2_000u64, 3_500].into_iter().flat_map(move |at| {
+            [true, false]
+                .into_iter()
+                .flat_map(move |named| [true, false].map(move |first| (m, at, named, first)))
+        })
+    });
+    for (moment, dated, named, act_first) in cases {
+        let case = format!(
+            "moment {moment:?}, dated {dated}, named by the end {named}, act first {act_first}"
+        );
         // O has a second device D. D binds N as O, and D is then lost: its key
         // ends itself, and O keeps the first key.
         let (o, n, d) = (person(dsn).await, person(dsn).await, person(dsn).await);
@@ -154,13 +170,14 @@ async fn held_before_and_after(dsn: &str) {
             &n.pen.iss,
             &["infra:serve".to_owned()],
             &BindingScope::Federation,
-            2_000,
+            dated,
         )
         .expect("draft");
         let act = sign(&d, &binding).await;
         let voice = sign(&n, &further_voice(&act, &n.pen).expect("voice")).await;
-        // Dated before the moment in both orders.
-        let end = ended(&d, 3_000, 4_000).await;
+        let row = RowId::of_statement(&act).expect("row");
+        let cites: &[[u8; 32]] = if named { &[row.0] } else { &[] };
+        let end = ended(&d, moment, cites, 4_000).await;
         let order: [&[u8]; 3] = if act_first {
             [&act, &voice, &end]
         } else {
@@ -171,7 +188,6 @@ async fn held_before_and_after(dsn: &str) {
             out.unwrap_or_else(|e| panic!("kept, whatever it counts for: {e:?}"));
         }
         let dir = e.federation_directory();
-        let row = RowId::of_statement(&act).expect("row");
         let each = dir.edition2_first_held_each(&row).await.expect("each");
         assert_eq!(each.len(), 2, "both voices are held: {each:?}");
         let reading = ciris_persist::ask::seats::owner_reading(
@@ -182,15 +198,10 @@ async fn held_before_and_after(dsn: &str) {
         )
         .await
         .expect("read");
-        println!(
-            "HELD FIRST act_first {act_first}: owner {:?}",
-            reading.owner
-        );
-        assert_eq!(
-            reading.owner,
-            act_first.then(|| o.pen.iss.clone()),
-            "act first: {act_first}"
-        );
+        // Its date precedes the moment, AND the end has it in its past or this
+        // node held it first.
+        let stands = moment.is_some_and(|m| dated < m) && (named || act_first);
+        assert_eq!(reading.owner, stands.then(|| o.pen.iss.clone()), "{case}");
     }
 }
 

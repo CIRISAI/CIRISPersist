@@ -1417,12 +1417,13 @@ impl super::k5::seat::SeatRow for PRow {
     fn revocation_bounded(&self) -> bool {
         matches!(self.key.revocation, Some((_, Some(_))))
     }
-    /// v63.5.0 (Kernel 0.9.1; CC 2.4.1.1 "An end is a cut") — did this node
+    /// v63.5.0 (Kernel 0.10.1; CC 2.4.1.1 "An end is a cut") — did this node
     /// hold the act before it held its key's end? The statement the REVOKED key
     /// signed on this row against that key's own revocation; another key's
     /// statement says nothing of it, equal instants are not first, and an
-    /// unknown instant is no. This node's fact: another may answer otherwise. A
-    /// count final by acknowledgement is not read here (the act then falls).
+    /// unknown instant is no. This node's fact: another may answer otherwise.
+    /// The Kernel asks the act's own date beside it: held first saves no act
+    /// dated at or after the stated moment.
     fn held_first(&self, end: &Self) -> bool {
         let Some((k, _)) = &end.key.revocation else {
             return false;

@@ -8,7 +8,8 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 ## [63.5.0] - unreleased
 
 **Summary.** A person who has stated an age under 18 is not announced to the
-network (CIRISPersist#1368). The Kernel pin moves to 0.9.1.
+network (CIRISPersist#1368). A stolen key's acts after the stated moment fall wherever
+they were received first. The Kernel pin moves to 0.10.1.
 
 What a host acts on:
 - **Expect `minor_owner_binding_at_federation`** (`MalformedRow`) from
@@ -49,14 +50,16 @@ What a host acts on:
   earlier attempt had left them, and never those another held row states, asked
   in the transaction of the delete.
 - **Whoever holds a revoked key can no longer date an act back** (Kernel
-  0.9.1; CC 2.4.1.1 "An end is a cut"). Where a key revokes itself and states
+  0.10.1; CC 2.4.1.1 "An end is a cut"). Where a key revokes itself and states
   `revoked_after`, a takedown, a resignation or an owner binding it signed was
-  taken on its own date alone. Now such an act stands where the revocation has
-  it in its past and it is dated before the moment, or where this node held it
-  before it held the revocation. A producer of such a revocation names in
-  `KeyRevocation::cites` the acts that are to stand: for one it does not name,
-  two nodes may answer differently for good. No producer in Persist signs such
-  a revocation by itself.
+  taken on its own date alone. Now such an act stands where it is dated before
+  the moment AND the revocation has it in its past or this node held it before
+  the revocation. An act dated later falls, whoever received it first. A
+  producer of such a revocation names in `KeyRevocation::cites` the acts that
+  are to stand: for one it does not name, two nodes may answer differently for
+  good. No producer in Persist signs such a revocation by itself.
+  **Limit** (CIRISKernel#160): a revoked key's voice in a count that this node
+  took up before it held the revocation still counts here.
 - The row loader knows when each voice of a row was first held
   (`FederationDirectory::edition2_first_held_each`). It knew it only for a row
   of one voice.
