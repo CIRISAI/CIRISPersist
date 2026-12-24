@@ -1259,6 +1259,7 @@ async fn run_purpose(dsn: &str, base: u64) {
         canonical_trace_blob, trace_anchor::admit_trace_row, trace_row_payload, SealedTrace,
         TRACE_FAMILY_ID, TRACE_ROW_TYPE,
     };
+    use ciris_persist::store::Backend as _;
     let a = person(0xD1, dsn).await;
     let b = person(0xD2, "sqlite::memory:").await;
     let agent = person_typed(0xD3, "sqlite::memory:", "agent").await;
@@ -1322,13 +1323,63 @@ async fn run_purpose(dsn: &str, base: u64) {
     e.put_edition2_statement(&st, None).await.expect("message");
     let kept = m.disclosures.disclosures[0].clone();
 
-    // And a true file.
+    // And a true file, and one held since before there was a record of what
+    // bytes came for.
     let file = format!("a true file {base} ").into_bytes().repeat(2_000);
+    let old = format!("an old file {base} ").into_bytes().repeat(2_000);
+    let old_sha: [u8; 32] = sha2::Sha256::digest(&old).into();
+    match e.backend() {
+        BackendDispatch::Sqlite(s) => {
+            s.store_trace_blob(&old_sha, old.clone(), "federation", None, &a.pen.iss)
+                .await
+        }
+        BackendDispatch::Postgres(s) => {
+            s.store_trace_blob(&old_sha, old.clone(), "federation", None, &a.pen.iss)
+                .await
+        }
+    }
+    .expect("held with no record");
+    // Anybody can write a trace row that states the digest of somebody's bytes.
+    // It says nothing of them: it stops no file, and the erasure of the agent it
+    // names takes none.
+    for bytes in [&old, &kept] {
+        let mut lie = trace_of(&format!("t-lie-{base}-{}", bytes.len()), 1_500_100);
+        lie["components"][0]["data"]["pad"] = serde_json::Value::from("y");
+        let lie: ciris_persist::schema::CompleteTrace =
+            serde_json::from_value(lie).expect("a trace");
+        let payload = trace_row_payload(&lie, bytes, &agent.pen.iss).expect("payload");
+        let d = ciris_persist::federation::edition2::emit::draft_row(
+            &agent.pen.kid,
+            &agent.pen.iss,
+            &agent.pen.iss,
+            TRACE_ROW_TYPE,
+            TRACE_FAMILY_ID,
+            &payload,
+        )
+        .expect("draft");
+        let put = e
+            .put_edition2_statement(&sign(&agent, &d).await, None)
+            .await;
+        println!("a trace row over other bytes: {put:?}");
+        let sha: [u8; 32] = sha2::Sha256::digest(bytes).into();
+        let named = ciris_persist::ask::rows::rows_at_address(
+            dir,
+            TRACE_FAMILY_ID,
+            &format!("sha256:{}", hex::encode(sha)),
+        )
+        .await
+        .expect("read");
+        assert!(!named.is_empty(), "the row is held and states the digest");
+    }
+    let hash = parsed.agent_id_hash.clone();
+    let trace_sha: [u8; 32] = sha2::Sha256::digest(&body).into();
+    let words_sha: [u8; 32] = sha2::Sha256::digest(&kept).into();
 
     for (n, (what, bytes, true_file)) in (0u64..).zip([
         ("a trace", body, false),
         ("a message's words", kept, false),
         ("a file", file, true),
+        ("an old file", old, true),
     ]) {
         let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
         let size = bytes.len() as u64;
@@ -1353,7 +1404,7 @@ async fn run_purpose(dsn: &str, base: u64) {
         let st = signer.sign_draft(&d).await.expect("sign");
         let id = RowId::of_statement(&st).unwrap();
         e.put_edition2_statement(&st, None).await.expect("b's row");
-        if true_file {
+        if what == "a file" {
             e.put_file_bytes(&id, &bytes).await.expect("kept");
         }
         assert!(
@@ -1409,6 +1460,17 @@ async fn run_purpose(dsn: &str, base: u64) {
             "{what}: the withdrawal of a row that only named the bytes"
         );
     }
+    e.delete_traces_for_agent_id_hash(&hash)
+        .await
+        .expect("erased");
+    assert!(
+        e.file_bytes(&trace_sha).await.unwrap().is_none(),
+        "the agent's erasure takes the trace's body"
+    );
+    assert!(
+        e.file_bytes(&words_sha).await.unwrap().is_some(),
+        "and not the message a trace row lied about"
+    );
 }
 
 #[cfg(feature = "test-anchor")]

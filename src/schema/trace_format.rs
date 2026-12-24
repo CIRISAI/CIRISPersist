@@ -51,9 +51,16 @@ pub const TRACE_FORMAT_V3_2_0: &str = "3.2.0";
 /// version 4, CIRISAgent 2.25.0).
 pub const TRACE_FORMAT_V4_0_0: &str = "4.0.0";
 
+/// The `trace_format` v4.1.0 identifier (v63.5.0; CIRISAgent after 3.1.2).
+pub const TRACE_FORMAT_V4_1_0: &str = "4.1.0";
+
 /// Every `trace_format_version` this build has vendored a schema for. A value
 /// outside this set is refused by name.
-pub const VENDORED_TRACE_FORMATS: &[&str] = &[TRACE_FORMAT_V3_2_0, TRACE_FORMAT_V4_0_0];
+pub const VENDORED_TRACE_FORMATS: &[&str] = &[
+    TRACE_FORMAT_V3_2_0,
+    TRACE_FORMAT_V4_0_0,
+    TRACE_FORMAT_V4_1_0,
+];
 
 /// One vendored trace-format schema: everything that moves on a re-vendor.
 #[derive(Debug, Clone, Copy)]
@@ -130,6 +137,17 @@ pub const TRACE_FORMAT_V4_0_0_PIN: VendoredTraceFormat = vendored_trace_format!(
     "CIRISAI/CIRISAgent@d2b65ab8072a9e1d73055c98c2451db95f02f60b:ciris_adapters/ciris_accord_metrics/schemas/trace_format_v4_0_0.json"
 );
 
+/// The v4.1.0 pin (v63.5.0): `LLM_CALL.model_location` at every level, required;
+/// below `full_traces` a digest that names written words is keyed and says so
+/// (`hmac:`), as a call id and a room's name are; `ACTION_RESULT.digest_key`, the
+/// key of the task, at `full_traces` only.
+pub const TRACE_FORMAT_V4_1_0_PIN: VendoredTraceFormat = vendored_trace_format!(
+    TRACE_FORMAT_V4_1_0,
+    "trace_format_v4_1_0.json",
+    "6f5c9938512e9e454db76ee8c5fd550ce178feec9a8ef09118122d939fbc762e",
+    "CIRISAI/CIRISAgent@fcda72f2f17b34fd234c295a0c446babe3654269:ciris_adapters/ciris_accord_metrics/schemas/trace_format_v4_1_0.json"
+);
+
 /// Compile a vendored schema (its bytes are pinned by a test).
 fn compile(pin: &VendoredTraceFormat) -> jsonschema::Validator {
     let schema: serde_json::Value = serde_json::from_str(pin.schema)
@@ -142,6 +160,7 @@ fn compile(pin: &VendoredTraceFormat) -> jsonschema::Validator {
 fn validator_for(format: &str) -> Option<(&'static str, &'static jsonschema::Validator)> {
     static V3_2_0: OnceLock<jsonschema::Validator> = OnceLock::new();
     static V4_0_0: OnceLock<jsonschema::Validator> = OnceLock::new();
+    static V4_1_0: OnceLock<jsonschema::Validator> = OnceLock::new();
     match format {
         TRACE_FORMAT_V3_2_0 => Some((
             TRACE_FORMAT_V3_2_0,
@@ -150,6 +169,10 @@ fn validator_for(format: &str) -> Option<(&'static str, &'static jsonschema::Val
         TRACE_FORMAT_V4_0_0 => Some((
             TRACE_FORMAT_V4_0_0,
             V4_0_0.get_or_init(|| compile(&TRACE_FORMAT_V4_0_0_PIN)),
+        )),
+        TRACE_FORMAT_V4_1_0 => Some((
+            TRACE_FORMAT_V4_1_0,
+            V4_1_0.get_or_init(|| compile(&TRACE_FORMAT_V4_1_0_PIN)),
         )),
         _ => None,
     }
@@ -312,7 +335,11 @@ mod tests {
         assert!(validator_for("2.8.0").is_none(), "2.8.0 is withdrawn");
         assert_eq!(
             VENDORED_TRACE_FORMATS,
-            &[TRACE_FORMAT_V3_2_0, TRACE_FORMAT_V4_0_0]
+            &[
+                TRACE_FORMAT_V3_2_0,
+                TRACE_FORMAT_V4_0_0,
+                TRACE_FORMAT_V4_1_0
+            ]
         );
     }
 
@@ -328,6 +355,26 @@ mod tests {
         );
         let schema: serde_json::Value =
             serde_json::from_str(TRACE_FORMAT_V4_0_0_PIN.schema).unwrap();
+        let stamp = schema["properties"]["trace_schema_version"]["const"]
+            .as_str()
+            .unwrap();
+        assert!(
+            crate::schema::SchemaVersion::parse(stamp).is_ok(),
+            "the format's trace_schema_version {stamp} is a supported label"
+        );
+    }
+
+    /// v63.5.0 — the vendored v4.1.0 schema, pinned the same way; its `trace_schema_version` const is
+    /// a label this build accepts.
+    #[test]
+    fn i1035_vendored_trace_format_v4_1_0_sha256_is_pinned() {
+        assert_eq!(TRACE_FORMAT_V4_1_0_PIN.format, TRACE_FORMAT_V4_1_0);
+        assert_pinned(
+            TRACE_FORMAT_V4_1_0_PIN,
+            "https://ciris.ai/schemas/trace_format_v4.1.0.json",
+        );
+        let schema: serde_json::Value =
+            serde_json::from_str(TRACE_FORMAT_V4_1_0_PIN.schema).unwrap();
         let stamp = schema["properties"]["trace_schema_version"]["const"]
             .as_str()
             .unwrap();

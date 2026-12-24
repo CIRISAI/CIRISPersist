@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 189 delegations, generated. Every one: fault first, then delegate.
+// 190 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -1987,6 +1987,12 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .test_seam_put_identity_occurrence(occurrence)
             .await
+    }
+    async fn trace_id_of_blob(&self, sha256: &[u8; 32]) -> Result<Option<String>, Error> {
+        if let Some(e) = self.faulted("trace_id_of_blob") {
+            return Err(e);
+        }
+        self.inner.trace_id_of_blob(sha256).await
     }
     async fn trust_direction_held_among(
         &self,

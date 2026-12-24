@@ -6,8 +6,13 @@
 //! they are there to be checked.
 //!
 //! Asked where a trace is sealed for sharing. A trace that carries such a digest
-//! is refused by name and stays local; nothing is rewritten. From format 4.1.0 a
-//! digest of written text is keyed, so the question is asked of earlier ones.
+//! is refused by name and stays local; nothing is rewritten.
+//!
+//! Format 4.1.0 KEYS what names written words, and says so: the value begins with
+//! `hmac:`. So a value without the mark is a plain one, there as in every earlier
+//! format. From 4.1.0 the mark is asked of a call's id and a room's name too,
+//! which an earlier format does not tell apart; and the key itself
+//! (`digest_key`) goes with nothing but the whole trace.
 
 use serde_json::Value;
 
@@ -19,7 +24,6 @@ pub const TRACE_PLAIN_DIGEST: &str = "trace_plain_digest_of_written_text";
 const WRITTEN: &[&str] = &[
     "messages_sha256",
     "prompt_hash",
-    "withheld_sha256",
     "handed_sha256",
     "selected_action_sha256",
     "judged_action_sha256",
@@ -39,11 +43,34 @@ const PUBLISHED_KINDS: &[&str] = &[
     "amendment",
 ];
 
-/// The one instruction that carries a Wise Authority's own words.
-const APPROVAL_BLOCK: &str = "instr:wa_approval";
+/// The instructions that are not published text as they stand: one carries a Wise
+/// Authority's own words, one the id of the person an action serves.
+const FILLED_IN: &[&str] = &["instr:wa_approval", "instr:action_under_review"];
 
+/// The maps whose keys are names (a tool's parameter, a service) and no members:
+/// a parameter called `channel_id` is no room.
+const NAMED: &[&str] = &[
+    "parameter_sources",
+    "service_health",
+    "circuit_breaker_status",
+];
+
+/// The mark of a keyed value.
+const KEYED: &str = "hmac:";
+
+/// The words `output_of` holds beside call ids.
+const NO_CALL: &[&str] = &["engine", "unknown"];
+
+/// The runs whose room keeps its name.
+const TEST_RUNS: &[&str] = &["qa", "battery", "mock"];
+
+/// Does `v` state a value, and one that is not keyed?
 fn stated(v: Option<&Value>) -> bool {
-    v.is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+    v.is_some_and(|v| match v {
+        Value::Null => false,
+        Value::String(s) => !s.is_empty() && !s.starts_with(KEYED),
+        _ => true,
+    })
 }
 
 /// Is this segment published text, by what it states of itself?
@@ -58,7 +85,7 @@ fn published(segment: &Value) -> bool {
         Some(k) => PUBLISHED_KINDS.contains(&k),
         None => false,
     };
-    own && kind && text("segment_id") != Some(APPROVAL_BLOCK)
+    own && kind && !text("segment_id").is_some_and(|id| FILLED_IN.contains(&id))
 }
 
 /// The first plain digest of written text in `v`, by its path.
@@ -83,8 +110,10 @@ fn find(v: &Value, path: &str) -> Option<String> {
                                     .then(|| format!("{at}/{member}/{inner}"))
                             };
                             if !published(s) {
-                                if stated(s.get("sha256")) {
-                                    return Some(format!("{at}/sha256"));
+                                for k in ["sha256", "withheld_sha256"] {
+                                    if stated(s.get(k)) {
+                                        return Some(format!("{at}/{k}"));
+                                    }
                                 }
                                 let grant =
                                     of("authz", "text_sha256").or(of("authz", "approved_sha256"));
@@ -100,6 +129,7 @@ fn find(v: &Value, path: &str) -> Option<String> {
                         .iter()
                         .position(|c| stated(c.get("sha256")))
                         .map(|i| format!("{at}/{i}/sha256")),
+                    (k, _) if NAMED.contains(&k) => None,
                     _ => find(x, &at),
                 }
             })
@@ -108,8 +138,39 @@ fn find(v: &Value, path: &str) -> Option<String> {
     }
 }
 
-/// Is a digest of written text keyed in this trace's format? From 4.1.0.
-fn keyed_format(trace: &Value) -> bool {
+/// The first call id, room name or key in `v` that a trace of 4.1.0 or later may
+/// not show below `full_traces`.
+fn find_unkeyed(v: &Value, path: &str) -> Option<String> {
+    match v {
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .find_map(|(i, x)| find_unkeyed(x, &format!("{path}/{i}"))),
+        Value::Object(m) => {
+            let run = m.get("run_kind").and_then(Value::as_str).unwrap_or("");
+            m.iter().find_map(|(k, x)| {
+                let at = format!("{path}/{k}");
+                let shown = match k.as_str() {
+                    "digest_key" => !x.is_null(),
+                    "call_id" => stated(Some(x)),
+                    "output_of" | "verdict_read_calls" => x.as_array().is_some_and(|a| {
+                        a.iter().any(|c| {
+                            stated(Some(c)) && !c.as_str().is_some_and(|c| NO_CALL.contains(&c))
+                        })
+                    }),
+                    "channel_id" => stated(Some(x)) && !TEST_RUNS.contains(&run),
+                    k if NAMED.contains(&k) => false,
+                    _ => return find_unkeyed(x, &at),
+                };
+                shown.then_some(at)
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Does this trace's format mark what it keys? From 4.1.0.
+fn marks(trace: &Value) -> bool {
     let version = trace
         .get("deployment_profile")
         .and_then(|p| p.get("trace_format_version"))
@@ -119,14 +180,16 @@ fn keyed_format(trace: &Value) -> bool {
     (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (4, 1)
 }
 
-/// Where `trace` carries a plain digest of written text, by its path; `None`
-/// where it carries none, or its format keys them.
+/// Where `trace` names written words without a key, by the member's path; `None`
+/// where it does not. For a trace below `full_traces`.
 #[must_use]
 pub fn plain_digest_of_written_text(trace: &Value) -> Option<String> {
-    if keyed_format(trace) {
-        return None;
-    }
-    find(trace.get("components")?, "/components")
+    let components = trace.get("components")?;
+    find(components, "/components").or_else(|| {
+        marks(trace)
+            .then(|| find_unkeyed(components, "/components"))
+            .flatten()
+    })
 }
 
 #[cfg(test)]
@@ -196,7 +259,11 @@ mod tests {
             ),
             (
                 "the approval block",
-                json!({ "kind": "stage_instruction", "segment_id": APPROVAL_BLOCK, "sha256": D }),
+                json!({ "kind": "stage_instruction", "segment_id": FILLED_IN[0], "sha256": D }),
+            ),
+            (
+                "the action under review",
+                json!({ "kind": "stage_instruction", "segment_id": FILLED_IN[1], "sha256": D }),
             ),
             (
                 "an instruction with a person's words in it",
@@ -204,7 +271,7 @@ mod tests {
             ),
             (
                 "a withheld text",
-                json!({ "kind": "accord", "withheld_sha256": D }),
+                json!({ "kind": "request", "withheld_sha256": D }),
             ),
             (
                 "a withheld text, shortened",
@@ -230,14 +297,63 @@ mod tests {
     }
 
     #[test]
-    fn a_format_that_keys_them_is_not_asked() {
-        let mut t = trace(json!({ "messages_sha256": D }));
-        assert!(plain_digest_of_written_text(&t).is_some());
-        for v in ["4.1.0", "4.2.0", "5.0.0"] {
-            t["deployment_profile"]["trace_format_version"] = json!(v);
-            assert_eq!(plain_digest_of_written_text(&t), None, "{v}");
+    fn a_keyed_value_says_so() {
+        let keyed = format!("hmac:{D}");
+        for member in WRITTEN {
+            let t = trace(json!({ *member: keyed }));
+            assert_eq!(plain_digest_of_written_text(&t), None, "{member}");
         }
-        t.as_object_mut().unwrap().remove("deployment_profile");
-        assert!(plain_digest_of_written_text(&t).is_some(), "no format");
+        let t = segment(json!({ "kind": "request", "sha256": keyed, "withheld_sha256": keyed }));
+        assert_eq!(plain_digest_of_written_text(&t), None);
+    }
+
+    #[test]
+    fn from_4_1_0_a_call_and_a_room_are_keyed_too() {
+        let id = "ab".repeat(16);
+        let keyed = format!("hmac:{id}");
+        let at = |version: &str, data: Value| {
+            let mut t = trace(data);
+            t["deployment_profile"]["trace_format_version"] = json!(version);
+            plain_digest_of_written_text(&t)
+        };
+        for (what, plain, good) in [
+            (
+                "a call",
+                json!({ "call_id": id }),
+                json!({ "call_id": keyed }),
+            ),
+            (
+                "whose output",
+                json!({ "output_of": ["engine", id] }),
+                json!({ "output_of": ["engine", "unknown", keyed] }),
+            ),
+            (
+                "what a verdict read",
+                json!({ "verdict_read_calls": [id] }),
+                json!({ "verdict_read_calls": [keyed] }),
+            ),
+            (
+                "a room",
+                json!({ "channel_id": "a room", "run_kind": "production" }),
+                json!({ "channel_id": keyed, "run_kind": "production" }),
+            ),
+        ] {
+            assert!(at("4.1.0", plain.clone()).is_some(), "{what}");
+            assert_eq!(at("4.1.0", good), None, "{what}, keyed");
+            assert_eq!(at("4.0.0", plain), None, "{what}: 4.0.0 has no mark");
+        }
+        for map in NAMED {
+            let t =
+                json!({ *map: { "channel_id": "drafter", "call_id": "a", "prompt_hash": "b" } });
+            assert_eq!(at("4.1.0", t), None, "{map} holds names");
+        }
+        for run in TEST_RUNS {
+            let t = json!({ "channel_id": "a room", "run_kind": run });
+            assert_eq!(at("4.1.0", t), None, "{run}");
+        }
+        assert!(
+            at("4.1.0", json!({ "digest_key": D })).is_some(),
+            "the key itself"
+        );
     }
 }

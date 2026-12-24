@@ -839,6 +839,8 @@ where
                 Err(e) => return Err(e.into()),
             }
         }
+        // v63.5.0 (CC 3.1.3.3): as `disclosures::keep_set` records it.
+        dir.note_blob_received(&address, row).await?;
         // The wrap opened with this node's own key and the bytes it opens
         // match the row's digest: no junk wrap does that, so the slot says it
         // was opened here ([`OPENED_HERE`]) and needs no grant row.

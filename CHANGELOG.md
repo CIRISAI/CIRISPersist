@@ -30,6 +30,12 @@ What a host acts on:
 
 ### Added
 
+- **Trace format 4.1.0** (CC 3.1.5, 3.1.8.1). The agent states where each model
+  ran (`LLM_CALL.model_location`), and below `full_traces` what names written
+  words is keyed and says so (`hmac:`): digests, call ids, a room's name. A node
+  refuses a trace of a format it does not know, whole, so every node that receives
+  traces runs this release before an agent writes 4.1.0. 3.2.0 and 4.0.0 are taken
+  as before.
 - **`Engine::minor_announcements`** (CIRISPersist#1368; CC 5.4.6): the public
   owner bindings of this node that its owner has to take back. Only the owner
   withdraws an owner binding, so the host has the owner's key sign
@@ -90,17 +96,25 @@ What a host acts on:
   (`trace_plain_digest_of_written_text`, naming the member) and it stays local. A
   digest of a published text (an instruction, a schema, the accord, the agent's
   template, an amendment) stays. CIRISAgent 3.1.2 writes none of the refused ones.
+  In format 4.1.0 a value without the `hmac:` mark is refused the same way, a call
+  id and a room's name included, and so is the key (`digest_key`).
+  **Limit:** `audit_entry_hash` is a digest of an entry of the agent's log, which
+  can hold words. From CIRISAgent 3.1.2 each entry holds a random value no trace
+  states, so its hash tells nothing; for a trace of an older agent it can confirm
+  a guess.
 - **A trace's body and a message's words are no file** (CC 3.1.3; found by
   CIRISServer). They stand on the blob plane at digests that other rows state in
   public. A member of a common room who posted a file row naming one was served
   the bytes by the node that held them. `ask::blobs::may_offer_blob` and `may_serve` now
-  refuse bytes that came for no file, those held before this release included for
-  a trace. What came for a file is served as before.
+  refuse bytes that came for no file, a trace's body held before this release
+  included. What came for a file is served as before. **Limit:** the words of a
+  message in a public room, held before this release, are not covered.
   Nor does the withdrawal of such a file row delete a message's words any more
   (for words kept from this release on; a trace's body was safe before).
 - **Erasing an agent's traces takes their bodies too**
   (`Engine::delete_traces_for_agent_id_hash`). It cleared the tables and left the
-  body of each shared trace in the store. The signed rows stay.
+  body of each shared trace in the store. The signed rows stay, and a trace that
+  is handed in again is stored again.
 - **A node in a private room keeps its owner** (CC 3.2; found by CIRISServer).
   A member's room key owns the node inside one room, by a second owner binding of
   the same node. Several readings took it for a rival of the person's own binding,

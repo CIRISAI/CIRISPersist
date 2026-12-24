@@ -3036,6 +3036,20 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .await
     }
 
+    async fn trace_id_of_blob(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<String>, crate::federation::Error> {
+        use crate::federation::{BlobBody, BlobStorage};
+        match BlobStorage::get_blob(self, sha256).await {
+            Ok(Some(BlobBody::Inline(b))) => Ok(crate::ingest::trace_id_of_bytes(&b)),
+            Ok(_) => Ok(None),
+            Err(e) => Err(crate::federation::Error::Backend(format!(
+                "trace_id_of_blob: {e}"
+            ))),
+        }
+    }
+
     async fn note_blob_received(
         &self,
         sha256: &[u8; 32],

@@ -1543,6 +1543,17 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v63.5.0 — the `trace_id` the held blob `sha256` states, where its bytes are
+    /// a complete trace (a JSON object with `trace_id` and `components`); `None`
+    /// where they are anything else or not held. Reads the bytes: asked only
+    /// where a trace row names a blob this node has no record for.
+    async fn trace_id_of_blob(&self, sha256: &[u8; 32]) -> Result<Option<String>, Error> {
+        let _ = sha256;
+        Err(Error::Unsupported {
+            method: "trace_id_of_blob",
+        })
+    }
+
     /// v63.4.0 — record that the held blob's bytes were received under `row`.
     /// Nothing is written where the blob is not held.
     async fn note_blob_received(

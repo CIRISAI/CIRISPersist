@@ -1011,7 +1011,7 @@ where
     // withdrawn itself.
     for other in received_under(dir, sha).await? {
         if other != *row
-            && file_row_of(dir, &other).await?.is_none()
+            && !came_for_a_file(dir, &other).await?
             && !dir.edition2_voices(&other).await?.is_empty()
             && cutting_withdrawal(dir, &other, node).await?.is_none()
         {
@@ -1161,7 +1161,7 @@ where
             None => {}
         }
     }
-    named_by_a_trace_row(dir, sha).await
+    is_a_trace_body(dir, sha).await
 }
 
 // ── no blob without a receipt (Kernel 0.6.6 `blob`) ──────────────────
@@ -1802,26 +1802,27 @@ where
 {
     let mut dropped = 0;
     for id in rows::rows_by_family(dir, crate::ingest::TRACE_FAMILY_ID).await? {
-        let mut body = None;
-        for st in dir.edition2_voices(&id).await? {
-            let Some((_, p)) = crate::federation::edition2::liveness::statement_parts(&st) else {
-                continue;
-            };
-            if p.get_text("agent_id_hash").and_then(Value::as_text) != Some(agent_id_hash) {
-                continue;
-            }
-            body = p
-                .get_text("manifest")
-                .and_then(|m| m.get_text("content_hash"))
-                .and_then(Value::as_text)
-                .and_then(|h| h.strip_prefix("sha256:"))
-                .and_then(|h| hex::decode(h).ok())
-                .and_then(|h| <[u8; 32]>::try_from(h).ok());
-        }
-        let Some(sha) = body else { continue };
+        let Loaded::Row(p) = rows::load_row_as_stored(dir, &id).await? else {
+            continue;
+        };
+        let of_agent = p
+            .payload
+            .as_ref()
+            .and_then(|p| p.get_text("agent_id_hash"))
+            .and_then(Value::as_text)
+            == Some(agent_id_hash);
+        let Some(stated) = trace_body_stated(&p).filter(|_| of_agent) else {
+            continue;
+        };
+        // The bytes are this row's body, not merely bytes it names: a stranger's
+        // row with this agent's hash takes nothing.
+        let received = received_under(dir, &stated).await?;
+        let Some(sha) = trace_body_of(dir, &id, &received).await? else {
+            continue;
+        };
         let mut for_a_file = false;
-        for row in received_under(dir, &sha).await? {
-            for_a_file |= file_row_of(dir, &row).await?.is_some();
+        for row in &received {
+            for_a_file |= came_for_a_file(dir, row).await?;
         }
         if !for_a_file && dir.has_blob(&sha).await? && dir.delete_blob(&sha).await? {
             dropped += 1;
@@ -1830,29 +1831,92 @@ where
     Ok(dropped)
 }
 
-/// v63.5.0 — does a held trace row name `sha256` as its body? For a body held
-/// before its row was recorded with it.
-async fn named_by_a_trace_row<D>(dir: &D, sha256: &[u8; 32]) -> Result<bool, BlobPlaneError>
+/// v63.5.0 — are the held bytes `sha256` the body of a held trace? A trace row
+/// states the digest of its body, and anyone can write a row that states one, so
+/// the statement alone says nothing of the bytes: they came under that row by
+/// this node's record, or they ARE the trace it names (for a body held before
+/// there was a record).
+async fn is_a_trace_body<D>(dir: &D, sha256: &[u8; 32]) -> Result<bool, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let want = format!("sha256:{}", hex::encode(sha256));
-    for id in rows::rows_at_address(dir, crate::ingest::TRACE_FAMILY_ID, &want).await? {
-        for st in dir.edition2_voices(&id).await? {
-            let names = crate::federation::edition2::liveness::statement_parts(&st)
-                .and_then(|(_, p)| {
-                    p.get_text("manifest")
-                        .and_then(|m| m.get_text("content_hash"))
-                        .and_then(Value::as_text)
-                        .map(|h| h == want)
-                })
-                .unwrap_or(false);
-            if names {
-                return Ok(true);
-            }
+    let want = rows::digest_address(sha256);
+    let named = rows::rows_at_address(dir, crate::ingest::TRACE_FAMILY_ID, &want).await?;
+    if named.is_empty() {
+        return Ok(false);
+    }
+    let received = received_under(dir, sha256).await?;
+    for id in named {
+        if trace_body_of(dir, &id, &received).await? == Some(*sha256) {
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// The digest of the body of the held trace row `id`, where the bytes held
+/// there are that body ([`is_a_trace_body`]); `received` is the record of the
+/// digest the row states.
+async fn trace_body_of<D>(
+    dir: &D,
+    id: &RowId,
+    received: &[Id],
+) -> Result<Option<[u8; 32]>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // As stored: a body the door kept with a row that waits for its signer's
+    // key is that row's all the same.
+    let Loaded::Row(p) = rows::load_row_as_stored(dir, id).await? else {
+        return Ok(None);
+    };
+    let Some(sha) = trace_body_stated(&p) else {
+        return Ok(None);
+    };
+    if received.contains(id) {
+        return Ok(Some(sha));
+    }
+    let stated = p
+        .payload
+        .as_ref()
+        .and_then(|p| p.get_text("trace_id"))
+        .and_then(Value::as_text);
+    let held = match dir.trace_id_of_blob(&sha).await {
+        Ok(t) => t,
+        Err(crate::federation::Error::Unsupported { .. }) => None,
+        Err(e) => return Err(e.into()),
+    };
+    Ok((held.is_some() && held.as_deref() == stated).then_some(sha))
+}
+
+/// The digest a trace row states for its body (`manifest.content_hash`).
+fn trace_body_stated(row: &PRow) -> Option<[u8; 32]> {
+    if row.family != crate::ingest::TRACE_FAMILY_ID {
+        return None;
+    }
+    let hash = row
+        .payload
+        .as_ref()?
+        .get_text("manifest")?
+        .get_text("content_hash")?
+        .as_text()?
+        .strip_prefix("sha256:")?;
+    <[u8; 32]>::try_from(hex::decode(hash).ok()?).ok()
+}
+
+/// Is `row` of a family whose bytes are a file's: a `file:v1` row or a
+/// manifest? By what it is, whether or not it reads as valid now.
+async fn came_for_a_file<D>(dir: &D, row: &RowId) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Loaded::Row(p) = rows::load_row_as_stored(dir, row).await? else {
+        return Ok(false);
+    };
+    Ok(p.family == FILE_FAMILY
+        || p.payload
+            .as_ref()
+            .is_some_and(|v| manifest_kind(&p.family, v).is_some()))
 }
 
 /// v63.5.0 (CC 3.1.3.3: a node offers bytes under a row "only where it received
@@ -1866,10 +1930,10 @@ where
 {
     let received = received_under(dir, sha256).await?;
     if received.is_empty() {
-        return named_by_a_trace_row(dir, sha256).await;
+        return is_a_trace_body(dir, sha256).await;
     }
     for row in &received {
-        if file_row_of(dir, row).await?.is_some() {
+        if came_for_a_file(dir, row).await? {
             return Ok(false);
         }
     }
@@ -1930,7 +1994,7 @@ where
         .copied()
         .filter(|f| received.contains(&f.id))
         .collect();
-    let held_under = if received.is_empty() && !named_by_a_trace_row(dir, sha256).await? {
+    let held_under = if received.is_empty() && !is_a_trace_body(dir, sha256).await? {
         kblob::HeldUnder::PreRecord
     } else {
         kblob::HeldUnder::Recorded(&entries)

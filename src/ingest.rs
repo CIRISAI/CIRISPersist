@@ -1173,12 +1173,15 @@ where
     // a blob is named in more places than by a row's address (a sealed family
     // envelope is named by its seal alone).
     let mut ours = false;
+    // Did the bytes come to this node with THIS row?
+    let mut brought = false;
     if proven {
         ours = !backend
             .trace_blob_held(&digest)
             .await
             .map_err(IngestError::Store)?;
         store().await?;
+        brought = ours;
     }
     let refused = match Box::pin(put_statement(backend, statement, None, INGEST_TIER)).await {
         Err(e) => trace_refusal(e),
@@ -1197,10 +1200,13 @@ where
                 .map_err(IngestError::Store)?
             {
                 store().await?;
+                brought = true;
             }
             // v63.5.0 (CC 3.1.3.3): the body came under this row, so a file row
-            // that names its digest gives nobody the bytes.
-            if let Some(row) = crate::federation::edition2::names::RowId::of_statement(statement) {
+            // that names its digest gives nobody the bytes. Bytes held before the
+            // row came for something else, and are recorded for it or for nothing.
+            let row = crate::federation::edition2::names::RowId::of_statement(statement);
+            if let Some(row) = row.filter(|_| brought) {
                 match backend.note_blob_received(&digest, &row).await {
                     Ok(()) | Err(crate::federation::Error::Unsupported { .. }) => {}
                     Err(e) => {
@@ -1232,6 +1238,17 @@ where
             .map_err(IngestError::Store)?;
     }
     Err(refused)
+}
+
+/// v63.5.0 — the `trace_id` of `bytes`, where they are a complete trace.
+pub(crate) fn trace_id_of_bytes(bytes: &[u8]) -> Option<String> {
+    // The first byte before the parse: no other blob is read as JSON.
+    if bytes.first() != Some(&b'{') {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    v.get("components")?.as_array()?;
+    v.get("trace_id")?.as_str().map(str::to_owned)
 }
 
 /// A federation refusal at the trace door as the ingest error it surfaces
