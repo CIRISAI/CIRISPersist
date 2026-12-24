@@ -5,7 +5,7 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [63.5.0] - unreleased
+## [63.5.0] - 2026-12-24
 
 **Summary.** A person who has stated an age under 18 is not announced to the
 network (CIRISPersist#1368). A stolen key's acts after the stated moment fall wherever
