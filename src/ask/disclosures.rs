@@ -548,6 +548,16 @@ where
     let Loaded::Row(p) = rows::load_row_as_stored(dir, row).await? else {
         return Ok(None);
     };
+    // CIRISPersist#1368: a minor's public owner binding goes to the person's own
+    // nodes alone, also where a stranger names the row. Read for that one family.
+    if crate::ask::age_guard::is_public_binding(&p) {
+        let minors = crate::ask::age_guard::minors_on_record(dir).await?;
+        if crate::ask::age_guard::withheld(dir, &minors, row).await?
+            && !matches!(may_receive(dir, row, peer).await?, MayReceive::Yes)
+        {
+            return Ok(None);
+        }
+    }
     let Some(first) = p.voices.first() else {
         return Ok(None);
     };

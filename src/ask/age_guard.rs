@@ -52,6 +52,12 @@ fn public_owner(payload: &Value) -> Option<String> {
         .flatten()
 }
 
+/// Is `statement` a voice over an owner binding placed at the commons?
+#[must_use]
+pub fn is_public_binding_statement(statement: &[u8]) -> bool {
+    statement_parts(statement).is_some_and(|(_, p)| public_owner(&p).is_some())
+}
+
 /// Is `row` an owner binding placed at the commons?
 #[must_use]
 pub fn is_public_binding(row: &PRow) -> bool {
@@ -60,8 +66,9 @@ pub fn is_public_binding(row: &PRow) -> bool {
 
 /// **The persons this node holds a standing minor statement of**: every key a
 /// held, proven `age_self_declared` row with a minor band is about, where the
-/// row is by that person, not withdrawn, not expired and not dated ahead. A row
-/// whose voice or withdrawal cannot be read yet places nobody: a stranger could
+/// row is by that person, not withdrawn and not expired. One dated ahead of this
+/// node's clock counts at once: the door takes a small lead, and a binding made
+/// in that gap would stay announced. A row whose voice or withdrawal cannot be read yet places nobody: a stranger could
 /// write one. The rows of the one family are read, never the store.
 ///
 /// # Errors
@@ -80,7 +87,7 @@ where
         let Loaded::Row(r) = rows::load_row(dir, &id).await.map_err(bad)? else {
             continue;
         };
-        if out.contains(&r.sub) || r.asserted_at_ms > now {
+        if out.contains(&r.sub) {
             continue;
         }
         let Some(p) = r.payload.as_ref() else {

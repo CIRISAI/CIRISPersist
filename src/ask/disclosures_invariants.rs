@@ -1923,6 +1923,11 @@ async fn a_set_that_waited_for_a_proof_is_waited_for() {
         statement_id_of(&bare).unwrap(),
         RowId::of_statement(&bare).unwrap(),
     );
+    // One peer sent it bare, and the next with its words: the bare copy does
+    // not keep the words out.
+    node.put_edition2_statement(&bare, None)
+        .await
+        .expect("held");
     node.put_edition2_statement(&st, None).await.expect("held");
     assert!(node.awaiting_proof_len() > 0, "it waits for the record");
     // Not provable yet: carried bare, and nobody is kept waiting.
@@ -1933,7 +1938,7 @@ async fn a_set_that_waited_for_a_proof_is_waited_for() {
 
     node.arriving
         .pause_ms
-        .store(400, std::sync::atomic::Ordering::SeqCst);
+        .store(1000, std::sync::atomic::Ordering::SeqCst);
     let (e, record) = (node.clone(), b.record.clone());
     let landing = tokio::spawn(async move {
         e.put_edition2_statement(&record, None)
@@ -1942,6 +1947,12 @@ async fn a_set_that_waited_for_a_proof_is_waited_for() {
     });
     // From here on the signer is provable; the message's steps run later.
     until_held(node, &statement_id_of(&b.record).unwrap()).await;
+    // A peer that goes away while the steps run takes none of them with it.
+    let gone = tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        node.statement_for_peer(&a.pen.iss, &row),
+    );
+    assert!(gone.await.is_err(), "it went away in the moment");
     let mut asked = 0;
     let sent = loop {
         asked += 1;

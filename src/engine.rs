@@ -335,12 +335,13 @@ impl OwnedPresenter {
 }
 
 /// One statement waiting for the row that proves its signer.
+#[derive(Clone)]
 struct Awaited {
     seq: u64,
     statement_id: [u8; 32],
     kid: Option<[u8; 32]>,
     /// As received, with its presented disclosures.
-    statement: Vec<u8>,
+    statement: Arc<[u8]>,
     /// Its row, when it presents a disclosure set.
     row_with_set: Option<crate::federation::edition2::names::RowId>,
     presenter: OwnedPresenter,
@@ -390,12 +391,18 @@ impl AwaitingProof {
         }
     }
 
-    /// Hold `a` (at its age, when it has one), unless its statement waits
-    /// already. At most [`MAX_WAITING_PER_KEY`] statements wait per signing
-    /// key: the oldest of that key goes (counted) to make room, so one key
-    /// cannot buy many re-proofs with one landing.
-    fn hold(&mut self, mut a: Awaited, aged: bool) {
-        if self.queue.iter().any(|x| x.statement_id == a.statement_id) {
+    /// Hold `a`, unless the same bytes wait already. The statement id is not
+    /// enough: it does not cover a presented disclosure set, so a statement
+    /// that came bare first would keep out the copy that brings its set. At
+    /// most [`MAX_WAITING_PER_KEY`] statements wait per signing key: the oldest
+    /// of that key goes (counted) to make room, so one key cannot buy many
+    /// re-proofs with one landing.
+    fn hold(&mut self, mut a: Awaited) {
+        if self
+            .queue
+            .iter()
+            .any(|x| x.statement_id == a.statement_id && x.statement == a.statement)
+        {
             return;
         }
         if let Some(k) = a.kid {
@@ -414,31 +421,43 @@ impl AwaitingProof {
                 }
             }
         }
-        if !aged {
-            a.seq = self.next_seq;
-            self.next_seq += 1;
-        }
+        a.seq = self.next_seq;
+        self.next_seq += 1;
         self.bytes += a.statement.len();
-        let at = self.queue.partition_point(|x| x.seq < a.seq);
-        self.queue.insert(at, a);
+        self.queue.push_back(a);
         self.trim();
     }
 
-    /// Take out every entry SIGNED BY a key in `keys`.
-    fn take_matching(&mut self, keys: &std::collections::BTreeSet<[u8; 32]>) -> Vec<Awaited> {
-        let mut out = Vec::new();
-        let mut keep = std::collections::VecDeque::new();
-        for a in self.queue.drain(..) {
-            let hit = a.kid.is_some_and(|k| keys.contains(&k));
-            if hit {
+    /// Every entry SIGNED BY a key in `keys` (of row `only`, when given),
+    /// oldest first. They stay in the queue: one leaves it once its steps ran
+    /// ([`Self::done`]), so a caller that goes away in between loses none, and
+    /// a proof that lands meanwhile still finds them.
+    fn matching(
+        &self,
+        keys: &std::collections::BTreeSet<[u8; 32]>,
+        only: Option<&crate::federation::edition2::names::RowId>,
+    ) -> Vec<Awaited> {
+        self.queue
+            .iter()
+            .filter(|a| a.kid.is_some_and(|k| keys.contains(&k)))
+            .filter(|a| only.is_none() || a.row_with_set.as_ref() == only)
+            .cloned()
+            .collect()
+    }
+
+    fn waits(&self, seq: u64) -> bool {
+        self.queue.iter().any(|a| a.seq == seq)
+    }
+
+    /// The steps of entry `seq` ran: it leaves the queue, counted once.
+    fn done(&mut self, seq: u64) {
+        if let Some(i) = self.queue.iter().position(|a| a.seq == seq) {
+            if let Some(a) = self.queue.remove(i) {
                 self.bytes = self.bytes.saturating_sub(a.statement.len());
-                out.push(a);
-            } else {
-                keep.push_back(a);
+                self.reruns += 1;
+                crate::ask::counters::bump(&crate::ask::counters::AWAITING_PROOF_RERUN);
             }
         }
-        self.queue = keep;
-        out
     }
 }
 
@@ -2446,6 +2465,30 @@ impl Engine {
         Ok(false)
     }
 
+    /// CIRISPersist#1368 — this node's own voice is not put on a minor's public
+    /// owner binding, however it was signed. Another's statement is kept, and
+    /// served to no stranger (`ask::age_guard`). The refusal tells a person's
+    /// age, so it is given only over a statement this node is PROVEN to have
+    /// signed: anyone can write its name into the `iss`.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn refuse_own_voice_on_a_minors_binding(
+        &self,
+        statement: &[u8],
+    ) -> Result<(), crate::federation::Error> {
+        let iss = crate::federation::edition2::occurrence::statement_iss(statement);
+        if iss.is_none()
+            || iss != self.local_derived_key_id().await.ok()
+            || !crate::ask::age_guard::is_public_binding_statement(statement)
+        {
+            return Ok(());
+        }
+        let directory = self.federation_directory();
+        if !crate::ask::admit::voice_is_proven(directory.as_ref(), statement).await? {
+            return Ok(());
+        }
+        crate::ask::age_guard::refuse_statement(directory.as_ref(), statement).await
+    }
+
     /// v62 — put one signed statement through the statement door and read the
     /// row's state back.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -2459,8 +2502,9 @@ impl Engine {
         ),
         crate::federation::Error,
     > {
-        let arriving = self.arriving.mark(statement);
         let directory = self.federation_directory();
+        self.refuse_own_voice_on_a_minors_binding(statement).await?;
+        let arriving = self.arriving.mark(statement);
         let outcome = crate::federation::edition2::ingest::put_statement(
             directory.as_ref(),
             statement,
@@ -3045,8 +3089,12 @@ impl Engine {
             )));
         }
         // Before the half is kept: the node agrees to no public binding of a
-        // minor (CIRISPersist#1368).
-        crate::ask::age_guard::refuse_statement(directory.as_ref(), statement).await?;
+        // minor (CIRISPersist#1368). The refusal tells the owner's age, so it is
+        // given over a half the owner is proven to have signed and no other.
+        let proven = crate::ask::admit::voice_is_proven(directory.as_ref(), statement).await?;
+        if proven {
+            crate::ask::age_guard::refuse_statement(directory.as_ref(), statement).await?;
+        }
         let (_, out) = self.put_and_status(statement).await?;
         if out.is_seated() {
             return Ok(out);
@@ -3070,6 +3118,15 @@ impl Engine {
                 }
                 other => other,
             });
+        }
+        // A half that waits for its proof: the node adds no voice to a public
+        // binding of a minor, and does not say why.
+        if !proven {
+            match crate::ask::age_guard::refuse_statement(directory.as_ref(), statement).await {
+                Ok(()) => {}
+                Err(crate::federation::Error::MalformedRow { .. }) => return Ok(out),
+                Err(e) => return Err(e),
+            }
         }
         // The node is this Engine's key: add its own voice over the same payload.
         let pen = self.own_pen("submit_owner_binding").await?;
@@ -3457,6 +3514,8 @@ impl Engine {
                 "voice_draft: no statement of row {row_id_hex} is held"
             ))
         })?;
+        // CIRISPersist#1368: no voice is drafted over a minor's public binding.
+        crate::ask::age_guard::refuse_statement(&*self.federation_directory(), &st).await?;
         crate::federation::edition2::second_signer_voice::voice_draft(&st, signer_kid, signer_iss)
     }
 
@@ -6770,15 +6829,7 @@ impl Engine {
     {
         // v62: the statement door (`ask::admit`), through `ingest::put_statement`.
         let directory = self.federation_directory();
-        // CIRISPersist#1368 — this node's own voice is not put on a minor's
-        // public owner binding, however it was signed. Another's statement is
-        // kept, and served to no stranger (`ask::age_guard`).
-        if crate::federation::edition2::occurrence::statement_iss(statement).is_some()
-            && crate::federation::edition2::occurrence::statement_iss(statement)
-                == self.local_derived_key_id().await.ok()
-        {
-            crate::ask::age_guard::refuse_statement(directory.as_ref(), statement).await?;
-        }
+        self.refuse_own_voice_on_a_minors_binding(statement).await?;
         let arriving = self.arriving.mark(statement);
         let out = crate::federation::edition2::ingest::put_statement(
             directory.as_ref(),
@@ -6854,7 +6905,7 @@ impl Engine {
                         seq: 0,
                         statement_id: decoded.statement_id,
                         kid: Some(decoded.kid),
-                        statement: statement.to_vec(),
+                        statement: statement.into(),
                         row_with_set: crate::ask::arriving::row_with_set(statement),
                         presenter: OwnedPresenter::of(presenter),
                         steps,
@@ -6862,7 +6913,15 @@ impl Engine {
                     self.awaiting_proof
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .hold(a, false);
+                        .hold(a);
+                    // The proof can have landed between the reading and the
+                    // hold: its own run then found nothing waiting.
+                    if matches!(
+                        Self::voice_proven(directory.as_ref(), &decoded).await,
+                        Ok(true)
+                    ) {
+                        self.drain_awaiting([decoded.kid].into(), None).await;
+                    }
                 }
                 matches!(proven, Ok(true))
             }
@@ -6882,40 +6941,37 @@ impl Engine {
         if landed.is_empty() {
             return;
         }
-        self.drain_awaiting(landed.into_iter().collect()).await;
+        self.drain_awaiting(landed.into_iter().collect(), None)
+            .await;
     }
 
-    /// Run the steps of each waiting statement signed by a key in `keys`
-    /// whose voice is proven now, and of what those prove in turn; the rest
-    /// wait on ([`Self::after_admission`]).
+    /// Run the steps of each waiting statement signed by a key in `keys` (of
+    /// row `only`, when given) whose voice is proven now, and of what those
+    /// prove in turn; the rest wait on ([`Self::after_admission`]).
+    ///
+    /// An entry stays in the queue until its steps ran, and its row is marked
+    /// while they run, so a serving read finds it in the one or the other, and
+    /// a caller dropped halfway loses none. Two runs at once do an entry's
+    /// steps twice, which is harmless: every step is idempotent.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn drain_awaiting(&self, mut keys: std::collections::BTreeSet<[u8; 32]>) {
+    async fn drain_awaiting(
+        &self,
+        mut keys: std::collections::BTreeSet<[u8; 32]>,
+        only: Option<&crate::federation::edition2::names::RowId>,
+    ) {
         let directory = self.federation_directory();
-        // A row taken out of the queue is marked while the queue is locked, so
-        // a serving read finds it in the one or the other.
-        let mark = |taken: Vec<Awaited>| -> Vec<(Awaited, Option<crate::ask::arriving::Mark>)> {
-            taken
-                .into_iter()
-                .map(|a| {
-                    let m = a.row_with_set.map(|r| self.arriving.mark_row(r));
-                    (a, m)
-                })
-                .collect()
-        };
-        let mut pending = {
-            let mut q = self
-                .awaiting_proof
+        let queue = || {
+            self.awaiting_proof
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if q.queue.is_empty() {
-                return;
-            }
-            mark(q.take_matching(&keys))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
         loop {
+            let waiting = queue().matching(&keys, only);
             let mut progressed = false;
-            let mut still = Vec::new();
-            for (a, arriving) in pending {
+            for a in waiting {
+                if !queue().waits(a.seq) {
+                    continue;
+                }
                 let proven = match crate::ask::rows::decode_statement(&a.statement) {
                     Ok(decoded) => {
                         matches!(
@@ -6925,37 +6981,19 @@ impl Engine {
                     }
                     Err(_) => false,
                 };
-                if proven {
-                    self.run_steps(&a.statement, a.presenter.borrowed(), a.steps)
-                        .await;
-                    crate::ask::counters::bump(&crate::ask::counters::AWAITING_PROOF_RERUN);
-                    self.awaiting_proof
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .reruns += 1;
-                    keys.extend(crate::ask::admit::keys_proved_by(&a.statement));
-                    progressed = true;
-                } else {
-                    still.push((a, arriving));
+                if !proven {
+                    continue;
                 }
+                let arriving = a.row_with_set.map(|r| self.arriving.mark_row(r));
+                self.run_steps(&a.statement, a.presenter.borrowed(), a.steps)
+                    .await;
+                queue().done(a.seq);
+                drop(arriving);
+                keys.extend(crate::ask::admit::keys_proved_by(&a.statement));
+                progressed = true;
             }
-            pending = still;
             if !progressed {
-                break;
-            }
-            let mut q = self
-                .awaiting_proof
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            pending.extend(mark(q.take_matching(&keys)));
-        }
-        if !pending.is_empty() {
-            let mut q = self
-                .awaiting_proof
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (a, _arriving) in pending {
-                q.hold(a, true);
+                return;
             }
         }
     }
@@ -6973,7 +7011,7 @@ impl Engine {
         row: &crate::federation::edition2::names::RowId,
         epoch: u64,
     ) -> Result<bool, crate::ask::disclosures::DisclosureError> {
-        // The queue first: what a landing takes out of it is marked by then.
+        // The queue first: what a run takes out of it is marked by then.
         let waiting: std::collections::BTreeSet<[u8; 32]> = self
             .awaiting_proof
             .lock()
@@ -6984,7 +7022,7 @@ impl Engine {
             .filter_map(|a| a.kid)
             .collect();
         if !waiting.is_empty() {
-            Box::pin(self.drain_awaiting(waiting)).await;
+            Box::pin(self.drain_awaiting(waiting, Some(row))).await;
         }
         if !self.arriving.settled(row, crate::ask::arriving::WAIT).await {
             return Err(crate::ask::disclosures::DisclosureError::Arriving);
@@ -7918,6 +7956,8 @@ impl Engine {
     ) -> Result<crate::ask::disclosures::KeepOutcome, crate::ask::disclosures::DisclosureError>
     {
         let p = crate::ask::disclosures::Presenter::Peer(presenter);
+        // A peer that asks while the set is written waits for all of it.
+        let _arriving = self.arriving.mark_row(*row);
         match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {

@@ -337,10 +337,10 @@ async fn signer_kind_is_verifys(store: &Store) {
     }
 }
 
-/// CIRISPersist#1302 — a refused trace row takes the bytes no held row states,
-/// also those an earlier attempt left behind, and never the bytes of a held
-/// trace with the same body.
-async fn a_refusal_takes_only_unstated_bytes(store: &Store) {
+/// CIRISPersist#1302 — a refused trace row takes back the bytes it brought, and
+/// never bytes this node held before it: a blob is named in more places than by
+/// a row's address, so no row states a sealed family envelope.
+async fn a_refusal_takes_only_what_it_brought(store: &Store) {
     use ciris_persist::federation::BlobStorage;
     use ciris_persist::store::Backend as _;
     use sha2::{Digest, Sha256};
@@ -377,18 +377,29 @@ async fn a_refusal_takes_only_unstated_bytes(store: &Store) {
             }
         };
     }
-    // An attempt that ended in a store fault left the bytes. The retry is
-    // refused, and takes them.
-    on!(b => b
-        .store_trace_blob(&digest, bad.trace_blob.clone(), "federation", None, &user_iss)
-        .await)
-    .expect("an earlier attempt");
+    // A refused row leaves nothing of its own.
     let refused = on!(b => admit_trace_row(b.as_ref(), &bad).await);
     assert!(refused.is_err(), "a person signs no trace: {refused:?}");
     assert!(
         !on!(b => b.has_blob(&digest).await).expect("read"),
         "nothing states these bytes"
     );
+    // The bytes are here for something else, which no row states. Neither a
+    // refused row nor one with a broken signature takes them.
+    on!(b => b
+        .store_trace_blob(&digest, bad.trace_blob.clone(), "federation", None, &user_iss)
+        .await)
+    .expect("held before");
+    let mut broken = row_by(&agent).await;
+    *broken.statement.last_mut().expect("a signature") ^= 1;
+    for (row, what) in [(&bad, "a person's trace"), (&broken, "a broken signature")] {
+        let refused = on!(b => admit_trace_row(b.as_ref(), row).await);
+        assert!(refused.is_err(), "{what}: {refused:?}");
+        assert!(
+            on!(b => b.has_blob(&digest).await).expect("read"),
+            "{what}: bytes held before it stay"
+        );
+    }
     // A held trace of the same body keeps it.
     assert_eq!(
         good.trace_blob, bad.trace_blob,
@@ -443,7 +454,7 @@ both!(the_run_kind_is_derived_at_seal, derives);
 both!(the_signer_kind_is_verifys_door, signer_kind_is_verifys);
 both!(
     a_refused_trace_takes_only_its_own_bytes,
-    a_refusal_takes_only_unstated_bytes
+    a_refusal_takes_only_what_it_brought
 );
 both!(
     a_mixed_role_key_record_is_refused,

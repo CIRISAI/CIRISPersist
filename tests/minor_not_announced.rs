@@ -104,7 +104,11 @@ impl World {
     }
 
     async fn states(&self, who: &Person, band: &str) {
-        let d = age_self_declared(&who.pen, band, now_ms() - 1_000, None).expect("draft");
+        self.states_at(who, band, now_ms() - 1_000).await;
+    }
+
+    async fn states_at(&self, who: &Person, band: &str, at: u64) {
+        let d = age_self_declared(&who.pen, band, at, None).expect("draft");
         put(&self.n.engine, &who.engine.sign_draft(&d).await.unwrap()).await;
     }
 
@@ -129,6 +133,18 @@ fn is_ours<T: std::fmt::Debug>(r: Result<T, ciris_persist::federation::Error>, w
     assert!(format!("{e:?}").contains(TOKEN), "{what}: {e:?}");
 }
 
+/// `st` with a signature that verifies under no key.
+fn broken(st: &[u8]) -> Vec<u8> {
+    let mut st = st.to_vec();
+    *st.last_mut().expect("a signature") ^= 1;
+    st
+}
+
+fn tells_nothing<T: std::fmt::Debug>(r: Result<T, ciris_persist::federation::Error>, what: &str) {
+    let said = format!("{r:?}");
+    assert!(!said.contains(TOKEN), "{what}: {said}");
+}
+
 /// Every way to make a new announcement is refused, and a private binding, a
 /// stated adult and a stranger's age are not in the way.
 async fn no_new_announcement(dsn: &str) {
@@ -151,11 +167,18 @@ async fn no_new_announcement(dsn: &str) {
     w.states(&w.s, "under_13").await;
     draft(BindingScope::Federation).await.expect("an adult");
 
-    w.states(&w.o, "13_15").await;
+    // By a clock a minute ahead of this node's: it counts at once.
+    w.states_at(&w.o, "13_15", now_ms() + 60_000).await;
     is_ours(draft(BindingScope::Federation).await, "the draft");
     draft(BindingScope::SelfScope).await.expect("a private one");
     let public = w.half(&fed, 1_000).await;
     is_ours(e.submit_owner_binding(&public).await, "the owner's half");
+    // The refusal tells an age: a half the owner did not sign is refused for
+    // its signature and learns nothing.
+    tells_nothing(
+        e.submit_owner_binding(&broken(&public)).await,
+        "a forged half",
+    );
     // The half arrives by the plain door: it is kept, and the node adds no voice.
     let row = put(e, &public).await;
     is_ours(
@@ -167,6 +190,16 @@ async fn no_new_announcement(dsn: &str) {
     is_ours(
         e.put_edition2_statement(&voice, None).await,
         "the node's voice, signed by hand",
+    );
+    is_ours(e.submit_voice(&voice).await, "the same by the voice door");
+    is_ours(
+        e.voice_draft(&row.hex(), &hex::encode(w.n.pen.kid), &w.n.pen.iss)
+            .await,
+        "the node's voice, drafted",
+    );
+    tells_nothing(
+        e.put_edition2_statement(&broken(&voice), None).await,
+        "a statement that only names the node",
     );
     assert_eq!(w.owner().await, None, "nothing concluded");
     w.bind(&own, 1_100).await;
@@ -184,10 +217,16 @@ async fn an_announcement_is_taken_back(dsn: &str) {
     let e = &w.n.engine;
     let public = w.bind(&BindingScope::Federation, 1_000).await;
     assert_eq!(w.stranger_gets(&public).await, MayReceive::Yes);
+    let by_row = |peer: &Person| {
+        let peer = peer.pen.iss.clone();
+        async move { e.statement_for_peer(&peer, &public).await.expect("read") }
+    };
+    assert!(by_row(&w.s).await.is_some(), "a public binding");
     assert!(e.minor_announcements().await.unwrap().is_empty());
 
     w.states(&w.o, "16_17").await;
     assert_eq!(w.stranger_gets(&public).await, MayReceive::No);
+    assert!(by_row(&w.s).await.is_none(), "nor by naming the row");
     assert_eq!(
         e.minor_announcements().await.unwrap(),
         vec![MinorAnnouncement::NeedsPrivateBinding { binding: public }],

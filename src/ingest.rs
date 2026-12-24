@@ -1163,13 +1163,21 @@ where
     // v63.5.0 (CIRISPersist#1302) — the bytes go in first only for a statement
     // whose signature verifies under a key of its issuer: the door's own write
     // projects from them. Any other is judged by the door BEFORE its bytes are
-    // stored, so a sender whose signature proves nothing has up to
-    // `TRACE_BLOB_MAX_BYTES` written to this node's disk by no request.
+    // stored, so a refused row has none written. LIMIT: a row whose signer's key
+    // is not held yet is no refusal: it waits, and its bytes are stored with it.
     let proven = crate::ask::admit::voice_reading(backend, statement)
         .await
         .map_err(|e| IngestError::Store(StoreError::Backend(format!("trace door: {e}"))))?
         == crate::ask::admit::VoiceReading::Proven;
+    // Bytes this node held before the row arrived are not the row's to remove:
+    // a blob is named in more places than by a row's address (a sealed family
+    // envelope is named by its seal alone).
+    let mut ours = false;
     if proven {
+        ours = !backend
+            .trace_blob_held(&digest)
+            .await
+            .map_err(IngestError::Store)?;
         store().await?;
     }
     let refused = match Box::pin(put_statement(backend, statement, None, INGEST_TIER)).await {
@@ -1202,10 +1210,10 @@ where
         ),
     };
     // A store fault is not a refusal of the row: its bytes may be wanted on
-    // the retry. A REFUSAL leaves nothing behind, also where an earlier attempt
-    // stored the bytes; what another held trace row names stays (the discard
-    // asks in the transaction of its delete).
-    if matches!(refused, IngestError::TraceRefused { .. }) {
+    // the retry. A REFUSAL takes back what THIS attempt stored; what another
+    // held trace row names by now stays (the discard asks in the transaction of
+    // its delete).
+    if ours && matches!(refused, IngestError::TraceRefused { .. }) {
         backend
             .discard_trace_blob(&digest)
             .await
