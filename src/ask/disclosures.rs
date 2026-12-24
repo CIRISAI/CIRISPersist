@@ -263,7 +263,10 @@ where
             continue;
         }
         if !sealed {
+            // v63.5.0 (CC 3.1.3.3): the row the bytes came under is recorded,
+            // so a file row that names them gives nobody the bytes.
             if dir.has_blob(&digest).await? {
+                dir.note_blob_received(&digest, row).await?;
                 held.push(digest);
                 continue;
             }
@@ -280,7 +283,10 @@ where
             )
             .await
             {
-                Ok(()) => stored.push(digest),
+                Ok(()) => {
+                    dir.note_blob_received(&digest, row).await?;
+                    stored.push(digest);
+                }
                 Err(BlobError::Purged { .. }) => erased.push(digest),
                 Err(e) => return Err(e.into()),
             }
@@ -317,6 +323,7 @@ where
             }
             Err(e) => return Err(e.into()),
         }
+        dir.note_blob_received(&address, row).await?;
         let master = dir.load_or_init_content_master().await?;
         let wrapped = arc::wrap_dek_for_persist(&master, &dek).map_err(at_rest)?;
         dir.put_disclosure_seal(&digest, &address, &row.hex(), &wrapped, &scope)

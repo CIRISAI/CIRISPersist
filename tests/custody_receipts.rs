@@ -1241,6 +1241,197 @@ async fn a_receipt_reaches_whoever_its_file_row_reaches_postgres() {
     drop_pg(&base, &name).await;
 }
 
+// ── v63.5.0: bytes held for another purpose are no file ──
+
+/// The bytes of a held trace and the words of a held message stand on the blob
+/// plane at their own digests, which other rows state in public. A member who
+/// posts a FILE row naming such a digest is not served them: not by the gate a
+/// host asks before it serves, nor by the one after it, and also where the
+/// node's own receipt for that row is held. Bytes that did come for a file row
+/// are served as before.
+#[cfg(feature = "test-anchor")]
+async fn run_purpose(dsn: &str, base: u64) {
+    use ciris_persist::ask::blobs::{may_serve, MayServe};
+    use ciris_persist::ask::produce::content_row;
+    use ciris_persist::engine::BackendDispatch;
+    use ciris_persist::federation::erasable;
+    use ciris_persist::ingest::{
+        canonical_trace_blob, trace_anchor::admit_trace_row, trace_row_payload, SealedTrace,
+        TRACE_FAMILY_ID, TRACE_ROW_TYPE,
+    };
+    let a = person(0xD1, dsn).await;
+    let b = person(0xD2, "sqlite::memory:").await;
+    let agent = person_typed(0xD3, "sqlite::memory:", "agent").await;
+    let e = &a.engine;
+    // It holds no device key of anyone, so B's withdrawals below read as any
+    // holder's, and what they may delete is deleted.
+    e.set_local_device_keys(Default::default())
+        .await
+        .expect("keys told");
+    let (group, head) = room_of(e, &a, &b, base).await;
+    e.put_edition2_statement(&agent.record, None)
+        .await
+        .expect("agent record");
+    let dir = e.federation_directory();
+    let dir = dir.as_ref();
+    let facts = |at: u64| ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: base + at,
+    };
+
+    // A trace over 16 KiB, sealed by the agent and held whole.
+    let mut trace = trace_of(&format!("t-purpose-{base}"), 1_500_000);
+    trace["components"][0]["data"]["pad"] = serde_json::Value::from("x".repeat(20_000));
+    let body = canonical_trace_blob(&trace).expect("trace blob");
+    let parsed: ciris_persist::schema::CompleteTrace =
+        serde_json::from_slice(&body).expect("a trace");
+    let payload = trace_row_payload(&parsed, &body, &agent.pen.iss).expect("trace payload");
+    let d = ciris_persist::federation::edition2::emit::draft_row(
+        &agent.pen.kid,
+        &agent.pen.iss,
+        &agent.pen.iss,
+        TRACE_ROW_TYPE,
+        TRACE_FAMILY_ID,
+        &payload,
+    )
+    .expect("trace draft");
+    let sealed = SealedTrace {
+        statement: sign(&agent, &d).await,
+        trace_blob: body.clone(),
+    };
+    match e.backend() {
+        BackendDispatch::Sqlite(s) => admit_trace_row(s.as_ref(), &sealed).await,
+        BackendDispatch::Postgres(s) => admit_trace_row(s.as_ref(), &sealed).await,
+    }
+    .expect("trace row admitted");
+
+    // A message whose words are over 16 KiB, kept beside its row.
+    let words = Value::Map(vec![(
+        Value::Text("text".into()),
+        Value::Text("w".repeat(20_000)),
+    )]);
+    let m = content_row(&a.pen, "chat:message:v1", &words, &facts(100)).expect("message");
+    let st = erasable::with_disclosures(&sign(&a, &m.draft).await, &m.disclosures.disclosures)
+        .expect("presented");
+    e.put_edition2_statement(&st, None).await.expect("message");
+    let kept = m.disclosures.disclosures[0].clone();
+
+    // And a true file.
+    let file = format!("a true file {base} ").into_bytes().repeat(2_000);
+
+    for (n, (what, bytes, true_file)) in (0u64..).zip([
+        ("a trace", body, false),
+        ("a message's words", kept, false),
+        ("a file", file, true),
+    ]) {
+        let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+        let size = bytes.len() as u64;
+        let row = |by: &Person, at: u64| {
+            let d = file_row(
+                &by.pen,
+                FileAddress::Digest(&format!("sha256:{}", hex::encode(sha))),
+                size,
+                None,
+                &FileBody::Public {
+                    format: "text/plain",
+                    name: "f.txt",
+                    codec: None,
+                },
+                &facts(at),
+            )
+            .unwrap()
+            .draft;
+            (by.engine.clone(), d)
+        };
+        let (signer, d) = row(&b, 200 + n);
+        let st = signer.sign_draft(&d).await.expect("sign");
+        let id = RowId::of_statement(&st).unwrap();
+        e.put_edition2_statement(&st, None).await.expect("b's row");
+        if true_file {
+            e.put_file_bytes(&id, &bytes).await.expect("kept");
+        }
+        assert!(
+            e.file_bytes(&sha).await.unwrap().is_some(),
+            "{what}: the bytes are held at the digest"
+        );
+        let here = own_receipt(
+            dir,
+            &a.pen,
+            &id,
+            CustodyState::Here,
+            RoomVoice::Public,
+            base + 300 + n,
+        )
+        .await
+        .unwrap();
+        let here = sign(&a, &here).await;
+        e.put_edition2_statement(&here, None).await.expect("here");
+        let to_b = link(&b.pen.iss, size);
+        let word = may_offer_blob(dir, &a.pen.iss, &b.pen.iss, &sha, &to_b, true)
+            .await
+            .unwrap()
+            .word();
+        let serve = may_serve(dir, &b.pen.iss, &id, &sha).await.unwrap();
+        println!("{what}: offer {word}, serve {serve:?}");
+        assert_eq!(
+            word == "go",
+            true_file,
+            "{what}: the offer gate says {word}"
+        );
+        assert_eq!(
+            matches!(serve, MayServe::Yes),
+            true_file,
+            "{what}: the serve gate says {serve:?}"
+        );
+        // B takes its row back. Only what came for that row goes with it.
+        let wd = content_withdraw(
+            &b.pen,
+            &Retraction {
+                target_statement: &st,
+                head: &head,
+                voice: RoomVoice::Public,
+                asserted_at_ms: base + 400 + n,
+            },
+        )
+        .unwrap();
+        e.put_edition2_statement(&sign(&b, &wd).await, None)
+            .await
+            .expect("withdrawn");
+        assert_eq!(
+            e.file_bytes(&sha).await.unwrap().is_none(),
+            true_file,
+            "{what}: the withdrawal of a row that only named the bytes"
+        );
+    }
+}
+
+#[cfg(feature = "test-anchor")]
+#[test]
+fn bytes_held_for_another_purpose_are_no_file_sqlite() {
+    on_a_big_stack(|| async {
+        run_purpose("sqlite::memory:", fresh_base()).await;
+    });
+}
+
+#[cfg(feature = "test-anchor")]
+#[test]
+fn bytes_held_for_another_purpose_are_no_file_postgres() {
+    on_a_big_stack(|| async {
+        let Some((dsn, base, name)) = fresh_pg().await else {
+            eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        run_purpose(&dsn, fresh_base()).await;
+        drop_pg(&base, &name).await;
+    });
+}
+
 // ── one blob in two rooms: a receipt follows the row at its own placement ──
 
 /// v63.4.0 -- one blob named by a file row in each of two rooms. A receipt

@@ -1198,6 +1198,18 @@ where
             {
                 store().await?;
             }
+            // v63.5.0 (CC 3.1.3.3): the body came under this row, so a file row
+            // that names its digest gives nobody the bytes.
+            if let Some(row) = crate::federation::edition2::names::RowId::of_statement(statement) {
+                match backend.note_blob_received(&digest, &row).await {
+                    Ok(()) | Err(crate::federation::Error::Unsupported { .. }) => {}
+                    Err(e) => {
+                        return Err(IngestError::Store(StoreError::Backend(format!(
+                            "trace door: {e}"
+                        ))))
+                    }
+                }
+            }
             return Ok((iss, matches!(kept, StatementOutcome::Pending { .. })));
         }
         Ok(StatementOutcome::Dropped { .. }) => trace_statement_refused(
@@ -1885,6 +1897,16 @@ pub fn scrubbed_trace_blob(
             ));
         }
     }
+    // v63.5.0 (CC 3.1.5): below `full_traces` a shared trace carries no plain
+    // digest of written text. It is refused, never rewritten, and stays local.
+    if level != TraceLevel::FullTraces {
+        if let Some(at) = written_digests::plain_digest_of_written_text(trace) {
+            return Err(trace_statement_refused(
+                written_digests::TRACE_PLAIN_DIGEST,
+                format!("the trace carries a plain digest of written text at {at}"),
+            ));
+        }
+    }
     let mut content = obj.clone();
     for member in TRACE_SIGNATURE_MEMBERS {
         content.remove(member);
@@ -2140,3 +2162,5 @@ fn with_statement_signers(mut env: BatchEnvelope, signers: &[Option<String>]) ->
 /// door. Never in a production build; re-exported from `prelude`.
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod trace_anchor;
+
+pub mod written_digests;

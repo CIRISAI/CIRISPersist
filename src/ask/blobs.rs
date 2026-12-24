@@ -813,6 +813,10 @@ where
     if crate::ask::takedown::withheld(dir, sha256).await?.is_some() {
         return Ok(MayServe::No);
     }
+    // v63.5.0 (CC 3.1.3.3) — bytes that are here for no file are no file's.
+    if held_for_no_file(dir, sha256).await? {
+        return Ok(MayServe::No);
+    }
     // v63.0.0 -- a file-tree manifest row is public (`federation`, checked
     // where it is presented as a file) and held: any peer may be served it,
     // held and not withdrawn, as the checks above found. Whether the bytes are
@@ -1001,6 +1005,19 @@ where
     if chunk_plane || named_by_a_kept_row(dir, row, sha, node).await? {
         return Ok(false);
     }
+    // v63.5.0 — what may be OFFERED and what is KEPT are two questions. The words
+    // of a message are offered under no file row, and a file row's withdrawal
+    // does not take them either: the row they came under keeps them, until it is
+    // withdrawn itself.
+    for other in received_under(dir, sha).await? {
+        if other != *row
+            && file_row_of(dir, &other).await?.is_none()
+            && !dir.edition2_voices(&other).await?.is_empty()
+            && cutting_withdrawal(dir, &other, node).await?.is_none()
+        {
+            return Ok(false);
+        }
+    }
     Ok(dir.delete_blob(sha).await?)
 }
 
@@ -1144,23 +1161,7 @@ where
             None => {}
         }
     }
-    let want = at;
-    for id in rows::rows_at_address(dir, crate::ingest::TRACE_FAMILY_ID, &want).await? {
-        for st in dir.edition2_voices(&id).await? {
-            let names = crate::federation::edition2::liveness::statement_parts(&st)
-                .and_then(|(_, p)| {
-                    p.get_text("manifest")
-                        .and_then(|m| m.get_text("content_hash"))
-                        .and_then(Value::as_text)
-                        .map(|h| h == want)
-                })
-                .unwrap_or(false);
-            if names {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
+    named_by_a_trace_row(dir, sha).await
 }
 
 // ── no blob without a receipt (Kernel 0.6.6 `blob`) ──────────────────
@@ -1772,6 +1773,109 @@ impl BlobRows {
     }
 }
 
+/// The rows the held blob `sha256` came under ([`keep`] and the other doors
+/// where bytes land record them); none for a directory that keeps no record.
+async fn received_under<D>(dir: &D, sha256: &[u8; 32]) -> Result<Vec<Id>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match dir.blob_received_under(sha256).await {
+        Ok(r) => Ok(r),
+        Err(crate::federation::Error::Unsupported { .. }) => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// v63.5.0 (CC 3.1.5, "Who erases a trace") — **drop the bodies of an agent's
+/// traces**: the blob each held trace row stating `agent_id_hash` names, less one
+/// that also came for a file. The signed rows stay, and name bytes this node no
+/// longer has. Idempotent: it goes by the rows. The bodies dropped.
+///
+/// # Errors
+/// Read and delete failures; what was dropped before one stays dropped.
+pub(crate) async fn drop_trace_bodies_of<D>(
+    dir: &D,
+    agent_id_hash: &str,
+) -> Result<usize, BlobPlaneError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let mut dropped = 0;
+    for id in rows::rows_by_family(dir, crate::ingest::TRACE_FAMILY_ID).await? {
+        let mut body = None;
+        for st in dir.edition2_voices(&id).await? {
+            let Some((_, p)) = crate::federation::edition2::liveness::statement_parts(&st) else {
+                continue;
+            };
+            if p.get_text("agent_id_hash").and_then(Value::as_text) != Some(agent_id_hash) {
+                continue;
+            }
+            body = p
+                .get_text("manifest")
+                .and_then(|m| m.get_text("content_hash"))
+                .and_then(Value::as_text)
+                .and_then(|h| h.strip_prefix("sha256:"))
+                .and_then(|h| hex::decode(h).ok())
+                .and_then(|h| <[u8; 32]>::try_from(h).ok());
+        }
+        let Some(sha) = body else { continue };
+        let mut for_a_file = false;
+        for row in received_under(dir, &sha).await? {
+            for_a_file |= file_row_of(dir, &row).await?.is_some();
+        }
+        if !for_a_file && dir.has_blob(&sha).await? && dir.delete_blob(&sha).await? {
+            dropped += 1;
+        }
+    }
+    Ok(dropped)
+}
+
+/// v63.5.0 — does a held trace row name `sha256` as its body? For a body held
+/// before its row was recorded with it.
+async fn named_by_a_trace_row<D>(dir: &D, sha256: &[u8; 32]) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let want = format!("sha256:{}", hex::encode(sha256));
+    for id in rows::rows_at_address(dir, crate::ingest::TRACE_FAMILY_ID, &want).await? {
+        for st in dir.edition2_voices(&id).await? {
+            let names = crate::federation::edition2::liveness::statement_parts(&st)
+                .and_then(|(_, p)| {
+                    p.get_text("manifest")
+                        .and_then(|m| m.get_text("content_hash"))
+                        .and_then(Value::as_text)
+                        .map(|h| h == want)
+                })
+                .unwrap_or(false);
+            if names {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// v63.5.0 (CC 3.1.3.3: a node offers bytes under a row "only where it received
+/// them under a row whose audience contains that row's audience") — are the
+/// held bytes `sha256` here for no file at all? A trace's body and a message's
+/// disclosures stand on the same plane, at digests other rows state in public:
+/// a file row that names one gives nobody the bytes.
+async fn held_for_no_file<D>(dir: &D, sha256: &[u8; 32]) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let received = received_under(dir, sha256).await?;
+    if received.is_empty() {
+        return named_by_a_trace_row(dir, sha256).await;
+    }
+    for row in &received {
+        if file_row_of(dir, row).await?.is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// **May this node (`me`) offer or serve the blob `sha256` to `peer`?** The
 /// Kernel's `blob::may_offer`, answered unchanged: `Verdict::word()` is its
 /// token (`go`, `own_receipt_pending`, `bytes_in_row`, `bytes_not_held`,
@@ -1820,17 +1924,13 @@ where
     // recorded row no longer presented (withdrawn, dropped) is no entry; a
     // blob with a record and no such row left is offered for nothing. A blob
     // with no record is read over every held row naming it.
-    let received = match dir.blob_received_under(sha256).await {
-        Ok(r) => r,
-        Err(crate::federation::Error::Unsupported { .. }) => Vec::new(),
-        Err(e) => return Err(e.into()),
-    };
+    let received = received_under(dir, sha256).await?;
     let entries: Vec<&PRow> = files
         .iter()
         .copied()
         .filter(|f| received.contains(&f.id))
         .collect();
-    let held_under = if received.is_empty() {
+    let held_under = if received.is_empty() && !named_by_a_trace_row(dir, sha256).await? {
         kblob::HeldUnder::PreRecord
     } else {
         kblob::HeldUnder::Recorded(&entries)

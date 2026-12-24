@@ -735,14 +735,12 @@ where
     //    whether the subject is a person.
     // v62.8.0: found by the `sub` index, so a row no statement of which is
     // proven is no voice and is left out (never a wait).
-    let own_ids = rows::drop_unproven(
-        dir,
-        rows::rows_about_in_family(dir, &family_id(OWNERSHIP), subject).await?,
-    )
-    .await?;
+    let (own_ids, in_rooms) = crate::ask::audience::bindings_outside_rooms(dir, subject).await?;
+    let own_ids = rows::drop_unproven(dir, own_ids).await?;
     let mut ids1: BTreeSet<RowId> = own_ids.iter().copied().collect();
     ids1.extend(at.copied());
-    let left1 = seats::owner_bindings_left_out(dir, &subject_key, &own_ids).await?;
+    let mut left1 = seats::owner_bindings_left_out(dir, &subject_key, &own_ids).await?;
+    left1.extend(in_rooms);
     ids1.retain(|i| !left1.contains(i));
     let p1 = seats::presented_over_leaving_out(
         dir,
@@ -978,12 +976,10 @@ where
     let node_key: Key = node.to_owned();
 
     // 1. The node's owner, from the ownership rows and the node's key lane.
-    let own_ids = rows::drop_unproven(
-        dir,
-        rows::rows_about_in_family(dir, &family_id(OWNERSHIP), node).await?,
-    )
-    .await?;
-    let left1 = seats::owner_bindings_left_out(dir, &node_key, &own_ids).await?;
+    let (own_ids, in_rooms) = crate::ask::audience::bindings_outside_rooms(dir, node).await?;
+    let own_ids = rows::drop_unproven(dir, own_ids).await?;
+    let mut left1 = seats::owner_bindings_left_out(dir, &node_key, &own_ids).await?;
+    left1.extend(in_rooms);
     let own_ids: Vec<RowId> = own_ids.into_iter().filter(|i| !left1.contains(i)).collect();
     let p1 = seats::presented_over_leaving_out(
         dir,

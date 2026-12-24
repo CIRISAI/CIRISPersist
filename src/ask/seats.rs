@@ -5548,6 +5548,17 @@ where
     // a row asked for by id waits for its author (the lane's own find of it
     // is left out by `leave_out_unauthored`). So this is not
     // `rows::drop_unproven`, which drops both.
+    //
+    // v63.5.0 — a room key's binding is the node's place in ONE room and no
+    // rival of the person's own: read together they are two owners, so none.
+    // Set aside HERE, so that no caller can forget it; a reading of one room
+    // says so by giving `left_out` itself.
+    let outside: Vec<RowId> = if left_out.is_none() {
+        crate::ask::audience::outside_rooms(dir, bindings).await?
+    } else {
+        bindings.to_vec()
+    };
+    let bindings: &[RowId] = &outside;
     let mut bindings_proven: Vec<RowId> = Vec::with_capacity(bindings.len());
     // 63.1.0: the keys that signed a binding are read too, so a signer's own
     // end of its key (a key revocation it signed, which no binding names) is

@@ -1789,6 +1789,50 @@ where
     Ok((out, waiting))
 }
 
+/// **The held owner bindings of `key` outside any room**, with those by a room
+/// key apart, for a reading that presents them itself. A reading through
+/// [`crate::ask::seats::owner_reading`] needs no call: it sets them aside.
+///
+/// # Errors
+/// Read failures.
+pub(crate) async fn bindings_outside_rooms<D>(
+    dir: &D,
+    key: &str,
+) -> Result<(Vec<RowId>, BTreeSet<RowId>), crate::ask::seats::AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let all = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), key).await?;
+    let kept = outside_rooms(dir, &all).await?;
+    let in_rooms = all.into_iter().filter(|i| !kept.contains(i)).collect();
+    Ok((kept, in_rooms))
+}
+
+/// [`not_by_room_keys`], for the seat lane.
+///
+/// # Errors
+/// Read failures.
+pub(crate) async fn outside_rooms<D>(
+    dir: &D,
+    ids: &[RowId],
+) -> Result<Vec<RowId>, crate::ask::seats::AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::ask::seats::AskError;
+    not_by_room_keys(dir, ids).await.map_err(|e| match e {
+        AudienceError::Gather(e) => AskError::Gather(e),
+        AudienceError::Waiting { lacks } => AskError::Waiting {
+            lacks,
+            not_presentable: Vec::new(),
+        },
+        AudienceError::Seats(e) => *e,
+        _ => AskError::Undecided {
+            what: "whether a binding is by a room key",
+        },
+    })
+}
+
 /// The owner bindings among `ids` NOT authored by a room key. A room key's
 /// in-room binding of a node (a member's device owning it inside one room) is
 /// another axis than the node's owner: counted with the owner's bindings, a

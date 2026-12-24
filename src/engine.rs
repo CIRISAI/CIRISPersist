@@ -1972,6 +1972,20 @@ impl Engine {
         // door then cites them. Rows another producer signed are refused with
         // reason until that producer states theirs.
         if let Ok(_signer) = self.composite_signer("dsar_erasure") {}
+        // v63.5.0 — the bodies first: a call cut short after them is made again
+        // and finds the tables still to clear.
+        let bodies = match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::blobs::drop_trace_bodies_of(b.as_ref(), agent_id_hash).await
+            }
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::blobs::drop_trace_bodies_of(b.as_ref(), agent_id_hash).await
+            }
+        }
+        .map_err(|e| crate::store::Error::Backend(format!("erasing trace bodies: {e}")))?;
+        tracing::info!(bodies, "an agent's trace bodies erased");
         match &self.backend {
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => b.delete_traces_for_agent_id_hash(agent_id_hash).await,

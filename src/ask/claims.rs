@@ -1436,10 +1436,9 @@ where
         // Each party's owner bindings: its owner, and its announcement (the
         // binding at `cohort_scope: federation`). Found by the `sub` index,
         // so an unproven one is dropped.
-        let found = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), k)
-            .await?
-            .into_iter()
-            .filter(|i| !stalled.contains(i));
+        let (found, in_rooms) = crate::ask::audience::bindings_outside_rooms(dir, k).await?;
+        left_out.extend(in_rooms);
+        let found = found.into_iter().filter(|i| !stalled.contains(i));
         let found = rows::drop_unproven(dir, found).await?;
         // v62.8.0: a binding of `k` holding none of k's voice is left out
         // where another binding of `k` concludes (the owner reading's rule).

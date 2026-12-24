@@ -154,7 +154,7 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 3.3.6.2	CLM-transit-kex-binding	CIRISPersist	src/federation/self_at_login.rs#SignedTransportDestination::rooted_transit_kex_pair	ciris-persist@63.5.0	88fed6e178e69f97b773de9b68c2bccb19c8cedef17d9cec8c2c3536b86a0919
 3.3.6.2	CLM-transit-kex-binding	CIRISPersist	src/federation/self_at_login.rs#transit_kex_pair_from_envelope	ciris-persist@63.5.0	a2d40a5948285ccbbc0e067323e36638dc086de0f141cb22ebf7838d02247e1c
 3.3.6.2	CLM-transit-kex-binding	CIRISPersist	src/federation/edition2/occurrence.rs#check_xwing_in_row	ciris-persist@63.5.0	8a693e610842664b8ebfb82dde7249bc8017f943730a6524000c6276f67b67f8
-4.5.3	CLM-erasure-subject-route	CIRISPersist	src/engine.rs#delete_traces_for_agent_id_hash	ciris-persist@63.5.0	94d1c02dea1f3042e0114805f97417cae423f13ef2f65160e7b61b433a246cf1
+4.5.3	CLM-erasure-subject-route	CIRISPersist	src/engine.rs#delete_traces_for_agent_id_hash	ciris-persist@63.5.0	fbadf4f799ecbaf7bc143494813b7fa77de6c7537e292521203cab5a05ae71fc
 4.5.3	CLM-erasure-subject-route	CIRISPersist	src/federation/hard_case.rs#trace_erasure_event	ciris-persist@63.5.0	71e1977a52f97d4429938438cffe19e5bd539ba3b8c4ba2079dbf8cbe084322f
 3.1.7	CLM-polarity-admission	CIRISPersist	src/federation/namespace/registry.rs#family_polarity_class	ciris-persist@63.5.0	251094681b6d0a97f61362bbbebce063db8ad64f2d98d1f423c1da7636fc9137
 3.1.7	CLM-polarity-admission	CIRISPersist	src/federation/namespace/registry.rs#PolarityClass::admits	ciris-persist@63.5.0	c0a8aa16da9ddfdb8598a9022312c5da2af35f1c4649036662fe89060689c3c1
