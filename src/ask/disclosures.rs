@@ -85,6 +85,10 @@ pub enum DisclosureError {
     /// until it can.
     #[error("disclosures: the node's person is not readable: {0}")]
     Person(String),
+    /// The row's disclosure set is being kept at this moment and was not kept
+    /// in time: a wait, never "there is none". Ask again.
+    #[error("disclosures: the row's set is still arriving here; ask again")]
+    Arriving,
 }
 
 /// Test hook: the next `n` calls of [`cut_if_withdrawn`] fail.
@@ -551,6 +555,15 @@ where
         return Ok(None);
     };
     presented_to(dir, peer, row, bare).await.map(Some)
+}
+
+/// Whether `statement` commits to a disclosure set that travels beside it (a
+/// blind digest, and not a `self` / `family` row's).
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) fn commits_to_a_set(statement: &[u8]) -> bool {
+    crate::federation::edition2::liveness::statement_parts(statement).is_some_and(|(_, payload)| {
+        !erasable::digests(&payload).is_empty() && !sealed_scope(&scope_of(&payload))
+    })
 }
 
 /// `bare` (one held statement of `row`) as `peer` is sent it: with the row's

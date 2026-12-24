@@ -9,7 +9,8 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 **Summary.** A person who has stated an age under 18 is not announced to the
 network (CIRISPersist#1368). A stolen key's acts after the stated moment fall wherever
-they were received first. The Kernel pin moves to 0.10.1.
+they were received first. A chat message no longer travels without its text
+because it was asked for too early. The Kernel pin moves to 0.10.1.
 
 What a host acts on:
 - **Expect `minor_owner_binding_at_federation`** (`MalformedRow`) from
@@ -18,6 +19,10 @@ What a host acts on:
   it in the owner's own session only, and log it nowhere another person reads.
 - **Ask `Engine::minor_announcements`** at start-up and after the owner states
   an age, and have the owner's key withdraw each `ToWithdraw`.
+- **Treat `DisclosureError::Arriving` as "ask again"** (a new variant), never
+  as "not held".
+- **A score names its consent**: a `capacity:*` row without a grant in
+  `refs.also.cites` is refused at the door.
 
 ### Added
 
@@ -67,6 +72,18 @@ What a host acts on:
   good. No producer in Persist signs such a revocation by itself.
   **Limit** (CIRISKernel#160): a revoked key's voice in a count that this node
   took up before it held the revocation still counts here.
+- **A disclosure set that is being kept is waited for** (CC 2.6.1.10; found by
+  Edge). A statement is held first and its set (a message's text) kept after it.
+  A peer that asked in between was sent the statement bare, or with part of its
+  set, and passed it on so: the text then came minutes later, with the late
+  reader. `Engine::statement_for_peer`, `statement_for_peer_by_statement` and
+  `fetch_disclosures` now wait for a set this node is keeping, at most ten
+  seconds, then answer `DisclosureError::Arriving`; `disclosures_wanted_since`
+  leaves such a row out of the page. A row whose signer this node cannot prove
+  yet is still carried without its set. This holds between the views of one
+  `Engine`, not between two opened on one store. **Limit** (CIRISPersist#1374): a node that stops
+  between the two holds the row without its set, and gets it from a peer that
+  has it; an author whose message no peer has yet loses the text.
 - The row loader knows when each voice of a row was first held
   (`FederationDirectory::edition2_first_held_each`). It knew it only for a row
   of one voice.

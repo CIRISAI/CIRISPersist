@@ -31,6 +31,8 @@ pub mod accord_root;
 pub mod addressed;
 pub mod admit;
 pub mod age_guard;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) mod arriving;
 pub mod audience;
 pub(crate) mod authority;
 #[cfg(all(test, feature = "sqlite"))]

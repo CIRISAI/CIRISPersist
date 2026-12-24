@@ -902,6 +902,8 @@ fn from_disclosure_error(e: crate::ask::disclosures::DisclosureError) -> BlobPla
         De::AtRest(s) | De::Person(s) => {
             BlobPlaneError::Directory(crate::federation::Error::InvalidArgument(s))
         }
+        // A wait on work of this node, on no row: ask again.
+        De::Arriving => BlobPlaneError::Waiting { lacks: Vec::new() },
     }
 }
 
