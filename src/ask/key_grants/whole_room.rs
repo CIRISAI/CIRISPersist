@@ -105,6 +105,11 @@ pub struct RoomGrants {
     /// grant is written yet (so for somebody alone in a room), and where the
     /// voice has a newer mint that was not asked about.
     pub mint_next: bool,
+    /// The highest epoch of this room any held grant row of the signer's voice
+    /// names, concluded or not. The next mint's number is above it, and above
+    /// every one the key store holds: a store put back from an older copy may
+    /// know less than the rows do.
+    pub newest_by_rows: Option<u64>,
     /// The mints with somebody to give them to, or that wait, in the order
     /// asked. A mint that is not here has nobody to be given to now.
     pub mints: Vec<MintToGrant>,
@@ -151,7 +156,8 @@ where
     // Each minter's newest epoch, read as `mint_is_open` reads it: from every
     // row it signed, concluded or not.
     let mut newest: BTreeMap<&Key, u64> = BTreeMap::new();
-    for minter in held.iter().map(|m| &m.0).collect::<BTreeSet<_>>() {
+    let minters = held.iter().map(|m| &m.0).chain([signer.voice]);
+    for minter in minters.collect::<BTreeSet<_>>() {
         for id in dir
             .edition2_rows_authored_in_family(family, minter)
             .await
@@ -212,6 +218,7 @@ where
         signer_seated: me.is_some(),
         signer_roster_heads: me.map(|w| w.roster_heads.clone()).unwrap_or_default(),
         mint_next: false,
+        newest_by_rows: newest.get(signer.voice).copied(),
         mints: Vec::new(),
     };
     if out.signer_seated {

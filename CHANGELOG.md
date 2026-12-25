@@ -5,7 +5,7 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [63.6.0] - unreleased
+## [63.6.0] - 2026-12-25
 
 **Summary.** A room of five or more is answered in a fraction of the time
 (CIRISServer#1121), and one call says which epoch keys a device may give to whom.
@@ -36,7 +36,8 @@ What a host acts on:
   that cannot be decided is marked and does not fail the others.
   `RoomGrants::mint_next` says when to make the next mint before sealing anything:
   the newest one does not cover a removal, or its grants are written and none
-  concludes.
+  concludes. `RoomGrants::newest_by_rows` is the highest epoch the voice's own
+  rows name: the next mint's number lies above it.
 - **`ask::moderation::open_reports`** (CC 4.5.13; CIRISServer#1035): the reports
   the members of a room can still answer, with the instant each closes on this
   node. With `moderation_ballot`, `members_window_step` and `members_vote` the

@@ -24,6 +24,8 @@ pub async fn as_one_by_one(
     let all = ask().await.unwrap_or_else(|e| panic!("{when}: {e}"));
     assert_eq!(ask().await.expect("again"), all, "{when}: asked again");
     assert!(all.signer_seated, "{when}: the signer has a seat");
+    let written = epochs_written(dir, group, &voice).await;
+    assert_eq!(all.newest_by_rows, written.last().copied(), "{when}");
     for (minter, epoch) in held {
         let one = grantable(dir, group, minter, *epoch).await;
         let one = one.unwrap_or_else(|e| panic!("{when}: {minter} {epoch}: {e}"));
