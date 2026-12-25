@@ -43,6 +43,9 @@ pub const MEMBERSHIP_REPLY_CONFLICT: &str = "membership_reply_conflict";
 /// is withdrawn by its key, and no decline stands. Terminal.
 pub const MEMBERSHIP_ACCEPTANCE_WITHDRAWN: &str = "membership_acceptance_withdrawn";
 
+/// The Kernel's token (0.12): the proposal states no valid end.
+pub const MEMBERSHIP_PROPOSAL_EXPIRY_INVALID: &str = "membership_proposal_expiry_invalid";
+
 const PROPOSAL: &str = "membership:proposal:v1";
 const ACCEPTANCE: &str = "membership:acceptance:v1";
 const DECLINE: &str = "membership:decline:v1";
@@ -75,6 +78,20 @@ pub enum ProposalState {
     Withdrawn,
     /// The proposal's `expires_at` passed (and no reply stands).
     Expired,
+    /// v63.6.0 (CC 3.1.3.2): the proposal states no valid end: none, one not
+    /// after its `asserted_at`, or one more than 30 days later. Nothing rests on
+    /// it, whoever answered: send a new one.
+    Invalid,
+}
+
+/// Does a proposal state a valid end (CC 3.1.3.2: "after its `asserted_at` and at
+/// most 30 days later")? The Kernel's bound (`seat::PROPOSAL_MAX_DAYS`).
+#[must_use]
+pub fn proposal_end_is_valid(asserted_at_ms: u64, expires_at_ms: Option<u64>) -> bool {
+    let most = u64::try_from(crate::present::k5::seat::PROPOSAL_MAX_DAYS).unwrap_or(0) * 86_400_000;
+    expires_at_ms
+        .and_then(|e| e.checked_sub(asserted_at_ms))
+        .is_some_and(|d| d > 0 && d <= most)
 }
 
 /// A proposal's reading: its state and the rows it rests on.
@@ -325,12 +342,16 @@ where
     // The cheap reads first: the payload's `expires_at`, then the one index
     // read of the rows answering. The invitee's keys are read only for a row
     // that answers.
-    let expired = p
+    let ends = p
         .payload
         .as_ref()
         .and_then(|x| x.get_text("expires_at"))
-        .and_then(ciris_verify_core::cde::Value::as_u64)
-        .is_some_and(|e| e < now_ms);
+        .and_then(ciris_verify_core::cde::Value::as_u64);
+    if !proposal_end_is_valid(u64::try_from(p.asserted_at_ms).unwrap_or(0), ends) {
+        out.state = ProposalState::Invalid;
+        return Ok(out);
+    }
+    let expired = ends.is_some_and(|e| e < now_ms);
     let mut replies: Vec<(RowId, PRow, &'static str)> = Vec::new();
     for id in rows::rows_naming_role(dir, proposal, "answers").await? {
         let r = match rows::load_row(dir, &id).await {
@@ -434,6 +455,7 @@ where
     let rule = match r.state {
         ProposalState::Declined => MEMBERSHIP_DECLINED,
         ProposalState::Contested => MEMBERSHIP_REPLY_CONFLICT,
+        ProposalState::Invalid => MEMBERSHIP_PROPOSAL_EXPIRY_INVALID,
         _ => {
             if r.waiting.is_empty() {
                 return Ok(());

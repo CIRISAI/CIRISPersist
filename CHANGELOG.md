@@ -5,6 +5,77 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.6.0] - unreleased
+
+**Summary.** A room of five or more is answered in a fraction of the time
+(CIRISServer#1121), and one call says which epoch keys a device may give to whom.
+The members of a private room can vote on a report, end to end. The confirmation
+or the end of a halt can be drafted. The pin moves to Kernel 0.12.1; CIRISVerify
+stays at 27.0.0. No migration.
+
+What a host acts on:
+- **Ask `ask::key_grants::grantable_all` once per room and pass**, instead of
+  `unreached` or `grantable` mint by mint.
+- **A key grant names a head at which its recipient AND its minter are members**
+  (`GrantRecipient::head`). A cite seats nobody: where two people were let in at
+  once the room has two heads, and a grant naming the other one concludes
+  nothing (`key_grant_recipient_not_seat`). `head: None`: send none yet.
+- **An invitation states an end after its `asserted_at` and at most 30 days
+  later.** `propose_member` refuses another (`membership_proposal_expiry_invalid`),
+  and one already held seats nobody: `ProposalState::Invalid`, a new variant.
+- **A community is founded with every declared duty held** by a founder who
+  signs: `found_room` refuses `founding_duty_unheld`.
+
+### Added
+
+- **`ask::key_grants::grantable_all`** (CIRISServer#1121; CC 4.4.3.16): for every
+  mint a device holds, the keys it may be granted to now, by the rule of
+  `grantable`, each with its `kem_xwing_pubkey`, the head to name and the rows to
+  cite; for another voice's mint the grant a forward cites. A mint that cannot be
+  decided is marked and does not fail the others.
+- **`ask::moderation::open_reports`** (CC 4.5.13; CIRISServer#1035): the reports
+  the members of a room can still answer, with the instant each closes on this
+  node. With `moderation_ballot`, `members_window_step` and `members_vote` the
+  vote runs from the report to the item's withholding, the same on every member's
+  store whatever order the rows came in.
+- **`federation::edition2::halt::lifecycle_draft`** (CIRISPersist#1377; CC
+  4.2.1.3): the confirmation or the end of a halt for one holder to sign; the
+  others sign `further_voice` over the first one's statement.
+- **Counters** `sets_concluded` and `sets_concluded_shared`: how often a set of
+  rows was concluded in full, and how often a kept conclusion answered.
+
+### Changed
+
+- **Readings of a room cost what its rows cost** (CIRISServer#1121). Every
+  question about a room concluded its rows again, seven times for one question,
+  and worked out its whole list of removals, which hardly anybody reads. A
+  conclusion, and the answers read from it, are now kept for exactly the rows they
+  were made over: any row, voice or presented fact that changes gives another
+  set, so nothing goes stale. Kept in memory only, and bounded. The Kernel no
+  longer reads the persons behind the same keys again for every counted change.
+  In a room of six, in a debug build, `where does this node stand` falls from
+  1,610 ms to about 30, and asking for every mint whom it may go to from 36 s to
+  1 to 2 s after a change, and to 50 ms where nothing changed (sqlite; about 200
+  on postgres).
+- **Pin:** Kernel 0.12.1. From the Kernel:
+  - a person's binding of a key and a room key's in-room binding of it are read
+    apart: neither replaces the other;
+  - an invitation without a valid end is invalid for good;
+  - a community whose founding record leaves a declared duty unheld seats nobody;
+  - removing a person from a family takes two voices besides theirs;
+  - a members' lift of a takedown on an immediate basis concludes nothing;
+  - a contested members' vote leaves the report as it is;
+  - bytes are held for a file only where they came under a file row.
+  **Limits:** an agent in a family (CC 4.5.13: any member removes its key alone)
+  needs the Constitution's act table of rc24, which comes with the next release;
+  until then such an act concludes nothing, as before. A private group that loses
+  its last moderator cannot elect another yet.
+
+### Fixed
+
+- **A granted key that a room key also binds keeps its grant**: tested now, for
+  its builds signed before and after.
+
 ## [63.5.0] - 2026-12-24
 
 **Summary.** A person who has stated an age under 18 is not announced to the
@@ -30,8 +101,9 @@ What a host acts on:
 - **Move CIRISVerify to 27.0.0 in the same step**: one build holds one Verify.
   A statement by a key that no held row links to its `iss` now WAITS for the
   row that links them, where it was refused as `kid_not_of_iss`.
-- **The first start proves every held statement once more**, since the reader of
-  the proofs is a new one. It costs time once, on a large store.
+- **Every held statement is proved once more, when it is first read** after the
+  update, since the reader of the proofs is a new one; then the proof is kept.
+  It costs time once, on a large store.
 
 ### Added
 

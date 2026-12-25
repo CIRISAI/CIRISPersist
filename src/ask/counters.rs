@@ -23,6 +23,10 @@ pub(crate) static CONTEXTS_BUILT: AtomicU64 = AtomicU64::new(0);
 pub(crate) static CONTEXTS_SHARED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static STANDINGS_READ: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SEAT_GATHERS: AtomicU64 = AtomicU64::new(0);
+/// v63.6.0 (CIRISServer#1121) — sets of rows concluded in full, and those
+/// answered from a conclusion kept for the same rows.
+pub(crate) static SETS_CONCLUDED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SETS_CONCLUDED_SHARED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCAN_ROWS_VISITED: AtomicU64 = AtomicU64::new(0);
 /// v62.8.0 — occurrence verdicts walked (not answered from the kept state).
 pub(crate) static OCCURRENCE_VERDICTS: AtomicU64 = AtomicU64::new(0);
@@ -158,6 +162,10 @@ pub struct Counters {
     /// reading). Each asks for a scan; with a shared scan it is in-memory
     /// work over it plus the rows it loads.
     pub seat_gathers: u64,
+    /// Sets of rows concluded in full (the Kernel's seven steps).
+    pub sets_concluded: u64,
+    /// Sets answered from a conclusion kept for exactly the same rows.
+    pub sets_concluded_shared: u64,
     /// v62.6.0 — rows the kept scan's lookups (`naming`, `descendants`,
     /// `over`, `of_family`, `key_lane`) looked at, in all. Each looks only at
     /// the rows it needs through the scan's indexes, so over one lookup this
@@ -222,6 +230,8 @@ pub fn counters() -> Counters {
         contexts_shared: get(&CONTEXTS_SHARED),
         standings_read: get(&STANDINGS_READ),
         seat_gathers: get(&SEAT_GATHERS),
+        sets_concluded: get(&SETS_CONCLUDED),
+        sets_concluded_shared: get(&SETS_CONCLUDED_SHARED),
         scan_rows_visited: get(&SCAN_ROWS_VISITED),
         occurrence_verdicts: get(&OCCURRENCE_VERDICTS),
         proofs_run: get(&PROOFS_RUN),

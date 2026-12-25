@@ -1468,10 +1468,15 @@ where
     // rivalled in this room is not live; a reading that waits answers nobody
     // yet.
     let mut found = None;
+    let Some(gid) = crate::ask::seats::group_id32(group) else {
+        return Ok(Vec::new());
+    };
     for ids in candidates {
         let left_out: BTreeSet<RowId> = all.iter().filter(|i| !ids.contains(i)).copied().collect();
         let reading =
-            match crate::ask::seats::owner_reading_leaving_out(dir, node, &ids, left_out).await {
+            match crate::ask::seats::owner_reading_leaving_out(dir, node, &ids, left_out, &gid)
+                .await
+            {
                 Ok(r) => r,
                 Err(
                     e @ (crate::ask::seats::AskError::Directory(_)

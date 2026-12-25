@@ -418,7 +418,7 @@ async fn public_room(store: &Engine, a: &Person) -> (String, RowId) {
         role: Some("founder".into()),
     }];
     let holders: [&str; 1] = [a.pen.iss.as_str()];
-    let duties: [(&str, &[&str]); 1] = [("founding", &holders)];
+    let duties: [(&str, &[&str]); 1] = [("moderate", &holders)];
     let f = found_room(
         &a.pen,
         &Founding {

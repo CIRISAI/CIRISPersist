@@ -112,7 +112,7 @@ async fn body(node_dsn: &str, which: Signer) {
             kind: GroupKind::Community,
             name: "stalled",
             founders: &founders,
-            duty_holders: &[("takedown", td)],
+            duty_holders: &[("moderate", td), ("takedown", td)],
             consensus_protocol: "majority",
             founded_at_ms: 1000,
             nonce: &[9; 32],

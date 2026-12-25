@@ -2202,7 +2202,7 @@ async fn a_commit_names_two_admissions(dsn: &str) {
                 head: &head,
                 role: None,
                 asserted_at_ms: at,
-                expires_at_ms: 4_000_000_000_000,
+                expires_at_ms: at + 7 * 86_400_000,
                 voice: RoomVoice::Public,
             },
         )

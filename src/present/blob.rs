@@ -10,7 +10,7 @@
 //! its scope and room are the ones the audience view reads (`cohort_scope`,
 //! and `community_id` / `family_id` resolved to the room's founding row).
 
-use super::k5::blob::{CustodyRow, FileRow};
+use super::k5::blob::{CustodyRow, DigestKind, FileRow};
 use super::{Id, Key, Ms, PRow};
 use crate::federation::custody_ack::{CustodyState, CUSTODY_ACK_DIMENSION};
 use ciris_verify_core::cde::Value;
@@ -29,6 +29,22 @@ impl FileRow for PRow {
     /// which a takedown cites as its `content_sha256`.
     fn names_digest(&self, d: &BlobDigest) -> bool {
         self.aud.digest == *d || d.is_some_and(|x| self.aud.blind.contains(&x))
+    }
+    /// What the row says the digest is to it (Kernel 0.12; CC 3.1.3, CC 3.1.5).
+    /// The digest a file row or a manifest is addressed by is its file; one of
+    /// its blind members is a disclosure, its own; a trace row's body goes under
+    /// a consent. Any other digest is one the row says nothing of.
+    fn digest_kind(&self, d: &BlobDigest) -> Option<DigestKind> {
+        let x = (*d)?;
+        if self.aud.digest == Some(x) {
+            Some(DigestKind::File)
+        } else if self.aud.blind.contains(&x) {
+            Some(DigestKind::Own)
+        } else if crate::ask::blobs::trace_body_stated(self) == Some(x) {
+            Some(DigestKind::Consent)
+        } else {
+            None
+        }
     }
     /// A `file:v1` row carries a small blob in the row; a file-tree manifest
     /// row (CC 3.1.2.1) names its blob by digest and never does.

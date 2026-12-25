@@ -153,7 +153,7 @@ async fn pair(dsn: &str, dsn_b: &str) -> Pair {
         role: Some("founder".into()),
     }];
     let holders: [&str; 1] = [ra.pen.iss.as_str()];
-    let duties: [(&str, &[&str]); 1] = [("founding", &holders)];
+    let duties: [(&str, &[&str]); 1] = [("moderate", &holders)];
     let f = found_room(
         &ra.pen,
         &Founding {

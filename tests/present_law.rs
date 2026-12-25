@@ -13,6 +13,7 @@
 //! (CC pre17 drops the `election_open` act: 49 acts).
 //! kernel-v0.6.26: re-vendored, sha256 `508b5d8a8e1cedf828a9cb63a60985a25ce28fa0a59563c7f4d70fb50a05911b`.
 //! kernel-v0.6.28: re-vendored (rows state their payload `author`), sha256 `b50b8be225411a6d89f0ee1694bb9b51414216c25c3f7b9ee98088d5c56755f6`.
+//! kernel-v0.12.0: re-vendored, sha256 `6e963e628cea8a6cd33cc38f6b49df6ab56d3626121e1cd048d4fed8a2b50913`.
 //! kernel-v0.7.4 (b1e227c2): re-vendored, sha256 `7d8c2bcf5524de15d9361aeb23e978af7811496ada3133712a06c3eb22661253`.
 //! The sibling `key_person.json` stays at kernel-v0.5.5: sha256
 //! `fffb87cb2883b327e5896832530aa496fae271ee7bd7c2bd48e4cfc2c0f941ee` (93c6a81; 0.7.4 changed its row format).
@@ -170,9 +171,19 @@ fn cell_acts() {
         .filter(|r| r.policies == ["election_open"])
         .collect();
     assert_eq!(fixture_only.len(), 1, "fixture-only act rows");
+    // The Constitution gave an agent in a family its three acts after the tag
+    // these tables are vendored from (v1.0-rc24-pre2). They come with the rc24
+    // tables; a fourth difference is a surprise.
+    let agent_in_family: Vec<Act> = want
+        .iter()
+        .filter(|r| r.scope == ScopeClass::Agent && r.kind == CommunityKind::Family)
+        .map(|r| r.act)
+        .collect();
+    assert_eq!(agent_in_family, [Act::Admit, Act::Remove, Act::Lift]);
     let want: Vec<ActRule> = want
         .iter()
         .filter(|r| r.policies != ["election_open"])
+        .filter(|r| !(r.scope == ScopeClass::Agent && r.kind == CommunityKind::Family))
         .cloned()
         .collect();
     assert_eq!(

@@ -782,6 +782,14 @@ fn by_family(
                 );
                 f.to = vec![row.signer.clone()];
                 f.obj = Some(Obj::Row(row.id));
+                // Kernel 0.12: the room a voice's founding record states, by its
+                // group id (a key record can be held before the room is): the
+                // owner in one room is read over the voices of that room.
+                if role == KeyRecordRole::RoomFirst {
+                    f.room = text_of(p, "room")
+                        .and_then(|g| crate::ask::seats::group_id32(&g))
+                        .map(|g| Obj::Row(crate::federation::edition2::names::RowId(g)));
+                }
                 f.cosigners.clear();
                 f.head.clear();
                 // A voice's founding row (scope `key`) whose room key's own
@@ -1344,6 +1352,11 @@ pub struct PersistCut<'a> {
     /// A key's identity type is read from every record held, never from a
     /// founding's own past alone.
     pub held_records: &'a [&'a PRow],
+    /// v63.6.0 (Kernel 0.12.1 `roster_memo`) — what this reading has read of
+    /// the persons behind keys. It is keyed by row ids alone, so it belongs to
+    /// ONE cut: the key view, the links and the records above are fixed for as
+    /// long as it lives, and every step of a reading makes a new one.
+    pub rosters: super::k5::seat::RosterMemo<Id, Key>,
 }
 
 /// A row presented as a key record: an offer of scope `registered` over a
@@ -1390,6 +1403,9 @@ impl CutSpec<PRow> for PersistCut<'_> {
     }
     fn links(&self) -> Option<&super::k5::seat::Links<'_, PRow>> {
         self.links
+    }
+    fn roster_memo(&self) -> Option<&super::k5::seat::RosterMemo<Id, Key>> {
+        Some(&self.rosters)
     }
     /// The crate's rule for a landing, read under THIS cut (its key view and
     /// links), not the plain seat cut's.
@@ -1595,6 +1611,13 @@ impl super::k5::seat::SeatRow for PRow {
     }
     fn duties(&self) -> &[Word] {
         &self.seat.duties
+    }
+    /// Whether the PAYLOAD carries the member, an empty one too (CC 4.5.4): not
+    /// the entry a family's founders are presented as.
+    fn duty_holders_carried(&self) -> bool {
+        self.payload
+            .as_ref()
+            .is_some_and(|p| p.get_text("duty_holders").is_some())
     }
     fn duty_holders(&self) -> &[(Word, Vec<Key>)] {
         &self.seat.duty_holders

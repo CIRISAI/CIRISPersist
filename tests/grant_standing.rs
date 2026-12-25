@@ -1581,6 +1581,101 @@ async fn on_postgres(
     fresh_pg::drop_pg(&base, &name).await;
 }
 
+/// A member's room key owns the granted key inside a private room (CC 3.2,
+/// "The owner of a room key"). It is no second owner outside the room: the
+/// grant still confers, a build judged before still stands, and so does one
+/// signed after.
+async fn a_room_keys_binding_takes_no_grant_away(w: &World) {
+    use ciris_persist::ask::produce::{key_record, owner_binding, BindingScope};
+    use ciris_persist::ask::produce::{GroupKind, KeyRecord, RoomKeyFacts};
+
+    let before = cited_build(w, "4.0.1", &[], true).await;
+    let e = w.node.build_standing(&before).await.expect("read");
+    assert!(e.standing.stands, "before any room: {:?}", e.standing);
+
+    let s = signer(0xC7);
+    let room_key = Engine::with_signer_pre_genesis(s.clone(), "sqlite::memory:")
+        .await
+        .expect("engine");
+    let (kid, iss) = signer_identity(&s).await.expect("identity");
+    let key = composite_public_key(&s).await.expect("key");
+    let pen = Pen { kid, iss };
+    let group = ciris_persist::federation::edition2::group_id::derive_group_id(
+        "community",
+        &[pen.iss.as_str()],
+        1000,
+        &[7; 32],
+    );
+    let commitment =
+        ciris_verify_core::edition2::room::seat_commitment(&group, &pen.kid, &pen.iss, &[5; 32])
+            .expect("commitment");
+    let xwing = vec![0x42u8; 1216];
+    let record = key_record(&KeyRecord {
+        key: &key,
+        identity_types: &["user"],
+        asserted_at_ms: 900,
+        valid_until_ms: None,
+        evidence: None,
+        room: Some(RoomKeyFacts {
+            room: &group,
+            kind: GroupKind::Community,
+            kem_xwing_pubkey: &xwing,
+            seat_commitment: &commitment,
+            voice: None,
+        }),
+        issuer: None,
+    })
+    .expect("room key record");
+    let d = owner_binding(
+        &pen,
+        &w.node_key,
+        &["infra:serve".to_owned()],
+        &BindingScope::Community(&group),
+        now_ms() + 1_500,
+    )
+    .expect("the binding in the room");
+    let half = room_key.sign_draft(&d).await.expect("the room key signs");
+    let voice = further_voice(&half, &node_pen().await).expect("voice");
+    let other = w.node.sign_draft(&voice).await.expect("the node signs");
+    for st in [
+        &room_key.sign_draft(&record).await.expect("sign"),
+        &half,
+        &other,
+    ] {
+        let out = w.node.put_edition2_statement(st, None).await;
+        out.expect("the room's row is kept");
+    }
+    let binding = RowId::of_statement(&half).expect("row");
+    let dir = w.node.federation_directory();
+    assert!(
+        matches!(
+            ciris_persist::ask::rows::load_row(dir.as_ref(), &binding).await,
+            Ok(ciris_persist::ask::rows::Loaded::Row(_))
+        ),
+        "the binding in the room is held in both voices"
+    );
+
+    confers(w).await.expect("the grant still confers");
+    let after = cited_build(w, "4.0.2", &[], true).await;
+    for (when, row) in [("signed before", before), ("signed after", after)] {
+        let e = w.node.build_standing(&row).await.expect("read");
+        assert!(e.standing.stands, "{when}: {:?}", e.standing);
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_room_keys_binding_takes_no_grant_away() {
+    let w = world("sqlite::memory:", Case::OwnerAccepts).await;
+    a_room_keys_binding_takes_no_grant_away(&w).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_room_keys_binding_takes_no_grant_away() {
+    on_postgres(|w| Box::pin(a_room_keys_binding_takes_no_grant_away(w))).await;
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_a_tree_row_placed_elsewhere_does_not_stand() {

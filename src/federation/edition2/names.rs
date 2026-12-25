@@ -28,7 +28,10 @@ pub struct RowId(pub Digest32);
 
 impl std::fmt::Debug for RowId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "RowId({})", hex::encode(&self.0[..6]))
+        // `{:+?}` writes the whole id, for a reader that must tell any two
+        // apart (`ask::seats::kept_reading`); `{:?}` its start, for a log line.
+        let n = if f.sign_plus() { self.0.len() } else { 6 };
+        write!(f, "RowId({})", hex::encode(&self.0[..n]))
     }
 }
 

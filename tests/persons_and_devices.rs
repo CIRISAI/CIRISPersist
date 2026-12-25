@@ -1063,7 +1063,7 @@ async fn accept_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
                 head: &fo.row.0,
                 role: None,
                 asserted_at_ms: 2_500,
-                expires_at_ms: 9_000_000_000_000,
+                expires_at_ms: 2_500 + 7 * 86_400_000,
                 voice: RoomVoice::Public,
             },
         ),
