@@ -113,6 +113,13 @@ What a host acts on:
   can hold words. From CIRISAgent 3.1.2 each entry holds a random value no trace
   states, so its hash tells nothing; for a trace of an older agent it can confirm
   a guess.
+- **A withdrawal of a founding record ends no seat** (CC 4.5.13; found with
+  CIRISKernel). In a room one person founded, a counted `withdraws` over the
+  founding record, signed by a majority, removed the founder from the room, though
+  a removal says what it is and this row does not. It is no end of a seat now, over
+  a room's record and over the first record of a person's or a room voice's key
+  list. A room with several founders was never emptied by one. The way back from a
+  conferred duty is unchanged.
 - **Objections do not lift a takedown on an immediate basis** (CC 4.5.3, CC
   4.5.13): `ask::moderation::act_standing` could answer `Lifted` for one. It
   answers the new `Standing::NoLift`; the objections are still listed. The bytes

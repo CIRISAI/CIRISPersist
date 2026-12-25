@@ -699,6 +699,15 @@ fn withdraws(row: &PRow, ctx: &SeatCtx<'_>, f: &mut SeatFacts) {
     {
         return;
     }
+    // v63.5.0 (CC 4.5.13): a counted withdrawal takes the seats of the row it
+    // targets, and a room's own record seats every founder at once. It ends no
+    // seat (`Other`): a member leaves by a removal or a resignation, a room by
+    // its signed dissolution. Nor does one over a key record, the founding row
+    // of a person's or a room voice's own list: a key leaves that by its
+    // occurrence revocation.
+    if counted(row) && (is_family(row, P_ROSTER) || is_family(row, P_KEY_RECORD)) {
+        return;
+    }
     f.target = one_of(&row.refs, ROLE_TARGET);
     if counted(row) {
         f.kind = SeatKind::Unseat;

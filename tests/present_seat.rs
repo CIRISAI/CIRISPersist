@@ -1087,6 +1087,23 @@ fn counted_withdraws_unseats_with_the_targets_cells() {
     assert_eq!(r.scope(), Some(&s("member")));
     assert_eq!(r.obj(), Some(Obj::Row(rid(1))));
     assert_eq!(r.target(), Some(&rid(4)));
+    // Over a founding record, a room's or a key list's, it ends no seat.
+    for family in ["group:roster", "key:record"] {
+        let r = derived(
+            row(
+                "withdraws",
+                family,
+                &key(5),
+                None,
+                m(vec![]),
+                &[("target", 4), ("head", 4)],
+                &[0, 1],
+            ),
+            &ctx,
+        );
+        assert_eq!(r.seat_kind(), SeatKind::Other, "{family}");
+        assert!(r.to().is_empty(), "{family}");
+    }
 }
 
 #[test]

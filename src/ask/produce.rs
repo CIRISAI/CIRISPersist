@@ -4931,6 +4931,9 @@ pub fn claim_withdraw_voiced(
 /// explicitly.) An explicit `head` is written as given; a withdrawal whose
 /// `head` is the room's roster head concludes nothing, whatever its voices.
 ///
+/// Over a room's own record (`group:roster`), or the first record of a key list,
+/// it ends no seat: [`dissolve_room`] ends a room, [`counted_removal`] a seat.
+///
 /// # Errors
 /// As [`claim_withdraw`].
 pub fn counted_withdraw(
