@@ -854,6 +854,57 @@ async fn a_withdrawal_under_the_records_own_family(dsn: &str, shape: Shape) {
     }
 }
 
+/// v63.5.0 (CC 4.5.13; the case is CIRISKernel's): one person founds a room and
+/// three join. Those three sign a counted withdrawal of the founding record at
+/// the newest roster head, meaning at most the founder's duty. It ends no seat.
+/// A removal, which says what it is, does, by the same three voices.
+async fn members_withdraw_a_lone_founders_record(dsn: &str, shape: Shape) {
+    let w = world(dsn).await;
+    let e = &w.store;
+    let last = person().await;
+    land(e, "the last member's key record", &last.record).await;
+    let r = found(shape, &[&w.a], &w.a.pen.iss).await;
+    land_room(e, &r).await;
+    let joiners = [&w.b, &w.other, &last];
+    for (i, p) in joiners.iter().enumerate() {
+        let at = FOUNDED + 200 * (i as u64 + 1);
+        invite(e, shape, &r, p, Stay::Joined, at, &joiners[..i]).await;
+    }
+    let before = reading(e, &r.group).await;
+    assert_eq!(before.members.as_ref().map(BTreeSet::len), Ok(4));
+    let head = newest_head(e, &r.group).await;
+    let none = ciris_persist::ask::produce::VoiceEntries::NoneCited;
+    let d = counted_withdraw(&w.b.pen, &r.voices[0], Some(&head), FOUNDED + 5_000, &none)
+        .expect("draft");
+    let st = sign(&w.b, &d).await;
+    land(e, "the withdrawal", &st).await;
+    for p in &joiners[1..] {
+        land(e, "a further voice", &voice(p, &p.pen, &st).await).await;
+    }
+    assert_eq!(reading(e, &r.group).await, before, "it ends no seat");
+    let change = Change {
+        voice_entries: none,
+        kind: shape.kind(),
+        group: &r.group,
+        member: &w.a.pen.iss,
+        head: &head,
+        effective_at_ms: FOUNDED + 6_000,
+        asserted_at_ms: FOUNDED + 6_000,
+        voice: RoomVoice::Public,
+    };
+    let d = counted_removal(&w.b.pen, &change, FOUNDED + 6_000, &[], None).expect("removal");
+    let st = sign(&w.b, &d).await;
+    land(e, "the removal", &st).await;
+    for p in &joiners[1..] {
+        land(e, "a further voice", &voice(p, &p.pen, &st).await).await;
+    }
+    assert_eq!(
+        reading(e, &r.group).await.members.as_ref().ok(),
+        Some(&keys(&joiners)),
+        "a removal by the same three does"
+    );
+}
+
 /// One founder and no `duty_holders` map: the founder moderates, whoever else
 /// signed the record, in both arrival orders. Two listed founders who both
 /// signed such a record are members, and neither moderates.
@@ -1381,6 +1432,7 @@ both! {
     family_a_founding_record_states_no_author => a_founding_record_states_no_author, Shape::Family;
     community_a_record_no_member_voiced => a_record_no_member_voiced, Shape::Community;
     community_a_withdrawal_under_the_records_own_family => a_withdrawal_under_the_records_own_family, Shape::Community;
+    community_members_withdraw_a_lone_founders_record => members_withdraw_a_lone_founders_record, Shape::Community;
     community_a_lone_founder_moderates => a_lone_founder_moderates, Shape::Community;
     community_a_member_confers_no_duty => a_member_confers_no_duty, Shape::Community;
     community_an_outsider_confers_no_duty => an_outsider_confers_no_duty, Shape::Community;

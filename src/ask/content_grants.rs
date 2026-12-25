@@ -587,16 +587,19 @@ where
 }
 
 /// **Grant a row's sealed disclosures** to its cohort's recipients: what a
-/// seal is followed by.
+/// seal is followed by. `again`: the seals were there already, so this finishes
+/// a run that was cut short, and a device that returned to the list is held back
+/// as in every later walk ([`regrant`]).
 ///
 /// # Errors
 /// [`GrantError`].
-pub async fn grant_row<D>(dir: &D, row: &RowId) -> Result<GrantReport, GrantError>
+pub async fn grant_row<D>(dir: &D, row: &RowId, again: bool) -> Result<GrantReport, GrantError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     let wanted = BTreeSet::from([row.hex()]);
-    walk(dir, Some(&wanted), None, &Pass::Put).await
+    let pass = if again { Pass::Backfill } else { Pass::Put };
+    walk(dir, Some(&wanted), None, &pass).await
 }
 
 /// **Re-grant every sealed disclosure this node self-retains** for `cohort`
@@ -836,6 +839,8 @@ where
                 Err(e) => return Err(e.into()),
             }
         }
+        // v63.5.0 (CC 3.1.3.3): as `disclosures::keep_set` records it.
+        dir.note_blob_received(&address, row).await?;
         // The wrap opened with this node's own key and the bytes it opens
         // match the row's digest: no junk wrap does that, so the slot says it
         // was opened here ([`OPENED_HERE`]) and needs no grant row.

@@ -699,6 +699,15 @@ fn withdraws(row: &PRow, ctx: &SeatCtx<'_>, f: &mut SeatFacts) {
     {
         return;
     }
+    // v63.5.0 (CC 4.5.13): a counted withdrawal takes the seats of the row it
+    // targets, and a room's own record seats every founder at once. It ends no
+    // seat (`Other`): a member leaves by a removal or a resignation, a room by
+    // its signed dissolution. Nor does one over a key record, the founding row
+    // of a person's or a room voice's own list: a key leaves that by its
+    // occurrence revocation.
+    if counted(row) && (is_family(row, P_ROSTER) || is_family(row, P_KEY_RECORD)) {
+        return;
+    }
     f.target = one_of(&row.refs, ROLE_TARGET);
     if counted(row) {
         f.kind = SeatKind::Unseat;
@@ -1412,6 +1421,39 @@ impl super::k5::seat::SeatRow for PRow {
             .as_ref()
             .and_then(|(_, moment)| *moment)
             .is_some_and(|m| act.asserted_at_ms < m)
+    }
+    /// Does a key's own revocation state a moment (`revoked_after`)?
+    fn revocation_bounded(&self) -> bool {
+        matches!(self.key.revocation, Some((_, Some(_))))
+    }
+    /// v63.5.0 (Kernel 0.10.1; CC 2.4.1.1 "An end is a cut") — did this node
+    /// hold the act before it held its key's end? The statement the REVOKED key
+    /// signed on this row against that key's own revocation; another key's
+    /// statement says nothing of it, equal instants are not first, and an
+    /// unknown instant is no. This node's fact: another may answer otherwise.
+    /// The Kernel asks the act's own date beside it: held first saves no act
+    /// dated at or after the stated moment.
+    ///
+    /// v63.5.0 (Kernel 0.11): `end` may be a ROTATION record, which both keys
+    /// sign. The key that ended is then the OLD one, and its own statement on
+    /// that record is the end's.
+    fn held_first(&self, end: &Self) -> bool {
+        let rotated = || {
+            super::k5::key_end::KeyEndRow::record(end)
+                .and_then(|r| r.succ_of)
+                .or(end.seat.rotates.as_ref().map(|(old, _)| old))
+        };
+        let Some(k) = end.key.revocation.as_ref().map(|(k, _)| k).or_else(rotated) else {
+            return false;
+        };
+        let first = |r: &Self| {
+            r.voices
+                .iter()
+                .filter(|v| v.key == *k)
+                .filter_map(|v| v.first_held_us)
+                .min()
+        };
+        matches!((first(self), first(end)), (Some(a), Some(e)) if a < e)
     }
     fn trusted_through(&self) -> &[Id] {
         &self.seat.trusted_through

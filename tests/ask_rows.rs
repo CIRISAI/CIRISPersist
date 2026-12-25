@@ -312,10 +312,10 @@ async fn every_row_loads_with_its_voices() {
                     other => panic!("{case}: {other:?}"),
                 }
             }
-            // The per-voice first-held instants are unknown on a multi-voice row.
-            for (id, l) in load_rows(d.as_ref(), &ids).await.expect("load_rows") {
+            // v63.5.0 — every voice's first-held instant is known, however many.
+            for (_, l) in load_rows(d.as_ref(), &ids).await.expect("load_rows") {
                 if let Loaded::Row(p) = l {
-                    assert_eq!(first_held_known(&p), voices[&id] == 1, "{case}");
+                    assert!(first_held_known(&p), "{case}");
                 }
             }
             // A row id nothing holds is Absent, never an error.

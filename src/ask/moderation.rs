@@ -1738,6 +1738,27 @@ pub enum Standing {
     Lifted,
     /// Not lifted and the window closed: the act stands for good.
     WindowClosed,
+    /// v63.5.0 — a takedown the members do not lift (CC 4.5.3, CC 4.5.13):
+    /// its basis is no counter-notice basis (an immediate removal, whose bytes
+    /// are destroyed on receipt), or cannot be read. Objections to it are
+    /// listed and count for nothing.
+    NoLift,
+}
+
+/// Is this act a takedown whose basis gives no window
+/// ([`COUNTER_NOTICE_BASES`](crate::federation::takedown_tombstone::COUNTER_NOTICE_BASES))?
+fn no_lift(act: &PRow) -> bool {
+    act.seat.kind == SeatKind::TakedownNotice
+        && !act
+            .payload
+            .as_ref()
+            .and_then(|p| p.get_text("legal_basis"))
+            .and_then(Value::as_text)
+            .is_some_and(|basis| {
+                crate::federation::takedown_tombstone::COUNTER_NOTICE_BASES
+                    .iter()
+                    .any(|(b, _)| *b == basis)
+            })
 }
 
 /// One `objection:raised` row naming an act, as this node holds it.
@@ -1844,7 +1865,8 @@ fn policy_window(family: &str) -> Result<WindowSpec<i64>, AskError> {
 /// row (`window::spec_from_policy`), opened at the instant this node first
 /// held the act; W is [`FRESHNESS_W_MS`]. The count is
 /// `moderation::lift_standing` / `moderation::objections_missing` (the seat
-/// lane's `Policy::Lift` count). Persist counts nothing: not the author's own
+/// lane's `Policy::Lift` count). A takedown on a basis without a window
+/// answers [`Standing::NoLift`] whoever objected. Persist counts nothing: not the author's own
 /// objection (no voice), not an objection first held outside W of its signed
 /// instant, not one held after the window closed, not one by a non-member.
 ///
@@ -1925,6 +1947,7 @@ where
         });
     }
     let author_key = a.signer.clone();
+    let no_lift = no_lift(a);
     let room_obj: Obj<RowId, Key> = Obj::Row(cr.room());
     let (members, in_force) = cr.ask(|c, spec, law| {
         let Some(x) = c.g.idx(act) else {
@@ -2011,6 +2034,7 @@ where
         author,
         in_force,
         standing: match lift {
+            _ if no_lift => Standing::NoLift,
             LiftStanding::Lifted => Standing::Lifted,
             LiftStanding::Stands { open: true } => Standing::Stands,
             LiftStanding::Stands { open: false } => Standing::WindowClosed,

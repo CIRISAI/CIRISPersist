@@ -24,6 +24,9 @@
 
 use std::sync::Arc;
 
+#[path = "common/seat_device.rs"]
+mod seat_device;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     age_self_declared, further_voice, key_record, occurrence, owner_binding, BindingScope,
@@ -429,7 +432,7 @@ async fn device_caller_body(store: &Store) {
     use ciris_persist::ask::produce::{evict_device, Eviction, GrantPlacement};
     let (k, owner, _other) = world(store).await;
     let now = now_ms();
-    let dev = second_device(&k, &owner).await;
+    let (dev, _, dev_added) = second_device_added(&k, &owner).await;
     let (gone, gone_record, gone_added) = second_device_added(&k, &owner).await;
     // Each declares a band in its own key's name.
     declare(&k, &dev, "13_15", now - 5_000, None).await;
@@ -458,17 +461,36 @@ async fn device_caller_body(store: &Store) {
             revoked_at_ms: now - 4_000,
             effective_at_ms: now - 4_000,
             head: &gone_added.0,
-            further_heads: &[],
+            // Both adds stand on the first record: the list has two heads.
+            further_heads: &[dev_added.0],
             cites: &[gone_record.0, gone_added.0],
             trusted_through: &[],
             asserted_at_ms: now - 4_000,
         },
     )
     .expect("eviction");
+    let removal = owner.engine.sign_draft(&removal).await.unwrap();
     k.engine
-        .put_edition2_statement(&owner.engine.sign_draft(&removal).await.unwrap(), None)
+        .put_edition2_statement(&removal, None)
         .await
         .expect("held");
+    // One device removes nobody at once (CC 3.3.6.4): until another device of
+    // the person agrees, `gone` is still theirs.
+    let i = gone.pen.iss.clone();
+    assert_eq!(
+        k.engine.age_band_fine(&i, &i).await.unwrap(),
+        AgeBandFine::EarlyTeen13_15,
+        "a removal by one of three devices has not landed"
+    );
+    seat_device::agree(
+        &k.engine,
+        &dev.engine,
+        &dev.pen,
+        &owner.pen,
+        &ciris_persist::federation::edition2::names::RowId::of_statement(&removal).unwrap(),
+        now - 3_500,
+    )
+    .await;
     for (who, what) in [
         (&gone, "a device the person removed"),
         (&stranger, "a stranger's key"),
@@ -725,15 +747,16 @@ async fn stranger_body(store: &Store, kind: &str) {
                 AgeBandFine::Unknown
             );
         }
-        // (b) a minor row: the read waits, a wait the host can tell.
+        // (b) a minor row: left out too. Its signer is no key of the owner, so
+        // it is no statement of theirs (v63.4.0), and nobody can freeze another
+        // person's band or put them in one.
         "minor" => {
             stranger_row(&k, &owner, &stranger, "under_13", now - 3_000).await;
-            let e = k
-                .engine
-                .age_band_fine(&me, &me)
-                .await
-                .expect_err("a minor row that cannot be read yet keeps the read waiting");
-            assert!(e.is_wait(), "a wait, not a failure: {e:?}");
+            assert_eq!(
+                k.engine.age_band_fine(&me, &me).await.expect("answers"),
+                AgeBandFine::Unknown,
+                "a stranger's minor row in the owner's name says nothing of the owner"
+            );
         }
         // (c) a real minor row and a stranger's adult row: minor stays.
         _ => {
@@ -771,8 +794,8 @@ stranger_case!(
     "adult"
 );
 stranger_case!(
-    age_a_strangers_minor_row_with_an_unheld_ref_waits_sqlite,
-    age_a_strangers_minor_row_with_an_unheld_ref_waits_postgres,
+    age_a_strangers_minor_row_with_an_unheld_ref_is_left_out_sqlite,
+    age_a_strangers_minor_row_with_an_unheld_ref_is_left_out_postgres,
     "minor"
 );
 stranger_case!(

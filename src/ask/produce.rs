@@ -2580,6 +2580,12 @@ pub struct KeyRevocation<'a> {
     /// its person keeps: a row it only trusts is not in its past, and the
     /// person loses the room. A removal by the person's other devices needs
     /// none of them.
+    ///
+    /// v63.5.0 (Kernel 0.9.1; CC 2.4.1.1 "An end is a cut") — with a
+    /// `revoked_after_ms`, name here the acts and owner bindings of the key that
+    /// are to stand. One not named stands only at the nodes that held it before
+    /// this revocation, so nodes may answer differently for good; its own date
+    /// holds nothing up.
     pub cites: &'a [Digest32],
     /// `refs.trusted_through` (CC R1, M10.6): the revoked key's newest rows
     /// held good, at most 64 ([`TRUSTED_THROUGH_MAX`]). Empty names none: no
@@ -4924,6 +4930,9 @@ pub fn claim_withdraw_voiced(
 /// (A target already changed by a later counted row needs that row's id given
 /// explicitly.) An explicit `head` is written as given; a withdrawal whose
 /// `head` is the room's roster head concludes nothing, whatever its voices.
+///
+/// Over a room's own record (`group:roster`), or the first record of a key list,
+/// it ends no seat: [`dissolve_room`] ends a room, [`counted_removal`] a seat.
 ///
 /// # Errors
 /// As [`claim_withdraw`].

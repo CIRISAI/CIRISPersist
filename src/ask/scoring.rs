@@ -226,6 +226,70 @@ fn fixed6_value(v: f64) -> Value {
     }
 }
 
+/// v63.5.0 (CIRISPersist#1373; CC 3.4.5) — **the door's check of a capacity
+/// row, whoever signed it**, from the row alone: it names a grant in
+/// `refs.also.cites`, and its signer is not its subject. A retraction in the
+/// family is no score and passes, as does every row of another family.
+///
+/// It does not say that the grant named is held, live or the subject's own:
+/// that needs other rows, and is a reading ([`super::consent::capacity_consent`]).
+/// Nor does it see a signer that scores its own person from a device under the
+/// device's own name.
+///
+/// # Errors
+/// Why the row is malformed.
+pub(crate) fn check_score_row(protected: &Value, payload: &Value) -> Result<(), String> {
+    use ciris_verify_core::edition2::identity_ref;
+    let text = |v: Option<&Value>| v.and_then(Value::as_text).map(str::to_owned);
+    let Some(family) = text(protected.get_int(-70002)) else {
+        return Ok(());
+    };
+    let row_type = text(protected.get_int(-70001)).unwrap_or_default();
+    if !capacity_family_ids().contains(&family)
+        || crate::federation::edition2::emit::carries_no_dimension(&row_type)
+    {
+        return Ok(());
+    }
+    let claims = protected.get_int(15);
+    let mut signer: Vec<String> = text(claims.and_then(|c| c.get_int(1)))
+        .into_iter()
+        .collect();
+    signer.extend(
+        protected
+            .get_int(4)
+            .and_then(Value::as_bytes)
+            .and_then(|b| <[u8; 32]>::try_from(b).ok())
+            .map(|kid| identity_ref(&kid)),
+    );
+    let mut subjects: Vec<String> = text(claims.and_then(|c| c.get_int(2)))
+        .into_iter()
+        .collect();
+    subjects.extend(
+        payload
+            .get_text("subject_key_ids")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_text().map(str::to_owned)),
+    );
+    if subjects.iter().any(|s| signer.contains(s)) {
+        return Err(
+            "a capacity score is about another key: the signer may not score itself (CC 3.4.5)"
+                .to_owned(),
+        );
+    }
+    let names = crate::federation::edition2::names::names_of(payload)
+        .map_err(|e| format!("a capacity row whose `refs` do not read: {e:?}"))?;
+    if !names.iter().any(|n| n.role == "also:cites") {
+        return Err(
+            "a capacity row names the grant it relied on in `refs.also.cites`: a row naming none \
+             is malformed (CC 3.4.5)"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 /// **A capacity score**: the row a scorer states about a subject (row type
 /// `scores`, family by the dimension, `sub` = the subject, placed where the
 /// caller says: `at` writes `cohort_scope` and its id member, CC 2.1), for

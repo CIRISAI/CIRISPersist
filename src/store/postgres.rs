@@ -39,7 +39,7 @@ use deadpool_postgres::{Config, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use postgres_types::ToSql;
 use tokio_postgres::NoTls;
 
-use super::backend::{Backend, InsertReport};
+use super::backend::{Backend, InsertReport, KeepBlobWhere};
 use super::types::{TraceEventRow, TraceLlmCallRow};
 use super::Error;
 use crate::schema::ReasoningEventType;
@@ -5323,7 +5323,7 @@ impl Backend for PostgresBackend {
 
     /// v62.0.5 — see [`Backend::discard_trace_blob`].
     async fn discard_trace_blob(&self, sha256: &[u8; 32]) -> Result<(), Error> {
-        Self::delete_blob(self, sha256)
+        self.delete_blob_guarded(sha256, KeepBlobWhere::Stated)
             .await
             .map(|_| ())
             .map_err(|e| Error::Backend(format!("discard_trace_blob: {e}")))
@@ -7414,6 +7414,20 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .map_err(|e| crate::federation::Error::Backend(format!("note_voice_proofs: {e}")))
     }
 
+    async fn trace_id_of_blob(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<String>, crate::federation::Error> {
+        use crate::federation::{BlobBody, BlobStorage};
+        match BlobStorage::get_blob(self, sha256).await {
+            Ok(Some(BlobBody::Inline(b))) => Ok(crate::ingest::trace_id_of_bytes(&b)),
+            Ok(_) => Ok(None),
+            Err(e) => Err(crate::federation::Error::Backend(format!(
+                "trace_id_of_blob: {e}"
+            ))),
+        }
+    }
+
     async fn note_blob_received(
         &self,
         sha256: &[u8; 32],
@@ -7465,6 +7479,17 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             }
         }
         Ok(out)
+    }
+
+    async fn edition2_first_held_each(
+        &self,
+        row_id: &crate::federation::edition2::names::RowId,
+    ) -> Result<Vec<([u8; 32], i64)>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        crate::federation::edition2::store::first_held_each_postgres(&client, row_id).await
     }
 
     async fn edition2_first_held_us(
@@ -17114,7 +17139,7 @@ impl PostgresBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
-        self.delete_blob_guarded(sha256, false).await
+        self.delete_blob_guarded(sha256, KeepBlobWhere::Never).await
     }
 
     /// v62.0.0 (wave T2) — [`Self::delete_blob`] unless a `custody:ack:v1`
@@ -17124,13 +17149,14 @@ impl PostgresBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
-        self.delete_blob_guarded(sha256, true).await
+        self.delete_blob_guarded(sha256, KeepBlobWhere::Claimed)
+            .await
     }
 
     async fn delete_blob_guarded(
         &self,
         sha256: &[u8; 32],
-        unless_claimed: bool,
+        keep: KeepBlobWhere,
     ) -> Result<bool, crate::federation::BlobError> {
         let mut client = self
             .get_client()
@@ -17147,7 +17173,7 @@ impl PostgresBackend {
         // v62.0.0 (wave T2) — the guard and the delete are one transaction:
         // a claim committed before the guard keeps the bytes. A claim that
         // commits after it re-stores its own bytes (`put_blob`).
-        if unless_claimed {
+        if keep == KeepBlobWhere::Claimed {
             let sha_hex = hex::encode(sha256);
             let claimed: bool = tx
                 .query_one(
@@ -17166,6 +17192,25 @@ impl PostgresBackend {
                 })?
                 .safe_get_with::<bool, _, _, _>(0, crate::federation::BlobError::Backend)?;
             if claimed {
+                return Ok(false);
+            }
+        }
+        if keep == KeepBlobWhere::Stated {
+            let stated: bool = tx
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM cirislens.ceg_statements WHERE address = $1 \
+                      AND family <> $2)",
+                    &[
+                        &format!("sha256:{}", hex::encode(sha256)),
+                        &super::backend::custody_family(),
+                    ],
+                )
+                .await
+                .map_err(|e| {
+                    crate::federation::BlobError::Backend(format!("delete_blob row guard: {e}"))
+                })?
+                .safe_get_with::<bool, _, _, _>(0, crate::federation::BlobError::Backend)?;
+            if stated {
                 return Ok(false);
             }
         }

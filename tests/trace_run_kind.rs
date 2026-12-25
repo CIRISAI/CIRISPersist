@@ -337,6 +337,105 @@ async fn signer_kind_is_verifys(store: &Store) {
     }
 }
 
+/// CIRISPersist#1302 — a refused trace row takes back the bytes it brought, and
+/// never bytes this node held before it: a blob is named in more places than by
+/// a row's address, so no row states a sealed family envelope.
+async fn a_refusal_takes_only_what_it_brought(store: &Store) {
+    use ciris_persist::federation::BlobStorage;
+    use ciris_persist::store::Backend as _;
+    use sha2::{Digest, Sha256};
+    let (agent, user) = (
+        person(&store.dsn, "agent").await,
+        person(&store.dsn, "user").await,
+    );
+    for p in [&agent, &user] {
+        agent
+            .engine
+            .put_edition2_statement(&p.record, None)
+            .await
+            .expect("record held");
+    }
+    let (_, user_iss) = ciris_persist::federation::edition2::produce::signer_identity(&user.signer)
+        .await
+        .expect("identity");
+    let body = trace_of("t-same", 1_500_000, &[Some("production")]);
+    let row_by = |p: &Person| {
+        let (signer, body) = (p.signer.clone(), body.clone());
+        async move {
+            seal_trace_row(&signer, &body, TraceLevel::Generic, &no_heads())
+                .await
+                .expect("sealed")
+        }
+    };
+    let (good, bad) = (row_by(&agent).await, row_by(&user).await);
+    let digest: [u8; 32] = Sha256::digest(&bad.trace_blob).into();
+    macro_rules! on {
+        ($b:ident => $e:expr) => {
+            match agent.engine.backend() {
+                BackendDispatch::Sqlite($b) => $e,
+                BackendDispatch::Postgres($b) => $e,
+            }
+        };
+    }
+    // A refused row leaves nothing of its own.
+    let refused = on!(b => admit_trace_row(b.as_ref(), &bad).await);
+    assert!(refused.is_err(), "a person signs no trace: {refused:?}");
+    assert!(
+        !on!(b => b.has_blob(&digest).await).expect("read"),
+        "nothing states these bytes"
+    );
+    // The bytes are here for something else, which no row states. Neither a
+    // refused row nor one with a broken signature takes them.
+    on!(b => b
+        .store_trace_blob(&digest, bad.trace_blob.clone(), "federation", None, &user_iss)
+        .await)
+    .expect("held before");
+    let mut broken = row_by(&agent).await;
+    *broken.statement.last_mut().expect("a signature") ^= 1;
+    for (row, what) in [(&bad, "a person's trace"), (&broken, "a broken signature")] {
+        let refused = on!(b => admit_trace_row(b.as_ref(), row).await);
+        assert!(refused.is_err(), "{what}: {refused:?}");
+        assert!(
+            on!(b => b.has_blob(&digest).await).expect("read"),
+            "{what}: bytes held before it stay"
+        );
+    }
+    // A held trace of the same body keeps it.
+    assert_eq!(
+        good.trace_blob, bad.trace_blob,
+        "the two rows seal one body"
+    );
+    on!(b => admit_trace_row(b.as_ref(), &good).await).expect("the agent's row");
+    let refused = on!(b => admit_trace_row(b.as_ref(), &bad).await);
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(
+        on!(b => b.has_blob(&digest).await).expect("read"),
+        "the held trace keeps its body"
+    );
+    // The owner's erasure of the agent's traces takes the body with the rest.
+    let hash = body["agent_id_hash"].as_str().expect("stated").to_owned();
+    agent
+        .engine
+        .delete_traces_for_agent_id_hash("somebody else")
+        .await
+        .expect("nothing of theirs");
+    assert!(
+        on!(b => b.has_blob(&digest).await).expect("read"),
+        "another agent's erasure leaves it"
+    );
+    for _ in 0..2 {
+        agent
+            .engine
+            .delete_traces_for_agent_id_hash(&hash)
+            .await
+            .expect("erased, and again");
+        assert!(
+            !on!(b => b.has_blob(&digest).await).expect("read"),
+            "the body is gone"
+        );
+    }
+}
+
 /// The residue of persist's own signer-kind rule ("agent AND no person") is
 /// the key plane's: a key record naming both an agent and a person type is
 /// itself refused, so no such signer exists to sign a trace.
@@ -351,6 +450,24 @@ async fn a_mixed_signer_cannot_exist(store: &Store) {
         .await
         .expect_err("a mixed-role key record is refused");
     assert!(format!("{err:?}").contains("key_not_valid"), "{err:?}");
+}
+
+/// v63.5.0 — below `full_traces` a trace that carries a plain digest of written
+/// text is not sealed for sharing; without it, and whole, it is.
+async fn no_plain_digest_is_sealed(store: &Store) {
+    let agent = person(&store.dsn, "agent").await;
+    let digest = "ab".repeat(32);
+    let mut t = trace_of("t-plain", 1_500_000, &[Some("production")]);
+    let clean = seal_trace_row(&agent.signer, &t, TraceLevel::Generic, &no_heads()).await;
+    assert!(clean.is_ok(), "{clean:?}");
+    t["components"][0]["data"]["final_action_sha256"] = serde_json::Value::from(digest);
+    let refused = seal_trace_row(&agent.signer, &t, TraceLevel::Generic, &no_heads())
+        .await
+        .expect_err("a plain digest of what the agent wrote");
+    assert!(
+        format!("{refused:?}").contains("trace_plain_digest_of_written_text"),
+        "{refused:?}"
+    );
 }
 
 macro_rules! both {
@@ -376,6 +493,11 @@ macro_rules! both {
 both!(the_run_kind_is_derived_at_seal, derives);
 both!(the_signer_kind_is_verifys_door, signer_kind_is_verifys);
 both!(
+    a_refused_trace_takes_only_its_own_bytes,
+    a_refusal_takes_only_what_it_brought
+);
+both!(
     a_mixed_role_key_record_is_refused,
     a_mixed_signer_cannot_exist
 );
+both!(no_plain_digest_of_written_text, no_plain_digest_is_sealed);

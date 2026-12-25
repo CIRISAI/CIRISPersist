@@ -1347,6 +1347,61 @@ pub fn first_held_us_sqlite(
         .map_err(be)
 }
 
+/// v63.5.0 — sqlite: `first_held_us` of each held voice of one row id.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn first_held_each_sqlite(
+    conn: &rusqlite::Connection,
+    row_id: &super::names::RowId,
+) -> Result<Vec<([u8; 32], i64)>, crate::federation::Error> {
+    let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
+    let mut st = conn
+        .prepare_cached(
+            "SELECT statement_id, first_held_us FROM ceg_statements WHERE row_id = ?1 \
+             ORDER BY statement_id",
+        )
+        .map_err(be)?;
+    let rows = st
+        .query_map(rusqlite::params![&row_id.0[..]], |r| {
+            Ok((r.get::<_, [u8; 32]>(0)?, r.get::<_, i64>(1)?))
+        })
+        .map_err(be)?;
+    rows.collect::<Result<_, _>>().map_err(be)
+}
+
+/// v63.5.0 — postgres: [`first_held_each_sqlite`].
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn first_held_each_postgres<C>(
+    client: &C,
+    row_id: &super::names::RowId,
+) -> Result<Vec<([u8; 32], i64)>, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let be = |e: String| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
+    client
+        .query(
+            "SELECT statement_id, first_held_us FROM cirislens.ceg_statements WHERE row_id = $1 \
+             ORDER BY statement_id",
+            &[&&row_id.0[..]],
+        )
+        .await
+        .map_err(|e| be(e.to_string()))?
+        .into_iter()
+        .map(|r| {
+            let id: Vec<u8> = r.get(0);
+            <[u8; 32]>::try_from(id)
+                .map(|id| (id, r.get::<_, i64>(1)))
+                .map_err(|_| be("a statement id is not 32 bytes".to_owned()))
+        })
+        .collect()
+}
+
 /// v62.0.0 (AU-fix1, AU-fix3) — postgres: the least `first_held_us`
 /// (written once at insert, never updated) over the held voices of one row id (`None` when none is held).
 ///

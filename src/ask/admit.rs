@@ -404,6 +404,14 @@ fn one_row_checks(bytes: &[u8]) -> Result<(), Error> {
                 ));
             }
         }
+        // (b5) v63.5.0 (CIRISPersist#1373; CC 3.4.5): a capacity score names
+        // the grant it relied on, and its signer does not score itself.
+        if let Err(why) = crate::ask::scoring::check_score_row(&protected, &payload) {
+            return Err(refuse(
+                crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+                why,
+            ));
+        }
         // (b4) v62.0.3 (CC 2.1, CC 3.1.2.1) — a root grant is placed: every
         // row carries `cohort_scope`, and a grant with none is malformed.
         let dimension = payload.get_text("dimension").and_then(Value::as_text);

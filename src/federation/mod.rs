@@ -1477,6 +1477,21 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v63.5.0 (CC 2.4.1.1 "An end is a cut") — when THIS node first held each
+    /// voice of `row_id`: (statement id, `ceg_statements.first_held_us`), in
+    /// statement-id order; empty when none is held. Node-local. Read by the
+    /// row loader, for the one question of who held an act before its key's end
+    /// (`SeatRow::held_first`).
+    async fn edition2_first_held_each(
+        &self,
+        row_id: &edition2::names::RowId,
+    ) -> Result<Vec<([u8; 32], i64)>, Error> {
+        let _ = row_id;
+        Err(Error::Unsupported {
+            method: "edition2_first_held_each",
+        })
+    }
+
     /// v63.3.0 (CC 3.2 T4a) — **the acceptance edges among `ids` this node
     /// carries** from before the anchored-head gate (`local_root_edges_carried`,
     /// V315): an edge recorded there keeps attaching the head it names.
@@ -1525,6 +1540,17 @@ pub trait FederationDirectory: Send + Sync {
         let _ = (statement_ids, rules);
         Err(Error::Unsupported {
             method: "note_voice_proofs",
+        })
+    }
+
+    /// v63.5.0 — the `trace_id` the held blob `sha256` states, where its bytes are
+    /// a complete trace (a JSON object with `trace_id` and `components`); `None`
+    /// where they are anything else or not held. Reads the bytes: asked only
+    /// where a trace row names a blob this node has no record for.
+    async fn trace_id_of_blob(&self, sha256: &[u8; 32]) -> Result<Option<String>, Error> {
+        let _ = sha256;
+        Err(Error::Unsupported {
+            method: "trace_id_of_blob",
         })
     }
 
@@ -8832,6 +8858,10 @@ pub mod malformed_row {
     /// node needs to read what it holds). The node's own record, never a
     /// verdict on the peer: a host MUST NOT relay it to the sender.
     pub const REFUSED_PEER: &str = "refused_peer";
+    /// v63.5.0 (CIRISPersist#1368; CC 5.4.6) — an owner binding at the commons
+    /// of a person this node holds a minor statement of is not drafted or
+    /// voiced. It tells that person's age: for the owner's own session only.
+    pub const MINOR_OWNER_BINDING_AT_FEDERATION: &str = "minor_owner_binding_at_federation";
     /// Every token, for the from-disk witnesses and adopters' tables.
     pub const ALL: &[&str] = &[
         NO_SIGNER,
@@ -8936,6 +8966,7 @@ pub mod malformed_row {
         OCCURRENCE_TRANSPORT_NOT_NODE,
         // 63.3.0 (CC 3.4) — appended.
         REFUSED_PEER,
+        MINOR_OWNER_BINDING_AT_FEDERATION,
     ];
 }
 

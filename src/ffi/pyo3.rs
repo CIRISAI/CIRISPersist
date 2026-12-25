@@ -5354,6 +5354,12 @@ impl PyEngine {
                     let backend = pg.clone();
                     runtime.block_on(async move {
                         use crate::store::Backend;
+                        // As `Engine::delete_traces_for_agent_id_hash`.
+                        crate::ask::blobs::drop_trace_bodies_of(backend.as_ref(), &agent_id_hash)
+                            .await
+                            .map_err(|e| {
+                                crate::store::Error::Backend(format!("erasing trace bodies: {e}"))
+                            })?;
                         backend
                             .delete_traces_for_agent_id_hash(&agent_id_hash)
                             .await
@@ -5364,6 +5370,12 @@ impl PyEngine {
                     let backend = sq.clone();
                     runtime.block_on(async move {
                         use crate::store::Backend;
+                        // As `Engine::delete_traces_for_agent_id_hash`.
+                        crate::ask::blobs::drop_trace_bodies_of(backend.as_ref(), &agent_id_hash)
+                            .await
+                            .map_err(|e| {
+                                crate::store::Error::Backend(format!("erasing trace bodies: {e}"))
+                            })?;
                         backend
                             .delete_traces_for_agent_id_hash(&agent_id_hash)
                             .await

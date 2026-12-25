@@ -169,9 +169,13 @@ pub(super) fn scrub_string(s: &str, stats: &mut ScrubStats) -> String {
 
 /// A string that is exactly a 64-hex hash digest, a canonical UUID
 /// (8-4-4-4-12 hex), or a hex id of 16 or more characters holding a hex
-/// letter. Either case of hex.
+/// letter. Either case of hex. v63.5.0: or a keyed name of trace format 4.1.0,
+/// `hmac:` and 32 or 64 hex.
 fn is_digest_or_uuid(s: &str) -> bool {
     let hex = |c: u8| c.is_ascii_hexdigit();
+    if let Some(keyed) = s.strip_prefix("hmac:") {
+        return matches!(keyed.len(), 32 | 64) && keyed.bytes().all(hex);
+    }
     let b = s.as_bytes();
     match b.len() {
         64 => b.iter().all(|&c| hex(c)),

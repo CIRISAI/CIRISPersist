@@ -378,6 +378,10 @@ where
                 project,
                 version,
                 target,
+                // Read for an installer only, which this node does not hold yet
+                // (CIRISPersist#1361).
+                files: None,
+                file_digest: None,
             });
         }
         Ok(Blob::NotHeld)
@@ -556,7 +560,14 @@ where
     async fn bindings(&mut self, node: &Key) -> Result<(), RootError> {
         let family =
             ciris_verify_core::namespace_match::family_id(crate::ask::audience::OWNERSHIP_PREFIX);
-        for id in rows::rows_about_in_family(self.dir, &family, node).await? {
+        let all = rows::rows_about_in_family(self.dir, &family, node).await?;
+        // v63.5.0 — a room key's binding is the node's place in one room.
+        let general = match crate::ask::audience::not_by_room_keys(self.dir, &all).await {
+            Ok(g) => g,
+            Err(crate::ask::audience::AudienceError::Gather(e)) => return Err(e.into()),
+            Err(_) => all.clone(),
+        };
+        for id in general {
             match rows::load_row(self.dir, &id).await? {
                 Loaded::Row(p) if !matches!(p.row_type.as_str(), "withdraws" | "recants") => {
                     let mut r = MRow::bare(id, party_of(&p), standing::Kind::Binding);

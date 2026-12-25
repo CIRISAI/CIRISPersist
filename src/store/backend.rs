@@ -19,6 +19,29 @@ use std::future::Future;
 use super::types::{ErasureSummary, TraceEventRow, TraceLlmCallRow};
 use super::Error;
 
+/// What keeps a blob from a delete, asked in the delete's own transaction.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeepBlobWhere {
+    /// Nothing: the caller has decided.
+    Never,
+    /// A custody receipt `here` cites it.
+    Claimed,
+    /// A held row states it as its address (a file, a trace, a manifest). A
+    /// custody receipt does not: it says who holds the bytes, and must not keep
+    /// them here.
+    Stated,
+}
+
+/// The family id of a custody receipt (empty where the vocabulary has none).
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) fn custody_family() -> String {
+    crate::federation::edition2::emit::family_of_dimension(
+        crate::federation::custody_ack::CUSTODY_ACK_DIMENSION,
+    )
+    .unwrap_or_default()
+}
+
 /// Persistence Backend trait — the load-bearing abstraction.
 ///
 /// Async surface uses Rust 1.75+ `async fn in trait` directly; futures
@@ -75,9 +98,8 @@ pub trait Backend: Send + Sync {
         }
     }
 
-    /// v62.0.5 — does the blob plane already hold these trace-blob bytes? A
-    /// refused trace row removes only a blob IT stored: a blob that was held
-    /// before the row arrived stays. A backend with no blob plane holds none.
+    /// v62.0.5 — does the blob plane hold these trace-blob bytes? A backend with
+    /// no blob plane holds none.
     fn trace_blob_held(
         &self,
         sha256: &[u8; 32],
@@ -88,7 +110,9 @@ pub trait Backend: Send + Sync {
 
     /// v62.0.5 — remove the bytes [`Backend::store_trace_blob`] stored for a
     /// trace row the door then refused: a refused row leaves nothing behind
-    /// (persist never keeps what it is not party to).
+    /// (persist never keeps what it is not party to). v63.5.0
+    /// (CIRISPersist#1302) — bytes that a held row states stay: asked in the
+    /// transaction of the delete, so a row admitted meanwhile keeps its body.
     fn discard_trace_blob(
         &self,
         sha256: &[u8; 32],

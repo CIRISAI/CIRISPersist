@@ -1748,3 +1748,241 @@ async fn i2610_postgres_edge_asks_a_key_record_by_statement_id() {
         .expect("the sweep the keys start");
     key_record_by_id_body(&node, &a, &x).await;
 }
+
+/// v63.5.0 — wait until `node` holds the statement `id`.
+async fn until_held(node: &Engine, id: &[u8; 32]) {
+    let dir = node.federation_directory();
+    for _ in 0..2000 {
+        if dir.edition2_statement(id).await.unwrap().is_some() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    panic!("the statement was never held");
+}
+
+/// v63.5.0 — the moment between holding a statement and keeping its set is
+/// held open (`pause_ms`). A member who asks in that moment is given the words
+/// by each serving door, whichever way the statement came in; a stranger is
+/// answered as ever, and the late reader's feed does not list the row.
+async fn arriving_body(node: &Engine, a: &Person, b: &Person, x: &Person) {
+    use crate::federation::edition2::receipts::statement_id_of;
+    let (kd, _, _, head, founded) = found_two_signer_room(node, a, b, x).await;
+    let pause = |ms| {
+        node.arriving
+            .pause_ms
+            .store(ms, std::sync::atomic::Ordering::SeqCst);
+    };
+    for (n, door) in (0u64..).zip(["put", "from a peer", "at a feed", "bare, no set"]) {
+        let facts = ContentFacts {
+            kind: GroupKind::Community,
+            group: &founded.group,
+            head: &head,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 2000 + n,
+        };
+        let body = Value::Map(vec![(t("text"), t(door))]);
+        let d = content_row(&a.pen, "chat:message:v1", &body, &facts).expect("row");
+        let bare = sign(a, &d.draft).await;
+        let st = erasable::with_disclosures(&bare, &d.disclosures.disclosures).unwrap();
+        let (id, row) = (
+            statement_id_of(&bare).unwrap(),
+            RowId::of_statement(&bare).unwrap(),
+        );
+        pause(1500);
+        let (e, peer, sent) = (
+            node.clone(),
+            b.pen.iss.clone(),
+            if n == 3 { bare.clone() } else { st },
+        );
+        let putting = tokio::spawn(async move {
+            match n {
+                1 => {
+                    e.apply_replicated_statement_from(&sent, &row.0, &peer)
+                        .await
+                        .expect("from a peer");
+                }
+                2 => {
+                    let feed = crate::federation::edition2::accord_rescan::FeedPosition {
+                        plane: "statements".into(),
+                        peer,
+                        position: "1".into(),
+                    };
+                    e.apply_replicated_statement_at_feed(&sent, &row.0, &feed)
+                        .await
+                        .expect("at a feed");
+                }
+                _ => {
+                    e.put_edition2_statement(&sent, None).await.expect("put");
+                }
+            }
+        });
+        until_held(node, &id).await;
+        if n == 3 {
+            // A statement that came without its set is served at once, bare.
+            assert_eq!(
+                node.statement_for_peer(&b.pen.iss, &row).await.unwrap(),
+                Some(bare),
+                "{door}"
+            );
+            assert!(!putting.is_finished(), "{door}: nobody waited for it");
+            putting.await.unwrap();
+            continue;
+        }
+        assert!(node.arriving.holds(&row), "{door}: asked in the moment");
+        assert_eq!(
+            node.statement_for_peer_by_statement(&x.pen.iss, &id)
+                .await
+                .unwrap(),
+            None,
+            "{door}: a stranger is sent none"
+        );
+        let mut cursor = None;
+        loop {
+            let (ids, next) = node
+                .disclosures_wanted_since(&b.pen.iss, cursor.as_ref(), 64)
+                .await
+                .unwrap();
+            assert!(!ids.contains(&row), "{door}: it is not wanted");
+            if next == cursor {
+                break;
+            }
+            cursor = next;
+        }
+        assert!(node.arriving.holds(&row), "{door}: still the moment");
+        let (by_row, by_id, set) = tokio::join!(
+            node.statement_for_peer(&b.pen.iss, &row),
+            node.statement_for_peer_by_statement(&b.pen.iss, &id),
+            node.fetch_disclosures(&b.pen.iss, &row),
+        );
+        let words = vec![(Some("text".to_owned()), t(door))];
+        for sent in [by_row, by_id] {
+            let sent = sent.unwrap().expect("a member is sent it");
+            assert_eq!(verdict(&sent, &kd).1, words, "{door}: with its words");
+        }
+        assert_eq!(set.unwrap(), Fetched::Disclosed(d.disclosures), "{door}");
+        putting.await.unwrap();
+        assert!(!node.arriving.holds(&row), "{door}: let go");
+    }
+    pause(0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_being_kept_is_waited_for_sqlite() {
+    let (a, b, x) = (person(0xB1).await, person(0xB2).await, person(0xB3).await);
+    Box::pin(arriving_body(&a.engine, &a, &b, &x)).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_being_kept_is_waited_for_postgres() {
+    let Some(dsn) = crate::test_pg::isolated_dsn() else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let (a, b, x) = (person(0xB1).await, person(0xB2).await, person(0xB3).await);
+    let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
+        .await
+        .expect("pg engine");
+    node.set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
+    Box::pin(arriving_body(&node, &a, &b, &x)).await;
+}
+
+/// v63.5.0 — a message held before its signer's key record keeps its set when
+/// the record lands. Once the record is held the row is served with its words,
+/// never bare; before, it is carried bare (its signer is not proven here).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_that_waited_for_a_proof_is_waited_for() {
+    use crate::federation::edition2::receipts::statement_id_of;
+    let (a, b, x) = (person(0xB4).await, person(0xB5).await, person(0xB6).await);
+    let (kd, fa, fb, head, founded) = found_two_signer_room(&a.engine, &a, &b, &x).await;
+    let node = &x.engine;
+    for st in [&a.record, &fa, &fb] {
+        node.put_edition2_statement(st, None).await.expect("held");
+    }
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &founded.group,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2000,
+    };
+    let body = Value::Map(vec![(t("text"), t("early"))]);
+    let d = content_row(&b.pen, "chat:message:v1", &body, &facts).expect("row");
+    let bare = sign(&b, &d.draft).await;
+    let st = erasable::with_disclosures(&bare, &d.disclosures.disclosures).unwrap();
+    let (id, row) = (
+        statement_id_of(&bare).unwrap(),
+        RowId::of_statement(&bare).unwrap(),
+    );
+    // It comes bare, then with its words from nobody known, then from a member:
+    // only a member's set is kept, and no earlier copy keeps that one out.
+    let waiting = node.awaiting_proof_len();
+    node.apply_replicated_statement(&bare, &row.0)
+        .await
+        .expect("held");
+    node.apply_replicated_statement(&st, &row.0)
+        .await
+        .expect("held");
+    assert_eq!(
+        node.awaiting_proof_len(),
+        waiting + 1,
+        "the copy with the words takes the bare one's place"
+    );
+    for _ in 0..2 {
+        node.apply_replicated_statement_from(&st, &row.0, &a.pen.iss)
+            .await
+            .expect("held");
+        assert_eq!(node.awaiting_proof_len(), waiting + 2, "a member's copy");
+    }
+    // Not provable yet: carried bare, and nobody is kept waiting.
+    assert_eq!(
+        node.statement_for_peer(&a.pen.iss, &row).await.unwrap(),
+        Some(bare)
+    );
+
+    node.arriving
+        .pause_ms
+        .store(1000, std::sync::atomic::Ordering::SeqCst);
+    let (e, record) = (node.clone(), b.record.clone());
+    let landing = tokio::spawn(async move {
+        e.put_edition2_statement(&record, None)
+            .await
+            .expect("record");
+    });
+    // From here on the signer is provable; the message's steps run later.
+    until_held(node, &statement_id_of(&b.record).unwrap()).await;
+    // A peer that goes away while the steps run takes none of them with it.
+    let gone = tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        node.statement_for_peer(&a.pen.iss, &row),
+    );
+    assert!(gone.await.is_err(), "it went away in the moment");
+    let mut asked = 0;
+    let sent = loop {
+        asked += 1;
+        assert!(asked < 5000, "the row is never served");
+        if let Some(s) = node
+            .statement_for_peer_by_statement(&a.pen.iss, &id)
+            .await
+            .unwrap()
+        {
+            break s;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    };
+    assert_eq!(
+        verdict(&sent, &kd).1,
+        vec![(Some("text".to_owned()), t("early"))],
+        "the first time it is served, it is served with its words"
+    );
+    landing.await.unwrap();
+}

@@ -297,7 +297,8 @@ pub struct OwnerBindingSet {
     /// The statements, in the order to send them.
     pub statements: Vec<AdmissionItem>,
     /// The held owner-binding rows whose bound key (`sub`) is the node key:
-    /// ALL of them; which is in force is decided nowhere here.
+    /// all but those by a room key (a node's place in one room); which is in
+    /// force is decided nowhere here.
     pub bindings: Vec<RowId>,
     /// Rows the set depends on that this node does not hold.
     pub lacks: Vec<RowId>,
@@ -327,7 +328,14 @@ where
     D: FederationDirectory + ?Sized,
 {
     let family = ciris_verify_core::namespace_match::family_id(OWNERSHIP_PREFIX);
-    let bindings = rows::rows_about_in_family(dir, &family, node_key).await?;
+    let all = rows::rows_about_in_family(dir, &family, node_key).await?;
+    // v63.5.0 — never one by a room key: it would name the room's key to a
+    // stranger.
+    let bindings = match crate::ask::audience::not_by_room_keys(dir, &all).await {
+        Ok(b) => b,
+        Err(crate::ask::audience::AudienceError::Gather(e)) => return Err(e.into()),
+        Err(_) => Vec::new(),
+    };
     if bindings.is_empty() {
         return Ok(OwnerBindingSet {
             statements: Vec::new(),

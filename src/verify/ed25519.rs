@@ -407,7 +407,7 @@ where
     let mut canonical = match wire {
         "2.7.0" => canonical_payload_value(trace),
         "2.7.9" => canonical_payload_value_v279(trace),
-        "3.0.0" | "3.1.0" | "3.1.1" | "3.2.0" | "3.3.0" | "4.0.0" => {
+        "3.0.0" | "3.1.0" | "3.1.1" | "3.2.0" | "3.3.0" | "4.0.0" | "4.1.0" => {
             canonical_payload_value_v279(trace)
         }
         "2.7.legacy" => canonical_payload_value_legacy(trace),
@@ -495,6 +495,7 @@ mod tests {
             ("3.2.0", V2Jcs),
             ("3.3.0", V2Jcs),
             ("4.0.0", V2Jcs),
+            ("4.1.0", V2Jcs),
             ("3.5.2", V2Jcs),
             ("10.0.0", V2Jcs),
             ("garbage", V1Python),
@@ -522,6 +523,7 @@ mod tests {
             "3.2.0",
             "3.3.0",
             "4.0.0",
+            "4.1.0",
             "2.7.legacy",
         ] {
             let mut trace = make_trace(&sk, "agent-i699");

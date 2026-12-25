@@ -1087,6 +1087,23 @@ fn counted_withdraws_unseats_with_the_targets_cells() {
     assert_eq!(r.scope(), Some(&s("member")));
     assert_eq!(r.obj(), Some(Obj::Row(rid(1))));
     assert_eq!(r.target(), Some(&rid(4)));
+    // Over a founding record, a room's or a key list's, it ends no seat.
+    for family in ["group:roster", "key:record"] {
+        let r = derived(
+            row(
+                "withdraws",
+                family,
+                &key(5),
+                None,
+                m(vec![]),
+                &[("target", 4), ("head", 4)],
+                &[0, 1],
+            ),
+            &ctx,
+        );
+        assert_eq!(r.seat_kind(), SeatKind::Other, "{family}");
+        assert!(r.to().is_empty(), "{family}");
+    }
 }
 
 #[test]
@@ -1598,6 +1615,53 @@ fn rotation_is_presented_from_the_ctx() {
         .rotates(),
         None
     );
+}
+
+/// Kernel 0.11 asks "held first?" beside a rotation too. The key that ended is
+/// the OLD one: its statement on the row against its own statement on the
+/// rotation record, which the new key signs as well. The new key's instants say
+/// nothing, and equal or unknown instants are not first.
+#[test]
+fn held_first_beside_a_rotation_compares_the_old_keys_statements() {
+    let ctx = SeatCtx {
+        rotation: Some((key(1), key(2))),
+        key_record_role: Some(KeyRecordRole::Registered),
+        ..Default::default()
+    };
+    let of = |signers: &[u8], held: &[Option<i64>]| {
+        let mut r = derived(
+            row(
+                "scores",
+                "key:record",
+                &key(2),
+                Some(&key(2)),
+                m(vec![]),
+                &[],
+                signers,
+            ),
+            &ctx,
+        );
+        for (who, us) in signers.iter().zip(held) {
+            for v in r.voices.iter_mut().filter(|v| v.key == key(*who)) {
+                v.first_held_us = *us;
+            }
+        }
+        r
+    };
+    for (what, act, end, want) in [
+        ("before the old key's", Some(10), [Some(5), Some(20)], true),
+        ("after the old key's", Some(10), [Some(30), Some(9)], false),
+        ("the same instant", Some(10), [Some(5), Some(10)], false),
+        ("the act's is unknown", None, [Some(5), Some(20)], false),
+        ("the end's is unknown", Some(10), [Some(20), None], false),
+    ] {
+        let end = of(&[2, 1], &end);
+        assert_eq!(of(&[1], &[act]).held_first(&end), want, "{what}");
+        assert!(
+            !of(&[3], &[act]).held_first(&end),
+            "{what}: a row the old key did not sign"
+        );
+    }
 }
 
 #[test]

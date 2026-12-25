@@ -19,35 +19,61 @@ mod fresh_pg;
 #[path = "common/verdict_log.rs"]
 mod verdict_log;
 
+/// Runs `f` on a deep stack: a debug build of these bodies needs a little more
+/// than the 2 MiB a test thread has.
+fn big<F, Fut>(f: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    let run = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(64 << 20)
+                .build()
+                .expect("runtime")
+                .block_on(f());
+        })
+        .expect("thread")
+        .join();
+    if let Err(e) = run {
+        std::panic::resume_unwind(e);
+    }
+}
+
 /// [`both!`] on a postgres database of the test's own: a sweep carries out
 /// every withdrawal a store holds, so these cases share none.
 macro_rules! alone {
     ($sq:ident, $pg:ident, $body:ident $(, ignore = $why:literal)?) => {
         $(#[ignore = $why])?
-        #[tokio::test(flavor = "multi_thread")]
-        async fn $sq() {
+        #[test]
+        fn $sq() {
             verdict_log::init();
-            $body("sqlite::memory:").await;
+            big(|| $body("sqlite::memory:"));
         }
 
         #[cfg(feature = "postgres")]
         $(#[ignore = $why])?
-        #[tokio::test(flavor = "multi_thread")]
-        async fn $pg() {
+        #[test]
+        fn $pg() {
             verdict_log::init();
-            let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
-                eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-                return;
-            };
-            let out = tokio::task::LocalSet::new()
-                .run_until(async move {
-                    tokio::task::spawn_local(async move { $body(&dsn).await }).await
-                })
-                .await;
-            fresh_pg::drop_pg(&base, &name).await;
-            if let Err(e) = out {
-                std::panic::resume_unwind(e.into_panic());
-            }
+            big(|| async {
+                let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+                    eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                    return;
+                };
+                let out = tokio::task::LocalSet::new()
+                    .run_until(async move {
+                        tokio::task::spawn_local(async move { $body(&dsn).await }).await
+                    })
+                    .await;
+                fresh_pg::drop_pg(&base, &name).await;
+                if let Err(e) = out {
+                    std::panic::resume_unwind(e.into_panic());
+                }
+            });
         }
     };
 }

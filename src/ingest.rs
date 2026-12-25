@@ -1148,29 +1148,76 @@ where
         )
     })?;
     let digest: [u8; 32] = Sha256::digest(blob).into();
-    // v62.0.5: the door judges the row AFTER the bytes are stored, so a row it
-    // refuses must take its bytes with it, unless they were held before this
-    // row arrived (then they are not this row's to remove).
-    let held_before = backend
-        .trace_blob_held(&digest)
+    let store = || async {
+        backend
+            .store_trace_blob(
+                &digest,
+                blob.to_vec(),
+                &cohort_scope,
+                group.as_deref(),
+                &iss,
+            )
+            .await
+            .map_err(IngestError::Store)
+    };
+    // v63.5.0 (CIRISPersist#1302) — the bytes go in first only for a statement
+    // whose signature verifies under a key of its issuer: the door's own write
+    // projects from them. Any other is judged by the door BEFORE its bytes are
+    // stored, so a refused row has none written. LIMIT: a row whose signer's key
+    // is not held yet is no refusal: it waits, and its bytes are stored with it.
+    let proven = crate::ask::admit::voice_reading(backend, statement)
         .await
-        .map_err(IngestError::Store)?;
-    backend
-        .store_trace_blob(
-            &digest,
-            blob.to_vec(),
-            &cohort_scope,
-            group.as_deref(),
-            &iss,
-        )
-        .await
-        .map_err(IngestError::Store)?;
+        .map_err(|e| IngestError::Store(StoreError::Backend(format!("trace door: {e}"))))?
+        == crate::ask::admit::VoiceReading::Proven;
+    // Bytes this node held before the row arrived are not the row's to remove:
+    // a blob is named in more places than by a row's address (a sealed family
+    // envelope is named by its seal alone).
+    let mut ours = false;
+    // Did the bytes come to this node with THIS row?
+    let mut brought = false;
+    if proven {
+        ours = !backend
+            .trace_blob_held(&digest)
+            .await
+            .map_err(IngestError::Store)?;
+        store().await?;
+        brought = ours;
+    }
     let refused = match Box::pin(put_statement(backend, statement, None, INGEST_TIER)).await {
         Err(e) => trace_refusal(e),
-        Ok(StatementOutcome::Row { .. } | StatementOutcome::Voice { .. }) => {
-            return Ok((iss, false))
+        Ok(
+            kept @ (StatementOutcome::Row { .. }
+            | StatementOutcome::Voice { .. }
+            | StatementOutcome::Pending { .. }),
+        ) => {
+            // The row is kept and names the bytes, so no discard takes them any
+            // more. They are stored now where they were not (an unproven row
+            // that waits), or where a refused row of the same body discarded
+            // them while this one was judged.
+            if !backend
+                .trace_blob_held(&digest)
+                .await
+                .map_err(IngestError::Store)?
+            {
+                store().await?;
+                brought = true;
+            }
+            // v63.5.0 (CC 3.1.3.3): the body came under this row, so a file row
+            // that names its digest gives nobody the bytes. Bytes held before the
+            // row came for something else, and are recorded for it or for nothing.
+            let row = crate::federation::edition2::names::RowId::of_statement(statement);
+            if let Some(row) = row.filter(|_| brought) {
+                match backend.note_blob_received(&digest, &row).await {
+                    Ok(()) | Err(crate::federation::Error::Unsupported { .. }) => {}
+                    Err(e) => {
+                        return Err(IngestError::Store(StoreError::Backend(format!(
+                            "trace door: {e}"
+                        ))))
+                    }
+                }
+            }
+            return Ok((iss, matches!(kept, StatementOutcome::Pending { .. })));
         }
-        Ok(StatementOutcome::Pending { .. }) => return Ok((iss, true)),
         Ok(StatementOutcome::Dropped { .. }) => trace_statement_refused(
             TRACE_STATEMENT_INVALID,
             "the statement's row was erased: it is not kept (CC 3.1.3.4)".to_owned(),
@@ -1181,14 +1228,27 @@ where
         ),
     };
     // A store fault is not a refusal of the row: its bytes may be wanted on
-    // the retry. A REFUSAL leaves nothing behind.
-    if !held_before && matches!(refused, IngestError::TraceRefused { .. }) {
+    // the retry. A REFUSAL takes back what THIS attempt stored; what another
+    // held trace row names by now stays (the discard asks in the transaction of
+    // its delete).
+    if ours && matches!(refused, IngestError::TraceRefused { .. }) {
         backend
             .discard_trace_blob(&digest)
             .await
             .map_err(IngestError::Store)?;
     }
     Err(refused)
+}
+
+/// v63.5.0 — the `trace_id` of `bytes`, where they are a complete trace.
+pub(crate) fn trace_id_of_bytes(bytes: &[u8]) -> Option<String> {
+    // The first byte before the parse: no other blob is read as JSON.
+    if bytes.first() != Some(&b'{') {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    v.get("components")?.as_array()?;
+    v.get("trace_id")?.as_str().map(str::to_owned)
 }
 
 /// A federation refusal at the trace door as the ingest error it surfaces
@@ -1854,6 +1914,16 @@ pub fn scrubbed_trace_blob(
             ));
         }
     }
+    // v63.5.0 (CC 3.1.5): below `full_traces` a shared trace carries no plain
+    // digest of written text. It is refused, never rewritten, and stays local.
+    if level != TraceLevel::FullTraces {
+        if let Some(at) = written_digests::plain_digest_of_written_text(trace) {
+            return Err(trace_statement_refused(
+                written_digests::TRACE_PLAIN_DIGEST,
+                format!("the trace carries a plain digest of written text at {at}"),
+            ));
+        }
+    }
     let mut content = obj.clone();
     for member in TRACE_SIGNATURE_MEMBERS {
         content.remove(member);
@@ -2109,3 +2179,5 @@ fn with_statement_signers(mut env: BatchEnvelope, signers: &[Option<String>]) ->
 /// door. Never in a production build; re-exported from `prelude`.
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod trace_anchor;
+
+pub mod written_digests;

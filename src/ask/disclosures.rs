@@ -85,6 +85,10 @@ pub enum DisclosureError {
     /// until it can.
     #[error("disclosures: the node's person is not readable: {0}")]
     Person(String),
+    /// The row's disclosure set is being kept at this moment and was not kept
+    /// in time: a wait, never "there is none". Ask again.
+    #[error("disclosures: the row's set is still arriving here; ask again")]
+    Arriving,
 }
 
 /// Test hook: the next `n` calls of [`cut_if_withdrawn`] fail.
@@ -259,7 +263,10 @@ where
             continue;
         }
         if !sealed {
+            // v63.5.0 (CC 3.1.3.3): the row the bytes came under is recorded,
+            // so a file row that names them gives nobody the bytes.
             if dir.has_blob(&digest).await? {
+                dir.note_blob_received(&digest, row).await?;
                 held.push(digest);
                 continue;
             }
@@ -276,7 +283,10 @@ where
             )
             .await
             {
-                Ok(()) => stored.push(digest),
+                Ok(()) => {
+                    dir.note_blob_received(&digest, row).await?;
+                    stored.push(digest);
+                }
                 Err(BlobError::Purged { .. }) => erased.push(digest),
                 Err(e) => return Err(e.into()),
             }
@@ -313,6 +323,7 @@ where
             }
             Err(e) => return Err(e.into()),
         }
+        dir.note_blob_received(&address, row).await?;
         let master = dir.load_or_init_content_master().await?;
         let wrapped = arc::wrap_dek_for_persist(&master, &dek).map_err(at_rest)?;
         dir.put_disclosure_seal(&digest, &address, &row.hex(), &wrapped, &scope)
@@ -544,6 +555,16 @@ where
     let Loaded::Row(p) = rows::load_row_as_stored(dir, row).await? else {
         return Ok(None);
     };
+    // CIRISPersist#1368: a minor's public owner binding goes to the person's own
+    // nodes alone, also where a stranger names the row. Read for that one family.
+    if crate::ask::age_guard::is_public_binding(&p) {
+        let minors = crate::ask::age_guard::minors_on_record(dir).await?;
+        if crate::ask::age_guard::withheld(dir, &minors, row).await?
+            && !matches!(may_receive(dir, row, peer).await?, MayReceive::Yes)
+        {
+            return Ok(None);
+        }
+    }
     let Some(first) = p.voices.first() else {
         return Ok(None);
     };
@@ -551,6 +572,15 @@ where
         return Ok(None);
     };
     presented_to(dir, peer, row, bare).await.map(Some)
+}
+
+/// Whether `statement` commits to a disclosure set that travels beside it (a
+/// blind digest, and not a `self` / `family` row's).
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) fn commits_to_a_set(statement: &[u8]) -> bool {
+    crate::federation::edition2::liveness::statement_parts(statement).is_some_and(|(_, payload)| {
+        !erasable::digests(&payload).is_empty() && !sealed_scope(&scope_of(&payload))
+    })
 }
 
 /// `bare` (one held statement of `row`) as `peer` is sent it: with the row's

@@ -435,9 +435,8 @@ jobs:
           # isolation): RIDERS in scripts/ci_feature_matrix.py.
           #
           # `gauntlet: true` means no `substrate_machine` exclusion
-          # (sqlite-only, so the sqlite arms). The
-          # row's postgres service starts and goes unused — `set test-anchor`
-          # carries no `postgres`.
+          # (sqlite-only, so the sqlite arms). The row's postgres service
+          # serves its second step (`test-anchor-pg`, CIRISPersist#1322).
           - { name: test-anchor, leg: test-anchor, gauntlet: true }
           # CIRISPersist#1310 — the BENCH targets run in a row of their own.
           #
@@ -631,6 +630,21 @@ jobs:
             --features "${FEATURES}" \
             ${{ matrix.substrate.parts && format('--partition count:{0}/{1}', matrix.substrate.part, matrix.substrate.parts) || ' ' }} \
             -E '${{ matrix.substrate.gauntlet && 'not kind(bench)' || 'not kind(bench) and not test(/substrate_machine/)' }}'
+      # CIRISPersist#1322 — the test files that need `postgres` AND
+      # `test-anchor`. No leg enables both, so they (and the postgres half of
+      # each file gated on the anchor) were compiled by clippy and run nowhere.
+      - name: cargo nextest (test-anchor files on postgres)
+        if: matrix.substrate.leg == 'test-anchor'
+        timeout-minutes: 45
+        env:
+          CIRIS_PERSIST_TEST_PG_URL: postgres://ciris:ciris@localhost:5432/ciris_persist_test
+        run: |
+          set -euo pipefail
+          FEATURES="$(python3 scripts/ci_feature_matrix.py set test-anchor-pg)"
+          TESTS="$(python3 scripts/ci_feature_matrix.py anchor-tests)"
+          echo "--features \"${FEATURES}\" ${TESTS}"
+          # shellcheck disable=SC2086 — one word per flag, on purpose
+          cargo nextest run --no-fail-fast --features "${FEATURES}" ${TESTS}
       # CIRISPersist#658 — the BUILD and the RUN are SEPARATE steps
       # with separate budgets, because they fail for different reasons and only
       # one of them is a defect.

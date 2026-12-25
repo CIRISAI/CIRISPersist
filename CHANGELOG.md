@@ -5,6 +5,174 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.5.0] - 2026-12-24
+
+**Summary.** A person who has stated an age under 18 is not announced to the
+network (CIRISPersist#1368). A stolen key's acts after the stated moment fall wherever
+they were received first. A chat message no longer travels without its text
+because it was asked for too early. A shared trace carries no plain digest of
+what a person or the agent wrote, and its body is served to nobody as a file. The
+pins move to CIRISVerify 27.0.0 and Kernel 0.11.2.
+
+What a host acts on:
+- **Expect `minor_owner_binding_at_federation`** (`MalformedRow`) from
+  `Engine::owner_binding_draft`, `submit_owner_binding`, `statement_draft`,
+  `voice_held_row`, `voice_draft`, `submit_voice` and `put_edition2_statement`. It tells a person's age: show
+  it in the owner's own session only, and log it nowhere another person reads.
+- **Ask `Engine::minor_announcements`** at start-up and after the owner states
+  an age, and have the owner's key withdraw each `ToWithdraw`.
+- **Treat `DisclosureError::Arriving` as "ask again"** (a new variant), never
+  as "not held".
+- **A score names its consent**: a `capacity:*` row without a grant in
+  `refs.also.cites` is refused at the door.
+- **Expect `trace_plain_digest_of_written_text`** from the seal for sharing, for
+  a trace of an agent older than 3.1.2. The trace stays local; do not retry it.
+- **Move CIRISVerify to 27.0.0 in the same step**: one build holds one Verify.
+  A statement by a key that no held row links to its `iss` now WAITS for the
+  row that links them, where it was refused as `kid_not_of_iss`.
+- **The first start proves every held statement once more**, since the reader of
+  the proofs is a new one. It costs time once, on a large store.
+
+### Added
+
+- **Trace format 4.1.0** (CC 3.1.5, 3.1.8.1). The agent states where each model
+  ran (`LLM_CALL.model_location`), and below `full_traces` what names written
+  words is keyed and says so (`hmac:`): digests, call ids, a room's name. A node
+  refuses a trace of a format it does not know, whole, so every node that receives
+  traces runs this release before an agent writes 4.1.0. 3.2.0 and 4.0.0 are taken
+  as before.
+- **`Engine::minor_announcements`** (CIRISPersist#1368; CC 5.4.6): the public
+  owner bindings of this node that its owner has to take back. Only the owner
+  withdraws an owner binding, so the host has the owner's key sign
+  `ask::produce::claim_withdraw` of it. Where the public binding is the only one
+  the answer is `NeedsPrivateBinding`: the owner signs one at `self` first, so
+  nobody loses their node.
+
+### Changed
+
+- **Pins:** CIRISVerify 27.0.0, Kernel 0.11.2 (CC 2.4.1.1, CC 2.7.8). From the
+  Kernel: a voice of a key that revoked itself counts, beside the revocation,
+  only in an act the reader acknowledged before it held the revocation; a
+  revocation that states no moment no longer unmakes what a count had settled;
+  and a row a key signed alone stands beside that key's rotation where this node
+  held it first.
+- **A minor's node is not announced** (`ask::age_guard`; CIRISPersist#1368;
+  CC 5.4.6, CC 3.4.13 Q5). A node that holds a standing `age_self_declared` row
+  placing a person in a minor band drafts and voices no owner binding of that
+  person at `federation`, `species` or `biosphere`, whoever signed the other
+  half. One it holds is kept and served to the person's own nodes alone. 61.x
+  refused it; the check was lost at 62.0.0. No age stated is no refusal. Any
+  standing minor statement counts, whatever was stated after it. The refusal
+  tells an age, so the doors that take a statement (`submit_owner_binding`,
+  `submit_voice`, `put_edition2_statement`) give it only over one whose signer
+  is proven and that this node does not hold yet.
+  **Limits:** a node that holds no such row counts the binding as any other, for
+  the age stays at `self`. An age stated by a device this node cannot place with
+  its person yet, or whose withdrawal it cannot read yet, does not count until
+  it can. A witness's `age_assurance` row is not read yet. The
+  owner keeps the node: the rule that such a binding counts for nothing (CC 3.2)
+  is not applied yet.
+
+- **A trace body whose signature does not verify is not stored first**
+  (CIRISPersist#1302). A body of up to 64 MiB was stored before the row's
+  signature was checked. The bytes now go in first only where the signature
+  verifies under a key of its issuer; any other row is judged first. A refused
+  row takes back the bytes it brought, never bytes this node held before it nor
+  those another held row states. **Limit:** a row whose signer's key this node
+  does not hold yet is not refused: it waits, and its body is stored with it, so
+  a sender nobody knows can still make a node write one. #1302 stays open for it.
+- **A score of another signer is asked for its consent** (CIRISPersist#1373;
+  CC 3.4.5). A `capacity:*` row that names no grant in `refs.also.cites`, or
+  whose signer is its subject, is refused at the door (`MalformedRow`,
+  `edition2_payload_invalid`), whoever signed it. Since 62.0.0 only this node's
+  own producer asked. **Limits:** a row stored before this release stays, and the
+  door does not ask whether the grant named is held and live: that is a reading,
+  and it is still owed.
+- **Whoever holds a revoked key can no longer date an act back** (Kernel
+  0.10.1; CC 2.4.1.1 "An end is a cut"). Where a key revokes itself and states
+  `revoked_after`, a takedown, a resignation or an owner binding it signed was
+  taken on its own date alone. Now such an act stands where it is dated before
+  the moment AND the revocation has it in its past or this node held it before
+  the revocation. An act dated later falls, whoever received it first. A
+  producer of such a revocation names in `KeyRevocation::cites` the acts that
+  are to stand: for one it does not name, two nodes may answer differently for
+  good. No producer in Persist signs such a revocation by itself.
+  A voice in a count follows the Kernel's rule of 0.11.1 (CIRISKernel#160; see
+  the pins above).
+- **A trace carries no plain digest of written text when it is shared** (CC
+  3.1.5; found by CIRISAgent). At `detailed` a trace of format 4.0.0 or earlier
+  could carry the plain SHA-256 of a person's message, of the agent's reply or of
+  the whole call. A short text is found from its digest by guessing. Below
+  `full_traces` the seal for sharing now refuses such a trace
+  (`trace_plain_digest_of_written_text`, naming the member) and it stays local. A
+  digest of a published text (an instruction, a schema, the accord, the agent's
+  template, an amendment) stays. CIRISAgent 3.1.2 writes none of the refused ones.
+  In format 4.1.0 a value without the `hmac:` mark is refused the same way, a call
+  id and a room's name included, and so is the key (`digest_key`).
+  **Limit:** `audit_entry_hash` is a digest of an entry of the agent's log, which
+  can hold words. From CIRISAgent 3.1.2 each entry holds a random value no trace
+  states, so its hash tells nothing; for a trace of an older agent it can confirm
+  a guess.
+- **A withdrawal of a founding record ends no seat** (CC 4.5.13; found with
+  CIRISKernel). In a room one person founded, a counted `withdraws` over the
+  founding record, signed by a majority, removed the founder from the room, though
+  a removal says what it is and this row does not. It is no end of a seat now, over
+  a room's record and over the first record of a person's or a room voice's key
+  list. A room with several founders was never emptied by one. The way back from a
+  conferred duty is unchanged.
+- **Objections do not lift a takedown on an immediate basis** (CC 4.5.3, CC
+  4.5.13): `ask::moderation::act_standing` could answer `Lifted` for one. It
+  answers the new `Standing::NoLift`; the objections are still listed. The bytes
+  were refused before, too: only the answer was wrong.
+- **A trace's body and a message's words are no file** (CC 3.1.3; found by
+  CIRISServer). They stand on the blob plane at digests that other rows state in
+  public. A member of a common room who posted a file row naming one was served
+  the bytes by the node that held them. `ask::blobs::may_offer_blob` and `may_serve` now
+  refuse bytes that came for no file, a trace's body held before this release
+  included. What came for a file is served as before. **Limit:** the words of a
+  message in a public room, held before this release, are not covered.
+  Nor does the withdrawal of such a file row delete a message's words any more
+  (for words kept from this release on; a trace's body was safe before).
+- **Erasing an agent's traces takes their bodies too**
+  (`Engine::delete_traces_for_agent_id_hash`). It cleared the tables and left the
+  body of each shared trace in the store. The signed rows stay, and a trace that
+  is handed in again is stored again.
+- **A node in a private room keeps its owner** (CC 3.2; found by CIRISServer).
+  A member's room key owns the node inside one room, by a second owner binding of
+  the same node. Several readings took it for a rival of the person's own binding,
+  found two owners, and so none, as soon as the node was in one private room: a
+  refusal or a setting signed by the owner did not count, a row of a refused
+  person's node waited in place of being refused, and a consent or a trace could
+  name no binding. The room's binding is set aside now in all of them, as it was
+  in the reading of who may receive a row. A refusal the node signs itself was
+  not affected. `ask::hello::owner_binding_set` hands out no room's binding.
+- **A disclosure set that is being kept is waited for** (CC 2.6.1.10; found by
+  Edge). A statement is held first and its set (a message's text) kept after it.
+  A peer that asked in between was sent the statement bare, or with part of its
+  set, and passed it on so: the text then came minutes later, with the late
+  reader. `Engine::statement_for_peer`, `statement_for_peer_by_statement` and
+  `fetch_disclosures` now wait for a set this node is keeping, at most ten
+  seconds beside the steps of that row they may run themselves, then answer `DisclosureError::Arriving`; `disclosures_wanted_since`
+  leaves such a row out of the page. A row whose signer this node cannot prove
+  yet is still carried without its set. A statement that waits for its signer's
+  key and came without its set first no longer keeps out the copy that brings
+  it. This holds between the views of one `Engine`, not between two opened on
+  one store. **Limits:** a `self` or `family` row's sealed set that is being kept
+  can still answer `NotHeld`, and (CIRISPersist#1374) a node that stops
+  between the two holds the row without its set, and gets it from a peer that
+  has it; an author whose message no peer has yet loses the text.
+- The row loader knows when each voice of a row was first held
+  (`FederationDirectory::edition2_first_held_each`). It knew it only for a row
+  of one voice.
+
+### Tests
+
+- **CI runs every test file it compiles** (CIRISPersist#1322). Three files and
+  the postgres half of many more needed `postgres` and `test-anchor` together,
+  which no job enabled: 85 places were compiled and never run. The `test-anchor`
+  job has a second step for them, and `scripts/ci_feature_matrix.py check` fails
+  on a `cfg` in `tests/` that no job satisfies.
+
 ## [63.4.2] - 2026-12-23
 
 **Summary.** A message sent after a restart arrives sooner in a long chat

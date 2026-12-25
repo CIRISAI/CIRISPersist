@@ -78,6 +78,8 @@ use serde::{Deserialize, Serialize};
 ///     4.0.0 (the PDMA scores, the IDMA rule booleans, the IRIS shard
 ///     failures in component `data`, stored verbatim). A 0.6 seal stamps it;
 ///     its format is vendored ([`crate::schema::trace_format`]).
+///   - **`"4.1.0"` (v63.5.0)** is a JCS-epoch LABEL on the same path; its format
+///     is vendored.
 ///
 /// `"2.7.legacy"` covers the pre-2.7.8.9 2-field
 /// `{components, trace_level}` canonical shape (no
@@ -102,6 +104,7 @@ pub const SUPPORTED_VERSIONS: &[&str] = &[
     "3.2.0",
     "3.3.0",
     "4.0.0",
+    "4.1.0",
 ];
 
 /// Type-checked wrapper around a schema version string.
@@ -250,7 +253,8 @@ mod tests {
                         "3.1.1",
                         "3.2.0",
                         "3.3.0",
-                        "4.0.0"
+                        "4.0.0",
+                        "4.1.0"
                     ]
                 );
             }
@@ -284,7 +288,7 @@ mod tests {
         assert!(SchemaVersion::parse("3.3.1").is_err());
         assert!(SchemaVersion::parse("3.4.0").is_err());
         assert!(SchemaVersion::parse("4.0.1").is_err());
-        assert!(SchemaVersion::parse("4.1.0").is_err());
+        assert!(SchemaVersion::parse("4.2.0").is_err());
     }
 
     #[test]

@@ -161,6 +161,10 @@ pub struct AudienceContext {
     /// it was read again for each message of a chat. Shared by clones of the
     /// context.
     rooms: Arc<std::sync::Mutex<BTreeMap<String, KeptRoom>>>,
+    /// v63.5.0 (CIRISPersist#1368) — the persons this node holds a standing
+    /// minor statement of (`age_guard::minors_on_record`). Which rows stand is
+    /// read at the clock's now when the context is built.
+    minors: Arc<BTreeSet<Key>>,
     /// v62.5.1 — the store's kept state of this context's generation
     /// (`rows::Kept`): each audience read runs over it, so a row is loaded
     /// once however many peers are asked about it. `None` for a directory
@@ -269,6 +273,11 @@ impl AudienceContext {
                 pending,
                 peers: Arc::default(),
                 rooms: Arc::default(),
+                minors: Arc::new(
+                    crate::ask::age_guard::minors_on_record(dir)
+                        .await
+                        .map_err(|e| AudienceError::Seats(Box::new(e.into())))?,
+                ),
                 held: rows::Scan::kept(dir).await?,
             })
         };
@@ -1030,6 +1039,20 @@ where
         }
     };
     Ok(match placed {
+        // v63.5.0 (CC 5.4.6) — a public owner binding of a person placed in a
+        // minor band here goes to the person's own nodes and to no one else.
+        Ok(Placed::Placed(_, Audience::Everyone))
+            if crate::ask::age_guard::withheld(dir, &ctx.minors, row)
+                .await
+                .map_err(|e| AudienceError::Seats(Box::new(e.into())))? =>
+        {
+            let own = own_owner_of(dir, row).await?;
+            if ctx.standing(dir, peer).await?.within(&own, true) {
+                MayReceive::Yes
+            } else {
+                MayReceive::No
+            }
+        }
         Ok(Placed::Placed(_, Audience::Everyone)) => everyone,
         Ok(Placed::Placed(at, Audience::Keys(ks))) => {
             // A row at `self` (addressed or not) is held by the signer's
@@ -1054,6 +1077,17 @@ where
             why: ROOM_NOT_RESOLVED,
         },
         Err(e) => return Err(e),
+    })
+}
+
+/// The owner a held owner binding names, as an audience.
+async fn own_owner_of<D>(dir: &D, row: &RowId) -> Result<BTreeSet<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(match rows::load_row(dir, row).await? {
+        Loaded::Row(r) => r.author.into_iter().collect(),
+        _ => BTreeSet::new(),
     })
 }
 
@@ -1753,6 +1787,50 @@ where
         });
     }
     Ok((out, waiting))
+}
+
+/// **The held owner bindings of `key` outside any room**, with those by a room
+/// key apart, for a reading that presents them itself. A reading through
+/// [`crate::ask::seats::owner_reading`] needs no call: it sets them aside.
+///
+/// # Errors
+/// Read failures.
+pub(crate) async fn bindings_outside_rooms<D>(
+    dir: &D,
+    key: &str,
+) -> Result<(Vec<RowId>, BTreeSet<RowId>), crate::ask::seats::AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let all = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), key).await?;
+    let kept = outside_rooms(dir, &all).await?;
+    let in_rooms = all.into_iter().filter(|i| !kept.contains(i)).collect();
+    Ok((kept, in_rooms))
+}
+
+/// [`not_by_room_keys`], for the seat lane.
+///
+/// # Errors
+/// Read failures.
+pub(crate) async fn outside_rooms<D>(
+    dir: &D,
+    ids: &[RowId],
+) -> Result<Vec<RowId>, crate::ask::seats::AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::ask::seats::AskError;
+    not_by_room_keys(dir, ids).await.map_err(|e| match e {
+        AudienceError::Gather(e) => AskError::Gather(e),
+        AudienceError::Waiting { lacks } => AskError::Waiting {
+            lacks,
+            not_presentable: Vec::new(),
+        },
+        AudienceError::Seats(e) => *e,
+        _ => AskError::Undecided {
+            what: "whether a binding is by a room key",
+        },
+    })
 }
 
 /// The owner bindings among `ids` NOT authored by a room key. A room key's
