@@ -1225,7 +1225,7 @@ fn refs_name_one_row_for_under_stands_on_and_voice() {
 async fn a_device_voice_on_a_counted_row_is_what_verify_says() {
     // The second voice is signed by `b`'s own key, named as `a`'s identity
     // (`iss` a, `kid` b). Both key records are held; no occurrence is.
-    use ciris_verify_core::edition2::Invalid;
+    use ciris_verify_core::edition2::MissingKey;
     let a = person(0xD1).await;
     let b = person(0xD2).await;
     let kd = keys_of(&[&a, &b]);
@@ -1256,12 +1256,13 @@ async fn a_device_voice_on_a_counted_row_is_what_verify_says() {
     };
     let v = sign(&b, &further_voice(&st, &device).unwrap()).await;
     let got = verify_row_in_family_with(&v, &kd, &VendoredFamilyModel, &SelectContext::default());
-    println!("DEVICE VOICE verdict: {got:?}");
-    // Verify answers KidNotOfIss even with the device's key record held: a
-    // device's voice on a counted row needs the occurrence concluded
-    // (KERNEL_ANSWERS_SEAT.md section 18). Not worked around.
+    // CC 2.6.1.7 (CIRISVerify 27.0.0): a record of a key under its own identity
+    // disproves nothing, every device has one. The statement waits for the row
+    // that links the key to `a`; until 27.0.0 it was refused for good.
     assert!(
-        matches!(got, FamilyVerdict::Invalid(Invalid::KidNotOfIss)),
+        matches!(&got, FamilyVerdict::Waiting(on)
+            if matches!(on.as_slice(), [MissingKey::Proof { kid, iss }]
+                if *kid == b.pen.kid && *iss == a.pen.kid)),
         "{got:?}"
     );
 }

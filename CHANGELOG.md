@@ -97,8 +97,8 @@ What a host acts on:
   producer of such a revocation names in `KeyRevocation::cites` the acts that
   are to stand: for one it does not name, two nodes may answer differently for
   good. No producer in Persist signs such a revocation by itself.
-  **Limit** (CIRISKernel#160): a revoked key's voice in a count that this node
-  took up before it held the revocation still counts here.
+  A voice in a count follows the Kernel's rule of 0.11.1 (CIRISKernel#160; see
+  the pins above).
 - **A trace carries no plain digest of written text when it is shared** (CC
   3.1.5; found by CIRISAgent). At `detailed` a trace of format 4.0.0 or earlier
   could carry the plain SHA-256 of a person's message, of the agent's reply or of

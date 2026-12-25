@@ -187,21 +187,44 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// Run `f` on 8 MiB of stack. An unoptimised build needs a little more than the
+/// 2 MiB of a test thread for these reads (2.25 MiB is enough, measured
+/// 2026-12-24); 8 MiB still stops a read that goes ever deeper.
+fn roomy<F, Fut>(f: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(8 << 20)
+                .build()
+                .expect("runtime")
+                .block_on(f());
+        })
+        .expect("thread")
+        .join()
+        .expect("the test body");
+}
+
 macro_rules! both {
     ($sq:ident, $pg:ident, $body:ident) => {
-        #[tokio::test(flavor = "multi_thread")]
-        async fn $sq() {
-            $body("sqlite::memory:").await;
+        #[test]
+        fn $sq() {
+            roomy(|| $body("sqlite::memory:"));
         }
 
         #[cfg(feature = "postgres")]
-        #[tokio::test(flavor = "multi_thread")]
-        async fn $pg() {
+        #[test]
+        fn $pg() {
             let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
                 eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
                 return;
             };
-            $body(&dsn).await;
+            roomy(move || async move { $body(&dsn).await });
         }
     };
 }
