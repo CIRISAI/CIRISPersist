@@ -916,7 +916,11 @@ async fn room_keys(ps: &[Person], holders: &[&str]) -> (String, RowId) {
             role: None,
         })
         .collect();
-    let duties: [(&str, &[&str]); 2] = [("moderate", holders), ("slash", holders)];
+    let duties: [(&str, &[&str]); 3] = [
+        ("moderate", holders),
+        ("slash", holders),
+        ("takedown", holders),
+    ];
     let founded = found_room(
         &ps[0].pen,
         &Founding {
@@ -1101,6 +1105,83 @@ async fn postgres_the_members_lift_counts_the_crates_way() {
         return;
     };
     lift_body(&dsn).await;
+}
+
+/// CC 4.5.3, CC 4.5.13: two of the three members besides the author object to
+/// a takedown. On a basis with a counter-notice window that lifts it; on an
+/// immediate one it lifts nothing, and the objections are still listed.
+async fn no_lift_body(dsn: &str) {
+    use ciris_persist::ask::produce::{takedown_notice, TakedownNotice};
+    use ciris_persist::federation::takedown_tombstone::IMMEDIATE_REMOVAL_BASES;
+    let ps = people(dsn, 4).await;
+    let a = &ps[0];
+    let dir = a.engine.federation_directory();
+    let (group, head) = room_n(&ps, &[0]).await;
+    let gid = group_id32(&group).expect("group id");
+    let of = sign(
+        a,
+        &quarantine_withhold(&a.pen, &act(&group, &head, 2000), &ps[3].pen.iss).unwrap(),
+    )
+    .await;
+    let of = put(&a.engine, &of).await;
+    let bases = ["community_standards", "dmca512"]
+        .iter()
+        .map(|b| (*b, Standing::Lifted))
+        .chain(
+            IMMEDIATE_REMOVAL_BASES
+                .iter()
+                .map(|b| (*b, Standing::NoLift)),
+        );
+    for (i, (basis, want)) in bases.enumerate() {
+        let notice = takedown_notice(
+            &a.pen,
+            &TakedownNotice {
+                legal_basis: basis,
+                kind: GroupKind::Community,
+                group: &group,
+                head: &head.0,
+                content_row: &of.0,
+                content_sha256: &[7; 32],
+                content_holders: &[a.pen.iss.as_str()],
+                claimant: &a.pen.iss,
+                jurisdiction: "US",
+                good_faith_statement: "in good faith",
+                claim_text: "a claim",
+                counter_notice_channel: None,
+                expires_at_ms: None,
+                voice: RoomVoice::Public,
+                asserted_at_ms: 3000 + i as u64,
+            },
+        )
+        .expect("notice");
+        let id = put(&a.engine, &sign(a, &notice).await).await;
+        let now = now_ms();
+        for p in &ps[1..3] {
+            let at = act(&group, &head, u64::try_from(now).unwrap());
+            let o = objection_raised(&p.pen, &at, &id.0, Some("overreach")).unwrap();
+            put(&a.engine, &sign(p, &o).await).await;
+        }
+        let got = act_standing(dir.as_ref(), &gid, &id, now)
+            .await
+            .unwrap_or_else(|e| panic!("{basis}: {e}"));
+        assert_eq!(got.standing, want, "{basis}: {got:?}");
+        assert_eq!(got.objections.len(), 2, "{basis}: they are listed");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_no_objection_lifts_an_immediate_removal() {
+    no_lift_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_no_objection_lifts_an_immediate_removal() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    no_lift_body(&dsn).await;
 }
 
 /// The members' count on a report, in the Kernel's window lane: a holder of

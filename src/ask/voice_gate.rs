@@ -51,7 +51,7 @@ pub async fn fixture_voices_as_stored<F: std::future::Future>(f: F) -> F::Output
 /// CIRISVerify release whose reader proved it, and the revision of this
 /// module's own reading ([`crate::ask::admit::voice_reading`]). Change it with
 /// either, and every proof is run once more.
-pub const PROOF_RULES: &str = "verify-26.1.0/1";
+pub const PROOF_RULES: &str = "verify-27.0.0/1";
 
 /// **Is this held statement a voice?** `kept` is where the answer is
 /// remembered ([`crate::ask::rows::proof_state`]).

@@ -378,6 +378,10 @@ where
                 project,
                 version,
                 target,
+                // Read for an installer only, which this node does not hold yet
+                // (CIRISPersist#1361).
+                files: None,
+                file_digest: None,
             });
         }
         Ok(Blob::NotHeld)

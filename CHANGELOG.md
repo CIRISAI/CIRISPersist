@@ -12,7 +12,7 @@ network (CIRISPersist#1368). A stolen key's acts after the stated moment fall wh
 they were received first. A chat message no longer travels without its text
 because it was asked for too early. A shared trace carries no plain digest of
 what a person or the agent wrote, and its body is served to nobody as a file. The
-Kernel pin moves to 0.10.1.
+pins move to CIRISVerify 27.0.0 and Kernel 0.11.2.
 
 What a host acts on:
 - **Expect `minor_owner_binding_at_federation`** (`MalformedRow`) from
@@ -27,6 +27,11 @@ What a host acts on:
   `refs.also.cites` is refused at the door.
 - **Expect `trace_plain_digest_of_written_text`** from the seal for sharing, for
   a trace of an agent older than 3.1.2. The trace stays local; do not retry it.
+- **Move CIRISVerify to 27.0.0 in the same step**: one build holds one Verify.
+  A statement by a key that no held row links to its `iss` now WAITS for the
+  row that links them, where it was refused as `kid_not_of_iss`.
+- **The first start proves every held statement once more**, since the reader of
+  the proofs is a new one. It costs time once, on a large store.
 
 ### Added
 
@@ -45,6 +50,12 @@ What a host acts on:
 
 ### Changed
 
+- **Pins:** CIRISVerify 27.0.0, Kernel 0.11.2 (CC 2.4.1.1, CC 2.7.8). From the
+  Kernel: a voice of a key that revoked itself counts, beside the revocation,
+  only in an act the reader acknowledged before it held the revocation; a
+  revocation that states no moment no longer unmakes what a count had settled;
+  and a row a key signed alone stands beside that key's rotation where this node
+  held it first.
 - **A minor's node is not announced** (`ask::age_guard`; CIRISPersist#1368;
   CC 5.4.6, CC 3.4.13 Q5). A node that holds a standing `age_self_declared` row
   placing a person in a minor band drafts and voices no owner binding of that
@@ -102,6 +113,10 @@ What a host acts on:
   can hold words. From CIRISAgent 3.1.2 each entry holds a random value no trace
   states, so its hash tells nothing; for a trace of an older agent it can confirm
   a guess.
+- **Objections do not lift a takedown on an immediate basis** (CC 4.5.3, CC
+  4.5.13): `ask::moderation::act_standing` could answer `Lifted` for one. It
+  answers the new `Standing::NoLift`; the objections are still listed. The bytes
+  were refused before, too: only the answer was wrong.
 - **A trace's body and a message's words are no file** (CC 3.1.3; found by
   CIRISServer). They stand on the blob plane at digests that other rows state in
   public. A member of a common room who posted a file row naming one was served

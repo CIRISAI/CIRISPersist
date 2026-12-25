@@ -1424,8 +1424,17 @@ impl super::k5::seat::SeatRow for PRow {
     /// unknown instant is no. This node's fact: another may answer otherwise.
     /// The Kernel asks the act's own date beside it: held first saves no act
     /// dated at or after the stated moment.
+    ///
+    /// v63.5.0 (Kernel 0.11): `end` may be a ROTATION record, which both keys
+    /// sign. The key that ended is then the OLD one, and its own statement on
+    /// that record is the end's.
     fn held_first(&self, end: &Self) -> bool {
-        let Some((k, _)) = &end.key.revocation else {
+        let rotated = || {
+            super::k5::key_end::KeyEndRow::record(end)
+                .and_then(|r| r.succ_of)
+                .or(end.seat.rotates.as_ref().map(|(old, _)| old))
+        };
+        let Some(k) = end.key.revocation.as_ref().map(|(k, _)| k).or_else(rotated) else {
             return false;
         };
         let first = |r: &Self| {
