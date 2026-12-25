@@ -1890,7 +1890,7 @@ where
 }
 
 /// The digest a trace row states for its body (`manifest.content_hash`).
-fn trace_body_stated(row: &PRow) -> Option<[u8; 32]> {
+pub(crate) fn trace_body_stated(row: &PRow) -> Option<[u8; 32]> {
     if row.family != crate::ingest::TRACE_FAMILY_ID {
         return None;
     }

@@ -2202,6 +2202,7 @@ fn persist_cut_delegates_everything_to_seat_cut() {
         trust_root: None,
         links: None,
         held_records: &[],
+        rosters: Default::default(),
     };
     let rows = vec![
         d(roster_first(vec![], &[0, 1])),
@@ -2252,6 +2253,7 @@ fn persist_cut_delegates_everything_to_seat_cut() {
         trust_root: None,
         links: None,
         held_records: &[],
+        rosters: Default::default(),
     };
     assert!(with.key_view().is_some());
 }

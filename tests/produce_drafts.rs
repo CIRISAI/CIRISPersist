@@ -3417,7 +3417,7 @@ async fn a_founder_only_family_seats_by_its_founder_on(dsn: &str) {
             head: &founding,
             role: None,
             asserted_at_ms: 2000,
-            expires_at_ms: 9_000_000_000_000,
+            expires_at_ms: 2000 + 7 * 86_400_000,
             voice: RoomVoice::Public,
         },
     )

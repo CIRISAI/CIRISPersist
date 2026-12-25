@@ -21,8 +21,8 @@
 
 use super::{
     class_of, defects, fam, is_moderation_window, names_of, present_rows_with, prune_stalled,
-    with_concluded, AskError, Class, Key, Obj, PRow, RowId, RowSet, SeatLaw, Seats, Seed, Stalled,
-    P_KEY_RECORD, P_KEY_REVOCATION, P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_WINDOW, ROLE_TARGET,
+    AskError, Class, Key, Obj, PRow, RowId, RowSet, SeatLaw, Seats, Seed, Stalled, P_KEY_RECORD,
+    P_KEY_REVOCATION, P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_WINDOW, ROLE_TARGET,
 };
 use crate::federation::edition2::emit::is_of_target_family;
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,16 +84,20 @@ pub(super) fn reading(
     let defs = defects(&complete, law);
     let standins: BTreeSet<RowId> = defs.keys().copied().collect();
     let presented = present_rows_with(&complete, law, &standins)?;
-    let recs: Vec<(Key, Obj<RowId, Key>)> = with_concluded(&presented, law, |c, spec| {
-        // the same for everyone: which rows wait
-        super::seats_of(c, law, spec, super::Reader::Everyone, |seats, _| {
-            seats
-                .recs()
-                .iter()
-                .map(|l| (l.k.clone(), l.obj.clone()))
-                .collect()
+    let key = super::kept_key(&presented, law);
+    let ask = || {
+        super::conclude_in_steps_at(&presented, law, None, key, |c, spec| {
+            // the same for everyone: which rows wait
+            super::seats_of(c, law, spec, super::Reader::Everyone, |seats, _| {
+                seats
+                    .recs()
+                    .iter()
+                    .map(|l| (l.k.clone(), l.obj.clone()))
+                    .collect::<Vec<(Key, Obj<RowId, Key>)>>()
+            })
         })
-    });
+    };
+    let recs = super::kept_reading::answer(key, "live seats", ask).to_vec();
     let mut rosters: BTreeSet<Obj<RowId, Key>> = BTreeSet::new();
     let mut people: BTreeSet<Key> = seed.keys.iter().cloned().collect();
     if let Some(f) = seed.founding {

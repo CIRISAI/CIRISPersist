@@ -532,6 +532,20 @@ pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Err
         }
         seen.push(&f.key);
     }
+    // CC 4.5.4 (Kernel 0.12, `founding_duty_unheld`): `moderate` is a duty of every
+    // community, so a record that names holders and none of it seats nobody.
+    if kind == GroupKind::Community
+        && !duty_holders.is_empty()
+        && !duty_holders
+            .iter()
+            .any(|(d, who)| *d == "moderate" && !who.is_empty())
+    {
+        return Err(Error::InvalidArgument(
+            "found_room: founding_duty_unheld: a community's record that names duty holders names \
+             one of `moderate`"
+                .into(),
+        ));
+    }
     for (duty, who) in duty_holders {
         if let Some(k) = who.iter().find(|k| !seen.contains(k)) {
             return Err(Error::InvalidArgument(format!(
@@ -676,7 +690,7 @@ pub struct Proposal<'a> {
     pub role: Option<&'a str>,
     /// `asserted_at`, POSIX ms.
     pub asserted_at_ms: u64,
-    /// `expires_at`, POSIX ms.
+    /// `expires_at`, POSIX ms: after `asserted_at_ms`, at most 30 days later.
     pub expires_at_ms: u64,
     /// The room's privacy and, in a private room, its voice head.
     pub voice: RoomVoice<'a>,
@@ -718,8 +732,17 @@ fn proposal_members(pen: &Pen, p: &Proposal<'_>, invitees: &[&str]) -> Vec<(Valu
 /// invitee. SHAPE ORACLE: `prop.md` of the seat cases.
 ///
 /// # Errors
-/// `edition2_payload_invalid` when the row fails persist's own payload check.
+/// `InvalidArgument` naming `membership_proposal_expiry_invalid` for an end that
+/// is not after `asserted_at`, or more than 30 days later (CC 3.1.3.2): nobody
+/// could be seated on it. `edition2_payload_invalid` when the row fails persist's
+/// own payload check.
 pub fn propose_member(pen: &Pen, invitee: &str, p: &Proposal<'_>) -> Result<Draft, Error> {
+    if !super::replies::proposal_end_is_valid(p.asserted_at_ms, Some(p.expires_at_ms)) {
+        return Err(Error::InvalidArgument(format!(
+            "{}: a proposal ends after its `asserted_at` and at most 30 days later",
+            super::replies::MEMBERSHIP_PROPOSAL_EXPIRY_INVALID
+        )));
+    }
     finish(
         pen,
         invitee,

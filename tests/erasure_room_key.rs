@@ -190,7 +190,7 @@ async fn pair_with(dsn: &str, dsn_b: &str, general: BindingScope<'_>) -> Pair {
         role: Some("founder".into()),
     }];
     let holders: [&str; 1] = [ra.pen.iss.as_str()];
-    let duties: [(&str, &[&str]); 2] = [("founding", &holders), ("takedown", &holders)];
+    let duties: [(&str, &[&str]); 2] = [("moderate", &holders), ("takedown", &holders)];
     let f = found_room(
         &ra.pen,
         &Founding {

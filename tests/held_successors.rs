@@ -214,6 +214,10 @@ async fn world(dsn: &str, dsn_peer: &str) {
         alone.is_err(),
         "a pending voice without the rows it cites is not kept: {alone:?}"
     );
+    // By a name that says "ask again" (CIRISEdge#1188): the offer waits on a
+    // row, and a refusal for good has another.
+    let why = alone.expect_err("refused").kind();
+    assert_eq!(why, "federation_attester_key_unknown");
     assert!(peer.held_successors().await.expect("read").is_empty());
     assert!(set_of(&peer).await.pending.is_empty());
     // With the two rows beside it, the second node keeps the bundle short as

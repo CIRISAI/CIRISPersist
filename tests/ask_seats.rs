@@ -226,7 +226,7 @@ fn the_expected_answer_files_are_the_pinned_ones() {
     );
     assert_eq!(
         sha256_of("kernel_expected", "key_person.json"),
-        "f45712e46de7f5b061bc3775ea082e4d58621cbe1248f5ab5680fd7dfc8c6bf4"
+        "4c1ec454e87d1ad85ee284124f05e5e49390557c41d5eee450e67b65c678f5c6"
     );
     assert_eq!(
         sha256_of("kernel_cases", "kernel_voices_69bcd6a.json"),

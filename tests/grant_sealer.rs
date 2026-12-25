@@ -19,7 +19,11 @@
 #[path = "common/fresh_pg.rs"]
 mod fresh_pg;
 
+#[path = "common/grant_all.rs"]
+mod grant_all;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::key_grants::RoomGrants;
 use ciris_persist::ask::key_grants::{
     concluded_grants_to, concluded_grants_to_waiting, grant_reading, reading_with, unreached,
     ConcludedBy, GrantReading, HOLDER_MAY_FORWARD,
@@ -1341,6 +1345,23 @@ impl Env<'_> {
             .expect("concluded grants")
     }
 
+    /// The one call over every epoch of the scenario, for the minter's device
+    /// and for B's: as `grantable` says mint by mint.
+    async fn one_call(&self, when: &str) -> [RoomGrants; 2] {
+        let dir = self.store.federation_directory();
+        let minter = &self.minter.pen.iss;
+        let held: Vec<(String, u64)> = (0..=6).map(|e| (minter.clone(), e)).collect();
+        let ask = |who: &'static str, v: String| {
+            let (dir, held, group) = (dir.clone(), held.clone(), self.group.clone());
+            let when = format!("{when}, {who}");
+            async move { grant_all::as_one_by_one(dir.as_ref(), &group, &held, &v, &v, &when).await }
+        };
+        [
+            ask("the minter", minter.clone()).await,
+            ask("B", self.b.pen.iss.clone()).await,
+        ]
+    }
+
     /// The row reads `NotSealer` under both settings of the forward.
     async fn nothing(&self, id: &RowId, what: &str) {
         for fwd in [false, true] {
@@ -1385,11 +1406,17 @@ async fn epoch_scenario(env: &Env<'_>) {
         env.concluded_to(&b_key).await.is_empty(),
         "concluded_grants_to returns none of the junk"
     );
+    env.one_call("junk only").await;
 
     // The minter's grants conclude, are returned, and reach.
     let to_b = env.row(a, a_voice, &b_key, 1, None, "").await;
     assert_eq!(read(env.store, &to_b, false).await, concludes(b, &b_key));
     assert_eq!(read(env.store, &to_b, true).await, concludes(b, &b_key));
+    let [_, of_b] = env.one_call("B is granted epoch 1").await;
+    if let Some(m) = of_b.mints.iter().find(|m| m.epoch == 1) {
+        assert_eq!(m.entitling, Some(to_b), "what B's forward cites");
+        assert!(m.to.iter().any(|t| t.to.key == env.b_second));
+    }
     assert_eq!(
         env.concluded_to(&b_key).await,
         vec![(to_b, b_key.clone())],
@@ -1408,6 +1435,7 @@ async fn epoch_scenario(env: &Env<'_>) {
         !reached.contains(&b_key) && !reached.contains(&env.other),
         "the minter's grants reach: {reached:?}"
     );
+    env.one_call("both are granted epoch 1").await;
 
     // The holder's forward. Without a cite of the entitling grant it
     // concludes nothing under either setting, though the node holds it.
@@ -1452,6 +1480,7 @@ async fn epoch_scenario(env: &Env<'_>) {
         !HOLDER_MAY_FORWARD,
         "the reach follows the shipped switch"
     );
+    env.one_call("B forwarded epoch 1").await;
     // A forward to another voice's key is nothing even when it cites the
     // holder's own entitling grant.
     let wrong_key = env
@@ -1481,8 +1510,11 @@ async fn epoch_scenario(env: &Env<'_>) {
         env.unreached(0).await.contains(&env.other),
         "the earlier epoch reaches nobody through a non-minter"
     );
+    env.one_call("an earlier epoch").await;
     arms(env).await;
+    env.one_call("epochs 3 and 4").await;
     edges(env).await;
+    env.one_call("a long chain").await;
 }
 
 /// A mint row of the wrong room, and the chain bound.
@@ -1627,7 +1659,7 @@ async fn epoch_public(dsn: &str) {
         role: None,
     });
     let holder = [a.pen.iss.as_str()];
-    let duties: [(&str, &[&str]); 1] = [("founding", &holder)];
+    let duties: [(&str, &[&str]); 1] = [("moderate", &holder)];
     let founded = found_room(
         &a.pen,
         &Founding {
@@ -1774,7 +1806,7 @@ async fn epoch_private(dsn: &str) {
         role: Some("founder".into()),
     }];
     let holders: [&str; 1] = [ra.pen.iss.as_str()];
-    let duties: [(&str, &[&str]); 1] = [("founding", &holders)];
+    let duties: [(&str, &[&str]); 1] = [("moderate", &holders)];
     let f = found_room(
         &ra.pen,
         &Founding {

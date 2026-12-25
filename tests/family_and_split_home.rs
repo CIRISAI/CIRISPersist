@@ -192,7 +192,7 @@ async fn a_family_is_founded_widened_and_read_on_the_seat_lane_on(dsn: &str) {
             head: &founding,
             role: Some("member"),
             asserted_at_ms: 2000,
-            expires_at_ms: 9_000_000_000_000,
+            expires_at_ms: 2000 + 7 * 86_400_000,
             voice: RoomVoice::Public,
         },
     )

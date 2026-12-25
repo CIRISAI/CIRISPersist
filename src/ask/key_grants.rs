@@ -43,6 +43,10 @@
 //! Who decides what: the Kernel decides (`key_grant::concludes`, v63.4.0).
 //! Persist presents the rows and maps the answer.
 
+mod whole_room;
+
+pub use whole_room::{grantable_all, GrantRecipient, GrantSigner, MintToGrant, RoomGrants};
+
 use super::rows::{self, Loaded};
 use super::seats::{self, AskError};
 use crate::federation::edition2::names::RowId;
@@ -180,31 +184,9 @@ pub async fn reading_with<D>(dir: &D, p: &PRow, forward: bool) -> Result<GrantRe
 where
     D: FederationDirectory + ?Sized,
 {
-    let Some(payload) = p.payload.as_ref() else {
-        return Ok(GrantReading::NotAGrant);
-    };
-    let Some(axis) = axis_of(payload) else {
-        return Ok(GrantReading::NotAGrant);
-    };
-    let Some(key) = text_of(payload, "recipient_key").map(str::to_owned) else {
-        return Ok(GrantReading::EarlierShape);
-    };
-    let group = match text_of(payload, "cohort_scope") {
-        Some("self") => None,
-        Some(_) => {
-            let g = text_of(payload, "community_id").or_else(|| text_of(payload, "family_id"));
-            let Some(g) = g.filter(|g| seats::group_id32(g).is_some()) else {
-                return Ok(GrantReading::NotSeat);
-            };
-            // The mint's identity and its index read `community`; the room
-            // read here is the placement's. They are one id, or the row
-            // concludes nothing.
-            if axis == Axis::Epoch && text_of(payload, "community") != Some(g) {
-                return Ok(GrantReading::NotSealer);
-            }
-            Some(g.to_owned())
-        }
-        None => return Ok(GrantReading::NotSeat),
+    let (axis, key, group) = match shape_of(p) {
+        Ok(shape) => shape,
+        Err(reading) => return Ok(reading),
     };
     let mut rows_in: Vec<RowId> = vec![p.id];
     let mut keys: Vec<Key> = keys_named(p);
@@ -237,7 +219,11 @@ where
 
     // A content grant: the rows that sealed its address.
     let at_rest = if axis == Axis::Content {
-        match super::content_grants::content_sha(payload) {
+        match p
+            .payload
+            .as_ref()
+            .and_then(super::content_grants::content_sha)
+        {
             Some(a) => Some(a),
             None => return Ok(GrantReading::NotSealer),
         }
@@ -283,51 +269,36 @@ where
     keys.dedup();
     let gid = group.as_deref().and_then(seats::group_id32);
     let (presented, room) = seats::presented_for_grant(dir, gid.as_ref(), rows_in, keys).await?;
-    // A group named by its id: the grant's own room by its founding row, any
-    // other by its id (it is only compared with another naming of itself).
-    let object = |name: &str| -> Option<Obj<RowId, Key>> {
-        if Some(name) == group.as_deref() {
-            return room.map(Obj::Row);
-        }
-        match seats::group_id32(name) {
-            Some(g) => Some(Obj::Row(RowId(g))),
-            None => Some(Obj::Key(name.to_owned())),
-        }
-    };
-    let set = presented.mapped(|r| {
-        let sealed = sealing.contains_key(&r.id);
-        let grant = r.payload.as_ref().and_then(axis_of);
-        if !sealed && grant.is_none() {
-            return;
-        }
-        let text = |m: &str| r.payload.as_ref().and_then(|x| text_of(x, m));
-        r.grant = Some(Box::new(GrantView {
-            axis: grant,
-            recipient_key: text("recipient_key").map(str::to_owned),
-            owner: text("owner").and_then(object),
-            room: text("community_id")
-                .or_else(|| text("family_id"))
-                .filter(|_| text("cohort_scope") != Some("self"))
-                .and_then(object),
-            minter: text("minter").map(str::to_owned),
-            epoch: match r.payload.as_ref().and_then(|x| x.get_text("epoch")) {
-                Some(Value::Uint(e)) => *e,
-                _ => 0,
-            },
-            at_rest: r
-                .payload
-                .as_ref()
-                .and_then(super::content_grants::content_sha),
-            cites: cites_of(r),
-            seals: at_rest.filter(|_| sealed),
-        }));
-    });
+    let set = with_grant_views(&presented, group.as_deref(), room, &sealing, at_rest);
     let placed = |id: &RowId| match sealing.get(id) {
-        Some(Some(f)) => object(f).map_or(Sealed::Refused, Sealed::Placed),
+        Some(Some(f)) => {
+            object_of(f, group.as_deref(), room).map_or(Sealed::Refused, Sealed::Placed)
+        }
         _ => Sealed::Refused,
     };
     let law = set.law();
-    let answer = set.read(|c, spec| concludes(c, law, spec, &p.id, &placed, complete, None, None));
+    // Everything the Kernel is told beside the rows: which rows sealed the
+    // address and where, the group the row names and its founding row, and
+    // whether every cited grant was gathered.
+    let question = format!(
+        "grant {:+?} {sealing:+?} {group:?} {room:+?} {complete}",
+        p.id
+    );
+    let answer = set.kept(&question, || {
+        set.read(|c, spec| concludes(c, law, spec, &p.id, &placed, complete, None, None))
+    });
+    reading_of_answer(p, &key, &answer, forward, unheld)
+}
+
+/// The Kernel's answer to a grant as this module states it. `unheld`: the
+/// sealing rows of a content grant that are not held.
+fn reading_of_answer(
+    p: &PRow,
+    key: &Key,
+    answer: &KeyGrant<RowId, [u8; 32]>,
+    forward: bool,
+    unheld: Vec<RowId>,
+) -> Result<GrantReading, AskError> {
     let nothing = |token: &str| match token {
         KEY_GRANT_RECIPIENT_NOT_SEAT => GrantReading::NotSeat,
         KEY_GRANT_KEY_NOT_OF_VOICE => GrantReading::KeyNotOfVoice,
@@ -338,7 +309,7 @@ where
         key: key.clone(),
         by,
     };
-    match answer {
+    match answer.clone() {
         KeyGrant::NotAGrant => Ok(GrantReading::NotAGrant),
         KeyGrant::Concludes(By::Sealer) => Ok(held(ConcludedBy::Sealer)),
         KeyGrant::Concludes(By::Forward(entitling)) if forward => {
@@ -359,6 +330,87 @@ where
         KeyGrant::Waits(WaitOn::Sealing(address)) => Ok(GrantReading::AwaitsContent { address }),
         KeyGrant::Waits(WaitOn::Incomplete) => Err(waiting(Vec::new())),
     }
+}
+
+/// A grant row's axis, the key it wraps to and the group it is placed in
+/// (`None` at self scope), or why it is none.
+fn shape_of(p: &PRow) -> Result<(Axis, Key, Option<String>), GrantReading> {
+    let payload = p.payload.as_ref().ok_or(GrantReading::NotAGrant)?;
+    let axis = axis_of(payload).ok_or(GrantReading::NotAGrant)?;
+    let key = text_of(payload, "recipient_key")
+        .map(str::to_owned)
+        .ok_or(GrantReading::EarlierShape)?;
+    let group = match text_of(payload, "cohort_scope") {
+        Some("self") => None,
+        Some(_) => {
+            let g = text_of(payload, "community_id")
+                .or_else(|| text_of(payload, "family_id"))
+                .filter(|g| seats::group_id32(g).is_some())
+                .ok_or(GrantReading::NotSeat)?;
+            // The mint's identity and its index read `community`; the room
+            // read here is the placement's. They are one id, or the row
+            // concludes nothing.
+            if axis == Axis::Epoch && text_of(payload, "community") != Some(g) {
+                return Err(GrantReading::NotSealer);
+            }
+            Some(g.to_owned())
+        }
+        None => return Err(GrantReading::NotSeat),
+    };
+    Ok((axis, key, group))
+}
+
+/// A group named by its id: the grant's own `group` by its founding row, any
+/// other by its id (it is only compared with another naming of itself).
+fn object_of(name: &str, group: Option<&str>, room: Option<RowId>) -> Option<Obj<RowId, Key>> {
+    if Some(name) == group {
+        return room.map(Obj::Row);
+    }
+    match seats::group_id32(name) {
+        Some(g) => Some(Obj::Row(RowId(g))),
+        None => Some(Obj::Key(name.to_owned())),
+    }
+}
+
+/// `presented`, every grant row and every row of `sealing` with its key-grant
+/// view on it. `address`: the content the rows of `sealing` sealed.
+fn with_grant_views(
+    presented: &seats::Presented,
+    group: Option<&str>,
+    room: Option<RowId>,
+    sealing: &BTreeMap<RowId, Option<String>>,
+    address: Option<[u8; 32]>,
+) -> seats::Presented {
+    let object = |name: &str| object_of(name, group, room);
+    presented.mapped(|r| {
+        let sealed = sealing.contains_key(&r.id);
+        let grant = r.payload.as_ref().and_then(axis_of);
+        if !sealed && grant.is_none() {
+            return;
+        }
+        let text = |m: &str| r.payload.as_ref().and_then(|x| text_of(x, m));
+        let at_rest = r
+            .payload
+            .as_ref()
+            .and_then(super::content_grants::content_sha);
+        r.grant = Some(Box::new(GrantView {
+            axis: grant,
+            recipient_key: text("recipient_key").map(str::to_owned),
+            owner: text("owner").and_then(object),
+            room: text("community_id")
+                .or_else(|| text("family_id"))
+                .filter(|_| text("cohort_scope") != Some("self"))
+                .and_then(object),
+            minter: text("minter").map(str::to_owned),
+            epoch: match r.payload.as_ref().and_then(|x| x.get_text("epoch")) {
+                Some(Value::Uint(e)) => *e,
+                _ => 0,
+            },
+            at_rest,
+            cites: cites_of(r),
+            seals: address.filter(|_| sealed),
+        }));
+    })
 }
 
 fn waiting(lacks: Vec<RowId>) -> AskError {
@@ -815,10 +867,7 @@ where
         });
     };
     let address = crate::federation::edition2::store::mint_address(community, minter, epoch);
-    let mut reached: std::collections::BTreeSet<Key> = std::collections::BTreeSet::new();
-    let mut pending_keys: std::collections::BTreeSet<Key> = std::collections::BTreeSet::new();
-    let mut waiting = Vec::new();
-    let mut failed = Vec::new();
+    let mut grants: Vec<PRow> = Vec::new();
     for id in rows::rows_at_address(dir, family, &address).await? {
         let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
             continue;
@@ -826,10 +875,39 @@ where
         let Some(payload) = p.payload.as_ref() else {
             continue;
         };
-        let of_mint = text_of(payload, "community") == Some(community)
+        if text_of(payload, "community") == Some(community)
             && text_of(payload, "minter") == Some(minter.as_str())
-            && payload.get_text("epoch") == Some(&ciris_verify_core::cde::Value::Uint(epoch));
-        if !of_mint {
+            && payload.get_text("epoch") == Some(&ciris_verify_core::cde::Value::Uint(epoch))
+        {
+            grants.push(*p);
+        }
+    }
+    unreached_of(dir, minter, &grants, wrap, forward, None).await
+}
+
+/// [`unreached_among`], the mint's rows loaded by the caller. With `among`,
+/// the readings are taken from it, and a row to a key outside `wrap` is not
+/// read: it changes neither who is reached nor who is owed among them.
+async fn unreached_of<D>(
+    dir: &D,
+    minter: &Key,
+    grants: &[PRow],
+    wrap: Vec<seats::WrapTo>,
+    forward: bool,
+    among: Option<&whole_room::Judge<'_>>,
+) -> Result<MintReading, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut reached: std::collections::BTreeSet<Key> = std::collections::BTreeSet::new();
+    let mut pending_keys: std::collections::BTreeSet<Key> = std::collections::BTreeSet::new();
+    let mut waiting = Vec::new();
+    let mut failed = Vec::new();
+    for p in grants {
+        let (id, Some(payload)) = (p.id, p.payload.as_ref()) else {
+            continue;
+        };
+        if among.is_some() && !whole_room::names_one_of(p, &wrap) {
             continue;
         }
         // The ONE reading decides REACHED: a mint row counts only where it
@@ -845,7 +923,11 @@ where
         // for), so its key stays owed until the row concludes: owed, never
         // hidden.
         let minter_signed = p.voices.iter().any(|v| v.key == *minter);
-        match reading_with(dir, &p, forward).await {
+        let reading = match among {
+            Some(j) => j.reading(dir, p, forward).await,
+            None => reading_with(dir, p, forward).await,
+        };
+        match reading {
             Ok(GrantReading::Concludes { key, .. }) => {
                 reached.insert(key);
             }

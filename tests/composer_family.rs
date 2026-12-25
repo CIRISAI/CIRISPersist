@@ -327,7 +327,7 @@ async fn target(e: &Engine, kind: Kind, a: &Person, b: &Person, c: &Person) -> T
                     head: &head,
                     role: None,
                     asserted_at_ms: 2_000,
-                    expires_at_ms: 9_000_000_000_000,
+                    expires_at_ms: 2_000 + 7 * 86_400_000,
                     voice: RoomVoice::Public,
                 },
             )

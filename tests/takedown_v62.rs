@@ -263,7 +263,7 @@ async fn scenario(nodes: NodeMaker) {
             kind: GroupKind::Community,
             name: "takedowns",
             founders: &founders,
-            duty_holders: &[("takedown", td), ("review", rv)],
+            duty_holders: &[("moderate", td), ("takedown", td), ("review", rv)],
             consensus_protocol: "majority",
             founded_at_ms: 1000,
             nonce: &[7; 32],

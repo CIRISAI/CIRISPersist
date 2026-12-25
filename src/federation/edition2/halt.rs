@@ -398,6 +398,89 @@ pub fn invocation_draft(
     .map_err(|e| super::emit::produce_error("accord_invocation", e))
 }
 
+/// v63.6.0 (CIRISPersist#1377; CC 4.2.1.3) — **what a lifecycle row states**:
+/// the closed member set Verify's reader takes, over one halt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleTerms {
+    /// `Confirmed` (the halt stands past its fuse) or `Active` (the halt ends).
+    pub kind: LifecycleKind,
+    /// The accord's `family_key_id`: `accord_root` and the CWT `sub`.
+    pub accord_root: String,
+    /// The halt's row id (`refs.target`; [`HaltInForce::halt_row`]).
+    pub halt: super::Digest32,
+    /// The trust-root bundle IN FORCE (`refs.head`): the holders it seats are
+    /// counted. One a later bundle replaced is refused
+    /// ([`LIFECYCLE_HEAD_NOT_IN_FORCE`]): draft again over the new one.
+    pub head: super::Digest32,
+    /// `invocation_id`.
+    pub invocation_id: String,
+    /// `nonce`, 32 bytes the first signer chooses.
+    pub nonce: [u8; 32],
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+    /// `valid_until`, POSIX ms, after `asserted_at`.
+    pub valid_until_ms: u64,
+}
+
+/// v63.6.0 (CIRISPersist#1377; CC 4.2.1.3) — **the confirmation or the end of a
+/// halt, drafted for one holder to sign**. The row is COUNTED: a strict majority
+/// of the holders sign this one payload, so it names no author, and a second
+/// holder signs [`further_voice`](crate::ask::produce::further_voice) over the
+/// first one's statement, never a draft of their own (another payload is another
+/// row, and their voices do not add up). `kid` is the thumbprint of the key the
+/// bundle in force places for `holder`.
+///
+/// Whether the row counts is the door's ([`put_lifecycle`]); this draft decides
+/// nothing.
+///
+/// # Errors
+/// `edition2_payload_invalid`: a payload the door would refuse;
+/// `InvalidArgument` where `valid_until` is not after `asserted_at`.
+pub fn lifecycle_draft(
+    t: &LifecycleTerms,
+    holder: &str,
+    kid: &super::Digest32,
+) -> Result<super::emit::Draft, Error> {
+    if t.valid_until_ms <= t.asserted_at_ms {
+        return Err(Error::InvalidArgument(
+            "lifecycle_draft: `valid_until` is after `asserted_at`".into(),
+        ));
+    }
+    let text = |s: &str| Value::Text(s.to_owned());
+    let row_ref = ciris_verify_core::edition2::row_ref;
+    let word = match t.kind {
+        LifecycleKind::Confirmed => "confirmed",
+        LifecycleKind::Active => "active",
+    };
+    let payload = super::emit::sorted_map(vec![
+        (
+            text("dimension"),
+            text(&format!("accord:lifecycle:{word}:v1")),
+        ),
+        (text("accord_root"), text(&t.accord_root)),
+        (text("invocation_id"), text(&t.invocation_id)),
+        (text("nonce"), Value::Bytes(t.nonce.to_vec())),
+        (text("asserted_at"), Value::Uint(t.asserted_at_ms)),
+        (text("valid_until"), Value::Uint(t.valid_until_ms)),
+        (
+            text("refs"),
+            super::emit::sorted_map(vec![
+                (text("head"), row_ref(&t.head)),
+                (text("target"), row_ref(&t.halt)),
+            ]),
+        ),
+    ]);
+    super::emit::draft_row(
+        kid,
+        holder,
+        &t.accord_root,
+        ACCORD_ROW_TYPE,
+        FAMILY_LIFECYCLE,
+        &payload,
+    )
+    .map_err(|e| super::emit::produce_error("accord_lifecycle", e))
+}
+
 /// **The invocation store door.** `roster` is the bundle in force for the
 /// statement's accord ([`roster_in_force`]); `None` waits on that bundle.
 ///

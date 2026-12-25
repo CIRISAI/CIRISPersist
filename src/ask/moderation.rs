@@ -67,7 +67,7 @@ use crate::federation::{Error, FederationDirectory};
 use crate::present::k5::layers::Past;
 use crate::present::k5::moderation::{
     held_for, lift_standing, objections_missing, report_state as kreport_state, LiftStanding,
-    Missing, Objection, Readings, ReportState, Viewer, Vote,
+    Missing, Objection, Readings, ReportState, Viewer, Vote, WindowCloses,
 };
 use crate::present::k5::seat::{self as kseat, Obj, SeatKind};
 use crate::present::k5::window::{
@@ -720,14 +720,11 @@ pub const MEMBERS_ACTION_BASIS: &str = "community_standards";
 /// (`for` carries), the `against` reading the same ballots with the two words
 /// swapped (`moderation::Vote::read`).
 ///
-/// WHAT THIS READS TODAY: a holder of `moderate` resolves the window at once
-/// by its own ballot (`for` / `against`), and two holders that disagree
-/// resolve nothing. The members' fallback (a strict majority of those who
-/// voted, floor two voices) is the table's `at_close` clause: the Kernel
-/// reads it only at the window's close, through the concluder's landing
-/// (`window:held` receipt and `window:landed`), a lane persist does not present
-/// yet (a held `window:{state}` row is [`AskError::UndecidedAt`] in a room
-/// read). Until it does, members' ballots short of a holder's act read as
+/// A holder of `moderate` resolves the window at once by its own ballot (`for` /
+/// `against`), and two holders that disagree resolve nothing. The members'
+/// fallback (a strict majority of those who voted, floor two voices) is the
+/// table's `at_close` clause: it carries through a member's landing
+/// ([`members_window_step`]). Until one concludes, members' ballots read as
 /// [`Vote::None`] (the window open), never as carried.
 ///
 /// # Errors
@@ -1233,18 +1230,15 @@ pub async fn report_state<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let VoteReading {
-        vote,
-        opened,
-        contested,
-        ..
-    } = vote_of(dir, room, proposal).await?;
+    let VoteReading { vote, opened, .. } = vote_of(dir, room, proposal).await?;
     let lifted = match lifted_act {
         Some(a) => act_standing(dir, room, a, now_ms).await?.standing == Standing::Lifted,
         None => false,
     };
     let spec = policy_window(FAMILY_ACTION)?;
-    let state = kreport_state(
+    // A contested count changes nothing, past the close too (CC 4.5.13): the
+    // Kernel keeps such a report open.
+    Ok(kreport_state(
         &spec,
         &Readings {
             opened,
@@ -1252,47 +1246,10 @@ where
             withhold: false,
             lifted,
             taken_down: false,
-            // a contested count carries nothing: no gate, no keep
-            vote: if contested { Vote::None } else { vote },
+            vote,
         },
         now_ms,
-    );
-    // CC (12-02): while a proposal is open or contested, nothing it would
-    // change has changed. A contested count never closes into a removal: it
-    // reads as the item's state while the window was open.
-    Ok(settle_contested(state, contested))
-}
-
-/// CC (12-02): a contested count never closes into a removal.
-fn settle_contested(state: ReportState, contested: bool) -> ReportState {
-    if contested && state == ReportState::Removed {
-        ReportState::Open
-    } else {
-        state
-    }
-}
-
-#[cfg(test)]
-mod contested_tests {
-    use super::*;
-
-    /// A contested count reads as open, even after the window has run; an
-    /// uncontested removal stays removed.
-    #[test]
-    fn contested_never_removes() {
-        assert_eq!(
-            settle_contested(ReportState::Removed, true),
-            ReportState::Open
-        );
-        assert_eq!(
-            settle_contested(ReportState::Removed, false),
-            ReportState::Removed
-        );
-        assert_eq!(
-            settle_contested(ReportState::Gated, true),
-            ReportState::Gated
-        );
-    }
+    ))
 }
 
 /// **The state a members' action is deleted on**: [`report_state`], and
@@ -1319,6 +1276,138 @@ where
         return Ok(ReportState::Open);
     }
     Ok(state)
+}
+
+/// One report the members of a room can still answer ([`open_reports`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenReport {
+    /// The report: a member's `content_class:reported` row.
+    pub report: RowId,
+    /// The item it is about.
+    pub item: Option<RowId>,
+    /// The key that reported it.
+    pub reporter: Key,
+    /// When the window closes for THIS node, ms: the instant it first held the
+    /// report plus the window's length. Another node held it at another instant.
+    pub closes_at_ms: i64,
+    /// The held ballots of members on it.
+    pub ballots: usize,
+    /// Two landings state different outcomes: nothing changes.
+    pub contested: bool,
+}
+
+/// What [`open_reports`] answers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenReports {
+    /// The open reports, the one that closes first at the front.
+    pub open: Vec<OpenReport>,
+    /// Reports of the room that cannot be read yet: the rows they wait on.
+    /// Never left out in silence, and never listed as open.
+    pub waiting: Vec<(RowId, Vec<RowId>)>,
+}
+
+/// v63.6.0 (CC 4.5.13; CIRISServer#1035) -- **the open reports of `room`**: what
+/// a member's node asks [`members_window_step`] about, and what a client shows
+/// with "closes on".
+///
+/// A report is open while [`members_report_removed`] reads it open. One with
+/// ballots stays open past `closes_at_ms` until a member's landing counts them;
+/// one with none is removed by itself there and leaves the list. A moderator's
+/// own `reported` row is a withhold and opens no window, so it is not listed.
+///
+/// The cost grows with the flags this node holds, not with its messages.
+///
+/// # Errors
+/// A storage failure. A report that cannot be read is in
+/// [`OpenReports::waiting`] and does not fail the list.
+pub async fn open_reports<D>(
+    dir: &D,
+    room: &GroupId32,
+    now_ms: i64,
+) -> Result<OpenReports, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let window = policy_window(FAMILY_ACTION)?.secs;
+    let scan = Scan::shared(dir).await?;
+    let flags = rows::drop_unproven(dir, scan.of_family(&family_id(P_CONTENT_CLASS))).await?;
+    let mut out = OpenReports::default();
+    for report in flags {
+        let rows::Loaded::Row(r) = rows::load_row(dir, &report).await? else {
+            continue;
+        };
+        let here = placement_of(&r).and_then(|(_, g)| seats::group_id32(&g)) == Some(*room);
+        if !here || dimension_leaf(&r, 1).as_deref() != Some("reported") {
+            continue;
+        }
+        // A report its reporter took back opens no window any more.
+        match super::withdrawals::withdrawn_held(dir, &r).await? {
+            Ok(None) => {}
+            Ok(Some(_)) => continue,
+            Err(_) => {
+                out.waiting.push((report, Vec::new()));
+                continue;
+            }
+        }
+        let item = r.refs.iter().find(|n| n.role == ROLE_CITES).map(|n| n.row);
+        match Box::pin(open_report(dir, room, &report, item, window, now_ms)).await {
+            Ok(one) => out.open.extend(one),
+            Err(e) if super::key_grants::is_storage_failure(&e) => return Err(e),
+            Err(AskError::Waiting {
+                mut lacks,
+                not_presentable,
+            }) => {
+                lacks.extend(not_presentable.into_iter().map(|(i, _)| i));
+                out.waiting.push((report, lacks));
+            }
+            Err(_) => out.waiting.push((report, Vec::new())),
+        }
+    }
+    out.open.sort_by_key(|o| (o.closes_at_ms, o.report));
+    Ok(out)
+}
+
+/// `report` as an [`OpenReport`], or `None` where it is settled or is a
+/// moderator's own act.
+async fn open_report<D>(
+    dir: &D,
+    room: &GroupId32,
+    report: &RowId,
+    item: Option<RowId>,
+    window: i64,
+    now_ms: i64,
+) -> Result<Option<OpenReport>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if let Some(item) = &item {
+        let read = content_class_flags(dir, room, item).await?;
+        match read.flags.iter().find(|f| f.flag == *report) {
+            Some(f) if f.by_moderator => return Ok(None),
+            Some(_) => {}
+            None => {
+                return Err(AskError::Waiting {
+                    lacks: vec![*report],
+                    not_presentable: Vec::new(),
+                })
+            }
+        }
+    }
+    if members_report_removed(dir, room, report, now_ms).await? != ReportState::Open {
+        return Ok(None);
+    }
+    let v = vote_of(dir, room, report).await?;
+    let opened = v.opened.ok_or(AskError::Undecided {
+        what: "the instant this node first held the report is not known",
+    })?;
+    Ok(Some(OpenReport {
+        report: *report,
+        item,
+        reporter: v.reporter,
+        closes_at_ms: opened + window,
+        ballots: v.ballots,
+        contested: v.contested,
+    }))
 }
 
 /// What [`members_action_tombstone`] wrote.
@@ -1745,22 +1834,6 @@ pub enum Standing {
     NoLift,
 }
 
-/// Is this act a takedown whose basis gives no window
-/// ([`COUNTER_NOTICE_BASES`](crate::federation::takedown_tombstone::COUNTER_NOTICE_BASES))?
-fn no_lift(act: &PRow) -> bool {
-    act.seat.kind == SeatKind::TakedownNotice
-        && !act
-            .payload
-            .as_ref()
-            .and_then(|p| p.get_text("legal_basis"))
-            .and_then(Value::as_text)
-            .is_some_and(|basis| {
-                crate::federation::takedown_tombstone::COUNTER_NOTICE_BASES
-                    .iter()
-                    .any(|(b, _)| *b == basis)
-            })
-}
-
 /// One `objection:raised` row naming an act, as this node holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectionReading {
@@ -1856,8 +1929,8 @@ fn policy_window(family: &str) -> Result<WindowSpec<i64>, AskError> {
 /// (CC 4.5.13): the act's standing (stands / lifted / window closed) and the
 /// objections still missing (the count, and the seated voices not heard).
 ///
-/// The act (a quarantine marker, a slashing verdict or a takedown notice of
-/// `room`) is presented by kind with its room and head; the members are the
+/// The act (a quarantine marker, a slashing verdict, a takedown notice or a
+/// moderator's flag, of `room`) is presented by kind with its room and head; the members are the
 /// persons seated at the head it names (`seat::members_at`); every held
 /// `objection:raised` row naming it is handed to the Kernel with the instant
 /// THIS node first held it (the store's per-statement `first_held_us`) beside
@@ -1947,7 +2020,7 @@ where
         });
     }
     let author_key = a.signer.clone();
-    let no_lift = no_lift(a);
+    let no_lift = !kseat::liftable_basis(a);
     let room_obj: Obj<RowId, Key> = Obj::Row(cr.room());
     let (members, in_force) = cr.ask(|c, spec, law| {
         let Some(x) = c.g.idx(act) else {
@@ -2019,6 +2092,9 @@ where
         &window,
         FRESHNESS_W_MS,
         now_ms,
+        // The lift of an agent's lone removal is the seat lane's own row and is
+        // not read here; every act that is reads the close.
+        WindowCloses::default(),
     );
     let missing = objections_missing(
         &members,
@@ -2028,6 +2104,9 @@ where
         &window,
         FRESHNESS_W_MS,
         now_ms,
+        // The lift of an agent's lone removal is the seat lane's own row and is
+        // not read here; every act that is reads the close.
+        WindowCloses::default(),
     );
     Ok(ActStanding {
         act: *act,

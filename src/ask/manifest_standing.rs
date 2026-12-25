@@ -565,7 +565,13 @@ where
         let general = match crate::ask::audience::not_by_room_keys(self.dir, &all).await {
             Ok(g) => g,
             Err(crate::ask::audience::AudienceError::Gather(e)) => return Err(e.into()),
-            Err(_) => all.clone(),
+            // Never every binding: a room key's would read as a second owner.
+            Err(e) => {
+                return Err(RootError::Present {
+                    id: None,
+                    why: e.to_string(),
+                })
+            }
         };
         for id in general {
             match rows::load_row(self.dir, &id).await? {

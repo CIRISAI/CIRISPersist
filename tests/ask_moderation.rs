@@ -15,9 +15,10 @@ use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::moderation::{
     act_standing, content_class_flag, content_class_flags, item_view, items_view, lifted_item_view,
     lone_act_in_force, members_action_tombstone, members_count, members_vote, members_window_step,
-    moderation_ballot, objection_raised, quarantine_release, quarantine_withhold, refused_peers,
-    report_state, slashing_verdict, view_consent, window_held, window_landing, Flag, ItemView,
-    Landing, PageItem, RoomAct, Standing, WindowAt, WindowStep, MEMBERS_ACTION_BASIS,
+    moderation_ballot, objection_raised, open_reports, quarantine_release, quarantine_withhold,
+    refused_peers, report_state, slashing_verdict, view_consent, window_held, window_landing, Flag,
+    ItemView, Landing, OpenReports, PageItem, RoomAct, Standing, WindowAt, WindowStep,
+    MEMBERS_ACTION_BASIS,
 };
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, counted_removal, found_room, further_voice, Change,
@@ -1931,6 +1932,32 @@ async fn window_body(dsn: &str) {
             .await;
             put(&a.engine, &v).await;
         }
+        // It is on the list of the room's open reports, and on no other room's.
+        let listed = |at: i64| {
+            let d = dir.clone();
+            async move { open_reports(d.as_ref(), &gid, at).await.expect("list") }
+        };
+        let open = listed(now_ms()).await;
+        assert!(open.waiting.is_empty(), "{name}: {open:?}");
+        let [one] = open.open.as_slice() else {
+            panic!("{name}: one open report: {open:?}");
+        };
+        assert_eq!((one.report, one.item), (proposal, Some(item)), "{name}");
+        assert_eq!(one.reporter, c.pen.iss, "{name}");
+        assert_eq!(one.ballots, ballots.len(), "{name}");
+        assert!((one.closes_at_ms - 172_800_000 - now_ms()).abs() < 60_000);
+        assert_eq!(
+            listed(one.closes_at_ms + 1).await.open.len(),
+            1,
+            "{name}: voted and not landed stays open past its close"
+        );
+        assert_eq!(
+            open_reports(dir.as_ref(), &[9; 32], now_ms())
+                .await
+                .expect("another room"),
+            OpenReports::default(),
+            "{name}"
+        );
         // The held row is the member's own instant, a window's length ago; the
         // landing is signed now (the door refuses a future instant).
         let now = now_ms() - 172_800_000;
@@ -2020,6 +2047,10 @@ async fn window_body(dsn: &str) {
             members_vote(dir.as_ref(), &gid, &proposal).await.unwrap(),
             vote,
             "{name}"
+        );
+        assert!(
+            listed(now_ms() + 4 * DAY_MS).await.open.is_empty(),
+            "{name}: settled, and off the list"
         );
         // After it: a carried vote (to keep) writes none; a `window:refused`
         // (the count carried nothing) lets the undefended tombstone be written.
@@ -2481,7 +2512,7 @@ async fn agent_removal_body(dsn: &str) {
             head: &founding.0,
             role: None,
             asserted_at_ms: 2000,
-            expires_at_ms: 9_000_000_000_000,
+            expires_at_ms: 2000 + 7 * 86_400_000,
             voice: RoomVoice::Public,
         },
     )
@@ -3772,7 +3803,7 @@ async fn stranger_step_over_proposal_body(dsn: &str) {
             head: &head.0,
             role: None,
             asserted_at_ms: 2000,
-            expires_at_ms: 9_000_000_000_000,
+            expires_at_ms: 2000 + 7 * 86_400_000,
             voice: RoomVoice::Public,
         },
     )
