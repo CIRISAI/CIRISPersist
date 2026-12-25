@@ -87,7 +87,7 @@ fn lifecycle(kind: LifecycleKind, i: usize, target: &[u8; 32], nonce: u8, at: u6
             asserted_at_ms: at,
             valid_until_ms: at + HOUR_MS,
         },
-        &s.holder_identity_ref(i),
+        s.holder_identity_ref(i),
         &kid_of(i),
     )
     .expect("draft");
