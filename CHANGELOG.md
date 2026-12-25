@@ -31,8 +31,12 @@ What a host acts on:
 - **`ask::key_grants::grantable_all`** (CIRISServer#1121; CC 4.4.3.16): for every
   mint a device holds, the keys it may be granted to now, by the rule of
   `grantable`, each with its `kem_xwing_pubkey`, the head to name and the rows to
-  cite; for another voice's mint the grant a forward cites. A mint that cannot be
-  decided is marked and does not fail the others.
+  cite; for another voice's mint the grant a forward cites. The signer's own new
+  mint, of which it has written no grant yet, goes to everybody in the room. A mint
+  that cannot be decided is marked and does not fail the others.
+  `RoomGrants::mint_next` says when to make the next mint before sealing anything:
+  the newest one does not cover a removal, or its grants are written and none
+  concludes.
 - **`ask::moderation::open_reports`** (CC 4.5.13; CIRISServer#1035): the reports
   the members of a room can still answer, with the instant each closes on this
   node. With `moderation_ballot`, `members_window_step` and `members_vote` the
@@ -56,7 +60,10 @@ What a host acts on:
   In a room of six, in a debug build, `where does this node stand` falls from
   1,610 ms to about 30, and asking for every mint whom it may go to from 36 s to
   1 to 2 s after a change, and to 50 ms where nothing changed (sqlite; about 200
-  on postgres).
+  on postgres). Measured by CIRISServer with its own code unchanged, on two
+  machines, three calls each: in a room of six two people in a call hear each
+  other after 2.2 to 7.8 s (37 to 102 s before), and a seventh member is seated
+  in about 40 s (about 200 before).
 - **Pin:** Kernel 0.12.1. From the Kernel:
   - a person's binding of a key and a room key's in-room binding of it are read
     apart: neither replaces the other;

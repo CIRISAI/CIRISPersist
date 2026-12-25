@@ -97,6 +97,14 @@ pub struct RoomGrants {
     pub signer_seated: bool,
     /// The heads that seat the signer's key, cited by what it signs.
     pub signer_roster_heads: Vec<RowId>,
+    /// The signer's newest mint among those asked about can reach nobody new
+    /// any more: make the next one BEFORE sealing anything. So where it does
+    /// not cover a removal of the room, and where grants of it are written and
+    /// none concludes (nobody could read what is sealed under it). `false`
+    /// while a grant of it waits or could not be judged, for a mint of which no
+    /// grant is written yet (so for somebody alone in a room), and where the
+    /// voice has a newer mint that was not asked about.
+    pub mint_next: bool,
     /// The mints with somebody to give them to, or that wait, in the order
     /// asked. A mint that is not here has nobody to be given to now.
     pub mints: Vec<MintToGrant>,
@@ -106,6 +114,22 @@ pub struct RoomGrants {
 /// `community`?** For every `(minter, epoch)` of `held`, the answer of
 /// [`super::grantable`], with what a grant row has to state. A mint that
 /// cannot be decided is marked and does not fail the others.
+///
+/// One case goes beyond `grantable`, which does not know who asks: the
+/// signer's own newest mint of which it has written no grant yet may go to
+/// every key of the room, its own included. That is how a new mint gets its
+/// first grants.
+///
+/// That rests on the new key never having left the device, which the caller
+/// keeps true (the Kernel session, 2026-12-25):
+/// - a grant row is STORED before anything of it is sent;
+/// - in a store restored from a copy, or for a mint copied from another device,
+///   grants that did go out may be missing: drop such a mint and make another;
+/// - the answer is taken when the grants are signed, and asked again where a
+///   removal arrived before the last of them was stored;
+/// - a mint with no rows has no number yet: reuse it, or discard its key before
+///   making another. Two keys under one number read as one mint. A number of
+///   which a grant went out is never used again, concluded or not.
 ///
 /// # Errors
 /// As [`seats::concluded_room`] for the room itself; a storage failure.
@@ -187,6 +211,7 @@ where
     let mut out = RoomGrants {
         signer_seated: me.is_some(),
         signer_roster_heads: me.map(|w| w.roster_heads.clone()).unwrap_or_default(),
+        mint_next: false,
         mints: Vec::new(),
     };
     if out.signer_seated {
@@ -204,6 +229,16 @@ where
             .await?;
             if !(m.to.is_empty() && m.waiting.is_empty() && m.failed.is_empty()) {
                 out.mints.push(m);
+            }
+        }
+        let current = held
+            .iter()
+            .zip(&grants)
+            .filter(|(m, _)| m.0 == *signer.voice)
+            .max_by_key(|(m, _)| m.1);
+        if let Some(((minter, epoch), rows)) = current.map(|(m, r)| (*m, r)) {
+            if newest.get(minter).is_none_or(|n| n <= epoch) {
+                out.mint_next = is_spent(dir, &judge, minter, *epoch, rows).await?;
             }
         }
     }
@@ -252,6 +287,13 @@ where
     if could.is_empty() {
         return Ok(out);
     }
+    // A mint made a moment ago: the minter has written no grant of it, so nobody
+    // holds it and there is nothing it could fail to cover. The Kernel reads a
+    // mint with no rows as covering nothing, which is about sealing under it;
+    // its first grants cite the room's removals, so it covers them from its
+    // first row on. Rows of others that name the mint are nothing: a stranger
+    // must not close it by writing one.
+    let fresh = own && latest && !grants.iter().any(|g| g.author.as_ref() == Some(minter));
     let r = unreached_of(
         dir,
         minter,
@@ -263,7 +305,7 @@ where
     .await?;
     let holding = r.voices_holding(&could);
     let mut to = r.unreached;
-    if to.iter().any(|w| !holding.contains(&w.voice)) {
+    if !fresh && to.iter().any(|w| !holding.contains(&w.voice)) {
         let open = match latest {
             false => false,
             true => match judge.is_open(dir, minter, epoch).await {
@@ -310,6 +352,37 @@ where
         out.entitling = entitling(dir, judge, grants, signer.voice).await?;
     }
     Ok(out)
+}
+
+/// Whether `minter` has written grants of its newest mint and it is closed all
+/// the same, for good: nothing of it waits or is undecided.
+async fn is_spent<D>(
+    dir: &D,
+    judge: &Judge<'_>,
+    minter: &Key,
+    epoch: u64,
+    grants: &[PRow],
+) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut written = false;
+    for g in grants.iter().filter(|g| g.author.as_ref() == Some(minter)) {
+        written = true;
+        match judge.reading(dir, g, HOLDER_MAY_FORWARD).await {
+            Ok(_) => {}
+            Err(e) if is_storage_failure(&e) => return Err(e),
+            Err(_) => return Ok(false),
+        }
+    }
+    if !written {
+        return Ok(false);
+    }
+    match judge.is_open(dir, minter, epoch).await {
+        Ok(open) => Ok(!open),
+        Err(e) if is_storage_failure(&e) => Err(e),
+        Err(_) => Ok(false),
+    }
 }
 
 /// The concluded grant among `grants` that a forward by `voice` cites: the

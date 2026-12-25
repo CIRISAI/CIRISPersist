@@ -267,6 +267,21 @@ async fn grows(dsn: &str) {
         // Every member mints for the room as it is now: one grant per key.
         let wrap = wrap_set_to(dir.as_ref(), &gid).await.expect("wrap set");
         assert_eq!(wrap.len(), i + 1);
+        // A mint made a moment ago, no grant of it written: it goes to everybody.
+        let me = GrantSigner {
+            voice: &a.pen.iss,
+            key: &a.pen.iss,
+        };
+        let new = [(a.pen.iss.clone(), i as u64)];
+        let first = grantable_all(dir.as_ref(), &group, &new, me).await;
+        let first = first.expect("the new mint");
+        assert_eq!(first.mints.len(), 1, "{first:?}");
+        assert!(!first.mint_next, "a new mint, also of somebody alone");
+        assert_eq!(first.mints[0].to.len(), i + 1, "{first:?}");
+        for r in &first.mints[0].to {
+            assert_eq!((r.head, r.cite.len()), (Some(head), 0));
+            assert!(r.kem_xwing_pubkey.as_ref().is_some_and(|k| k.len() == 1216));
+        }
         let mut grants = Vec::new();
         for (j, m) in ms[..=i].iter().enumerate() {
             for w in &wrap {
@@ -298,10 +313,6 @@ async fn grows(dsn: &str) {
             grants.len()
         );
         // The one call, before the mints are asked one by one.
-        let me = GrantSigner {
-            voice: &a.pen.iss,
-            key: &a.pen.iss,
-        };
         let held: Vec<(String, u64)> = (0..=i)
             .flat_map(|j| (j..=i).map(move |e| (j, e as u64)))
             .map(|(j, e)| (ms[j].pen.iss.clone(), e))
@@ -310,7 +321,10 @@ async fn grows(dsn: &str) {
             let (c0, t) = (counters::counters(), Instant::now());
             let all = grantable_all(dir.as_ref(), &group, &held, me).await;
             let all = all.expect("the one call");
-            assert!(all.signer_seated && all.mints.is_empty(), "{all:?}");
+            assert!(
+                all.signer_seated && all.mints.is_empty() && !all.mint_next,
+                "{all:?}"
+            );
             let c1 = counters::counters();
             println!(
                 "    {pass} one call over {} mints: {:.0} ms, {} full",

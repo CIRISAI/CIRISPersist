@@ -2685,6 +2685,7 @@ async fn a_removal_closes_the_newest_epoch(dsn: &str) {
     let all = grant_all::as_one_by_one(dir, &group, &held, me, me, "epoch 1 open").await;
     assert_eq!(all.mints[0].to[0].to.key, b.pen.iss);
     assert_eq!(all.mints[0].entitling, None, "one's own mint needs none");
+    assert!(!all.mint_next);
     grant_epoch(&store, &a, &a, &group, &b.pen.iss, &wid_b, 1).await;
 
     let voice = store
@@ -2714,7 +2715,25 @@ async fn a_removal_closes_the_newest_epoch(dsn: &str) {
     let g = grantable(dir, &group, me, 1).await.expect("read");
     assert!(g.unreached.is_empty(), "and may not have it: {g:?}");
     let all = grant_all::as_one_by_one(dir, &group, &held, me, me, "B left, C joined").await;
-    assert!(all.mints.is_empty(), "nobody to give it to: {all:?}");
+    assert!(!all.mint_next, "epoch 2 is new and covers B's leaving");
+    let one = grant_all::as_one_by_one(dir, &group, &held[..1], me, me, "epoch 1 alone").await;
+    assert!(
+        one.mints.is_empty() && one.mint_next,
+        "make epoch 2: {one:?}"
+    );
+    // Epoch 1 is closed: nobody new gets it. Epoch 2 is made and no grant of it
+    // is written yet: it goes to everybody in the room, and B is not.
+    let [new] = all.mints.as_slice() else {
+        panic!("epoch 2 alone: {all:?}");
+    };
+    assert_eq!(new.epoch, 2);
+    let to: Vec<&str> = new.to.iter().map(|r| r.to.key.as_str()).collect();
+    assert_eq!(to.len(), 2, "{to:?}");
+    assert!(to.contains(&me.as_str()) && to.contains(&c.pen.iss.as_str()));
+    for r in &new.to {
+        assert!(r.cite.contains(&left), "its first grants cite the removal");
+        assert!(r.head.is_some());
+    }
     let owed = || async {
         let r = store.owed_by(me, &[], &[]).await.expect("read");
         assert!(r.waiting.is_empty(), "{r:?}");
@@ -2904,6 +2923,21 @@ async fn two_let_in_at_once(dsn: &str) {
         let r = grant_reading(dir, &g).await.expect("read");
         assert!(!matches!(r, GrantReading::Concludes { .. }), "{r:?}");
     }
+
+    // A writes epoch 2, and every grant names a head its recipient is no member
+    // at: nobody holds it, and what A seals under it nobody reads. The answer
+    // says to make the next one, and epoch 3 goes to everybody.
+    let asked = [(pa.clone(), 2)];
+    let new = grant_all::as_one_by_one(dir, &group, &asked, pa, pa, "epoch 2 made").await;
+    assert!(!new.mint_next && new.mints[0].to.len() == 3, "{new:?}");
+    grant_epoch(&store, &a, &a, &group, pb, &wid_c, 2).await;
+    grant_epoch(&store, &a, &a, &group, pc, &wid_b, 2).await;
+    let all = grant_all::as_one_by_one(dir, &group, &asked, pa, pa, "epoch 2 lost").await;
+    assert!(all.mint_next && all.mints.is_empty(), "{all:?}");
+    let asked = [(pa.clone(), 2), (pa.clone(), 3)];
+    let all = grant_all::as_one_by_one(dir, &group, &asked, pa, pa, "epoch 3 made").await;
+    assert!(!all.mint_next, "{all:?}");
+    assert_eq!((all.mints.len(), all.mints[0].epoch), (1, 3));
 }
 
 /// A grant row whose reading waits (its roster head is not held) is not a
@@ -2931,6 +2965,13 @@ async fn a_waiting_grant_is_not_owed_again(dsn: &str) {
         "a key whose grant waits is not owed: {after:?}"
     );
     assert!(!after.waiting.is_empty(), "the wait is reported: {after:?}");
+    let me = &a.pen.iss;
+    let dir = store.federation_directory();
+    let dir = dir.as_ref();
+    let asked = [(me.clone(), 1)];
+    let all = grant_all::as_one_by_one(dir, &group, &asked, me, me, "a grant waits").await;
+    assert!(!all.mints[0].waiting.is_empty(), "{all:?}");
+    assert!(!all.mint_next, "a waiting grant closes no mint: {all:?}");
 }
 
 /// CC 4.4.3.22 through the one sealer reading: a MEMBER's epoch grant naming
