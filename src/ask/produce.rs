@@ -3567,7 +3567,33 @@ pub enum BindingScope<'a> {
     Federation,
 }
 
-impl BindingScope<'_> {
+impl<'a> BindingScope<'a> {
+    /// v63.7.0 (CC 2.1) — the placement of a `cohort_scope` word and the group
+    /// id it asks.
+    ///
+    /// # Errors
+    /// `edition2_payload_invalid` for a word outside the seven, a group id
+    /// missing where the scope asks one, or one given where it asks none.
+    pub fn of(cohort_scope: &str, group: Option<&'a str>) -> Result<Self, Error> {
+        let bad = |m: String| Error::InvalidArgument(format!("edition2_payload_invalid: {m}"));
+        match (cohort_scope, group) {
+            ("self", None) => Ok(BindingScope::SelfScope),
+            ("family", Some(i)) => Ok(BindingScope::Family(i)),
+            ("community", Some(i)) => Ok(BindingScope::Community(i)),
+            ("affiliations", Some(i)) => Ok(BindingScope::Affiliations(i)),
+            ("species", None) => Ok(BindingScope::Species),
+            ("biosphere", None) => Ok(BindingScope::Biosphere),
+            ("federation", None) => Ok(BindingScope::Federation),
+            ("family" | "community" | "affiliations", None) => Err(bad(format!(
+                "cohort_scope {cohort_scope:?} names its group"
+            ))),
+            ("self" | "species" | "biosphere" | "federation", Some(_)) => {
+                Err(bad(format!("cohort_scope {cohort_scope:?} names no group")))
+            }
+            _ => Err(bad(format!("{cohort_scope:?} is no cohort_scope"))),
+        }
+    }
+
     /// The `cohort_scope` word and the id member the scope needs.
     pub(crate) fn members(&self) -> (&'static str, Option<(&'static str, &str)>) {
         match self {
@@ -3974,20 +4000,46 @@ pub fn occurrence(pen: &Pen, o: &Occurrence<'_>) -> Result<Draft, Error> {
 /// The members every deferral-plane row states: the dimension, the author,
 /// `asserted_at`, scope `self`, and the room the deferral is raised in
 /// (`community_id`, a pair or room id) where there is one.
-fn self_members(
+fn self_members(pen: &Pen, dimension: &str, asserted_at_ms: u64) -> Vec<(Value, Value)> {
+    cell_members(pen, dimension, DeferralCell::Steward, asserted_at_ms)
+}
+
+/// v63.7.0 (CC 3.1.9, CC 4.3) — **the cell a deferral stays in**: "a hard case
+/// goes up the chain it came down and to nobody outside it". The room a matter
+/// AROSE in is no placement and is not on the row: what the deferral is about
+/// travels in the request's own content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeferralCell<'a> {
+    /// The steward's own devices (`cohort_scope` `self`): the usual case.
+    Steward,
+    /// The seated Wise Authority is ANOTHER person: the smallest group that
+    /// holds the steward and that person, their family or their room of two.
+    /// Never the room the matter arose in: all its members would read that the
+    /// agent deferred.
+    SharedWithWiseAuthority {
+        /// A family or a room.
+        kind: GroupKind,
+        /// Its group id.
+        id: &'a str,
+    },
+}
+
+fn cell_members(
     pen: &Pen,
     dimension: &str,
-    room: Option<&str>,
+    cell: DeferralCell<'_>,
     asserted_at_ms: u64,
 ) -> Vec<(Value, Value)> {
     let mut m = vec![
         (t("dimension"), t(dimension)),
         (t("author"), t(&pen.iss)),
         (t("asserted_at"), Value::Uint(asserted_at_ms)),
-        (t("cohort_scope"), t("self")),
     ];
-    if let Some(r) = room {
-        m.push((t("community_id"), t(r)));
+    match cell {
+        DeferralCell::Steward => m.push((t("cohort_scope"), t("self"))),
+        DeferralCell::SharedWithWiseAuthority { kind, id } => {
+            m.extend(room_placement(kind, id));
+        }
     }
     m
 }
@@ -4002,11 +4054,11 @@ pub fn deferral_request(
     pen: &Pen,
     deferral_id: &str,
     reason_digest: &Digest32,
-    room: Option<&str>,
+    cell: DeferralCell<'_>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
     const DIM: &str = "deferral:request:v1";
-    let mut m = self_members(pen, DIM, room, asserted_at_ms);
+    let mut m = cell_members(pen, DIM, cell, asserted_at_ms);
     m.push((t("deferral_id"), t(deferral_id)));
     m.push((
         t("reason_digest"),
@@ -4046,7 +4098,7 @@ pub fn age_self_declared(
         )));
     }
     let dim = format!("age_self_declared:band:{band}:v1");
-    let mut m = self_members(pen, &dim, None, asserted_at_ms);
+    let mut m = self_members(pen, &dim, asserted_at_ms);
     if let Some(e) = expires_at_ms {
         m.push((t("expires_at"), Value::Uint(e)));
     }
@@ -4076,7 +4128,7 @@ pub enum DeferralAnswer<'a> {
 /// `deferral:response:rejected:v1`, signed by the Wise Authority (the node
 /// owner's own key: never the node, never a delegated session). `sub` is the
 /// agent the request is about; the request is named under `refs.answers`;
-/// `deferral_id` and the room are the request's.
+/// `deferral_id` and `cell` are the request's.
 ///
 /// `head` (v62.0.3) is written as `refs.head`: the row the attester's seat is
 /// read at (CC 4.3: "the newest its signer holds of the record that seats
@@ -4095,14 +4147,14 @@ pub fn deferral_response(
     head: Option<&Digest32>,
     deferral_id: &str,
     answer: DeferralAnswer<'_>,
-    room: Option<&str>,
+    cell: DeferralCell<'_>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
     let dim = match answer {
         DeferralAnswer::Approved { .. } => "deferral:response:approved:v1",
         DeferralAnswer::Rejected => "deferral:response:rejected:v1",
     };
-    let mut m = self_members(pen, dim, room, asserted_at_ms);
+    let mut m = cell_members(pen, dim, cell, asserted_at_ms);
     m.push((t("deferral_id"), t(deferral_id)));
     if let DeferralAnswer::Approved {
         amendment_digest: Some(d),
@@ -4137,11 +4189,11 @@ pub fn identity_amendment(
     amendment_digest: &Digest32,
     authorized_by: &Digest32,
     prev: Option<&Digest32>,
-    room: Option<&str>,
+    cell: DeferralCell<'_>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
     const DIM: &str = "identity_amendment:v1";
-    let mut m = self_members(pen, DIM, room, asserted_at_ms);
+    let mut m = cell_members(pen, DIM, cell, asserted_at_ms);
     m.push((
         t("amendment_digest"),
         ciris_verify_core::edition2::hash_digest_value(amendment_digest),

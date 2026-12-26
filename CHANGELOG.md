@@ -39,6 +39,16 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   are found by the group id they state, through a small table of their own. The
   open fills it for the rows held before; no held row is rewritten.
 
+### Changed
+
+- **`deferral_request`, `deferral_response` and `identity_amendment` take a
+  `DeferralCell` in place of `room`** (CC 3.1.9, CC 4.3). `Steward` places the row
+  at `self`, the usual case; `SharedWithWiseAuthority` names the family or the
+  room of two that the steward shares with a Wise Authority who is another
+  person. The room a matter arose in is not on the row.
+- **`draft_detection` and Python's `detection_draft` take the row's placement**
+  (CC 2.1), with no default: `cohort_scope`, and the group id where it asks one.
+
 ### Fixed
 
 - **A device whose branch of a room's keys lost is started again** once another
@@ -66,6 +76,10 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   made a member who accepted it a full holder of the duty. It now seats nobody.
   A conferral (`produce::duty_conferral`), which names none, seats as before. No
   call of Persist writes such an edge.
+- **Every row a producer drafts states where it is placed** (CC 2.1). A deferral
+  that named a room said `self` beside it, and a detection and the older typed
+  group records said nothing; Verify refuses all three, so such a row was never
+  stored. Found by the Constitution's check of its placement rule.
 
 ## [63.6.0] - 2026-12-25
 
