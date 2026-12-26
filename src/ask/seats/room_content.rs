@@ -17,7 +17,8 @@
 
 use super::{
     concluded_room, fam, group_id32, group_text, membership_leaf, person_keys, rows, seat,
-    text_member, AskError, ConcludedRoom, GroupId32, AGENT, NODE, P_MEMBERSHIP, P_ROSTER,
+    seat_families, text_member, AskError, ConcludedRoom, GroupId32, AGENT, NODE, P_MEMBERSHIP,
+    P_ROSTER,
 };
 use crate::federation::edition2::index_reads::{room_of, RowSelector};
 use crate::federation::edition2::names::RowId;
@@ -91,7 +92,7 @@ pub struct RoomOut {
 struct KeptOut {
     at: Generation,
     rooms: BTreeMap<String, RoomOut>,
-    /// The members whose stay ended in some room.
+    /// The members whose stay ended in some room, with every key of theirs.
     ended: BTreeSet<Key>,
     /// Some row waits for one not held, which may be any row.
     waits: bool,
@@ -105,7 +106,7 @@ const KEPT_OUT_MAX: usize = 8;
 /// where nobody's stay ended, or where every row is in, is not listed.
 ///
 /// The answer is kept until a change of the store could move it: a message by
-/// anybody who left no room moves nothing.
+/// anybody who left no room, or a trace, moves nothing.
 ///
 /// # Errors
 /// As [`room_out`].
@@ -158,9 +159,16 @@ fn keep(k: KeptOut, instead_of: Option<[u8; 16]>) {
     all.truncate(KEPT_OUT_MAX);
 }
 
-/// Could anything that changed since `k` move its answer? Yes unless the store
-/// names every change and each is a content row of somebody whose stay ended in
-/// no room. A store that cannot name them, or is another one, says yes.
+/// Could anything that changed since `k` move its answer? Yes where a changed
+/// row
+/// - is gone (an erased one has no head left to read);
+/// - is of a family a seat is read from (`seat_families`);
+/// - is by a member whose stay ended in some room, or signed by a key of theirs;
+/// - is named by a held row, whose past it may complete.
+///
+/// Every other row (a trace, a consent, a message by anybody who left no room)
+/// says nothing of who sat where or of what an end holds good. A store that
+/// cannot name its changes, or is another one, says yes.
 async fn moved_since<D>(dir: &D, k: &KeptOut) -> Result<bool, AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -171,17 +179,22 @@ where
     let Some((_, changed)) = dir.edition2_changed_since(&k.at).await? else {
         return Ok(true);
     };
-    let content: BTreeSet<String> = ROOM_CONTENT.iter().map(|(p, _)| family_id(p)).collect();
+    let seats = seat_families();
     let heads = rows::heads(dir, &changed).await?;
-    Ok(changed.iter().any(|id| {
-        // One erased has no head left to read.
-        heads.get(id).is_none_or(|h| {
-            !content.contains(&h.family) || h.author.as_ref().is_none_or(|a| k.ended.contains(a))
-        })
-    }))
+    for id in &changed {
+        let Some(h) = heads.get(id) else {
+            return Ok(true);
+        };
+        let theirs =
+            h.author.as_ref().is_some_and(|a| k.ended.contains(a)) || !h.keys.is_disjoint(&k.ended);
+        if theirs || seats.contains(&h.family) || !rows::rows_naming(dir, id).await?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
-/// Every room read, and the members whose stay ended in one.
+/// Every room read, and the members whose stay ended in one, with their keys.
 async fn read_all<D>(dir: &D) -> Result<(BTreeMap<String, RoomOut>, BTreeSet<Key>), AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -252,16 +265,18 @@ where
         }
     });
     let versions = versions(&cr);
+    let mut who: BTreeSet<Key> = BTreeSet::new();
     for (member, ends) in &ended {
         let mut keys = person_keys(dir, member).await?;
         keys.insert(member.clone());
         one_member(dir, &cr, &gid, member, &mut keys, ends, &versions, &mut out).await?;
+        who.extend(keys);
     }
     out.out.sort_by_key(|o| o.row);
     out.out.dedup_by_key(|o| o.row);
     out.undecided.sort_unstable();
     out.undecided.dedup();
-    Ok((out, ended.into_keys().collect()))
+    Ok((out, who))
 }
 
 /// A removal, or a resignation.
