@@ -37,7 +37,7 @@
 # and `list_derived_json` are EMPIRICAL: listings of a signed claim's size and
 # of the rendition index; they permit nothing.
 #
-# v63.7.0 — `agent_graph_put_node`, `agent_graph_put_edge`, `agent_graph_sync`
+# v63.8.0 — `agent_graph_put_node`, `agent_graph_put_edge`, `agent_graph_sync`
 # and `agent_record_put` are DEONTIC, though the `cirisgraph_*` writes beside
 # them are empirical: each seals what it writes, or finds sealed, and decides
 # which keys of the agent are given the key to it. `agent_record_read` is

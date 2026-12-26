@@ -23,7 +23,7 @@
 //! Only [`Speaks::Yes`] acts. A row read as [`Speaks::No`] has no effect and is
 //! left out of the reading. [`Speaks::NotYet`] waits on the row it names.
 //!
-//! AN AGENT'S FURTHER KEY (v63.7.0) is read by [`super::agent_keys::speaks`]:
+//! AN AGENT'S FURTHER KEY (v63.8.0) is read by [`super::agent_keys::speaks`]:
 //! no person's list has it, and the agent's owner says whose it is.
 //!
 //! WHO ASKS: a withdrawal ([`super::withdrawals`]), a key grant, a consent

@@ -63,6 +63,7 @@ const P_RECONSIDERATION: &str = "reconsideration:{grounds}";
 const P_CONTENT_CLASS: &str = "content_class:{class}";
 const P_MODERATION_BALLOT: &str = "ballot:moderation_action";
 const P_OBJECTION: &str = "objection:{state}";
+const P_CONFIG: &str = "config:{scope}";
 /// The cohort a self-roster vote states.
 const COHORT_SELF: &str = "self";
 
@@ -255,11 +256,11 @@ pub struct SeatCtx<'a> {
     /// Set only on a row that is `Other`; the room's own rows are untouched.
     /// Producer: the ask layer, for the `refs.target` of a gathered notice.
     pub content_room: Option<Obj<Id, Key>>,
-    /// An authored `delegates_to` over a room, with no `refs.also.under` on
-    /// the wire: the `Live.offer` of the signer's ONE live seat over the room
-    /// that may confer the scope. Producer: `seat::Seats::recs()` (KERNEL
-    /// ANSWERS section 8). With none or several such seats leave it `None`.
-    pub under_offer: Option<Id>,
+    /// v63.7.0 — the duties a delegation's room declares beside the four every
+    /// community has: the `policy.duties` of its record's first version alone
+    /// (CC 4.5.13). Read by a delegation that names the seat it stands under: a
+    /// deputy's edge. Producer: the presented founding row, a lookup.
+    pub room_duties: Vec<Word>,
     /// An authored `delegates_to` over a room whose signer is the room's
     /// founding key (the founding row's signer): `Conf::Own`. Producer: the
     /// room's founding row (`seat::group_of`) signer equals this row's.
@@ -290,6 +291,9 @@ pub struct SeatCtx<'a> {
 /// What the seat view reads off a row, derived once by [`derive`].
 #[derive(Clone, Debug)]
 pub struct SeatFacts {
+    /// v63.7.0 — what the Kernel's refusal reading asks beside the seat's.
+    /// Boxed: a presented row is moved through many stack frames.
+    pub refused: Box<super::refused::RefusedFacts>,
     /// `seat_kind`.
     pub kind: SeatKind,
     /// `to`.
@@ -432,6 +436,7 @@ pub struct SeatFacts {
 impl Default for SeatFacts {
     fn default() -> Self {
         SeatFacts {
+            refused: Box::default(),
             kind: SeatKind::Other,
             to: Vec::new(),
             scope: None,
@@ -614,7 +619,14 @@ fn counted(row: &PRow) -> bool {
 /// row with no founding row id or no `occurrence_key_id`; an owner binding
 /// without exactly one owner statement). `row.seat` is left as it was.
 pub fn derive(row: &mut PRow, ctx: &SeatCtx<'_>) -> Result<(), SeatPresentError> {
-    let facts = facts_of(row, ctx)?;
+    let mut facts = facts_of(row, ctx)?;
+    // Kernel 0.12 (`refused_peer`): the node a configuration row is about is
+    // its `sub`; the row states no `subject_key_ids`.
+    if is_family(row, P_CONFIG) && facts.subjects.is_empty() {
+        facts.subjects = vec![row.sub.clone()];
+    }
+    let founding = |g: &Id| ctx.resolve_group.and_then(|f| f(g));
+    facts.refused = Box::new(super::refused::facts(row, &facts, &founding));
     row.seat = facts;
     Ok(())
 }
@@ -1289,10 +1301,18 @@ fn delegates(
         return Ok(());
     };
     f.obj = group_obj(row, ctx, &room);
-    if f.under.is_none() {
-        f.under = ctx.under_offer;
-    }
-    let conf = if f.obj.is_none() {
+    // CC 4.5.5: a duty delegated under a seat the row itself names is a
+    // deputy's edge and seats nobody; a conferral of the seat names none.
+    // `under` is what the wire states and nothing else: the Kernel reads it so.
+    let deputy = f.under.is_some()
+        && f.scope.as_deref().is_some_and(|s| {
+            // The crate's own reading of a duty: the scope's first segment.
+            let duty = s.split(':').next().unwrap_or(s);
+            duty == "duty"
+                || crate::ask::in_force::DUTY_SCOPES.contains(&duty)
+                || ctx.room_duties.iter().any(|d| d == duty)
+        });
+    let conf = if f.obj.is_none() || deputy {
         None
     } else if ctx.signer_founds_room {
         Some(Conf::Own)

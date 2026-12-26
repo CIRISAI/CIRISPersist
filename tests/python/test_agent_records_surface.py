@@ -1,4 +1,4 @@
-"""v63.7.0 -- an agent's durable records, from the wheel.
+"""v63.8.0 -- an agent's durable records, from the wheel.
 
 What two places of an agent have of each other is tested in Rust
 (``tests/agent_records.rs``). Here: an engine that writes as no agent keeps

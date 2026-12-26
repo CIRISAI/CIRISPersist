@@ -574,7 +574,7 @@ async fn slot_build_at(
 /// row waits, naming it; of a row that fails fails, naming row and line; two
 /// levels deep; past eight levels waits.
 ///
-/// v63.7.0 — one function per case, each with a frame of its own: as one, its
+/// v63.8.0 — one function per case, each with a frame of its own: as one, its
 /// frame was a third of the 2 MiB stack a test runs on.
 async fn a_build_that_cites_folds_its_cited_rows(w: &World) {
     let ok = Box::pin(a_citation_of_a_standing_or_an_unheld_row(w)).await;

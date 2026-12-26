@@ -858,7 +858,7 @@ where
     let Loaded::Row(t) = rows::load_row(dir, row).await? else {
         return Ok(Ok(None));
     };
-    // v63.7.0 — what an agent forgets, every place it runs in forgets: no copy
+    // v63.8.0 — what an agent forgets, every place it runs in forgets: no copy
     // of its records is its own (CC 2.4.1.1: such a copy MAY be kept, and "gives
     // way to every duty to delete"). So it is asked for a holder who is nobody.
     let nobody = Key::new();

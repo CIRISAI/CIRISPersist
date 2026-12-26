@@ -2697,12 +2697,13 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_deferral_and_amendment_chain_passes_verify() {
     use ciris_persist::ask::produce::{
-        deferral_request, deferral_response, identity_amendment, DeferralAnswer,
+        deferral_request, deferral_response, identity_amendment, DeferralAnswer, DeferralCell,
     };
     let agent = person(0x91).await;
     let wa = person(0x92).await;
     let kd = keys_of(&[&agent, &wa]);
-    let req = deferral_request(&agent.pen, "d-1", &hash(0xF1), None, 1000).expect("request");
+    let req = deferral_request(&agent.pen, "d-1", &hash(0xF1), DeferralCell::Steward, 1000)
+        .expect("request");
     let req_row = verdict("deferral request", &sign(&agent, &req).await, &kd, None);
     let digest = hash(0xF2);
     // The head the attester's seat is read at (here a held row: Verify
@@ -2716,7 +2717,7 @@ async fn the_deferral_and_amendment_chain_passes_verify() {
         DeferralAnswer::Approved {
             amendment_digest: Some(&digest),
         },
-        None,
+        DeferralCell::Steward,
         2000,
     )
     .expect("response");
@@ -2728,20 +2729,27 @@ async fn the_deferral_and_amendment_chain_passes_verify() {
         None,
         "d-1",
         DeferralAnswer::Rejected,
-        None,
+        DeferralCell::Steward,
         2000,
     )
     .expect("rejection");
     verdict("deferral rejection", &sign(&wa, &rej).await, &kd, None);
-    let am =
-        identity_amendment(&agent.pen, &digest, &resp_row, None, None, 3000).expect("amendment");
+    let am = identity_amendment(
+        &agent.pen,
+        &digest,
+        &resp_row,
+        None,
+        DeferralCell::Steward,
+        3000,
+    )
+    .expect("amendment");
     let am_row = verdict("identity amendment", &sign(&agent, &am).await, &kd, None);
     let next = identity_amendment(
         &agent.pen,
         &hash(0xF3),
         &resp_row,
         Some(&am_row),
-        None,
+        DeferralCell::Steward,
         4000,
     )
     .expect("next link");
@@ -3982,4 +3990,131 @@ async fn a_content_grant_takes_one_wrap_algorithm() {
         key_grant(&a.pen, &to_b, &stream, &GrantAt::SelfScope, alg, b"w", 2000)
             .unwrap_or_else(|e| panic!("a stream grant takes {alg}: {e:?}"));
     }
+}
+
+/// v63.7.0 (CC 3.1.9, 4.3) - a deferral whose Wise Authority is another person is
+/// placed in the group the two share, a family or a room, and Verify admits all
+/// three rows. They used to say `self` beside a room's name, which it refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferral_shared_with_a_wise_authority_passes_verify() {
+    use ciris_persist::ask::produce::{
+        deferral_request, deferral_response, identity_amendment, DeferralAnswer, DeferralCell,
+    };
+    let agent = person(0x93).await;
+    let wa = person(0x94).await;
+    let kd = keys_of(&[&agent, &wa]);
+    let id = ciris_persist::federation::edition2::group_id::derive_group_id(
+        "community",
+        &[&agent.pen.iss],
+        1_000,
+        &[7; 32],
+    );
+    for (kind, scope, member) in [
+        (GroupKind::Community, "community", "community_id"),
+        (GroupKind::Family, "family", "family_id"),
+    ] {
+        let cell = DeferralCell::SharedWithWiseAuthority { kind, id: &id };
+        let req = deferral_request(&agent.pen, "d-1", &hash(0xF1), cell, 1000).expect("request");
+        let req_row = verdict("shared request", &sign(&agent, &req).await, &kd, None);
+        let digest = hash(0xF2);
+        let answer = DeferralAnswer::Approved {
+            amendment_digest: Some(&digest),
+        };
+        let resp = deferral_response(
+            &wa.pen,
+            &agent.pen.iss,
+            &req_row,
+            Some(&req_row),
+            "d-1",
+            answer,
+            cell,
+            2000,
+        )
+        .expect("response");
+        let resp_row = verdict("shared response", &sign(&wa, &resp).await, &kd, None);
+        let am = identity_amendment(&agent.pen, &digest, &resp_row, None, cell, 3000)
+            .expect("amendment");
+        verdict("shared amendment", &sign(&agent, &am).await, &kd, None);
+        for d in [&req, &resp, &am] {
+            let p = cde::decode(&d.payload).unwrap();
+            assert_eq!(
+                p.get_text("cohort_scope").and_then(Value::as_text),
+                Some(scope)
+            );
+            assert_eq!(
+                p.get_text(member).and_then(Value::as_text),
+                Some(id.as_str())
+            );
+        }
+        // What the drafts said before, `self` beside that id: refused.
+        let Value::Map(mut m) = cde::decode(&req.payload).unwrap() else {
+            unreachable!()
+        };
+        for (k, v) in &mut m {
+            if k.as_text() == Some("cohort_scope") {
+                *v = Value::Text("self".into());
+            }
+        }
+        let old = Value::Map(m);
+        let old = ciris_verify_core::edition2::family_shapes::check_cohort_placement(&old);
+        assert!(old.is_err(), "{old:?}");
+    }
+}
+
+/// v63.7.0 (CC 2.1) - a detection and a typed removal state their placement.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detection_and_a_typed_removal_state_their_placement() {
+    use ciris_persist::ask::produce::BindingScope;
+    use ciris_persist::derived::detection_row::draft_detection;
+    use ciris_persist::derived::types::{ConformityVariant, DetectionEvent, DetectionSeverity};
+    use ciris_persist::federation::edition2::group::{removal_draft, MembershipRecord};
+    use ciris_persist::federation::types::CommunityMembershipRevocation;
+    use ciris_verify_core::edition2::Verdict;
+    let p = person(0x95).await;
+    let kd = keys_of(&[&p]);
+    let at: chrono::DateTime<chrono::Utc> = "2026-10-14T10:00:00Z".parse().unwrap();
+    let event = DetectionEvent {
+        detection_id: uuid::Uuid::from_u128(7),
+        trace_id: "t-1".into(),
+        body_sha256: vec![7u8; 32],
+        detector: "hash_chain_integrity".into(),
+        severity: DetectionSeverity::Warning,
+        cohort_cell: serde_json::json!({"agent_role": "x"}),
+        conformity_variant: ConformityVariant::Numeric,
+        conformity_payload: serde_json::json!({"score": 1}),
+        lens_core_version: "1.0.0".into(),
+        ratchet_calibration_version: 3,
+        canonical_bytes: b"{}".to_vec(),
+        ed25519_sig: vec![],
+        ml_dsa_65_sig: vec![],
+        signing_key_id: p.pen.iss.clone(),
+        ts: at,
+    };
+    let room = ciris_persist::federation::edition2::group_id::derive_group_id(
+        "community",
+        &[&p.pen.iss],
+        1_000,
+        &[7; 32],
+    );
+    for at_scope in [
+        BindingScope::SelfScope,
+        BindingScope::Community(&room),
+        BindingScope::Federation,
+    ] {
+        let d = draft_detection(&event, None, &at_scope).expect("detection");
+        let v = ciris_verify_core::edition2::verify_row_statement(&sign(&p, &d).await, &kd);
+        assert!(matches!(v, Verdict::Valid(_)), "{at_scope:?}: {v:?}");
+    }
+    let removal = MembershipRecord::CommunityRemoval(CommunityMembershipRevocation {
+        community_key_id: room.clone(),
+        removed_identity_key_id: p.pen.iss.clone(),
+        removed_at: at,
+        effective_at: at,
+        reason: None,
+        witness_set: vec![],
+        persist_row_hash: String::new(),
+    });
+    let b = removal_draft(&removal, &RowId(hash(0xF6)), &p.pen.iss).expect("removal");
+    let v = ciris_verify_core::edition2::verify_row_statement(&sign(&p, &b.draft).await, &kd);
+    assert!(matches!(v, Verdict::Valid(_)), "removal: {v:?}");
 }

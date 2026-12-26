@@ -972,7 +972,7 @@ class Engine:
         """
 
     def agent_graph_put_node(self, node_json: str, expected_version: int) -> str:
-        """v63.7.0 (CC 3.3.6, CC 4.4.3.16) — Put a node the agent keeps
+        """v63.8.0 (CC 3.3.6, CC 4.4.3.16) — Put a node the agent keeps
         into its graph, and into its records: it comes to every place the
         agent runs in. ``node_json`` and ``expected_version`` as for
         :meth:`cirisgraph_upsert_node`; an attribute that is missing is
@@ -992,7 +992,7 @@ class Engine:
         """
 
     def agent_graph_put_edge(self, edge_json: str) -> str:
-        """v63.7.0 (CC 3.3.6, CC 4.4.3.16) — Put an edge between nodes the
+        """v63.8.0 (CC 3.3.6, CC 4.4.3.16) — Put an edge between nodes the
         agent keeps into its graph and its records. An edge that has a
         record stays as it is. Its id becomes a UUID, one in every place and
         in either kind of store: any other id is mapped to one, as
@@ -1006,7 +1006,7 @@ class Engine:
         """
 
     def agent_graph_forget_node(self, node_id: str, scope: str) -> bool:
-        """v63.7.0 (CC 2.4.1.1) — Forget a node of the agent's with its
+        """v63.8.0 (CC 2.4.1.1) — Forget a node of the agent's with its
         edges: the content goes from every place the agent runs in, with
         whatever was written of the node there without knowing. Whether there
         was anything.
@@ -1019,7 +1019,7 @@ class Engine:
         """
 
     def agent_graph_sync(self, full: bool = False) -> str:
-        """v63.7.0 (CC 3.3.6, CC 4.4.3.16) — Bring the agent's graph on this
+        """v63.8.0 (CC 3.3.6, CC 4.4.3.16) — Bring the agent's graph on this
         node to its records: what other places wrote and forgot since the
         last call. It also gives the agent's other keys the keys of the
         records they lack. The host calls it when rows came in, or every few
@@ -1041,7 +1041,7 @@ class Engine:
         """
 
     def agent_record_put(self, name: str, content: bytes, expect: list[str]) -> str:
-        """v63.7.0 (CC 3.3.6, CC 4.4.3.16) — Write a record of the agent's
+        """v63.8.0 (CC 3.3.6, CC 4.4.3.16) — Write a record of the agent's
         that is no node or edge, under a ``name`` of the host's own, over the
         versions that count. Those must be exactly ``expect``, the ``row`` of
         each head :meth:`agent_record_read` gave: none for a record that is
@@ -1057,7 +1057,7 @@ class Engine:
         """
 
     def agent_record_read(self, name: str) -> str:
-        """v63.7.0 (CC 3.3.6) — What this node knows of a record of the
+        """v63.8.0 (CC 3.3.6) — What this node knows of a record of the
         agent's, as of the last :meth:`agent_graph_sync`.
 
         Returns JSON ``{"standing": str, "heads": [{"row": hex, "signer":
@@ -1071,7 +1071,7 @@ class Engine:
         """
 
     def agent_record_forget(self, name: str) -> bool:
-        """v63.7.0 (CC 2.4.1.1) — Forget a record of the agent's that is no
+        """v63.8.0 (CC 2.4.1.1) — Forget a record of the agent's that is no
         node or edge: its content goes from every place the agent runs in,
         with whatever was written of it there without knowing. Whether there
         was anything. It can be written again, over nothing.

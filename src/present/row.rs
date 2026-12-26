@@ -96,7 +96,9 @@ pub struct PRow {
     /// `Row::signer`: the key of the presenting statement (`WIRE_MAP.md`
     /// section 1: on a counted row, the statement of least statement id).
     pub signer: Key,
-    /// Every row id and object id the payload names, flattened.
+    /// Every row id and object id in the row's past that the payload names,
+    /// flattened: all it names, less what it does not wait for
+    /// (`edition2::index_reads::is_past_name`). [`PRow::refs`] holds every one.
     pub names: Vec<Id>,
     /// The same, with the `refs` member each stands under.
     pub refs: Vec<Name>,
@@ -195,7 +197,7 @@ impl PRow {
         // row is about (a new device consents to its own addition). Else the
         // least statement id could present it as the row's signer.
         //
-        // v63.7.0 (CC 3.3.6) -- the row's author is a voice of it whoever it
+        // v63.8.0 (CC 3.3.6) -- the row's author is a voice of it whoever it
         // names: an agent's or a node's owner authors these rows about it. A
         // key that added its own statement to the owner's eviction of it would
         // otherwise leave the row without its author's.
@@ -305,7 +307,9 @@ impl PRow {
         }
         let mut names: Vec<Id> = Vec::new();
         for n in &refs {
-            if !names.contains(&n.row) {
+            let past =
+                crate::federation::edition2::index_reads::is_past_name(&first.family, &n.role);
+            if past && !names.contains(&n.row) {
                 names.push(n.row);
             }
         }

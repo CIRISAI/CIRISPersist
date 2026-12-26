@@ -294,7 +294,7 @@ where
             .voices
             .first()
             .map_or_else(|| r.signer.clone(), |v| v.key.clone());
-        // v63.7.0 -- a row of the node's own by another key than its first
+        // v63.8.0 -- a row of the node's own by another key than its first
         // (an agent's further key) counts where that key speaks for it.
         let own = r.author.as_deref() == Some(node);
         if own && r.voices.iter().any(|v| v.key == node && v.iss == node) {

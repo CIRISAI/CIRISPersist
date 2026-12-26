@@ -1236,7 +1236,7 @@ impl PyEngine {
         Ok(engine)
     }
 
-    /// v63.7.0 — run one of the verbs over an agent's records, off the GIL.
+    /// v63.8.0 — run one of the verbs over an agent's records, off the GIL.
     #[cfg(feature = "cirisgraph")]
     fn on_agent_records<T, Fut>(
         &self,
@@ -3273,13 +3273,25 @@ impl PyEngine {
     /// Raises `ValueError` for an event that does not decode or is no valid
     /// detection (`edition2_payload_invalid: …`, the V008 shape refusals) and
     /// for a detector that is not an identity-ref.
-    #[pyo3(signature = (event_json, subject = None))]
-    fn detection_draft(&self, event_json: &str, subject: Option<&str>) -> PyResult<String> {
+    ///
+    /// v63.7.0 (CC 2.1): `cohort_scope` (one of the seven) says where the row is
+    /// placed and has no default; `cohort_target` is the group id that `family`,
+    /// `community` and `affiliations` need, and is refused beside the others.
+    #[pyo3(signature = (event_json, cohort_scope, cohort_target = None, subject = None))]
+    fn detection_draft(
+        &self,
+        event_json: &str,
+        cohort_scope: &str,
+        cohort_target: Option<&str>,
+        subject: Option<&str>,
+    ) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
+            let at = crate::ask::produce::BindingScope::of(cohort_scope, cohort_target)
+                .map_err(federation_err_to_py)?;
             let event: crate::derived::DetectionEvent = serde_json::from_str(event_json)
                 .map_err(|e| PyValueError::new_err(format!("DetectionEvent JSON decode: {e}")))?;
-            let draft = crate::derived::detection_row::draft_detection(&event, subject)
+            let draft = crate::derived::detection_row::draft_detection(&event, subject, &at)
                 .map_err(federation_err_to_py)?;
             Ok(draft.to_json().to_string())
         })
@@ -7454,13 +7466,13 @@ impl PyEngine {
         })
     }
 
-    // ── v63.7.0 — an agent's durable records, and its graph over them ──
+    // ── v63.8.0 — an agent's durable records, and its graph over them ──
     //
     // `Engine`'s verbs of the same names (`src/engine/agent_doors.rs`). An
     // agent that runs in several places, each with its own store, has what one
     // of them keeps in all of them.
 
-    /// v63.7.0 (CC 3.3.6, CC 4.4.3.16) — **put a node the agent keeps** into its
+    /// v63.8.0 (CC 3.3.6, CC 4.4.3.16) — **put a node the agent keeps** into its
     /// graph, and into its records: it comes to every place the agent runs in.
     /// `node_json` and `expected_version` as for `cirisgraph_upsert_node`; an
     /// attribute that is missing is taken away.
@@ -7492,7 +7504,7 @@ impl PyEngine {
         })
     }
 
-    /// v63.7.0 (CC 3.3.6, CC 4.4.3.16) — **put an edge between nodes the agent
+    /// v63.8.0 (CC 3.3.6, CC 4.4.3.16) — **put an edge between nodes the agent
     /// keeps** into its graph and its records. An edge that has a record stays
     /// as it is. Its id becomes a UUID, one in every place and in either kind of
     /// store: any other id is mapped to one, as `run_legacy_graph_migration`
@@ -7514,7 +7526,7 @@ impl PyEngine {
         })
     }
 
-    /// v63.7.0 (CC 2.4.1.1) — **forget a node** of the agent's with its edges:
+    /// v63.8.0 (CC 2.4.1.1) — **forget a node** of the agent's with its edges:
     /// the content goes from every place the agent runs in, with whatever was
     /// written of the node there without knowing. Whether there was anything.
     ///
@@ -7538,7 +7550,7 @@ impl PyEngine {
         })
     }
 
-    /// v63.7.0 (CC 3.3.6, CC 4.4.3.16) — **bring the agent's graph on this node
+    /// v63.8.0 (CC 3.3.6, CC 4.4.3.16) — **bring the agent's graph on this node
     /// to its records**: what other places wrote and forgot since the last call.
     /// It also gives the agent's other keys the keys of the records they lack.
     /// The host calls it when rows came in, or every few seconds, and again at
@@ -7566,7 +7578,7 @@ impl PyEngine {
         })
     }
 
-    /// v63.7.0 (CC 3.3.6, CC 4.4.3.16) — **write a record of the agent's that is
+    /// v63.8.0 (CC 3.3.6, CC 4.4.3.16) — **write a record of the agent's that is
     /// no node or edge**, under a `name` of the host's own, over the versions
     /// that count. Those must be exactly `expect`, the `row` of each head
     /// `agent_record_read` gave: none for a record that is new. Returns the
@@ -7600,7 +7612,7 @@ impl PyEngine {
         })
     }
 
-    /// v63.7.0 (CC 3.3.6) — **what this node knows of a record of the agent's**,
+    /// v63.8.0 (CC 3.3.6) — **what this node knows of a record of the agent's**,
     /// as of the last `agent_graph_sync`.
     ///
     /// Returns JSON `{"standing": str, "heads": [{"row": hex, "signer": str,
@@ -7632,7 +7644,7 @@ impl PyEngine {
         })
     }
 
-    /// v63.7.0 (CC 2.4.1.1) — **forget a record of the agent's that is no node
+    /// v63.8.0 (CC 2.4.1.1) — **forget a record of the agent's that is no node
     /// or edge**: its content goes from every place the agent runs in, with
     /// whatever was written of it there without knowing. Whether there was
     /// anything. It can be written again, over nothing.
@@ -11657,7 +11669,7 @@ fn federation_err_to_py(e: crate::federation::Error) -> PyErr {
     }
 }
 
-/// v63.7.0 — a verb over an agent's records: `Conflict` where the host reads
+/// v63.8.0 — a verb over an agent's records: `Conflict` where the host reads
 /// again and writes again, `ValueError` with the word for why this place writes
 /// none, and the store's and the graph's own errors as their doors raise them.
 #[cfg(feature = "cirisgraph")]

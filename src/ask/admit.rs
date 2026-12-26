@@ -717,7 +717,7 @@ where
             verdict = read(&include);
         }
     }
-    // v63.7.0 (CC 3.3.6) -- an agent's further key. Verify takes an occurrence
+    // v63.8.0 (CC 3.3.6) -- an agent's further key. Verify takes an occurrence
     // only from the identity it binds under, and an agent's is authored by its
     // owner: whose key it is is read here, and the statement judged once more
     // with the answer.
@@ -1048,7 +1048,7 @@ where
         return Ok(VoiceReading::KeyWalkTruncated);
     }
     let mut every: BTreeSet<RowId> = gathered.occurrences.iter().map(|(r, _)| *r).collect();
-    // v63.7.0 (CC 3.3.6) — an agent adds no key to itself: an occurrence it
+    // v63.8.0 (CC 3.3.6) — an agent adds no key to itself: an occurrence it
     // authored proves none, and its owner's is read below.
     if !every.is_empty() && signed_as_an_agent(dir, statement).await? {
         every.clear();
@@ -1058,7 +1058,7 @@ where
     if matches!(plain, Verdict::Valid(_)) {
         return voice_in_family(dir, statement, &keys).await;
     }
-    // v63.7.0 — what the proof that the key is an agent's further key waits on.
+    // v63.8.0 — what the proof that the key is an agent's further key waits on.
     let mut adding_waits = Vec::new();
     match further_key(dir, statement).await? {
         FurtherKey::Of { kid, iss } => {
@@ -1162,7 +1162,7 @@ fn signed_as_another(statement: &[u8]) -> Option<(Digest32, String, u64)> {
     (identity_ref(&kid) != iss).then_some((kid, iss, at))
 }
 
-/// v63.7.0 — whether `statement` is signed as an agent by another key than the
+/// v63.8.0 — whether `statement` is signed as an agent by another key than the
 /// agent's first.
 async fn signed_as_an_agent<D>(dir: &D, statement: &[u8]) -> Result<bool, Error>
 where
@@ -1174,7 +1174,7 @@ where
     }
 }
 
-/// v63.7.0 (CC 3.3.6) — whether a statement is signed as an agent by one of the
+/// v63.8.0 (CC 3.3.6) — whether a statement is signed as an agent by one of the
 /// agent's further keys.
 enum FurtherKey {
     /// It is: the signing key and the agent.

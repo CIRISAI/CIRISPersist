@@ -1,4 +1,4 @@
--- v63.7.0 (CC 3.3.6, CC 4.4.3.16) -- what this node has read of an agent's
+-- v63.8.0 (CC 3.3.6, CC 4.4.3.16) -- what this node has read of an agent's
 -- durable records. Local to the node, never replicated.
 --
 -- A record is a small file at the agent's own `self`, sealed, and what it is of

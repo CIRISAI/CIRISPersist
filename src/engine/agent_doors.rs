@@ -1,4 +1,4 @@
-//! v63.7.0 -- **an agent's durable records and its graph**, the Engine's verbs
+//! v63.8.0 -- **an agent's durable records and its graph**, the Engine's verbs
 //! over [`crate::ask::agent_records`]. The nodes and edges the agent keeps are
 //! records, and the graph tables show them: the agent reads its graph as
 //! before, in every place it runs in. A record that is no node or edge has a

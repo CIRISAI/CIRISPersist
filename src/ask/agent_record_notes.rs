@@ -1,6 +1,6 @@
-//! v63.7.0 -- **what this node has read of an agent's durable records**
+//! v63.8.0 -- **what this node has read of an agent's durable records**
 //! (`local_agent_records`, `local_agent_record_views`,
-//! `local_agent_record_origins`, `local_agent_record_feed`, V318). Local to the
+//! `local_agent_record_origins`, `local_agent_record_feed`, V319). Local to the
 //! node: never a row of the federation, never replicated. A record's name is inside its sealed bytes
 //! ([`super::agent_records`]); it is kept here once it has been opened, so the
 //! versions of a record are found without opening every row again.

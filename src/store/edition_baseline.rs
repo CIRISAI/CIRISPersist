@@ -88,7 +88,9 @@ pub(crate) const EDITION_TWO_ADDITIONS: &[&str] = &[
     "local_blob_received",
     // v63.4.0 (V317) — the statements proven a voice of their issuer.
     "local_voice_proofs",
-    // v63.7.0 (V318) — what this node has read of an agent's records.
+    // v63.7.0 (V318) — a room's membership records, by its group id.
+    "ceg_room_rows",
+    // v63.8.0 (V319) — what this node has read of an agent's records.
     "local_agent_records",
     "local_agent_record_views",
     "local_agent_record_origins",

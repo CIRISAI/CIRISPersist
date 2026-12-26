@@ -15,8 +15,8 @@ use ciris_persist::ask::occurrence_plan::OwedScope;
 use ciris_persist::ask::party::{seating_cites, speaker_of, trusted_through_of};
 use ciris_persist::ask::produce::{
     claim_withdraw, deferral_request_citing, deferral_response, evict_device, identity_amendment,
-    revoke_key, revoke_owner_binding, BindingScope, DeferralAnswer, Eviction, GrantPlacement,
-    KeyRevocation, Pen,
+    revoke_key, revoke_owner_binding, BindingScope, DeferralAnswer, DeferralCell, Eviction,
+    GrantPlacement, KeyRevocation, Pen,
 };
 use ciris_persist::ask::seats::AskError;
 use ciris_persist::federation::edition2::names::RowId;
@@ -458,6 +458,7 @@ async fn whose_word_a_row_is() {
     w.working(s).await;
     let pen = as_identity(&w.a2, &w.a);
     let digest = [9; 32];
+    let cell = DeferralCell::Steward;
     // A request by the further key, the owner's answer, and the change.
     let asks = async |ts: u64| {
         let dir = s.federation_directory();
@@ -467,16 +468,16 @@ async fn whose_word_a_row_is() {
             .iter()
             .map(|r| r.0)
             .collect();
-        let d = deferral_request_citing(&pen, "d-1", &[7; 32], None, ts, &on).expect("request");
+        let d = deferral_request_citing(&pen, "d-1", &[7; 32], cell, ts, &on).expect("request");
         let request = sign(&w.a2, &d).await;
         let answer = DeferralAnswer::Approved {
             amendment_digest: Some(&digest),
         };
         let (agent, of) = (&w.a.pen.iss, id_of(&request).0);
-        let d = deferral_response(&w.p.pen, agent, &of, None, "d-1", answer, None, ts + 1);
+        let d = deferral_response(&w.p.pen, agent, &of, None, "d-1", answer, cell, ts + 1);
         let response = sign(&w.p, &d.expect("response")).await;
         let by = id_of(&response).0;
-        let d = identity_amendment(&pen, &digest, &by, None, None, ts + 2).expect("amendment");
+        let d = identity_amendment(&pen, &digest, &by, None, cell, ts + 2).expect("amendment");
         let change = sign(&w.a2, &d).await;
         [request, response, change]
     };

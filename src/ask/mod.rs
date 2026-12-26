@@ -90,6 +90,7 @@ pub mod person;
 pub mod produce;
 pub mod reads;
 pub(crate) mod refusal_door;
+pub mod refusal_facts;
 pub mod relay;
 pub mod replies;
 pub mod root;

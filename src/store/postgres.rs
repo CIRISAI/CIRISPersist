@@ -4609,6 +4609,19 @@ impl PostgresBackend {
             })
     }
 
+    /// v63.7.0 (V318) — index the rooms' membership records held before it
+    /// ([`crate::federation::edition2::index_reads::fill_room_rows_postgres`]).
+    async fn fill_room_rows(&self) -> Result<(), Error> {
+        let mut client = self.get_client().await?;
+        crate::federation::edition2::index_reads::fill_room_rows_postgres(&mut client)
+            .await
+            .map(|_| ())
+            .map_err(|e| Error::Migration {
+                sqlstate: None,
+                detail: format!("V318 room-row fill: {e}"),
+            })
+    }
+
     async fn backfill_trace_dedup_shard_keys(&self) -> Result<(), Error> {
         const BATCH: i64 = 5_000;
         loop {
@@ -5785,6 +5798,8 @@ impl Backend for PostgresBackend {
             self.backfill_trace_dedup_shard_keys().await?;
             // v62.7.0 (V309) — the scan columns, here too.
             self.backfill_scan_columns().await?;
+            // v63.7.0 (V318) — the rooms' membership records held before the index.
+            self.fill_room_rows().await?;
             // v62.0.0 (wave G0 v4) — the interrupted re-fold repair, here too.
             return Ok(());
         }
@@ -5952,6 +5967,8 @@ impl Backend for PostgresBackend {
         // v62.7.0 (V309; CIRISPersist#1330) — the scan columns of rows held
         // before them, before any read.
         self.backfill_scan_columns().await?;
+        // v63.7.0 (V318) — the rooms' membership records held before the index.
+        self.fill_room_rows().await?;
         // v62.0.0 (wave G0 v4; CC 2.7.3) — a re-fold interrupted between
         // taking a row out of its typed table and recording why (`refolding`)
         // is repaired before anything serves. One indexed probe when none is.

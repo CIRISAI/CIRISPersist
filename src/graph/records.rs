@@ -1,4 +1,4 @@
-//! v63.7.0 -- **a graph node or edge as a record of the agent's**
+//! v63.8.0 -- **a graph node or edge as a record of the agent's**
 //! ([`crate::ask::agent_records`]): the name it has there, its content, and
 //! what several versions written without knowing of each other come to. Pure:
 //! the same versions come to the same node in every place the agent runs in.

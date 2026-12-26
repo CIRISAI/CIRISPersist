@@ -149,9 +149,8 @@ const OPEN_DISAGREEMENTS: [&str; 0] = [];
 
 /// A question about a DUTY seat in a case that confers duties by an authored
 /// `self:delegates_to`: that row is presented as a seat offer only with
-/// `SeatCtx::under_offer` (the `Live.offer` of the signer's one live seat,
-/// from `Seats::recs`) or `signer_founds_room`, and this lane produces the
-/// second only. Such a question is NOT ASKED and is named in the output.
+/// `signer_founds_room` or a seat named under `refs.also.under`. Such a
+/// question is NOT ASKED and is named in the output.
 fn duty_scope(q: &Value) -> bool {
     let s = q["subject"]["scope"].as_str().unwrap_or_default();
     matches!(s, "moderate" | "review" | "duty" | "slash" | "takedown") || s.starts_with("infra")
