@@ -1002,6 +1002,113 @@ async fn a_further_home_starts_again(on: On<'_>) {
     a_home_starts_again(on, false).await;
 }
 
+/// Two processes on one database, as an agent ran twice before there were
+/// records: a key each, one graph. Until their owner makes them one agent they
+/// are two, each with records of its own of what is in the graph. What one
+/// changed stands when the other puts the node again, also what it took away;
+/// and what one forgets, the other forgets too. Then they are one, and nothing
+/// that either did is lost.
+async fn two_agents_on_one_graph(on: On<'_>) {
+    let t = Two::apart(on).await;
+    let (one, two) = (t.one(), t.two());
+    let (a, a2) = (&t.w.a.pen.iss, &t.w.a2.pen.iss);
+    // One that has no owner yet keeps no records, and has the other forget.
+    put(one, "user/0", json!({"name": "Ada"})).await;
+    sync_all(one).await;
+    assert!(forget(two, "user/0").await);
+    sync(one).await;
+    assert_eq!(says(one, "user/0").await, None);
+    assert!(is_forgotten(one, "user/0").await);
+
+    let bound = owns(&t.w.p, &t.w.a2, BindingScope::SelfScope, BOUND).await;
+    hold(two, &bound).await;
+    let sync_both = async || {
+        for (e, agent) in [(one, a), (two, a2)] {
+            assert_eq!(sync_all(e).await.agent.as_ref(), Some(agent));
+        }
+    };
+    let ada = json!({"name": "Ada", "seen": 1});
+    for id in ["user/1", "user/2", "user/3", "user/4"] {
+        put(one, id, ada.clone()).await;
+        put(two, id, ada.clone()).await;
+    }
+    for e in [one, two] {
+        assert!(put_edge(e, "user/1", "user/2").await.recorded);
+    }
+
+    put(two, "user/1", json!({"seen": 2})).await;
+    sync_both().await;
+    put(one, "user/1", json!({"seen": 2})).await;
+    assert_eq!(says(two, "user/1").await, Some(json!({"seen": 2})));
+
+    assert!(forget(one, "user/2").await);
+    sync_both().await;
+    for e in [one, two] {
+        assert_eq!(says(e, "user/2").await, None);
+        assert_eq!(edges(e, "user/1").await, NOTHING);
+        assert!(is_forgotten(e, "user/2").await);
+    }
+
+    // Forgotten and made again before the other has heard of it, which hears
+    // of it by a sync or when it puts the node.
+    assert!(forget(two, "user/3").await);
+    put(two, "user/3", json!({"seen": 3})).await;
+    assert_eq!(sync(one).await.failed, 0);
+    assert!(forget(two, "user/4").await);
+    put(one, "user/4", json!({"seen": 4})).await;
+    sync_both().await;
+    for (id, now) in [
+        ("user/3", json!({"seen": 3})),
+        ("user/4", json!({"seen": 4})),
+    ] {
+        assert_eq!(says(one, id).await, Some(now.clone()));
+        put(one, id, now.clone()).await;
+        put(two, id, now.clone()).await;
+        assert_eq!(says(one, id).await, Some(now));
+    }
+
+    // The first agent runs elsewhere as well, and forgets there.
+    let third = typed_person(0x19, M, "agent").await;
+    let far = &third.engine;
+    t.knows_the_nodes(&third).await;
+    hold(far, std::slice::from_ref(&t.w.a.record)).await;
+    t.states(&third, scene_clock::now_ms()).await;
+    let mut wire = Wire::default();
+    bring_together(&mut wire, (one, &t.w.n1), (far, &t.w.n2)).await;
+    assert_eq!(says(far, "user/4").await, Some(json!({"seen": 4})));
+    assert!(forget(far, "user/4").await);
+    bring_together(&mut wire, (one, &t.w.n1), (far, &t.w.n2)).await;
+    assert_eq!(says(two, "user/4").await, None);
+    sync_both().await;
+    for e in [one, two] {
+        assert!(is_forgotten(e, "user/4").await);
+    }
+
+    // What the second agent did last, the first has no record of.
+    put(two, "user/1", json!({"seen": 5})).await;
+    put(two, "user/5", ada.clone()).await;
+    t.adds_second(scene_clock::now_ms()).await;
+    assert_eq!(sync(two).await.agent.as_ref(), Some(a));
+    let now = [
+        ("user/1", json!({"seen": 5})),
+        ("user/3", json!({"seen": 3})),
+        ("user/5", ada),
+    ];
+    for (id, _) in &now {
+        let as_it_is = says(two, id).await.expect("the node");
+        put(two, id, as_it_is).await;
+    }
+    for (id, now) in now {
+        for e in [one, two] {
+            assert_eq!(sync_all(e).await.unrecorded, 0);
+            assert_eq!(says(e, id).await, Some(now.clone()));
+            assert_eq!(versions(e, id).await.heads.len(), 1);
+        }
+    }
+    assert!(forget(two, "user/5").await);
+    assert!(is_forgotten(one, "user/5").await);
+}
+
 /// Each story in memory, and those that ask most of the store on PostgreSQL
 /// too, where `CIRIS_PERSIST_TEST_PG_URL` names a server.
 macro_rules! stories {
@@ -1070,6 +1177,24 @@ stories! {
     a_record_of_the_hosts_own
     what_the_owner_takes_away_goes_from_both
     the_first_home_starts_again
+}
+
+mod on_one_database {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_agents_on_one_sqlite_file() {
+        let home = tempfile::tempdir().expect("a folder");
+        let dsn = format!("sqlite:///{}", home.path().join("agent.db").display());
+        super::two_agents_on_one_graph([&dsn, &dsn]).await;
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_agents_on_one_postgres() {
+        super::on_databases(|[one, _]| async move {
+            super::two_agents_on_one_graph([&one, &one]).await;
+        })
+        .await;
+    }
 }
 
 /// Run a story on two databases of its own.

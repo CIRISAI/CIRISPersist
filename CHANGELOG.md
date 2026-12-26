@@ -36,6 +36,10 @@ What a host acts on:
   reset, or to leave PostgreSQL. Put its nodes as ever. Once the owner has stated
   the content keys of the new store (`agent_keys::add`), it reads again what it
   wrote before.
+- **Two processes on one database** have a key each, so they are two agents on one
+  graph until the owner adds one key to the other. Neither undoes what the other
+  did, and what one forgets the other forgets with its next sync. Only as one
+  agent do they have one set of records.
 - **Wake the mesh on `agent_rows_written()`** (a `watch` receiver) if you run one:
   a row written straight to the store waits for the mesh's next pass.
 - **Say what an ended key's rows are worth** (`agent_keys::end`): `None` holds

@@ -181,8 +181,18 @@ impl Note {
 pub(crate) struct View {
     /// The versions it was written from, in order.
     pub(crate) shown: Vec<RowId>,
-    /// The graph node's own version then.
+    /// The graph node's own version then, or [`View::FORGOTTEN_BESIDE`].
     pub(crate) graph_version: i32,
+}
+
+impl View {
+    /// Another agent forgot what the record is about, and the graph the two
+    /// share lost it: this one still has to forget it.
+    pub(crate) const FORGOTTEN_BESIDE: i32 = -1;
+
+    pub(crate) fn is_forgotten_beside(&self) -> bool {
+        self.graph_version == Self::FORGOTTEN_BESIDE
+    }
 }
 
 /// The store of the notes.
@@ -226,6 +236,8 @@ pub(crate) trait AgentRecordNotes: Send + Sync {
         key: &NameKey,
         view: Option<&View>,
     ) -> Result<(), Error>;
+    /// The records with a view that [`View::is_forgotten_beside`].
+    async fn agent_records_forgotten_beside(&self, agent: &str) -> Result<Vec<NameKey>, Error>;
     /// Where the agent's records began, as far as this node knows.
     async fn agent_record_origin(&self, agent: &str) -> Result<Option<Heard>, Error>;
     /// This node knows that they began there.
@@ -234,6 +246,8 @@ pub(crate) trait AgentRecordNotes: Send + Sync {
     async fn agent_record_feed(&self, agent: &str) -> Result<Option<StatementCursor>, Error>;
     /// The reading has come this far.
     async fn set_agent_record_feed(&self, agent: &str, at: &StatementCursor) -> Result<(), Error>;
+    /// Every agent that reads this node's statements for its records.
+    async fn agent_record_readers(&self) -> Result<Vec<Key>, Error>;
 }
 
 fn id32(bytes: &[u8], what: &str) -> Result<[u8; 32], Error> {
@@ -535,6 +549,24 @@ mod sqlite {
             }
         }
 
+        async fn agent_records_forgotten_beside(&self, agent: &str) -> Result<Vec<NameKey>, Error> {
+            let agent = agent.to_owned();
+            let found: Result<Vec<Vec<u8>>, rusqlite::Error> = self
+                .read(move |c| {
+                    c.prepare_cached(
+                        "SELECT name_key FROM local_agent_record_views \
+                         WHERE agent = ?1 AND graph_version = ?2 ORDER BY name_key",
+                    )?
+                    .query_map(params![agent, View::FORGOTTEN_BESIDE], |r| r.get(0))?
+                    .collect()
+                })
+                .await;
+            let keys = found.map_err(failed)?;
+            keys.iter()
+                .map(|k| id32(k, "local_agent_record_views.name_key"))
+                .collect()
+        }
+
         async fn agent_record_origin(&self, agent: &str) -> Result<Option<Heard>, Error> {
             let agent = agent.to_owned();
             self.read(move |c| {
@@ -594,6 +626,17 @@ mod sqlite {
                 (agent.to_owned(), at.admitted_us, at.statement_id),
             )
             .await
+        }
+
+        async fn agent_record_readers(&self) -> Result<Vec<Key>, Error> {
+            let found: Result<Vec<Key>, rusqlite::Error> = self
+                .read(|c| {
+                    c.prepare_cached("SELECT agent FROM local_agent_record_feed ORDER BY agent")?
+                        .query_map([], |r| r.get(0))?
+                        .collect()
+                })
+                .await;
+            found.map_err(failed)
         }
     }
 }
@@ -787,6 +830,19 @@ mod postgres {
             }
         }
 
+        async fn agent_records_forgotten_beside(&self, agent: &str) -> Result<Vec<NameKey>, Error> {
+            let sql = "SELECT name_key FROM cirislens.local_agent_record_views \
+                       WHERE agent = $1 AND graph_version = $2 ORDER BY name_key";
+            let rows = self
+                .note_rows(sql, &[&agent, &View::FORGOTTEN_BESIDE])
+                .await?;
+            let key = |r: &Row| {
+                let k: Vec<u8> = r.try_get(0).map_err(failed)?;
+                id32(&k, "local_agent_record_views.name_key")
+            };
+            rows.iter().map(key).collect()
+        }
+
         async fn agent_record_origin(&self, agent: &str) -> Result<Option<Heard>, Error> {
             let sql = "SELECT origin, heard_us FROM cirislens.local_agent_record_origins \
                        WHERE agent = $1";
@@ -828,6 +884,12 @@ mod postgres {
                 &[&agent, &at.admitted_us, &at.statement_id.to_vec()],
             )
             .await
+        }
+
+        async fn agent_record_readers(&self) -> Result<Vec<Key>, Error> {
+            let sql = "SELECT agent FROM cirislens.local_agent_record_feed ORDER BY agent";
+            let rows = self.note_rows(sql, &[]).await?;
+            rows.iter().map(|r| r.try_get(0).map_err(failed)).collect()
         }
     }
 }

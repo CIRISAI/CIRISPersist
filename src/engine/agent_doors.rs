@@ -32,6 +32,13 @@
 //! A place that was an agent of its own has records of that agent, which nobody
 //! reads now: the sync withdraws them ([`Records::leave_its_own`]), so that
 //! what the agent is asked to forget does not go on in them.
+//!
+//! TWO PROCESSES ON ONE DATABASE have a key each, and until the agent's owner
+//! adds one to the other they are two agents on one graph. Each keeps records of
+//! its own. What one changes in the graph is, for the other, a change made here
+//! without a record, and goes into its record when it puts the node again. What
+//! one forgets is gone from the graph of both, so the other forgets it too
+//! ([`forgotten_beside`]).
 
 use super::{BackendDispatch, Engine};
 use crate::ask::agent_keys::{self, ContentKey};
@@ -280,7 +287,13 @@ impl Looked {
     /// Whether this place goes by what the record says now.
     fn is_current(&self) -> bool {
         let shown = self.view.as_ref().map(|v| &v.shown);
-        shown == Some(&self.versions.gone_by())
+        shown == Some(&self.versions.gone_by()) && !self.is_forgotten_beside()
+    }
+
+    /// Whether another agent on this store forgot what the record is about, and
+    /// this one has not yet.
+    fn is_forgotten_beside(&self) -> bool {
+        self.view.as_ref().is_some_and(View::is_forgotten_beside)
     }
 
     /// Whether the graph's node, where there is one, is as the record had it.
@@ -323,6 +336,12 @@ async fn known<S: RecordStore>(engine: &Engine, store: &S, name: &str) -> Result
     let shown: &[RowId] = view.as_ref().map_or(&[], |v| &v.shown);
     records::read(store, &pen.iss, &key, shown).await
 }
+
+/// The door a row goes in by, its type closed off: whoever spawns a verb of
+/// this module would have the compiler look through all of it.
+type PutFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<StatementOutcome, Error>> + Send + 'a>,
+>;
 
 /// The agent's records on one store, and who writes them here.
 struct Records<'a, S> {
@@ -410,7 +429,8 @@ impl<'a, S: RecordStore> Records<'a, S> {
             .sign_draft(draft)
             .await
             .map_err(|e| failed(&e))?;
-        match self.engine.put_edition2_statement(&statement, None).await? {
+        let put: PutFuture<'_> = Box::pin(self.engine.put_edition2_statement(&statement, None));
+        match put.await? {
             StatementOutcome::Row { row_id, .. } => {
                 WRITTEN.send_modify(|n| *n = n.wrapping_add(1));
                 Ok(row_id)
@@ -596,6 +616,13 @@ impl<'a, S: RecordStore> Records<'a, S> {
         if full || kept.is_none() || changes.standing {
             records::all_records(self.store, self.agent(), &mut changes).await?;
         }
+        for key in self
+            .store
+            .agent_records_forgotten_beside(self.agent())
+            .await?
+        {
+            changes.records.entry(key).or_default();
+        }
         Ok((changes, at, more))
     }
 
@@ -660,6 +687,50 @@ async fn put_here<G: GraphService>(
         recorded: false,
         reason: Some(why),
     })
+}
+
+/// **The graph of this store lost the `items`** to a forgetting of `agent`
+/// (`None`: one that keeps no records). Two processes on one database are two
+/// agents on one graph until their owner makes them one, each with records of
+/// its own. Every other one that shows a record of these is to forget it too:
+/// else its next look at everything would bring them back.
+async fn forgotten_beside<S: RecordStore>(
+    store: &S,
+    agent: Option<&Key>,
+    items: &[String],
+) -> Result<(), Error> {
+    for other in store.agent_record_readers().await? {
+        if Some(&other) == agent {
+            continue;
+        }
+        for name in items {
+            let digest = records::name_digest(&other, name);
+            let key = records::name_key(store, &digest).await?;
+            let Some(mut view) = store.agent_record_view(&other, &key).await? else {
+                continue;
+            };
+            view.graph_version = View::FORGOTTEN_BESIDE;
+            store
+                .set_agent_record_view(&other, &key, Some(&view))
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// The names of the node's record and of those of its edges, as the graph has
+/// them.
+async fn node_and_edges<G: GraphService>(
+    graph: &G,
+    scope: GraphScope,
+    id: &str,
+) -> Result<Vec<String>, crate::graph::Error> {
+    let either = EdgeDirection::Both;
+    let edges = graph.get_edges_for_node(id, scope, either, None).await?;
+    let edges = edges.iter().map(|e| Item::edge(scope, &e.edge_id).name());
+    let mut names: Vec<String> = edges.collect();
+    names.push(Item::Node(scope, id.to_owned()).name());
+    Ok(names)
 }
 
 /// The agent's records and its graph on one store.
@@ -782,7 +853,12 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
                 return Ok(Brought::AsItIs);
             }
             Standing::Forgotten | Standing::Void => {
+                let mut lost = Vec::new();
+                if ahead && at.versions.standing == Standing::Forgotten {
+                    lost = node_and_edges(self.graph, scope, id).await?;
+                }
                 let deleted = ahead && self.delete_node(scope, id).await?;
+                forgotten_beside(self.records.store, Some(self.records.agent()), &lost).await?;
                 let again = self.let_go(&at).await?;
                 return Ok(match (deleted, again) {
                     (true, _) => Brought::Deleted,
@@ -974,6 +1050,15 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
             self.records.clear(&at).await?;
         }
         let name = at.versions.name.clone();
+        let item = name.as_deref().and_then(Item::of_name);
+        if let Some(item) = item.filter(|_| at.is_forgotten_beside()) {
+            self.forget_too(&item, &at).await?;
+            let node = match item {
+                Item::Node(scope, node_id) => Some(GraphNodeAt { scope, node_id }),
+                Item::Edge(..) => None,
+            };
+            return Ok((Brought::Deleted, node));
+        }
         let brought = match name.as_deref().map(|n| (n, Item::of_name(n))) {
             Some((n, Some(Item::Node(scope, node_id)))) => {
                 let brought = self.bring_node(scope, &node_id, n, at).await?;
@@ -997,26 +1082,69 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
         if node.as_ref().map_or(0, |n| n.version) != expected_version {
             return Err(AgentRecordsError::Changed("the node, since it was read"));
         }
-        let at = self.records.look(&name).await?;
+        let mut at = self.records.look(&name).await?;
+        if at.is_forgotten_beside() {
+            self.forget_too(&Item::Node(scope, id.clone()), &at).await?;
+            if node.is_some() {
+                return Err(AgentRecordsError::Changed("the node, for its record"));
+            }
+            at = self.records.look(&name).await?;
+        }
         if at.is_ahead_of(node.as_ref()) {
             self.bring_node(scope, &id, &name, at).await?;
             return Err(AgentRecordsError::Changed(
                 "the node, in another place of the agent's",
             ));
         }
+        self.record_node(given, node, &name, &at).await
+    }
+
+    /// Another agent on this store forgot what the record `at` is about, and the
+    /// graph lost it then: this one forgets it too, an edge with its node. A
+    /// node that was made again since is a new one.
+    async fn forget_too(&self, item: &Item, at: &Looked) -> Result<(), AgentRecordsError> {
+        let name = item.name();
+        let node = match item {
+            Item::Edge(..) => {
+                self.records.withdraw(&at.versions.held()).await?;
+                None
+            }
+            Item::Node(scope, id) => {
+                self.records.forget(&name, at).await?;
+                self.graph.get_node(id, *scope).await?
+            }
+        };
+        self.let_go(&self.records.look(&name).await?).await?;
+        if let Some(n) = node {
+            let at = self.records.look(&name).await?;
+            self.record_node(n.clone(), Some(n), &name, &at).await?;
+        }
+        Ok(())
+    }
+
+    /// Write the node `given` over `node`, which the graph has, and into the
+    /// record `at`, which has nothing the graph lacks.
+    async fn record_node(
+        &self,
+        given: GraphNode,
+        node: Option<GraphNode>,
+        name: &str,
+        at: &Looked,
+    ) -> Result<AgentPut, AgentRecordsError> {
+        let (scope, id) = (given.scope, given.node_id.clone());
+        let had = node.as_ref().map_or(0, |n| n.version);
         let Some(said) = said_of_node(&at.versions) else {
-            return Ok(put_here(self.graph, given, expected_version, "newer_form").await?);
+            return Ok(put_here(self.graph, given, had, "newer_form").await?);
         };
         let now = i64::try_from(self.records.now_ms).unwrap_or(i64::MAX);
         let now = DateTime::from_timestamp_millis(now).unwrap_or(DateTime::<Utc>::MAX_UTC);
         // What the node given is an edit of: what the record says, where the
-        // graph's node is that, else the graph's node.
+        // graph's node was written from that and only changed here since; else
+        // the graph's node.
         let mut next = NodeContent::of(&given, now)?;
         let said = merge(&said);
         match (&said, &node) {
-            (Some(before), Some(n)) if at.is_followed_by(Some(n)) => {
-                next = next.edited_from(before);
-            }
+            (Some(before), Some(_)) if at.is_current() => next = next.edited_from(before),
             (_, Some(n)) => {
                 let mut had = NodeContent::of(n, now)?;
                 let written_us = n.updated_at.timestamp_micros();
@@ -1032,7 +1160,7 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
                 Lacks::Nothing => {}
             },
         }
-        if let Some(other) = said.as_ref().filter(|_| !at.is_followed_by(node.as_ref())) {
+        if let Some(other) = said.as_ref().filter(|_| !at.is_current()) {
             next = next.beside(other);
         }
         let recorded = |version| AgentPut {
@@ -1055,16 +1183,16 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
             return Ok(recorded(version));
         }
         let record = Record {
-            name: name.clone(),
+            name: name.to_owned(),
             content: next.encode()?,
         };
-        let Some(row) = self.records.write(&Says::Is(record), &at).await? else {
-            return Ok(put_here(self.graph, given, expected_version, "too_large").await?);
+        let Some(row) = self.records.write(&Says::Is(record), at).await? else {
+            return Ok(put_here(self.graph, given, had, "too_large").await?);
         };
         let version = self
             .show_node(to, &next, vec![row], &at.key, node.as_ref())
             .await?;
-        self.records.clear(&at).await?;
+        self.records.clear(at).await?;
         Ok(recorded(version))
     }
 
@@ -1140,19 +1268,12 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
     /// The node's record says that it is forgotten, for its edges too: theirs
     /// are only withdrawn.
     async fn forget_node(&self, scope: GraphScope, id: &str) -> Result<bool, AgentRecordsError> {
-        let edges = self
-            .graph
-            .get_edges_for_node(id, scope, EdgeDirection::Both, None)
-            .await?;
-        let of_edges: Vec<String> = edges
-            .into_iter()
-            .map(|e| Item::edge(scope, &e.edge_id).name())
-            .collect();
-        let mut with_it: Vec<RowId> = Vec::new();
-        for name in &of_edges {
-            with_it.extend(self.records.look(name).await?.versions.held());
-        }
+        let all = node_and_edges(self.graph, scope, id).await?;
         let name = Item::Node(scope, id.to_owned()).name();
+        let mut with_it: Vec<RowId> = Vec::new();
+        for edge in all.iter().filter(|n| **n != name) {
+            with_it.extend(self.records.look(edge).await?.versions.held());
+        }
         let at = self.records.look(&name).await?;
         let (mut said, mut withdrawn) = self.records.forget(&name, &at).await?;
         if !with_it.is_empty() {
@@ -1165,10 +1286,11 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
             withdrawn += self.records.withdraw(&with_it).await?;
         }
         let there = self.graph.delete_node(id, scope, true).await?;
-        for name in of_edges.iter().chain([&name]) {
+        for name in &all {
             let at = self.records.look(name).await?;
             self.let_go(&at).await?;
         }
+        forgotten_beside(self.records.store, Some(self.records.agent()), &all).await?;
         Ok(there || said || withdrawn > 0)
     }
 
@@ -1320,7 +1442,10 @@ impl Engine {
             Err(why) => {
                 let name = Item::Node(scope, node_id.to_owned()).name();
                 Records::refuse_to_forget(self, store, &name, why).await?;
-                Ok(graph.delete_node(node_id, scope, true).await?)
+                let all = node_and_edges(graph, scope, node_id).await?;
+                let there = graph.delete_node(node_id, scope, true).await?;
+                forgotten_beside(store, None, &all).await?;
+                Ok(there)
             }
         })
     }
