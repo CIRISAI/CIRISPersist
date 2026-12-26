@@ -1,5 +1,5 @@
 //! A device whose line was decided against is started again (CC 5.1 "A
-//! reader's start"; Kernel 0.12.2; CIRISEdge#1246). Two members add somebody at
+//! reader's start"; Kernel 0.12.3; CIRISEdge#1246). Two members add somebody at
 //! the same moment, each on a branch of their own. A third Commit decides for
 //! one branch, and the device added on the other cannot apply it. It asks with
 //! a KeyPackage that names the deciding Commit, somebody else adds it, and that
@@ -21,7 +21,7 @@ use ciris_persist::ask::produce::mls::{
     LeafVouchFacts, MlsRoom, VouchPlacement, WelcomeFacts,
 };
 use ciris_persist::ask::produce::{
-    found_room, further_voice, Founder, Founding, GroupKind, Pen, RoomVoice,
+    found_room, further_voice, resign, Founder, Founding, GroupKind, Pen, ResignRefs, RoomVoice,
 };
 use ciris_persist::ask::seats::group_id32;
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -54,6 +54,8 @@ struct Room {
     group: String,
     gid: [u8; 32],
     head: [u8; 32],
+    /// Each person's key record: the head of their own device list.
+    records: Vec<RowId>,
     vouches: BTreeSet<RowId>,
     at: u64,
 }
@@ -186,6 +188,10 @@ impl Room {
         Room {
             gid: group_id32(&group).expect("group id"),
             head: RowId::of_statement(&first).expect("row id").0,
+            records: records
+                .iter()
+                .map(|x| RowId::of_statement(x).expect("row id"))
+                .collect(),
             people,
             group,
             vouches,
@@ -267,6 +273,26 @@ impl Room {
         self.put(who, &d).await
     }
 
+    /// `who` leaves the room; the Commits written after it name that head.
+    async fn leaves(&mut self, who: usize) {
+        let at = self.tick();
+        let d = resign(
+            &self.people[who].pen,
+            GroupKind::Community,
+            &self.group,
+            &ResignRefs::PublicRoom {
+                head: &self.head,
+                voice: &self.records[who].0,
+                voice_cites: &[],
+                trusted_through: &[],
+            },
+            None,
+            at,
+        )
+        .expect("resignation");
+        self.head = self.put(who, &d).await.0;
+    }
+
     async fn starts(&self, who: usize, trees: &[(RowId, &[usize])]) -> BTreeSet<RowId> {
         let st = MlsState {
             trees: trees
@@ -333,11 +359,14 @@ impl Split {
 /// D's starts after `y` added it, read with every tree and with D's own; the
 /// two readings must agree.
 async fn starts_of_d(r: &Room, s: &Split, y: Option<RowId>) -> BTreeSet<RowId> {
+    starts_with(r, s, y.map(|y| (y, &[A, B, C, D][..]))).await
+}
+
+/// [`starts_of_d`], with the tree `y` made.
+async fn starts_with(r: &Room, s: &Split, y: Option<(RowId, &'static [usize])>) -> BTreeSet<RowId> {
     let (mut all, mut own) = (s.trees(), s.trees_of_d());
-    if let Some(y) = y {
-        all.push((y, &[A, B, C, D]));
-        own.push((y, &[A, B, C, D]));
-    }
+    all.extend(y);
+    own.extend(y);
     let (with_all, with_own) = (r.starts(D, &all).await, r.starts(D, &own).await);
     assert_eq!(with_all, with_own, "D needs no tree it cannot state");
     with_own
@@ -389,6 +418,16 @@ async fn no_start(dsn: &str) {
     r.welcome(B, D, y).await;
     assert_eq!(starts_of_d(&r, &s, Some(y)).await, BTreeSet::from([s.c2b]));
 
+    // a Welcome for D to the branch that stood, whose Commit never added it
+    let call = Some([0xC4; 32]);
+    let s = Split::new(&mut r, call, true).await;
+    r.welcome(A, D, s.c2a).await;
+    assert_eq!(starts_of_d(&r, &s, None).await, BTreeSet::from([s.c2b]));
+}
+
+async fn second_voice(dsn: &str) {
+    let mut r = Room::new(dsn).await;
+
     // the member who decided adds D alone: no second person has followed
     let call = Some([0xC3; 32]);
     let s = Split::new(&mut r, call, true).await;
@@ -396,20 +435,43 @@ async fn no_start(dsn: &str) {
     let y = r.commit(A, call, Some(s.c3), &[], &[ask]).await;
     r.welcome(A, D, y).await;
     assert_eq!(starts_of_d(&r, &s, Some(y)).await, BTreeSet::from([s.c2b]));
-    // C's KeyPackage naming the deciding Commit is no second voice: that is a
-    // row whose signer is seated at the roster head it names (CC 5.1), and a
-    // KeyPackage names none
+    // C's KeyPackage naming the deciding Commit is the second voice: a row that
+    // names no roster head is read at the newest heads the Commits name (CC 5.1)
     r.package(C, Some(s.c3)).await;
-    assert_eq!(starts_of_d(&r, &s, Some(y)).await, BTreeSet::from([s.c2b]));
-    // a Commit of C's after it names one
-    r.commit(C, call, Some(s.c3), &[], &[]).await;
     assert!(starts_of_d(&r, &s, Some(y)).await.contains(&y));
 
-    // a Welcome for D to the branch that stood, whose Commit never added it
-    let call = Some([0xC4; 32]);
+    // a Commit of C's is one too
+    let call = Some([0xC5; 32]);
     let s = Split::new(&mut r, call, true).await;
-    r.welcome(A, D, s.c2a).await;
-    assert_eq!(starts_of_d(&r, &s, None).await, BTreeSet::from([s.c2b]));
+    let ask = r.package(D, Some(s.c3)).await;
+    let y = r.commit(A, call, Some(s.c3), &[], &[ask]).await;
+    r.welcome(A, D, y).await;
+    assert_eq!(starts_of_d(&r, &s, Some(y)).await, BTreeSet::from([s.c2b]));
+    r.commit(C, call, Some(s.c3), &[], &[]).await;
+    assert!(starts_of_d(&r, &s, Some(y)).await.contains(&y));
+}
+
+async fn left_the_room(dsn: &str) {
+    let mut r = Room::new(dsn).await;
+
+    // C's KeyPackage names the deciding Commit, and C leaves the room before the
+    // Commit that adds D and takes C's leaf out: C is not seated at the newest head, so it is no second voice
+    let call = Some([0xC6; 32]);
+    let s = Split::new(&mut r, call, true).await;
+    r.package(C, Some(s.c3)).await;
+    let ask = r.package(D, Some(s.c3)).await;
+    r.leaves(C).await;
+    let y = r.commit(A, call, Some(s.c3), &[], &[ask]).await;
+    r.welcome(A, D, y).await;
+    assert_eq!(
+        starts_with(&r, &s, Some((y, &[A, B, D]))).await,
+        BTreeSet::from([s.c2b])
+    );
+    // B, who stayed, follows with a KeyPackage of its own: a start
+    r.package(B, Some(s.c3)).await;
+    assert!(starts_with(&r, &s, Some((y, &[A, B, D])))
+        .await
+        .contains(&y));
 }
 
 macro_rules! both {
@@ -434,4 +496,6 @@ macro_rules! both {
 }
 
 both!(a_device_decided_against_is_started_again, started_again);
-both!(without_the_ask_or_a_second_person_it_is_not, no_start);
+both!(without_the_ask_or_a_deciding_commit_it_is_not, no_start);
+both!(a_second_person_must_have_followed, second_voice);
+both!(a_member_who_left_is_no_second_person, left_the_room);
