@@ -574,3 +574,91 @@ async fn postgres_a_none_head_withdrawal_of_a_duty_seat_concludes() {
     run_none_head(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
 }
+
+/// A delegation of `moderate` over the room, authored by `by` alone, with or
+/// without the seat it stands under (`refs.also.under`).
+fn authored(
+    by: &Person,
+    to: &Person,
+    room: &str,
+    head: &[u8; 32],
+    under: Option<&[u8; 32]>,
+    at: u64,
+) -> Draft {
+    use ciris_persist::federation::edition2::emit::{draft_row, sorted_map, DELEGATES_TO_FAMILY};
+    use ciris_verify_core::cde::Value;
+    use ciris_verify_core::edition2::row_ref;
+    let t = |s: &str| Value::Text(s.to_owned());
+    let mut refs = vec![(t("head"), row_ref(head))];
+    if let Some(u) = under {
+        let also = sorted_map(vec![(t("under"), Value::Array(vec![row_ref(u)]))]);
+        refs.push((t("also"), also));
+    }
+    let payload = sorted_map(vec![
+        (t("dimension"), t("self:delegates_to:v1")),
+        (t("asserted_at"), Value::Uint(at)),
+        (t("author"), t(&by.pen.iss)),
+        (t("scope"), Value::Array(vec![t("moderate")])),
+        (t("cohort_scope"), t("community")),
+        (t("community_id"), t(room)),
+        (t("refs"), sorted_map(refs)),
+    ]);
+    draft_row(
+        &by.pen.kid,
+        &by.pen.iss,
+        &to.pen.iss,
+        "delegates_to",
+        DELEGATES_TO_FAMILY,
+        &payload,
+    )
+    .expect("draft")
+}
+
+/// CC 4.5.5: a deputy's edge, a duty delegated under a seat the row names,
+/// seats nobody, accepted or not. The same delegation that names no seat is a
+/// conferral, and the lone holder's counted conferral still seats.
+async fn run_deputy(dsn: &str) {
+    // The record's presenting signer is one of its founders, whichever: some
+    // rooms are founded by the duty holder's key and some are not.
+    for i in 0..4u64 {
+        let (a, k, l) = (person(dsn).await, person(dsn).await, person(dsn).await);
+        let e = &a.engine;
+        let (room_id, head) = room(&[&a, &k, &l], &[0]).await;
+        let at = now_ms();
+        let st = sign(&a, &authored(&a, &k, &room_id, &head, Some(&head), at + i)).await;
+        put(e, &st, "the deputy's edge").await;
+        must!(!holds(e, &room_id, &k).await, "a deputy holds no seat");
+        let v = sign(&k, &further_voice(&st, &k.pen).unwrap()).await;
+        put(e, &v, "the deputy's own statement").await;
+        must!(
+            !holds(e, &room_id, &k).await,
+            "a deputy who accepted holds no seat either"
+        );
+        must!(holds(e, &room_id, &a).await, "A holds as before");
+
+        // The way to a seat: the conferral, by the lone holder alone.
+        let d = conferral(&a, &k, &room_id, &head, "moderate", at + 10).expect("draft");
+        let st = sign(&a, &d).await;
+        put(e, &st, "the conferral").await;
+        let v = sign(&k, &further_voice(&st, &k.pen).unwrap()).await;
+        put(e, &v, "the acceptance").await;
+        must!(holds(e, &room_id, &k).await, "the conferral seats K");
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_deputys_edge_seats_nobody() {
+    run_deputy("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_deputys_edge_seats_nobody() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    run_deputy(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}

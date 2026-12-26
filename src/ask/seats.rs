@@ -2518,11 +2518,20 @@ fn present_pass(
                     .map(Obj::Row);
             }
             if fam(&row, P_DELEGATES) {
-                let room =
-                    text_member(&row, "community_id").or_else(|| text_member(&row, "family_id"));
-                ctx.signer_founds_room = room
+                let room = text_member(&row, "community_id")
+                    .or_else(|| text_member(&row, "family_id"))
                     .and_then(|g| group_id_bytes(&g))
-                    .and_then(|g| resolve(&g))
+                    .and_then(|g| resolve(&g));
+                // Every version of the room's record held: a duty one of them
+                // declares is a duty of the room.
+                if row.author.is_some() && !names_of(&row, &["also:under"]).is_empty() {
+                    ctx.room_duties = done
+                        .values()
+                        .filter(|r| fam(r, P_ROSTER) && r.seat.obj == room.map(Obj::Row))
+                        .flat_map(|r| r.seat.duties.iter().cloned())
+                        .collect();
+                }
+                ctx.signer_founds_room = room
                     .and_then(|f| done.get(&f))
                     .is_some_and(|f| f.signer == row.signer);
             }

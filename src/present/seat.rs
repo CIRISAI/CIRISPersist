@@ -260,6 +260,11 @@ pub struct SeatCtx<'a> {
     /// that may confer the scope. Producer: `seat::Seats::recs()` (KERNEL
     /// ANSWERS section 8). With none or several such seats leave it `None`.
     pub under_offer: Option<Id>,
+    /// v63.7.0 — the duties the held records of a delegation's room declare
+    /// (`policy.duties`), beside the four every community has. Read by a
+    /// delegation that names the seat it stands under: a deputy's edge.
+    /// Producer: the presented roster rows of the room, a lookup.
+    pub room_duties: Vec<Word>,
     /// An authored `delegates_to` over a room whose signer is the room's
     /// founding key (the founding row's signer): `Conf::Own`. Producer: the
     /// room's founding row (`seat::group_of`) signer equals this row's.
@@ -1294,10 +1299,21 @@ fn delegates(
         return Ok(());
     };
     f.obj = group_obj(row, ctx, &room);
+    // CC 4.5.5: a duty delegated under a seat the row itself names is a
+    // deputy's edge and seats nobody; a conferral of the seat names none. Read
+    // before `under_offer` below, which says the same of a row that names none.
+    let deputy = f.under.is_some()
+        && f.scope.as_deref().is_some_and(|s| {
+            // The crate's own reading of a duty: the scope's first segment.
+            let duty = s.split(':').next().unwrap_or(s);
+            duty == "duty"
+                || crate::ask::in_force::DUTY_SCOPES.contains(&duty)
+                || ctx.room_duties.iter().any(|d| d == duty)
+        });
     if f.under.is_none() {
         f.under = ctx.under_offer;
     }
-    let conf = if f.obj.is_none() {
+    let conf = if f.obj.is_none() || deputy {
         None
     } else if ctx.signer_founds_room {
         Some(Conf::Own)
