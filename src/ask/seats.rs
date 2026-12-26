@@ -186,14 +186,14 @@ const P_KEY_RECORD: &str = "key:record";
 const P_KEY_REVOCATION: &str = "key:revocation";
 const P_OCCURRENCE: &str = "identity:occurrence";
 const P_OCCURRENCE_REVOCATION: &str = "identity:occurrence_revocation";
-const P_WINDOW: &str = "window:{state}";
+pub(crate) const P_WINDOW: &str = "window:{state}";
 const P_ACK: &str = "act:ack";
 const P_BALLOT: &str = "ballot:moderator";
 const P_BALLOT_ACCEPTANCE: &str = "ballot:moderator_acceptance";
 const P_BALLOT_OPENING: &str = "ballot:moderator_opening";
 const P_QUARANTINE: &str = "quarantine:{state}";
 const P_SLASHING: &str = "slashing:{outcome}";
-const P_TAKEDOWN: &str = "takedown_notice:{basis}";
+pub(crate) const P_TAKEDOWN: &str = "takedown_notice:{basis}";
 const P_RECONSIDERATION: &str = "reconsideration:{grounds}";
 const P_OBJECTION: &str = "objection:{state}";
 const P_CONTENT_CLASS: &str = "content_class:{class}";
@@ -2146,6 +2146,26 @@ fn takedown_of(notice: &PRow, done: &BTreeMap<RowId, PRow>) -> Option<RowId> {
     .then_some(target)
 }
 
+/// v63.7.0 — the item of a content flag that cites several rows: the one that is
+/// no withdrawal and no answer in a roster. `None` where not every cited row is
+/// there to be asked, or more than one is left.
+pub(crate) fn flag_item_among<'a>(
+    flag: &PRow,
+    get: impl Fn(&RowId) -> Option<&'a PRow>,
+) -> Option<RowId> {
+    let mut found = None;
+    for id in names_of(flag, &[ROLE_CITES]) {
+        let r = get(&id)?;
+        if matches!(r.row_type.as_str(), "withdraws" | "recants") || fam(r, P_OBJECTION) {
+            continue;
+        }
+        if found.replace(id).is_some() {
+            return None;
+        }
+    }
+    found
+}
+
 /// A key-lane row: a record, a revocation, an occurrence or its revocation.
 fn is_lane(r: &PRow) -> bool {
     [
@@ -2536,6 +2556,9 @@ fn present_pass(
             }
             if fam(&row, P_TAKEDOWN) {
                 ctx.takedown_of = takedown_of(&row, &done);
+            }
+            if fam(&row, P_CONTENT_CLASS) {
+                ctx.flag_item = flag_item_among(&row, |i| done.get(i));
             }
             if taken.contains(&id) {
                 ctx.content_room = text_member(&row, "community_id")

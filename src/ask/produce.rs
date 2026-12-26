@@ -4005,17 +4005,18 @@ fn self_members(pen: &Pen, dimension: &str, asserted_at_ms: u64) -> Vec<(Value, 
 }
 
 /// v63.7.0 (CC 3.1.9, CC 4.3) — **the cell a deferral stays in**: "a hard case
-/// goes up the chain it came down and to nobody outside it". The room a matter
-/// AROSE in is no placement and is not on the row: what the deferral is about
-/// travels in the request's own content.
+/// goes up the chain it came down and to nobody outside it". Where a matter AROSE
+/// decides nothing and is not on the row: what the deferral is about travels in
+/// the request's own content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeferralCell<'a> {
     /// The steward's own devices (`cohort_scope` `self`): the usual case.
     Steward,
     /// The seated Wise Authority is ANOTHER person: the smallest group that
-    /// holds the steward and that person, their family or their room of two.
-    /// Never the room the matter arose in: all its members would read that the
-    /// agent deferred.
+    /// holds the steward and that person, such as their family or a room of two.
+    /// Everybody in it reads that the agent deferred, so a larger one is wrong,
+    /// the room the matter arose in included, unless it is the smallest they
+    /// share.
     SharedWithWiseAuthority {
         /// A family or a room.
         kind: GroupKind,

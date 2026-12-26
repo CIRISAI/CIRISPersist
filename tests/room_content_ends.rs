@@ -683,6 +683,7 @@ async fn run_not_held() {
                 asserted_at_ms: at,
             },
             &Flag {
+                after: &[],
                 item: &m2_id.0,
                 author: &b.pen.iss,
                 class: "reported",

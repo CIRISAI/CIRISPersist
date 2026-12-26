@@ -200,6 +200,7 @@ async fn a_refused_peers_rows_are_taken_in_a_room_both_are_in_alone() {
             asserted_at_ms: 2_300,
         },
         &Flag {
+            after: &[],
             item: &item.0,
             author: &c.pen.iss,
             class: "reported",

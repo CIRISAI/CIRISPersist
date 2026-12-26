@@ -61,11 +61,7 @@ impl ModerationRow for PRow {
     }
 
     fn flag_item(&self) -> Option<&Id> {
-        self.is_content_flag().then_some(())?;
-        self.refs
-            .iter()
-            .find(|n| n.role == "also:cites")
-            .map(|n| &n.row)
+        self.flagged_item()
     }
 
     fn flag_withdraws(&self) -> Option<&Id> {
@@ -77,5 +73,19 @@ impl PRow {
     /// Whether the row is a `content_class:{class}` flag.
     pub(crate) fn is_content_flag(&self) -> bool {
         self.row_type != "withdraws" && self.family == family_id("content_class:{class}")
+    }
+
+    /// The item a content flag is about: the one row it cites, or, where it
+    /// cites several, the one the ask layer found to be the item.
+    pub(crate) fn flagged_item(&self) -> Option<&Id> {
+        self.is_content_flag().then_some(())?;
+        if self.seat.flag_item.is_some() {
+            return self.seat.flag_item.as_ref();
+        }
+        let mut cited = self.refs.iter().filter(|n| n.role == "also:cites");
+        match (cited.next(), cited.next()) {
+            (Some(one), None) => Some(&one.row),
+            _ => None,
+        }
     }
 }
