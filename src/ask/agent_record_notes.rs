@@ -195,12 +195,51 @@ impl View {
     }
 }
 
+/// How old the last statement read is, in microseconds, when nothing lands
+/// behind it any more, however far apart the clocks are of the processes that
+/// write to one store.
+const SETTLED_US: i64 = 60_000_000;
+
+/// The statement id of a reading's end that is not settled.
+const OPEN: [u8; 32] = [0; 32];
+
+/// Where to go on from the end that was kept, `late_us` being the store's
+/// [`AgentRecordNotes::LATE_US`].
+pub(crate) fn go_on_from(kept: StatementCursor, late_us: i64) -> StatementCursor {
+    if late_us == 0 || kept.statement_id != OPEN {
+        return kept;
+    }
+    StatementCursor {
+        admitted_us: kept.admitted_us.saturating_sub(late_us),
+        statement_id: OPEN,
+    }
+}
+
+/// The end to keep of a reading that went on from `kept` at `now_us` and came
+/// to `end`.
+pub(crate) fn read_up_to(
+    end: StatementCursor,
+    kept: Option<StatementCursor>,
+    now_us: i64,
+    late_us: i64,
+) -> StatementCursor {
+    // Nothing read is no way back.
+    let end = kept.map_or(end, |k| k.max(end));
+    if late_us == 0 || now_us.saturating_sub(end.admitted_us) >= SETTLED_US {
+        return end;
+    }
+    StatementCursor {
+        statement_id: OPEN,
+        ..end
+    }
+}
+
 /// The store of the notes.
 #[async_trait::async_trait]
 pub(crate) trait AgentRecordNotes: Send + Sync {
     /// How far, in microseconds, a statement can still land BEHIND the newest
-    /// one served: a reader of the feed goes back that far. None where writes
-    /// are one after the other.
+    /// one served: a reader of the feed goes back that far ([`go_on_from`]).
+    /// None where writes are one after the other.
     const LATE_US: i64;
     /// Keep `note` (idempotent).
     async fn agent_record_note(&self, agent: &str, note: &Note) -> Result<(), Error>;
@@ -897,6 +936,38 @@ mod postgres {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where statements can land behind the last one read, a reader goes back
+    /// for them until none can; then it goes on after it, and reads nothing
+    /// twice.
+    #[test]
+    fn a_reader_goes_back_until_nothing_lands_behind() {
+        const LATE: i64 = 5_000_000;
+        let at = |admitted_us, id| StatementCursor {
+            admitted_us,
+            statement_id: [id; 32],
+        };
+        let last = at(100_000_000, 7);
+        for soon in [0, 1, SETTLED_US - 1] {
+            let kept = read_up_to(last, None, last.admitted_us + soon, LATE);
+            assert_eq!(go_on_from(kept, LATE), at(95_000_000, 0));
+            // It goes back no further where the statement has gone meanwhile.
+            let gone = go_on_from(kept, LATE);
+            assert_eq!(
+                read_up_to(gone, Some(kept), last.admitted_us + soon, LATE),
+                kept
+            );
+        }
+        let kept = read_up_to(last, None, last.admitted_us + SETTLED_US, LATE);
+        assert_eq!(kept, last);
+        assert_eq!(go_on_from(kept, LATE), last);
+        // Another one comes, and it goes back again.
+        let next = at(170_000_000, 1);
+        let kept = read_up_to(next, Some(kept), next.admitted_us, LATE);
+        assert_eq!(go_on_from(kept, LATE), at(165_000_000, 0));
+        // Where writes are one after the other nothing lands behind.
+        assert_eq!(go_on_from(read_up_to(last, None, 0, 0), 0), last);
+    }
 
     /// The writer `name` says: its key, and after a `/` the number of its store.
     fn writer(name: &str) -> Writer {

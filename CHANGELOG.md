@@ -83,7 +83,9 @@ What a host acts on:
   writes no records. Where a key was ended with 64 rows named, what no other place
   had shown of its later ones is lost. A home restored from an older copy of its
   store is not given what it wrote after that copy was made, and its next write of
-  such a record replaces it.
+  such a record replaces it. On PostgreSQL a write asks about 150 statements, one
+  after the other, and about 290 with a second place: at one millisecond to the
+  database that is a third of a second or more.
 - **On `Engine`, and by the same names from Python**: `agent_graph_put_node`,
   `agent_graph_put_edge`, `agent_graph_forget_node`, `agent_graph_sync`, and for
   what is no node or edge `agent_record_put`, `agent_record_read` and

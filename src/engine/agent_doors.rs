@@ -46,7 +46,7 @@
 
 use super::{BackendDispatch, Engine};
 use crate::ask::agent_keys::{self, ContentKey};
-use crate::ask::agent_record_notes::{NameKey, Note, Origin, View, Writer};
+use crate::ask::agent_record_notes::{self as notes, NameKey, Note, Origin, View, Writer};
 use crate::ask::agent_records::{
     self as records, Hand, Lacks, NotReady, Record, RecordStore, Says, Standing, Versions,
 };
@@ -617,14 +617,11 @@ impl<'a, S: RecordStore> Records<'a, S> {
     ) -> Result<(records::Changes, StatementCursor, bool), Error> {
         let mut changes = records::Changes::default();
         let kept = self.store.agent_record_feed(self.agent()).await?;
+        let now_us = i64::try_from(self.now_ms).unwrap_or(0) * 1000;
         let mut at = match kept {
-            Some(at) if S::LATE_US == 0 => at,
-            Some(at) => StatementCursor {
-                admitted_us: at.admitted_us.saturating_sub(S::LATE_US),
-                statement_id: [0; 32],
-            },
+            Some(at) => notes::go_on_from(at, S::LATE_US),
             None => StatementCursor {
-                admitted_us: i64::try_from(self.now_ms).unwrap_or(0) * 1000,
+                admitted_us: now_us,
                 statement_id: [0; 32],
             },
         };
@@ -651,7 +648,8 @@ impl<'a, S: RecordStore> Records<'a, S> {
         {
             changes.records.entry(key).or_default();
         }
-        Ok((changes, at, more))
+        let end = notes::read_up_to(at, kept, now_us, S::LATE_US);
+        Ok((changes, end, more))
     }
 
     /// Give the agent's other keys what they lack, at most [`GIVEN_AT_ONCE`]

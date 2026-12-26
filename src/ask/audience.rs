@@ -1319,6 +1319,21 @@ pub(crate) async fn live_owner_read<D>(dir: &D, node: &Key) -> Result<OwnerRead,
 where
     D: FederationDirectory + ?Sized,
 {
+    Ok(live_owner_bindings(dir, node).await?.0)
+}
+
+/// v63.8.0 — [`live_owner_read`] with the live bindings the owner has the node
+/// by; none beside any other answer.
+///
+/// # Errors
+/// [`AudienceError`] for a read failure.
+pub(crate) async fn live_owner_bindings<D>(
+    dir: &D,
+    node: &Key,
+) -> Result<(OwnerRead, Vec<RowId>), AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await?;
     let federation_ids = not_by_room_keys(dir, &ids).await?;
     let reading = match crate::ask::seats::owner_reading(
@@ -1335,12 +1350,12 @@ where
             not_presentable,
         }) => {
             lacks.extend(not_presentable.into_iter().map(|(i, _)| i));
-            return Ok(OwnerRead::Waiting(lacks));
+            return Ok((OwnerRead::Waiting(lacks), Vec::new()));
         }
         Err(e) => return Err(e.into()),
     };
     let Some(owner) = reading.owner else {
-        return Ok(OwnerRead::NoOwner);
+        return Ok((OwnerRead::NoOwner, Vec::new()));
     };
     // The crate's `nodes_of` drops a node whose key or owner revoked itself;
     // `Seats::owner` does not: the node receives for its owner only when the
@@ -1351,9 +1366,9 @@ where
             .get(&owner)
             .is_some_and(|ns| ns.contains(node))
         {
-            OwnerRead::Owner(owner)
+            (OwnerRead::Owner(owner), reading.live)
         } else {
-            OwnerRead::NoOwner
+            (OwnerRead::NoOwner, Vec::new())
         },
     )
 }

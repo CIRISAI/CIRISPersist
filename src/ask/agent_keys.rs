@@ -686,21 +686,36 @@ fn read_failed(e: AudienceError) -> rows::Error {
     }
 }
 
-/// The person who owns `agent` now.
-async fn owner_of<D>(dir: &D, agent: &Key) -> Result<Read<Key>, rows::Error>
+/// Who owns an agent.
+struct Owner {
+    person: Key,
+    /// The live bindings they own it by.
+    bindings: Vec<RowId>,
+}
+
+/// The person who owns `agent` now. The readings that tell the keys of an agent
+/// ask it several times each, so it is kept as they are.
+fn owner_of<'a, D>(dir: &'a D, agent: &'a Key) -> Asked<'a, Arc<Read<Owner>>, rows::Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    let owner = match audience::live_owner_read(dir, agent)
-        .await
-        .map_err(read_failed)?
-    {
-        OwnerRead::Owner(o) => o,
-        OwnerRead::NoOwner => return Ok(Read::Not),
-        OwnerRead::Waiting(l) => return Ok(Read::Waits(l)),
+    let read = move || -> Asked<'a, Read<Owner>, rows::Error> { Box::pin(owner_read(dir, agent)) };
+    let question = format!("owner of {agent}");
+    Box::pin(rows::answered(dir, question, read))
+}
+
+async fn owner_read<D>(dir: &D, agent: &Key) -> Result<Read<Owner>, rows::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let read = audience::live_owner_bindings(dir, agent).await;
+    let (owner, bindings) = match read.map_err(read_failed)? {
+        (OwnerRead::Owner(o), bindings) => (o, bindings),
+        (OwnerRead::NoOwner, _) => return Ok(Read::Not),
+        (OwnerRead::Waiting(l), _) => return Ok(Read::Waits(l)),
     };
     match audience::person_of_owner(dir, &owner).await {
-        Ok(p) => Ok(Read::Is(p)),
+        Ok(person) => Ok(Read::Is(Owner { person, bindings })),
         Err(AudienceError::Waiting { lacks }) => Ok(Read::Waits(lacks)),
         Err(e) => Err(read_failed(e)),
     }
@@ -714,8 +729,8 @@ where
 {
     let mut whose = added_to(dir, agent).await?;
     whose.insert(agent.clone());
-    if let Read::Is(owner) = owner_of(dir, agent).await? {
-        whose.insert(owner);
+    if let Read::Is(owner) = &*owner_of(dir, agent).await? {
+        whose.insert(owner.person.clone());
     }
     Ok(whose)
 }
@@ -759,10 +774,10 @@ where
 {
     let read = move || -> Asked<'a, Read<Seat>, rows::Error> {
         Box::pin(async move {
-            match owner_of(dir, agent).await? {
-                Read::Is(owner) => seat_under(dir, agent, key, &owner).await,
+            match &*owner_of(dir, agent).await? {
+                Read::Is(owner) => seat_under(dir, agent, key, &owner.person).await,
                 Read::Not => Ok(Read::Not),
-                Read::Waits(l) => Ok(Read::Waits(l)),
+                Read::Waits(l) => Ok(Read::Waits(l.clone())),
             }
         })
     };
@@ -1343,12 +1358,13 @@ where
     if !is_agent(dir, agent).await? {
         return Ok(out);
     }
-    let owner = match owner_of(dir, agent).await? {
-        Read::Is(o) => o,
+    let owned = owner_of(dir, agent).await?;
+    let owner = match &*owned {
+        Read::Is(o) => &o.person,
         Read::Not => return Ok(out),
-        Read::Waits(l) => return waiting(l),
+        Read::Waits(l) => return waiting(l.clone()),
     };
-    match own_content_key(dir, agent, &owner, now_ms).await? {
+    match own_content_key(dir, agent, owner, now_ms).await? {
         Read::Is(k) => out.keys.push(k),
         Read::Not | Read::Waits(_) => out.keyless.push(agent.clone()),
     }
@@ -1408,25 +1424,16 @@ fn refused(token: &str, why: &str) -> PlanError {
     PlanError::Produce(Box::new(Error::InvalidArgument(format!("{token}: {why}"))))
 }
 
-/// The owner's live bindings of `agent`, with where each is placed.
-async fn live_bindings<D>(
-    dir: &D,
-    agent: &Key,
-    owner: &Key,
-) -> Result<Vec<(OwedScope, RowId)>, PlanError>
+/// The owner's live bindings of an agent, with where each is placed.
+async fn placed<D>(dir: &D, owner: &Owner) -> Result<Vec<(OwedScope, RowId)>, rows::Error>
 where
     D: FederationDirectory + ?Sized,
 {
     let mut out = Vec::new();
-    for n in audience::owned_nodes(dir, owner).await? {
-        if n.node != *agent {
-            continue;
-        }
-        for id in n.bindings {
-            if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
-                if let Some(at) = r.payload.as_ref().and_then(scope_stated) {
-                    out.push((at, id));
-                }
+    for id in &owner.bindings {
+        if let Loaded::Row(r) = rows::load_row(dir, id).await? {
+            if let Some(at) = r.payload.as_ref().and_then(scope_stated) {
+                out.push((at, *id));
             }
         }
     }
@@ -1445,28 +1452,11 @@ pub(crate) async fn bindings_of<D>(dir: &D, agent: &Key) -> Result<Vec<RowId>, A
 where
     D: FederationDirectory + ?Sized,
 {
-    let read = || -> Asked<'_, Vec<RowId>, AskError> { Box::pin(bindings_read(dir, agent)) };
-    let bound = rows::answered(dir, format!("bindings of {agent}"), read).await?;
-    Ok(bound.to_vec())
-}
-
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-async fn bindings_read<D>(dir: &D, agent: &Key) -> Result<Vec<RowId>, AskError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let owner = match owner_of(dir, agent).await? {
-        Read::Is(o) => o,
+    let owned = owner_of(dir, agent).await?;
+    let mut bound = match &*owned {
+        Read::Is(o) => placed(dir, o).await?,
         Read::Not => return Ok(Vec::new()),
-        Read::Waits(l) => return waiting(l),
-    };
-    let mut bound = match live_bindings(dir, agent, &owner).await {
-        Ok(b) => b,
-        Err(PlanError::Read(e)) => match *e {
-            AudienceError::Waiting { lacks } => return waiting(lacks),
-            e => return Err(read_failed(e).into()),
-        },
-        Err(e) => return Err(backend(e).into()),
+        Read::Waits(l) => return waiting(l.clone()),
     };
     let reach = |at: &OwedScope| match at {
         OwedScope::SelfScope => 2,
@@ -1490,8 +1480,9 @@ where
             ))
         }
     };
-    match owner_of(dir, agent).await? {
-        Read::Is(owner) if owner == pen.iss => {}
+    let owned = owner_of(dir, agent).await?;
+    let owner = match &*owned {
+        Read::Is(owner) if owner.person == pen.iss => owner,
         Read::Is(_) => {
             return Err(refused(
                 AGENT_OCCURRENCE_NOT_OWNER_AUTHORED,
@@ -1504,11 +1495,11 @@ where
                 "the agent has no live owner (CC 3.3.6)",
             ))
         }
-        Read::Waits(l) => return Err(waiting::<()>(l).unwrap_err().into()),
-    }
+        Read::Waits(l) => return Err(waiting::<()>(l.clone()).unwrap_err().into()),
+    };
     Ok(Standing {
         head,
-        bindings: live_bindings(dir, agent, &pen.iss).await?,
+        bindings: placed(dir, owner).await?,
         seat: party::seating_cites(dir, pen).await?,
     })
 }
@@ -1523,12 +1514,12 @@ pub async fn scopes_owed<D>(dir: &D, agent: &Key) -> Result<BTreeSet<OwedScope>,
 where
     D: FederationDirectory + ?Sized,
 {
-    let owner = match owner_of(dir, agent).await? {
-        Read::Is(o) => o,
+    let owned = owner_of(dir, agent).await?;
+    let bound = match &*owned {
+        Read::Is(o) => placed(dir, o).await?,
         Read::Not => return Ok(BTreeSet::new()),
-        Read::Waits(l) => return Err(waiting::<()>(l).unwrap_err().into()),
+        Read::Waits(l) => return Err(waiting::<()>(l.clone()).unwrap_err().into()),
     };
-    let bound = live_bindings(dir, agent, &owner).await?;
     Ok(bound
         .into_iter()
         .map(|(at, _)| at)
