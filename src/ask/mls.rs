@@ -50,7 +50,9 @@
 //!   spends nothing: the accepted cost is that a keyless node may serve a
 //!   used KeyPackage.
 
+use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::leaf_vouch::read_leaf_vouch_entry;
@@ -189,13 +191,21 @@ fn presented_of(t: Trees<'_>) -> BTreeSet<RowId> {
     }
 }
 
+/// What [`gather_rows`] builds and keeps: a question sets the trees and the rooms
+/// of the vouches it presents on a copy of the rows.
+struct Made {
+    cr: Arc<seats::ConcludedRoom>,
+    rows: Vec<PRow>,
+    commits: Arc<BTreeMap<RowId, [u8; 32]>>,
+}
+
 /// The room, concluded with its MLS rows presented.
 struct Gathered {
-    cr: seats::ConcludedRoom,
+    cr: Arc<seats::ConcludedRoom>,
     rows: Vec<PRow>,
     /// Every Commit placed at the room that states an `mls`, with the MLS
     /// group id its `mls.gen` (and `call`) derive.
-    commits: BTreeMap<RowId, [u8; 32]>,
+    commits: Arc<BTreeMap<RowId, [u8; 32]>>,
     /// The room, as text (the derivation's input).
     room_text: String,
 }
@@ -249,7 +259,23 @@ fn is_withdrawal(r: &PRow) -> bool {
 
 /// The room's rows. A leaf vouch is gathered only where it is one the caller
 /// presents or one a held disclosure places at THIS room.
+///
+/// v63.6.1 (CIRISServer#1143) — over the store's kept state: a row loaded once
+/// is not read, hashed and decoded again for the next question. One admission to
+/// a call asks many, each over every MLS row held.
 async fn gather<D>(
+    dir: &D,
+    room: &GroupId32,
+    presented: &BTreeSet<RowId>,
+    extra: &[RowId],
+) -> Result<Gathered, MlsError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    rows::held(dir, Box::pin(gather_read(dir, room, presented, extra))).await
+}
+
+async fn gather_read<D>(
     dir: &D,
     room: &GroupId32,
     presented: &BTreeSet<RowId>,
@@ -332,20 +358,42 @@ where
     let group = group_text(room);
     want.sort_unstable();
     want.dedup();
-    let cr = seats::concluded_room_with(dir, room, want).await?;
-    let mut rows: Vec<PRow> = cr.presented().rows().to_vec();
-    for r in &mut rows {
-        derive(r);
+    // v63.6.1 (CIRISServer#1143) — one admission asks a dozen questions over the
+    // same rows: the room is concluded for the first and kept until the store
+    // changes. The rows asked for are the whole of what this rests on beside it.
+    let mut key = Sha256::new();
+    key.update(b"ask::mls::gather_rows");
+    key.update(group.as_bytes());
+    for id in &want {
+        key.update(id.0);
     }
-    let commits = rows
-        .iter()
-        .filter(|r| r.mls.is_commit && same_group(r, &group))
-        .filter_map(|r| commit_group(&group, r).map(|g| (r.id, g)))
-        .collect();
+    let key: [u8; 32] = key.finalize().into();
+    let made = match rows::made_here::<Made>(&key) {
+        Some(m) => m,
+        None => {
+            let cr = seats::concluded_room_with(dir, room, want).await?;
+            let mut rows: Vec<PRow> = cr.presented().rows().to_vec();
+            for r in &mut rows {
+                derive(r);
+            }
+            let commits = rows
+                .iter()
+                .filter(|r| r.mls.is_commit && same_group(r, &group))
+                .filter_map(|r| commit_group(&group, r).map(|g| (r.id, g)))
+                .collect();
+            let m = Arc::new(Made {
+                cr: Arc::new(cr),
+                rows,
+                commits: Arc::new(commits),
+            });
+            rows::make_here(key, &m);
+            m
+        }
+    };
     Ok(Gathered {
-        cr,
-        rows,
-        commits,
+        cr: made.cr.clone(),
+        rows: made.rows.clone(),
+        commits: made.commits.clone(),
         room_text: group,
     })
 }
@@ -411,7 +459,202 @@ where
     gather_with_vouches(dir, room, presented, &more).await
 }
 
+/// v63.6.1 (CIRISServer#1143) — in a test build every question asked over one
+/// group's rows is asked over the whole room as well, and the two must agree.
+/// A test that measures turns it off.
+#[cfg(feature = "test-anchor")]
+#[doc(hidden)]
+pub static ASKED_BOTH_WAYS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
 impl Gathered {
+    /// v63.6.1 (CIRISServer#1143) — **the rows a question about `group` needs**:
+    /// without the Commits of the room's OTHER groups (each call ever made is
+    /// one), the KeyPackages only they cite or that name only them, and the
+    /// Welcomes that cite them. `None` where the whole room is needed.
+    ///
+    /// The Kernel's own answer (2026-12-26, read in its code and compared in its
+    /// model) for the readings of one group: another group's rows change nothing,
+    /// but for a reader (`me`, its device keys) who is added AGAIN to a group it
+    /// already took part in ([`Self::reads_group_alone`]).
+    ///
+    /// Every other row stays: the roster and key rows, every leaf vouch and every
+    /// withdrawal of one, every row in the past of a row that stays, every row
+    /// that names a Commit of the group, and every row `me` signed with one in its
+    /// past.
+    fn of_one_group(&self, group: [u8; 32], me: Option<&[Key]>) -> Option<Vec<PRow>> {
+        if me.is_some_and(|me| !self.reads_group_alone(group, me)) {
+            return None;
+        }
+        let at: BTreeMap<RowId, usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.id, i))
+            .collect();
+        let ours = |c: &RowId| self.commits.get(c).is_some_and(|g| *g == group);
+        let others = |c: &RowId| self.commits.get(c).is_some_and(|g| *g != group);
+        // The groups whose Commits cite each KeyPackage.
+        let mut cited: BTreeSet<RowId> = BTreeSet::new();
+        let mut cited_elsewhere: BTreeSet<RowId> = BTreeSet::new();
+        for r in self.rows.iter().filter(|r| r.mls.is_commit) {
+            if others(&r.id) {
+                cited_elsewhere.extend(r.mls.cites.iter().copied());
+            } else {
+                cited.extend(r.mls.cites.iter().copied());
+            }
+        }
+        let leaves_out = |r: &PRow| {
+            if r.names.iter().any(ours) || r.mls.welcome_commit.as_ref().is_some_and(ours) {
+                return false;
+            }
+            if r.mls.is_commit {
+                others(&r.id)
+            } else if r.mls.is_welcome {
+                r.mls.welcome_commit.as_ref().is_some_and(others)
+            } else if r.mls.is_key_package {
+                !cited.contains(&r.id)
+                    && (cited_elsewhere.contains(&r.id) || r.names.iter().any(others))
+            } else {
+                false
+            }
+        };
+        let mut stays: BTreeSet<usize> = BTreeSet::new();
+        let mut todo: Vec<usize> = (0..self.rows.len())
+            .filter(|&i| {
+                let r = &self.rows[i];
+                !leaves_out(r)
+                    || (me.is_some_and(|me| me.contains(&r.signer)) && self.has_past(r, &at, ours))
+            })
+            .collect();
+        while let Some(i) = todo.pop() {
+            if stays.insert(i) {
+                todo.extend(self.rows[i].names.iter().filter_map(|n| at.get(n)).copied());
+            }
+        }
+        Some(stays.into_iter().map(|i| self.rows[i].clone()).collect())
+    }
+
+    /// Whether a row `is` finds is in the causal past of `r`.
+    fn has_past(&self, r: &PRow, at: &BTreeMap<RowId, usize>, is: impl Fn(&RowId) -> bool) -> bool {
+        let (mut seen, mut todo) = (BTreeSet::new(), r.names.clone());
+        while let Some(n) = todo.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            if is(&n) {
+                return true;
+            }
+            todo.extend(
+                at.get(&n)
+                    .into_iter()
+                    .flat_map(|&i| self.rows[i].names.iter()),
+            );
+        }
+        false
+    }
+
+    /// Whether the starts of `me` in `group` are read from the group's rows
+    /// alone. The Kernel's three cases: nobody welcomed it there; it was, and has
+    /// neither committed nor acknowledged such a Commit (it is just joining); or
+    /// it was, by others, and has acknowledged every such Commit (it is in, and may
+    /// have committed since). Else it is being added again.
+    ///
+    /// The Kernel's word for "acknowledges" moved between its releases, from
+    /// "has it in its past" to "names it": each case here takes the narrower
+    /// reading, so it holds under both.
+    fn reads_group_alone(&self, group: [u8; 32], me: &[Key]) -> bool {
+        let mine = |r: &PRow| me.contains(&r.signer);
+        let of = |r: &PRow| r.mls.is_commit && self.commits.get(&r.id) == Some(&group);
+        let packages: BTreeSet<RowId> = self
+            .rows
+            .iter()
+            .filter(|r| r.mls.is_key_package && mine(r))
+            .map(|r| r.id)
+            .collect();
+        // The group's Commits that add a device of `me`.
+        let adds: BTreeMap<RowId, &PRow> = self
+            .rows
+            .iter()
+            .filter(|r| of(r) && r.mls.cites.iter().any(|k| packages.contains(k)))
+            .map(|r| (r.id, r))
+            .collect();
+        let welcomed: BTreeSet<RowId> = self
+            .rows
+            .iter()
+            .filter_map(|r| r.mls.welcome_commit)
+            .filter(|c| adds.contains_key(c))
+            .collect();
+        if welcomed.is_empty() {
+            return true;
+        }
+        let at: BTreeMap<RowId, usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.id, i))
+            .collect();
+        let row = |id: &RowId| at.get(id).map(|&i| &self.rows[i]);
+        let joining = !self
+            .rows
+            .iter()
+            .any(|r| mine(r) && (of(r) || self.has_past(r, &at, |n| adds.contains_key(n))));
+        if joining {
+            return true;
+        }
+        // What `me` names: a KeyPackage its Commits, a Welcome the one it cites, a
+        // Commit its predecessors and the whole line behind them.
+        let mut named: BTreeSet<RowId> = BTreeSet::new();
+        for r in self.rows.iter().filter(|r| mine(r)) {
+            if r.mls.is_key_package {
+                named.extend(r.names.iter().copied());
+            } else if let Some(c) = r.mls.welcome_commit {
+                named.insert(c);
+            } else if r.mls.is_commit {
+                named.extend(r.mls.further_prev.iter().copied());
+                let mut next = r.mls.prev;
+                while let Some(p) = next {
+                    if !named.insert(p) {
+                        break;
+                    }
+                    next = row(&p).and_then(|r| r.mls.prev);
+                }
+            }
+        }
+        welcomed
+            .iter()
+            .all(|c| named.contains(c) && adds.get(c).is_some_and(|r| !mine(r)))
+    }
+
+    /// [`Self::ask`] over the rows of `group` alone, where they are enough.
+    fn ask_one_group<T: PartialEq + std::fmt::Debug>(
+        &mut self,
+        group: Option<[u8; 32]>,
+        me: Option<&[Key]>,
+        trees: Trees<'_>,
+        f: impl Fn(
+            &crate::present::k5::layers::Concluded<'_, PRow>,
+            &crate::present::seat::PersistCut<'_>,
+            &crate::present::k5::seat::SeatLaw,
+            &Parties<'_, Key, RowId>,
+            &Obj<RowId, Key>,
+            &BTreeSet<RowId>,
+        ) -> T,
+    ) -> T {
+        let Some(rows) = group.and_then(|g| self.of_one_group(g, me)) else {
+            return self.ask(group, trees, f);
+        };
+        let whole = std::mem::replace(&mut self.rows, rows);
+        let out = self.ask(group, trees, &f);
+        self.rows = whole;
+        #[cfg(feature = "test-anchor")]
+        if ASKED_BOTH_WAYS.load(std::sync::atomic::Ordering::Relaxed) {
+            let all = self.ask(group, trees, &f);
+            assert_eq!(out, all, "one group's rows answer as the whole room's do");
+        }
+        out
+    }
+
     /// Set each Commit's tree, then ask the Kernel.
     /// The MLS group id `group` names in this room.
     fn id_of(&self, group: MlsGroup<'_>) -> Result<[u8; 32], MlsError> {
@@ -512,9 +755,14 @@ where
 {
     let mut g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees), &[]).await?;
     let gid = g.id_of(group)?;
-    Ok(g.ask(Some(gid), trees, |c, spec, law, who, obj, commits| {
-        mls::commit_head_from(c, law, spec, who, obj, me, commits)
-    }))
+    Ok(g.ask_one_group(
+        Some(gid),
+        Some(me),
+        trees,
+        |c, spec, law, who, obj, commits| {
+            mls::commit_head_from(c, law, spec, who, obj, me, commits)
+        },
+    ))
 }
 
 /// **Whether a Commit stands** (`mls::branch_standing`): a call key is
@@ -534,11 +782,11 @@ where
 {
     let mut g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees), &[]).await?;
     // the group is the Commit's own, derived from its `mls` (and `call`)
-    let gid = g.group_of(commit).unwrap_or([0; 32]);
-    g.ask(Some(gid), trees, |c, spec, law, who, obj, _| {
-        mls::branch_standing_from(c, law, spec, who, obj, me, commit)
+    let gid = g.group_of(commit);
+    g.ask_one_group(gid, Some(me), trees, |c, spec, law, who, obj, _| {
+        mls::branch_standing_from(c, law, spec, who, obj, me, commit).map_err(|w| w.0)
     })
-    .map_err(|w| MlsError::Waiting(w.0))
+    .map_err(MlsError::Waiting)
 }
 
 /// **The leaves a Commit adds and removes** (`mls::commit_delta`): the device
@@ -559,11 +807,11 @@ where
 {
     let mut g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees), &[]).await?;
     // the group is the Commit's own, derived from its `mls` (and `call`)
-    let gid = g.group_of(commit).unwrap_or([0; 32]);
-    g.ask(Some(gid), trees, |c, spec, law, who, obj, _| {
-        mls::commit_delta_from(c, law, spec, who, obj, me, commit)
+    let gid = g.group_of(commit);
+    g.ask_one_group(gid, Some(me), trees, |c, spec, law, who, obj, _| {
+        mls::commit_delta_from(c, law, spec, who, obj, me, commit).map_err(|w| w.0)
     })
-    .map_err(|w| MlsError::Waiting(w.0))
+    .map_err(MlsError::Waiting)
 }
 
 /// **The standing Commits that spend a KeyPackage row**
@@ -582,17 +830,14 @@ where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     let mut g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees), &[]).await?;
-    // The Kernel reads one group's Commits per call; a KeyPackage is spent by
-    // a standing Commit of ANY group of its room, so each group held is asked
-    // and the answers are joined (no Commit is picked).
-    let groups: BTreeSet<[u8; 32]> = g.commits.values().copied().collect();
-    let mut by: BTreeSet<RowId> = BTreeSet::new();
-    for gid in groups {
-        by.extend(g.ask(Some(gid), trees, |c, spec, law, who, obj, commits| {
-            mls::key_package_spent_by(c, law, spec, who, obj, commits, package)
-        }));
-    }
-    Ok(by)
+    // A KeyPackage is spent by a standing Commit of ANY group of its room, so the
+    // Commits of every group are named in the one question. The Kernel asks each
+    // that cites the package whether it stands, by its own chain, and joins
+    // nothing across groups. Asked once per group (a call is one), the room was
+    // concluded anew for every call ever made in it (CIRISServer#1143).
+    Ok(g.ask(None, trees, |c, spec, law, who, obj, commits| {
+        mls::key_package_spent_by(c, law, spec, who, obj, commits, package)
+    }))
 }
 
 /// **Whether a KeyPackage row is spent** (`mls::key_package_spent`).
@@ -731,10 +976,12 @@ where
             }
             other => other?,
         };
-    g.ask(None, trees, |c, spec, law, who, obj, _| {
-        mls::welcome_counts(c, law, spec, who, obj, welcome)
+    // It reads the cited Commit, its KeyPackages and its past: its own group.
+    let gid = g.group_of(&commit);
+    g.ask_one_group(gid, None, trees, |c, spec, law, who, obj, _| {
+        mls::welcome_counts(c, law, spec, who, obj, welcome).map_err(|w| w.0)
     })
-    .map_err(|w| MlsError::Waiting(w.0))
+    .map_err(MlsError::Waiting)
 }
 
 /// How one vouch reads at a row ([`leaf_vouches_at`]): the Kernel's
@@ -1775,4 +2022,32 @@ where
     Ok(g.ask(None, trees, |c, spec, law, who, obj, _| {
         mls::welcome_starts(c, law, spec, who, obj, me)
     }))
+}
+
+/// v63.6.1 (CIRISServer#1143) — **whether the held Commit `commit` is a start of
+/// the reader holding `me`**: [`welcome_starts`] for the one Commit a host asks
+/// about. That one reads every call the device was ever in; this one reads the
+/// Commit's own group.
+///
+/// # Errors
+/// [`MlsError`].
+pub async fn is_welcome_start<D>(
+    dir: &D,
+    room: &GroupId32,
+    me: &[Key],
+    commit: &RowId,
+    trees: Trees<'_>,
+) -> Result<bool, MlsError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let mut g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees), &[]).await?;
+    let Some(gid) = g.group_of(commit) else {
+        return Ok(false);
+    };
+    Ok(
+        g.ask_one_group(Some(gid), Some(me), trees, |c, spec, law, who, obj, _| {
+            mls::welcome_starts(c, law, spec, who, obj, me).contains(commit)
+        }),
+    )
 }

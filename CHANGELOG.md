@@ -5,6 +5,32 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.6.1] - unreleased
+
+**Summary.** A call starts as fast after many calls in a chat as after the first
+(CIRISServer#1143). No migration, no call changed; one added.
+
+### Fixed
+
+- **Every call in a chat made the next one slower** (CIRISServer#1143). Every call
+  is an MLS group of its own, and its rows stay. Each question of an admission
+  read every MLS row of the node from the store again, `mls_key_package_spent`
+  concluded the room once for every call ever made in it, and the reader's start
+  was read over all of them. Now a row once loaded is kept, the room is concluded
+  once until the store changes, a package is asked about in one question, and
+  `mls_branch_standing`, `mls_commit_head`, `mls_commit_delta` and
+  `mls_welcome_counts` read the rows of the one group they are about. A reader who
+  is added again to a call it was already in is read over the whole room, as
+  before: there an earlier call can matter.
+- **The key a kept conclusion is found by costs less.** It wrote each member of
+  each row into the hash by itself.
+
+### Added
+
+- **`Engine::mls_is_welcome_start`**: whether one Commit is a start of the reader.
+  The same answer as `mls_welcome_starts` for that Commit, which reads every call
+  the device was ever in.
+
 ## [63.6.0] - 2026-12-25
 
 **Summary.** A room of five or more is answered in a fraction of the time
