@@ -18,6 +18,14 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `Engine::room_tips_before` is the same over what this node held before the end,
   for a stay that ended earlier: a later row at the old head is left out.
   Nothing hides a row by this yet.
+- **`Engine::rooms_content_out`** (CIRISPersist#1381; CC 3.1.3.2): the held content
+  rows that are not in their room's content, by room, each with why (`no_seat`,
+  `after_end`, `not_held_good`, `retracted`) and whether this node came to hold it
+  only after the author's stay ended. A member who was removed can go on signing
+  rows at the old head; until now nothing said they are not in the room. A host
+  MUST NOT hide rows by it yet: an end that names no tip holds none of the
+  member's rows good, and `membership:keeps` rows are not read before the Kernel
+  counts them.
 - **`ask::produce::membership_keeps`** (CIRISPersist#1381; CC 3.1.3.2): the draft
   of a `membership:keeps` row, which keeps content of a member whose stay already
   ended: one end, 1 to 64 tips; several add up. `ask::seats::keeps_cites` gives

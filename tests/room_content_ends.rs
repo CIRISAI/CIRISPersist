@@ -397,10 +397,175 @@ async fn run_keeps(dsn: &str) {
     );
 }
 
+/// The rows of `room` out of its content, each with why and whether it came
+/// after the end.
+async fn out(e: &Engine, room: &str) -> Vec<(RowId, &'static str, Option<bool>)> {
+    let all = e.rooms_content_out().await.expect("the reading");
+    let mut v: Vec<_> = all
+        .get(room)
+        .map(|r| {
+            assert!(r.undecided.is_empty(), "{r:?}");
+            r.out
+                .iter()
+                .map(|o| (o.row, o.why.as_str(), o.came_after_end))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_unstable();
+    v
+}
+
+fn sorted<T: Ord>(mut v: Vec<T>) -> Vec<T> {
+    v.sort_unstable();
+    v
+}
+
+/// CIRISPersist#1381: a member who was removed goes on writing at the old head.
+/// What the removal holds good stays in the content, with the rows behind it;
+/// nothing they write afterwards comes in, and nobody else's row is touched.
+async fn run_removed(dsn: &str) {
+    use ciris_persist::ask::produce::{counted_removal, Change, VoiceEntries};
+    let (a, b, c) = (person(dsn).await, person(dsn).await, person(dsn).await);
+    let e = &a.engine;
+    for p in [&a, &b, &c] {
+        put(e, &p.record).await;
+    }
+    let (here, h) = room(e, &[&a, &b, &c]).await;
+    let (quiet, q) = room(e, &[&a, &b, &c]).await;
+    let m1 = put(e, &post(&b, &facts(&here, &h, None, &[], 2_000)).await).await;
+    let m2 = put(e, &post(&b, &facts(&here, &h, Some(&m1), &[], 2_100)).await).await;
+    let loose = put(e, &post(&b, &facts(&here, &h, None, &[], 2_200)).await).await;
+    put(e, &post(&c, &facts(&here, &h, None, &[], 2_300)).await).await;
+    put(e, &post(&b, &facts(&quiet, &q, None, &[], 2_400)).await).await;
+    assert!(
+        e.rooms_content_out().await.expect("the reading").is_empty(),
+        "nobody left: nothing to read"
+    );
+
+    // A and C remove B and hold good what B's newest chained message reaches.
+    let removal = counted_removal(
+        &a.pen,
+        &Change {
+            kind: GroupKind::Community,
+            group: &here,
+            member: &b.pen.iss,
+            head: &h.0,
+            effective_at_ms: 3_000,
+            asserted_at_ms: 3_000,
+            voice: RoomVoice::Public,
+            voice_entries: VoiceEntries::NoneCited,
+        },
+        3_000,
+        &[m2.0],
+        None,
+    )
+    .expect("a removal");
+    let removal = sign(&a, &removal).await;
+    let after = put(e, &removal).await;
+    let one_voice = out(e, &here).await;
+    assert!(
+        one_voice.is_empty(),
+        "one voice removes nobody: {one_voice:?}"
+    );
+    put(
+        e,
+        &sign(&c, &further_voice(&removal, &c.pen).unwrap()).await,
+    )
+    .await;
+    assert_eq!(
+        out(e, &here).await,
+        [(loose, "not_held_good", Some(false))],
+        "a tip and what is behind it stay"
+    );
+
+    // B writes on: at the old head, dated before the removal and long after it,
+    // behind a kept message, and at the head that leaves B out.
+    let early = put(e, &post(&b, &facts(&here, &h, None, &[], 2_900)).await).await;
+    let late = put(e, &post(&b, &facts(&here, &h, Some(&m2), &[], 9_000)).await).await;
+    let over = put(e, &post(&b, &facts(&here, &after, None, &[], 9_100)).await).await;
+    // The others go on too, at either head.
+    put(e, &post(&c, &facts(&here, &after, None, &[], 9_200)).await).await;
+    put(e, &post(&a, &facts(&here, &h, None, &[], 9_300)).await).await;
+    let want = sorted(vec![
+        (loose, "not_held_good", Some(false)),
+        (early, "not_held_good", Some(true)),
+        (late, "not_held_good", Some(true)),
+        (over, "no_seat", Some(true)),
+    ]);
+    assert_eq!(out(e, &here).await, want);
+    assert!(out(e, &quiet).await.is_empty(), "another room is untouched");
+}
+
+/// Who leaves naming no tip leaves nothing in the content; with the tips named,
+/// all of it stays.
+async fn run_left(dsn: &str) {
+    use ciris_persist::ask::produce::{resign, ResignRefs};
+    for named in [false, true] {
+        let (a, b) = (person(dsn).await, person(dsn).await);
+        let e = &a.engine;
+        for p in [&a, &b] {
+            put(e, &p.record).await;
+        }
+        let (chat, h) = room(e, &[&a, &b]).await;
+        let m1 = put(e, &post(&b, &facts(&chat, &h, None, &[], 2_000)).await).await;
+        let m2 = put(e, &post(&b, &facts(&chat, &h, Some(&m1), &[], 2_100)).await).await;
+        let m3 = put(e, &post(&b, &facts(&chat, &h, None, &[], 2_200)).await).await;
+        put(e, &post(&a, &facts(&chat, &h, None, &[], 2_300)).await).await;
+        let tips: Vec<[u8; 32]> = if named {
+            let t = e.room_tips_of(&chat, &b.pen.iss).await.expect("tips");
+            t.to_name().iter().map(|r| r.0).collect()
+        } else {
+            Vec::new()
+        };
+        let own = RowId::of_statement(&b.record).expect("row id");
+        let left = resign(
+            &b.pen,
+            GroupKind::Community,
+            &chat,
+            &ResignRefs::PublicRoom {
+                head: &h.0,
+                voice: &own.0,
+                voice_cites: &[],
+                trusted_through: &tips,
+            },
+            None,
+            3_000,
+        )
+        .expect("a resignation");
+        put(e, &sign(&b, &left).await).await;
+        let want = if named {
+            Vec::new()
+        } else {
+            sorted(
+                [m1, m2, m3]
+                    .map(|m| (m, "not_held_good", Some(false)))
+                    .to_vec(),
+            )
+        };
+        assert_eq!(out(e, &chat).await, want, "tips named: {named}");
+        let late = put(e, &post(&b, &facts(&chat, &h, None, &[], 2_900)).await).await;
+        assert!(out(e, &chat)
+            .await
+            .contains(&(late, "not_held_good", Some(true))));
+    }
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_the_newest_rows_of_a_member_in_a_room() {
     Box::pin(run("sqlite::memory:")).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_removed_members_later_rows_are_not_in_the_content() {
+    Box::pin(run_removed("sqlite::memory:")).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_leaver_keeps_in_the_content_what_the_resignation_names() {
+    Box::pin(run_left("sqlite::memory:")).await;
 }
 
 #[cfg(feature = "sqlite")]
@@ -418,5 +583,18 @@ async fn postgres_the_newest_rows_of_a_member_in_a_room() {
     };
     Box::pin(run(&dsn)).await;
     Box::pin(run_keeps(&dsn)).await;
+    Box::pin(run_left(&dsn)).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+/// On a store of its own: the reading is over every room held.
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_removed_members_later_rows_are_not_in_the_content() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    Box::pin(run_removed(&dsn)).await;
     fresh_pg::drop_pg(&base, &name).await;
 }

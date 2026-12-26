@@ -135,6 +135,7 @@ mod devices_read;
 mod removal_asks;
 mod removal_steps;
 mod restart;
+pub mod room_content;
 use ciris_crypto::composite::CompositePublicKey;
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::{identity_ref, identity_ref_thumbprint};

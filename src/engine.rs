@@ -6163,6 +6163,31 @@ impl Engine {
         crate::ask::party::room_tips_of(self.federation_directory().as_ref(), room, member).await
     }
 
+    /// v63.7.0 (CC 3.1.3.2; CIRISPersist#1381) — **the held content rows that are
+    /// not in their room's content**, by group id, each with why and whether
+    /// this node came to hold it only after the author's stay ended. A room
+    /// where nobody left or was removed costs one look and is not listed.
+    ///
+    /// Not to hide rows by yet: `membership:keeps` rows are not read before the
+    /// Kernel counts them, and an end that names no tip holds none of the
+    /// member's rows good. See
+    /// [`ask::seats::room_content`](crate::ask::seats::room_content).
+    ///
+    /// # Errors
+    /// As [`ask::seats::room_content::rooms_out`](crate::ask::seats::room_content::rooms_out).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn rooms_content_out(
+        &self,
+    ) -> Result<
+        std::collections::BTreeMap<String, crate::ask::seats::room_content::RoomOut>,
+        crate::ask::seats::AskError,
+    > {
+        Box::pin(crate::ask::seats::room_content::rooms_out(
+            self.federation_directory().as_ref(),
+        ))
+        .await
+    }
+
     /// v63.7.0 (CIRISPersist#1381) — [`Self::room_tips_of`] over the rows this
     /// node held before it held `end`: for the `membership:keeps` rows of a stay
     /// that ended earlier, so that nothing the member signed afterwards is
