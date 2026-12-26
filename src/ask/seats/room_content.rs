@@ -7,11 +7,13 @@
 //! A room in which no stay has ended is not read at all: every row a member
 //! signed at a head they sat at is in its content.
 //!
-//! What is not read yet, and can only leave a row IN the content:
+//! What is not read yet:
 //! - `membership:keeps` rows: the pinned Kernel does not count them, so none is
-//!   given to it. Until it does, a host that hides rows by this answer would
-//!   hide messages such a row holds good;
-//! - the removal of one device from a person's own list.
+//!   given to it. A row that only such a row holds good is answered as OUT: a
+//!   host must not hide rows by this answer before that is read;
+//! - the removal of one device from a person's own list, and a retraction by a
+//!   party the row names. Either would take a further row out; without them it
+//!   is answered as in.
 
 use super::{
     concluded_room, fam, group_id32, group_text, membership_leaf, person_keys, rows, seat,
