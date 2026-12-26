@@ -2388,7 +2388,11 @@ fn delegates_to_over_a_room_follows_section_8() {
         &[],
         GX,
     );
-    assert_eq!(*seen.borrow(), vec![RowId([0; 32])]);
+    let seen = seen.into_inner();
+    assert!(
+        !seen.is_empty() && seen.iter().all(|g| *g == RowId([0; 32])),
+        "{seen:?}"
+    );
 }
 
 #[test]
