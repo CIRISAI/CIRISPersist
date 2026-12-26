@@ -5,15 +5,18 @@
 //! conclusion flags of that same reading. Nothing is decided here.
 
 use super::{
-    fam, family_id, gather, law, present_for, present_rows_with, rows, stand_in, AskError,
-    GatheredSet, Presented, Seed, P_KEY_RECORD, P_KEY_REVOCATION, P_MEMBERSHIP, P_OWNERSHIP,
-    P_ROSTER,
+    fam, family_id, find_room, gather, group_id32, law, present_for, present_rows_with, rows,
+    stand_in, AskError, GatheredSet, Presented, Seed, P_KEY_RECORD, P_KEY_REVOCATION, P_MEMBERSHIP,
+    P_OWNERSHIP, P_ROSTER,
 };
+use crate::ask::refusal_facts::{RefusalFacts, RoomKeyOf};
 use crate::federation::edition2::door::AdmittedRow;
 use crate::federation::edition2::index_reads::RowSelector;
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
-use crate::present::k5::refused_peer::{Facts, RefusedPeerRow, Take, ADMISSION, REFUSED_PEER};
+use crate::present::k5::refused_peer::{
+    Facts, RefusedPeerRow, RoomKey, Take, ADMISSION, REFUSED_PEER,
+};
 use crate::present::k5::refused_peer_gather::{
     known, step, Gather, Got, Held, KnownPart, PastAnswer, Question, VOTE_FAMILIES,
 };
@@ -48,6 +51,45 @@ struct Arriving {
     bare: bool,
     /// The rows of its past this node does not hold.
     lacks: BTreeSet<RowId>,
+}
+
+/// What the host said, as the Kernel reads it: a room by its founding row. A
+/// room whose record is not held is left out; a proposal into it waits for the
+/// record before any voice is asked for.
+///
+/// # Errors
+/// Directory failures.
+pub(crate) async fn host_facts(
+    dir: &dyn FederationDirectory,
+    said: &RefusalFacts,
+) -> Result<HostFacts, AskError> {
+    let mut out = HostFacts {
+        room_keys: said.room_keys.as_ref().map(|m| {
+            m.iter()
+                .map(|(k, of)| {
+                    let of = match of {
+                        RoomKeyOf::Person(p) | RoomKeyOf::Claimed(p) => RoomKey::Person(p.clone()),
+                        RoomKeyOf::Unread => RoomKey::Unread,
+                    };
+                    (k.clone(), of)
+                })
+                .collect()
+        }),
+        ..HostFacts::default()
+    };
+    for (room, voices) in &said.voices {
+        let Some(gid) = group_id32(room) else {
+            continue;
+        };
+        match find_room(dir, &gid).await {
+            Ok(founding) => {
+                out.voices.insert(founding, voices.clone());
+            }
+            Err(AskError::Directory(e)) => return Err(AskError::Directory(e)),
+            Err(_) => {}
+        }
+    }
+    Ok(out)
 }
 
 /// **Does the node take this row** (CC 3.4), by the Kernel's gather. `None`:

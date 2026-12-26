@@ -18,6 +18,10 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `Engine::room_tips_before` is the same over what this node held before the end,
   for a stay that ended earlier: a later row at the old head is left out.
   Nothing hides a row by this yet.
+- **`Engine::set_refusal_facts`, `add_room_key`, `add_voice`** (CC 3.4): the host
+  says whose room keys are and which voices are its own person's, so that a
+  refused peer can be told in a private room. Kept in memory alone. Nothing asks
+  it yet; the door judges a refused peer's rows as before.
 - **`Engine::rooms_content_out`** (CIRISPersist#1381; CC 3.1.3.2): the held content
   rows that are not in their room's content, by room, each with why (`no_seat`,
   `after_end`, `not_held_good`, `retracted`) and whether this node came to hold it

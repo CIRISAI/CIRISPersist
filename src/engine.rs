@@ -6163,6 +6163,61 @@ impl Engine {
         crate::ask::party::room_tips_of(self.federation_directory().as_ref(), room, member).await
     }
 
+    /// v63.7.0 (CC 3.4) — **say whose room keys are**, for the refusal of a peer
+    /// in private rooms ([`ask::refusal_facts`](crate::ask::refusal_facts)). It
+    /// replaces everything said before for this node, and is kept in memory
+    /// alone: a host says it at each start.
+    ///
+    /// Nothing asks it yet: the door still judges a refused peer's rows as in
+    /// 63.6.0.
+    ///
+    /// # Errors
+    /// [`Error::Unsupported`](crate::federation::Error::Unsupported) for an
+    /// engine that has no node key.
+    pub fn set_refusal_facts(
+        &self,
+        facts: crate::ask::refusal_facts::RefusalFacts,
+    ) -> Result<(), crate::federation::Error> {
+        crate::ask::refusal_facts::set(&self.refusal_node()?, facts);
+        Ok(())
+    }
+
+    /// Add one room key to what [`Self::set_refusal_facts`] said; before it was
+    /// called this adds nothing.
+    ///
+    /// # Errors
+    /// As [`Self::set_refusal_facts`].
+    pub fn add_room_key(
+        &self,
+        key: &crate::present::Key,
+        of: crate::ask::refusal_facts::RoomKeyOf,
+    ) -> Result<(), crate::federation::Error> {
+        crate::ask::refusal_facts::add_room_key(&self.refusal_node()?, key.clone(), of);
+        Ok(())
+    }
+
+    /// Add one voice of the node's own person in the private room `room` (its
+    /// group id).
+    ///
+    /// # Errors
+    /// As [`Self::set_refusal_facts`].
+    pub fn add_voice(
+        &self,
+        room: &str,
+        voice: &crate::present::Key,
+    ) -> Result<(), crate::federation::Error> {
+        crate::ask::refusal_facts::add_voice(&self.refusal_node()?, room.to_owned(), voice.clone());
+        Ok(())
+    }
+
+    fn refusal_node(&self) -> Result<String, crate::federation::Error> {
+        self.federation_directory()
+            .node_key_id()
+            .ok_or(crate::federation::Error::Unsupported {
+                method: "set_refusal_facts",
+            })
+    }
+
     /// v63.7.0 (CC 3.1.3.2; CIRISPersist#1381) — **the held content rows that are
     /// not in their room's content**, by group id, each with why and whether
     /// this node came to hold it only after the author's stay ended. A room
