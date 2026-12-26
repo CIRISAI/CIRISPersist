@@ -88,6 +88,8 @@ pub(crate) const EDITION_TWO_ADDITIONS: &[&str] = &[
     "local_blob_received",
     // v63.4.0 (V317) — the statements proven a voice of their issuer.
     "local_voice_proofs",
+    // v63.7.0 (V318) — a room's membership records, by its group id.
+    "ceg_room_rows",
 ];
 
 /// The functions edition 2 adds to persist's schemas, in `cirislens`: the

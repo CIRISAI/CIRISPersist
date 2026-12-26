@@ -5,6 +5,22 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.7.0] - unreleased
+
+**Summary.** In progress. The pin moves to Kernel 0.12.3. One migration, V318.
+
+### Added
+
+- **`RowSelector::RoomRoster`** and migration V318: a room's membership records
+  are found by the group id they state, through a small table of their own. The
+  open fills it for the rows held before; no held row is rewritten.
+
+### Fixed
+
+- **A device whose branch of a room's keys lost is started again** once another
+  person of the room followed the other branch (Kernel 0.12.2); a join row counts
+  as that person's word (Kernel 0.12.3).
+
 ## [63.6.0] - 2026-12-25
 
 **Summary.** A room of five or more is answered in a fraction of the time

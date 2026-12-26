@@ -123,6 +123,10 @@ pub enum RowSelector {
     /// ids as written). The walk goes through every row; only the answer is
     /// narrowed, in the query.
     OverIn(Vec<RowId>, Vec<String>),
+    /// v63.7.0 (V318) — the membership records of the room of this group id:
+    /// the `group:roster` and `membership:*` rows whose payload states it.
+    /// Never the room's content.
+    RoomRoster([u8; 32]),
 }
 
 /// The columns of a row the V309 reads select on.
@@ -145,6 +149,25 @@ pub fn scan_columns_of(row: &AdmittedRow) -> ScanColumns {
         occurrence_key_id: crate::ask::rows::payload_text(&row.payload, "occurrence_key_id"),
         attached: crate::ask::rows::attached_digest(&row.payload),
     }
+}
+
+/// v63.7.0 (V318) — the families whose rows are a room's membership records.
+#[must_use]
+pub fn room_families() -> [String; 2] {
+    use ciris_verify_core::namespace_match::family_id;
+    [family_id("group:roster"), family_id("membership:{stage}")]
+}
+
+/// The group id a membership record states (`group`), as its 32 bytes.
+/// `None` for a row of another family, or one that states none that reads.
+#[must_use]
+pub fn room_of(family: &str, payload: &ciris_verify_core::cde::Value) -> Option<[u8; 32]> {
+    if !room_families().iter().any(|f| f == family) {
+        return None;
+    }
+    crate::ask::rows::payload_text(payload, "group")
+        .and_then(|g| crate::present::seat::group_id_bytes(&g))
+        .map(|r| r.0)
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -599,6 +622,14 @@ pub fn rows_where_sqlite(
         }
         RowSelector::Over(seeds) => over_sqlite(conn, seeds, &[])?,
         RowSelector::OverIn(seeds, families) => over_sqlite(conn, seeds, families)?,
+        RowSelector::RoomRoster(group) => ids_where_sqlite(
+            conn,
+            // CROSS JOIN: from the room's entries, never from the statements.
+            "SELECT DISTINCT s.row_id FROM ceg_room_rows r CROSS JOIN ceg_statements s \
+             ON s.statement_id = r.statement_id WHERE r.group_id = ?1 \
+             AND s.row_type IS NOT NULL",
+            &[&&group[..]],
+        )?,
     };
     Ok(out.into_iter().collect())
 }
@@ -689,6 +720,60 @@ pub fn backfill_sqlite(conn: &mut rusqlite::Connection) -> Result<u64, Error> {
         tx.commit().map_err(be)?;
         total += u64::try_from(batch.len()).unwrap_or(u64::MAX);
     }
+}
+
+/// v63.7.0 (V318) — sqlite: give each held membership record with no entry in
+/// `ceg_room_rows` its entry. It looks at the rows of [`room_families`] alone,
+/// so a full store costs what its rooms' membership records cost; with none
+/// left it is one read of those index entries. Runs at every open: a record
+/// written by an older persist is found too. A row that does not decode gets
+/// an entry with no group. Returns the entries written.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn fill_room_rows_sqlite(conn: &mut rusqlite::Connection) -> Result<u64, Error> {
+    let be = |e: rusqlite::Error| backend("ceg_room_rows fill", e);
+    let [a, b] = room_families();
+    let mut total = 0u64;
+    loop {
+        let batch: Vec<(Vec<u8>, Vec<u8>)> = {
+            let mut st = conn
+                .prepare(
+                    "SELECT s.statement_id, s.bytes FROM ceg_statements s \
+                     INDEXED BY ceg_statements_family_row WHERE s.family IN (?1, ?2) \
+                     AND NOT EXISTS (SELECT 1 FROM ceg_room_rows r \
+                     WHERE r.statement_id = s.statement_id) LIMIT ?3",
+                )
+                .map_err(be)?;
+            let rows = st
+                .query_map(rusqlite::params![a, b, BATCH], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .map_err(be)?;
+            rows.collect::<Result<_, _>>().map_err(be)?
+        };
+        if batch.is_empty() {
+            return Ok(total);
+        }
+        let tx = crate::store::sqlite_conn_model::write_tx(conn).map_err(be)?;
+        for (sid, bytes) in &batch {
+            tx.execute(
+                "INSERT OR IGNORE INTO ceg_room_rows (statement_id, group_id) VALUES (?1, ?2)",
+                rusqlite::params![sid, room_of_bytes(bytes).as_ref().map(|g| &g[..])],
+            )
+            .map_err(be)?;
+        }
+        tx.commit().map_err(be)?;
+        total += u64::try_from(batch.len()).unwrap_or(u64::MAX);
+    }
+}
+
+/// [`room_of`] a held statement.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+fn room_of_bytes(bytes: &[u8]) -> Option<[u8; 32]> {
+    let row = crate::ask::rows::decode_statement(bytes).ok()?;
+    room_of(&row.family, &row.payload)
 }
 
 /// v63.4.1 -- sqlite: give every row statement with no address its address, or
@@ -1052,6 +1137,16 @@ where
         }
         RowSelector::Over(seeds) => over_postgres(client, seeds, &[]).await?,
         RowSelector::OverIn(seeds, families) => over_postgres(client, seeds, families).await?,
+        RowSelector::RoomRoster(group) => {
+            ids_where_postgres(
+                client,
+                "SELECT DISTINCT s.row_id FROM cirislens.ceg_room_rows r \
+                 JOIN cirislens.ceg_statements s ON s.statement_id = r.statement_id \
+                 WHERE r.group_id = $1 AND s.row_type IS NOT NULL",
+                &[&&group[..]],
+            )
+            .await?
+        }
     };
     Ok(out.into_iter().collect())
 }
@@ -1133,6 +1228,48 @@ pub async fn backfill_postgres(client: &mut deadpool_postgres::Object) -> Result
                     .map_err(be)?;
                 }
             }
+        }
+        tx.commit().await.map_err(be)?;
+        total += u64::try_from(batch.len()).unwrap_or(u64::MAX);
+    }
+}
+
+/// postgres: [`fill_room_rows_sqlite`]. Safe beside a second worker: both
+/// write the same entries.
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn fill_room_rows_postgres(client: &mut deadpool_postgres::Object) -> Result<u64, Error> {
+    let be = |e: tokio_postgres::Error| backend("ceg_room_rows fill", e);
+    let families = room_families().to_vec();
+    let mut total = 0u64;
+    loop {
+        let batch = client
+            .query(
+                "SELECT s.statement_id, s.bytes FROM cirislens.ceg_statements s \
+                 WHERE s.family = ANY($1) AND NOT EXISTS (SELECT 1 \
+                 FROM cirislens.ceg_room_rows r WHERE r.statement_id = s.statement_id) LIMIT $2",
+                &[&families, &BATCH],
+            )
+            .await
+            .map_err(be)?;
+        if batch.is_empty() {
+            return Ok(total);
+        }
+        let tx = client.transaction().await.map_err(be)?;
+        for r in &batch {
+            let sid: Vec<u8> = r.try_get(0).map_err(be)?;
+            let bytes: Vec<u8> = r.try_get(1).map_err(be)?;
+            // The statement may be gone since the read: no entry then.
+            tx.execute(
+                "INSERT INTO cirislens.ceg_room_rows (statement_id, group_id) \
+                 SELECT statement_id, $2 FROM cirislens.ceg_statements WHERE statement_id = $1 \
+                 ON CONFLICT DO NOTHING",
+                &[&sid, &room_of_bytes(&bytes).map(|g| g.to_vec())],
+            )
+            .await
+            .map_err(be)?;
         }
         tx.commit().await.map_err(be)?;
         total += u64::try_from(batch.len()).unwrap_or(u64::MAX);

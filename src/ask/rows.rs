@@ -615,6 +615,9 @@ pub struct ScanRow {
     /// where it has none. A selector only: [`crate::ask::route::route_of`]
     /// reads the route.
     pub destination_hash: Option<Vec<u8>>,
+    /// v63.7.0 — the group id a membership record states
+    /// ([`crate::federation::edition2::index_reads::room_of`]).
+    pub room: Option<[u8; 32]>,
 }
 
 impl ScanRow {
@@ -1383,6 +1386,7 @@ impl Scan {
                     statements: BTreeSet::new(),
                     identity_key_id: text(&v.payload, "identity_key_id"),
                     occurrence_key_id: text(&v.payload, "occurrence_key_id"),
+                    room: crate::federation::edition2::index_reads::room_of(&v.family, &v.payload),
                     targets: v
                         .names
                         .iter()
@@ -1831,6 +1835,12 @@ impl Scan {
                         .get(i)
                         .is_some_and(|r| families.contains(&r.family))
                 })
+                .collect(),
+            RowSelector::RoomRoster(group) => self
+                .rows
+                .iter()
+                .filter(|(_, r)| r.room.as_ref() == Some(group))
+                .map(|(id, _)| *id)
                 .collect(),
         }
     }
