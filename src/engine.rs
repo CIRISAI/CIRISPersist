@@ -6143,6 +6143,26 @@ impl Engine {
         crate::ask::party::trusted_through_of(self.federation_directory().as_ref(), key).await
     }
 
+    /// v63.7.0 (CC 3.1.3.2; CIRISPersist#1381) — **the newest content rows of
+    /// `member` in `room`**, for the row that ends their stay there: a removal
+    /// or their own resignation names
+    /// [`RoomTips::to_name`](crate::ask::party::RoomTips::to_name) in
+    /// `trusted_through`. An end that names none holds none of the member's
+    /// rows good. [`Self::trusted_through_of`] is over every room of a key, and
+    /// is the one for the end of a KEY. See
+    /// [`ask::party::room_tips_of`](crate::ask::party::room_tips_of).
+    ///
+    /// # Errors
+    /// As [`ask::party::room_tips_of`](crate::ask::party::room_tips_of).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn room_tips_of(
+        &self,
+        room: &str,
+        member: &crate::present::Key,
+    ) -> Result<crate::ask::party::RoomTips, crate::ask::seats::AskError> {
+        crate::ask::party::room_tips_of(self.federation_directory().as_ref(), room, member).await
+    }
+
     /// **The next step of taking `target` off `person`'s device list**
     /// (CC 3.3.6.4), drafted for `device` to sign, at this node's clock: the
     /// request, the waiting row, how long the day still runs, the landing, or

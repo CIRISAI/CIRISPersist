@@ -11,6 +11,11 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Added
 
+- **`Engine::room_tips_of`** (CIRISPersist#1381; CC 3.1.3.2): the newest content
+  rows of one member in one room, for the removal or the resignation that ends
+  their stay to name in `trusted_through`: 64 to a row (`RoomTips::to_name`), the
+  rest as further lists. An end that names none holds none of their rows good.
+  Nothing hides a row by this yet.
 - **`RowSelector::RoomRoster`** and migration V318: a room's membership records
   are found by the group id they state, through a small table of their own. The
   open fills it for the rows held before; no held row is rewritten.

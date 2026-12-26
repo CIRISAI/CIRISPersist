@@ -283,3 +283,108 @@ where
     tips.sort_unstable();
     Ok(tips)
 }
+
+/// v63.7.0 (CC 3.1.3.2, "The tips"; CIRISPersist#1381) — **the newest content
+/// rows of one member in one room**, as this node holds them: what a removal of
+/// that member, or their own resignation, names in `refs.trusted_through`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoomTips {
+    /// Every tip, the newest first (by the instant it states, then its id): a
+    /// content row of the member in the room that no other held one of theirs
+    /// names in `refs.prev` or `refs.further_prev`.
+    pub tips: Vec<RowId>,
+}
+
+impl RoomTips {
+    /// The tips one row can name: the newest 64, sorted by id as the set is
+    /// written.
+    #[must_use]
+    pub fn to_name(&self) -> Vec<RowId> {
+        self.in_rows().into_iter().next().unwrap_or_default()
+    }
+
+    /// The tips as the lists of several rows, 64 to a row, the newest first: the
+    /// first is the end's own ([`Self::to_name`]); each further one takes a
+    /// `membership:keeps` row. A tip left out keeps nothing, and the rows only
+    /// it reaches leave the room's content with it.
+    #[must_use]
+    pub fn in_rows(&self) -> Vec<Vec<RowId>> {
+        self.tips
+            .chunks(crate::federation::edition2::produce::TRUSTED_THROUGH_MAX)
+            .map(|c| {
+                let mut c = c.to_vec();
+                c.sort_unstable();
+                c
+            })
+            .collect()
+    }
+}
+
+/// [`RoomTips`] of `member` (the key the room seats: a person's identity, or a
+/// voice's in a private room) in `room` (its group id).
+///
+/// Every row the member authored there is read, whichever of their devices
+/// signed it. Rows of an earlier stay are among them; they hold nothing good
+/// for the end of a later one (CC 3.1.3.2, "A later seat").
+///
+/// # Errors
+/// `InvalidArgument` where `room` is no group id; as
+/// [`super::rows::load_row`] and the directory's indexed reads.
+pub async fn room_tips_of<D>(dir: &D, room: &str, member: &Key) -> Result<RoomTips, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use super::rows::{self, Loaded};
+    use crate::federation::edition2::room_content::{is_room_content, ROOM_CONTENT};
+    use crate::federation::types::attestation_type as t;
+    use ciris_verify_core::cde::Value;
+    use ciris_verify_core::namespace_match::family_id;
+    let gid = seats::group_id32(room).ok_or_else(|| {
+        crate::federation::Error::InvalidArgument(format!("room_tips_of: {room:?} is no group id"))
+    })?;
+    let mut mine: Vec<(i64, RowId)> = Vec::new();
+    let mut named: BTreeSet<RowId> = BTreeSet::new();
+    for (prefix, _) in ROOM_CONTENT {
+        let family = family_id(prefix);
+        for id in dir
+            .edition2_rows_authored_in_family(&family, member)
+            .await?
+        {
+            let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
+                continue;
+            };
+            let Some(p) = r.payload.as_ref() else {
+                continue;
+            };
+            let text = |k: &str| p.get_text(k).and_then(Value::as_text);
+            let here = ["community_id", "family_id"]
+                .iter()
+                .find_map(|m| text(m))
+                .and_then(seats::group_id32)
+                == Some(gid);
+            // A retraction names its target, never a predecessor, and works
+            // whether it is kept or not: it is no tip.
+            let retracts = matches!(r.row_type.as_str(), t::WITHDRAWS | t::RECANTS);
+            let content = is_room_content(
+                &r.family,
+                text("dimension"),
+                text("cohort_scope").unwrap_or_default(),
+            );
+            if !here || retracts || !content {
+                continue;
+            }
+            named.extend(
+                r.refs
+                    .iter()
+                    .filter(|n| matches!(n.role.as_str(), "prev" | "further_prev"))
+                    .map(|n| n.row),
+            );
+            mine.push((r.asserted_at_ms, id));
+        }
+    }
+    mine.retain(|(_, id)| !named.contains(id));
+    mine.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(RoomTips {
+        tips: mine.into_iter().map(|(_, id)| id).collect(),
+    })
+}
