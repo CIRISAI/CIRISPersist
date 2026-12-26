@@ -290,6 +290,9 @@ pub struct SeatCtx<'a> {
 /// What the seat view reads off a row, derived once by [`derive`].
 #[derive(Clone, Debug)]
 pub struct SeatFacts {
+    /// v63.7.0 — what the Kernel's refusal reading asks beside the seat's.
+    /// Boxed: a presented row is moved through many stack frames.
+    pub refused: Box<super::refused::RefusedFacts>,
     /// `seat_kind`.
     pub kind: SeatKind,
     /// `to`.
@@ -432,6 +435,7 @@ pub struct SeatFacts {
 impl Default for SeatFacts {
     fn default() -> Self {
         SeatFacts {
+            refused: Box::default(),
             kind: SeatKind::Other,
             to: Vec::new(),
             scope: None,
@@ -614,7 +618,8 @@ fn counted(row: &PRow) -> bool {
 /// row with no founding row id or no `occurrence_key_id`; an owner binding
 /// without exactly one owner statement). `row.seat` is left as it was.
 pub fn derive(row: &mut PRow, ctx: &SeatCtx<'_>) -> Result<(), SeatPresentError> {
-    let facts = facts_of(row, ctx)?;
+    let mut facts = facts_of(row, ctx)?;
+    facts.refused = Box::new(super::refused::facts(row, &facts));
     row.seat = facts;
     Ok(())
 }
