@@ -57,8 +57,8 @@ What a host acts on:
   says where they have to be); `agent_of_key` says which agent a key signs as, and
   `content_keys_of_agent` who its content is wrapped to. An agent that changes its
   owner has its further keys back once the new owner has added them.
-  `add` refuses a key with live further keys of its own, and an agent that is
-  itself a further key.
+  `add` refuses a key with live further keys of its own, a key that is a live one
+  of another agent, and an agent that is itself a further key.
   **Limits:** the end of the agent's first key ends every further one. A key two
   agents have added signs as neither. CIRISVerify and the Kernel do not state
   these rules yet: persist composes them from their answers.

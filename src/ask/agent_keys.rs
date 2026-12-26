@@ -132,12 +132,21 @@ pub(super) async fn has_record_at<D>(dir: &D, key: &str, at_ms: u64) -> Result<b
 where
     D: FederationDirectory + ?Sized,
 {
-    let covers = |v: &AdmittedRow| {
-        check_key_record(&v.payload).is_ok_and(|r| {
-            r.asserted_at <= at_ms && r.valid_until.is_none_or(|until| at_ms < until)
+    let read = || -> Asked<'_, Vec<(u64, Option<u64>)>, Error> {
+        Box::pin(async {
+            let records = own_records(dir, key).await?;
+            let read = records.iter().map(|(v, _)| check_key_record(&v.payload));
+            Ok(read
+                .flatten()
+                .map(|r| (r.asserted_at, r.valid_until))
+                .collect())
         })
     };
-    Ok(own_records(dir, key).await?.iter().any(|(v, _)| covers(v)))
+    let covers = |(from, until): &(u64, Option<u64>)| {
+        *from <= at_ms && until.is_none_or(|until| at_ms < until)
+    };
+    let spans = rows::answered(dir, format!("record spans of {key}"), read).await?;
+    Ok(spans.iter().any(covers))
 }
 
 fn kind_of<'a, D>(dir: &'a D, key: &'a str) -> Asked<'a, Kind, Error>
@@ -1410,6 +1419,16 @@ pub(crate) async fn bindings_of<D>(dir: &D, agent: &Key) -> Result<Vec<RowId>, A
 where
     D: FederationDirectory + ?Sized,
 {
+    let read = || -> Asked<'_, Vec<RowId>, AskError> { Box::pin(bindings_read(dir, agent)) };
+    let bound = rows::answered(dir, format!("bindings of {agent}"), read).await?;
+    Ok(bound.to_vec())
+}
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn bindings_read<D>(dir: &D, agent: &Key) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let owner = match owner_of(dir, agent).await? {
         Read::Is(o) => o,
         Read::Not => return Ok(Vec::new()),
@@ -1516,7 +1535,8 @@ fn within_reach(at: &OwedScope, other: Option<&OwedScope>) -> bool {
 /// `agent_occurrence_not_owner_authored` for another signer; a key that is no
 /// agent's, that ended itself, or whose eviction is placed where the row's
 /// readers cannot have it (add a new key); a key with live further keys of its
-/// own, and an agent that is a further key of another. [`PlanError::Read`].
+/// own, a key that is a live one of another agent, and an agent that is a
+/// further key of another. [`PlanError::Read`].
 pub async fn add<D>(dir: &D, pen: &Pen, new: &NewAgentKey<'_>) -> Result<Draft, PlanError>
 where
     D: FederationDirectory + ?Sized,
@@ -1536,8 +1556,8 @@ where
         return Err(refuse("the key has ended itself: add a new key"));
     }
     if key != agent {
-        // One agent has one list of keys. The places of an agent that is added
-        // to another would go on as the agent it was.
+        // One agent has one list of keys, and a key is on one list. The places
+        // of an agent that is added to another would go on as the agent it was.
         let now_ms = new.asserted_at_ms;
         let its_own = keys_of_agent(dir, &key, now_ms).await?;
         if its_own.iter().any(|k| k.live) {
@@ -1549,6 +1569,14 @@ where
             return Err(refuse(&format!(
                 "the agent is itself a place of {of}: add the key to that one"
             )));
+        }
+        match agent_of_key(dir, &key, now_ms).await? {
+            Some((of, _)) if of != agent => {
+                return Err(refuse(&format!(
+                    "the key is a place of {of}, and would sign as neither: end it there first"
+                )))
+            }
+            _ => {}
         }
     }
     let binding = on

@@ -1,6 +1,7 @@
 //! **What time does to an agent's records**: who gives a new key what is kept,
 //! what becomes of replaced versions, and a key record that ends. One test: it
-//! moves the clock of the whole binary.
+//! moves the clock of the whole binary. So this is also where nobody else
+//! writes a row that the host hears of.
 #![cfg(all(feature = "sqlite", feature = "cirisgraph"))]
 
 #[path = "common/agent_places.rs"]
@@ -24,6 +25,7 @@ const HOUR_MS: i64 = 60 * MINUTE_MS;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn as_time_goes_by() {
     a_new_place_is_new_for_a_while(&Two::new(SQLITE).await).await;
+    the_host_hears_of_new_rows(&Two::new(SQLITE).await).await;
     let t = Two::new(SQLITE).await;
     a_place_that_is_gone_is_stood_in_for(&t).await;
     replaced_versions_are_cleared(&t).await;
@@ -51,6 +53,27 @@ fn a_new_place_is_new_for_a_while(t: &Two) -> Step<'_, ()> {
             }
             scene_clock::later(16 * MINUTE_MS);
         }
+    })
+}
+
+/// A host that runs a mesh is told when a row of the agent's was written, and
+/// only then.
+fn the_host_hears_of_new_rows(t: &Two) -> Step<'_, ()> {
+    Box::pin(async move {
+        let one = t.one();
+        let mut rows = ciris_persist::agent_rows_written();
+        let mut heard = move || {
+            let news = rows.has_changed().expect("the counter is there");
+            rows.mark_unchanged();
+            news
+        };
+        put(one, "user/heard", json!({"name": "Ada"})).await;
+        assert!(heard(), "a node was put");
+        put(one, "user/heard", json!({"name": "Ada"})).await;
+        sync_all(one).await;
+        assert!(!heard(), "nothing was new");
+        assert!(forget(one, "user/heard").await);
+        assert!(heard(), "a node was forgotten");
     })
 }
 

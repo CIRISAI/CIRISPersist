@@ -384,6 +384,38 @@ async fn a_record_that_lands_last_settles_the_rest() {
     }
 }
 
+/// A key two agents have added signs as neither of them, until one ends it. The
+/// producer writes no second adding.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_two_agents_have_added_signs_as_neither() {
+    let w = world().await;
+    let s = &w.n1.engine;
+    w.settle(s).await;
+    hold(s, &w.added(s).await).await;
+    let other = typed_person(0x19, M, "agent").await;
+    let bound = owns(&w.p, &other, BindingScope::SelfScope, BOUND).await;
+    hold(s, std::slice::from_ref(&other.record)).await;
+    hold(s, &bound).await;
+    let (by_p, at) = ((&w.p, &w.p.pen), OwedScope::SelfScope);
+    let twice = why(add_key(s, by_p, &other, &w.a2, &at, ADDED + 1).await);
+    assert!(twice.contains("would sign as neither"), "{twice}");
+    assert_eq!(signs_as(s, &w.a2).await, Some(w.a.pen.iss.clone()));
+
+    // Two devices of the owner's that did not know of each other's rows.
+    let t = BindTerms {
+        identity_key_id: other.pen.iss.clone(),
+        asserted_at_ms: ADDED + 1,
+        head: Some(id_of(&other.record)),
+        cites: vec![id_of(&bound[0])],
+        ..w.terms().await
+    };
+    hold(s, &w.added_by(&t, &w.p).await).await;
+    assert_eq!(signs_as(s, &w.a2).await, None);
+    let ended = end_key(s, by_p, &other, &w.a2, ADDED + 2).await;
+    hold(s, &ended.expect("ended at the other agent")).await;
+    assert_eq!(signs_as(s, &w.a2).await, Some(w.a.pen.iss.clone()));
+}
+
 /// The producer writes no row a reader would not count, and says why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_producer_refuses_what_would_not_count() {
