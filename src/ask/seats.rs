@@ -139,7 +139,7 @@ use ciris_crypto::composite::CompositePublicKey;
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::{identity_ref, identity_ref_thumbprint};
 use ciris_verify_core::namespace_match::family_id;
-pub use counted_cites::{counted_cites, CountedCites};
+pub use counted_cites::{counted_cites, keeps_cites, CountedCites};
 pub use devices_read::{devices_of_read, gap_adding, DevicesRead};
 pub use removal_asks::{removal_requests_against, AskedRemoval, RemovalAsks};
 pub use removal_steps::{device_removal_next, device_removal_next_citing, RemovalStep};

@@ -226,10 +226,143 @@ async fn run(dsn: &str) {
     assert!(e.room_tips_of("not-a-room", &b.pen.iss).await.is_err());
 }
 
+/// A room of three; C leaves, then B, who names no tip. A alone writes the rows
+/// that keep B's messages, 64 to a row.
+async fn run_keeps(dsn: &str) {
+    use ciris_persist::ask::produce::{membership_keeps, resign, Keeps, ResignRefs, VoiceEntries};
+    use ciris_persist::ask::seats::{group_id32, keeps_cites};
+    let (a, b, c) = (person(dsn).await, person(dsn).await, person(dsn).await);
+    let e = &a.engine;
+    for p in [&a, &b, &c] {
+        put(e, &p.record).await;
+    }
+    let (chat, h) = room(e, &[&a, &b, &c]).await;
+    for i in 0..70u64 {
+        put(e, &post(&b, &facts(&chat, &h, None, &[], 2_000 + i)).await).await;
+    }
+    let leaves = |p: &Person, at: u64| {
+        let own = RowId::of_statement(&p.record).expect("row id");
+        resign(
+            &p.pen,
+            GroupKind::Community,
+            &chat,
+            &ResignRefs::PublicRoom {
+                head: &h.0,
+                voice: &own.0,
+                voice_cites: &[],
+                trusted_through: &[],
+            },
+            None,
+            at,
+        )
+        .expect("a resignation")
+    };
+    let c_left = put(e, &sign(&c, &leaves(&c, 2_900)).await).await;
+    let end = put(e, &sign(&b, &leaves(&b, 3_000)).await).await;
+    let gid = group_id32(&chat).expect("group id");
+    let others = keeps_cites(e.federation_directory().as_ref(), &gid, &[h], &b.pen.iss)
+        .await
+        .expect("cites");
+    assert_eq!(others.cites, [c_left], "another member's end, not B's own");
+    let others: Vec<[u8; 32]> = others.cites.iter().map(|r| r.0).collect();
+    let tips = e.room_tips_of(&chat, &b.pen.iss).await.expect("tips");
+    assert_eq!(tips.tips.len(), 70, "a resignation is no content row");
+    let keeps = |pen: &Pen, list: &[RowId], entries: VoiceEntries<'_>| {
+        let ids: Vec<[u8; 32]> = list.iter().map(|r| r.0).collect();
+        membership_keeps(
+            pen,
+            &Keeps {
+                kind: GroupKind::Community,
+                group: &chat,
+                member: &b.pen.iss,
+                head: &h.0,
+                end: &end.0,
+                voice_entries: entries,
+                tips: &ids,
+                voice: RoomVoice::Public,
+                asserted_at_ms: 4_000,
+            },
+        )
+        .map_err(|err| err.to_string())
+    };
+    let lists = tips.in_rows();
+    assert_eq!(lists.len(), 2);
+    let dir = e.federation_directory();
+    for list in &lists {
+        let id = put(
+            e,
+            &sign(
+                &a,
+                &keeps(&a.pen, list, VoiceEntries::NoneCited).expect("a draft"),
+            )
+            .await,
+        )
+        .await;
+        let Ok(ciris_persist::ask::rows::Loaded::Row(r)) =
+            ciris_persist::ask::rows::load_row(dir.as_ref(), &id).await
+        else {
+            panic!("the row reads");
+        };
+        let named = |role: &str| -> Vec<RowId> {
+            let mut v: Vec<RowId> = r
+                .refs
+                .iter()
+                .filter(|n| n.role == role)
+                .map(|n| n.row)
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(&named("trusted_through"), list);
+        assert_eq!(named("also:cites"), [end]);
+        assert_eq!(r.author, None, "a counted row");
+    }
+    // Beside the end it cites C's, who is no longer counted either. The pinned
+    // CIRISVerify still takes one citation alone (`keeps_cites_no_end`): when
+    // that changes, this row is kept and the rows above cite C's end too.
+    let both = keeps(&a.pen, &lists[1], VoiceEntries::Cite(&others)).expect("a draft");
+    let both = sign(&a, &both).await;
+    let mut ends = vec![end, c_left];
+    ends.sort_unstable();
+    let mut cited: Vec<RowId> = ciris_persist::ask::rows::decode_statement(&both)
+        .expect("a statement")
+        .names
+        .iter()
+        .filter(|n| n.role == "also:cites")
+        .map(|n| n.row)
+        .collect();
+    cited.sort_unstable();
+    assert_eq!(cited, ends);
+    let refused = format!("{:?}", e.put_edition2_statement(&both, None).await);
+    assert!(refused.contains("KeepsCitesNoEnd"), "{refused}");
+    assert!(
+        keeps(&a.pen, &[], VoiceEntries::NoneCited).is_err(),
+        "no tip"
+    );
+    assert!(
+        keeps(&a.pen, &tips.tips, VoiceEntries::NoneCited).is_err(),
+        "more than 64"
+    );
+    assert!(
+        keeps(&a.pen, &[lists[0][0]; 2], VoiceEntries::NoneCited).is_err(),
+        "one twice"
+    );
+    assert!(
+        keeps(&b.pen, &lists[1], VoiceEntries::NoneCited).is_err(),
+        "the member who left"
+    );
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_the_newest_rows_of_a_member_in_a_room() {
     Box::pin(run("sqlite::memory:")).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_who_stayed_keeps_the_others_messages() {
+    Box::pin(run_keeps("sqlite::memory:")).await;
 }
 
 #[cfg(feature = "postgres")]
@@ -240,5 +373,6 @@ async fn postgres_the_newest_rows_of_a_member_in_a_room() {
         return;
     };
     Box::pin(run(&dsn)).await;
+    Box::pin(run_keeps(&dsn)).await;
     fresh_pg::drop_pg(&base, &name).await;
 }

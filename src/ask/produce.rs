@@ -846,6 +846,87 @@ pub fn counted_removal(
     )
 }
 
+/// What a row that keeps a former member's content states (the input of
+/// [`membership_keeps`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Keeps<'a> {
+    /// The group's kind.
+    pub kind: GroupKind,
+    /// The room's group id.
+    pub group: &'a str,
+    /// The member whose stay ended (also the row's `sub`).
+    pub member: &'a str,
+    /// The roster head the row is counted over (`refs.head`).
+    pub head: &'a Digest32,
+    /// The one end it adds to, a removal or a resignation of `member`, cited
+    /// under `refs.also.cites`.
+    pub end: &'a Digest32,
+    /// What else it cites, as every counted row: the places of the voices' room
+    /// keys and OTHER members' resignations. Never another end of `member`: two
+    /// conclude nothing. Take them from
+    /// [`crate::ask::seats::keeps_cites`]; there is no default.
+    ///
+    /// CIRISVerify 27.0.0 refuses a row that cites more than the end
+    /// (`keeps_cites_no_end`), so until it is moved a row that names any here is
+    /// not kept: pass `NoneCited`.
+    pub voice_entries: VoiceEntries<'a>,
+    /// 1 to 64 content rows of the member held good, from their stay that `end`
+    /// ended (`refs.trusted_through`): a list of
+    /// [`RoomTips::in_rows`](crate::ask::party::RoomTips::in_rows).
+    pub tips: &'a [Digest32],
+    /// The room's privacy and, if private, the voice head.
+    pub voice: RoomVoice<'a>,
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+}
+
+/// v63.7.0 (CC 3.1.3.2, "The tips"; CIRISPersist#1381) — **a row that keeps
+/// content of a member whose stay ended**: `membership:keeps:v1`. Several add
+/// up, and add to the tips the end itself names.
+///
+/// WHO SIGNS. A counted row, as a removal of that member; the member is no
+/// voice of it, and one the member alone signs is never read. This draft is
+/// the voice of `pen`; the others are [`further_voice`] drafts.
+///
+/// # Errors
+/// `InvalidArgument` for no tip or more than 64, a tip named twice, or the
+/// member's own pen; `edition2_payload_invalid` when persist's payload check
+/// refuses it.
+pub fn membership_keeps(pen: &Pen, k: &Keeps<'_>) -> Result<Draft, Error> {
+    const DIM: &str = "membership:keeps:v1";
+    const MAX: usize = crate::federation::edition2::produce::TRUSTED_THROUGH_MAX;
+    let bad = |m: &str| Error::InvalidArgument(format!("membership_keeps: {m}"));
+    let distinct: std::collections::BTreeSet<&Digest32> = k.tips.iter().collect();
+    if k.tips.is_empty() || k.tips.len() > MAX || distinct.len() != k.tips.len() {
+        return Err(bad("it names 1 to 64 tips, each once"));
+    }
+    if pen.iss == k.member {
+        return Err(bad("the member whose stay ended is no voice of it"));
+    }
+    let mut cites = vec![*k.end];
+    cites.extend(k.voice_entries.ids().iter().filter(|c| *c != k.end));
+    let mut m = stage_members(k.kind, k.group, DIM, k.asserted_at_ms);
+    m.push((t("member"), t(k.member)));
+    m.push((
+        t("refs"),
+        Refs {
+            head: Some(k.head),
+            trusted_through: k.tips,
+            voice: k.voice.value(),
+            cites: &cites,
+            ..Refs::default()
+        }
+        .value(),
+    ));
+    finish(
+        pen,
+        k.member,
+        attestation_type::SCORES,
+        &stage_family(DIM)?,
+        m,
+    )
+}
+
 /// **A RESIGNATION**: `membership:resignation:v1` (row type `scores`,
 /// family `membership:.stage`), the leaving member's own act.
 ///

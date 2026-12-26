@@ -16,6 +16,11 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   their stay to name in `trusted_through`: 64 to a row (`RoomTips::to_name`), the
   rest as further lists. An end that names none holds none of their rows good.
   Nothing hides a row by this yet.
+- **`ask::produce::membership_keeps`** (CIRISPersist#1381; CC 3.1.3.2): the draft
+  of a `membership:keeps` row, which keeps content of a member whose stay already
+  ended: one end, 1 to 64 tips; several add up. `ask::seats::keeps_cites` gives
+  what it cites beside that end. Counted as a removal of that
+  member; the member is no voice. Nothing reads it yet.
 - **`RowSelector::RoomRoster`** and migration V318: a room's membership records
   are found by the group id they state, through a small table of their own. The
   open fills it for the rows held before; no held row is rewritten.
