@@ -128,6 +128,7 @@ where
         group: &group,
         member: &who,
         head: &head.0,
+        further_heads: &[],
         effective_at_ms,
         asserted_at_ms,
         voice,

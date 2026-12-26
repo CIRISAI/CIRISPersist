@@ -2233,6 +2233,7 @@ async fn a_commit_names_two_admissions(dsn: &str) {
                 group: &w.group,
                 member: &new.pen.iss,
                 head: &head,
+                further_heads: &[],
                 effective_at_ms: at + 20,
                 asserted_at_ms: at + 20,
                 voice: RoomVoice::Public,

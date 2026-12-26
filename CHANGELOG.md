@@ -96,6 +96,15 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 - **A flag that cites more than its item is read by its item.** The reading took
   the first row a flag cites. A flag signed by a device that cites the answers
   its place rests on could be read as one on another row, or on none.
+- **Two people let into a room at the same moment read each other**
+  (CIRISServer#1124; CC 2.6.1.3, CC 2.6.1.4). Two admissions counted over one head
+  leave the room with two, and no one head seats both newcomers: no key grant
+  between them concluded, and nothing said how to join the heads. A grant names
+  further heads now and is read at the roster they give together
+  (`GrantAt::{Room, PrivateRoom}::further_heads`; `GrantRecipient::further_heads`
+  says which), and the next admission or removal names them too
+  (`Change::further_heads`) and is the one head after it. 63.4.2 and 63.6.0 read
+  such rows rightly already.
 
 ## [63.6.0] - 2026-12-25
 

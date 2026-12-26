@@ -418,6 +418,12 @@ pub struct Change<'a> {
     pub member: &'a str,
     /// The roster version the change is counted over (`refs.head`).
     pub head: &'a Digest32,
+    /// v63.7.0 (CC 2.6.1.9, CC 2.7.8) — the room's other heads
+    /// (`refs.further_heads`; [`crate::ask::seats::roster_heads`] gives them
+    /// all). Two changes counted over one head leave the room with two; the next
+    /// change names both, is counted over the roster they give together, and is
+    /// the one head after it. Empty where the room has one.
+    pub further_heads: &'a [Digest32],
     /// The change instant (`effective_at`).
     pub effective_at_ms: u64,
     /// `asserted_at`.
@@ -830,6 +836,7 @@ pub fn counted_removal(
         t("refs"),
         Refs {
             head: Some(head),
+            further_heads: change.further_heads,
             trusted_through,
             voice: change.voice.value(),
             cites: change.voice_entries.ids(),
@@ -1077,7 +1084,7 @@ pub fn counted_widening(
     if let Some(r) = role {
         m.push((t("role"), t(r)));
     }
-    let refs = sorted_map(vec![
+    let mut refs = vec![
         (t("head"), row_ref(head)),
         (
             t("also"),
@@ -1090,7 +1097,11 @@ pub fn counted_widening(
                 }
             }),
         ),
-    ]);
+    ];
+    if !change.further_heads.is_empty() {
+        refs.push((t("further_heads"), set_of(change.further_heads)));
+    }
+    let refs = sorted_map(refs);
     m.push((t("refs"), refs));
     finish(
         pen,
@@ -2145,6 +2156,11 @@ pub enum GrantAt<'a> {
         id: &'a str,
         /// The roster head the minter held (`refs.head`).
         head: &'a Digest32,
+        /// v63.7.0 (CC 2.6.1.4) — further heads (`refs.further_heads`): the
+        /// grant is read at the roster all of them give together. Where the
+        /// recipient and the minter are seated at no one head
+        /// ([`crate::ask::key_grants::GrantRecipient`] says so). Else empty.
+        further_heads: &'a [Digest32],
     },
     /// A PRIVATE room (the grant signed by a room key): as `Room`, plus
     /// `refs.also.voice`, the minter's voice head.
@@ -2155,6 +2171,11 @@ pub enum GrantAt<'a> {
         id: &'a str,
         /// The roster head the minter held (`refs.head`).
         head: &'a Digest32,
+        /// v63.7.0 (CC 2.6.1.4) — further heads (`refs.further_heads`): the
+        /// grant is read at the roster all of them give together. Where the
+        /// recipient and the minter are seated at no one head
+        /// ([`crate::ask::key_grants::GrantRecipient`] says so). Else empty.
+        further_heads: &'a [Digest32],
         /// The minter's voice-roster head (`refs.also.voice`).
         voice: &'a Digest32,
     },
@@ -2435,7 +2456,12 @@ pub fn key_grant_signed(
                 ));
             }
         }
-        GrantAt::Room { kind, id, head } => {
+        GrantAt::Room {
+            kind,
+            id,
+            head,
+            further_heads,
+        } => {
             let (_, scope, room_member) = kind.parts();
             m.push((t("cohort_scope"), t(scope)));
             m.push((t(room_member), t(id)));
@@ -2443,6 +2469,7 @@ pub fn key_grant_signed(
                 t("refs"),
                 Refs {
                     head: Some(head),
+                    further_heads,
                     cites: &cites,
                     ..Refs::default()
                 }
@@ -2453,6 +2480,7 @@ pub fn key_grant_signed(
             kind,
             id,
             head,
+            further_heads,
             voice,
         } => {
             let (_, scope, room_member) = kind.parts();
@@ -2462,6 +2490,7 @@ pub fn key_grant_signed(
                 t("refs"),
                 Refs {
                     head: Some(head),
+                    further_heads,
                     voice: Some(VoiceRef::plain(set_of(&[**voice]))),
                     cites: &cites,
                     ..Refs::default()
