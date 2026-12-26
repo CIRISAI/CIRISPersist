@@ -575,7 +575,7 @@ async fn postgres_a_none_head_withdrawal_of_a_duty_seat_concludes() {
     fresh_pg::drop_pg(&base, &name).await;
 }
 
-/// A delegation of `moderate` over the room, authored by `by` alone, with or
+/// A delegation of `scope` over the room, authored by `by` alone, with or
 /// without the seat it stands under (`refs.also.under`).
 fn authored(
     by: &Person,
@@ -583,6 +583,7 @@ fn authored(
     room: &str,
     head: &[u8; 32],
     under: Option<&[u8; 32]>,
+    scope: &str,
     at: u64,
 ) -> Draft {
     use ciris_persist::federation::edition2::emit::{draft_row, sorted_map, DELEGATES_TO_FAMILY};
@@ -598,7 +599,7 @@ fn authored(
         (t("dimension"), t("self:delegates_to:v1")),
         (t("asserted_at"), Value::Uint(at)),
         (t("author"), t(&by.pen.iss)),
-        (t("scope"), Value::Array(vec![t("moderate")])),
+        (t("scope"), Value::Array(vec![t(scope)])),
         (t("cohort_scope"), t("community")),
         (t("community_id"), t(room)),
         (t("refs"), sorted_map(refs)),
@@ -625,7 +626,11 @@ async fn run_deputy(dsn: &str) {
         let e = &a.engine;
         let (room_id, head) = room(&[&a, &k, &l], &[0]).await;
         let at = now_ms();
-        let st = sign(&a, &authored(&a, &k, &room_id, &head, Some(&head), at + i)).await;
+        let st = sign(
+            &a,
+            &authored(&a, &k, &room_id, &head, Some(&head), "moderate", at + i),
+        )
+        .await;
         put(e, &st, "the deputy's edge").await;
         must!(!holds(e, &room_id, &k).await, "a deputy holds no seat");
         let v = sign(&k, &further_voice(&st, &k.pen).unwrap()).await;
@@ -661,4 +666,124 @@ async fn postgres_a_deputys_edge_seats_nobody() {
     };
     run_deputy(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
+}
+
+/// What an edge for a duty the room's record declares is, never changes with a
+/// version held later: an edge signed before the version that declares `greet`
+/// is presented the same with it and without it, in both orders of arrival;
+/// one signed over that version is a deputy's edge and no seat act.
+async fn run_declared_later(dsn: &str) {
+    use ciris_persist::ask::produce::{roster_version, RecordChange, RoomVoice, RosterMember};
+    use ciris_persist::ask::seats::presented_over;
+    use ciris_persist::federation::edition2::emit::{draft_row, sorted_map};
+    use ciris_persist::federation::edition2::names::RowId;
+    use ciris_persist::present::k5::seat::{Conf, SeatKind};
+    use ciris_verify_core::cde::{self, Value};
+
+    let (a, k) = (person(dsn).await, person(dsn).await);
+    let (room_id, head) = room(&[&a, &k], &[0]).await;
+    let founding = a
+        .engine
+        .federation_directory()
+        .edition2_voices(&RowId(head))
+        .await
+        .expect("the founding record");
+    let at = now_ms();
+    let id = |st: &[u8]| RowId::of_statement(st).expect("row id");
+    let edge = |head: [u8; 32], n: u64| authored(&a, &k, &room_id, &head, Some(&head), "greet", n);
+    let before = sign(&a, &edge(head, at)).await;
+
+    // The next version, declaring `greet`.
+    let members: Vec<RosterMember> = [&a, &k]
+        .iter()
+        .map(|p| RosterMember {
+            key: p.pen.iss.clone(),
+            joined_at_ms: 1_000,
+            role: None,
+        })
+        .collect();
+    let v2 = roster_version(
+        &a.pen,
+        &RecordChange {
+            head_statement: &founding[0],
+            members: &members,
+            name: None,
+            consensus_protocol: None,
+            asserted_at_ms: at + 1,
+            voice: RoomVoice::Public,
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+            mls: None,
+            past: &[],
+        },
+    )
+    .expect("the next version");
+    let Value::Map(mut m) = cde::decode(&v2.payload).expect("payload") else {
+        panic!("a payload is a map");
+    };
+    let t = |s: &str| Value::Text(s.to_owned());
+    m.push((
+        t("policy"),
+        sorted_map(vec![(t("duties"), Value::Array(vec![t("greet")]))]),
+    ));
+    let v2 = draft_row(
+        &a.pen.kid,
+        &a.pen.iss,
+        &room_id,
+        "scores",
+        "group:roster",
+        &sorted_map(m),
+    )
+    .expect("draft");
+    let v2 = sign(&a, &v2).await;
+    let after = sign(&a, &edge(id(&v2).0, at + 2)).await;
+
+    for later_first in [false, true] {
+        let store = person(dsn).await.engine;
+        for st in [&a.record, &k.record].into_iter().chain(&founding) {
+            put(&store, st, "the room").await;
+        }
+        let dir = store.federation_directory();
+        let shape = |rows: Vec<RowId>, of: RowId| {
+            let dir = dir.clone();
+            async move {
+                let p = presented_over(dir.as_ref(), rows, vec![])
+                    .await
+                    .expect("presented");
+                let r = p.rows().iter().find(|r| r.id == of).expect("the edge");
+                (r.seat.kind, r.seat.conf, r.seat.scope.clone())
+            }
+        };
+        let seat = (SeatKind::Offer, Some(Conf::Seat), Some("greet".to_owned()));
+        if later_first {
+            put(&store, &v2, "the later version").await;
+            put(&store, &before, "the edge").await;
+        } else {
+            put(&store, &before, "the edge").await;
+            must!(
+                shape(vec![id(&before)], id(&before)).await == seat,
+                "the later version is not held"
+            );
+            put(&store, &v2, "the later version").await;
+        }
+        put(&store, &after, "the edge over the later version").await;
+        for rows in [
+            vec![id(&before)],
+            vec![id(&before), id(&v2)],
+            vec![id(&before), id(&v2), id(&after)],
+        ] {
+            let got = shape(rows.clone(), id(&before)).await;
+            must!(got == seat, "later first {later_first}, {rows:?}: {got:?}");
+        }
+        let got = shape(vec![id(&after)], id(&after)).await;
+        must!(
+            got == (SeatKind::Other, None, None),
+            "an edge over the version that declares its duty: {got:?}"
+        );
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_what_an_edge_is_never_changes_with_a_later_version() {
+    run_declared_later("sqlite::memory:").await;
 }

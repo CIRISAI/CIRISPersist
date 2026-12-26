@@ -2119,6 +2119,26 @@ fn takedown_of(notice: &PRow, done: &BTreeMap<RowId, PRow>) -> Option<RowId> {
     .then_some(target)
 }
 
+/// The presented rows in `row`'s own past: those it names, and those they name.
+fn own_past<'d>(
+    row: &PRow,
+    done: &'d BTreeMap<RowId, PRow>,
+) -> impl Iterator<Item = &'d PRow> + use<'d> {
+    let mut seen: BTreeSet<RowId> = BTreeSet::new();
+    let mut todo: Vec<RowId> = row.names.clone();
+    let mut out = Vec::new();
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(r) = done.get(&id) {
+            todo.extend(r.names.iter().copied());
+            out.push(r);
+        }
+    }
+    out.into_iter()
+}
+
 /// A key-lane row: a record, a revocation, an occurrence or its revocation.
 fn is_lane(r: &PRow) -> bool {
     [
@@ -2522,14 +2542,15 @@ fn present_pass(
                     .or_else(|| text_member(&row, "family_id"))
                     .and_then(|g| group_id_bytes(&g))
                     .and_then(|g| resolve(&g));
-                // Every version of the room's record held: a duty one of them
-                // declares is a duty of the room.
+                // The duties the versions of the room's record in the row's OWN
+                // past declare: what a row is never changes with a later one.
                 if row.author.is_some() && !names_of(&row, &["also:under"]).is_empty() {
-                    ctx.room_duties = done
-                        .values()
-                        .filter(|r| fam(r, P_ROSTER) && r.seat.obj == room.map(Obj::Row))
-                        .flat_map(|r| r.seat.duties.iter().cloned())
-                        .collect();
+                    ctx.room_duties = room.map_or_else(Vec::new, |room| {
+                        own_past(&row, &done)
+                            .filter(|r| fam(r, P_ROSTER) && r.seat.obj == Some(Obj::Row(room)))
+                            .flat_map(|r| r.seat.duties.iter().cloned())
+                            .collect()
+                    });
                 }
                 ctx.signer_founds_room = room
                     .and_then(|f| done.get(&f))
