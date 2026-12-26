@@ -1,0 +1,1214 @@
+//! v63.7.0 -- **an agent's durable records and its graph**, the Engine's verbs
+//! over [`crate::ask::agent_records`]. The nodes and edges the agent keeps are
+//! records, and the graph tables show them: the agent reads its graph as
+//! before, in every place it runs in. A record that is no node or edge has a
+//! name of the host's own.
+//!
+//! WHO WRITES. The engine's own key, as the agent it is a key of. An engine
+//! whose key signs as no agent, or as one nobody owns, writes no records; its
+//! graph works as before and says so ([`AgentPut::reason`]).
+//!
+//! THE GRAPH SHOWS THE RECORDS. A node here is one of: written from the
+//! versions of its record (then it follows them), or changed on this node
+//! without a record (then it is left as it is until it is put again). The
+//! host's one-time move of an existing graph is that: put every node it keeps
+//! again.
+
+use super::{BackendDispatch, Engine};
+use crate::ask::agent_keys::{self, ContentKey};
+use crate::ask::agent_record_notes::{NameKey, Note, View};
+use crate::ask::agent_records::{
+    self as records, Hand, NotReady, Record, RecordStore, Says, Standing, Versions,
+};
+use crate::ask::wait_error;
+use crate::federation::edition2::emit::Draft;
+use crate::federation::edition2::ingest::StatementOutcome;
+use crate::federation::edition2::names::RowId;
+use crate::federation::edition2::store::StatementCursor;
+use crate::federation::Error;
+use crate::graph::records::{canonical_edge_uuid, merge, DropEdge, EdgeContent, Item, NodeContent};
+use crate::graph::{EdgeDirection, GraphEdge, GraphNode, GraphScope, GraphService};
+use crate::present::Key;
+use chrono::{DateTime, Utc};
+
+/// One write or one showing at a time: two writers of one record that read the
+/// same versions would each write a version the other does not know.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A key of the agent's whose owner stated its content keys less than this ago
+/// is given the records' keys only by the places that wrote them. After it, by
+/// any: the place that wrote a record can be gone.
+const OTHERS_GIVE_AFTER_MS: u64 = 15 * 60 * 1000;
+
+/// The most pages of statements one sync reads.
+const PAGES: usize = 8;
+/// The most versions one sync looks at for keys they lack.
+const GIVEN_AT_ONCE: u32 = 500;
+
+/// Why a verb over the agent's records or its graph did not do it.
+#[derive(Debug, thiserror::Error)]
+pub enum AgentRecordsError {
+    /// It has changed since the caller read it, here or in another place of the
+    /// agent's: read it and write it again.
+    #[error("agent_record_changed: {0}")]
+    Changed(&'static str),
+    /// This place cannot sign for the agent now, so it writes no record and
+    /// takes none back.
+    #[error("{}: this place writes no records of the agent's now", .0.token())]
+    NotReady(NotReady),
+    /// More than one row carries ([`records::RECORD_BYTES_MAX`]).
+    #[error(
+        "agent_record_too_large: a row carries {} bytes of a record",
+        records::RECORD_BYTES_MAX
+    )]
+    TooLarge,
+    /// A name that begins with `graph/`: those are of nodes and edges.
+    #[error("agent_record_name: `graph/` names are the graph's own")]
+    GraphsOwnName,
+    /// The store of the records, or a wait.
+    #[error(transparent)]
+    Records(Box<Error>),
+    /// The graph.
+    #[error(transparent)]
+    Graph(#[from] crate::graph::Error),
+}
+
+impl From<Error> for AgentRecordsError {
+    fn from(e: Error) -> Self {
+        Self::Records(Box::new(e))
+    }
+}
+
+impl AgentRecordsError {
+    /// Whether reading it and writing it again is what helps.
+    #[must_use]
+    pub fn is_conflict(&self) -> bool {
+        matches!(
+            self,
+            Self::Changed(_) | Self::Graph(crate::graph::Error::Conflict(_))
+        )
+    }
+}
+
+/// What became of a node or an edge the agent put.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AgentPut {
+    /// The graph node's version now; 0 for an edge.
+    pub version: i32,
+    /// Whether a record says so: then it comes to every place the agent runs
+    /// in. Else it is on this node only.
+    pub recorded: bool,
+    /// Why it is not recorded: `not_an_agent`, `agent_without_owner`,
+    /// `key_record_ended` (the engine's key has to renew its record), `waiting`
+    /// (who owns the agent cannot be told yet), `too_large`, `newer_form` (the
+    /// record was written by a later version of this software), or
+    /// `node_forgotten` (an edge of a node the agent has forgotten, which is
+    /// not written at all).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+}
+
+/// What one [`Engine::agent_graph_sync`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct AgentSync {
+    /// Why nothing was read; as [`AgentPut::reason`]. Once it is `None` after
+    /// it was not, the host puts the nodes it keeps again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_ready: Option<&'static str>,
+    /// Nodes and edges written from what came.
+    pub shown: u64,
+    /// Nodes and edges deleted: the agent forgot them, or an end of a key holds
+    /// what it wrote of them no longer good.
+    pub deleted: u64,
+    /// Records written again by this place, whose last version no other place
+    /// would go by ([`Versions::only_here`]).
+    pub taken_over: u64,
+    /// Nodes changed on this node without a record, and left as they are.
+    pub unrecorded: u64,
+    /// Versions this node has no key for yet.
+    pub sealed: u64,
+    /// Keys of records given to the agent's other keys.
+    pub given: u64,
+    /// The agent's keys that count now, this node's among them: one for each
+    /// place it runs in.
+    pub places: u64,
+    /// Those of them the owner states no content keys for: they read nothing
+    /// another place writes.
+    pub keyless: u64,
+    /// Records that could not be dealt with; a full sync tries them again.
+    pub failed: u64,
+    /// More is there to do: call again.
+    pub more: bool,
+}
+
+/// What bringing the graph to one record came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Brought {
+    /// Nothing to do: it is as the record says, or nothing can be told.
+    AsItIs,
+    Written,
+    Deleted,
+    TakenOver,
+    /// Changed on this node without a record.
+    Unrecorded,
+}
+
+macro_rules! on_graph {
+    ($s:expr, $b:ident, $g:ident => $e:expr) => {
+        match &$s.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(arc) => {
+                let $b = arc.as_ref();
+                let $g = &crate::graph::sqlite::SqliteGraphBackend::new(arc.conn_handle());
+                $e
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(arc) => {
+                let $b = arc.as_ref();
+                let $g = $b;
+                $e
+            }
+        }
+    };
+}
+
+fn graphs_own(name: &str) -> Result<(), AgentRecordsError> {
+    if name.starts_with("graph/") {
+        return Err(AgentRecordsError::GraphsOwnName);
+    }
+    Ok(())
+}
+
+// --------------------------------------------------------------- the records
+
+/// The keys the records' keys are given to.
+struct Recipients {
+    /// The agent's live keys, but for those in `keyless`.
+    all: Vec<ContentKey>,
+    /// How many have no content keys stated.
+    keyless: usize,
+    /// Those stated a while ago ([`OTHERS_GIVE_AFTER_MS`]).
+    settled: Vec<ContentKey>,
+}
+
+/// A record as this place has it.
+struct Looked {
+    key: NameKey,
+    /// What the graph shows of it; for another record, and for a node or edge
+    /// that is forgotten, what this place went by when it last looked at it.
+    view: Option<View>,
+    versions: Versions,
+}
+
+impl Looked {
+    /// Whether this place goes by what the record says now.
+    fn is_current(&self) -> bool {
+        let shown = self.view.as_ref().map(|v| &v.shown);
+        shown == Some(&self.versions.gone_by())
+    }
+
+    /// Whether the graph's node, where there is one, is as the record had it.
+    fn is_followed_by(&self, node: Option<&GraphNode>) -> bool {
+        match (node, &self.view) {
+            (Some(n), Some(v)) => v.graph_version == n.version,
+            (Some(_), None) => false,
+            (None, _) => true,
+        }
+    }
+
+    /// Whether the graph's node has to change for what the record says now.
+    fn is_ahead_of(&self, node: Option<&GraphNode>) -> bool {
+        match (self.versions.standing, node) {
+            (Standing::Unknown, _) => false,
+            (Standing::Counts, None) => true,
+            (Standing::Counts, _) => self.is_followed_by(node) && !self.is_current(),
+            (Standing::Forgotten | Standing::Void, None) => false,
+            // Whatever was done to it here since the record said so. One this
+            // place never had a record of goes too, unless it was written later.
+            (Standing::Forgotten, Some(n)) => {
+                let had_it = self.view.is_some() && !self.is_current();
+                let written = n.updated_at.timestamp_millis();
+                had_it || Some(written) <= self.versions.forgotten_at_ms()
+            }
+            // Only as the record had it.
+            (Standing::Void, _) => self.view.is_some() && self.is_followed_by(node),
+        }
+    }
+}
+
+/// What this node knows of the record `name` of the agent the engine is a key
+/// of, whether or not it can sign for it now.
+async fn known<S: RecordStore>(engine: &Engine, store: &S, name: &str) -> Result<Versions, Error> {
+    let Some(pen) = engine.own_pen_if_composite("agent_records").await? else {
+        return Ok(Versions::default());
+    };
+    let key = records::name_key(store, &records::name_digest(&pen.iss, name)).await?;
+    let view = store.agent_record_view(&pen.iss, &key).await?;
+    let shown: &[RowId] = view.as_ref().map_or(&[], |v| &v.shown);
+    records::read(store, &pen.iss, &key, shown).await
+}
+
+/// The agent's records on one store, and who writes them here.
+struct Records<'a, S> {
+    engine: &'a Engine,
+    store: &'a S,
+    hand: Hand,
+    now_ms: u64,
+}
+
+impl<'a, S: RecordStore> Records<'a, S> {
+    /// # Errors
+    /// A wait where it cannot be told yet who the engine writes as; read
+    /// failures.
+    async fn open(engine: &'a Engine, store: &'a S) -> Result<Result<Self, NotReady>, Error> {
+        let Some(pen) = engine.own_pen_if_composite("agent_records").await? else {
+            return Ok(Err(NotReady::NotAnAgent));
+        };
+        let now = crate::host::clock::now().timestamp_millis();
+        let now_ms = u64::try_from(now).unwrap_or(0);
+        Ok(Hand::of(store, pen, now_ms).await?.map(|hand| Self {
+            engine,
+            store,
+            hand,
+            now_ms,
+        }))
+    }
+
+    /// [`Self::open`], or the word for why not; that it cannot be told yet is
+    /// one of them.
+    async fn ready(engine: &'a Engine, store: &'a S) -> Result<Result<Self, &'static str>, Error> {
+        match Self::open(engine, store).await {
+            Ok(r) => Ok(r.map_err(NotReady::token)),
+            Err(e) if e.is_wait() => Ok(Err("waiting")),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// # Errors
+    /// Where a record `name` is held here and this node cannot sign for the
+    /// agent now: deleting it here alone would let it come back.
+    async fn refuse_to_forget(
+        engine: &Engine,
+        store: &S,
+        name: &str,
+        why: NotReady,
+    ) -> Result<(), AgentRecordsError> {
+        if known(engine, store, name).await?.is_to_forget() {
+            return Err(AgentRecordsError::NotReady(why));
+        }
+        Ok(())
+    }
+
+    fn agent(&self) -> &Key {
+        self.hand.agent()
+    }
+
+    async fn look(&self, name: &str) -> Result<Looked, Error> {
+        let digest = records::name_digest(self.agent(), name);
+        self.look_at(records::name_key(self.store, &digest).await?)
+            .await
+    }
+
+    async fn look_at(&self, key: NameKey) -> Result<Looked, Error> {
+        let view = self.store.agent_record_view(self.agent(), &key).await?;
+        let shown: &[RowId] = view.as_ref().map_or(&[], |v| &v.shown);
+        let mut versions = records::read(self.store, self.agent(), &key, shown).await?;
+        self.hand.note_what_stays(self.store, &mut versions).await?;
+        Ok(Looked {
+            key,
+            view,
+            versions,
+        })
+    }
+
+    async fn set_view(&self, key: &NameKey, view: Option<View>) -> Result<(), Error> {
+        self.store
+            .set_agent_record_view(self.agent(), key, view.as_ref())
+            .await
+    }
+
+    async fn sign_and_put(&self, draft: &Draft) -> Result<RowId, Error> {
+        let failed = |e: &dyn std::fmt::Display| Error::Backend(format!("agent_records: {e}"));
+        let statement = self
+            .engine
+            .sign_draft(draft)
+            .await
+            .map_err(|e| failed(&e))?;
+        match self.engine.put_edition2_statement(&statement, None).await? {
+            StatementOutcome::Row { row_id, .. } => Ok(row_id),
+            other => Err(failed(&format_args!("a row does not stand: {other:?}"))),
+        }
+    }
+
+    async fn recipients(&self) -> Result<Recipients, Error> {
+        let keys = agent_keys::content_keys_of_agent(self.store, self.agent(), self.now_ms)
+            .await
+            .map_err(|e| wait_error::federation_error(e, "ask:agent_records", "content keys"))?;
+        let settled =
+            |k: &&ContentKey| self.now_ms.saturating_sub(k.stated_at_ms) > OTHERS_GIVE_AFTER_MS;
+        Ok(Recipients {
+            settled: keys.keys.iter().filter(settled).cloned().collect(),
+            keyless: keys.keyless.len(),
+            all: keys.keys,
+        })
+    }
+
+    /// Give the key of the version `note` to the agent's other keys that lack
+    /// it. How many were given it.
+    async fn give(&self, note: &Note, to: &Recipients) -> Result<u64, Error> {
+        let keys = if note.signer == self.hand.key {
+            &to.all
+        } else {
+            &to.settled
+        };
+        let owed = self.hand.grants_owed(self.store, note, keys, self.now_ms);
+        let Some(owed) = owed.await? else {
+            return Ok(0);
+        };
+        for grant in &owed {
+            self.sign_and_put(grant).await?;
+        }
+        let set = records::digest_of_keys(keys);
+        self.store.agent_record_granted(&note.row, &set).await?;
+        Ok(owed.len() as u64)
+    }
+
+    /// The next version of the record `at`. `None` for more than one row
+    /// carries.
+    async fn write(&self, says: &Says, at: &Looked) -> Result<Option<RowId>, Error> {
+        let Some(next) = self.hand.version(says, &at.versions.seen, self.now_ms)? else {
+            return Ok(None);
+        };
+        records::keep_key(self.store, &next.address, &next.dek).await?;
+        let row = self.sign_and_put(&next.draft).await?;
+        let note = Note {
+            row,
+            name_key: at.key,
+            name: match says {
+                Says::Is(r) => Some(r.name.clone()),
+                Says::Forgotten(_) => None,
+            },
+            signer: self.hand.key.clone(),
+            seen: next.seen,
+        };
+        self.store.agent_record_note(self.agent(), &note).await?;
+        // The version stands. A grant that fails is given by the next sync.
+        let given = async { self.give(&note, &self.recipients().await?).await };
+        if let Err(e) = given.await {
+            tracing::warn!(error = %e, "a record's key is not given yet");
+        }
+        Ok(Some(row))
+    }
+
+    /// Withdraw the held versions `rows`; how many.
+    async fn withdraw(&self, rows: &[RowId]) -> Result<u64, Error> {
+        let mut n = 0;
+        for row in rows {
+            let it = self.hand.withdrawal(self.store, row, self.now_ms);
+            if let Some(w) = it.await? {
+                self.sign_and_put(&w).await?;
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    /// **Forget the record `name`**, which is `at`: say so, where it is not said
+    /// yet, and withdraw every version held. In that order: what goes is then
+    /// known to be forgotten wherever it goes. Whether it was said, and how
+    /// many versions were withdrawn.
+    async fn forget(&self, name: &str, at: &Looked) -> Result<(bool, u64), AgentRecordsError> {
+        let says = at.versions.is_to_forget();
+        if says {
+            let of = records::name_digest(self.agent(), name);
+            let row = self.write(&Says::Forgotten(of), at).await?;
+            row.ok_or(AgentRecordsError::TooLarge)?;
+        }
+        Ok((says, self.withdraw(&at.versions.held()).await?))
+    }
+
+    /// Clear what was replaced a while ago ([`Versions::to_clear`]), and what
+    /// is left here of it.
+    async fn clear(&self, at: &Looked) -> Result<(), Error> {
+        let due = at.versions.to_clear(&self.hand.key, self.now_ms);
+        if due.is_empty() {
+            return Ok(());
+        }
+        self.withdraw(&due).await?;
+        records::settle(self.store, &self.look_at(at.key).await?.versions, false).await
+    }
+
+    /// What the rows that came since the last time changed; everything with
+    /// `full`, or where nothing was read before. The second is where the next
+    /// time goes on, to keep once the changes are dealt with; the third,
+    /// whether more is there to read.
+    async fn changes(
+        &self,
+        full: bool,
+    ) -> Result<(records::Changes, StatementCursor, bool), Error> {
+        let mut changes = records::Changes::default();
+        let kept = self.store.agent_record_feed(self.agent()).await?;
+        let mut at = match kept {
+            Some(at) if S::LATE_US == 0 => at,
+            Some(at) => StatementCursor {
+                admitted_us: at.admitted_us.saturating_sub(S::LATE_US),
+                statement_id: [0; 32],
+            },
+            None => StatementCursor {
+                admitted_us: i64::try_from(self.now_ms).unwrap_or(0) * 1000,
+                statement_id: [0; 32],
+            },
+        };
+        let whose = agent_keys::decided_by(self.store, self.agent())
+            .await
+            .map_err(|e| wait_error::federation_error(e.into(), "ask:agent_records", "its keys"))?;
+        let mut more = false;
+        for _ in 0..PAGES {
+            let (page, end, full_page) = records::next_page(self.store, &at).await?;
+            records::changes_in(self.store, self.agent(), &whose, &page, &mut changes).await?;
+            at = end;
+            more = full_page;
+            if !more {
+                break;
+            }
+        }
+        if full || kept.is_none() || changes.standing {
+            records::all_records(self.store, self.agent(), &mut changes).await?;
+        }
+        Ok((changes, at, more))
+    }
+
+    /// Give the agent's other keys what they lack, at most [`GIVEN_AT_ONCE`]
+    /// versions; how many keys were given, and whether more may be owed.
+    async fn give_owed(&self, to: &Recipients) -> Result<(u64, bool), Error> {
+        let own = records::digest_of_keys(&to.all);
+        let others = records::digest_of_keys(&to.settled);
+        let owed = self
+            .store
+            .agent_records_to_grant(self.agent(), &self.hand.key, &own, &others, GIVEN_AT_ONCE)
+            .await?;
+        let mut given = 0;
+        for note in &owed {
+            let _one = ONE_AT_A_TIME.lock().await;
+            given += self.give(note, to).await?;
+        }
+        Ok((given, owed.len() as u64 >= u64::from(GIVEN_AT_ONCE)))
+    }
+}
+
+// ----------------------------------------------------------------- the graph
+
+/// The versions that count, each read as `T`; `None` where one is of a form
+/// this software does not know.
+fn contents<T>(versions: &Versions, decode: impl Fn(&[u8]) -> Option<T>) -> Option<Vec<T>> {
+    versions.heads.iter().map(|v| decode(&v.content)).collect()
+}
+
+/// Write the node on this node only, as `cirisgraph_upsert_node` does.
+async fn put_here<G: GraphService>(
+    graph: &G,
+    mut node: GraphNode,
+    expected_version: i32,
+    why: &'static str,
+) -> Result<AgentPut, crate::graph::Error> {
+    let version = expected_version + 1;
+    node.version = version;
+    graph.upsert_node(node, expected_version, false).await?;
+    Ok(AgentPut {
+        version,
+        recorded: false,
+        reason: Some(why),
+    })
+}
+
+/// The agent's records and its graph on one store.
+struct Place<'a, S, G> {
+    records: Records<'a, S>,
+    graph: &'a G,
+    /// Every record is looked at, not only what changed.
+    full: bool,
+}
+
+impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
+    /// Whether this place writes again what no other place would go by: the one
+    /// with the agent's first key, at once; another when it looks at
+    /// everything, in case that one is gone.
+    fn takes_over(&self, versions: &Versions) -> bool {
+        !versions.only_here.is_empty() && (self.full || self.records.hand.is_first())
+    }
+
+    /// Withdraw what is left over of the record `at`, wherever it stands.
+    async fn withdraw_left_over(&self, at: &Looked) -> Result<(), Error> {
+        let rows = at.versions.left_over(self.full);
+        self.records.withdraw(&rows).await.map(|_| ())
+    }
+
+    /// The record `at` is forgotten, and nothing here shows it: this place goes
+    /// by that from now on. It says so again where that is its to do; whether
+    /// it did.
+    async fn go_by_forgetting(&self, at: &Looked) -> Result<bool, AgentRecordsError> {
+        let mut shown = at.versions.gone_by();
+        let again = at
+            .versions
+            .forgetting()
+            .filter(|_| self.takes_over(&at.versions));
+        if let Some(says) = &again {
+            let row = self.records.write(says, at).await?;
+            shown = vec![row.ok_or(AgentRecordsError::TooLarge)?];
+        }
+        if again.is_some() || !at.is_current() {
+            let view = View {
+                shown,
+                graph_version: 0,
+            };
+            self.records.set_view(&at.key, Some(view)).await?;
+        }
+        Ok(again.is_some())
+    }
+
+    /// The record `at` says nothing of what the graph had by it, and the graph
+    /// has it no more: what is left here of the record goes too.
+    async fn let_go(&self, at: &Looked) -> Result<bool, AgentRecordsError> {
+        let again = if at.versions.standing == Standing::Forgotten {
+            self.go_by_forgetting(at).await?
+        } else {
+            if at.view.is_some() {
+                self.records.set_view(&at.key, None).await?;
+            }
+            false
+        };
+        records::settle(self.records.store, &at.versions, true).await?;
+        Ok(again)
+    }
+
+    /// Write the graph's node from `content`, which the versions `from` say.
+    /// The node's version.
+    async fn show_node(
+        &self,
+        at: (GraphScope, &str),
+        content: &NodeContent,
+        from: Vec<RowId>,
+        key: &NameKey,
+        before: Option<&GraphNode>,
+    ) -> Result<i32, AgentRecordsError> {
+        let had = before.map_or(0, |n| n.version);
+        let version = had + 1;
+        let node = content.node(at.0, at.1, version)?;
+        self.graph.upsert_node(node, had, true).await?;
+        let view = View {
+            shown: from,
+            graph_version: version,
+        };
+        self.records.set_view(key, Some(view)).await?;
+        Ok(version)
+    }
+
+    /// Delete the graph's node, with its edges. The edges' own records are
+    /// looked at again.
+    async fn delete_node(&self, scope: GraphScope, id: &str) -> Result<bool, AgentRecordsError> {
+        let edges = self
+            .graph
+            .get_edges_for_node(id, scope, EdgeDirection::Both, None)
+            .await?;
+        let there = self.graph.delete_node(id, scope, true).await?;
+        for e in edges {
+            let id = canonical_edge_uuid(&e.edge_id);
+            let name = Item::Edge(scope, id.clone()).name();
+            let mut at = self.records.look(&name).await?;
+            if at.view.take().is_some() {
+                self.records.set_view(&at.key, None).await?;
+            }
+            self.bring_edge(scope, &id, &name, at).await?;
+        }
+        Ok(there)
+    }
+
+    /// **Bring the graph's node to what its record says.**
+    async fn bring_node(
+        &self,
+        scope: GraphScope,
+        id: &str,
+        name: &str,
+        at: Looked,
+    ) -> Result<Brought, AgentRecordsError> {
+        let node = self.graph.get_node(id, scope).await?;
+        self.withdraw_left_over(&at).await?;
+        let ahead = at.is_ahead_of(node.as_ref());
+        match at.versions.standing {
+            Standing::Unknown => {
+                let nothing = at.view.is_none();
+                records::settle(self.records.store, &at.versions, nothing).await?;
+                return Ok(Brought::AsItIs);
+            }
+            Standing::Forgotten | Standing::Void => {
+                let deleted = ahead && self.delete_node(scope, id).await?;
+                let again = self.let_go(&at).await?;
+                return Ok(match (deleted, again) {
+                    (true, _) => Brought::Deleted,
+                    (false, true) => Brought::TakenOver,
+                    (false, false) => Brought::AsItIs,
+                });
+            }
+            Standing::Counts => {}
+        }
+        records::settle(self.records.store, &at.versions, false).await?;
+        if !at.is_followed_by(node.as_ref()) {
+            return Ok(Brought::Unrecorded);
+        }
+        let take = self.takes_over(&at.versions);
+        if !ahead && !take {
+            return Ok(Brought::AsItIs);
+        }
+        let said = contents(&at.versions, NodeContent::decode);
+        let Some(content) = said.and_then(|c| merge(&c)) else {
+            return Ok(Brought::AsItIs);
+        };
+        let mut from = at.versions.head_ids();
+        if take {
+            from = vec![self.write_version(name, content.encode()?, &at).await?];
+        }
+        match (&at.view, ahead) {
+            // The same node, by another version.
+            (Some(v), false) => {
+                let view = View {
+                    shown: from,
+                    graph_version: v.graph_version,
+                };
+                self.records.set_view(&at.key, Some(view)).await?;
+            }
+            _ => {
+                self.show_node((scope, id), &content, from, &at.key, node.as_ref())
+                    .await?;
+            }
+        }
+        Ok(if take {
+            Brought::TakenOver
+        } else {
+            Brought::Written
+        })
+    }
+
+    /// The next version of the record `at`, with this content.
+    async fn write_version(
+        &self,
+        name: &str,
+        content: Vec<u8>,
+        at: &Looked,
+    ) -> Result<RowId, AgentRecordsError> {
+        let record = Record {
+            name: name.to_owned(),
+            content,
+        };
+        let row = self.records.write(&Says::Is(record), at).await?;
+        row.ok_or(AgentRecordsError::TooLarge)
+    }
+
+    /// Whether the agent forgot the node, and has not written it again.
+    async fn node_forgotten(&self, scope: GraphScope, id: &str) -> Result<bool, AgentRecordsError> {
+        let name = Item::Node(scope, id.to_owned()).name();
+        let node = self.records.look(&name).await?;
+        Ok(node.versions.standing == Standing::Forgotten
+            && self.graph.get_node(id, scope).await?.is_none())
+    }
+
+    /// **Bring the graph's edge to what its record says.** An edge of a node
+    /// the agent forgot is forgotten with it, wherever it was written. The
+    /// node's record says so; the edge's versions are only withdrawn.
+    async fn bring_edge(
+        &self,
+        scope: GraphScope,
+        id: &str,
+        name: &str,
+        at: Looked,
+    ) -> Result<Brought, AgentRecordsError> {
+        self.withdraw_left_over(&at).await?;
+        let deleted = if at.view.is_some() {
+            Brought::Deleted
+        } else {
+            Brought::AsItIs
+        };
+        match at.versions.standing {
+            Standing::Unknown if !at.versions.waiting.is_empty() => {
+                return Ok(Brought::AsItIs);
+            }
+            // The agent has withdrawn it. An edge never changes, so that was
+            // for its node; where another version is still to come after all,
+            // that one shows it again.
+            Standing::Unknown | Standing::Forgotten | Standing::Void => {
+                self.graph.drop_edge(id).await?;
+                self.let_go(&at).await?;
+                return Ok(deleted);
+            }
+            Standing::Counts => {}
+        }
+        records::settle(self.records.store, &at.versions, false).await?;
+        let (current, take) = (at.is_current(), self.takes_over(&at.versions));
+        if current && !take {
+            return Ok(Brought::AsItIs);
+        }
+        let said = contents(&at.versions, EdgeContent::decode);
+        let Some(edge) = said.and_then(EdgeContent::latest) else {
+            return Ok(Brought::AsItIs);
+        };
+        for end in [&edge.from, &edge.to] {
+            if self.node_forgotten(scope, end).await? {
+                self.records.withdraw(&at.versions.held()).await?;
+                self.graph.drop_edge(id).await?;
+                self.let_go(&self.records.look(name).await?).await?;
+                return Ok(Brought::Deleted);
+            }
+        }
+        let mut shown = at.versions.head_ids();
+        if take {
+            shown = vec![self.write_version(name, edge.encode()?, &at).await?];
+        }
+        if !current {
+            self.graph.drop_edge(id).await?;
+            self.graph.upsert_edge(edge.edge(scope, id)?, true).await?;
+        }
+        let view = View {
+            shown,
+            graph_version: 0,
+        };
+        self.records.set_view(&at.key, Some(view)).await?;
+        Ok(if take {
+            Brought::TakenOver
+        } else {
+            Brought::Written
+        })
+    }
+
+    /// A record the graph shows nothing of: one of the host's own, or one the
+    /// agent forgot before this place had it. What this place goes by is noted.
+    async fn bring_other(
+        &self,
+        name: Option<&str>,
+        at: Looked,
+    ) -> Result<Brought, AgentRecordsError> {
+        self.withdraw_left_over(&at).await?;
+        if at.versions.standing != Standing::Counts {
+            // What is still to come is waited for.
+            let waits = at.versions.standing == Standing::Unknown && at.view.is_some();
+            let again = !waits && self.let_go(&at).await?;
+            return Ok(if again {
+                Brought::TakenOver
+            } else {
+                Brought::AsItIs
+            });
+        }
+        records::settle(self.records.store, &at.versions, false).await?;
+        let mut shown = at.versions.head_ids();
+        // Of several only the host can say what they come to.
+        let only = match &at.versions.heads[..] {
+            [only] if self.takes_over(&at.versions) => name.map(|n| (n, only.content.clone())),
+            _ => None,
+        };
+        let take = only.is_some();
+        if let Some((name, content)) = only {
+            shown = vec![self.write_version(name, content, &at).await?];
+        }
+        if take || !at.is_current() {
+            let view = View {
+                shown,
+                graph_version: 0,
+            };
+            self.records.set_view(&at.key, Some(view)).await?;
+        }
+        Ok(if take {
+            Brought::TakenOver
+        } else {
+            Brought::AsItIs
+        })
+    }
+
+    /// Bring what the record found by `key` is about to what it says.
+    async fn bring(&self, key: NameKey) -> Result<Brought, AgentRecordsError> {
+        let at = self.records.look_at(key).await?;
+        if self.full {
+            self.records.clear(&at).await?;
+        }
+        let name = at.versions.name.clone();
+        match name.as_deref().map(|n| (n, Item::of_name(n))) {
+            Some((n, Some(Item::Node(scope, id)))) => self.bring_node(scope, &id, n, at).await,
+            Some((n, Some(Item::Edge(scope, id)))) => self.bring_edge(scope, &id, n, at).await,
+            _ => self.bring_other(name.as_deref(), at).await,
+        }
+    }
+
+    async fn put_node(
+        &self,
+        given: GraphNode,
+        expected_version: i32,
+    ) -> Result<AgentPut, AgentRecordsError> {
+        let (scope, id) = (given.scope, given.node_id.clone());
+        let name = Item::Node(scope, id.clone()).name();
+        let node = self.graph.get_node(&id, scope).await?;
+        if node.as_ref().map_or(0, |n| n.version) != expected_version {
+            return Err(AgentRecordsError::Changed("the node, since it was read"));
+        }
+        let at = self.records.look(&name).await?;
+        if at.is_ahead_of(node.as_ref()) {
+            self.bring_node(scope, &id, &name, at).await?;
+            return Err(AgentRecordsError::Changed(
+                "the node, in another place of the agent's",
+            ));
+        }
+        let Some(said) = contents(&at.versions, NodeContent::decode) else {
+            return Ok(put_here(self.graph, given, expected_version, "newer_form").await?);
+        };
+        let now = i64::try_from(self.records.now_ms).unwrap_or(i64::MAX);
+        let now = DateTime::from_timestamp_millis(now).unwrap_or(DateTime::<Utc>::MAX_UTC);
+        // What the node given is an edit of: what the record says, where the
+        // graph's node is that, else the graph's node.
+        let mut next = NodeContent::of(&given, now)?;
+        let said = merge(&said);
+        match (&said, &node) {
+            (Some(before), Some(n)) if at.is_followed_by(Some(n)) => {
+                next = next.edited_from(before);
+            }
+            (_, Some(n)) => next = next.edited_from(&NodeContent::of(n, now)?),
+            _ => {}
+        }
+        if let Some(other) = said.as_ref().filter(|_| !at.is_followed_by(node.as_ref())) {
+            next = next.beside(other);
+        }
+        let recorded = |version| AgentPut {
+            version,
+            recorded: true,
+            reason: None,
+        };
+        let heads = at.versions.head_ids();
+        let to = (scope, id.as_str());
+        let settled = heads.len() == 1 && at.versions.only_here.is_empty();
+        if settled && said.as_ref() == Some(&next) {
+            // Nothing the record does not say already.
+            let version = match &node {
+                Some(n) if at.is_followed_by(Some(n)) => n.version,
+                _ => {
+                    self.show_node(to, &next, heads, &at.key, node.as_ref())
+                        .await?
+                }
+            };
+            return Ok(recorded(version));
+        }
+        let record = Record {
+            name: name.clone(),
+            content: next.encode()?,
+        };
+        let Some(row) = self.records.write(&Says::Is(record), &at).await? else {
+            return Ok(put_here(self.graph, given, expected_version, "too_large").await?);
+        };
+        let version = self
+            .show_node(to, &next, vec![row], &at.key, node.as_ref())
+            .await?;
+        self.records.clear(&at).await?;
+        Ok(recorded(version))
+    }
+
+    async fn put_edge(&self, given: GraphEdge) -> Result<AgentPut, AgentRecordsError> {
+        let answer = |recorded, reason| AgentPut {
+            version: 0,
+            recorded,
+            reason,
+        };
+        let (scope, id) = (given.scope, given.edge_id.clone());
+        let name = Item::Edge(scope, id.clone()).name();
+        for end in [&given.source_node_id, &given.target_node_id] {
+            if self.node_forgotten(scope, end).await? {
+                return Ok(answer(false, Some("node_forgotten")));
+            }
+        }
+        let at = self.records.look(&name).await?;
+        if at.versions.standing == Standing::Counts {
+            // It has a record, and an edge never changes.
+            self.bring_edge(scope, &id, &name, at).await?;
+            return Ok(answer(true, None));
+        }
+        let record = Record {
+            name,
+            content: EdgeContent::of(&given).encode()?,
+        };
+        // The graph refuses an edge it cannot hold before a record is made.
+        self.graph.drop_edge(&id).await?;
+        self.graph.upsert_edge(given, false).await?;
+        let Some(row) = self.records.write(&Says::Is(record), &at).await? else {
+            return Ok(answer(false, Some("too_large")));
+        };
+        let view = View {
+            shown: vec![row],
+            graph_version: 0,
+        };
+        self.records.set_view(&at.key, Some(view)).await?;
+        Ok(answer(true, None))
+    }
+
+    /// Write a record that is no node or edge, over exactly the versions
+    /// `expect`.
+    async fn put_other(
+        &self,
+        name: &str,
+        content: &[u8],
+        expect: &[RowId],
+    ) -> Result<RowId, AgentRecordsError> {
+        let at = self.records.look(name).await?;
+        let mut expect = expect.to_vec();
+        expect.sort_unstable();
+        if at.versions.head_ids() != expect {
+            return Err(AgentRecordsError::Changed("the record, since it was read"));
+        }
+        let row = self.write_version(name, content.to_vec(), &at).await?;
+        let view = View {
+            shown: vec![row],
+            graph_version: 0,
+        };
+        self.records.set_view(&at.key, Some(view)).await?;
+        self.records.clear(&at).await?;
+        Ok(row)
+    }
+
+    /// Forget a record that is no node or edge. Whether there was anything.
+    async fn forget_other(&self, name: &str) -> Result<bool, AgentRecordsError> {
+        let at = self.records.look(name).await?;
+        let (said, withdrawn) = self.records.forget(name, &at).await?;
+        self.let_go(&self.records.look(name).await?).await?;
+        Ok(said || withdrawn > 0)
+    }
+
+    /// The node's record says that it is forgotten, for its edges too: theirs
+    /// are only withdrawn.
+    async fn forget_node(&self, scope: GraphScope, id: &str) -> Result<bool, AgentRecordsError> {
+        let edges = self
+            .graph
+            .get_edges_for_node(id, scope, EdgeDirection::Both, None)
+            .await?;
+        let of_edges: Vec<String> = edges
+            .into_iter()
+            .map(|e| Item::edge(scope, &e.edge_id).name())
+            .collect();
+        let mut with_it: Vec<RowId> = Vec::new();
+        for name in &of_edges {
+            with_it.extend(self.records.look(name).await?.versions.held());
+        }
+        let name = Item::Node(scope, id.to_owned()).name();
+        let at = self.records.look(&name).await?;
+        let (mut said, mut withdrawn) = self.records.forget(&name, &at).await?;
+        if !with_it.is_empty() {
+            if !said && at.versions.standing != Standing::Forgotten {
+                // The node never was a record, and other places have its edges.
+                let of = records::name_digest(self.records.agent(), &name);
+                self.records.write(&Says::Forgotten(of), &at).await?;
+                said = true;
+            }
+            withdrawn += self.records.withdraw(&with_it).await?;
+        }
+        let there = self.graph.delete_node(id, scope, true).await?;
+        for name in of_edges.iter().chain([&name]) {
+            let at = self.records.look(name).await?;
+            self.let_go(&at).await?;
+        }
+        Ok(there || said || withdrawn > 0)
+    }
+
+    async fn sync(&self) -> Result<AgentSync, AgentRecordsError> {
+        let (changes, at, mut more) = self.records.changes(self.full).await?;
+        let mut out = AgentSync {
+            sealed: changes.sealed,
+            ..AgentSync::default()
+        };
+        // Nodes before edges: an edge asks after its nodes.
+        let is_edge = |(_, name): &(&NameKey, &Option<String>)| {
+            let item = name.as_deref().and_then(Item::of_name);
+            matches!(item, Some(Item::Edge(..)))
+        };
+        let (edges, rest): (Vec<_>, Vec<_>) = changes.records.iter().partition(is_edge);
+        for (key, _) in rest.into_iter().chain(edges) {
+            let _one = ONE_AT_A_TIME.lock().await;
+            match self.bring(*key).await {
+                Ok(Brought::AsItIs) => {}
+                Ok(Brought::Written) => out.shown += 1,
+                Ok(Brought::Deleted) => out.deleted += 1,
+                Ok(Brought::TakenOver) => out.taken_over += 1,
+                Ok(Brought::Unrecorded) => out.unrecorded += 1,
+                Err(e) => {
+                    tracing::warn!(error = %e, "a record of the agent's is not shown");
+                    out.failed += 1;
+                }
+            }
+        }
+        let (store, agent) = (self.records.store, self.records.agent());
+        store.set_agent_record_feed(agent, &at).await?;
+        let to = self.records.recipients().await?;
+        out.places = (to.all.len() + to.keyless) as u64;
+        out.keyless = to.keyless as u64;
+        let (given, owed) = self.records.give_owed(&to).await?;
+        out.given = given;
+        more |= owed;
+        out.more = more;
+        Ok(out)
+    }
+}
+
+// ----------------------------------------------------------------- the verbs
+
+impl Engine {
+    /// **Put a node the agent keeps** into its graph, and into its records: it
+    /// comes to every place the agent runs in. As `cirisgraph_upsert_node` with
+    /// its `expected_version`: the version the caller read, 0 for a new node.
+    /// An attribute that is missing is taken away.
+    ///
+    /// Where no record can be made the node is written on this node only, and
+    /// [`AgentPut::reason`] says why.
+    ///
+    /// # Errors
+    /// `Conflict` where the node has changed since it was read, here or in
+    /// another place (the graph then has the change): read it and put it again.
+    pub async fn agent_graph_put_node(
+        &self,
+        node: GraphNode,
+        expected_version: i32,
+    ) -> Result<AgentPut, AgentRecordsError> {
+        let _one = ONE_AT_A_TIME.lock().await;
+        on_graph!(self, store, graph => match Records::ready(self, store).await? {
+            Ok(records) => {
+                let place = Place { records, graph, full: false };
+                Box::pin(place.put_node(node, expected_version)).await
+            }
+            Err(why) => Ok(put_here(graph, node, expected_version, why).await?),
+        })
+    }
+
+    /// **Put an edge between nodes the agent keeps**, into its graph and its
+    /// records. An edge that has a record never changes: it stays as it is.
+    ///
+    /// Its id becomes a UUID, the same in every place and in either kind of
+    /// store: one that is none already is mapped to one, as
+    /// `run_legacy_graph_migration` does. An edge the graph has by the id given
+    /// is moved to that.
+    ///
+    /// # Errors
+    /// As the graph's own `upsert_edge`; a failure to write the record.
+    pub async fn agent_graph_put_edge(
+        &self,
+        mut edge: GraphEdge,
+    ) -> Result<AgentPut, AgentRecordsError> {
+        let id = canonical_edge_uuid(&edge.edge_id);
+        let given = std::mem::replace(&mut edge.edge_id, id.clone());
+        let _one = ONE_AT_A_TIME.lock().await;
+        on_graph!(self, store, graph => {
+            let put = match Records::ready(self, store).await? {
+                Ok(records) => {
+                    let place = Place { records, graph, full: false };
+                    Box::pin(place.put_edge(edge)).await?
+                }
+                Err(why) => {
+                    graph.upsert_edge(edge, false).await?;
+                    AgentPut { version: 0, recorded: false, reason: Some(why) }
+                }
+            };
+            if given != id {
+                graph.drop_edge(&given).await?;
+            }
+            Ok(put)
+        })
+    }
+
+    /// **Forget a node**, its edges and every version of their records: the
+    /// content goes from every place the agent runs in, with whatever was
+    /// written of the node without knowing. Whether there was anything. A node
+    /// another place wrote and this one has not heard of is not forgotten by
+    /// it.
+    ///
+    /// # Errors
+    /// A failure to withdraw or to delete, and `InvalidArgument` where the node
+    /// has a record and this place cannot sign for the agent now: then it is
+    /// not all gone, and the caller asks again.
+    pub async fn agent_graph_forget_node(
+        &self,
+        node_id: &str,
+        scope: GraphScope,
+    ) -> Result<bool, AgentRecordsError> {
+        let _one = ONE_AT_A_TIME.lock().await;
+        on_graph!(self, store, graph => match Records::open(self, store).await? {
+            Ok(records) => {
+                let place = Place { records, graph, full: false };
+                Box::pin(place.forget_node(scope, node_id)).await
+            }
+            Err(why) => {
+                let name = Item::Node(scope, node_id.to_owned()).name();
+                Records::refuse_to_forget(self, store, &name, why).await?;
+                Ok(graph.delete_node(node_id, scope, true).await?)
+            }
+        })
+    }
+
+    /// **Bring the agent's graph on this node to its records**: what other
+    /// places wrote and forgot since the last call, and the keys of records
+    /// other places lack. The host calls it when rows came in, or every few
+    /// seconds, and again at once while [`AgentSync::more`] says so. With
+    /// `full` it looks at every record: when the host starts, and some time
+    /// after a call that had [`AgentSync::failed`].
+    ///
+    /// # Errors
+    /// Read and write failures. Nothing is lost by one: the next call reads
+    /// from the same place.
+    pub async fn agent_graph_sync(&self, full: bool) -> Result<AgentSync, AgentRecordsError> {
+        on_graph!(self, store, graph => match Records::ready(self, store).await? {
+            Ok(records) => Box::pin(Place { records, graph, full }.sync()).await,
+            Err(why) => Ok(AgentSync { not_ready: Some(why), ..AgentSync::default() }),
+        })
+    }
+
+    /// **Write a record of the agent's that is no node or edge**
+    /// ([`crate::ask::agent_records`]), over the versions that count, which
+    /// must be exactly `expect` (what the caller read: none for a record that is
+    /// new). The row.
+    ///
+    /// # Errors
+    /// [`AgentRecordsError::Changed`] where other versions count here,
+    /// [`AgentRecordsError::NotReady`], [`AgentRecordsError::TooLarge`],
+    /// [`AgentRecordsError::GraphsOwnName`]; a wait where it cannot be told yet
+    /// who the engine writes as.
+    pub async fn agent_record_put(
+        &self,
+        name: &str,
+        content: &[u8],
+        expect: &[RowId],
+    ) -> Result<RowId, AgentRecordsError> {
+        graphs_own(name)?;
+        let _one = ONE_AT_A_TIME.lock().await;
+        on_graph!(self, store, graph => {
+            let records = Records::open(self, store).await?;
+            let records = records.map_err(AgentRecordsError::NotReady)?;
+            let place = Place { records, graph, full: false };
+            Box::pin(place.put_other(name, content, expect)).await
+        })
+    }
+
+    /// **What this node knows of a record of the agent's**, as of the last
+    /// [`Self::agent_graph_sync`]. Nothing where the engine writes as no agent.
+    ///
+    /// # Errors
+    /// A wait where that cannot be told yet; read failures.
+    pub async fn agent_record_read(&self, name: &str) -> Result<Versions, AgentRecordsError> {
+        on_graph!(self, store, _graph => Ok(known(self, store, name).await?))
+    }
+
+    /// **Forget a record of the agent's that is no node or edge**: every version
+    /// held is withdrawn, and its content goes from every place the agent runs
+    /// in, with whatever was written of it without knowing. Whether there was
+    /// anything.
+    ///
+    /// # Errors
+    /// [`AgentRecordsError::NotReady`], [`AgentRecordsError::GraphsOwnName`];
+    /// a wait where it cannot be told yet who the engine writes as.
+    pub async fn agent_record_forget(&self, name: &str) -> Result<bool, AgentRecordsError> {
+        graphs_own(name)?;
+        let _one = ONE_AT_A_TIME.lock().await;
+        on_graph!(self, store, graph => {
+            let records = Records::open(self, store).await?;
+            let records = records.map_err(AgentRecordsError::NotReady)?;
+            let place = Place { records, graph, full: false };
+            Box::pin(place.forget_other(name)).await
+        })
+    }
+}

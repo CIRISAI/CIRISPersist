@@ -971,6 +971,112 @@ class Engine:
         ``memory_query_helpers.py``).
         """
 
+    def agent_graph_put_node(self, node_json: str, expected_version: int) -> str:
+        """v63.7.0 (CC 3.3.6, CC 4.4.3.16) — Put a node the agent keeps
+        into its graph, and into its records: it comes to every place the
+        agent runs in. ``node_json`` and ``expected_version`` as for
+        :meth:`cirisgraph_upsert_node`; an attribute that is missing is
+        taken away.
+
+        Returns JSON ``{"version": int, "recorded": bool, "reason"?: str}``:
+        the node's version now, and whether a record says so. Where none can
+        be made the node is on this node only, and ``reason`` says why:
+        ``not_an_agent``, ``agent_without_owner``, ``key_record_ended`` (the
+        engine's key has to renew its record), ``waiting`` (who owns the
+        agent cannot be told yet), ``too_large``, ``newer_form``.
+
+        Raises :class:`Conflict` where the node has changed since it was
+        read, here or in another place (the graph then has the change): read
+        it and put it again. ``ValueError`` for JSON that is no node.
+        [build-conditional: #[cfg(feature = "cirisgraph")]]
+        """
+
+    def agent_graph_put_edge(self, edge_json: str) -> str:
+        """v63.7.0 (CC 3.3.6, CC 4.4.3.16) — Put an edge between nodes the
+        agent keeps into its graph and its records. An edge that has a
+        record stays as it is. Its id becomes a UUID, one in every place and
+        in either kind of store: any other id is mapped to one, as
+        :meth:`run_legacy_graph_migration` maps them.
+
+        Returns JSON as :meth:`agent_graph_put_node` (its ``version`` is 0).
+        With the ``reason`` ``node_forgotten`` the edge is not written at
+        all: the agent has forgotten one of its nodes. ``ValueError`` for
+        JSON that is no edge.
+        [build-conditional: #[cfg(feature = "cirisgraph")]]
+        """
+
+    def agent_graph_forget_node(self, node_id: str, scope: str) -> bool:
+        """v63.7.0 (CC 2.4.1.1) — Forget a node of the agent's with its
+        edges: the content goes from every place the agent runs in, with
+        whatever was written of the node there without knowing. Whether there
+        was anything.
+
+        Raises ``ValueError`` (``agent_without_owner: …``,
+        ``key_record_ended: …``) where the node has a record and this place
+        cannot sign for the agent now: then nothing is forgotten, and the
+        host asks again.
+        [build-conditional: #[cfg(feature = "cirisgraph")]]
+        """
+
+    def agent_graph_sync(self, full: bool = False) -> str:
+        """v63.7.0 (CC 3.3.6, CC 4.4.3.16) — Bring the agent's graph on this
+        node to its records: what other places wrote and forgot since the
+        last call. It also gives the agent's other keys the keys of the
+        records they lack. The host calls it when rows came in, or every few
+        seconds, and again at once while ``more``. With ``full`` every record
+        is looked at: when the host starts, and some time after a call with
+        ``failed``.
+
+        Returns JSON ``{"shown", "deleted", "taken_over", "unrecorded",
+        "sealed", "given", "places", "keyless", "failed": int, "more": bool,
+        "not_ready"?: str}``. ``places`` counts the agent's keys that count
+        now, this node's among them. ``not_ready`` says why nothing was read,
+        with the words of :meth:`agent_graph_put_node`'s ``reason``; once it
+        is gone after it was there, the host puts the nodes it keeps again.
+        [build-conditional: #[cfg(feature = "cirisgraph")]]
+        """
+
+    def agent_record_put(self, name: str, content: bytes, expect: list[str]) -> str:
+        """v63.7.0 (CC 3.3.6, CC 4.4.3.16) — Write a record of the agent's
+        that is no node or edge, under a ``name`` of the host's own, over the
+        versions that count. Those must be exactly ``expect``, the ``row`` of
+        each head :meth:`agent_record_read` gave: none for a record that is
+        new. Returns the row's id (64 hex).
+
+        Raises :class:`Conflict` (``agent_record_changed: …``) where other
+        versions count here. ``ValueError``: ``not_an_agent: …``,
+        ``agent_without_owner: …``, ``key_record_ended: …``;
+        ``agent_record_too_large: …``; ``agent_record_name: …`` for a name
+        that begins with ``graph/``. :class:`Waiting` where it cannot be told
+        yet who the engine writes as.
+        [build-conditional: #[cfg(feature = "cirisgraph")]]
+        """
+
+    def agent_record_read(self, name: str) -> str:
+        """v63.7.0 (CC 3.3.6) — What this node knows of a record of the
+        agent's, as of the last :meth:`agent_graph_sync`.
+
+        Returns JSON ``{"standing": str, "heads": [{"row": hex, "signer":
+        str, "asserted_at_ms": int, "content_b64": str}]}``. The heads are
+        the versions that count, in the order of their row ids: several where
+        two places wrote without knowing of each other. ``standing`` is
+        ``counts`` where there are any, ``forgotten``, ``void`` (what was
+        written of it is not held good) or ``unknown`` (there is none here,
+        or what counts is still to come).
+        [build-conditional: #[cfg(feature = "cirisgraph")]]
+        """
+
+    def agent_record_forget(self, name: str) -> bool:
+        """v63.7.0 (CC 2.4.1.1) — Forget a record of the agent's that is no
+        node or edge: its content goes from every place the agent runs in,
+        with whatever was written of it there without knowing. Whether there
+        was anything. It can be written again, over nothing.
+
+        Raises ``ValueError`` and :class:`Waiting` as
+        :meth:`agent_record_put`.
+        [build-conditional: #[cfg(feature = "cirisgraph")]]
+        """
+
     def cirisgraph_count_nodes_by_type(self, scope: str) -> str:
         """v1.5.25 (CIRISPersist#65) — Group-by-type histogram of
         nodes in ``scope``.

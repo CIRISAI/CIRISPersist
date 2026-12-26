@@ -1236,6 +1236,24 @@ impl PyEngine {
         Ok(engine)
     }
 
+    /// v63.7.0 — run one of the verbs over an agent's records, off the GIL.
+    #[cfg(feature = "cirisgraph")]
+    fn on_agent_records<T, Fut>(
+        &self,
+        py: Python<'_>,
+        verb: impl FnOnce(crate::Engine) -> Fut + Send,
+    ) -> PyResult<T>
+    where
+        T: Send,
+        Fut: std::future::Future<Output = Result<T, crate::AgentRecordsError>>,
+    {
+        let (signer, local) = (self.signer.clone(), self.local_signer.clone());
+        let engine = shared_view(self.engine_dispatch(), signer, local)?;
+        let runtime = self.runtime.clone();
+        py.detach(move || runtime.block_on(async move { verb(engine).await }))
+            .map_err(agent_records_err_to_py)
+    }
+
     /// v4.0 (FSD §11) — map this PyEngine's backend dispatch to the
     /// crate-level [`crate::engine::BackendDispatch`] so a thin
     /// [`crate::engine::Engine`] view can be built for
@@ -7436,6 +7454,198 @@ impl PyEngine {
         })
     }
 
+    // ── v63.7.0 — an agent's durable records, and its graph over them ──
+    //
+    // `Engine`'s verbs of the same names (`src/engine/agent_doors.rs`). An
+    // agent that runs in several places, each with its own store, has what one
+    // of them keeps in all of them.
+
+    /// v63.7.0 (CC 3.3.6, CC 4.4.3.16) — **put a node the agent keeps** into its
+    /// graph, and into its records: it comes to every place the agent runs in.
+    /// `node_json` and `expected_version` as for `cirisgraph_upsert_node`; an
+    /// attribute that is missing is taken away.
+    ///
+    /// Returns JSON `{"version": int, "recorded": bool, "reason"?: str}`: the
+    /// node's version now, and whether a record says so. Where none can be made
+    /// the node is on this node only, and `reason` says why: `not_an_agent`,
+    /// `agent_without_owner`, `key_record_ended`, `waiting`, `too_large`,
+    /// `newer_form`.
+    ///
+    /// Raises `Conflict` where the node has changed since it was read, here or
+    /// in another place (the graph then has the change): read it and put it
+    /// again. `ValueError` for JSON that is no node.
+    #[cfg(feature = "cirisgraph")]
+    fn agent_graph_put_node(
+        &self,
+        py: Python<'_>,
+        node_json: &str,
+        expected_version: i32,
+    ) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let node: crate::graph::GraphNode = serde_json::from_str(node_json)
+                .map_err(|e| PyValueError::new_err(format!("GraphNode decode: {e}")))?;
+            let put = self.on_agent_records(py, |engine| async move {
+                engine.agent_graph_put_node(node, expected_version).await
+            })?;
+            to_json(&put)
+        })
+    }
+
+    /// v63.7.0 (CC 3.3.6, CC 4.4.3.16) — **put an edge between nodes the agent
+    /// keeps** into its graph and its records. An edge that has a record stays
+    /// as it is. Its id becomes a UUID, one in every place and in either kind of
+    /// store: any other id is mapped to one, as `run_legacy_graph_migration`
+    /// maps them.
+    ///
+    /// Returns JSON as `agent_graph_put_node` (its `version` is 0). With the
+    /// `reason` `node_forgotten` the edge is not written at all: the agent has
+    /// forgotten one of its nodes. `ValueError` for JSON that is no edge.
+    #[cfg(feature = "cirisgraph")]
+    fn agent_graph_put_edge(&self, py: Python<'_>, edge_json: &str) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let edge: crate::graph::GraphEdge = serde_json::from_str(edge_json)
+                .map_err(|e| PyValueError::new_err(format!("GraphEdge decode: {e}")))?;
+            let put = self.on_agent_records(py, |engine| async move {
+                engine.agent_graph_put_edge(edge).await
+            })?;
+            to_json(&put)
+        })
+    }
+
+    /// v63.7.0 (CC 2.4.1.1) — **forget a node** of the agent's with its edges:
+    /// the content goes from every place the agent runs in, with whatever was
+    /// written of the node there without knowing. Whether there was anything.
+    ///
+    /// Raises `ValueError` (`agent_without_owner: …`, `key_record_ended: …`)
+    /// where the node has a record and this place cannot sign for the agent
+    /// now: then nothing is forgotten, and the host asks again.
+    #[cfg(feature = "cirisgraph")]
+    fn agent_graph_forget_node(
+        &self,
+        py: Python<'_>,
+        node_id: &str,
+        scope: &str,
+    ) -> PyResult<bool> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let scope = crate::graph::GraphScope::from_sql_str(scope)
+                .ok_or_else(|| PyValueError::new_err(format!("unknown scope: {scope}")))?;
+            self.on_agent_records(py, |engine| async move {
+                engine.agent_graph_forget_node(node_id, scope).await
+            })
+        })
+    }
+
+    /// v63.7.0 (CC 3.3.6, CC 4.4.3.16) — **bring the agent's graph on this node
+    /// to its records**: what other places wrote and forgot since the last call.
+    /// It also gives the agent's other keys the keys of the records they lack.
+    /// The host calls it when rows came in, or every few seconds, and again at
+    /// once while `more`. With `full` every record is looked at: when the host
+    /// starts, and some time after a call with `failed`.
+    ///
+    /// Returns JSON `{"shown", "deleted", "taken_over", "unrecorded", "sealed",
+    /// "given", "places", "keyless", "failed": int, "more": bool,
+    /// "not_ready"?: str}`. `not_ready` says why nothing was read, with the
+    /// words of `agent_graph_put_node`'s `reason`; once it is gone after it was
+    /// there, the host puts the nodes it keeps again.
+    #[cfg(feature = "cirisgraph")]
+    #[pyo3(signature = (full = false))]
+    fn agent_graph_sync(&self, py: Python<'_>, full: bool) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let done =
+                self.on_agent_records(
+                    py,
+                    |engine| async move { engine.agent_graph_sync(full).await },
+                )?;
+            to_json(&done)
+        })
+    }
+
+    /// v63.7.0 (CC 3.3.6, CC 4.4.3.16) — **write a record of the agent's that is
+    /// no node or edge**, under a `name` of the host's own, over the versions
+    /// that count. Those must be exactly `expect`, the `row` of each head
+    /// `agent_record_read` gave: none for a record that is new. Returns the
+    /// row's id (64 hex).
+    ///
+    /// Raises `Conflict` (`agent_record_changed: …`) where other versions count
+    /// here. `ValueError`: `not_an_agent: …`, `agent_without_owner: …`,
+    /// `key_record_ended: …`; `agent_record_too_large: …`;
+    /// `agent_record_name: …` for a name that begins with `graph/`. `Waiting`
+    /// where it cannot be told yet who the engine writes as.
+    #[cfg(feature = "cirisgraph")]
+    fn agent_record_put(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        content: &[u8],
+        expect: Vec<String>,
+    ) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let expect = expect
+                .iter()
+                .map(|r| {
+                    parse_digest32_hex("expect", r).map(crate::federation::edition2::names::RowId)
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            let row = self.on_agent_records(py, |engine| async move {
+                engine.agent_record_put(name, content, &expect).await
+            })?;
+            Ok(row.hex())
+        })
+    }
+
+    /// v63.7.0 (CC 3.3.6) — **what this node knows of a record of the agent's**,
+    /// as of the last `agent_graph_sync`.
+    ///
+    /// Returns JSON `{"standing": str, "heads": [{"row": hex, "signer": str,
+    /// "asserted_at_ms": int, "content_b64": str}]}`. The heads are the versions
+    /// that count, in the order of their row ids: several where two places wrote
+    /// without knowing of each other. `standing` is `counts` where there are
+    /// any, `forgotten`, `void` (what was written of it is not held good) or
+    /// `unknown` (there is none here, or what counts is still to come).
+    #[cfg(feature = "cirisgraph")]
+    fn agent_record_read(&self, py: Python<'_>, name: &str) -> PyResult<String> {
+        use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let read =
+                self.on_agent_records(
+                    py,
+                    |engine| async move { engine.agent_record_read(name).await },
+                )?;
+            let head = |v: &crate::ask::agent_records::Version| {
+                serde_json::json!({
+                    "row": v.row.hex(),
+                    "signer": v.signer,
+                    "asserted_at_ms": v.asserted_at_ms,
+                    "content_b64": B64.encode(&v.content),
+                })
+            };
+            let heads: Vec<_> = read.heads.iter().map(head).collect();
+            Ok(serde_json::json!({"standing": read.standing.token(), "heads": heads}).to_string())
+        })
+    }
+
+    /// v63.7.0 (CC 2.4.1.1) — **forget a record of the agent's that is no node
+    /// or edge**: its content goes from every place the agent runs in, with
+    /// whatever was written of it there without knowing. Whether there was
+    /// anything. It can be written again, over nothing.
+    ///
+    /// Raises `ValueError` and `Waiting` as `agent_record_put`.
+    #[cfg(feature = "cirisgraph")]
+    fn agent_record_forget(&self, py: Python<'_>, name: &str) -> PyResult<bool> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            self.on_agent_records(py, |engine| async move {
+                engine.agent_record_forget(name).await
+            })
+        })
+    }
+
     // ── v0.8.1: audit-log PyO3 surface (CIRISPersist#35) ─────────────
     //
     // 3 methods wrapping AuditService. JSON-in / JSON-out across the
@@ -11443,6 +11653,29 @@ fn federation_err_to_py(e: crate::federation::Error) -> PyErr {
     } else {
         err
     }
+}
+
+/// v63.7.0 — a verb over an agent's records: `Conflict` where the host reads
+/// again and writes again, `ValueError` with the word for why this place writes
+/// none, and the store's and the graph's own errors as their doors raise them.
+#[cfg(feature = "cirisgraph")]
+fn agent_records_err_to_py(e: crate::AgentRecordsError) -> PyErr {
+    use crate::AgentRecordsError as E;
+    let msg = e.to_string();
+    match e {
+        e if e.is_conflict() => Conflict::new_err(msg),
+        E::Records(e) => federation_err_to_py(*e),
+        E::Graph(e) => translate_error_kind(e.kind(), msg),
+        E::Changed(_) | E::NotReady(_) | E::TooLarge | E::GraphsOwnName => {
+            PyValueError::new_err(msg)
+        }
+    }
+}
+
+/// An answer as JSON.
+#[cfg(feature = "cirisgraph")]
+fn to_json<T: serde::Serialize>(answer: &T) -> PyResult<String> {
+    serde_json::to_string(answer).map_err(|e| PyRuntimeError::new_err(format!("encode: {e}")))
 }
 
 /// [`federation_err_to_py`]'s wait arm: `err` (a `ValueError`) re-raised as

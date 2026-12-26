@@ -170,7 +170,10 @@ async fn v313_slims_a_fat_row_sqlite() {
                 // Every later migration is undone too, so refinery sees no
                 // later version over the forgotten V313.
                 sql.execute_batch(
-                    "DROP INDEX ceg_statements_typ; DROP TABLE local_voice_proofs; \
+                    "DROP TABLE local_agent_records; DROP TABLE local_agent_record_views; \
+             DROP TABLE local_agent_record_feed; \
+             DELETE FROM refinery_schema_history WHERE version = 318; \
+             DROP INDEX ceg_statements_typ; DROP TABLE local_voice_proofs; \
              DELETE FROM refinery_schema_history WHERE version = 317; \
              DROP TABLE local_blob_received; \
              DELETE FROM refinery_schema_history WHERE version = 316; \
@@ -238,7 +241,11 @@ async fn v313_slims_a_fat_row_postgres() {
                 assert_eq!(gone, 1, "V313 was recorded");
                 client
                     .batch_execute(
-                        "DROP INDEX cirislens.ceg_statements_typ; DROP TABLE cirislens.local_voice_proofs; \
+                        "DROP TABLE cirislens.local_agent_records; \
+             DROP TABLE cirislens.local_agent_record_views; \
+             DROP TABLE cirislens.local_agent_record_feed; \
+             DELETE FROM ciris_persist_schema_history WHERE version = 318; \
+             DROP INDEX cirislens.ceg_statements_typ; DROP TABLE cirislens.local_voice_proofs; \
              DELETE FROM ciris_persist_schema_history WHERE version = 317; \
              DROP TABLE cirislens.local_blob_received; \
              DELETE FROM ciris_persist_schema_history WHERE version = 316; \

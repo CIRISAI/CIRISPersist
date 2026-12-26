@@ -22,117 +22,122 @@
 # CC asked for this file because 53 testimonial rows living only in a gated TSV
 # is itself a testimonial-class state: the class should not exemplify its own wrong.
 #
-# Counts at this revision: empirical=72 deontic=34 procedural=19 structural=16 ontological=15 testimonial=11 epistemic=5 nomological=5 pragmatic=4 axiomatic=2
+# Counts at this revision: empirical=73 deontic=38 procedural=19 structural=16 ontological=15 testimonial=13 epistemic=5 nomological=5 pragmatic=4 axiomatic=2
 #
 class	binding	class_count	owner	symbol	frame
 axiomatic	binding	2	MODULE	namespace_manifest_version	
 axiomatic	binding	2	MODULE	transform_algebra_hash	
-deontic	binding	34	Engine	acknowledge_removal_request	
-deontic	binding	34	Engine	apply_replicated_statement	
-deontic	binding	34	Engine	apply_replicated_statement_at_feed	
-deontic	binding	34	Engine	bundles_in_force_json	
-deontic	binding	34	Engine	consent_peers_by_principals	
-deontic	binding	34	Engine	has_accord_conferred_role	
-deontic	binding	34	Engine	may_sign_by_itself	
-deontic	binding	34	Engine	own_copy_answer	
-deontic	binding	34	Engine	publish_self_occurrence	
-deontic	binding	34	Engine	put_edition2_statement	
-deontic	binding	34	Engine	put_genesis_bundle	
-deontic	binding	34	Engine	rebind_held_for_json	
-deontic	binding	34	Engine	register_public_key	
-deontic	binding	34	Engine	regrant_content_to	
-deontic	binding	34	Engine	remove_peer_record	
-deontic	binding	34	Engine	secrets_decapsulate	
-deontic	binding	34	Engine	secrets_decrypt	
-deontic	binding	34	Engine	secrets_forget_secret	
-deontic	binding	34	Engine	secrets_migrate_to_hardware_key	
-deontic	binding	34	Engine	secrets_process_incoming_text	
-deontic	binding	34	Engine	secrets_recall_secret	
-deontic	binding	34	Engine	secrets_reencrypt_all	
-deontic	binding	34	Engine	secrets_rotate_master_key	
-deontic	binding	34	Engine	secrets_store_detected_secret	
-deontic	binding	34	Engine	secrets_update_filter_config	
-deontic	binding	34	Engine	self_roster_standing	
-deontic	binding	34	Engine	service_token_revocation_check	
-deontic	binding	34	Engine	service_token_revocation_record	
-deontic	binding	34	Engine	set_active_halt	
-deontic	binding	34	Engine	set_local_device_keys	
-deontic	binding	34	Engine	wa_cert_set_active	
-deontic	binding	34	Engine	wa_cert_upsert	
-deontic	binding	34	Engine	withdrawal_sweep	
-deontic	binding	34	MODULE	accord_threshold_for	
-empirical	descriptive	72	Engine	accord_roster_json	
-empirical	descriptive	72	Engine	cache_stats	
-empirical	descriptive	72	Engine	ceremony_record	
-empirical	descriptive	72	Engine	cirisgraph_count_edges	
-empirical	descriptive	72	Engine	cirisgraph_count_nodes	
-empirical	descriptive	72	Engine	cirisgraph_count_nodes_by_type	
-empirical	descriptive	72	Engine	cirisgraph_delete_node	
-empirical	descriptive	72	Engine	cirisgraph_get_edges_for_node	
-empirical	descriptive	72	Engine	cirisgraph_get_node	
-empirical	descriptive	72	Engine	cirisgraph_query_nodes	
-empirical	descriptive	72	Engine	cirisgraph_upsert_edge	
-empirical	descriptive	72	Engine	cirisgraph_upsert_node	
-empirical	descriptive	72	Engine	correlation_get	
-empirical	descriptive	72	Engine	correlation_query	
-empirical	descriptive	72	Engine	correlation_record	
-empirical	descriptive	72	Engine	correlation_update_status	
-empirical	descriptive	72	Engine	count_traces	
-empirical	descriptive	72	Engine	deferral_get	
-empirical	descriptive	72	Engine	deferral_record	
-empirical	descriptive	72	Engine	edition2_held_reason	
-empirical	descriptive	72	Engine	edition2_held_rows	
-empirical	descriptive	72	Engine	edition2_statements_since	
-empirical	descriptive	72	Engine	fetch_trace_events_page	
-empirical	descriptive	72	Engine	get_trace_detail	
-empirical	descriptive	72	Engine	get_trace_summary	
-empirical	descriptive	72	Engine	incident_list	
-empirical	descriptive	72	Engine	incident_record	
-empirical	descriptive	72	Engine	list_attestations	
-empirical	descriptive	72	Engine	list_attestations_by	
-empirical	descriptive	72	Engine	list_attestations_for	
-empirical	descriptive	72	Engine	list_canonical_servers	
-empirical	descriptive	72	Engine	list_canonical_withdrawals	
-empirical	descriptive	72	Engine	list_consent_peers	
-empirical	descriptive	72	Engine	list_held_fountain_content	
-empirical	descriptive	72	Engine	list_revocations	
-empirical	descriptive	72	Engine	list_tasks	
-empirical	descriptive	72	Engine	list_trace_summaries	
-empirical	descriptive	72	Engine	local_device_keys	
-empirical	descriptive	72	Engine	own_copies_waiting	
-empirical	descriptive	72	Engine	own_copy_after_withdrawal	
-empirical	descriptive	72	Engine	own_copy_after_withdrawal_many	
-empirical	descriptive	72	Engine	owner_of_json	
-empirical	descriptive	72	Engine	removal_asked_of	
-empirical	descriptive	72	Engine	removals_to_object	
-empirical	descriptive	72	Engine	revocations_for	
-empirical	descriptive	72	Engine	secrets_get_filter_config	
-empirical	descriptive	72	Engine	secrets_get_service_stats	
-empirical	descriptive	72	Engine	secrets_list_stored	
-empirical	descriptive	72	Engine	service_token_revocation_list	
-empirical	descriptive	72	Engine	task_delete	
-empirical	descriptive	72	Engine	task_get	
-empirical	descriptive	72	Engine	task_list	
-empirical	descriptive	72	Engine	task_update_status	
-empirical	descriptive	72	Engine	task_upsert	
-empirical	descriptive	72	Engine	thought_delete	
-empirical	descriptive	72	Engine	thought_get	
-empirical	descriptive	72	Engine	thought_get_descendants	
-empirical	descriptive	72	Engine	thought_list	
-empirical	descriptive	72	Engine	thought_update_status	
-empirical	descriptive	72	Engine	thought_upsert	
-empirical	descriptive	72	Engine	ticket_get	
-empirical	descriptive	72	Engine	ticket_list	
-empirical	descriptive	72	Engine	ticket_update_status	
-empirical	descriptive	72	Engine	ticket_upsert	
-empirical	descriptive	72	Engine	trust_root_statements_response_json	
-empirical	descriptive	72	Engine	tsdb_query_summary_nodes	
-empirical	descriptive	72	Engine	wa_cert_get	
-empirical	descriptive	72	Engine	wa_cert_get_by_kid	
-empirical	descriptive	72	Engine	wa_cert_get_by_oauth	
-empirical	descriptive	72	Engine	wa_cert_list_by_role	
-empirical	descriptive	72	Engine	wa_cert_update_last_login	
-empirical	descriptive	72	MODULE	set_caller_scope	
+deontic	binding	38	Engine	acknowledge_removal_request	
+deontic	binding	38	Engine	agent_graph_put_edge	
+deontic	binding	38	Engine	agent_graph_put_node	
+deontic	binding	38	Engine	agent_graph_sync	
+deontic	binding	38	Engine	agent_record_put	
+deontic	binding	38	Engine	apply_replicated_statement	
+deontic	binding	38	Engine	apply_replicated_statement_at_feed	
+deontic	binding	38	Engine	bundles_in_force_json	
+deontic	binding	38	Engine	consent_peers_by_principals	
+deontic	binding	38	Engine	has_accord_conferred_role	
+deontic	binding	38	Engine	may_sign_by_itself	
+deontic	binding	38	Engine	own_copy_answer	
+deontic	binding	38	Engine	publish_self_occurrence	
+deontic	binding	38	Engine	put_edition2_statement	
+deontic	binding	38	Engine	put_genesis_bundle	
+deontic	binding	38	Engine	rebind_held_for_json	
+deontic	binding	38	Engine	register_public_key	
+deontic	binding	38	Engine	regrant_content_to	
+deontic	binding	38	Engine	remove_peer_record	
+deontic	binding	38	Engine	secrets_decapsulate	
+deontic	binding	38	Engine	secrets_decrypt	
+deontic	binding	38	Engine	secrets_forget_secret	
+deontic	binding	38	Engine	secrets_migrate_to_hardware_key	
+deontic	binding	38	Engine	secrets_process_incoming_text	
+deontic	binding	38	Engine	secrets_recall_secret	
+deontic	binding	38	Engine	secrets_reencrypt_all	
+deontic	binding	38	Engine	secrets_rotate_master_key	
+deontic	binding	38	Engine	secrets_store_detected_secret	
+deontic	binding	38	Engine	secrets_update_filter_config	
+deontic	binding	38	Engine	self_roster_standing	
+deontic	binding	38	Engine	service_token_revocation_check	
+deontic	binding	38	Engine	service_token_revocation_record	
+deontic	binding	38	Engine	set_active_halt	
+deontic	binding	38	Engine	set_local_device_keys	
+deontic	binding	38	Engine	wa_cert_set_active	
+deontic	binding	38	Engine	wa_cert_upsert	
+deontic	binding	38	Engine	withdrawal_sweep	
+deontic	binding	38	MODULE	accord_threshold_for	
+empirical	descriptive	73	Engine	accord_roster_json	
+empirical	descriptive	73	Engine	agent_record_read	
+empirical	descriptive	73	Engine	cache_stats	
+empirical	descriptive	73	Engine	ceremony_record	
+empirical	descriptive	73	Engine	cirisgraph_count_edges	
+empirical	descriptive	73	Engine	cirisgraph_count_nodes	
+empirical	descriptive	73	Engine	cirisgraph_count_nodes_by_type	
+empirical	descriptive	73	Engine	cirisgraph_delete_node	
+empirical	descriptive	73	Engine	cirisgraph_get_edges_for_node	
+empirical	descriptive	73	Engine	cirisgraph_get_node	
+empirical	descriptive	73	Engine	cirisgraph_query_nodes	
+empirical	descriptive	73	Engine	cirisgraph_upsert_edge	
+empirical	descriptive	73	Engine	cirisgraph_upsert_node	
+empirical	descriptive	73	Engine	correlation_get	
+empirical	descriptive	73	Engine	correlation_query	
+empirical	descriptive	73	Engine	correlation_record	
+empirical	descriptive	73	Engine	correlation_update_status	
+empirical	descriptive	73	Engine	count_traces	
+empirical	descriptive	73	Engine	deferral_get	
+empirical	descriptive	73	Engine	deferral_record	
+empirical	descriptive	73	Engine	edition2_held_reason	
+empirical	descriptive	73	Engine	edition2_held_rows	
+empirical	descriptive	73	Engine	edition2_statements_since	
+empirical	descriptive	73	Engine	fetch_trace_events_page	
+empirical	descriptive	73	Engine	get_trace_detail	
+empirical	descriptive	73	Engine	get_trace_summary	
+empirical	descriptive	73	Engine	incident_list	
+empirical	descriptive	73	Engine	incident_record	
+empirical	descriptive	73	Engine	list_attestations	
+empirical	descriptive	73	Engine	list_attestations_by	
+empirical	descriptive	73	Engine	list_attestations_for	
+empirical	descriptive	73	Engine	list_canonical_servers	
+empirical	descriptive	73	Engine	list_canonical_withdrawals	
+empirical	descriptive	73	Engine	list_consent_peers	
+empirical	descriptive	73	Engine	list_held_fountain_content	
+empirical	descriptive	73	Engine	list_revocations	
+empirical	descriptive	73	Engine	list_tasks	
+empirical	descriptive	73	Engine	list_trace_summaries	
+empirical	descriptive	73	Engine	local_device_keys	
+empirical	descriptive	73	Engine	own_copies_waiting	
+empirical	descriptive	73	Engine	own_copy_after_withdrawal	
+empirical	descriptive	73	Engine	own_copy_after_withdrawal_many	
+empirical	descriptive	73	Engine	owner_of_json	
+empirical	descriptive	73	Engine	removal_asked_of	
+empirical	descriptive	73	Engine	removals_to_object	
+empirical	descriptive	73	Engine	revocations_for	
+empirical	descriptive	73	Engine	secrets_get_filter_config	
+empirical	descriptive	73	Engine	secrets_get_service_stats	
+empirical	descriptive	73	Engine	secrets_list_stored	
+empirical	descriptive	73	Engine	service_token_revocation_list	
+empirical	descriptive	73	Engine	task_delete	
+empirical	descriptive	73	Engine	task_get	
+empirical	descriptive	73	Engine	task_list	
+empirical	descriptive	73	Engine	task_update_status	
+empirical	descriptive	73	Engine	task_upsert	
+empirical	descriptive	73	Engine	thought_delete	
+empirical	descriptive	73	Engine	thought_get	
+empirical	descriptive	73	Engine	thought_get_descendants	
+empirical	descriptive	73	Engine	thought_list	
+empirical	descriptive	73	Engine	thought_update_status	
+empirical	descriptive	73	Engine	thought_upsert	
+empirical	descriptive	73	Engine	ticket_get	
+empirical	descriptive	73	Engine	ticket_list	
+empirical	descriptive	73	Engine	ticket_update_status	
+empirical	descriptive	73	Engine	ticket_upsert	
+empirical	descriptive	73	Engine	trust_root_statements_response_json	
+empirical	descriptive	73	Engine	tsdb_query_summary_nodes	
+empirical	descriptive	73	Engine	wa_cert_get	
+empirical	descriptive	73	Engine	wa_cert_get_by_kid	
+empirical	descriptive	73	Engine	wa_cert_get_by_oauth	
+empirical	descriptive	73	Engine	wa_cert_list_by_role	
+empirical	descriptive	73	Engine	wa_cert_update_last_login	
+empirical	descriptive	73	MODULE	set_caller_scope	
 epistemic	descriptive	5	Engine	list_signed_location_proofs_since	
 epistemic	descriptive	5	Engine	secrets_test_encryption	
 epistemic	descriptive	5	Engine	verify_composite_via_directory	
@@ -197,14 +202,16 @@ structural	binding	16	ScoringFactorStream	__anext__
 structural	binding	16	ScoringFactorStream	__iter__	
 structural	binding	16	ScoringFactorStream	__len__	
 structural	binding	16	ScoringFactorStream	__next__	
-testimonial	binding	11	Engine	audit_list_entries	self_audit
-testimonial	binding	11	Engine	audit_next_chain_position	self_audit
-testimonial	binding	11	Engine	audit_record_entry	self_audit
-testimonial	binding	11	Engine	audit_verify_all_chains	self_audit
-testimonial	binding	11	Engine	audit_verify_chain	self_audit
-testimonial	binding	11	Engine	delete_traces_for_agent_id_hash	erasure_effect
-testimonial	binding	11	Engine	evict_fountain_content_hard_delete	erasure_effect
-testimonial	binding	11	Engine	maintenance_prune_audit_chain	self_audit
-testimonial	binding	11	Engine	rebuild_signed_wire_index	upstream_attestation
-testimonial	binding	11	Engine	receive_and_persist	upstream_attestation
-testimonial	binding	11	Engine	tsdb_prune_summaries	erasure_effect
+testimonial	binding	13	Engine	agent_graph_forget_node	erasure_effect
+testimonial	binding	13	Engine	agent_record_forget	erasure_effect
+testimonial	binding	13	Engine	audit_list_entries	self_audit
+testimonial	binding	13	Engine	audit_next_chain_position	self_audit
+testimonial	binding	13	Engine	audit_record_entry	self_audit
+testimonial	binding	13	Engine	audit_verify_all_chains	self_audit
+testimonial	binding	13	Engine	audit_verify_chain	self_audit
+testimonial	binding	13	Engine	delete_traces_for_agent_id_hash	erasure_effect
+testimonial	binding	13	Engine	evict_fountain_content_hard_delete	erasure_effect
+testimonial	binding	13	Engine	maintenance_prune_audit_chain	self_audit
+testimonial	binding	13	Engine	rebuild_signed_wire_index	upstream_attestation
+testimonial	binding	13	Engine	receive_and_persist	upstream_attestation
+testimonial	binding	13	Engine	tsdb_prune_summaries	erasure_effect

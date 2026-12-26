@@ -106,6 +106,12 @@ mod list_doors;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod person_doors;
 
+// v63.7.0 — an agent's durable records, and its graph over them.
+#[cfg(all(any(feature = "postgres", feature = "sqlite"), feature = "cirisgraph"))]
+mod agent_doors;
+#[cfg(all(any(feature = "postgres", feature = "sqlite"), feature = "cirisgraph"))]
+pub use agent_doors::{AgentPut, AgentRecordsError, AgentSync};
+
 // The author's own copy: the keys this device holds and what stays.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod own_copy_doors;

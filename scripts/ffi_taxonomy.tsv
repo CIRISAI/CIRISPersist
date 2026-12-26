@@ -37,6 +37,14 @@
 # and `list_derived_json` are EMPIRICAL: listings of a signed claim's size and
 # of the rendition index; they permit nothing.
 #
+# v63.7.0 — `agent_graph_put_node`, `agent_graph_put_edge`, `agent_graph_sync`
+# and `agent_record_put` are DEONTIC, though the `cirisgraph_*` writes beside
+# them are empirical: each seals what it writes, or finds sealed, and decides
+# which keys of the agent are given the key to it. `agent_record_read` is
+# EMPIRICAL: it reads what this node was given. The two forgets are TESTIMONIAL
+# under `erasure_effect`, like the other erasing doors: they answer that content
+# is gone, which nobody can read back from the state they leave.
+#
 # CIRISPersist#595 / CIRISConstitution#83. One row per symbol PyO3 exports:
 #
 #     <stub owner>\t<exported name>\t<class>\t<frame>
@@ -396,6 +404,13 @@ Engine	regrant_content_to	deontic
 # sign unasked. The two reads report rows held. `object_to_removal` is
 # PROCEDURAL, as `voice_draft`: it drafts and signs nothing.
 Engine	acknowledge_removal_request	deontic	
+Engine	agent_graph_forget_node	testimonial	erasure_effect
+Engine	agent_graph_put_edge	deontic	
+Engine	agent_graph_put_node	deontic	
+Engine	agent_graph_sync	deontic	
+Engine	agent_record_forget	testimonial	erasure_effect
+Engine	agent_record_put	deontic	
+Engine	agent_record_read	empirical	
 Engine	may_sign_by_itself	deontic	
 Engine	removal_asked_of	empirical	
 Engine	removals_to_object	empirical	

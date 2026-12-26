@@ -5,6 +5,83 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.7.0] - 2026-12-26
+
+**Summary.** An agent can run in several places, each with its own store and its
+own key, and keep one memory (CIRISAgent#840). The agent's owner adds a key for
+each further place, and what that key signs counts as the agent's. The nodes and
+edges the agent keeps, and records of the host's own, are sealed rows at the
+agent's `self`: they come to every place it runs in as what a person keeps at
+`self` comes to their devices. An agent in one place works as before. The pins
+stay: CIRISVerify 27.0.0, Kernel 0.12.1. Migration V318 adds three local tables.
+
+What a host acts on:
+- **The owner adds a key of the agent's with `ask::agent_keys::add`**: the owner
+  signs the draft, the added key its own statement of it (`further_voice`). Once,
+  the same call with the agent's first key states that key's content keys. A key
+  without them reads nothing another place writes; `AgentSync::keyless` counts
+  those.
+- **Write what the agent keeps with `Engine::agent_graph_put_node`,
+  `agent_graph_put_edge` and `agent_graph_forget_node`.** What the `cirisgraph_*`
+  methods write stays on its node. On `Conflict` the node has changed, here or in
+  another place: read it and put it again.
+- **Call `agent_graph_sync`**: with `full` at start, without it when rows came in
+  or every few seconds, and again at once while it says `more`. Once `not_ready`
+  is gone, put every node and edge the agent keeps again. That is the move of an
+  existing graph.
+- **Say what an ended key's rows are worth** (`agent_keys::end`): `None` holds
+  good all of them this node holds, as far as an end can name them, for a key
+  that is only given up. A list holds good those alone, and an empty one none:
+  what a stolen key wrote then goes from every place.
+- **Renew the key record of every place in time.** An agent's record ends after
+  at most 365 days, and what its key signs without one waits (`key_record_ended`).
+
+### Added
+
+- **`ask::agent_keys`**: the further keys of an agent (CC 3.3.6, CC 2.6.1.7).
+  `add` and `end` draft the owner's rows from what is held; `keys_of_agent` lists
+  them, live or ended; `agent_of_key` says which agent a key signs as, and
+  `content_keys_of_agent` who its content is wrapped to. An agent that changes its
+  owner has its further keys back once the new owner has added them.
+  **Limits:** the end of the agent's first key ends every further one. A key two
+  agents have added signs as neither. CIRISVerify and the Kernel do not state
+  these rules yet: persist composes them from their answers.
+- **`ask::agent_records`** (CC 3.3.13, CC 4.4.3.4, CC 4.4.3.16, CC 2.7.10): one
+  `file:v1` row for each version of a record, sealed under a key of its own that
+  only the agent's live keys are given. The owner's nodes carry these rows and
+  read none of them. Two places that write without knowing of each other leave
+  two versions. Of a node each attribute's later value stands, and the next write
+  leaves one.
+  What the agent forgets goes from every place, with whatever was written of it
+  without knowing, and no place keeps a copy.
+  **Limits:** a record is at most 16,348 bytes, as sealed: a larger node stays on
+  its node (`too_large`). A write costs one row, one key grant for each other key
+  of the agent, and later a withdrawal of what it replaced. An agent nobody owns
+  writes no records. Where a key was ended with 64 rows named, what no other place
+  had shown of its later ones is lost.
+- **On `Engine`, and by the same names from Python**: `agent_graph_put_node`,
+  `agent_graph_put_edge`, `agent_graph_forget_node`, `agent_graph_sync`, and for
+  what is no node or edge `agent_record_put`, `agent_record_read` and
+  `agent_record_forget`.
+- **`ask::produce`**: `self_file`, a small file at its author's own `self`;
+  `OccurrenceKind::KeyOfAgent`; `config_set_citing`. **`ask::party::seating_cites`**:
+  the rows a key that signs as another identity has to name.
+
+### Changed
+
+- **A row signed as an agent by a key its owner added is the agent's** (CC
+  3.3.6) wherever that is asked: at the door, for who is served it, and for
+  whether it counts. It was refused (`kid_not_of_iss`). An occurrence the agent
+  authored for a key of its own proves none: its owner authors it.
+- **An engine whose key is an agent's further key signs as the agent**, and its
+  rows name the row that added the key.
+- **Every held statement is proved once more, when it is first read** after the
+  update, since the reader of the proofs is a new one; then the proof is kept.
+- **An edge the agent puts has one id in every store.** On PostgreSQL the graph
+  takes only a UUID, and `cirisgraph_upsert_edge` refuses the ids the agent
+  gives. `agent_graph_put_edge` maps them as the migration of an older graph does
+  (CIRISPersist#73), on SQLite too.
+
 ## [63.6.0] - 2026-12-25
 
 **Summary.** A room of five or more is answered in a fraction of the time

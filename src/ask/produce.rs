@@ -1516,6 +1516,79 @@ pub fn file_row(
     content_row(pen, "file:v1", &sorted_map(m), facts)
 }
 
+/// What a small file at its author's own `self` states ([`self_file`]).
+#[derive(Clone, Copy, Debug)]
+pub struct SelfFile<'a> {
+    /// The bytes as stored and forwarded: the ciphertext. At most
+    /// [`FILE_BYTES_IN_ROW_MAX`] of them, carried in the row.
+    pub sealed: &'a [u8],
+    /// The media type, in clear.
+    pub format: &'a str,
+    /// `refs.head`: for an agent's file the binding by which its owner has it
+    /// (CC 2.4.1.1), which puts the row at the owner's nodes. `None` for a
+    /// person's, and for an agent no one owns yet.
+    pub head: Option<&'a Digest32>,
+    /// `refs.also.cites`.
+    pub cites: &'a [Digest32],
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+}
+
+/// v63.7.0 (CC 3.3.13, CC 3.1.3.4) -- **A SMALL FILE AT THE AUTHOR'S OWN
+/// `self`**: `file:v1` (row type `scores`), `author` and `sub` the signer's
+/// identity, its bytes in the row. It reaches the author's own places and
+/// nobody else, and states no name. Sealing the bytes is the caller's; so is
+/// saying inside them which file it replaces. A file at `self` drops whole when
+/// it is withdrawn, and a row that names a dropped one waits wherever that one
+/// was never held (CC 2.7.10).
+///
+/// # Errors
+/// `InvalidArgument` for more bytes than a row carries, or none;
+/// `edition2_payload_invalid`.
+pub fn self_file(pen: &Pen, f: &SelfFile<'_>) -> Result<Draft, Error> {
+    use sha2::{Digest as _, Sha256};
+    let bad = |m: &str| Error::InvalidArgument(format!("file:v1: {m}"));
+    let size = f.sealed.len() as u64;
+    if size == 0 {
+        return Err(bad(
+            "a file at `self` carries its bytes, and there are none",
+        ));
+    }
+    let digest = format!("sha256:{}", hex::encode(Sha256::digest(f.sealed)));
+    check_file_bytes(&digest, size, Some(f.sealed)).map_err(|why| bad(&why))?;
+    let refs = Refs {
+        head: f.head,
+        cites: f.cites,
+        ..Refs::default()
+    }
+    .value();
+    let mut m = vec![
+        (t("dimension"), t("file:v1")),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(f.asserted_at_ms)),
+        (t("cohort_scope"), t("self")),
+        (
+            t("body"),
+            sorted_map(vec![
+                (t("digest"), t(&digest)),
+                (t("size"), Value::Uint(size)),
+                (t("format"), t(f.format)),
+                (t("bytes"), Value::Bytes(f.sealed.to_vec())),
+            ]),
+        ),
+    ];
+    if matches!(&refs, Value::Map(r) if !r.is_empty()) {
+        m.push((t("refs"), refs));
+    }
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family("file:v1")?,
+        m,
+    )
+}
+
 /// **A CONTENT ROW**: a message, reaction, call or file row in a room
 /// (row type `scores`; family of the caller's `dimension`, a registered
 /// `chat:*` leaf with its version or a `file:{version}` dimension). Authored

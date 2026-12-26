@@ -858,6 +858,12 @@ where
     let Loaded::Row(t) = rows::load_row(dir, row).await? else {
         return Ok(Ok(None));
     };
+    // v63.7.0 — what an agent forgets, every place it runs in forgets: no copy
+    // of its records is its own (CC 2.4.1.1: such a copy MAY be kept, and "gives
+    // way to every duty to delete"). So it is asked for a holder who is nobody.
+    let nobody = Key::new();
+    let of_an_agent = super::agent_records::is_record(&t);
+    let node = node.map(|n| if of_an_agent { &nobody } else { n });
     let mut lacks: Vec<RowId> = Vec::new();
     let subjects: Vec<Key> = t
         .payload
@@ -955,7 +961,7 @@ where
         keys.insert(w.signer.clone());
         // The holder's own key is read too: a copy on another device of the
         // person who signed is that person's own copy.
-        if let Some(n) = node {
+        if let Some(n) = node.filter(|_| !of_an_agent) {
             keys.insert(n.clone());
         }
         // The target and the withdrawal are of the persons the reading above
@@ -1065,7 +1071,7 @@ where
         if let Some(mut erase) = admitted {
             // The author's own copy (CC 3.3.6.4): one rule for the rows, the
             // files and the chunks, which all read the withdrawal here.
-            if let (Some(n), Some(erasure::Erase::Erase(_))) = (node, &erase) {
+            if let (false, Some(n), Some(erasure::Erase::Erase(_))) = (of_an_agent, node, &erase) {
                 use crate::ask::own_copy::{self, Decision, WaitsFor};
                 let (author, by) = own_copy::persons(&t, &w, &between);
                 match own_copy::decide(dir, row, &author, &by, n, true).await? {

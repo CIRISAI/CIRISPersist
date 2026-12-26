@@ -209,6 +209,12 @@ pub async fn table_places(dsn: &str, mark: &[u8]) -> Vec<(String, usize)> {
         .await
         .expect("connect to the node's database");
     tokio::spawn(conn);
+    places_in(&c, mark).await
+}
+
+/// [`table_places`] of the database `c` is connected to.
+#[cfg(feature = "postgres")]
+pub async fn places_in(c: &tokio_postgres::Client, mark: &[u8]) -> Vec<(String, usize)> {
     let cols = c
         .query(
             "SELECT table_schema, table_name, column_name, data_type \
