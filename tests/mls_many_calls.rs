@@ -50,6 +50,8 @@ struct Room {
     gid: [u8; 32],
     head: [u8; 32],
     vouches: BTreeSet<RowId>,
+    /// Each person's vouch as signed, by their place.
+    vouched: Vec<Vec<u8>>,
     at: u64,
 }
 
@@ -153,7 +155,7 @@ impl Room {
             store.put_edition2_statement(v, None).await.expect("voice");
         }
         let group = founded.group.clone();
-        let mut vouches = BTreeSet::new();
+        let (mut vouches, mut vouched) = (BTreeSet::new(), Vec::new());
         for (i, p) in people.iter().enumerate() {
             let leaf = [0x10 + u8::try_from(i).unwrap(); 32];
             let bd = leaf_vouch(
@@ -171,6 +173,7 @@ impl Room {
             .expect("vouch");
             let signed = p.engine.sign_draft(&bd.draft).await.expect("sign");
             let st = with_disclosures(&signed, &bd.disclosures.disclosures).expect("present");
+            vouched.push(signed);
             vouches.insert(admitted(
                 &store
                     .put_edition2_statement(&st, None)
@@ -184,6 +187,7 @@ impl Room {
             people,
             group,
             vouches,
+            vouched,
             at: 3_000,
         }
     }
@@ -214,11 +218,11 @@ impl Room {
         who: usize,
         call: Option<[u8; 32]>,
         prev: Option<RowId>,
-        further: &[RowId],
+        follows: &[RowId],
         spends: &[RowId],
     ) -> RowId {
         let at = self.tick();
-        let further: Vec<[u8; 32]> = further.iter().map(|r| r.0).collect();
+        let follows: Vec<[u8; 32]> = follows.iter().map(|r| r.0).collect();
         let spends: Vec<[u8; 32]> = spends.iter().map(|r| r.0).collect();
         let d = commit(
             &self.people[who].pen,
@@ -228,9 +232,9 @@ impl Room {
                 head: &self.head,
                 further_heads: &[],
                 prev: prev.as_ref().map(|c| &c.0),
-                further_prev: &further,
+                further_prev: &[],
                 spends: &spends,
-                follows: &[],
+                follows: &follows,
                 mls: CommitMls { gen: 0, suite: 77 },
                 call: call.as_ref(),
                 tree: None,
@@ -365,6 +369,74 @@ async fn beside_an_earlier_call(dsn: &str) {
     }
 }
 
+/// **The one case the whole room is needed for.** B is in call 1, takes its vouch
+/// back (which asks to be let in anew) and vouches again. A lets it in anew in
+/// call 2 and then in call 1. The ask was answered by call 2, so B's Welcome to
+/// call 1 is no start: read from call 1 alone it would look like one.
+async fn let_in_anew_elsewhere(dsn: &str) {
+    let mut r = Room::new(dsn).await;
+    let ab = vec![r.people[A].pen.iss.clone(), r.people[B].pen.iss.clone()];
+    let mut trees = std::collections::BTreeMap::new();
+    let (one, two) = (Some([1; 32]), Some([2; 32]));
+    let kp = r.package(B, None).await;
+    let c1 = r.commit(A, one, None, &[], &[kp]).await;
+    r.welcome(A, B, c1).await;
+    r.package(B, Some(c1)).await;
+    let at = r.tick();
+    let d = r
+        .store()
+        .mls_leaf_vouch_withdrawal(&r.people[B].pen, &r.vouched[B], r.mls_room(), at)
+        .await
+        .expect("withdrawal");
+    let asks = r.put(B, &d).await;
+    let leaf = [0x77; 32];
+    let bd = leaf_vouch(
+        &r.people[B].pen,
+        &LeafVouchFacts {
+            suite: 77,
+            rooms: &[(&leaf[..], &r.group)],
+            valid_from_ms: 500,
+            valid_until_ms: 500 + 10 * DAY,
+            placement: VouchPlacement::SelfCollective,
+            voice: RoomVoice::Public,
+            asserted_at_ms: r.at + 5,
+        },
+    )
+    .expect("vouch");
+    let signed = r.people[B]
+        .engine
+        .sign_draft(&bd.draft)
+        .await
+        .expect("sign");
+    let st = with_disclosures(&signed, &bd.disclosures.disclosures).expect("present");
+    let anew = r.store().put_edition2_statement(&st, None).await;
+    r.vouches.insert(admitted(&anew.expect("vouch")));
+    let (kp2, kp3) = (r.package(B, None).await, r.package(B, None).await);
+    let c2 = r.commit(A, two, None, &[asks], &[kp2]).await;
+    let c3 = r.commit(A, one, Some(c1), &[asks], &[kp3]).await;
+    r.welcome(A, B, c3).await;
+    for c in [c1, c2, c3] {
+        trees.insert(c, ab.clone());
+    }
+    let me = std::slice::from_ref(&r.people[B].pen.iss);
+    let mut st = MlsState {
+        trees,
+        vouches: r.vouches.clone(),
+    };
+    let start = |st: MlsState| {
+        let (e, gid) = (r.store(), &r.gid);
+        async move {
+            e.mls_is_welcome_start(gid, me, &c3, Trees::Stated(&st))
+                .await
+                .expect("start")
+        }
+    };
+    assert!(!start(st.clone()).await, "call 2 answered the ask");
+    // With call 2's tree not stated its Commit does not stand and answers nothing.
+    st.trees.remove(&c2);
+    assert!(start(st).await, "nobody else answered it");
+}
+
 /// Every Commit is a start of A and of B just where the whole reading says so, and
 /// the branch each reads is answered (a test build asks that both ways itself).
 async fn same(r: &Room, st: &MlsState, commits: &[RowId]) {
@@ -382,6 +454,22 @@ async fn same(r: &Room, st: &MlsState, commits: &[RowId]) {
             stands.await.expect("standing");
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_let_in_anew_by_another_call() {
+    let_in_anew_elsewhere("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_let_in_anew_by_another_call() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let_in_anew_elsewhere(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
