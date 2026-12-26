@@ -5,10 +5,12 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [63.6.1] - unreleased
+## [63.6.1] - 2026-12-26
 
-**Summary.** A call starts as fast after many calls in a chat as after the first
-(CIRISServer#1143). No migration, no call changed; one added.
+**Summary.** A call no longer starts slower and slower as a chat gathers calls
+(CIRISServer#1143). No migration, no call changed; one added. Between two nodes,
+with CIRISEdge's half, 200 calls in one chat all came about: 0.7 seconds to join at
+the start, 2.9 at the end. The 40th took 25 before.
 
 ### Fixed
 
