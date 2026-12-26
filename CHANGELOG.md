@@ -15,6 +15,8 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   rows of one member in one room, for the removal or the resignation that ends
   their stay to name in `trusted_through`: 64 to a row (`RoomTips::to_name`), the
   rest as further lists. An end that names none holds none of their rows good.
+  `Engine::room_tips_before` is the same over what this node held before the end,
+  for a stay that ended earlier: a later row at the old head is left out.
   Nothing hides a row by this yet.
 - **`ask::produce::membership_keeps`** (CIRISPersist#1381; CC 3.1.3.2): the draft
   of a `membership:keeps` row, which keeps content of a member whose stay already

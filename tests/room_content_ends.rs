@@ -267,6 +267,50 @@ async fn run_keeps(dsn: &str) {
     let others: Vec<[u8; 32]> = others.cites.iter().map(|r| r.0).collect();
     let tips = e.room_tips_of(&chat, &b.pen.iss).await.expect("tips");
     assert_eq!(tips.tips.len(), 70, "a resignation is no content row");
+    // After leaving B writes on at the old head, naming an earlier message and
+    // dated before the end. What was held before the end is as it was.
+    let oldest = *tips.tips.last().expect("a tip");
+    let late = put(
+        e,
+        &post(&b, &facts(&chat, &h, Some(&oldest), &[], 2_950)).await,
+    )
+    .await;
+    let now = e.room_tips_of(&chat, &b.pen.iss).await.expect("tips").tips;
+    assert!(now.contains(&late) && !now.contains(&oldest));
+    let before = e.room_tips_before(&chat, &b.pen.iss, &end).await;
+    assert_eq!(before.expect("tips"), Some(tips.clone()));
+    // A device added later holds the end first: it cannot tell. Of a member who
+    // wrote nothing it can.
+    if dsn.starts_with("sqlite") {
+        let d = person(dsn).await;
+        let dir = e.federation_directory();
+        for p in [&a, &b, &c] {
+            put(&d.engine, &p.record).await;
+        }
+        for id in [h, c_left, end, late, oldest] {
+            for st in dir.edition2_voices(&id).await.expect("statements") {
+                put(&d.engine, &st).await;
+            }
+        }
+        let told = |who: String, end: RowId| {
+            let (d, chat) = (&d.engine, &chat);
+            async move {
+                d.room_tips_before(chat, &who, &end)
+                    .await
+                    .expect("an answer")
+            }
+        };
+        assert_eq!(told(b.pen.iss.clone(), end).await, None);
+        assert_eq!(
+            told(c.pen.iss.clone(), c_left).await,
+            Some(Default::default())
+        );
+    }
+    let unheld = RowId(fresh());
+    assert!(e
+        .room_tips_before(&chat, &b.pen.iss, &unheld)
+        .await
+        .is_err());
     let keeps = |pen: &Pen, list: &[RowId], entries: VoiceEntries<'_>| {
         let ids: Vec<[u8; 32]> = list.iter().map(|r| r.0).collect();
         membership_keeps(

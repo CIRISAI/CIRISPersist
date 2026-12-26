@@ -6163,6 +6163,26 @@ impl Engine {
         crate::ask::party::room_tips_of(self.federation_directory().as_ref(), room, member).await
     }
 
+    /// v63.7.0 (CIRISPersist#1381) — [`Self::room_tips_of`] over the rows this
+    /// node held before it held `end`: for the `membership:keeps` rows of a stay
+    /// that ended earlier, so that nothing the member signed afterwards is
+    /// vouched for. `None`: this node holds the member's rows only since the end
+    /// and cannot tell which came before. See
+    /// [`ask::party::room_tips_before`](crate::ask::party::room_tips_before).
+    ///
+    /// # Errors
+    /// As [`ask::party::room_tips_before`](crate::ask::party::room_tips_before).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn room_tips_before(
+        &self,
+        room: &str,
+        member: &crate::present::Key,
+        end: &crate::federation::edition2::names::RowId,
+    ) -> Result<Option<crate::ask::party::RoomTips>, crate::ask::seats::AskError> {
+        crate::ask::party::room_tips_before(self.federation_directory().as_ref(), room, member, end)
+            .await
+    }
+
     /// **The next step of taking `target` off `person`'s device list**
     /// (CC 3.3.6.4), drafted for `device` to sign, at this node's clock: the
     /// request, the waiting row, how long the day still runs, the landing, or

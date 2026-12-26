@@ -334,6 +334,64 @@ pub async fn room_tips_of<D>(dir: &D, room: &str, member: &Key) -> Result<RoomTi
 where
     D: FederationDirectory + ?Sized,
 {
+    room_tips(dir, room, member, None).await
+}
+
+/// [`room_tips_of`], over the rows this node held BEFORE it held `end`, the row
+/// that ended the member's stay: for a `membership:keeps` row written later.
+///
+/// A member who has left can still sign rows that name the old head, and a tip
+/// once named is never taken back. What the rows state of time is their
+/// writer's word, so this node's own first-held instants decide; another node
+/// may answer otherwise. A row that came late over a slow link is left out with
+/// them, and a person may still name it.
+///
+/// `None`: this node cannot tell. It holds content rows of the member there, all
+/// of them only since the end (a device added later is given the old rows and
+/// the end together). An empty list says the member had written nothing.
+///
+/// # Errors
+/// As [`room_tips_of`]; [`AskError::Waiting`] where `end` is not held.
+pub async fn room_tips_before<D>(
+    dir: &D,
+    room: &str,
+    member: &Key,
+    end: &RowId,
+) -> Result<Option<RoomTips>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let held = match super::rows::load_row(dir, end).await? {
+        super::rows::Loaded::Row(r) => first_held(&r),
+        _ => None,
+    };
+    let Some(held) = held else {
+        return Err(AskError::Waiting {
+            lacks: vec![*end],
+            not_presentable: Vec::new(),
+        });
+    };
+    let before = room_tips(dir, room, member, Some(held)).await?;
+    if before.tips.is_empty() && !room_tips(dir, room, member, None).await?.tips.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(before))
+}
+
+/// When this node first held a statement of `r`, in microseconds.
+fn first_held(r: &crate::present::PRow) -> Option<i64> {
+    r.voices.iter().filter_map(|v| v.first_held_us).min()
+}
+
+async fn room_tips<D>(
+    dir: &D,
+    room: &str,
+    member: &Key,
+    before: Option<i64>,
+) -> Result<RoomTips, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     use super::rows::{self, Loaded};
     use crate::federation::edition2::room_content::{is_room_content, ROOM_CONTENT};
     use crate::federation::types::attestation_type as t;
@@ -353,6 +411,10 @@ where
             let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
                 continue;
             };
+            // An instant not known, or the same one, is not before.
+            if before.is_some_and(|end| first_held(&r).is_none_or(|at| at >= end)) {
+                continue;
+            }
             let Some(p) = r.payload.as_ref() else {
                 continue;
             };
