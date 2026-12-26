@@ -650,6 +650,115 @@ async fn run_came_back(dsn: &str) {
     assert_eq!(out(e, &chat).await, want);
 }
 
+/// Nothing waits for a message somebody never got (CIRISServer#1134): not a
+/// report of the message after it, and not a removal that holds it good.
+async fn run_not_held() {
+    use ciris_persist::ask::moderation::{content_class_flag, content_class_flags, Flag, RoomAct};
+    use ciris_persist::ask::produce::{counted_removal, Change, VoiceEntries};
+    const DSN: &str = "sqlite::memory:";
+    let (a, b, c) = (person(DSN).await, person(DSN).await, person(DSN).await);
+    let e = &a.engine;
+    let records = [&a.record, &b.record, &c.record];
+    for r in records {
+        put(e, r).await;
+    }
+    let (here, h) = room(e, &[&a, &b, &c]).await;
+    let founding = e
+        .federation_directory()
+        .edition2_voices(&h)
+        .await
+        .expect("the founding record");
+    let m1 = post(&b, &facts(&here, &h, None, &[], 2_000)).await;
+    let m1_id = RowId::of_statement(&m1).expect("row id");
+    let m2 = post(&b, &facts(&here, &h, Some(&m1_id), &[], 2_100)).await;
+    let m2_id = RowId::of_statement(&m2).expect("row id");
+    let flag = |by: &Person, at: u64| {
+        content_class_flag(
+            &by.pen,
+            &RoomAct {
+                kind: GroupKind::Community,
+                group: &here,
+                head: &h.0,
+                voice: RoomVoice::Public,
+                asserted_at_ms: at,
+            },
+            &Flag {
+                item: &m2_id.0,
+                author: &b.pen.iss,
+                class: "reported",
+            },
+        )
+        .expect("a report")
+    };
+    let by_member = sign(&c, &flag(&c, 2_200)).await;
+    let by_moderator = sign(&a, &flag(&a, 2_300)).await;
+    let removal = counted_removal(
+        &a.pen,
+        &Change {
+            kind: GroupKind::Community,
+            group: &here,
+            member: &b.pen.iss,
+            head: &h.0,
+            effective_at_ms: 3_000,
+            asserted_at_ms: 3_000,
+            voice: RoomVoice::Public,
+            voice_entries: VoiceEntries::NoneCited,
+        },
+        3_000,
+        &[m2_id.0],
+        None,
+    )
+    .expect("a removal");
+    let removal = sign(&a, &removal).await;
+    let second = sign(&c, &further_voice(&removal, &c.pen).unwrap()).await;
+
+    // This node never got the first message, and gets the second one last.
+    let node = person(DSN).await.engine;
+    for r in records.into_iter().chain(&founding) {
+        put(&node, r).await;
+    }
+    put(&node, &m2).await;
+    put(&node, &by_member).await;
+    put(&node, &by_moderator).await;
+    let gid = ciris_persist::ask::seats::group_id32(&here).expect("group id");
+    let dir = node.federation_directory();
+    let read = content_class_flags(dir.as_ref(), &gid, &m2_id)
+        .await
+        .expect("the reports");
+    assert_eq!(read.flags.len(), 2, "both reports are read: {read:?}");
+    assert!(read.waiting.is_empty(), "{read:?}");
+
+    let node = person(DSN).await.engine;
+    for r in records
+        .into_iter()
+        .chain(&founding)
+        .chain([&removal, &second])
+    {
+        put(&node, r).await;
+    }
+    let dir = node.federation_directory();
+    let now = ciris_persist::ask::seats::concluded_room(dir.as_ref(), &gid)
+        .await
+        .expect("the room");
+    assert!(
+        !now.roster().contains(&b.pen.iss),
+        "a removal does not wait for a message it holds good"
+    );
+    put(&node, &m2).await;
+    assert!(
+        out(&node, &here).await.is_empty(),
+        "and holds it good when it comes"
+    );
+    put(&node, &m1).await;
+    assert!(out(&node, &here).await.is_empty(), "with what is behind it");
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_nothing_waits_for_a_message_not_held() {
+    Box::pin(run_not_held()).await;
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_the_newest_rows_of_a_member_in_a_room() {

@@ -3719,10 +3719,10 @@ async fn postgres_a_device_votes_by_its_key() {
 
 // ------------------------- who can make a read wait: rows that could count
 
-/// A row naming an id nobody holds makes a read wait only where the row is of
-/// somebody who counts. A stranger's message naming a missing id (as its
-/// previous row) does not keep a member's flag of it from being read; a
-/// member's message with the same gap does. Printed: the flags read.
+/// A gap behind the item a flag is about is no gap of the flag (CC 2.7.3),
+/// whoever wrote the item, a member or a stranger, and whatever it names: its
+/// author's previous message or the message it answers. Printed: the flags
+/// read.
 async fn gap_behind_stranger_body(dsn: &str) {
     let ps = people(dsn, 5).await;
     let (a, c, s) = (&ps[0], &ps[2], &ps[3]);
@@ -3731,15 +3731,21 @@ async fn gap_behind_stranger_body(dsn: &str) {
     let (group, head) = room_n(&ps[..3], &[0]).await;
     let gid = group_id32(&group).expect("group id");
     let missing = RowId([0x7e; 32]);
-    async fn message_by(p: &Person, group: &str, head: &RowId, missing: &RowId) -> Vec<u8> {
+    async fn message_by(
+        p: &Person,
+        group: &str,
+        head: &RowId,
+        prev: Option<&RowId>,
+        answers: Option<&RowId>,
+    ) -> Vec<u8> {
         let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
         let facts = ContentFacts {
             kind: GroupKind::Community,
             group,
             head: &head.0,
-            prev: Some(&missing.0),
+            prev: prev.map(|p| &p.0),
             further_prev: &[],
-            answers: None,
+            answers: answers.map(|a| &a.0),
             voice: RoomVoice::Public,
             asserted_at_ms: 1500,
         };
@@ -3764,22 +3770,24 @@ async fn gap_behind_stranger_body(dsn: &str) {
         .unwrap()
     };
     // The stranger's message names a missing id; a member flags it.
-    let theirs = message_by(s, &group, &head, &missing).await;
+    let theirs = message_by(s, &group, &head, None, Some(&missing)).await;
     let item = put(e, &theirs).await;
     let flag = put(e, &sign(a, &flag_of(&item, a, s, 1600)).await).await;
     let r = content_class_flags(dir.as_ref(), &gid, &item).await;
     eprintln!("FLAGS over a stranger's message with a gap: {r:?}");
     let got = r.expect("a gap behind a stranger's row is no gap of the read");
     assert!(got.flags.iter().any(|f| f.flag == flag), "{got:?}");
-    // A member's message with the same gap: the flag waits for it.
-    let mine = message_by(c, &group, &head, &missing).await;
-    let item_c = put(e, &mine).await;
-    put(e, &sign(a, &flag_of(&item_c, a, c, 1700)).await).await;
-    let r = content_class_flags(dir.as_ref(), &gid, &item_c).await;
-    assert!(
-        matches!(r, Err(AskError::Waiting { .. })),
-        "a member's message with a gap is waited for: {r:?}"
-    );
+    // A member's message, whose predecessor or whose answered message is not
+    // held: read at once. The message itself is waited for.
+    for (prev, answers) in [(Some(&missing), None), (None, Some(&missing))] {
+        let next = message_by(c, &group, &head, prev, answers).await;
+        let item_n = put(e, &next).await;
+        let flag = put(e, &sign(a, &flag_of(&item_n, a, c, 1800)).await).await;
+        let got = content_class_flags(dir.as_ref(), &gid, &item_n)
+            .await
+            .expect("nothing behind the item is waited for");
+        assert!(got.flags.iter().any(|f| f.flag == flag), "{got:?}");
+    }
 }
 
 /// A stranger's window step over an open membership proposal bears on

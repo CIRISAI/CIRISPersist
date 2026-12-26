@@ -111,7 +111,7 @@ pub enum RowSelector {
     /// ruling, a notice, ...).
     Targeting,
     /// These rows, and every row named by them or by a row they reach
-    /// (the closure of "names", forward). A row named and not held is in it;
+    /// (the closure of "names", forward; [`is_past_name`] says which names). A row named and not held is in it;
     /// it names nothing.
     Past(Vec<RowId>),
     /// The held rows among these, and every row whose past contains one of
@@ -173,6 +173,66 @@ pub fn room_of(family: &str, payload: &ciris_verify_core::cde::Value) -> Option<
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 fn backend(what: &str, e: impl std::fmt::Display) -> Error {
     Error::Backend(format!("{what}: {e}"))
+}
+
+/// v63.7.0 (CC 3.1.3.2; CIRISPersist#1381) — **is a row named under `role` part
+/// of the past of a row of `family`?** Every name is, but three of the five
+/// namings that "make no row wait" (CC 2.7.3):
+/// - a content row's own series, `prev` and `further_prev` ("A content row does
+///   not wait for a row it names this way"): somebody let into a room does not
+///   hold what was said before. A FILE names under `prev` the file it revises,
+///   never its author's last word, and the reading of a file's revisions stands
+///   on that name: it stays in a file's past;
+/// - `answers` on a content row, the message a reply or a reaction answers. A
+///   vote, an acceptance, a decline or a ballot waits for what it answers;
+/// - the tips a removal, a resignation or a keeps row holds good
+///   (`trusted_through`: "Neither row waits for a tip").
+///
+/// They stay in the row's `refs`, where the reading of a room's content takes
+/// them from. The other two are read elsewhere: a held window row's citations
+/// (`present::window`), and the trusted rows of a key's end, which the seat
+/// readings take out of the set (`ask::seats::trusted_names`).
+#[must_use]
+pub fn is_past_name(family: &str, role: &str) -> bool {
+    match role {
+        "prev" | "further_prev" | "answers" => !series_families().iter().any(|f| f == family),
+        "trusted_through" => family != membership_family(),
+        _ => true,
+    }
+}
+
+/// The families whose rows are a room's content and name their author's last
+/// row under `prev`, by family alone: a room's content but its files.
+fn series_families() -> &'static [String] {
+    static FAMILIES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    FAMILIES.get_or_init(|| {
+        super::room_content::ROOM_CONTENT
+            .iter()
+            .filter(|(p, _)| *p != "file:{version}")
+            .map(|(p, _)| ciris_verify_core::namespace_match::family_id(p))
+            .collect()
+    })
+}
+
+fn membership_family() -> &'static str {
+    static FAMILY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FAMILY.get_or_init(|| ciris_verify_core::namespace_match::family_id("membership:{stage}"))
+}
+
+/// [`is_past_name`] over the held row `h` that names under `n`, in SQL. The
+/// families are the registry's own spellings, never input.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+fn past_name_sql() -> &'static str {
+    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SQL.get_or_init(|| {
+        let content: Vec<String> = series_families().iter().map(|f| format!("'{f}'")).collect();
+        format!(
+            "NOT (n.role IN ('prev', 'further_prev', 'answers') AND h.family IN ({})) \
+             AND NOT (n.role = 'trusted_through' AND h.family = '{}')",
+            content.join(", "),
+            membership_family()
+        )
+    })
 }
 
 /// v62.7.0 — the naming row of a `ceg_row_names` row `n` is held: a name
@@ -606,11 +666,16 @@ pub fn rows_where_sqlite(
         )?,
         RowSelector::Past(seeds) => {
             let mut out: BTreeSet<RowId> = seeds.iter().copied().collect();
+            let held = format!(
+                "EXISTS (SELECT 1 FROM ceg_statements h WHERE h.row_id = n.row_id \
+                 AND h.row_type IS NOT NULL AND {})",
+                past_name_sql()
+            );
             for chunk in seeds.chunks(CHUNK) {
                 let sql = format!(
                     "WITH RECURSIVE p(id) AS (SELECT n.named_row_id FROM ceg_row_names n \
-                     WHERE n.row_id IN ({}) AND {HELD_N} UNION SELECT n.named_row_id FROM p \
-                     JOIN ceg_row_names n ON n.row_id = p.id WHERE {HELD_N}) SELECT id FROM p",
+                     WHERE n.row_id IN ({}) AND {held} UNION SELECT n.named_row_id FROM p \
+                     JOIN ceg_row_names n ON n.row_id = p.id WHERE {held}) SELECT id FROM p",
                     marks(chunk.len())
                 );
                 let blobs: Vec<&[u8]> = chunk.iter().map(|i| &i.0[..]).collect();
@@ -1116,6 +1181,11 @@ where
         }
         RowSelector::Past(seeds) => {
             let mut out: BTreeSet<RowId> = seeds.iter().copied().collect();
+            let held = format!(
+                "EXISTS (SELECT 1 FROM cirislens.ceg_statements h WHERE h.row_id = n.row_id \
+                 AND h.row_type IS NOT NULL AND {})",
+                past_name_sql()
+            );
             for chunk in seeds.chunks(CHUNK) {
                 let list = byte_list(chunk);
                 out.extend(
@@ -1124,9 +1194,9 @@ where
                         &format!(
                             "WITH RECURSIVE p(id) AS (SELECT n.named_row_id \
                              FROM cirislens.ceg_row_names n WHERE n.row_id = ANY($1) \
-                             AND {HELD_N_PG} UNION SELECT n.named_row_id FROM p \
+                             AND {held} UNION SELECT n.named_row_id FROM p \
                              JOIN cirislens.ceg_row_names n ON n.row_id = p.id \
-                             WHERE {HELD_N_PG}) SELECT id FROM p"
+                             WHERE {held}) SELECT id FROM p"
                         ),
                         &[&list],
                     )

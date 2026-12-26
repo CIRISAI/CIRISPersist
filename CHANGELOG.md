@@ -44,6 +44,17 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 - **A device whose branch of a room's keys lost is started again** once another
   person of the room followed the other branch (Kernel 0.12.2); a join row counts
   as that person's word (Kernel 0.12.3).
+- **Nothing waits for a message somebody never got** (CC 3.1.3.2;
+  CIRISServer#1134). A row naming its author's previous message
+  (`refs.prev`, `further_prev`) made every reading over it wait where that message
+  was not held: a member's report of it was not read, and a moderator's report
+  made the whole reading of the item wait. A removal or a resignation naming a
+  message it holds good (`trusted_through`) waited for it in the same way. Such
+  a name is no longer part of a row's past, nor is the message a reply answers
+  (CC 2.7.3); it stays in the row's `refs`.
+- **A gap behind a reported message is no gap of the report** (CC 2.7.3). A flag,
+  a takedown or a withdrawal of content waits for the content row, and no longer
+  for anything that row names.
 - **A founder's own offer over a room reads the same on every node.** Whether it
   counted as the founder's rested on which founders' statements a node held: a
   lone duty holder's authored conferral could seat on one node and not on

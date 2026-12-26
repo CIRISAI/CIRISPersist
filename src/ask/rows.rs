@@ -1,7 +1,7 @@
 //! Gathering the rows an answer needs. Lane ROWS.
 
 use crate::federation::edition2::door::AdmittedRow;
-use crate::federation::edition2::index_reads::{RowHead, RowSelector};
+use crate::federation::edition2::index_reads::{is_past_name, RowHead, RowSelector};
 use crate::federation::edition2::liveness::statement_parts;
 use crate::federation::edition2::names::{names_of, Name, RowId};
 use crate::federation::edition2::receipts::statement_id_of;
@@ -405,7 +405,12 @@ where
             };
             let mut names = BTreeSet::new();
             for v in &voices {
-                names.extend(v.names.iter().map(|n| n.row));
+                names.extend(
+                    v.names
+                        .iter()
+                        .filter(|n| is_past_name(&v.family, &n.role))
+                        .map(|n| n.row),
+                );
                 names.extend(attached_digest(&v.payload));
             }
             Loaded::NotPresentable {
@@ -598,6 +603,9 @@ pub struct ScanRow {
     pub author: Option<String>,
     /// Every row id the payload names (refs, and `attached_head_digest`).
     pub names: BTreeSet<RowId>,
+    /// v63.7.0 — of `names`, the rows that are no part of its past
+    /// ([`is_past_name`]).
+    pub no_past: BTreeSet<RowId>,
     /// The identity reference of each signing key held.
     pub keys: BTreeSet<Key>,
     /// Each held statement id.
@@ -1377,10 +1385,18 @@ impl Scan {
             Arc::new({
                 let mut names: BTreeSet<RowId> = v.names.iter().map(|n: &Name| n.row).collect();
                 names.extend(attached_digest(&v.payload));
+                let mut behind: BTreeSet<RowId> = v
+                    .names
+                    .iter()
+                    .filter(|n| is_past_name(&v.family, &n.role))
+                    .map(|n| n.row)
+                    .collect();
+                behind.extend(attached_digest(&v.payload));
                 ScanRow {
                     family: v.family.clone(),
                     sub: v.sub.clone(),
                     author: v.author.clone(),
+                    no_past: names.difference(&behind).copied().collect(),
                     names,
                     keys: BTreeSet::new(),
                     statements: BTreeSet::new(),
@@ -1817,7 +1833,7 @@ impl Scan {
                 let mut queue: VecDeque<RowId> = out.iter().copied().collect();
                 while let Some(id) = queue.pop_front() {
                     if let Some(r) = self.rows.get(&id) {
-                        for n in &r.names {
+                        for n in r.names.difference(&r.no_past) {
                             if out.insert(*n) {
                                 queue.push_back(*n);
                             }

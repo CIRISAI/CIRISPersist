@@ -148,6 +148,7 @@ pub use restart::{restart_pending, RestartError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+mod act_targets;
 mod dropped_rows;
 #[cfg(test)]
 mod fixtures;
@@ -652,6 +653,8 @@ where
     // or named by a row of the reading, still waits.
     let asked_by_id: BTreeSet<RowId> = seed.rows.iter().copied().chain(seed.founding).collect();
     let ids = without_unproven(dir, ids, &asked_by_id).await?;
+    // The rows the reading starts from, before what lies behind them.
+    let mut picked = ids.clone();
     let (ids, first) = dropped_rows::gather_past(dir, &ids).await?;
     // Item 2: the keys those rows are signed by or name, and their key lane.
     let mut keys: BTreeSet<Key> = seed.keys.iter().cloned().collect();
@@ -660,6 +663,7 @@ where
     }
     let mut lane = rows::key_lane(dir, &keys.into_iter().collect::<Vec<_>>()).await?;
     lane.retain(|i| !left_out.contains(i));
+    picked.extend(lane.iter().copied());
     let mut all = ids;
     all.extend(lane);
     // Rows that NAME a gathered row and are window rows (a lone-path opener's
@@ -673,6 +677,7 @@ where
     // before, its answers an `Other` row).
     let answers = family_id(P_OBJECTION);
     let below = rows::over_in(dir, &all, &BTreeSet::from([windows, answers])).await?;
+    picked.extend(below.iter().copied());
     all.extend(below);
     let all = without_unproven(dir, all, &asked_by_id).await?;
     let roots = all.clone();
@@ -714,6 +719,9 @@ where
     // A withdrawal does not wait for the file it withdrew, which another node
     // has dropped and this one never held.
     dropped_rows::strip(&mut set, &asked);
+    // A flag, a takedown or a withdrawal of content does not wait for what that
+    // content names.
+    act_targets::leave_out_behind(&mut set, &picked);
     // v63.1.0 -- a row the reading leaves out is never waited on, at any depth
     // of the past: a row that names it (T over E, E erased) reads as if it
     // named nothing there.
@@ -979,6 +987,9 @@ where
     }
     let mut names: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
     let mut signers: BTreeMap<RowId, Key> = BTreeMap::new();
+    // The content each act is about, and the rows that are content.
+    let mut acts: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
+    let mut content: BTreeSet<RowId> = BTreeSet::new();
     let mut bad: BTreeSet<RowId> = BTreeSet::new();
     let mut queue: Vec<RowId> = ids.iter().copied().collect();
     while let Some(id) = queue.pop() {
@@ -991,6 +1002,10 @@ where
         let followed: BTreeSet<RowId> = match rows::load_row(dir, &id).await? {
             rows::Loaded::Row(p) => {
                 signers.insert(id, p.signer.clone());
+                acts.insert(id, act_targets::targets(&p));
+                if act_targets::is_content(&p) {
+                    content.insert(id);
+                }
                 row_names_without_build(dir, &p).await?
             }
             rows::Loaded::Object { names: n, .. } => n,
@@ -1033,6 +1048,14 @@ where
                 }
             }
             for m in names.get(&n).into_iter().flatten() {
+                // What lies behind the content an act is about is no gap of the
+                // act (CC 2.7.3); the content row itself is.
+                if content.contains(m) && acts.get(&n).is_some_and(|on| on.contains(m)) {
+                    if bad.contains(m) {
+                        waits.insert(*m);
+                    }
+                    continue;
+                }
                 if seen.insert(*m) {
                     stack.push(*m);
                 }
