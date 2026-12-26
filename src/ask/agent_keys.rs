@@ -1092,6 +1092,9 @@ pub struct AgentKey {
     pub valid_until_ms: Option<u64>,
     /// Whether what it signs as the agent now counts.
     pub live: bool,
+    /// Where the rows that add it, and count now, are placed. It is owed one at
+    /// each of [`scopes_owed`]. Empty for a key that is not live.
+    pub placed_at: BTreeSet<OwedScope>,
     /// The rows that end it: the owner's evictions and its own ends, an
     /// eviction the owner has added it again after among them.
     pub ended_by: Vec<RowId>,
@@ -1138,6 +1141,7 @@ where
             added_at_ms: a.from_ms,
             valid_until_ms: a.until_ms,
             live: on.is_some(),
+            placed_at: seat.in_force(now_ms).filter_map(|a| a.at.clone()).collect(),
             ended_by: seat.ends.iter().map(|e| e.row).collect(),
         });
     }

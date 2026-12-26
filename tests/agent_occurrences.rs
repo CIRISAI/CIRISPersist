@@ -13,7 +13,7 @@ use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::agent_keys::{keys_of_agent, scopes_owed};
 use ciris_persist::ask::audience::MayReceive;
 use ciris_persist::ask::occurrence_plan::OwedScope;
-use ciris_persist::ask::produce::BindingScope;
+use ciris_persist::ask::produce::{owner_binding, BindingScope};
 use ciris_persist::federation::edition2::occurrence::{bind_draft, BindTerms};
 use ciris_persist::Engine;
 use erase_scene::*;
@@ -107,6 +107,35 @@ async fn a_device_of_the_owner_adds_the_key() {
     w.settle(s).await;
     add_device_at(s, &w.p, &w.d, 600, true, None).await;
     let pen = as_identity(&w.d, &w.p);
+    let occurrence = add_key(s, (&w.d, &pen), &w.a, &w.a2, &OwedScope::SelfScope, ADDED)
+        .await
+        .expect("the owner's device adds the key");
+    hold(s, &occurrence).await;
+    let row = w.sets(s, &w.a2, "adapter", ADDED + 1).await;
+    hold(s, std::slice::from_ref(&row)).await;
+    assert_eq!(setting(s, &w.a, "adapter").await, Set::InForce(id_of(&row)));
+}
+
+/// So does the binding that makes the agent the owner's, where only a further
+/// device of theirs is at hand to sign it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_of_the_owner_binds_the_agent() {
+    let w = world().await;
+    let s = &w.n1.engine;
+    hold(s, &w.records().await).await;
+    add_device_at(s, &w.p, &w.d, 600, true, None).await;
+    let pen = as_identity(&w.d, &w.p);
+    let scopes = ["infra:serve".to_owned()];
+    let binding = owner_binding(&pen, &w.a.pen.iss, &scopes, &BindingScope::SelfScope, 700);
+    let by_device = sign(&w.d, &binding.expect("the binding")).await;
+    let by_agent = also_by(&w.a, &by_device).await;
+    hold(s, &[by_device, by_agent]).await;
+    let dir = s.federation_directory();
+    assert_eq!(
+        scopes_owed(dir.as_ref(), &w.a.pen.iss).await.expect("read"),
+        BTreeSet::from([OwedScope::SelfScope]),
+        "the agent is owned"
+    );
     let occurrence = add_key(s, (&w.d, &pen), &w.a, &w.a2, &OwedScope::SelfScope, ADDED)
         .await
         .expect("the owner's device adds the key");
@@ -429,6 +458,15 @@ async fn the_producer_refuses_what_would_not_count() {
         let agent = w.a.pen.iss.clone();
         async move { scopes_owed(dir.as_ref(), &agent).await.expect("scopes") }
     };
+    let (agent, key) = (&w.a.pen.iss, &w.a2.pen.iss);
+    let placed = |s: &Engine| {
+        let dir = s.federation_directory();
+        async move {
+            let keys = keys_of_agent(dir.as_ref(), agent, ADDED + 1).await;
+            let mut keys = keys.expect("the agent's keys").into_iter();
+            keys.find(|k| k.key == *key).map(|k| k.placed_at)
+        }
+    };
     assert_eq!(owed(s).await, BTreeSet::from([OwedScope::SelfScope]));
     // The owner announces the agent: the key is owed a row there too, and it
     // reads at a node that has nothing of the owner's `self`.
@@ -444,10 +482,18 @@ async fn the_producer_refuses_what_would_not_count() {
     let public = add_key(s, by_p, &w.a, &w.a2, &OwedScope::Federation, ADDED)
         .await
         .expect("a row at the federation");
+    assert_eq!(placed(s).await, None, "not added yet");
     hold(s, &public).await;
     assert_eq!(
         served(s, &id_of(&public[1]), &w.z).await,
         MayReceive::Yes,
         "a row at the federation goes to everybody"
     );
+    assert_eq!(
+        placed(s).await,
+        Some(BTreeSet::from([OwedScope::Federation]))
+    );
+    let own = add_key(s, by_p, &w.a, &w.a2, &at, ADDED + 1).await;
+    hold(s, &own.expect("a row at self")).await;
+    assert_eq!(placed(s).await, Some(owed(s).await), "nothing is owed");
 }

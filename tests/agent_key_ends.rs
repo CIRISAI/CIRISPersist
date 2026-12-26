@@ -108,7 +108,7 @@ async fn an_eviction_ends_what_the_key_signs_next() {
     );
     let keys = the_keys(s, &w.a, ENDED + 1).await;
     assert_eq!(keys.len(), 1);
-    assert!(!keys[0].live);
+    assert!(!keys[0].live && keys[0].placed_at.is_empty());
     assert_eq!(keys[0].ended_by, vec![id_of(&ends[0])]);
 
     // The agent's own key goes on.

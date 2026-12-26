@@ -45,7 +45,8 @@ What a host acts on:
 
 - **`ask::agent_keys`**: the further keys of an agent (CC 3.3.6, CC 2.6.1.7).
   `add` and `end` draft the owner's rows from what is held; `keys_of_agent` lists
-  them, live or ended; `agent_of_key` says which agent a key signs as, and
+  them, live or ended, and where the rows that add each are placed (`scopes_owed`
+  says where they have to be); `agent_of_key` says which agent a key signs as, and
   `content_keys_of_agent` who its content is wrapped to. An agent that changes its
   owner has its further keys back once the new owner has added them.
   `add` refuses a key with live further keys of its own, and an agent that is
