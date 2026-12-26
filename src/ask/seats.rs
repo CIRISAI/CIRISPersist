@@ -87,8 +87,8 @@
 //!   over the presented rows in the past of the heads the resignation names.
 //! - `target_seat` (G10): the `to`, scope and object of the held row a counted
 //!   `withdraws` targets, as presented.
-//! - `signer_founds_room`: the room's founding row's signer equals the row's.
-//! - Never produced (left at the default): `under_offer`, `withdraw_scope`, `reader_ack_room`, `receipt_heads`,
+//! - `signer_founds_room`: the room's founding row lists the row's signer.
+//! - Never produced (left at the default): `withdraw_scope`, `reader_ack_room`, `receipt_heads`,
 //!   `takedown_of`. See the report's NEEDS A RULE.
 //!
 //! # What is not answered here
@@ -135,11 +135,12 @@ mod devices_read;
 mod removal_asks;
 mod removal_steps;
 mod restart;
+pub mod room_content;
 use ciris_crypto::composite::CompositePublicKey;
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::{identity_ref, identity_ref_thumbprint};
 use ciris_verify_core::namespace_match::family_id;
-pub use counted_cites::{counted_cites, CountedCites};
+pub use counted_cites::{counted_cites, keeps_cites, CountedCites};
 pub use devices_read::{devices_of_read, gap_adding, DevicesRead};
 pub use removal_asks::{removal_requests_against, AskedRemoval, RemovalAsks};
 pub use removal_steps::{device_removal_next, device_removal_next_citing, RemovalStep};
@@ -147,10 +148,14 @@ pub use restart::{restart_pending, RestartError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+mod act_targets;
 mod dropped_rows;
 #[cfg(test)]
 mod fixtures;
 mod life_signs;
+// The door asks it once the host's facts and the measurements are in.
+#[allow(dead_code)]
+pub(crate) mod refused;
 // Connected to the readings with `standing` (see `decide`).
 #[allow(dead_code)]
 mod items;
@@ -181,14 +186,14 @@ const P_KEY_RECORD: &str = "key:record";
 const P_KEY_REVOCATION: &str = "key:revocation";
 const P_OCCURRENCE: &str = "identity:occurrence";
 const P_OCCURRENCE_REVOCATION: &str = "identity:occurrence_revocation";
-const P_WINDOW: &str = "window:{state}";
+pub(crate) const P_WINDOW: &str = "window:{state}";
 const P_ACK: &str = "act:ack";
 const P_BALLOT: &str = "ballot:moderator";
 const P_BALLOT_ACCEPTANCE: &str = "ballot:moderator_acceptance";
 const P_BALLOT_OPENING: &str = "ballot:moderator_opening";
 const P_QUARANTINE: &str = "quarantine:{state}";
 const P_SLASHING: &str = "slashing:{outcome}";
-const P_TAKEDOWN: &str = "takedown_notice:{basis}";
+pub(crate) const P_TAKEDOWN: &str = "takedown_notice:{basis}";
 const P_RECONSIDERATION: &str = "reconsideration:{grounds}";
 const P_OBJECTION: &str = "objection:{state}";
 const P_CONTENT_CLASS: &str = "content_class:{class}";
@@ -648,6 +653,8 @@ where
     // or named by a row of the reading, still waits.
     let asked_by_id: BTreeSet<RowId> = seed.rows.iter().copied().chain(seed.founding).collect();
     let ids = without_unproven(dir, ids, &asked_by_id).await?;
+    // The rows the reading starts from, before what lies behind them.
+    let mut picked = ids.clone();
     let (ids, first) = dropped_rows::gather_past(dir, &ids).await?;
     // Item 2: the keys those rows are signed by or name, and their key lane.
     let mut keys: BTreeSet<Key> = seed.keys.iter().cloned().collect();
@@ -656,6 +663,7 @@ where
     }
     let mut lane = rows::key_lane(dir, &keys.into_iter().collect::<Vec<_>>()).await?;
     lane.retain(|i| !left_out.contains(i));
+    picked.extend(lane.iter().copied());
     let mut all = ids;
     all.extend(lane);
     // Rows that NAME a gathered row and are window rows (a lone-path opener's
@@ -669,6 +677,7 @@ where
     // before, its answers an `Other` row).
     let answers = family_id(P_OBJECTION);
     let below = rows::over_in(dir, &all, &BTreeSet::from([windows, answers])).await?;
+    picked.extend(below.iter().copied());
     all.extend(below);
     let all = without_unproven(dir, all, &asked_by_id).await?;
     let roots = all.clone();
@@ -710,6 +719,9 @@ where
     // A withdrawal does not wait for the file it withdrew, which another node
     // has dropped and this one never held.
     dropped_rows::strip(&mut set, &asked);
+    // A flag, a takedown or a withdrawal of content does not wait for what that
+    // content names.
+    act_targets::leave_out_behind(&mut set, &picked);
     // v63.1.0 -- a row the reading leaves out is never waited on, at any depth
     // of the past: a row that names it (T over E, E erased) reads as if it
     // named nothing there.
@@ -975,6 +987,9 @@ where
     }
     let mut names: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
     let mut signers: BTreeMap<RowId, Key> = BTreeMap::new();
+    // The content each act is about, and the rows that are content.
+    let mut acts: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
+    let mut content: BTreeSet<RowId> = BTreeSet::new();
     let mut bad: BTreeSet<RowId> = BTreeSet::new();
     let mut queue: Vec<RowId> = ids.iter().copied().collect();
     while let Some(id) = queue.pop() {
@@ -987,6 +1002,10 @@ where
         let followed: BTreeSet<RowId> = match rows::load_row(dir, &id).await? {
             rows::Loaded::Row(p) => {
                 signers.insert(id, p.signer.clone());
+                acts.insert(id, act_targets::targets(&p));
+                if act_targets::is_content(&p) {
+                    content.insert(id);
+                }
                 row_names_without_build(dir, &p).await?
             }
             rows::Loaded::Object { names: n, .. } => n,
@@ -1029,6 +1048,14 @@ where
                 }
             }
             for m in names.get(&n).into_iter().flatten() {
+                // What lies behind the content an act is about is no gap of the
+                // act (CC 2.7.3); the content row itself is.
+                if content.contains(m) && acts.get(&n).is_some_and(|on| on.contains(m)) {
+                    if bad.contains(m) {
+                        waits.insert(*m);
+                    }
+                    continue;
+                }
                 if seen.insert(*m) {
                     stack.push(*m);
                 }
@@ -2119,6 +2146,26 @@ fn takedown_of(notice: &PRow, done: &BTreeMap<RowId, PRow>) -> Option<RowId> {
     .then_some(target)
 }
 
+/// v63.7.0 — the item of a content flag that cites several rows: the one that is
+/// no withdrawal and no answer in a roster. `None` where not every cited row is
+/// there to be asked, or more than one is left.
+pub(crate) fn flag_item_among<'a>(
+    flag: &PRow,
+    get: impl Fn(&RowId) -> Option<&'a PRow>,
+) -> Option<RowId> {
+    let mut found = None;
+    for id in names_of(flag, &[ROLE_CITES]) {
+        let r = get(&id)?;
+        if matches!(r.row_type.as_str(), "withdraws" | "recants") || fam(r, P_OBJECTION) {
+            continue;
+        }
+        if found.replace(id).is_some() {
+            return None;
+        }
+    }
+    found
+}
+
 /// A key-lane row: a record, a revocation, an occurrence or its revocation.
 fn is_lane(r: &PRow) -> bool {
     [
@@ -2510,6 +2557,9 @@ fn present_pass(
             if fam(&row, P_TAKEDOWN) {
                 ctx.takedown_of = takedown_of(&row, &done);
             }
+            if fam(&row, P_CONTENT_CLASS) {
+                ctx.flag_item = flag_item_among(&row, |i| done.get(i));
+            }
             if taken.contains(&id) {
                 ctx.content_room = text_member(&row, "community_id")
                     .or_else(|| text_member(&row, "family_id"))
@@ -2518,13 +2568,26 @@ fn present_pass(
                     .map(Obj::Row);
             }
             if fam(&row, P_DELEGATES) {
-                let room =
-                    text_member(&row, "community_id").or_else(|| text_member(&row, "family_id"));
-                ctx.signer_founds_room = room
+                let room = text_member(&row, "community_id")
+                    .or_else(|| text_member(&row, "family_id"))
                     .and_then(|g| group_id_bytes(&g))
-                    .and_then(|g| resolve(&g))
+                    .and_then(|g| resolve(&g));
+                // CC 4.5.13: a room's duties are declared by its record's first
+                // version alone; an `infra:*` name declares none.
+                if row.author.is_some() && !names_of(&row, &["also:under"]).is_empty() {
+                    ctx.room_duties = room
+                        .and_then(|f| done.get(&f))
+                        .map(|f| f.seat.duties.clone())
+                        .unwrap_or_default();
+                    ctx.room_duties
+                        .retain(|d| d.split(':').next() != Some("infra"));
+                }
+                // Of the founders the founding row LISTS, not of those whose
+                // statement is held or presents it: what the row is must not
+                // change when another founder's statement arrives.
+                ctx.signer_founds_room = room
                     .and_then(|f| done.get(&f))
-                    .is_some_and(|f| f.signer == row.signer);
+                    .is_some_and(|f| f.seat.to.contains(&row.signer));
             }
             if row.row_type == "withdraws" {
                 if let Some(t) = names_of(&row, &[ROLE_TARGET])

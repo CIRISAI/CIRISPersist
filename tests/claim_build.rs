@@ -16,7 +16,7 @@ use ciris_persist::ask::blobs::PutOutcome;
 use ciris_persist::ask::claim_build::{occurrence_counts, ClaimBuild, OccurrenceBuild, SlotState};
 use ciris_persist::ask::produce::{
     build_manifest, claim_withdraw, deferral_request, further_voice, grant_acceptance, occurrence,
-    pipeline_grant, BindingScope, BuildManifest, Occurrence, OccurrenceKind, Pen,
+    pipeline_grant, BindingScope, BuildManifest, DeferralCell, Occurrence, OccurrenceKind, Pen,
 };
 use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, sorted_map, Draft};
 use ciris_persist::federation::edition2::fixture_genesis::{identity_ref_of, kid_of, test_key};
@@ -455,8 +455,14 @@ async fn occ_ex(
 /// A claim the agent signs, citing `cites` under `refs.also.cites`.
 async fn claim(w: &World, cites: &[RowId]) -> RowId {
     let at = w.at();
-    let d = deferral_request(&w.agent_pen, &format!("claim-{at}"), &[7; 32], None, at)
-        .expect("claim draft");
+    let d = deferral_request(
+        &w.agent_pen,
+        &format!("claim-{at}"),
+        &[7; 32],
+        DeferralCell::Steward,
+        at,
+    )
+    .expect("claim draft");
     let d = amend(&d, &w.agent_pen, None, &[], Vec::new(), cites, None);
     let st = w.agent.sign_draft(&d).await.expect("the agent signs");
     put(w, &st).await

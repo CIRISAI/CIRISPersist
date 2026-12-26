@@ -68,3 +68,5 @@ sqlite	316	local_blob_received	5266640207873226422
 postgres	316	local_blob_received	5664212351354564477
 sqlite	317	voice_proofs	2396945963446863635
 postgres	317	voice_proofs	8998999974585415299
+sqlite	318	ceg_room_rows	8750718061126345682
+postgres	318	ceg_room_rows	13717876241568019658

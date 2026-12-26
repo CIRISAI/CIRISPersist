@@ -851,6 +851,17 @@ where
         .names
         .iter()
         .map(|id| unhex32(id).map(RowId).ok_or_else(|| bad("a name")))
+        // A set kept before v63.7.0 lists every name; the row waits for those
+        // in its past alone, as the row itself would.
+        .filter(|id| {
+            id.as_ref().map_or(true, |id| {
+                let mut roles = refs.iter().filter(|n| n.row == *id).peekable();
+                roles.peek().is_none()
+                    || roles.any(|n| {
+                        crate::federation::edition2::index_reads::is_past_name(&s.family, &n.role)
+                    })
+            })
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(crate::present::PRow {
         id: *row,

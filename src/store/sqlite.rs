@@ -1521,6 +1521,8 @@ impl Backend for SqliteBackend {
         // v62.7.0 (V309; CIRISPersist#1330) — the scan columns of rows held
         // before them, before any read.
         self.backfill_scan_columns().await?;
+        // v63.7.0 (V318) — the rooms' membership records held before the index.
+        self.fill_room_rows().await?;
         // v62.0.0 (wave G0 v4; CC 2.7.3) — a re-fold interrupted between
         // taking a row out of its typed table and recording why (`refolding`)
         // is repaired before anything serves. One indexed probe when none is.
@@ -2131,6 +2133,18 @@ impl SqliteBackend {
             .map_err(|e| Error::Migration {
                 sqlstate: None,
                 detail: format!("V309 scan-column backfill: {e}"),
+            })
+    }
+
+    /// v63.7.0 (V318) — index the rooms' membership records held before it
+    /// ([`crate::federation::edition2::index_reads::fill_room_rows_sqlite`]).
+    async fn fill_room_rows(&self) -> Result<(), Error> {
+        self.write(crate::federation::edition2::index_reads::fill_room_rows_sqlite)
+            .await
+            .map(|_| ())
+            .map_err(|e| Error::Migration {
+                sqlstate: None,
+                detail: format!("V318 room-row fill: {e}"),
             })
     }
 

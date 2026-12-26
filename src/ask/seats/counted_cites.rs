@@ -10,12 +10,12 @@
 //!   out of the members that are counted."
 
 use super::{
-    concluded_room, fam, group_id32, membership_leaf, text_member, voice_roster_heads, AskError,
-    GroupId32, P_KEY_RECORD, P_MEMBERSHIP, P_OCCURRENCE, P_OCCURRENCE_REVOCATION,
+    concluded_room, fam, group_id32, membership_leaf, rows, text_member, voice_roster_heads,
+    AskError, GroupId32, P_KEY_RECORD, P_MEMBERSHIP, P_OCCURRENCE, P_OCCURRENCE_REVOCATION,
 };
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
-use crate::present::PRow;
+use crate::present::{Key, PRow};
 
 /// What [`counted_cites`] answers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -153,4 +153,46 @@ where
         .map(|st| st.row.id)
         .collect();
     Ok(CountedCites { cites, left_out })
+}
+
+/// v63.7.0 (CC 3.1.3.2; CIRISPersist#1381) — **what a row that keeps content of
+/// `member` cites beside the end it adds to**
+/// ([`crate::ask::produce::Keeps::voice_entries`]): [`counted_cites`], without
+/// any resignation of that member. A `membership:keeps` row that cites two ends
+/// of its member concludes nothing; other members' ends belong in its past, since
+/// whoever has left is no longer counted for it.
+///
+/// The member is compared as a person: a resignation signed by another key of
+/// theirs is theirs.
+///
+/// # Errors
+/// As [`counted_cites`] and [`super::person_keys`].
+pub async fn keeps_cites<D>(
+    dir: &D,
+    room: &GroupId32,
+    heads: &[RowId],
+    member: &Key,
+) -> Result<CountedCites, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut keys = super::person_keys(dir, member).await?;
+    keys.insert(member.clone());
+    let mut out = counted_cites(dir, room, heads).await?;
+    let mut others = Vec::with_capacity(out.cites.len());
+    for id in out.cites {
+        let theirs = match rows::load_row(dir, &id).await? {
+            rows::Loaded::Row(r) => {
+                resignation_of(&r, room)
+                    && (keys.contains(&r.signer)
+                        || text_member(&r, "member").is_some_and(|m| keys.contains(&m)))
+            }
+            _ => false,
+        };
+        if !theirs {
+            others.push(id);
+        }
+    }
+    out.cites = others;
+    Ok(out)
 }

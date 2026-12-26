@@ -154,17 +154,16 @@ impl RoomAct<'_> {
         ]
     }
 
-    fn refs(&self, target: Option<&Digest32>, cites: Option<&Digest32>) -> Value {
+    fn refs(&self, target: Option<&Digest32>, cites: &[Digest32]) -> Value {
         let mut m: Vec<(Value, Value)> = vec![(t("head"), row_ref(self.head))];
         if let Some(x) = target {
             m.push((t("target"), row_ref(x)));
         }
         let mut also: Vec<(Value, Value)> = Vec::new();
-        let own: Vec<Digest32> = cites.iter().map(|c| **c).collect();
         if let Some(v) = self.voice.value() {
-            also.extend(v.also_with(&own));
-        } else if !own.is_empty() {
-            also.push((t("cites"), set_of(&own)));
+            also.extend(v.also_with(cites));
+        } else if !cites.is_empty() {
+            also.push((t("cites"), set_of(cites)));
         }
         if !also.is_empty() {
             m.push((t("also"), sorted_map(also)));
@@ -212,7 +211,7 @@ pub fn quarantine_withhold(pen: &Pen, act: &RoomAct<'_>, key: &str) -> Result<Dr
     }
     let dimension = "quarantine:withhold:v1";
     let mut m = act.members(pen, dimension);
-    m.push((t("refs"), act.refs(None, None)));
+    m.push((t("refs"), act.refs(None, &[])));
     finish(
         pen,
         key,
@@ -246,7 +245,7 @@ pub fn quarantine_release(
     let family = family_of(dimension)?;
     let target = TargetRow::read_of(withhold, &family)?;
     let mut m = act.members(pen, dimension);
-    m.push((t("refs"), act.refs(Some(&target.id), None)));
+    m.push((t("refs"), act.refs(Some(&target.id), &[])));
     finish(
         pen,
         key,
@@ -278,7 +277,7 @@ pub fn slashing_verdict(
     word(outcome, "slashing outcome")?;
     let dimension = format!("slashing:{outcome}:v1");
     let mut m = act.members(pen, &dimension);
-    m.push((t("refs"), act.refs(None, None)));
+    m.push((t("refs"), act.refs(None, &[])));
     finish(
         pen,
         key,
@@ -294,6 +293,12 @@ pub fn slashing_verdict(
 pub struct Flag<'a> {
     /// The item flagged: a content row of the room (`refs.also.cites`).
     pub item: &'a Digest32,
+    /// v63.7.0 (CC 4.5.13) — the withdrawals by which withholds of this item
+    /// ended and that the signer holds: [`withholds_ended`] gives them. A
+    /// moderator's withhold answers every report that does not have its end in
+    /// its past, so a report made without them opens no window. Empty where the
+    /// item was never withheld.
+    pub after: &'a [Digest32],
     /// The item's author (the row's `sub`): the party with standing to
     /// appeal (CC 4.5.5).
     pub author: &'a str,
@@ -333,7 +338,9 @@ pub fn content_class_flag(pen: &Pen, act: &RoomAct<'_>, flag: &Flag<'_>) -> Resu
     word(flag.class, "content_class class")?;
     let dimension = format!("content_class:{}:v1", flag.class);
     let mut m = act.members(pen, &dimension);
-    m.push((t("refs"), act.refs(None, Some(flag.item))));
+    let mut cites = vec![*flag.item];
+    cites.extend_from_slice(flag.after);
+    m.push((t("refs"), act.refs(None, &cites)));
     finish(
         pen,
         flag.author,
@@ -817,6 +824,8 @@ struct VoteReading {
     opened: Option<i64>,
     /// The proposal's signer: the reporter.
     reporter: Key,
+    /// The proposal.
+    proposal: RowId,
     /// How many ballots name the proposal (held, withdrawn or not) whose
     /// signer counts at the proposal's head.
     ballots: usize,
@@ -1199,6 +1208,7 @@ where
         refused,
         opened,
         reporter: flag.signer.clone(),
+        proposal: *proposal,
         ballots: counted,
     })
 }
@@ -1212,14 +1222,18 @@ where
 /// closed with no keep-decision and no vote carried: no notice is signed, and
 /// [`members_action_tombstone`] writes the bytes plane's mark.
 ///
-/// NOT READ (no persisted row presents them yet; passed as absent): a
-/// moderator's separate approve-to-keep row (a holder's own `for` ballot
-/// resolves the window and is counted), a moderator's content withhold
-/// (`seat::act_in_force` over it) and a takedown notice's standing
-/// (`withdraws::taken_down`).
+/// What the duty holders did to the ITEM is read with it (v63.7.0): while a
+/// moderator's withhold on it stands the report is `Gated`, a withhold or a
+/// takedown the members lifted leaves it `Gated`, and a takedown notice in
+/// force is `TakenDown`. A withhold also ANSWERS the report, for good: "The
+/// community fallback fires only on genuine absence". Once its signer takes it
+/// back the report reads `Keep`, never `Removed` for want of votes. A
+/// moderator's `for` ballot resolves the window and is counted.
 ///
 /// # Errors
-/// As [`members_vote`] and [`act_standing`].
+/// As [`members_vote`], [`content_class_flags`] and [`act_standing`]: an act on
+/// the item that cannot be read yet makes this wait, so nothing is deleted on a
+/// reading that missed one.
 pub async fn report_state<D>(
     dir: &D,
     room: &GroupId32,
@@ -1230,23 +1244,230 @@ pub async fn report_state<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let VoteReading { vote, opened, .. } = vote_of(dir, room, proposal).await?;
-    let lifted = match lifted_act {
-        Some(a) => act_standing(dir, room, a, now_ms).await?.standing == Standing::Lifted,
-        None => false,
+    let mut acts = acts_on_item_of(dir, room, proposal, now_ms).await?;
+    if let Some(a) = lifted_act {
+        acts.lifted |= act_standing(dir, room, a, now_ms).await?.standing == Standing::Lifted;
+    }
+    state_with(&vote_of(dir, room, proposal).await?, &acts, now_ms)
+}
+
+/// What the duty holders did to one item, as this node reads it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ItemActs {
+    /// A moderator's withhold on it stands.
+    withhold: bool,
+    /// The members lifted a withhold or a takedown of it.
+    lifted: bool,
+    /// A takedown notice on it is in force.
+    taken_down: bool,
+    /// The members' reports a moderator's withhold answered: every report,
+    /// unless the withhold's end is in the report's past (it was raised anew),
+    /// or the report's window had landed in the withhold's past. No date is read.
+    answered: BTreeSet<RowId>,
+}
+
+/// [`ItemActs`] of the item `proposal` reports. A report that names no item
+/// has none.
+async fn acts_on_item_of<D>(
+    dir: &D,
+    room: &GroupId32,
+    proposal: &RowId,
+    now_ms: i64,
+) -> Result<ItemActs, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let rows::Loaded::Row(p) = rows::load_row(dir, proposal).await? else {
+        return Err(AskError::Waiting {
+            lacks: vec![*proposal],
+            not_presentable: Vec::new(),
+        });
     };
+    match item_of(dir, &p).await? {
+        Some(item) => {
+            let read = content_class_flags(dir, room, &item).await?;
+            acts_on_item(dir, room, &item, &read, now_ms).await
+        }
+        None => Ok(ItemActs::default()),
+    }
+}
+
+/// The item a held flag is about. One that cites several rows is asked of the
+/// rows themselves; `None` where they do not say which.
+async fn item_of<D>(dir: &D, flag: &PRow) -> Result<Option<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if let Some(one) = flag.flagged_item() {
+        return Ok(Some(*one));
+    }
+    let mut cited: BTreeMap<RowId, PRow> = BTreeMap::new();
+    for n in flag.refs.iter().filter(|n| n.role == ROLE_CITES) {
+        if let rows::Loaded::Row(r) = rows::load_row(dir, &n.row).await? {
+            cited.insert(n.row, *r);
+        }
+    }
+    Ok(seats::flag_item_among(flag, |i| cited.get(i)))
+}
+
+/// v63.7.0 (CC 4.5.13) — **the withdrawals by which moderators ended their
+/// withholds of `item`**, as this node holds them: what a new report of it names
+/// ([`Flag::after`]). Without them it is read as one the old withhold answered.
+///
+/// # Errors
+/// As [`content_class_flags`].
+pub async fn withholds_ended<D>(
+    dir: &D,
+    room: &GroupId32,
+    item: &RowId,
+) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let read = content_class_flags(dir, room, item).await?;
+    let mut out: Vec<RowId> = read
+        .flags
+        .iter()
+        .filter(|f| f.by_moderator)
+        .flat_map(|f| f.retractions.iter().copied())
+        .collect();
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// [`ItemActs`] of `item`, `read` being the flags on it.
+async fn acts_on_item<D>(
+    dir: &D,
+    room: &GroupId32,
+    item: &RowId,
+    read: &ItemFlags,
+    now_ms: i64,
+) -> Result<ItemActs, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::present::k5::moderation::{item_state, Item};
+    let mut acts = ItemActs::default();
+    // Which flags are withholds, and which their signer took back, is the
+    // Kernel's; the members' lift is read by its window on this node.
+    if let Some(any) = read.flags.iter().find(|f| f.by_moderator) {
+        let mut seed: BTreeSet<RowId> = BTreeSet::new();
+        for f in &read.flags {
+            seed.insert(f.flag);
+            seed.extend(f.retractions.iter().copied());
+        }
+        let cr = seats::concluded_room_with(dir, room, seed.into_iter().collect()).await?;
+        let ask = Viewing {
+            keys: cr.keys_of(),
+            pres: cr.presented(),
+            seed: &[],
+            item,
+            // No reader is asked about: no consent is read here.
+            viewer: &any.signer,
+        };
+        let state = ask.read(|c, spec, law, same| {
+            item_state(c, law, spec, same, item, None, Vote::None, "reported")
+        });
+        let shown = state.item == Item::Shown;
+        let party = |r: &PRow| r.author.clone().unwrap_or_else(|| r.signer.clone());
+        let landing = family_id(seats::P_WINDOW);
+        acts.answered = ask.read(|c, _, _, same| {
+            let past = |of: &RowId, x: usize| {
+                c.g.idx(of)
+                    .is_some_and(|q| c.concluded(q) && c.g.in_past(q, x))
+            };
+            let answers = |f: &FlagReading, report: usize| {
+                let Some(w) = c.g.idx(&f.flag) else {
+                    return false;
+                };
+                let by = party(c.g.row(w));
+                let ended = f.retractions.iter().any(|e| {
+                    past(e, report) && c.g.idx(e).is_some_and(|e| same(&party(c.g.row(e)), &by))
+                });
+                let landed = c.cs().iter().any(|&q| {
+                    let l = c.g.row(q);
+                    l.family == landing
+                        && c.g.in_past(q, w)
+                        && l.refs
+                            .iter()
+                            .any(|n| n.role == ROLE_TARGET && n.row == c.g.row(report).id)
+                });
+                !ended && !landed
+            };
+            read.flags
+                .iter()
+                .filter(|r| r.class == "reported" && !r.by_moderator)
+                .filter(|r| {
+                    c.g.idx(&r.flag)
+                        .is_some_and(|x| read.flags.iter().any(|f| f.by_moderator && answers(f, x)))
+                })
+                .map(|r| r.flag)
+                .collect()
+        });
+        acts.withhold = !standing_withholds(dir, room, state.flags, now_ms)
+            .await?
+            .is_empty();
+        acts.lifted = !shown && !acts.withhold;
+    }
+    let fam = family_id(seats::P_TAKEDOWN);
+    let scan = Scan::shared(dir).await?;
+    let notices = rows::drop_unproven(
+        dir,
+        scan.naming(item)
+            .into_iter()
+            .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam)),
+    )
+    .await?;
+    for notice in notices {
+        let r = seats::takedown_reading(dir, &notice).await?;
+        if r.of != Some(*item) || !r.concluded {
+            continue;
+        }
+        let lifted = act_standing(dir, room, &notice, now_ms).await?.standing == Standing::Lifted;
+        acts.lifted |= lifted;
+        acts.taken_down |= r.in_force && !lifted;
+    }
+    Ok(acts)
+}
+
+/// The withholds of `flags` the members have not lifted: the window of a lift
+/// opens at the instant this node first held the flag, which the Kernel's row
+/// reading does not see.
+async fn standing_withholds<D>(
+    dir: &D,
+    room: &GroupId32,
+    flags: Vec<Withhold>,
+    now_ms: i64,
+) -> Result<Vec<Withhold>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut stands = Vec::new();
+    for f in flags {
+        if act_standing(dir, room, &f.id, now_ms).await?.standing != Standing::Lifted {
+            stands.push(f);
+        }
+    }
+    Ok(stands)
+}
+
+/// The Kernel's `moderation::report_state` over a vote and the acts on the item.
+fn state_with(read: &VoteReading, acts: &ItemActs, now_ms: i64) -> Result<ReportState, AskError> {
     let spec = policy_window(FAMILY_ACTION)?;
+    let answered = acts.answered.contains(&read.proposal);
     // A contested count changes nothing, past the close too (CC 4.5.13): the
     // Kernel keeps such a report open.
     Ok(kreport_state(
         &spec,
         &Readings {
-            opened,
-            keep: false,
-            withhold: false,
-            lifted,
-            taken_down: false,
-            vote,
+            opened: read.opened,
+            // A withhold answered it: its votes are not tallied (CC 4.5.13).
+            keep: answered,
+            withhold: acts.withhold,
+            lifted: acts.lifted,
+            taken_down: acts.taken_down,
+            vote: if answered { Vote::None } else { read.vote },
         },
         now_ms,
     ))
@@ -1270,9 +1491,14 @@ pub async fn members_report_removed<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let reading = vote_of(dir, room, proposal).await?;
-    let state = report_state(dir, room, proposal, None, now_ms).await?;
-    if state == ReportState::Removed && reading.ballots > 0 && !reading.refused {
+    let acts = acts_on_item_of(dir, room, proposal, now_ms).await?;
+    removed_with(&vote_of(dir, room, proposal).await?, &acts, now_ms)
+}
+
+/// [`members_report_removed`] over a vote and the acts on the item.
+fn removed_with(read: &VoteReading, acts: &ItemActs, now_ms: i64) -> Result<ReportState, AskError> {
+    let state = state_with(read, acts, now_ms)?;
+    if state == ReportState::Removed && read.ballots > 0 && !read.refused {
         return Ok(ReportState::Open);
     }
     Ok(state)
@@ -1314,6 +1540,8 @@ pub struct OpenReports {
 /// ballots stays open past `closes_at_ms` until a member's landing counts them;
 /// one with none is removed by itself there and leaves the list. A moderator's
 /// own `reported` row is a withhold and opens no window, so it is not listed.
+/// Nor is a report a duty holder answered: the item is taken down, or a
+/// moderator withheld it (whether or not the withhold still stands).
 ///
 /// The cost grows with the flags this node holds, not with its messages.
 ///
@@ -1349,7 +1577,7 @@ where
                 continue;
             }
         }
-        let item = r.refs.iter().find(|n| n.role == ROLE_CITES).map(|n| n.row);
+        let item = item_of(dir, &r).await?;
         match Box::pin(open_report(dir, room, &report, item, window, now_ms)).await {
             Ok(one) => out.open.extend(one),
             Err(e) if super::key_grants::is_storage_failure(&e) => return Err(e),
@@ -1380,6 +1608,7 @@ async fn open_report<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    let mut acts = ItemActs::default();
     if let Some(item) = &item {
         let read = content_class_flags(dir, room, item).await?;
         match read.flags.iter().find(|f| f.flag == *report) {
@@ -1392,11 +1621,12 @@ where
                 })
             }
         }
-    }
-    if members_report_removed(dir, room, report, now_ms).await? != ReportState::Open {
-        return Ok(None);
+        acts = acts_on_item(dir, room, item, &read, now_ms).await?;
     }
     let v = vote_of(dir, room, report).await?;
+    if removed_with(&v, &acts, now_ms)? != ReportState::Open {
+        return Ok(None);
+    }
     let opened = v.opened.ok_or(AskError::Undecided {
         what: "the instant this node first held the report is not known",
     })?;
@@ -1725,12 +1955,9 @@ where
     };
     for r in rows.iter().filter(|r| flag_ids.contains(&r.id)) {
         // A flag names this item under `also:cites` (a row that merely has
-        // the item in its past is not a flag on it).
-        if !r
-            .refs
-            .iter()
-            .any(|n| n.role == ROLE_CITES && n.row == *item)
-        {
+        // the item in its past, or cites it beside another, is not a flag on
+        // it).
+        if r.flagged_item() != Some(item) {
             continue;
         }
         let heads = r.seat.head.clone();
@@ -2332,15 +2559,26 @@ where
     // The members' window over each report: a vote against gates the item; a
     // report that closed undefended removed it, and no consent opens that.
     let mut vote = Vote::None;
-    for f in read.flags.iter().filter(|f| f.class == "reported") {
-        if f.by_moderator {
-            continue;
-        }
-        let v = vote_of(dir, room, &f.flag).await?;
-        if !v.contested && v.vote == Vote::Against {
+    let reports: Vec<RowId> = read
+        .flags
+        .iter()
+        .filter(|f| f.class == "reported" && !f.by_moderator)
+        .map(|f| f.flag)
+        .collect();
+    let acts = if reports.is_empty() {
+        ItemActs::default()
+    } else {
+        acts_on_item(dir, room, item, &read, now_ms).await?
+    };
+    for report in &reports {
+        let v = vote_of(dir, room, report).await?;
+        if !v.contested && v.vote == Vote::Against && !acts.answered.contains(report) {
             vote = Vote::Against;
         }
-        if members_report_removed(dir, room, &f.flag, now_ms).await? == ReportState::Removed {
+        if matches!(
+            removed_with(&v, &acts, now_ms)?,
+            ReportState::Removed | ReportState::TakenDown
+        ) {
             return Ok(PageItem::Held {
                 flags: Vec::new(),
                 classes: Vec::new(),
@@ -2366,12 +2604,7 @@ where
         ask.read(|c, spec, law, same| item_state(c, law, spec, same, item, None, vote, "reported"));
     // The members' lift of a withhold: its window opens at the instant this
     // node first held the flag, which the Kernel's row reading does not see.
-    let mut stands = Vec::new();
-    for f in state.flags {
-        if act_standing(dir, room, &f.id, now_ms).await?.standing != Standing::Lifted {
-            stands.push(f);
-        }
-    }
+    let stands = standing_withholds(dir, room, state.flags, now_ms).await?;
     if stands.is_empty() && state.item == Item::Held {
         state.item = Item::Gated;
     }

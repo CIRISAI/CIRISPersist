@@ -16,9 +16,9 @@ use ciris_persist::ask::moderation::{
     act_standing, content_class_flag, content_class_flags, item_view, items_view, lifted_item_view,
     lone_act_in_force, members_action_tombstone, members_count, members_vote, members_window_step,
     moderation_ballot, objection_raised, open_reports, quarantine_release, quarantine_withhold,
-    refused_peers, report_state, slashing_verdict, view_consent, window_held, window_landing, Flag,
-    ItemView, Landing, OpenReports, PageItem, RoomAct, Standing, WindowAt, WindowStep,
-    MEMBERS_ACTION_BASIS,
+    refused_peers, report_state, slashing_verdict, view_consent, window_held, window_landing,
+    withholds_ended, Flag, ItemView, Landing, OpenReports, PageItem, RoomAct, Standing, WindowAt,
+    WindowStep, MEMBERS_ACTION_BASIS,
 };
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, counted_removal, found_room, further_voice, Change,
@@ -320,6 +320,7 @@ async fn flags_body(dsn: &str) {
             &p.pen,
             &act(&group, &head, at),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &b.pen.iss,
                 class: "reported",
@@ -605,6 +606,7 @@ async fn tombstone_written_body(dsn: &str) {
             &b.pen,
             &act(&group, &head, 1600),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &b.pen.iss,
                 class: "reported",
@@ -643,6 +645,7 @@ async fn tombstone_written_body(dsn: &str) {
             &b.pen,
             &act(&group, &head, 1650),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &b.pen.iss,
                 class: "reported",
@@ -811,6 +814,7 @@ async fn members_action_cuts_a_small_file_body(dsn: &str) {
             &b.pen,
             &act(&group, &head, 1600),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &b.pen.iss,
                 class: "reported",
@@ -1262,6 +1266,7 @@ async fn vote_body(dsn: &str) {
                 &ps[2].pen,
                 &act(&group, &head, 1600),
                 &Flag {
+                    after: &[],
                     item: &item.0,
                     author: &ps[2].pen.iss,
                     class: "reported",
@@ -1914,6 +1919,7 @@ async fn window_body(dsn: &str) {
                 &c.pen,
                 &act(&group, &head, 1600),
                 &Flag {
+                    after: &[],
                     item: &item.0,
                     author: &c.pen.iss,
                     class: "reported",
@@ -2152,6 +2158,7 @@ async fn scenario(dsn: &str, steps: &[Step<'_>]) -> Read {
             &c.pen,
             &act(&group, &head, 1600),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &c.pen.iss,
                 class: "reported",
@@ -2643,6 +2650,7 @@ async fn stranger_body(dsn: &str) {
             &p.pen,
             &act(&group, h, at),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &ps[2].pen.iss,
                 class: "reported",
@@ -2836,6 +2844,7 @@ async fn former_member_body(dsn: &str) {
             &c.pen,
             &act(&group, &after_rm, 1600),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &c.pen.iss,
                 class: "reported",
@@ -3060,6 +3069,7 @@ async fn second_device_body(dsn: &str) {
         &c.pen,
         &act(&group, &head, 1600),
         &Flag {
+            after: &[],
             item: &item.0,
             author: &c.pen.iss,
             class: "reported",
@@ -3187,6 +3197,7 @@ async fn counts_body(dsn: &str) {
             &p.pen,
             &act(&group, &head, at),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &c.pen.iss,
                 class: "reported",
@@ -3285,6 +3296,7 @@ async fn tombstone_ballot_body(dsn: &str) {
             &c.pen,
             &act(&group, &head, 1600),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &c.pen.iss,
                 class: "reported",
@@ -3363,6 +3375,7 @@ async fn removed_body(dsn: &str) {
             &p.pen,
             &act(&group, &head, at),
             &Flag {
+                after: &[],
                 item: &on.0,
                 author: &c.pen.iss,
                 class: "reported",
@@ -3443,6 +3456,7 @@ async fn removed_body(dsn: &str) {
             &s.pen,
             &act(&group, &RowId([0x7b; 32]), 2050),
             &Flag {
+                after: &[],
                 item: &ghost.0,
                 author: &c.pen.iss,
                 class: "reported",
@@ -3545,6 +3559,7 @@ async fn ballot_counts_body(dsn: &str) {
                 &b.pen,
                 &act(&group, &head, at),
                 &Flag {
+                    after: &[],
                     item: &item.0,
                     author: &b.pen.iss,
                     class: "reported",
@@ -3719,10 +3734,10 @@ async fn postgres_a_device_votes_by_its_key() {
 
 // ------------------------- who can make a read wait: rows that could count
 
-/// A row naming an id nobody holds makes a read wait only where the row is of
-/// somebody who counts. A stranger's message naming a missing id (as its
-/// previous row) does not keep a member's flag of it from being read; a
-/// member's message with the same gap does. Printed: the flags read.
+/// A gap behind the item a flag is about is no gap of the flag (CC 2.7.3),
+/// whoever wrote the item, a member or a stranger, and whatever it names: its
+/// author's previous message or the message it answers. Printed: the flags
+/// read.
 async fn gap_behind_stranger_body(dsn: &str) {
     let ps = people(dsn, 5).await;
     let (a, c, s) = (&ps[0], &ps[2], &ps[3]);
@@ -3731,15 +3746,21 @@ async fn gap_behind_stranger_body(dsn: &str) {
     let (group, head) = room_n(&ps[..3], &[0]).await;
     let gid = group_id32(&group).expect("group id");
     let missing = RowId([0x7e; 32]);
-    async fn message_by(p: &Person, group: &str, head: &RowId, missing: &RowId) -> Vec<u8> {
+    async fn message_by(
+        p: &Person,
+        group: &str,
+        head: &RowId,
+        prev: Option<&RowId>,
+        answers: Option<&RowId>,
+    ) -> Vec<u8> {
         let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
         let facts = ContentFacts {
             kind: GroupKind::Community,
             group,
             head: &head.0,
-            prev: Some(&missing.0),
+            prev: prev.map(|p| &p.0),
             further_prev: &[],
-            answers: None,
+            answers: answers.map(|a| &a.0),
             voice: RoomVoice::Public,
             asserted_at_ms: 1500,
         };
@@ -3756,6 +3777,7 @@ async fn gap_behind_stranger_body(dsn: &str) {
             &by.pen,
             &act(&group, &head, at),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &author.pen.iss,
                 class: "reported",
@@ -3764,22 +3786,24 @@ async fn gap_behind_stranger_body(dsn: &str) {
         .unwrap()
     };
     // The stranger's message names a missing id; a member flags it.
-    let theirs = message_by(s, &group, &head, &missing).await;
+    let theirs = message_by(s, &group, &head, None, Some(&missing)).await;
     let item = put(e, &theirs).await;
     let flag = put(e, &sign(a, &flag_of(&item, a, s, 1600)).await).await;
     let r = content_class_flags(dir.as_ref(), &gid, &item).await;
     eprintln!("FLAGS over a stranger's message with a gap: {r:?}");
     let got = r.expect("a gap behind a stranger's row is no gap of the read");
     assert!(got.flags.iter().any(|f| f.flag == flag), "{got:?}");
-    // A member's message with the same gap: the flag waits for it.
-    let mine = message_by(c, &group, &head, &missing).await;
-    let item_c = put(e, &mine).await;
-    put(e, &sign(a, &flag_of(&item_c, a, c, 1700)).await).await;
-    let r = content_class_flags(dir.as_ref(), &gid, &item_c).await;
-    assert!(
-        matches!(r, Err(AskError::Waiting { .. })),
-        "a member's message with a gap is waited for: {r:?}"
-    );
+    // A member's message, whose predecessor or whose answered message is not
+    // held: read at once. The message itself is waited for.
+    for (prev, answers) in [(Some(&missing), None), (None, Some(&missing))] {
+        let next = message_by(c, &group, &head, prev, answers).await;
+        let item_n = put(e, &next).await;
+        let flag = put(e, &sign(a, &flag_of(&item_n, a, c, 1800)).await).await;
+        let got = content_class_flags(dir.as_ref(), &gid, &item_n)
+            .await
+            .expect("nothing behind the item is waited for");
+        assert!(got.flags.iter().any(|f| f.flag == flag), "{got:?}");
+    }
 }
 
 /// A stranger's window step over an open membership proposal bears on
@@ -3964,6 +3988,7 @@ async fn withhold_body(dsn: &str) {
             &by.pen,
             &act(&group, &head, at),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &d.pen.iss,
                 class,
@@ -4044,3 +4069,229 @@ async fn postgres_a_moderators_flag_hides_the_item() {
     };
     withhold_body(&dsn).await;
 }
+
+/// v63.7.0 (CC 4.5.13) - what a duty holder did to an item is read into the
+/// state of a member's report on it. Person 0 holds the duties; person 2
+/// reports four messages of person 3, and nobody votes. Three days later:
+/// - the one nobody acted on is removed (the control);
+/// - the withheld one stays hidden, and once the moderator takes the withhold
+///   back it is shown again: the report was answered, and is not removed for
+///   want of votes. A report raised after that is a new one and is;
+/// - the one whose withhold the members lifted stays behind the interstitial;
+/// - the one under a takedown notice is taken down.
+async fn acted_on_body(dsn: &str) {
+    use ciris_persist::ask::produce::{takedown_notice, TakedownNotice};
+    let ps = people(dsn, 4).await;
+    let (a, b, c, d) = (&ps[0], &ps[1], &ps[2], &ps[3]);
+    let dir = a.engine.federation_directory();
+    let dir = dir.as_ref();
+    let (group, head) = room_n(&ps, &[0]).await;
+    let gid = group_id32(&group).expect("group id");
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap();
+    let later = now + 3 * DAY_MS;
+    let mut items = Vec::new();
+    let mut reports = Vec::new();
+    let flag = |by: &Person, item: &RowId, class: &'static str, at: u64| {
+        content_class_flag(
+            &by.pen,
+            &act(&group, &head, at),
+            &Flag {
+                after: &[],
+                item: &item.0,
+                author: &d.pen.iss,
+                class,
+            },
+        )
+        .unwrap()
+    };
+    for i in 0..4u64 {
+        // The digest of the bytes the row commits to: a takedown names it.
+        let body = Value::Map(vec![
+            (Value::Text("a".into()), Value::Uint(i)),
+            (
+                Value::Text("digest".into()),
+                Value::Text(format!("sha256:{}", hex::encode([7u8; 32]))),
+            ),
+        ]);
+        let facts = ContentFacts {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 1500 + i,
+        };
+        let msg = content_row(&d.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft;
+        let item = put(&a.engine, &sign(d, &msg).await).await;
+        reports.push(put(&a.engine, &sign(c, &flag(c, &item, "reported", at)).await).await);
+        items.push(item);
+    }
+    let state = |i: usize, t: i64| {
+        let r = reports[i];
+        async move {
+            report_state(dir, &gid, &r, None, t)
+                .await
+                .unwrap_or_else(|e| panic!("report {i}: {e}"))
+        }
+    };
+    let listed = |t: i64| async move {
+        let got = open_reports(dir, &gid, t).await.expect("the list");
+        assert!(got.waiting.is_empty(), "{got:?}");
+        got.open.iter().map(|o| o.report).collect::<BTreeSet<_>>()
+    };
+    for i in 0..4 {
+        assert_eq!(state(i, now).await, ReportState::Open);
+        assert_eq!(state(i, later).await, ReportState::Removed);
+    }
+    assert_eq!(listed(now).await.len(), 4);
+
+    // 1: withheld; 2: withheld and lifted by two of the three others.
+    let w1 = sign(a, &flag(a, &items[1], "infohazard", at + 1)).await;
+    let w1_id = put(&a.engine, &w1).await;
+    let w2 = put(
+        &a.engine,
+        &sign(a, &flag(a, &items[2], "infohazard", at + 1)).await,
+    )
+    .await;
+    object_to(b, a, &group, &head, &w2, now).await;
+    object_to(c, a, &group, &head, &w2, now).await;
+    // 3: a takedown notice.
+    let notice = takedown_notice(
+        &a.pen,
+        &TakedownNotice {
+            legal_basis: "dmca512",
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head.0,
+            content_row: &items[3].0,
+            content_sha256: &[7; 32],
+            content_holders: &[a.pen.iss.as_str()],
+            claimant: &a.pen.iss,
+            jurisdiction: "US",
+            good_faith_statement: "in good faith",
+            claim_text: "a claim",
+            counter_notice_channel: None,
+            expires_at_ms: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at + 1,
+        },
+    )
+    .expect("notice");
+    put(&a.engine, &sign(a, &notice).await).await;
+
+    for t in [now, later] {
+        assert_eq!(state(1, t).await, ReportState::Gated, "withheld");
+        assert_eq!(state(2, t).await, ReportState::Gated, "lifted");
+        assert_eq!(state(3, t).await, ReportState::TakenDown);
+    }
+    assert_eq!(state(0, now).await, ReportState::Open);
+    assert_eq!(state(0, later).await, ReportState::Removed);
+    // Still to be answered: the one no duty holder acted on.
+    assert_eq!(listed(now).await, BTreeSet::from([reports[0]]));
+    // Nothing is deleted on the report of an item a moderator holds back.
+    let sha = hex::encode(fresh());
+    let when = chrono::DateTime::from_timestamp_millis(later).unwrap();
+    for (i, report) in reports.iter().enumerate().skip(1) {
+        assert!(
+            matches!(
+                members_action_tombstone(dir, &gid, report, &sha, &a.pen.iss, when).await,
+                Err(AskError::Undecided { .. })
+            ),
+            "report {i} writes no tombstone"
+        );
+    }
+    // The page says who hides it, past the close too, and not "gone".
+    match page(a, &gid, &items[1], b, later).await {
+        PageItem::Held { flags, .. } => {
+            assert_eq!(flags.iter().map(|f| f.id).collect::<Vec<_>>(), [w1_id]);
+        }
+        got => panic!("withheld: {got:?}"),
+    }
+    let gone = PageItem::Held {
+        flags: vec![],
+        classes: vec![],
+    };
+    assert_eq!(page(a, &gid, &items[0], b, later).await, gone);
+    assert_eq!(page(a, &gid, &items[3], b, now).await, gone);
+
+    let take_back = |by: &Person, at: u64| {
+        content_withdraw(
+            &by.pen,
+            &Retraction {
+                target_statement: &w1,
+                head: &head.0,
+                voice: RoomVoice::Public,
+                asserted_at_ms: at,
+            },
+        )
+        .unwrap()
+    };
+    // The moderator takes the withhold back: shown again, and no tombstone.
+    put(&a.engine, &sign(a, &take_back(a, at + 2)).await).await;
+    for t in [now, later] {
+        assert_eq!(state(1, t).await, ReportState::Keep, "answered");
+        assert_eq!(page(a, &gid, &items[1], b, t).await, PageItem::Shown);
+    }
+    assert!(matches!(
+        members_action_tombstone(dir, &gid, &reports[1], &sha, &a.pen.iss, when).await,
+        Err(AskError::Undecided { .. })
+    ));
+    assert_eq!(listed(now).await, BTreeSet::from([reports[0]]));
+    // A report raised anew names the withhold's end, and is a new matter; one
+    // that does not is read as answered by the withhold.
+    let ended = withholds_ended(dir, &gid, &items[1]).await.unwrap();
+    assert_eq!(ended.len(), 1);
+    let after: Vec<[u8; 32]> = ended.iter().map(|r| r.0).collect();
+    let mut raised = Vec::new();
+    for (after, at) in [(&[][..], at + 3), (&after[..], at + 4)] {
+        let d = content_class_flag(
+            &b.pen,
+            &act(&group, &head, at),
+            &Flag {
+                item: &items[1].0,
+                after,
+                author: &d.pen.iss,
+                class: "reported",
+            },
+        )
+        .unwrap();
+        raised.push(put(&a.engine, &sign(b, &d).await).await);
+    }
+    let anew = raised[1];
+    assert_eq!(listed(now).await, BTreeSet::from([reports[0], anew]));
+    let of = |r: RowId| async move { report_state(dir, &gid, &r, None, later).await.unwrap() };
+    assert_eq!(of(raised[0]).await, ReportState::Keep);
+    assert_eq!(of(anew).await, ReportState::Removed);
+    assert_eq!(state(1, later).await, ReportState::Keep);
+    // A withhold signed after that undefended close answers it too.
+    let w3 = content_class_flag(
+        &a.pen,
+        &act(&group, &head, at + 5),
+        &Flag {
+            item: &items[1].0,
+            after: &after,
+            author: &d.pen.iss,
+            class: "infohazard",
+        },
+    )
+    .unwrap();
+    let w3 = put(&a.engine, &sign(a, &w3).await).await;
+    assert_eq!(of(anew).await, ReportState::Gated);
+    match page(a, &gid, &items[1], b, later).await {
+        PageItem::Held { flags, .. } => {
+            assert_eq!(flags.iter().map(|f| f.id).collect::<Vec<_>>(), [w3]);
+        }
+        got => panic!("withheld again, its flag citing two rows: {got:?}"),
+    }
+}
+
+on_both!(
+    sqlite_a_report_reads_what_duty_holders_did_to_its_item,
+    postgres_a_report_reads_what_duty_holders_did_to_its_item,
+    acted_on_body
+);

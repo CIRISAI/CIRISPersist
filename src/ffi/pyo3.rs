@@ -3255,13 +3255,25 @@ impl PyEngine {
     /// Raises `ValueError` for an event that does not decode or is no valid
     /// detection (`edition2_payload_invalid: …`, the V008 shape refusals) and
     /// for a detector that is not an identity-ref.
-    #[pyo3(signature = (event_json, subject = None))]
-    fn detection_draft(&self, event_json: &str, subject: Option<&str>) -> PyResult<String> {
+    ///
+    /// v63.7.0 (CC 2.1): `cohort_scope` (one of the seven) says where the row is
+    /// placed and has no default; `cohort_target` is the group id that `family`,
+    /// `community` and `affiliations` need, and is refused beside the others.
+    #[pyo3(signature = (event_json, cohort_scope, cohort_target = None, subject = None))]
+    fn detection_draft(
+        &self,
+        event_json: &str,
+        cohort_scope: &str,
+        cohort_target: Option<&str>,
+        subject: Option<&str>,
+    ) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
+            let at = crate::ask::produce::BindingScope::of(cohort_scope, cohort_target)
+                .map_err(federation_err_to_py)?;
             let event: crate::derived::DetectionEvent = serde_json::from_str(event_json)
                 .map_err(|e| PyValueError::new_err(format!("DetectionEvent JSON decode: {e}")))?;
-            let draft = crate::derived::detection_row::draft_detection(&event, subject)
+            let draft = crate::derived::detection_row::draft_detection(&event, subject, &at)
                 .map_err(federation_err_to_py)?;
             Ok(draft.to_json().to_string())
         })

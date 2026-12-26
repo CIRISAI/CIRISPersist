@@ -1,7 +1,7 @@
 //! Gathering the rows an answer needs. Lane ROWS.
 
 use crate::federation::edition2::door::AdmittedRow;
-use crate::federation::edition2::index_reads::{RowHead, RowSelector};
+use crate::federation::edition2::index_reads::{is_past_name, RowHead, RowSelector};
 use crate::federation::edition2::liveness::statement_parts;
 use crate::federation::edition2::names::{names_of, Name, RowId};
 use crate::federation::edition2::receipts::statement_id_of;
@@ -405,7 +405,12 @@ where
             };
             let mut names = BTreeSet::new();
             for v in &voices {
-                names.extend(v.names.iter().map(|n| n.row));
+                names.extend(
+                    v.names
+                        .iter()
+                        .filter(|n| is_past_name(&v.family, &n.role))
+                        .map(|n| n.row),
+                );
                 names.extend(attached_digest(&v.payload));
             }
             Loaded::NotPresentable {
@@ -598,6 +603,9 @@ pub struct ScanRow {
     pub author: Option<String>,
     /// Every row id the payload names (refs, and `attached_head_digest`).
     pub names: BTreeSet<RowId>,
+    /// v63.7.0 — of `names`, the rows that are no part of its past
+    /// ([`is_past_name`]).
+    pub no_past: BTreeSet<RowId>,
     /// The identity reference of each signing key held.
     pub keys: BTreeSet<Key>,
     /// Each held statement id.
@@ -615,6 +623,9 @@ pub struct ScanRow {
     /// where it has none. A selector only: [`crate::ask::route::route_of`]
     /// reads the route.
     pub destination_hash: Option<Vec<u8>>,
+    /// v63.7.0 — the group id a membership record states
+    /// ([`crate::federation::edition2::index_reads::room_of`]).
+    pub room: Option<[u8; 32]>,
 }
 
 impl ScanRow {
@@ -1374,15 +1385,24 @@ impl Scan {
             Arc::new({
                 let mut names: BTreeSet<RowId> = v.names.iter().map(|n: &Name| n.row).collect();
                 names.extend(attached_digest(&v.payload));
+                let mut behind: BTreeSet<RowId> = v
+                    .names
+                    .iter()
+                    .filter(|n| is_past_name(&v.family, &n.role))
+                    .map(|n| n.row)
+                    .collect();
+                behind.extend(attached_digest(&v.payload));
                 ScanRow {
                     family: v.family.clone(),
                     sub: v.sub.clone(),
                     author: v.author.clone(),
+                    no_past: names.difference(&behind).copied().collect(),
                     names,
                     keys: BTreeSet::new(),
                     statements: BTreeSet::new(),
                     identity_key_id: text(&v.payload, "identity_key_id"),
                     occurrence_key_id: text(&v.payload, "occurrence_key_id"),
+                    room: crate::federation::edition2::index_reads::room_of(&v.family, &v.payload),
                     targets: v
                         .names
                         .iter()
@@ -1813,7 +1833,7 @@ impl Scan {
                 let mut queue: VecDeque<RowId> = out.iter().copied().collect();
                 while let Some(id) = queue.pop_front() {
                     if let Some(r) = self.rows.get(&id) {
-                        for n in &r.names {
+                        for n in r.names.difference(&r.no_past) {
                             if out.insert(*n) {
                                 queue.push_back(*n);
                             }
@@ -1831,6 +1851,12 @@ impl Scan {
                         .get(i)
                         .is_some_and(|r| families.contains(&r.family))
                 })
+                .collect(),
+            RowSelector::RoomRoster(group) => self
+                .rows
+                .iter()
+                .filter(|(_, r)| r.room.as_ref() == Some(group))
+                .map(|(id, _)| *id)
                 .collect(),
         }
     }

@@ -15,11 +15,11 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
-    accept_invitation, counted_removal, counted_widening, counted_withdraw, dissolve_room,
-    duty_conferral, evict_device, found_room, further_voice, key_record, occurrence,
-    propose_member, resign, roster_version, BindingScope, Change, DutyConferral, Eviction, Founder,
-    Founding, GrantPlacement, GroupKind, KeyRecord, Occurrence, OccurrenceKind, Pen, Proposal,
-    RecordChange, ResignRefs, RoomKeyFacts, RoomVoice, RosterMember, VoiceEntries,
+    accept_invitation, content_row, counted_removal, counted_widening, counted_withdraw,
+    dissolve_room, duty_conferral, evict_device, found_room, further_voice, key_record, occurrence,
+    propose_member, resign, roster_version, BindingScope, Change, ContentFacts, DutyConferral,
+    Eviction, Founder, Founding, GrantPlacement, GroupKind, KeyRecord, Occurrence, OccurrenceKind,
+    Pen, Proposal, RecordChange, ResignRefs, RoomKeyFacts, RoomVoice, RosterMember, VoiceEntries,
 };
 use ciris_persist::ask::seats::{
     concluded_room, counted_cites, group_id32, pending_of, restart_pending, roster_heads, AskError,
@@ -197,6 +197,8 @@ struct Room {
     head_b: RowId,
     /// The person B's room keys are seated for.
     pb_iss: String,
+    /// The person of A's room key.
+    pa: Person,
 }
 
 async fn room(dsn: &str, devices: usize) -> Room {
@@ -356,6 +358,7 @@ async fn room(dsn: &str, devices: usize) -> Room {
         b_entries,
         head_b,
         pb_iss: pb.pen.iss.clone(),
+        pa,
     }
 }
 
@@ -1538,6 +1541,7 @@ async fn a_private_rooms_reader_is_its_room_key(dsn: &str) {
         &a.pen,
         &act(voice_a, 1_600),
         &Flag {
+            after: &[],
             item: &item.0,
             author: &b.pen.iss,
             class: "infohazard",
@@ -1801,6 +1805,61 @@ async fn private_pair(dsn: &str, named: bool) {
         .expect("step 5: read");
     assert!(before.left_out.is_empty(), "{before:?}");
 
+    // What B says before leaving: two messages, the second naming the first,
+    // and one that names none.
+    let say = |by: &Person, voice: RowId, at_head: RowId, prev: Option<RowId>, at: u64| {
+        let t = |s: &str| ciris_verify_core::cde::Value::Text(s.to_owned());
+        let body = ciris_verify_core::cde::Value::Map(vec![
+            (t("epoch"), ciris_verify_core::cde::Value::Uint(1)),
+            (t("minter"), t(&by.pen.iss)),
+            (
+                t("sealed"),
+                ciris_verify_core::cde::Value::Bytes(vec![7; 40]),
+            ),
+        ]);
+        content_row(
+            &by.pen,
+            "chat:message:v1",
+            &body,
+            &ContentFacts {
+                kind: GroupKind::Community,
+                group: &group,
+                head: &at_head.0,
+                prev: prev.as_ref().map(|p| &p.0),
+                further_prev: &[],
+                answers: None,
+                voice: RoomVoice::Private(&voice.0),
+                asserted_at_ms: at,
+            },
+        )
+        .expect("a message")
+        .draft
+    };
+    let m1 = put(
+        store,
+        &sign(&b, &say(&b, head_b, head, None, 1_800)).await,
+        "m1",
+    )
+    .await;
+    let m2 = put(
+        store,
+        &sign(&b, &say(&b, head_b, head, Some(m1), 1_810)).await,
+        "m2",
+    )
+    .await;
+    let loose = put(
+        store,
+        &sign(&b, &say(&b, head_b, head, None, 1_820)).await,
+        "loose",
+    )
+    .await;
+    put(
+        store,
+        &sign(&a, &say(&a, head_a, head, None, 1_830)).await,
+        "A's",
+    )
+    .await;
+
     // B resigns, signed by its room key.
     let leave = resign(
         &b.pen,
@@ -1809,7 +1868,7 @@ async fn private_pair(dsn: &str, named: bool) {
         &ResignRefs::PrivateRoom {
             head: &head.0,
             voice: &head_b.0,
-            trusted_through: &[],
+            trusted_through: &[m2.0],
         },
         None,
         2_000,
@@ -1836,6 +1895,29 @@ async fn private_pair(dsn: &str, named: bool) {
         got.cites, with_it,
         "beside the key list entries it named before"
     );
+
+    // B's old key writes on after leaving.
+    let late = put(
+        store,
+        &sign(&b, &say(&b, head_b, head, Some(m2), 1_840)).await,
+        "late",
+    )
+    .await;
+    // CIRISPersist#1381: what the resignation holds good stays, the rest is out.
+    let mut gone = vec![(loose, Some(false)), (late, Some(true))];
+    gone.sort_unstable();
+    let out = || async {
+        let all = store.rooms_content_out().await.expect("the reading");
+        let r = all.get(&group).cloned().unwrap_or_default();
+        assert!(r.undecided.is_empty(), "{r:?}");
+        let mut v = Vec::new();
+        for o in r.out {
+            assert_eq!(o.why.as_str(), "not_held_good", "{o:?}");
+            v.push((o.row, o.came_after_end));
+        }
+        v
+    };
+    assert_eq!(out().await, gone, "while B is away");
 
     // B is invited back under a new room key.
     let (rec_again, head_again) = room_key(&b_again, &group, &pb.pen.iss, 7, 2_050, None).await;
@@ -1873,6 +1955,16 @@ async fn private_pair(dsn: &str, named: bool) {
     );
     let heads = roster_heads(dir.as_ref(), &gid).await.expect("heads").heads;
     assert_eq!(heads, vec![wid_row], "the widening is the room's head");
+    // A new stay: its rows are in, and it brings nothing of the old one back.
+    let back = say(&b_again, head_again, wid_row, None, 2_200);
+    put(store, &sign(&b_again, &back).await, "B is back").await;
+    put(
+        store,
+        &sign(&a, &say(&a, head_a, wid_row, None, 2_210)).await,
+        "A's",
+    )
+    .await;
+    assert_eq!(out().await, gone, "after B came back");
     let got = counted_cites(dir.as_ref(), &gid, &heads)
         .await
         .expect("step 10: read");
@@ -1888,6 +1980,156 @@ async fn a_private_pair_without_the_resignation_named(dsn: &str) {
 
 async fn one_side_of_a_private_pair_leaves_and_is_invited_back(dsn: &str) {
     private_pair(dsn, true).await;
+}
+
+/// What the door of `e` says to `d`, signed by `by`.
+async fn offered(e: &Engine, d: &Draft, by: &Person) -> Result<(), String> {
+    let st = sign(by, d).await;
+    e.put_edition2_statement(&st, None)
+        .await
+        .map(|_| ())
+        .map_err(|err| format!("{err:?}"))
+}
+
+/// CC 3.4 in private rooms: the node is A's person's, and refuses B's person.
+/// Whose a room key is stands on no row; the host says it. Two rooms are held:
+/// one both are in, and one the node's person is not in.
+async fn a_refused_person_in_private_rooms(dsn: &str) {
+    use ciris_persist::ask::moderation::{refuse_peer, RefusedPeer};
+    use ciris_persist::ask::refusal_facts::{RefusalFacts, RoomKeyOf};
+    let (both, other) = (room(dsn, 0).await, room(dsn, 0).await);
+    let node = &both.pa;
+    let e = &node.engine;
+    put_all(e, &both.base, "the room both are in").await;
+    put_all(e, &other.base, "the other room").await;
+    let refusal = refuse_peer(
+        &node.pen,
+        &RefusedPeer {
+            node: &node.pen.iss,
+            peer: &both.pb_iss,
+            head: None,
+            asserted_at_ms: 3_000,
+        },
+    )
+    .expect("a refusal");
+    put(e, &sign(node, &refusal).await, "the refusal").await;
+
+    let say = |by: &Person, w: &Room, at: u64| {
+        let t = |s: &str| ciris_verify_core::cde::Value::Text(s.to_owned());
+        let body = ciris_verify_core::cde::Value::Map(vec![
+            (t("epoch"), ciris_verify_core::cde::Value::Uint(1)),
+            (t("minter"), t(&by.pen.iss)),
+            (
+                t("sealed"),
+                ciris_verify_core::cde::Value::Bytes(vec![7; 40]),
+            ),
+        ]);
+        let voice = [(&w.a, w.head_a), (&w.b, w.head_b)]
+            .iter()
+            .find(|(p, _)| p.pen.iss == by.pen.iss)
+            .map_or(w.head_a, |(_, h)| *h);
+        content_row(
+            &by.pen,
+            "chat:message:v1",
+            &body,
+            &ContentFacts {
+                kind: GroupKind::Community,
+                group: &w.group,
+                head: &w.tip.0,
+                prev: None,
+                further_prev: &[],
+                answers: None,
+                voice: RoomVoice::Private(&voice.0),
+                asserted_at_ms: at,
+            },
+        )
+        .expect("a message")
+        .draft
+    };
+    let mut wrong: Vec<String> = Vec::new();
+    let mut check = |got: Result<(), String>, want: &str, what: &str| {
+        let got = match got {
+            Ok(()) => "taken",
+            Err(m) if m.contains("refused_peer") => "not taken",
+            Err(m) if m.contains("AttesterKeyUnknown") => "waits",
+            Err(m) => panic!("{what}: {m}"),
+        };
+        if got != want {
+            wrong.push(format!("{what}: {got}, not {want}"));
+        }
+    };
+    let whole = |keys: &[(&Person, RoomKeyOf)]| RefusalFacts {
+        room_keys: Some(
+            keys.iter()
+                .map(|(p, of)| (p.pen.iss.clone(), of.clone()))
+                .collect(),
+        ),
+        voices: [(both.group.clone(), [both.a.pen.iss.clone()].into())].into(),
+    };
+    let peer = || RoomKeyOf::Person(both.pb_iss.clone());
+
+    // Nothing said: whose a room key is cannot be told.
+    check(
+        offered(e, &say(&other.b, &other, 4010), &other.b).await,
+        "waits",
+        "nothing said by the host",
+    );
+    // The peer's keys known, in both rooms.
+    e.set_refusal_facts(whole(&[(&both.b, peer()), (&other.b, peer())]))
+        .expect("said");
+    check(
+        offered(e, &say(&both.b, &both, 4020), &both.b).await,
+        "taken",
+        "the peer in the room both are in",
+    );
+    check(
+        offered(e, &say(&both.c, &both, 4030), &both.c).await,
+        "taken",
+        "another member there",
+    );
+    check(
+        offered(e, &say(&other.b, &other, 4040), &other.b).await,
+        "not taken",
+        "the peer in the other room",
+    );
+    check(
+        offered(e, &say(&other.c, &other, 4050), &other.c).await,
+        "taken",
+        "another member of the other room",
+    );
+    // A claim refuses as a binding does; one the host cannot read waits.
+    e.add_room_key(&other.d.pen.iss, RoomKeyOf::Claimed(both.pb_iss.clone()))
+        .expect("said");
+    e.add_room_key(&other.e.pen.iss, RoomKeyOf::Unread)
+        .expect("said");
+    check(
+        offered(e, &say(&other.d, &other, 4060), &other.d).await,
+        "not taken",
+        "a key that claims to be the peer's",
+    );
+    check(
+        offered(e, &say(&other.e, &other, 4070), &other.e).await,
+        "waits",
+        "a binding the host cannot read",
+    );
+    // A claim about a friend's key changes nothing.
+    e.add_room_key(&other.c.pen.iss, RoomKeyOf::Person("somebody else".into()))
+        .expect("said");
+    e.add_room_key(&other.c.pen.iss, RoomKeyOf::Claimed(both.pb_iss.clone()))
+        .expect("said");
+    check(
+        offered(e, &say(&other.c, &other, 4080), &other.c).await,
+        "taken",
+        "a friend somebody claims is the peer",
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[cfg(feature = "sqlite")]
+#[ignore = "the door does not ask the Kernel's gather yet"]
+#[test]
+fn a_refused_person_in_private_rooms_sqlite() {
+    big(|| a_refused_person_in_private_rooms("sqlite::memory:"));
 }
 
 /// A row of a member voice's key list whose own past is not held is left out

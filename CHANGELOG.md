@@ -5,6 +5,98 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.7.0] - unreleased
+
+**Summary.** In progress. The pin moves to Kernel 0.12.3. One migration, V318.
+
+### Added
+
+- **`Engine::room_tips_of`** (CIRISPersist#1381; CC 3.1.3.2): the newest content
+  rows of one member in one room, for the removal or the resignation that ends
+  their stay to name in `trusted_through`: 64 to a row (`RoomTips::to_name`), the
+  rest as further lists. An end that names none holds none of their rows good.
+  `Engine::room_tips_before` is the same over what this node held before the end,
+  for a stay that ended earlier: a later row at the old head is left out.
+  Nothing hides a row by this yet.
+- **`Engine::set_refusal_facts`, `add_room_key`, `add_voice`** (CC 3.4): the host
+  says whose room keys are and which voices are its own person's, so that a
+  refused peer can be told in a private room. Kept in memory alone. Nothing asks
+  it yet; the door judges a refused peer's rows as before.
+- **`Engine::rooms_content_out`** (CIRISPersist#1381; CC 3.1.3.2): the held content
+  rows that are not in their room's content, by room, each with why (`no_seat`,
+  `after_end`, `not_held_good`, `retracted`) and whether this node came to hold it
+  only after the author's stay ended. A member who was removed can go on signing
+  rows at the old head; until now nothing said they are not in the room. A host
+  MUST NOT hide rows by it yet: an end that names no tip holds none of the
+  member's rows good, and `membership:keeps` rows are not read before the Kernel
+  counts them.
+- **`ask::produce::membership_keeps`** (CIRISPersist#1381; CC 3.1.3.2): the draft
+  of a `membership:keeps` row, which keeps content of a member whose stay already
+  ended: one end, 1 to 64 tips; several add up. `ask::seats::keeps_cites` gives
+  what it cites beside that end. Counted as a removal of that
+  member; the member is no voice. Nothing reads it yet.
+- **`RowSelector::RoomRoster`** and migration V318: a room's membership records
+  are found by the group id they state, through a small table of their own. The
+  open fills it for the rows held before; no held row is rewritten.
+
+### Changed
+
+- **`deferral_request`, `deferral_response` and `identity_amendment` take a
+  `DeferralCell` in place of `room`** (CC 3.1.9, CC 4.3). `Steward` places the row
+  at `self`, the usual case; `SharedWithWiseAuthority` names the family or the
+  room of two that the steward shares with a Wise Authority who is another
+  person. The room a matter arose in is not on the row.
+- **`moderation::Flag` has `after`** (CC 4.5.13): the withdrawals by which
+  withholds of the item ended, from `withholds_ended`. A withhold answers every
+  report that does not have its end in its past, so a report of an item that was
+  withheld once and is shown again opens a window only where it names them.
+- **`draft_detection` and Python's `detection_draft` take the row's placement**
+  (CC 2.1), with no default: `cohort_scope`, and the group id where it asks one.
+
+### Fixed
+
+- **A device whose branch of a room's keys lost is started again** once another
+  person of the room followed the other branch (Kernel 0.12.2); a join row counts
+  as that person's word (Kernel 0.12.3).
+- **Nothing waits for a message somebody never got** (CC 3.1.3.2;
+  CIRISServer#1134). A row naming its author's previous message
+  (`refs.prev`, `further_prev`) made every reading over it wait where that message
+  was not held: a member's report of it was not read, and a moderator's report
+  made the whole reading of the item wait. A removal or a resignation naming a
+  message it holds good (`trusted_through`) waited for it in the same way. Such
+  a name is no longer part of a row's past, nor is the message a reply answers
+  (CC 2.7.3); it stays in the row's `refs`.
+- **A gap behind a reported message is no gap of the report** (CC 2.7.3). A flag,
+  a takedown or a withdrawal of content waits for the content row, and no longer
+  for anything that row names.
+- **A founder's own offer over a room reads the same on every node.** Whether it
+  counted as the founder's rested on which founders' statements a node held: a
+  lone duty holder's authored conferral could seat on one node and not on
+  another. It is now read from the founders the record lists. No call of Persist
+  writes such an offer; `duty_conferral` was not affected.
+- **A deputy holds no duty seat** (CC 4.5.5). A `self:delegates_to` over a room
+  for a duty (`moderate`, `review`, `slash`, `takedown`, or one the first
+  version of the room's record declares) that names a seat in `refs.also.under`
+  made a member who accepted it a full holder of the duty. It now seats nobody.
+  A conferral (`produce::duty_conferral`), which names none, seats as before. No
+  call of Persist writes such an edge.
+- **Every row a producer drafts states where it is placed** (CC 2.1). A deferral
+  that named a room said `self` beside it, and a detection and the older typed
+  group records said nothing; Verify refuses all three, so such a row was never
+  stored. Found by the Constitution's check of its placement rule.
+- **A report on an item a duty holder already acted on is read with that act**
+  (CC 4.5.13). `report_state` did not look at a moderator's withhold or at a
+  takedown notice, so a report nobody voted on read `Removed` after 48 hours
+  though a moderator had chosen to hide the item and keep it: the page said it
+  was gone, and a host's call wrote the tombstone that deletes its bytes after 30
+  days. It reads `Gated` while a withhold stands or after the members lifted one,
+  and `TakenDown` under a notice in force. A withhold answers the report for good:
+  once the moderator takes it back the report reads `Keep` and the item is shown
+  again, never removed for want of votes. `open_reports` leaves such reports out.
+- **A flag that cites more than its item is read by its item.** The reading took
+  the first row a flag cites. A flag signed by a device that cites the answers
+  its place rests on could be read as one on another row, or on none.
+
 ## [63.6.0] - 2026-12-25
 
 **Summary.** A room of five or more is answered in a fraction of the time

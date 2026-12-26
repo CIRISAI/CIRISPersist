@@ -650,6 +650,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("backfill_revocation_subject_digests", ConnClass::Write),
     // v62.7.0 (V309; CIRISPersist#1330) — the scan columns of rows held before.
     ("backfill_scan_columns", ConnClass::Write),
+    // v63.7.0 (V318) — the rooms' membership records held before the index.
+    ("fill_room_rows", ConnClass::Write),
     ("blackhole_list", ConnClass::Read),
     ("blackhole_prune_expired", ConnClass::Write),
     ("blackhole_record_hit", ConnClass::Write),
