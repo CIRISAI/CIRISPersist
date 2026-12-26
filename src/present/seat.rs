@@ -249,6 +249,10 @@ pub struct SeatCtx<'a> {
     /// A takedown notice's `of()`: the attestation `content_sha256` binds
     /// [G22]. Producer: a lookup of held rows by content hash.
     pub takedown_of: Option<Id>,
+    /// v63.7.0 — a content flag's item where the flag cites other rows too (the
+    /// withholds' ends it comes after, the answers its signer's voice cites).
+    /// Producer: a lookup of the cited rows.
+    pub flag_item: Option<Id>,
     /// v62.0.3 — a content row a takedown notice takes down: the room it is
     /// placed in (its `community_id` / `family_id` resolved by
     /// `seat::group_of`), read by the crate as `SeatRow::room` (the lone-act
@@ -397,6 +401,8 @@ pub struct SeatFacts {
     pub need: Option<usize>,
     /// `of`.
     pub of_row: Option<Id>,
+    /// v63.7.0 — a content flag's item ([`PRow::flagged_item`]).
+    pub flag_item: Option<Id>,
     /// `target`.
     pub target: Option<Id>,
     /// `cites`.
@@ -482,6 +488,7 @@ impl Default for SeatFacts {
             over: None,
             need: None,
             of_row: None,
+            flag_item: None,
             target: None,
             cites: Vec::new(),
             duties: Vec::new(),
@@ -950,6 +957,7 @@ fn by_family(
         // v62.0.3 (CC 4.5.13, the members' action): a flag raised in a room is
         // the window's opener; it is no seat act (`Other`), and the room is
         // its object, as every row placed in a room.
+        f.flag_item = ctx.flag_item;
         f.obj = text_of(p, "community_id")
             .or_else(|| text_of(p, "family_id"))
             .and_then(|g| group_obj(row, ctx, &g));

@@ -150,6 +150,10 @@ What a host acts on:
   at `self`, the usual case; `SharedWithWiseAuthority` names the family or the
   room of two that the steward shares with a Wise Authority who is another
   person. The room a matter arose in is not on the row.
+- **`moderation::Flag` has `after`** (CC 4.5.13): the withdrawals by which
+  withholds of the item ended, from `withholds_ended`. A withhold answers every
+  report that does not have its end in its past, so a report of an item that was
+  withheld once and is shown again opens a window only where it names them.
 - **`draft_detection` and Python's `detection_draft` take the row's placement**
   (CC 2.1), with no default: `cohort_scope`, and the group id where it asks one.
 
@@ -184,6 +188,18 @@ What a host acts on:
   that named a room said `self` beside it, and a detection and the older typed
   group records said nothing; Verify refuses all three, so such a row was never
   stored. Found by the Constitution's check of its placement rule.
+- **A report on an item a duty holder already acted on is read with that act**
+  (CC 4.5.13). `report_state` did not look at a moderator's withhold or at a
+  takedown notice, so a report nobody voted on read `Removed` after 48 hours
+  though a moderator had chosen to hide the item and keep it: the page said it
+  was gone, and a host's call wrote the tombstone that deletes its bytes after 30
+  days. It reads `Gated` while a withhold stands or after the members lifted one,
+  and `TakenDown` under a notice in force. A withhold answers the report for good:
+  once the moderator takes it back the report reads `Keep` and the item is shown
+  again, never removed for want of votes. `open_reports` leaves such reports out.
+- **A flag that cites more than its item is read by its item.** The reading took
+  the first row a flag cites. A flag signed by a device that cites the answers
+  its place rests on could be read as one on another row, or on none.
 
 ## [63.6.0] - 2026-12-25
 

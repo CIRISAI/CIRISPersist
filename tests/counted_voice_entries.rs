@@ -1541,6 +1541,7 @@ async fn a_private_rooms_reader_is_its_room_key(dsn: &str) {
         &a.pen,
         &act(voice_a, 1_600),
         &Flag {
+            after: &[],
             item: &item.0,
             author: &b.pen.iss,
             class: "infohazard",

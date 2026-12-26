@@ -271,6 +271,7 @@ async fn vote(dsns: [&str; 3], choice: &str, want: Vote, answers: Option<[u8; 32
         &c.pen,
         &act(2, t1 + 10),
         &Flag {
+            after: &[],
             item: &item.0,
             author: &a.pen.iss,
             class: "reported",

@@ -282,6 +282,7 @@ async fn moderation_body(dsn: &str) {
                 &b.pen,
                 &act(&group, &head, 2200),
                 &Flag {
+                    after: &[],
                     item: &item.0,
                     author: &b.pen.iss,
                     class: "reported",
