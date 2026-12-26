@@ -15,11 +15,11 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
-    accept_invitation, counted_removal, counted_widening, counted_withdraw, dissolve_room,
-    duty_conferral, evict_device, found_room, further_voice, key_record, occurrence,
-    propose_member, resign, roster_version, BindingScope, Change, DutyConferral, Eviction, Founder,
-    Founding, GrantPlacement, GroupKind, KeyRecord, Occurrence, OccurrenceKind, Pen, Proposal,
-    RecordChange, ResignRefs, RoomKeyFacts, RoomVoice, RosterMember, VoiceEntries,
+    accept_invitation, content_row, counted_removal, counted_widening, counted_withdraw,
+    dissolve_room, duty_conferral, evict_device, found_room, further_voice, key_record, occurrence,
+    propose_member, resign, roster_version, BindingScope, Change, ContentFacts, DutyConferral,
+    Eviction, Founder, Founding, GrantPlacement, GroupKind, KeyRecord, Occurrence, OccurrenceKind,
+    Pen, Proposal, RecordChange, ResignRefs, RoomKeyFacts, RoomVoice, RosterMember, VoiceEntries,
 };
 use ciris_persist::ask::seats::{
     concluded_room, counted_cites, group_id32, pending_of, restart_pending, roster_heads, AskError,
@@ -1801,6 +1801,61 @@ async fn private_pair(dsn: &str, named: bool) {
         .expect("step 5: read");
     assert!(before.left_out.is_empty(), "{before:?}");
 
+    // What B says before leaving: two messages, the second naming the first,
+    // and one that names none.
+    let say = |by: &Person, voice: RowId, at_head: RowId, prev: Option<RowId>, at: u64| {
+        let t = |s: &str| ciris_verify_core::cde::Value::Text(s.to_owned());
+        let body = ciris_verify_core::cde::Value::Map(vec![
+            (t("epoch"), ciris_verify_core::cde::Value::Uint(1)),
+            (t("minter"), t(&by.pen.iss)),
+            (
+                t("sealed"),
+                ciris_verify_core::cde::Value::Bytes(vec![7; 40]),
+            ),
+        ]);
+        content_row(
+            &by.pen,
+            "chat:message:v1",
+            &body,
+            &ContentFacts {
+                kind: GroupKind::Community,
+                group: &group,
+                head: &at_head.0,
+                prev: prev.as_ref().map(|p| &p.0),
+                further_prev: &[],
+                answers: None,
+                voice: RoomVoice::Private(&voice.0),
+                asserted_at_ms: at,
+            },
+        )
+        .expect("a message")
+        .draft
+    };
+    let m1 = put(
+        store,
+        &sign(&b, &say(&b, head_b, head, None, 1_800)).await,
+        "m1",
+    )
+    .await;
+    let m2 = put(
+        store,
+        &sign(&b, &say(&b, head_b, head, Some(m1), 1_810)).await,
+        "m2",
+    )
+    .await;
+    let loose = put(
+        store,
+        &sign(&b, &say(&b, head_b, head, None, 1_820)).await,
+        "loose",
+    )
+    .await;
+    put(
+        store,
+        &sign(&a, &say(&a, head_a, head, None, 1_830)).await,
+        "A's",
+    )
+    .await;
+
     // B resigns, signed by its room key.
     let leave = resign(
         &b.pen,
@@ -1809,7 +1864,7 @@ async fn private_pair(dsn: &str, named: bool) {
         &ResignRefs::PrivateRoom {
             head: &head.0,
             voice: &head_b.0,
-            trusted_through: &[],
+            trusted_through: &[m2.0],
         },
         None,
         2_000,
@@ -1836,6 +1891,29 @@ async fn private_pair(dsn: &str, named: bool) {
         got.cites, with_it,
         "beside the key list entries it named before"
     );
+
+    // B's old key writes on after leaving.
+    let late = put(
+        store,
+        &sign(&b, &say(&b, head_b, head, Some(m2), 1_840)).await,
+        "late",
+    )
+    .await;
+    // CIRISPersist#1381: what the resignation holds good stays, the rest is out.
+    let mut gone = vec![(loose, Some(false)), (late, Some(true))];
+    gone.sort_unstable();
+    let out = || async {
+        let all = store.rooms_content_out().await.expect("the reading");
+        let r = all.get(&group).cloned().unwrap_or_default();
+        assert!(r.undecided.is_empty(), "{r:?}");
+        let mut v = Vec::new();
+        for o in r.out {
+            assert_eq!(o.why.as_str(), "not_held_good", "{o:?}");
+            v.push((o.row, o.came_after_end));
+        }
+        v
+    };
+    assert_eq!(out().await, gone, "while B is away");
 
     // B is invited back under a new room key.
     let (rec_again, head_again) = room_key(&b_again, &group, &pb.pen.iss, 7, 2_050, None).await;
@@ -1873,6 +1951,16 @@ async fn private_pair(dsn: &str, named: bool) {
     );
     let heads = roster_heads(dir.as_ref(), &gid).await.expect("heads").heads;
     assert_eq!(heads, vec![wid_row], "the widening is the room's head");
+    // A new stay: its rows are in, and it brings nothing of the old one back.
+    let back = say(&b_again, head_again, wid_row, None, 2_200);
+    put(store, &sign(&b_again, &back).await, "B is back").await;
+    put(
+        store,
+        &sign(&a, &say(&a, head_a, wid_row, None, 2_210)).await,
+        "A's",
+    )
+    .await;
+    assert_eq!(out().await, gone, "after B came back");
     let got = counted_cites(dir.as_ref(), &gid, &heads)
         .await
         .expect("step 10: read");

@@ -550,6 +550,98 @@ async fn run_left(dsn: &str) {
     }
 }
 
+/// The same key leaves and is admitted again. Each stay is read by its own end:
+/// a row that names the old head belongs to the old stay, whenever it is signed.
+async fn run_came_back(dsn: &str) {
+    use ciris_persist::ask::produce::{
+        accept_invitation, counted_widening, propose_member, resign, Change, Proposal, ResignRefs,
+        VoiceEntries,
+    };
+    let (a, b) = (person(dsn).await, person(dsn).await);
+    let e = &a.engine;
+    for p in [&a, &b] {
+        put(e, &p.record).await;
+    }
+    let (chat, h) = room(e, &[&a, &b]).await;
+    let m1 = put(e, &post(&b, &facts(&chat, &h, None, &[], 2_000)).await).await;
+    let loose = put(e, &post(&b, &facts(&chat, &h, None, &[], 2_100)).await).await;
+    let own = RowId::of_statement(&b.record).expect("row id");
+    let left = resign(
+        &b.pen,
+        GroupKind::Community,
+        &chat,
+        &ResignRefs::PublicRoom {
+            head: &h.0,
+            voice: &own.0,
+            voice_cites: &[],
+            trusted_through: &[m1.0],
+        },
+        None,
+        3_000,
+    )
+    .expect("a resignation");
+    let left = put(e, &sign(&b, &left).await).await;
+    let cites = [left.0];
+    let entries = VoiceEntries::Cite(&cites);
+    let invite = propose_member(
+        &a.pen,
+        &b.pen.iss,
+        &Proposal {
+            voice_entries: entries,
+            kind: GroupKind::Community,
+            group: &chat,
+            head: &h.0,
+            role: None,
+            asserted_at_ms: 4_000,
+            expires_at_ms: 9_000_000,
+            voice: RoomVoice::Public,
+        },
+    )
+    .expect("an invitation");
+    let invite = put(e, &sign(&a, &invite).await).await;
+    let yes = accept_invitation(
+        &b.pen,
+        GroupKind::Community,
+        &chat,
+        &invite.0,
+        None,
+        &RoomVoice::Public,
+        4_010,
+    )
+    .expect("an acceptance");
+    let yes = put(e, &sign(&b, &yes).await).await;
+    let back = counted_widening(
+        &a.pen,
+        &Change {
+            voice_entries: entries,
+            kind: GroupKind::Community,
+            group: &chat,
+            member: &b.pen.iss,
+            head: &h.0,
+            effective_at_ms: 4_020,
+            asserted_at_ms: 4_020,
+            voice: RoomVoice::Public,
+        },
+        &yes.0,
+        None,
+        4_020,
+    )
+    .expect("a widening");
+    let back = put(e, &sign(&a, &back).await).await;
+    let gid = ciris_persist::ask::seats::group_id32(&chat).expect("group id");
+    let now = ciris_persist::ask::seats::concluded_room(e.federation_directory().as_ref(), &gid)
+        .await
+        .expect("the room");
+    assert!(now.roster().contains(&b.pen.iss), "B is back");
+    put(e, &post(&b, &facts(&chat, &back, None, &[], 5_000)).await).await;
+    let old = put(e, &post(&b, &facts(&chat, &h, None, &[], 5_100)).await).await;
+    let want = sorted(vec![
+        (loose, "not_held_good", Some(false)),
+        (old, "not_held_good", Some(true)),
+    ]);
+    assert_eq!(out(e, &chat).await, want);
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_the_newest_rows_of_a_member_in_a_room() {
@@ -570,6 +662,12 @@ async fn sqlite_a_leaver_keeps_in_the_content_what_the_resignation_names() {
 
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
+async fn sqlite_each_stay_is_read_by_its_own_end() {
+    Box::pin(run_came_back("sqlite::memory:")).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
 async fn sqlite_who_stayed_keeps_the_others_messages() {
     Box::pin(run_keeps("sqlite::memory:")).await;
 }
@@ -584,6 +682,7 @@ async fn postgres_the_newest_rows_of_a_member_in_a_room() {
     Box::pin(run(&dsn)).await;
     Box::pin(run_keeps(&dsn)).await;
     Box::pin(run_left(&dsn)).await;
+    Box::pin(run_came_back(&dsn)).await;
     fresh_pg::drop_pg(&base, &name).await;
 }
 

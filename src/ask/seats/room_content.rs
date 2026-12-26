@@ -171,9 +171,18 @@ fn is_end(r: &PRow) -> bool {
         }
 }
 
-/// Every concluded version of the room's roster, with the keys on it and the
-/// versions it was made over.
-fn versions(cr: &ConcludedRoom) -> BTreeMap<RowId, (BTreeSet<Key>, Vec<Id>)> {
+/// One concluded version of a room's roster.
+struct Version {
+    /// The keys on it.
+    on: BTreeSet<Key>,
+    /// The versions it was made over.
+    over: Vec<Id>,
+    /// The ends of anybody's stay in its past.
+    ends: BTreeSet<RowId>,
+}
+
+/// Every concluded version of the room's roster.
+fn versions(cr: &ConcludedRoom) -> BTreeMap<RowId, Version> {
     let obj = Obj::Row(cr.room());
     let mut scopes = vec!["member", AGENT];
     if cr.kind() == Some(CommunityKind::Infrastructure) {
@@ -204,10 +213,16 @@ fn versions(cr: &ConcludedRoom) -> BTreeMap<RowId, (BTreeSet<Key>, Vec<Id>)> {
                     .filter(|x| x.id == r.id || past(&x.id, &r.id))
                     .collect();
                 let at = seat::members_in_scopes(&own, &past, law, spec, &obj, &[r.id], &scopes);
-                (
-                    r.id,
-                    (at.into_iter().flatten().collect(), r.seat.head.clone()),
-                )
+                let v = Version {
+                    on: at.into_iter().flatten().collect(),
+                    over: r.seat.head.clone(),
+                    ends: own
+                        .iter()
+                        .filter(|x| x.id != r.id && is_end(x))
+                        .map(|x| x.id)
+                        .collect(),
+                };
+                (r.id, v)
             })
             .collect()
     })
@@ -316,7 +331,7 @@ async fn one_member<D>(
     member: &Key,
     keys: &mut BTreeSet<Key>,
     ends: &[RowId],
-    versions: &BTreeMap<RowId, (BTreeSet<Key>, Vec<Id>)>,
+    versions: &BTreeMap<RowId, Version>,
     out: &mut RoomOut,
 ) -> Result<(), AskError>
 where
@@ -386,16 +401,22 @@ where
     let mut given: Vec<PRow> = Vec::new();
     for id in &acts {
         let Some(r) = presented.get(id) else { continue };
-        let on = |v: &RowId| {
-            versions
-                .get(v)
-                .is_some_and(|(m, _)| m.iter().any(|k| keys.contains(k)))
+        let on = |v: &Version| v.on.iter().any(|k| keys.contains(k));
+        // A version seats the member as before where one it was made over does
+        // and no end of theirs came between: else a new stay begins here.
+        let as_before = |v: &Version| {
+            v.over.iter().filter_map(|o| versions.get(o)).any(|o| {
+                on(o)
+                    && v.ends
+                        .iter()
+                        .filter(|e| ends.contains(e))
+                        .all(|e| o.ends.contains(e))
+            })
         };
         let at = match versions.get(id) {
-            Some(_) if !on(id) => SeatAt::Out,
-            Some((_, over)) if over.iter().any(on) => SeatAt::Sits,
-            Some(_) => SeatAt::Admits,
-            None => SeatAt::Sits,
+            Some(v) if !on(v) => SeatAt::Out,
+            Some(v) if !as_before(v) => SeatAt::Admits,
+            _ => SeatAt::Sits,
         };
         given.extend(derived(r, at));
     }
