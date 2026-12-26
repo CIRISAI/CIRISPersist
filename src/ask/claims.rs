@@ -274,6 +274,9 @@ pub enum ClaimState {
 /// row, a stranger's key and a row whose seating cannot be told yet speak for
 /// no one (the last is logged with the row it lacks and counts when it lands).
 ///
+/// A row signed as the node by another key (an agent's further key) speaks for
+/// the node where that key does ([`super::agent_keys::speaks`]).
+///
 /// Returns the owner's person and, per counted row, the person it speaks for.
 async fn row_speakers<D>(
     dir: &D,
@@ -287,17 +290,21 @@ where
     use super::authority::{speaks_for, Speaks};
     let mut out = BTreeMap::new();
     for r in rows {
-        if r.author.as_deref() == Some(node) {
-            out.insert(r.id, node.to_owned());
-            continue;
-        }
-        let Some(person) = &owner_person else {
-            continue;
-        };
         let key = r
             .voices
             .first()
             .map_or_else(|| r.signer.clone(), |v| v.key.clone());
+        // v63.7.0 -- a row of the node's own by another key than its first
+        // (an agent's further key) counts where that key speaks for it.
+        let own = r.author.as_deref() == Some(node);
+        if own && r.voices.iter().any(|v| v.key == node && v.iss == node) {
+            out.insert(r.id, node.to_owned());
+            continue;
+        }
+        let itself = node.to_owned();
+        let Some(person) = own.then_some(&itself).or(owner_person.as_ref()) else {
+            continue;
+        };
         match speaks_for(dir, r, &key, person, &[])
             .await
             .map_err(AskError::Gather)?
@@ -309,7 +316,7 @@ where
                 "speaks_for",
                 Some(&r.id),
                 "no_effect",
-                "the row's key does not speak for the node's owner at the row",
+                "the row's key does not speak for the node or its owner at the row",
                 &[],
             ),
             Speaks::NotYet { waits_on } => super::verdict_log::verdict(

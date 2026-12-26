@@ -23,6 +23,9 @@
 //! Only [`Speaks::Yes`] acts. A row read as [`Speaks::No`] has no effect and is
 //! left out of the reading. [`Speaks::NotYet`] waits on the row it names.
 //!
+//! AN AGENT'S FURTHER KEY (v63.7.0) is read by [`super::agent_keys::speaks`]:
+//! no person's list has it, and the agent's owner says whose it is.
+//!
 //! WHO ASKS: a withdrawal ([`super::withdrawals`]), a key grant, a consent
 //! grant, a setting, a contact, an owner binding, a file row, an in-room
 //! binding. WHO DOES NOT: a takedown, a quarantine, a release or a verdict
@@ -88,6 +91,9 @@ pub(crate) async fn speaks_for<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    if key != person && super::agent_keys::is_agent(dir, person).await? {
+        return super::agent_keys::speaks(dir, row, key, person).await;
+    }
     let held = match held(dir, row, key, person, standing).await? {
         Ok(h) => h,
         Err(e) if seats::is_split(&e, &row.id) => return Ok(Speaks::No),

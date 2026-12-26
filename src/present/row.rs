@@ -194,6 +194,11 @@ impl PRow {
         // no voice of the row, unless it is the statement of the device the
         // row is about (a new device consents to its own addition). Else the
         // least statement id could present it as the row's signer.
+        //
+        // v63.7.0 (CC 3.3.6) -- the row's author is a voice of it whoever it
+        // names: an agent's or a node's owner authors these rows about it. A
+        // key that added its own statement to the owner's eviction of it would
+        // otherwise leave the row without its author's.
         if first.family == "identity:occurrence" || first.family == "identity:occurrence_revocation"
         {
             let text = |k: &str| {
@@ -211,7 +216,12 @@ impl PRow {
                 let kept: Vec<usize> = idx
                     .iter()
                     .copied()
-                    .filter(|&i| voices[i].iss == person || identity_ref(&voices[i].kid) == device)
+                    .filter(|&i| {
+                        let v = &voices[i];
+                        v.iss == person
+                            || identity_ref(&v.kid) == device
+                            || first.author.as_ref() == Some(&v.iss)
+                    })
                     .collect();
                 if !kept.is_empty() {
                     idx = kept;

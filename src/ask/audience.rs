@@ -474,9 +474,14 @@ where
     } else {
         None
     };
+    // v63.7.0 (CC 5.2, CC 3.3.6) — a row by an agent's further key is the
+    // agent's: at `self` it is for the nodes of the agent's owner, whichever
+    // of the agent's keys signed it.
+    let agent = crate::ask::agent_keys::agent_behind(dir, &p).await?;
+    let signer = p.signer.clone();
     let roster = |r: &Id| -> BTreeSet<Key> { roster_of(r) };
-    let voice = |_: &Key| -> Option<Key> { None };
-    let keys = |_: &Key| -> BTreeSet<Key> { BTreeSet::new() };
+    let voice = |k: &Key| -> Option<Key> { agent.clone().filter(|_| *k == signer) };
+    let keys = |k: &Key| -> BTreeSet<Key> { agent.iter().filter(|a| *a == k).cloned().collect() };
     let person = PersonsOf {
         voice: &voice,
         keys: &keys,

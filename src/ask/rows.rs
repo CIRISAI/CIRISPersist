@@ -659,6 +659,54 @@ pub struct Kept {
     /// (`ask::list_owed`). What a row states never changes, so this is carried
     /// across generations.
     for_everyone: Arc<ProofSet>,
+    /// v63.7.0 — the answers of [`answered`], by question, AT this generation.
+    answers: std::sync::Mutex<BTreeMap<String, Answer>>,
+}
+
+/// v63.7.0 — an answer kept by [`answered`].
+type Answer = Arc<dyn std::any::Any + Send + Sync>;
+
+/// v63.7.0 — what [`answered`] runs for an answer it has not kept.
+pub(crate) type Asked<'a, T, E> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'a>>;
+
+/// The most answers one generation keeps; past it they are asked again.
+const ANSWERS_MAX: usize = 4_096;
+
+/// v63.7.0 — **the answer to `question`, kept until the store changes**: the
+/// one read at this generation, else `ask`'s. `question` spells out everything
+/// `ask` reads beside the rows held, and `ask` reads no clock and no reader.
+/// Nothing is kept of a failure, nor for a directory that keeps no generation.
+/// No lock is held while `ask` runs. Its future is boxed: the readings that
+/// keep an answer are asked from inside each other.
+pub(crate) async fn answered<'a, D, T, E>(
+    dir: &D,
+    question: String,
+    ask: impl FnOnce() -> Asked<'a, T, E> + Send,
+) -> Result<Arc<T>, E>
+where
+    D: FederationDirectory + ?Sized,
+    T: Send + Sync + 'static,
+{
+    let Some(kept) = proof_state(dir).await else {
+        return ask().await.map(Arc::new);
+    };
+    let answers = || {
+        kept.answers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let known = answers().get(&question).cloned();
+    if let Some(v) = known.and_then(|a| a.downcast::<T>().ok()) {
+        return Ok(v);
+    }
+    let v = Arc::new(ask().await?);
+    let mut a = answers();
+    if a.len() >= ANSWERS_MAX {
+        a.clear();
+    }
+    a.insert(question, v.clone());
+    Ok(v)
 }
 
 /// How many proofs are written to the store in one go.
@@ -1591,6 +1639,7 @@ impl Scan {
                 proven_new: base.proven_new.clone(),
                 for_everyone: base.for_everyone.clone(),
                 unproven: ProofSet::default(),
+                answers: std::sync::Mutex::default(),
             }));
         }
         // v63.4.0 — the proofs an earlier run of this store wrote down.
@@ -1609,6 +1658,7 @@ impl Scan {
             proven_new: Arc::default(),
             for_everyone: Arc::default(),
             unproven: ProofSet::default(),
+            answers: std::sync::Mutex::default(),
         }))
     }
 

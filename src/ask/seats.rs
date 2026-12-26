@@ -478,7 +478,8 @@ struct Seed {
     unheld_of: Vec<Key>,
     /// The reading asks whose voice a key is and nothing about duties: a
     /// delegation the seat lane cannot present (several scopes on one row) is
-    /// read as a row of no kind. It stands in no device list.
+    /// read as a row of no kind. It stands in no device list. Neither does
+    /// (v63.7.0) a row that adds a key to an agent or takes one off.
     signers_only: bool,
     /// v63.3.0 — the reading reads each asked row for its past alone
     /// (`person_at` reads the concluded rows in the past of `at`, never its
@@ -836,7 +837,8 @@ where
     // (a shape the text gives a meaning this crate cannot express) one a
     // seated key signed or a held end of its signer reaches.
     for (id, class) in &reading.defects {
-        if seed.signers_only && set.rows.get(id).is_some_and(|r| fam(r, P_DELEGATES)) {
+        let in_no_list = |r: &PRow| fam(r, P_DELEGATES) || super::agent_keys::is_about_an_agent(r);
+        if seed.signers_only && set.rows.get(id).is_some_and(in_no_list) {
             set.standins.insert(*id);
             continue;
         }
@@ -1277,7 +1279,8 @@ where
 /// [`presented_over_leaving_out`] for a reading that asks whose voice a key is:
 /// a delegation of several scopes, valid on the wire, is read as a row of no
 /// kind, whether it is asked about or named. Who signed a row never depends on
-/// how many scopes it has.
+/// how many scopes it has. A row about an agent's key (v63.7.0) is read so too:
+/// it changes no person's device list.
 pub(super) async fn presented_for_signers<D>(
     dir: &D,
     rows: Vec<RowId>,

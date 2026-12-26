@@ -2349,63 +2349,23 @@ impl Engine {
         Ok(crate::ask::produce::Pen { kid, iss })
     }
 
-    /// v63.1.0 -- **the rows that seat this node's key under the identity it
-    /// signs as** (`pen.iss`): the heads of that identity's self roster that
-    /// seat the key. A row signed as an identity by one of its keys reads for
-    /// that identity only where the seating is in the row's own causal past, so
-    /// a producer cites these (`refs.also.cites`). Empty where the pen is the
-    /// key's own reference (the key signs as itself, nothing to cite), or no
-    /// roster seats the key.
+    /// [`crate::ask::party::seating_cites`] of `pen`, over this engine's
+    /// directory.
     ///
     /// # Errors
-    /// The directory's read failures; never an empty answer in their place.
+    /// As there.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn seating_cites(
         &self,
         pen: &crate::ask::produce::Pen,
     ) -> Result<Vec<[u8; 32]>, crate::federation::Error> {
-        let own_key = ciris_verify_core::edition2::identity_ref(&pen.kid);
-        if own_key == pen.iss {
-            return Ok(Vec::new());
-        }
         let dir = self.federation_directory();
-        let read = crate::ask::seats::devices_of_read(dir.as_ref(), &pen.iss, false)
+        let on = crate::ask::party::seating_cites(dir.as_ref(), pen)
             .await
             .map_err(|e| {
                 crate::ask::wait_error::federation_error(e, "ask:seating_cites", "seating cites")
             })?;
-        // Only the gap that adds THIS key matters: another device's missing add
-        // holds nothing up.
-        if !read.devices.iter().any(|d| d.key == own_key) {
-            let gap = crate::ask::seats::gap_adding(dir.as_ref(), &read, &pen.iss, &own_key)
-                .await
-                .map_err(|e| {
-                    crate::ask::wait_error::federation_error(
-                        e,
-                        "ask:seating_cites",
-                        "seating cites",
-                    )
-                })?;
-            if !gap.is_empty() {
-                crate::ask::verdict_log::verdict(
-                    "seating_cites",
-                    None,
-                    "waits",
-                    "the row that adds the signing key is not complete yet",
-                    &gap,
-                );
-                return Err(crate::federation::Error::link_not_held(
-                    "ask:seating_cites",
-                    gap.iter().map(|r| r.hex()).collect::<Vec<_>>().join(","),
-                ));
-            }
-        }
-        Ok(read
-            .devices
-            .into_iter()
-            .find(|d| d.key == own_key)
-            .map(|d| d.roster_heads.into_iter().map(|h| h.0).collect())
-            .unwrap_or_default())
+        Ok(on.into_iter().map(|r| r.0).collect())
     }
 
     /// v63.1.0 -- **the pen a further voice over the held row `rid` signs
@@ -6909,7 +6869,8 @@ impl Engine {
     ///    nothing and drains nothing.
     /// 2. **Match by signing key only.** A landed row makes provable the
     ///    statements SIGNED BY the key it proves: a key record's recorded key,
-    ///    an occurrence's `occurrence_key_id`. A waiting statement is matched
+    ///    an occurrence's `occurrence_key_id`, and for an agent's record or its
+    ///    owner's binding the agent's further keys. A waiting statement is matched
     ///    on its signing key alone, never on its issuer. The chain follows:
     ///    a re-run entry that is itself a key record or an occurrence adds the
     ///    keys it proves, so a person's record landing last re-runs the
@@ -6980,12 +6941,32 @@ impl Engine {
         if !own_proven {
             return;
         }
-        let landed = crate::ask::admit::keys_proved_by(statement);
+        let landed = Self::keys_settled_by(directory.as_ref(), statement).await;
         if landed.is_empty() {
             return;
         }
-        self.drain_awaiting(landed.into_iter().collect(), None)
-            .await;
+        self.drain_awaiting(landed, None).await;
+    }
+
+    /// The keys whose waiting statements a proven `statement` can settle: the
+    /// key it proves and, where it is an agent's record or its owner's binding
+    /// (v63.7.0), the agent's further keys. A failed read of those is logged,
+    /// and the statements wait for the next landing or the boot sweep.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn keys_settled_by(
+        directory: &dyn crate::federation::FederationDirectory,
+        statement: &[u8],
+    ) -> std::collections::BTreeSet<[u8; 32]> {
+        let mut keys: std::collections::BTreeSet<_> = crate::ask::admit::keys_proved_by(statement)
+            .into_iter()
+            .collect();
+        match crate::ask::agent_keys::keys_settled_by(directory, statement).await {
+            Ok(more) => keys.extend(more),
+            Err(e) => {
+                tracing::warn!(error = %e, "an agent's further keys could not be read: what they signed waits");
+            }
+        }
+        keys
     }
 
     /// Run the steps of each waiting statement signed by a key in `keys` (of
@@ -7032,7 +7013,7 @@ impl Engine {
                     .await;
                 queue().done(a.seq);
                 drop(arriving);
-                keys.extend(crate::ask::admit::keys_proved_by(&a.statement));
+                keys.extend(Self::keys_settled_by(directory.as_ref(), &a.statement).await);
                 progressed = true;
             }
             if !progressed {
@@ -7421,8 +7402,9 @@ impl Engine {
         let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
         // This node signs as a key of a voice (a device of a person) or as its
         // own identity (an agent, a server node: no person names its key, and
-        // nothing is cited). A device's grant cites its OWN voice's roster
-        // heads, so the key's seating is in the row's causal past.
+        // nothing is cited but, by an agent's further key, the row that adds
+        // it). A device's grant cites its OWN voice's roster heads, so the
+        // key's seating is in the row's causal past.
         let signer_roster: Vec<crate::federation::edition2::names::RowId> =
             match crate::ask::seats::person_of_key(
                 directory.as_ref(),
@@ -7494,7 +7476,16 @@ impl Engine {
                         }
                     }
                 }
-                _ => Vec::new(),
+                _ => match self.seating_cites(&pen).await {
+                    Ok(on) => on
+                        .into_iter()
+                        .map(crate::federation::edition2::names::RowId)
+                        .collect(),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "content grants are not emitted: the signing key's place cannot be read");
+                        return;
+                    }
+                },
             };
         // The roster heads the grants cite carry the held answers their rows
         // stand on, so a device added by another device's assent is landed in

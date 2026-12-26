@@ -3632,6 +3632,12 @@ pub enum OccurrenceKind<'a> {
         /// The identity types of the bound key.
         bound_key_types: &'a [&'a str],
     },
+    /// v63.7.0 (CC 3.3.6): a key of an agent, authored by the agent's owner and
+    /// bound under the agent's own identity, with the key's own statement: a
+    /// further key, one per place the agent runs in beside its first, or its
+    /// first key, whose row adds no key and states its content keys.
+    /// [`crate::ask::agent_keys::add`] drafts one from the rows held.
+    KeyOfAgent,
 }
 
 /// What an `identity:occurrence` row states.
@@ -3685,7 +3691,8 @@ pub struct Occurrence<'a> {
 
 /// **AN OCCURRENCE ROW**: `identity:occurrence` (row type `scores`), `sub` the
 /// occurrence key. It states the `cohort_scope` of [`Occurrence::at`]. `author` is the identity
-/// itself (a node's own route, the self pair) or the person authoring the add.
+/// itself (a node's own route, the self pair), the person authoring the add, or
+/// the owner of the agent a further key is added to.
 ///
 /// For [`OccurrenceKind::SelfRoute`] the one statement is the node's own: `pen`
 /// is the node's pen, and `identity_key_id` = `occurrence_key_id` = `pen.iss`.
@@ -3693,18 +3700,36 @@ pub struct Occurrence<'a> {
 /// (`pen.iss` = `identity_key_id`, signed by a live key of the person's roster);
 /// the occurrence key's own statement is [`further_voice`] over it, signed by
 /// the device's key, and further roster voices likewise.
+/// For [`OccurrenceKind::KeyOfAgent`] it is the owner's voice, and the
+/// added key's own statement is [`further_voice`] over it.
 ///
 /// The members and the derived destination hash are those of
 /// `occurrence::bind_payload` (CC 3.3.6).
 ///
 /// # Errors
 /// `InvalidArgument` for a self route whose three keys are not one, a device
-/// add that binds a machine to a person, or a device add that carries a
-/// transport member (`occurrence_transport_not_node`); `edition2_payload_invalid` for an
+/// add that binds a machine to a person, a key added to an agent by the agent
+/// (`agent_occurrence_not_owner_authored`) or naming no owner binding
+/// (`agent_occurrence_unowned`), or an add that carries a transport member
+/// (`occurrence_transport_not_node`); `edition2_payload_invalid` for an
 /// X-Wing key that is not 1216 bytes, hints Verify will not write, a
 /// destination hash that does not derive, or what persist's check refuses.
 pub fn occurrence(pen: &Pen, o: &Occurrence<'_>) -> Result<Draft, Error> {
     let bad = |m: &str| Error::InvalidArgument(format!("identity:occurrence: {m}"));
+    // CC 3.3.6.2: only a node carries a transport binding; a key added under a
+    // person or an agent states no address (`occurrence_transport_not_node`).
+    let no_transport = |what: &str| {
+        if o.transport.is_none() && o.dial_hints.is_empty() {
+            return Ok(());
+        }
+        Err(Error::InvalidArgument(format!(
+            "identity:occurrence: {}: {what} carries no transport \
+             member (`transport_destination`, `transit_xwing_pubkey`, \
+             `onion_hop_xwing_pubkey`, `onion_relay`, `dial_hints`); only a node carries \
+             a transport binding (CC 3.3.6.2)",
+            crate::federation::malformed_row::OCCURRENCE_TRANSPORT_NOT_NODE
+        )))
+    };
     match o.kind {
         OccurrenceKind::SelfRoute => {
             if o.identity_key_id != o.occurrence_key_id || pen.iss != o.occurrence_key_id {
@@ -3727,17 +3752,36 @@ pub fn occurrence(pen: &Pen, o: &Occurrence<'_>) -> Result<Draft, Error> {
                         .into(),
                 ));
             }
-            // CC 3.3.6.2: only a node carries a transport binding; a device
-            // under a person states no address (`occurrence_transport_not_node`).
-            if o.transport.is_some() || !o.dial_hints.is_empty() {
-                return Err(Error::InvalidArgument(format!(
-                    "identity:occurrence: {}: a device under a person carries no transport \
-                     member (`transport_destination`, `transit_xwing_pubkey`, \
-                     `onion_hop_xwing_pubkey`, `onion_relay`, `dial_hints`); only a node carries \
-                     a transport binding (CC 3.3.6.2)",
-                    crate::federation::malformed_row::OCCURRENCE_TRANSPORT_NOT_NODE
+            no_transport("a device under a person")?;
+        }
+        OccurrenceKind::KeyOfAgent => {
+            use crate::federation::malformed_row::{
+                AGENT_OCCURRENCE_NOT_OWNER_AUTHORED, AGENT_OCCURRENCE_UNOWNED,
+            };
+            if pen.iss == o.identity_key_id || pen.iss == o.occurrence_key_id {
+                return Err(bad(&format!(
+                    "{AGENT_OCCURRENCE_NOT_OWNER_AUTHORED}: a key is added to an agent by the \
+                     agent's owner (CC 3.3.6)"
                 )));
             }
+            if o.identity_key_id == o.occurrence_key_id && o.encryption_pubkeys.is_none() {
+                return Err(bad(
+                    "an agent's first key is its identity and is not added: a row about it states \
+                     its content keys (`encryption_pubkeys`)",
+                ));
+            }
+            if o.device_class != crate::ask::agent_keys::DEVICE_CLASS {
+                return Err(bad(
+                    "the `device_class` of an agent's key is `agent` (CC 3.3.6)",
+                ));
+            }
+            if o.cites.is_empty() {
+                return Err(bad(&format!(
+                    "{AGENT_OCCURRENCE_UNOWNED}: it names the owner binding the owner acts under \
+                     in `refs.also.cites`"
+                )));
+            }
+            no_transport("an agent's key")?;
         }
     }
     // CC 5.4.6: one shared check with the bind path (`occurrence::bind_payload`).
@@ -4827,6 +4871,17 @@ pub struct ConfigSet<'a> {
 /// node and key; `edition2_payload_invalid` for a dimension of no registered
 /// family.
 pub fn config_set(pen: &Pen, c: &ConfigSet<'_>) -> Result<Draft, Error> {
+    config_set_citing(pen, c, &[])
+}
+
+/// v63.7.0 -- [`config_set`] by a key that signs as another identity, with the
+/// rows that seat it there (`refs.also.cites`; [`crate::ask::party::seating_cites`]).
+/// A key that was taken off and added again counts only on a row that names its
+/// new place (CC 2.6.1.7).
+///
+/// # Errors
+/// As [`config_set`].
+pub fn config_set_citing(pen: &Pen, c: &ConfigSet<'_>, cites: &[Digest32]) -> Result<Draft, Error> {
     if c.key.is_empty() || c.key.contains(':') {
         return Err(Error::InvalidArgument(
             "config_set: the key is one non-empty leaf (no `:`)".into(),
@@ -4853,12 +4908,13 @@ pub fn config_set(pen: &Pen, c: &ConfigSet<'_>) -> Result<Draft, Error> {
         None => None,
         Some(st) => Some(renewal_target(pen, &family, c.node, &dimension, st)?),
     };
-    if target.is_some() || c.head.is_some() {
+    if target.is_some() || c.head.is_some() || !cites.is_empty() {
         m.push((
             t("refs"),
             Refs {
                 head: c.head,
                 target: target.as_ref(),
+                cites,
                 ..Refs::default()
             }
             .value(),

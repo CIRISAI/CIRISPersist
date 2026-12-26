@@ -43,6 +43,8 @@ use ciris_verify_core::edition2::{
 };
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
+use super::agent_keys::{KeyOfAgent, WithFurtherKey};
+
 use crate::federation::admission::NamespaceConformanceReason;
 use crate::federation::edition2::door::{
     self, fault_label, invalid_label, refuse_edition_one, require_statement_form, AdmittedRow,
@@ -715,6 +717,27 @@ where
             verdict = read(&include);
         }
     }
+    // v63.7.0 (CC 3.3.6) -- an agent's further key. Verify takes an occurrence
+    // only from the identity it binds under, and an agent's is authored by its
+    // owner: whose key it is is read here, and the statement judged once more
+    // with the answer.
+    if matches!(
+        verdict,
+        FamilyVerdict::Invalid(Invalid::KidNotOfIss) | FamilyVerdict::Waiting(_)
+    ) {
+        if let FurtherKey::Of { kid, iss } = further_key(dir, statement).await? {
+            verdict = verify_row_in_family_with(
+                statement,
+                &WithFurtherKey {
+                    keys: &gathered.directory(&BTreeSet::new()),
+                    kid,
+                    iss,
+                },
+                &VendoredFamilyModel,
+                &ctx,
+            );
+        }
+    }
 
     // v63.1.0 -- the old key's co-sign of a rotation fills `predecessor_key`.
     // A target not yet held leaves the voice held and unproven (never noted).
@@ -1024,47 +1047,32 @@ where
     if gathered.truncated {
         return Ok(VoiceReading::KeyWalkTruncated);
     }
-    let every: BTreeSet<RowId> = gathered.occurrences.iter().map(|(r, _)| *r).collect();
+    let mut every: BTreeSet<RowId> = gathered.occurrences.iter().map(|(r, _)| *r).collect();
+    // v63.7.0 (CC 3.3.6) — an agent adds no key to itself: an occurrence it
+    // authored proves none, and its owner's is read below.
+    if !every.is_empty() && signed_as_an_agent(dir, statement).await? {
+        every.clear();
+    }
     let keys = gathered.directory(&every);
     let plain = verify_row_statement(statement, &keys);
     if matches!(plain, Verdict::Valid(_)) {
-        // A voice proven late is read under the family checks the door ran
-        // (or would have run) at arrival: one that fails them is no voice.
-        let ctx = family_context(dir, statement).await?;
-        if let FamilyVerdict::FamilyInvalid(f) = verify_row_in_family_with(
-            statement,
-            &gathered.directory(&every),
-            &VendoredFamilyModel,
-            &ctx,
-        ) {
-            // An undetermined authorship is not a refusal here, and the door
-            // does not count it as one: it holds the row. The read proof
-            // still reads such a voice Proven, by design. A counted floor
-            // family's group and seats are a count over other rows, judged
-            // downstream (N4), so the door leaves them unread and answers
-            // undetermined for good. A gap cell is undetermined by the text.
-            // The occurrence families decide from the signer's own key
-            // record, which the plain proof above already needs, so nothing
-            // reaches this arm with that record missing today.
-            let predecessor = if matches!(f, FamilyFault::IssNotInRole) {
-                predecessor_voice(dir, statement).await?
-            } else {
-                PredecessorVoice::No
+        return voice_in_family(dir, statement, &keys).await;
+    }
+    // v63.7.0 — what the proof that the key is an agent's further key waits on.
+    let mut adding_waits = Vec::new();
+    match further_key(dir, statement).await? {
+        FurtherKey::Of { kid, iss } => {
+            let keys = WithFurtherKey {
+                keys: &keys,
+                kid,
+                iss,
             };
-            match predecessor {
-                // The target is not held: the voice waits for it.
-                PredecessorVoice::WaitsOn(t) => {
-                    return Ok(VoiceReading::Waiting(vec![format!("row:{}", t.hex())]));
-                }
-                PredecessorVoice::Yes => {}
-                PredecessorVoice::No => {
-                    if !matches!(f, FamilyFault::AuthorshipUndetermined) {
-                        return Ok(VoiceReading::Invalid(fault_label(&f).to_owned()));
-                    }
-                }
+            if matches!(verify_row_statement(statement, &keys), Verdict::Valid(_)) {
+                return voice_in_family(dir, statement, &keys).await;
             }
         }
-        return Ok(VoiceReading::Proven);
+        FurtherKey::Waits(on) => adding_waits = on,
+        FurtherKey::No => {}
     }
     // A key's own record, read as Verify reads it (its `own_records`): the
     // statement proves possession of the key it records, and that is all it
@@ -1083,11 +1091,119 @@ where
     }
     Ok(match plain {
         Verdict::Valid(_) => VoiceReading::Proven,
-        Verdict::Waiting { missing } => {
-            VoiceReading::Waiting(missing.iter().map(missing_label).collect())
+        Verdict::Waiting { missing } => VoiceReading::Waiting(
+            missing
+                .iter()
+                .map(missing_label)
+                .chain(adding_waits)
+                .collect(),
+        ),
+        // The signature holds, and a held row says whose key it is that is not
+        // proven yet.
+        Verdict::Invalid(Invalid::KidNotOfIss) if !adding_waits.is_empty() => {
+            VoiceReading::Waiting(adding_waits)
         }
         Verdict::Invalid(i) => VoiceReading::Invalid(invalid_label(&i)),
     })
+}
+
+/// A statement Verify reads Valid over `keys`, read under its family's checks.
+async fn voice_in_family<D>(
+    dir: &D,
+    statement: &[u8],
+    keys: &(dyn ciris_verify_core::edition2::KeyDirectory + Sync),
+) -> Result<VoiceReading, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // A voice proven late is read under the family checks the door ran
+    // (or would have run) at arrival: one that fails them is no voice.
+    let ctx = family_context(dir, statement).await?;
+    if let FamilyVerdict::FamilyInvalid(f) =
+        verify_row_in_family_with(statement, keys, &VendoredFamilyModel, &ctx)
+    {
+        // An undetermined authorship is not a refusal here, and the door
+        // does not count it as one: it holds the row. The read proof
+        // still reads such a voice Proven, by design. A counted floor
+        // family's group and seats are a count over other rows, judged
+        // downstream (N4), so the door leaves them unread and answers
+        // undetermined for good. A gap cell is undetermined by the text.
+        // The occurrence families decide from the signer's own key
+        // record, which the plain proof above already needs, so nothing
+        // reaches this arm with that record missing today.
+        let predecessor = if matches!(f, FamilyFault::IssNotInRole) {
+            predecessor_voice(dir, statement).await?
+        } else {
+            PredecessorVoice::No
+        };
+        match predecessor {
+            // The target is not held: the voice waits for it.
+            PredecessorVoice::WaitsOn(t) => {
+                return Ok(VoiceReading::Waiting(vec![format!("row:{}", t.hex())]));
+            }
+            PredecessorVoice::Yes => {}
+            PredecessorVoice::No => {
+                if !matches!(f, FamilyFault::AuthorshipUndetermined) {
+                    return Ok(VoiceReading::Invalid(fault_label(&f).to_owned()));
+                }
+            }
+        }
+    }
+    Ok(VoiceReading::Proven)
+}
+
+/// The signing key, the identity signed as and the instant of a statement a
+/// key signed as another identity; `None` for a key signing as itself.
+fn signed_as_another(statement: &[u8]) -> Option<(Digest32, String, u64)> {
+    let (protected, payload) = statement_parts(statement)?;
+    let kid = statement_kid(statement)?;
+    let iss = protected.get_int(15)?.get_int(1)?.as_text()?.to_owned();
+    let at = payload.get_text("asserted_at").and_then(Value::as_u64)?;
+    (identity_ref(&kid) != iss).then_some((kid, iss, at))
+}
+
+/// v63.7.0 — whether `statement` is signed as an agent by another key than the
+/// agent's first.
+async fn signed_as_an_agent<D>(dir: &D, statement: &[u8]) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match signed_as_another(statement) {
+        Some((_, iss, _)) => super::agent_keys::is_agent(dir, &iss).await,
+        None => Ok(false),
+    }
+}
+
+/// v63.7.0 (CC 3.3.6) — whether a statement is signed as an agent by one of the
+/// agent's further keys.
+enum FurtherKey {
+    /// It is: the signing key and the agent.
+    Of { kid: Digest32, iss: Digest32 },
+    /// Nothing held says so.
+    No,
+    /// A held row says so and is not proven yet; what it waits on.
+    Waits(Vec<String>),
+}
+
+/// [`super::agent_keys::key_of_agent`] of the key, the identity and the instant
+/// `statement` states.
+async fn further_key<D>(dir: &D, statement: &[u8]) -> Result<FurtherKey, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some((kid, as_whom, at)) = signed_as_another(statement) else {
+        return Ok(FurtherKey::No);
+    };
+    let Some(iss) = identity_ref_thumbprint(&as_whom) else {
+        return Ok(FurtherKey::No);
+    };
+    Ok(
+        match super::agent_keys::key_of_agent(dir, &kid, &as_whom, at).await? {
+            KeyOfAgent::Yes => FurtherKey::Of { kid, iss },
+            KeyOfAgent::No => FurtherKey::No,
+            KeyOfAgent::Waits(on) => FurtherKey::Waits(on),
+        },
+    )
 }
 
 /// The view a key's own record is verified through (Verify's own, in
