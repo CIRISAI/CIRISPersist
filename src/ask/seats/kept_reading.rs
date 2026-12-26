@@ -200,12 +200,13 @@ pub(super) fn answer<T: Send + Sync + 'static>(
     kept_answer(rows, question).unwrap_or_else(|| keep_answer(rows, question, ask()))
 }
 
-/// Writes what is formatted into the hash.
-struct Into256<'a>(&'a mut Sha256);
+/// Collects what is formatted, so that it is hashed in one piece per row and not
+/// member by member.
+struct IntoBuf<'a>(&'a mut Vec<u8>);
 
-impl std::fmt::Write for Into256<'_> {
+impl std::fmt::Write for IntoBuf<'_> {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        self.0.update(s.as_bytes());
+        self.0.extend_from_slice(s.as_bytes());
         Ok(())
     }
 }
@@ -215,7 +216,9 @@ impl std::fmt::Write for Into256<'_> {
 /// it is written here.
 pub(super) fn fingerprint(rows: &[PRow]) -> [u8; 32] {
     let mut h = Sha256::new();
+    let mut buf: Vec<u8> = Vec::with_capacity(16 * 1024);
     for r in rows {
+        buf.clear();
         let PRow {
             id,
             signer,
@@ -240,11 +243,11 @@ pub(super) fn fingerprint(rows: &[PRow]) -> [u8; 32] {
         // The payload by its bytes: it is most of a row. Its length first, so
         // that no two rows run into each other.
         let body = payload.as_ref().map(ciris_verify_core::cde::encode);
-        h.update([u8::from(body.is_some())]);
+        buf.push(u8::from(body.is_some()));
         let body = body.unwrap_or_default();
-        h.update((body.len() as u64).to_be_bytes());
-        h.update(&body);
-        let mut w = Into256(&mut h);
+        buf.extend_from_slice(&(body.len() as u64).to_be_bytes());
+        buf.extend_from_slice(&body);
+        let mut w = IntoBuf(&mut buf);
         // `+`: whole row ids (`RowId`'s `Debug` shortens them otherwise, and a
         // short id can be made to match). Writing into a hash cannot fail.
         let _ = write!(
@@ -253,6 +256,7 @@ pub(super) fn fingerprint(rows: &[PRow]) -> [u8; 32] {
              {asserted_at_ms:+?}{voices:+?}{seat:+?}{win:+?}{key:+?}{content:+?}{aud:+?}\
              {standing:+?}{mls:+?}{grant:+?}\u{1e}"
         );
+        h.update(&buf);
     }
     h.finalize().into()
 }
