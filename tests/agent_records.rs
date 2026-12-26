@@ -78,6 +78,37 @@ async fn a_sync_says_which_nodes_it_changed(on: On<'_>) {
     assert_eq!(changed().await, []);
 }
 
+/// It says so whatever fails after a node is written, for a node that is as its
+/// record says is not named again.
+async fn a_sync_that_fails_names_what_it_changed(on: On<'_>) {
+    let t = Two::new(on).await;
+    let (one, two) = (t.one(), t.two());
+    t.meet().await;
+    let steps = [
+        "INSERT ON local_agent_record_views",
+        "INSERT ON local_agent_record_feed",
+        "UPDATE OF granted_to ON local_agent_records",
+    ];
+    for (n, step) in steps.into_iter().enumerate() {
+        put(one, "user/1", json!({ "n": n })).await;
+        t.cross().await;
+        fails_at(two, step);
+        let done = two.agent_graph_sync(false).await.expect("what it wrote");
+        let named: Vec<_> = done.nodes.iter().map(|n| n.node_id.as_str()).collect();
+        assert_eq!(named, ["user/1"], "{step}: {done:?}");
+        assert!(done.failed > 0 && !done.more, "{step}: {done:?}");
+        assert_eq!(done.places, Some(2), "{step}: {done:?}");
+        assert_eq!(says(two, "user/1").await, Some(json!({ "n": n })), "{step}");
+        works_again(two);
+        let done = sync_all(two).await;
+        assert_eq!((done.places, done.keyless), (Some(2), Some(0)));
+        assert!(quiet(&sync(two).await));
+        put(two, "user/1", json!({ "n": n, "by": "two" })).await;
+        t.meet().await;
+        assert_eq!(versions(one, "user/1").await.heads.len(), 1, "{step}");
+    }
+}
+
 /// Both places change one node while apart: of each attribute the later value
 /// stands, in both, and the next write leaves one version.
 async fn edits_made_apart_come_together(on: On<'_>) {
@@ -1234,6 +1265,7 @@ stories! {
     in_memory:
     what_one_place_keeps_the_other_has
     a_sync_says_which_nodes_it_changed
+    a_sync_that_fails_names_what_it_changed
     edits_made_apart_come_together
     what_one_place_forgets_goes_from_both
     an_edit_that_did_not_know_of_it_is_forgotten_too

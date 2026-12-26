@@ -21,8 +21,6 @@ SYNC = {
     "unrecorded",
     "sealed",
     "given",
-    "places",
-    "keyless",
     "failed",
 }
 
@@ -69,7 +67,7 @@ def test_the_graph_works_where_the_engine_is_no_agent(engine_factory) -> None:
         UUID(held["edge_id"])
 
         done = json.loads(eng.agent_graph_sync())
-        # No ``agent``: the engine writes as none.
+        # No ``agent`` and none of its ``places``: the engine writes as none.
         assert set(done) == SYNC | {"not_ready", "more", "nodes"}
         assert done["not_ready"] == "not_an_agent" and done["more"] is False
         assert done["nodes"] == []

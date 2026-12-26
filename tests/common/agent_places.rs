@@ -384,6 +384,27 @@ pub fn has<'a>(e: &'a Engine, text: &'a str) -> Step<'a, Vec<String>> {
     })
 }
 
+/// Writing `what` fails on this in-memory store (`INSERT ON a_table`, `UPDATE OF
+/// a_column ON a_table`), until [`works_again`].
+pub fn fails_at(e: &Engine, what: &str) {
+    in_sqlite(
+        e,
+        &format!("CREATE TRIGGER planted BEFORE {what} BEGIN SELECT RAISE(ABORT, 'planted'); END"),
+    );
+}
+
+pub fn works_again(e: &Engine) {
+    in_sqlite(e, "DROP TRIGGER planted");
+}
+
+#[allow(irrefutable_let_patterns)] // the one backend, where it is built alone
+fn in_sqlite(e: &Engine, sql: &str) {
+    let BackendDispatch::Sqlite(store) = e.backend() else {
+        panic!("an in-memory story");
+    };
+    store.conn_handle().lock().execute_batch(sql).expect("run");
+}
+
 fn tables_with(c: &rusqlite::Connection, text: &str) -> Vec<String> {
     let mut tables = c
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")

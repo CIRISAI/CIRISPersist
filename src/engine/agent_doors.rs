@@ -179,8 +179,8 @@ pub struct AgentSync {
     /// time there is one, and when it is another than before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<Key>,
-    /// The nodes this call wrote or deleted. A host that keeps what it read of
-    /// one reads it again.
+    /// The nodes this call wrote or deleted, also where something failed. A host
+    /// that keeps what it read of one reads it again: no later call names it.
     pub nodes: Vec<GraphNodeAt>,
     /// Nodes and edges written from what came.
     pub shown: u64,
@@ -197,15 +197,31 @@ pub struct AgentSync {
     /// Keys of records given to the agent's other keys.
     pub given: u64,
     /// The agent's keys that count now, this node's among them: one for each
-    /// place it runs in.
-    pub places: u64,
+    /// place it runs in. `None` where that is not known: nothing was read, or
+    /// reading it failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub places: Option<u64>,
     /// Those of them the owner states no content keys for: they read nothing
-    /// another place writes.
-    pub keyless: u64,
-    /// Records that could not be dealt with; a full sync tries them again.
+    /// another place writes. `None` as `places`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keyless: Option<u64>,
+    /// Records that could not be dealt with, and steps after them that failed; a
+    /// full sync tries them again.
     pub failed: u64,
     /// More is there to do: call again.
     pub more: bool,
+}
+
+impl AgentSync {
+    /// What `done` came to. A failure is counted and said, and what this call
+    /// wrote is told all the same.
+    fn unless_failed<T>(&mut self, what: &str, done: Result<T, Error>) -> Option<T> {
+        done.map_err(|e| {
+            tracing::warn!(error = %e, "{what}");
+            self.failed += 1;
+        })
+        .ok()
+    }
 }
 
 /// What bringing the graph to one record came to.
@@ -1348,7 +1364,7 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
         };
         let (edges, rest): (Vec<_>, Vec<_>) = changes.records.iter().partition(is_edge);
         let mut began = None;
-        for (key, _) in rest.into_iter().chain(edges) {
+        for (key, name) in rest.into_iter().chain(edges) {
             let _one = ONE_AT_A_TIME.lock().await;
             let brought = match self.bring(*key, &mut began).await {
                 Ok((brought, node)) => {
@@ -1358,6 +1374,11 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
                 Err(e) => {
                     tracing::warn!(error = %e, "a record of the agent's is not shown");
                     out.failed += 1;
+                    // The graph may have been changed before it failed.
+                    let item = name.as_deref().and_then(Item::of_name);
+                    if let Some(Item::Node(scope, node_id)) = item {
+                        out.nodes.push(GraphNodeAt { scope, node_id });
+                    }
                     continue;
                 }
             };
@@ -1369,27 +1390,40 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
                 Brought::Unrecorded => out.unrecorded += 1,
             }
         }
+        // The graph is written. What comes now may fail, and is tried again by a
+        // later call; what was written is told by this one or never.
         let (store, agent) = (self.records.store, self.records.agent());
-        if let Some(origin) = began {
-            let _one = ONE_AT_A_TIME.lock().await;
-            let hand = &self.records.hand;
-            hand.hear(store, origin, self.records.now_ms).await?;
-        }
-        store.set_agent_record_feed(agent, &at).await?;
         out.agent = Some(agent.clone());
-        match self.records.leave_its_own().await {
-            Ok(left) => more |= left,
-            Err(e) => {
-                tracing::warn!(error = %e, "what this place kept as itself is not withdrawn");
-                out.failed += 1;
+        let heard = match began {
+            Some(origin) => {
+                let _one = ONE_AT_A_TIME.lock().await;
+                let hand = &self.records.hand;
+                hand.hear(store, origin, self.records.now_ms).await
+            }
+            None => Ok(()),
+        };
+        let read = match heard {
+            Ok(()) => store.set_agent_record_feed(agent, &at).await,
+            Err(e) => Err(e),
+        };
+        // Else the next call reads the same again: not at once.
+        let read = out.unless_failed("how far the agent's rows are read is not noted", read);
+        more &= read.is_some();
+        let left = self.records.leave_its_own().await;
+        let left = out.unless_failed("what this place kept as itself is not withdrawn", left);
+        more |= left.unwrap_or(false);
+        let to = self.records.recipients().await;
+        if let Some(to) = out.unless_failed("the agent's keys are not read", to) {
+            out.places = Some((to.all.len() + to.keyless.len()) as u64);
+            out.keyless = Some(to.keyless.len() as u64);
+            let given = self.records.give_owed(&to).await;
+            let given =
+                out.unless_failed("the agent's records are not given to all its keys", given);
+            if let Some((given, owed)) = given {
+                out.given = given;
+                more |= owed;
             }
         }
-        let to = self.records.recipients().await?;
-        out.places = (to.all.len() + to.keyless.len()) as u64;
-        out.keyless = to.keyless.len() as u64;
-        let (given, owed) = self.records.give_owed(&to).await?;
-        out.given = given;
-        more |= owed;
         out.more = more;
         Ok(out)
     }

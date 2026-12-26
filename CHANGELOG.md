@@ -27,7 +27,8 @@ What a host acts on:
   another place: read it and put it again.
 - **Call `agent_graph_sync`**: with `full` at start, without it when rows came in
   or every few seconds, and again at once while it says `more`. `nodes` are those
-  it wrote or deleted: read again what you keep of them. `agent` says whose
+  it wrote or deleted, also where it counts something as `failed`: read again
+  what you keep of them, for no later call names them. `agent` says whose
   records these are: the first time there is one, and when it is another than
   before, put every node and edge the agent keeps again. That is the move of an
   existing graph. In a place whose key was added later, nothing it wrote before

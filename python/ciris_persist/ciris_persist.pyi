@@ -1028,14 +1028,16 @@ class Engine:
         ``failed``.
 
         Returns JSON ``{"shown", "deleted", "taken_over", "unrecorded",
-        "sealed", "given", "places", "keyless", "failed": int, "more": bool,
-        "nodes": [{"scope": str, "node_id": str}], "agent"?: str,
-        "not_ready"?: str}``.
-        ``nodes`` are those it wrote or deleted: what the host keeps of one it
-        reads again. ``agent`` is the agent whose records these are: a host
-        that has not put the nodes it keeps as this one puts them all again.
-        ``places`` counts the agent's keys that count now, this node's among
-        them. ``not_ready`` says why nothing was read, with the words of
+        "sealed", "given", "failed": int, "more": bool,
+        "nodes": [{"scope": str, "node_id": str}], "places"?, "keyless"?: int,
+        "agent"?: str, "not_ready"?: str}``.
+        ``nodes`` are those it wrote or deleted, also where something failed:
+        what the host keeps of one it reads again, for no later call names it.
+        ``agent`` is the agent whose records these are: a host that has not put
+        the nodes it keeps as this one puts them all again. ``places`` counts
+        the agent's keys that count now, this node's among them, and ``keyless``
+        those of them that read nothing; both are left out where that is not
+        known. ``not_ready`` says why nothing was read, with the words of
         :meth:`agent_graph_put_node`'s ``reason``.
         [build-conditional: #[cfg(feature = "cirisgraph")]]
         """
