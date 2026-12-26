@@ -87,7 +87,7 @@
 //!   over the presented rows in the past of the heads the resignation names.
 //! - `target_seat` (G10): the `to`, scope and object of the held row a counted
 //!   `withdraws` targets, as presented.
-//! - `signer_founds_room`: the room's founding row's signer equals the row's.
+//! - `signer_founds_room`: the room's founding row lists the row's signer.
 //! - Never produced (left at the default): `under_offer`, `withdraw_scope`, `reader_ack_room`, `receipt_heads`,
 //!   `takedown_of`. See the report's NEEDS A RULE.
 //!
@@ -2532,9 +2532,12 @@ fn present_pass(
                     ctx.room_duties
                         .retain(|d| d.split(':').next() != Some("infra"));
                 }
+                // Of the founders the founding row LISTS, not of those whose
+                // statement is held or presents it: what the row is must not
+                // change when another founder's statement arrives.
                 ctx.signer_founds_room = room
                     .and_then(|f| done.get(&f))
-                    .is_some_and(|f| f.signer == row.signer);
+                    .is_some_and(|f| f.seat.to.contains(&row.signer));
             }
             if row.row_type == "withdraws" {
                 if let Some(t) = names_of(&row, &[ROLE_TARGET])

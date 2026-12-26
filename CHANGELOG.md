@@ -20,6 +20,11 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 - **A device whose branch of a room's keys lost is started again** once another
   person of the room followed the other branch (Kernel 0.12.2); a join row counts
   as that person's word (Kernel 0.12.3).
+- **A founder's own offer over a room reads the same on every node.** Whether it
+  counted as the founder's rested on which founders' statements a node held: a
+  lone duty holder's authored conferral could seat on one node and not on
+  another. It is now read from the founders the record lists. No call of Persist
+  writes such an offer; `duty_conferral` was not affected.
 - **A deputy holds no duty seat** (CC 4.5.5). A `self:delegates_to` over a room
   for a duty (`moderate`, `review`, `slash`, `takedown`, or one the first
   version of the room's record declares) that names a seat in `refs.also.under`
