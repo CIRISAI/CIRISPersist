@@ -401,6 +401,12 @@ async fn run_keeps(dsn: &str) {
 /// after the end.
 async fn out(e: &Engine, room: &str) -> Vec<(RowId, &'static str, Option<bool>)> {
     let all = e.rooms_content_out().await.expect("the reading");
+    // What is kept is what a reading now would say.
+    let now =
+        ciris_persist::ask::seats::room_content::room_out(e.federation_directory().as_ref(), room)
+            .await
+            .expect("the reading");
+    assert_eq!(all.get(room).cloned().unwrap_or_default(), now);
     let mut v: Vec<_> = all
         .get(room)
         .map(|r| {
@@ -482,7 +488,9 @@ async fn run_removed(dsn: &str) {
     // behind a kept message, and at the head that leaves B out.
     let early = put(e, &post(&b, &facts(&here, &h, None, &[], 2_900)).await).await;
     let late = put(e, &post(&b, &facts(&here, &h, Some(&m2), &[], 9_000)).await).await;
+    assert_eq!(out(e, &here).await.len(), 3, "read between two of B's rows");
     let over = put(e, &post(&b, &facts(&here, &after, None, &[], 9_100)).await).await;
+    assert_eq!(out(e, &here).await.len(), 4);
     // The others go on too, at either head.
     put(e, &post(&c, &facts(&here, &after, None, &[], 9_200)).await).await;
     put(e, &post(&a, &facts(&here, &h, None, &[], 9_300)).await).await;

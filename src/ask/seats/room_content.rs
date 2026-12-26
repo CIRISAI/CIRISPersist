@@ -22,6 +22,7 @@ use super::{
 use crate::federation::edition2::index_reads::{room_of, RowSelector};
 use crate::federation::edition2::names::RowId;
 use crate::federation::edition2::room_content::{is_room_content, ROOM_CONTENT};
+use crate::federation::edition2::store::Generation;
 use crate::federation::FederationDirectory;
 use crate::present::content::{self, ContentCtx};
 use crate::present::k5::content::{answers, Answer, Kind, Rule, Seat as Who, SeatAt};
@@ -29,6 +30,7 @@ use crate::present::k5::seat::{CommunityKind, Obj};
 use crate::present::{Id, Key, PRow};
 use ciris_verify_core::namespace_match::family_id;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Why a held content row is not in its room's content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -83,12 +85,104 @@ pub struct RoomOut {
     pub undecided: Vec<(RowId, RowId)>,
 }
 
+/// One store's answer, and what it rests on: enough to tell whether a change of
+/// the store can move it.
+#[derive(Debug)]
+struct KeptOut {
+    at: Generation,
+    rooms: BTreeMap<String, RoomOut>,
+    /// The members whose stay ended in some room.
+    ended: BTreeSet<Key>,
+    /// Some row waits for one not held, which may be any row.
+    waits: bool,
+}
+
+/// The answers kept, newest first, one for each store read lately.
+static KEPT_OUT: Mutex<Vec<Arc<KeptOut>>> = Mutex::new(Vec::new());
+const KEPT_OUT_MAX: usize = 8;
+
 /// **The rows of every room that are not in its content**, by group id. A room
 /// where nobody's stay ended, or where every row is in, is not listed.
+///
+/// The answer is kept until a change of the store could move it: a message by
+/// anybody who left no room moves nothing.
 ///
 /// # Errors
 /// As [`room_out`].
 pub async fn rooms_out<D>(dir: &D) -> Result<BTreeMap<String, RoomOut>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // Read first: a change that lands while the rooms are read is after it.
+    let Some(now) = dir.edition2_generation().await? else {
+        return Ok(read_all(dir).await?.0);
+    };
+    let kept: Vec<Arc<KeptOut>> = KEPT_OUT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    for k in &kept {
+        if k.at.token == now.token || !moved_since(dir, k).await? {
+            if k.at.token != now.token {
+                keep(
+                    KeptOut {
+                        at: now,
+                        rooms: k.rooms.clone(),
+                        ended: k.ended.clone(),
+                        waits: k.waits,
+                    },
+                    Some(k.at.token),
+                );
+            }
+            return Ok(k.rooms.clone());
+        }
+    }
+    let (rooms, ended) = read_all(dir).await?;
+    let waits = rooms.values().any(|r| !r.undecided.is_empty());
+    keep(
+        KeptOut {
+            at: now,
+            rooms: rooms.clone(),
+            ended,
+            waits,
+        },
+        None,
+    );
+    Ok(rooms)
+}
+
+fn keep(k: KeptOut, instead_of: Option<[u8; 16]>) {
+    let mut all = KEPT_OUT.lock().unwrap_or_else(PoisonError::into_inner);
+    all.retain(|o| o.at.token != k.at.token && Some(o.at.token) != instead_of);
+    all.insert(0, Arc::new(k));
+    all.truncate(KEPT_OUT_MAX);
+}
+
+/// Could anything that changed since `k` move its answer? Yes unless the store
+/// names every change and each is a content row of somebody whose stay ended in
+/// no room. A store that cannot name them, or is another one, says yes.
+async fn moved_since<D>(dir: &D, k: &KeptOut) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if k.waits {
+        return Ok(true);
+    }
+    let Some((_, changed)) = dir.edition2_changed_since(&k.at).await? else {
+        return Ok(true);
+    };
+    let content: BTreeSet<String> = ROOM_CONTENT.iter().map(|(p, _)| family_id(p)).collect();
+    let heads = rows::heads(dir, &changed).await?;
+    Ok(changed.iter().any(|id| {
+        // One erased has no head left to read.
+        heads.get(id).is_none_or(|h| {
+            !content.contains(&h.family) || h.author.as_ref().is_none_or(|a| k.ended.contains(a))
+        })
+    }))
+}
+
+/// Every room read, and the members whose stay ended in one.
+async fn read_all<D>(dir: &D) -> Result<(BTreeMap<String, RoomOut>, BTreeSet<Key>), AskError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -101,19 +195,21 @@ where
         }
     }
     let mut all = BTreeMap::new();
+    let mut ended = BTreeSet::new();
     for g in rooms {
         let room = group_text(&g);
-        let one = match room_out(dir, &room).await {
+        let (one, who) = match read_room(dir, &room).await {
             Ok(o) => o,
             // A room whose own record is not held has no content to read here.
             Err(AskError::NoRoom) => continue,
             Err(e) => return Err(e),
         };
+        ended.extend(who);
         if one != RoomOut::default() {
             all.insert(room, one);
         }
     }
-    Ok(all)
+    Ok((all, ended))
 }
 
 /// **The held content rows of `room` that are not in its content.** Empty where
@@ -126,6 +222,13 @@ pub async fn room_out<D>(dir: &D, room: &str) -> Result<RoomOut, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
+    Ok(read_room(dir, room).await?.0)
+}
+
+async fn read_room<D>(dir: &D, room: &str) -> Result<(RoomOut, BTreeSet<Key>), AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let gid = group_id32(room).ok_or(AskError::NoRoom)?;
     let mut out = RoomOut::default();
     let mut held_end = false;
@@ -135,7 +238,7 @@ where
         }
     }
     if !held_end {
-        return Ok(out);
+        return Ok((out, BTreeSet::new()));
     }
     let cr = concluded_room(dir, &gid).await?;
     // The ends that concluded, by the member whose stay each ended.
@@ -158,7 +261,7 @@ where
     out.out.dedup_by_key(|o| o.row);
     out.undecided.sort_unstable();
     out.undecided.dedup();
-    Ok(out)
+    Ok((out, ended.into_keys().collect()))
 }
 
 /// A removal, or a resignation.
