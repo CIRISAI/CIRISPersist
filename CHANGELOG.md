@@ -21,8 +21,8 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   person of the room followed the other branch (Kernel 0.12.2); a join row counts
   as that person's word (Kernel 0.12.3).
 - **A deputy holds no duty seat** (CC 4.5.5). A `self:delegates_to` over a room
-  for a duty (`moderate`, `review`, `slash`, `takedown`, or one a version of the
-  room's record in its own past declares) that names a seat in `refs.also.under`
+  for a duty (`moderate`, `review`, `slash`, `takedown`, or one the first
+  version of the room's record declares) that names a seat in `refs.also.under`
   made a member who accepted it a full holder of the duty. It now seats nobody.
   A conferral (`produce::duty_conferral`), which names none, seats as before. No
   call of Persist writes such an edge.

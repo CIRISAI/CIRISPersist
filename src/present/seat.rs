@@ -260,10 +260,10 @@ pub struct SeatCtx<'a> {
     /// that may confer the scope. Producer: `seat::Seats::recs()` (KERNEL
     /// ANSWERS section 8). With none or several such seats leave it `None`.
     pub under_offer: Option<Id>,
-    /// v63.7.0 — the duties a delegation's room declares (`policy.duties`) in
-    /// the delegation's own past, beside the four every community has. Read by
-    /// a delegation that names the seat it stands under: a deputy's edge.
-    /// Producer: the presented roster rows of the room in that past, a lookup.
+    /// v63.7.0 — the duties a delegation's room declares beside the four every
+    /// community has: the `policy.duties` of its record's first version alone
+    /// (CC 4.5.13). Read by a delegation that names the seat it stands under: a
+    /// deputy's edge. Producer: the presented founding row, a lookup.
     pub room_duties: Vec<Word>,
     /// An authored `delegates_to` over a room whose signer is the room's
     /// founding key (the founding row's signer): `Conf::Own`. Producer: the

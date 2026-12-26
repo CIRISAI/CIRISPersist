@@ -87,6 +87,41 @@ async fn put(e: &Engine, st: &[u8], what: &str) {
 /// A community founded by every person in `ps` (all sign), the people at
 /// `holders` holding `moderate`. Returns the group id and the roster head.
 async fn room(ps: &[&Person], holders: &[usize]) -> (String, [u8; 32]) {
+    room_declaring(ps, holders, &[]).await
+}
+
+/// `draft`, a version of a room's record, with `policy.duties` stated.
+fn declaring(by: &Person, room: &str, draft: &Draft, duties: &[&str]) -> Draft {
+    use ciris_persist::federation::edition2::emit::{draft_row, sorted_map};
+    use ciris_verify_core::cde::{self, Value};
+    let t = |s: &str| Value::Text(s.to_owned());
+    let Value::Map(mut m) = cde::decode(&draft.payload).expect("payload") else {
+        panic!("a payload is a map");
+    };
+    let mut names: Vec<Value> = duties.iter().map(|d| t(d)).collect();
+    names.sort_by_key(cde::encode);
+    m.retain(|(k, _)| k.as_text() != Some("policy"));
+    m.push((
+        t("policy"),
+        sorted_map(vec![(t("duties"), Value::Array(names))]),
+    ));
+    draft_row(
+        &by.pen.kid,
+        &by.pen.iss,
+        room,
+        "scores",
+        "group:roster",
+        &sorted_map(m),
+    )
+    .expect("draft")
+}
+
+/// [`room`], its founding record declaring `declares` as `policy.duties`.
+async fn room_declaring(
+    ps: &[&Person],
+    holders: &[usize],
+    declares: &[&str],
+) -> (String, [u8; 32]) {
     let e = &ps[0].engine;
     for p in ps {
         put(e, &p.record, "a key record").await;
@@ -99,7 +134,9 @@ async fn room(ps: &[&Person], holders: &[usize]) -> (String, [u8; 32]) {
         })
         .collect();
     let hs: Vec<&str> = holders.iter().map(|&i| ps[i].pen.iss.as_str()).collect();
-    let duties: [(&str, &[&str]); 1] = [("moderate", &hs)];
+    // A declared duty is held from the founding (CC 4.5.4).
+    let mut duties: Vec<(&str, &[&str])> = vec![("moderate", &hs)];
+    duties.extend(declares.iter().map(|d| (*d, hs.as_slice())));
     let founded = found_room(
         &ps[0].pen,
         &Founding {
@@ -116,7 +153,12 @@ async fn room(ps: &[&Person], holders: &[usize]) -> (String, [u8; 32]) {
         },
     )
     .expect("found");
-    let first = sign(ps[0], &founded.draft).await;
+    let draft = if declares.is_empty() {
+        founded.draft
+    } else {
+        declaring(ps[0], &founded.group, &founded.draft, declares)
+    };
+    let first = sign(ps[0], &draft).await;
     put(e, &first, "the founding record").await;
     for p in &ps[1..] {
         let v = sign(p, &further_voice(&first, &p.pen).unwrap()).await;
@@ -668,17 +710,16 @@ async fn postgres_a_deputys_edge_seats_nobody() {
     fresh_pg::drop_pg(&base, &name).await;
 }
 
-/// What an edge for a duty the room's record declares is, never changes with a
-/// version held later: an edge signed before the version that declares `greet`
-/// is presented the same with it and without it, in both orders of arrival;
-/// one signed over that version is a deputy's edge and no seat act.
+/// CC 4.5.13: a room's duties are declared by its record's FIRST version
+/// alone. An edge for `greet`, which a later version declares, is presented the
+/// same with that version and without it, in both orders of arrival, and so is
+/// one signed over it. Where the founding declares `greet`, the edge is a
+/// deputy's and no seat act; an `infra:*` name there declares no duty.
 async fn run_declared_later(dsn: &str) {
     use ciris_persist::ask::produce::{roster_version, RecordChange, RoomVoice, RosterMember};
     use ciris_persist::ask::seats::presented_over;
-    use ciris_persist::federation::edition2::emit::{draft_row, sorted_map};
     use ciris_persist::federation::edition2::names::RowId;
     use ciris_persist::present::k5::seat::{Conf, SeatKind};
-    use ciris_verify_core::cde::{self, Value};
 
     let (a, k) = (person(dsn).await, person(dsn).await);
     let (room_id, head) = room(&[&a, &k], &[0]).await;
@@ -717,26 +758,30 @@ async fn run_declared_later(dsn: &str) {
         },
     )
     .expect("the next version");
-    let Value::Map(mut m) = cde::decode(&v2.payload).expect("payload") else {
-        panic!("a payload is a map");
-    };
-    let t = |s: &str| Value::Text(s.to_owned());
-    m.push((
-        t("policy"),
-        sorted_map(vec![(t("duties"), Value::Array(vec![t("greet")]))]),
-    ));
-    let v2 = draft_row(
-        &a.pen.kid,
-        &a.pen.iss,
-        &room_id,
-        "scores",
-        "group:roster",
-        &sorted_map(m),
-    )
-    .expect("draft");
+    let v2 = declaring(&a, &room_id, &v2, &["greet"]);
     let v2 = sign(&a, &v2).await;
     let after = sign(&a, &edge(id(&v2).0, at + 2)).await;
 
+    // Of the two founders' statements the record is presented by the one of
+    // least id: an offer of that key's is its own, another's is under a seat.
+    let conf = |voices: &[Vec<u8>]| {
+        let first = voices
+            .iter()
+            .min_by_key(|v| {
+                ciris_persist::ask::rows::decode_statement(v)
+                    .expect("a statement")
+                    .statement_id
+            })
+            .expect("a voice");
+        let kid = ciris_persist::ask::rows::decode_statement(first)
+            .expect("a statement")
+            .kid;
+        Some(if kid == a.pen.kid {
+            Conf::Own
+        } else {
+            Conf::Seat
+        })
+    };
     for later_first in [false, true] {
         let store = person(dsn).await.engine;
         for st in [&a.record, &k.record].into_iter().chain(&founding) {
@@ -753,7 +798,7 @@ async fn run_declared_later(dsn: &str) {
                 (r.seat.kind, r.seat.conf, r.seat.scope.clone())
             }
         };
-        let seat = (SeatKind::Offer, Some(Conf::Seat), Some("greet".to_owned()));
+        let seat = (SeatKind::Offer, conf(&founding), Some("greet".to_owned()));
         if later_first {
             put(&store, &v2, "the later version").await;
             put(&store, &before, "the edge").await;
@@ -775,15 +820,49 @@ async fn run_declared_later(dsn: &str) {
             must!(got == seat, "later first {later_first}, {rows:?}: {got:?}");
         }
         let got = shape(vec![id(&after)], id(&after)).await;
-        must!(
-            got == (SeatKind::Other, None, None),
-            "an edge over the version that declares its duty: {got:?}"
-        );
+        must!(got == seat, "a later version declares no duty: {got:?}");
+    }
+
+    // The founding declares it.
+    let e = &a.engine;
+    for (scope, want) in [
+        ("greet", (SeatKind::Other, None, None)),
+        (
+            "infra:serve",
+            (
+                SeatKind::Offer,
+                Some(Conf::Seat),
+                Some("infra:serve".to_owned()),
+            ),
+        ),
+    ] {
+        let (room_id, head) = room_declaring(&[&a, &k], &[0], &["greet", "infra:serve"]).await;
+        let st = sign(
+            &a,
+            &authored(&a, &k, &room_id, &head, Some(&head), scope, at),
+        )
+        .await;
+        put(e, &st, "the edge").await;
+        let p = presented_over(e.federation_directory().as_ref(), vec![id(&st)], vec![])
+            .await
+            .expect("presented");
+        let voices = e
+            .federation_directory()
+            .edition2_voices(&RowId(head))
+            .await
+            .expect("the founding record");
+        let want = (want.0, want.1.and(conf(&voices)), want.2);
+        let r = p.rows().iter().find(|r| r.id == id(&st)).expect("the edge");
+        let got = (r.seat.kind, r.seat.conf, r.seat.scope.clone());
+        must!(got == want, "{scope}, declared by the founding: {got:?}");
     }
 }
 
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
-async fn sqlite_what_an_edge_is_never_changes_with_a_later_version() {
-    run_declared_later("sqlite::memory:").await;
+async fn sqlite_a_rooms_first_record_alone_declares_its_duties() {
+    // Both shapes: which founder presents the record differs from run to run.
+    for _ in 0..4 {
+        run_declared_later("sqlite::memory:").await;
+    }
 }
