@@ -65,14 +65,17 @@ pub(crate) fn of(node: &str) -> Arc<RefusalFacts> {
     with(|m| m.get(node).cloned().unwrap_or_default())
 }
 
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) fn set(node: &str, facts: RefusalFacts) {
     with(|m| m.insert(node.to_owned(), Arc::new(facts)));
 }
 
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) fn add_room_key(node: &str, key: Key, of: RoomKeyOf) {
     with(|m| Arc::make_mut(m.entry(node.to_owned()).or_default()).add_room_key(key, of));
 }
 
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) fn add_voice(node: &str, room: String, voice: Key) {
     with(|m| {
         Arc::make_mut(m.entry(node.to_owned()).or_default())

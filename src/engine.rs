@@ -6174,6 +6174,7 @@ impl Engine {
     /// # Errors
     /// [`Error::Unsupported`](crate::federation::Error::Unsupported) for an
     /// engine that has no node key.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub fn set_refusal_facts(
         &self,
         facts: crate::ask::refusal_facts::RefusalFacts,
@@ -6187,6 +6188,7 @@ impl Engine {
     ///
     /// # Errors
     /// As [`Self::set_refusal_facts`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub fn add_room_key(
         &self,
         key: &crate::present::Key,
@@ -6201,6 +6203,7 @@ impl Engine {
     ///
     /// # Errors
     /// As [`Self::set_refusal_facts`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub fn add_voice(
         &self,
         room: &str,
@@ -6210,6 +6213,7 @@ impl Engine {
         Ok(())
     }
 
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
     fn refusal_node(&self) -> Result<String, crate::federation::Error> {
         self.federation_directory()
             .node_key_id()
