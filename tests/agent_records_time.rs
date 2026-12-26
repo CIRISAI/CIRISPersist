@@ -23,6 +23,7 @@ const HOUR_MS: i64 = 60 * MINUTE_MS;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn as_time_goes_by() {
+    a_new_place_is_new_for_a_while(&Two::new(SQLITE).await).await;
     let t = Two::new(SQLITE).await;
     a_place_that_is_gone_is_stood_in_for(&t).await;
     replaced_versions_are_cleared(&t).await;
@@ -31,6 +32,26 @@ async fn as_time_goes_by() {
     what_a_place_that_is_gone_replaced_is_cleared(&t).await;
     an_end_after_the_clearing(&t).await;
     a_key_record_that_ends(&t).await;
+}
+
+/// What a place makes while the agent's records are still coming in does not
+/// stand against them. What it makes a while after it heard of them does, by
+/// when it was made.
+fn a_new_place_is_new_for_a_while(t: &Two) -> Step<'_, ()> {
+    Box::pin(async move {
+        let (one, two) = (t.one(), t.two());
+        put(one, "channel/1", json!({"name": "garden"})).await;
+        t.meet().await;
+        for (id, stands) in [("config:new", 1), ("config:old", 2)] {
+            put(one, id, json!({"value": 1})).await;
+            put(two, id, json!({"value": 2})).await;
+            t.meet().await;
+            for e in [one, two] {
+                assert_eq!(says(e, id).await, Some(json!({ "value": stands })));
+            }
+            scene_clock::later(16 * MINUTE_MS);
+        }
+    })
 }
 
 /// What the first place wrote is given to a new key by the second only when the

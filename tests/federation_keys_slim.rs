@@ -171,7 +171,7 @@ async fn v313_slims_a_fat_row_sqlite() {
                 // later version over the forgotten V313.
                 sql.execute_batch(
                     "DROP TABLE local_agent_records; DROP TABLE local_agent_record_views; \
-             DROP TABLE local_agent_record_feed; \
+             DROP TABLE local_agent_record_origins; DROP TABLE local_agent_record_feed; \
              DELETE FROM refinery_schema_history WHERE version = 318; \
              DROP INDEX ceg_statements_typ; DROP TABLE local_voice_proofs; \
              DELETE FROM refinery_schema_history WHERE version = 317; \
@@ -243,6 +243,7 @@ async fn v313_slims_a_fat_row_postgres() {
                     .batch_execute(
                         "DROP TABLE cirislens.local_agent_records; \
              DROP TABLE cirislens.local_agent_record_views; \
+             DROP TABLE cirislens.local_agent_record_origins; \
              DROP TABLE cirislens.local_agent_record_feed; \
              DELETE FROM ciris_persist_schema_history WHERE version = 318; \
              DROP INDEX cirislens.ceg_statements_typ; DROP TABLE cirislens.local_voice_proofs; \

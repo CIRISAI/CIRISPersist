@@ -1208,6 +1208,12 @@ pub struct ContentKeys {
 }
 
 impl ContentKey {
+    /// The store the key lives in: the one that made these content keys.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub(crate) fn store(&self) -> super::agent_record_notes::StoreMark {
+        super::agent_record_notes::StoreMark::of(&self.x25519, &self.ml_kem_768)
+    }
+
     /// What the row of `voices` states of the content keys of `key`.
     fn of(key: &Key, voices: &[AdmittedRow]) -> Option<Self> {
         use base64::{engine::general_purpose::STANDARD as B64, Engine as _};

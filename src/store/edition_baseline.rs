@@ -91,6 +91,7 @@ pub(crate) const EDITION_TWO_ADDITIONS: &[&str] = &[
     // v63.7.0 (V318) — what this node has read of an agent's records.
     "local_agent_records",
     "local_agent_record_views",
+    "local_agent_record_origins",
     "local_agent_record_feed",
 ];
 

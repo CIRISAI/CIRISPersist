@@ -13,7 +13,7 @@ each further place, and what that key signs counts as the agent's. The nodes and
 edges the agent keeps, and records of the host's own, are sealed rows at the
 agent's `self`: they come to every place it runs in as what a person keeps at
 `self` comes to their devices. An agent in one place works as before. The pins
-stay: CIRISVerify 27.0.0, Kernel 0.12.1. Migration V318 adds three local tables.
+stay: CIRISVerify 27.0.0, Kernel 0.12.1. Migration V318 adds four local tables.
 
 What a host acts on:
 - **The owner adds a key of the agent's with `ask::agent_keys::add`**: the owner
@@ -32,6 +32,10 @@ What a host acts on:
   before, put every node and edge the agent keeps again. That is the move of an
   existing graph. In a place whose key was added later, nothing it wrote before
   stands against what the agent says; what the agent has nothing of is added.
+- **A home may start again with an empty store and its key**: after a factory
+  reset, or to leave PostgreSQL. Put its nodes as ever. Once the owner has stated
+  the content keys of the new store (`agent_keys::add`), it reads again what it
+  wrote before.
 - **Wake the mesh on `agent_rows_written()`** (a `watch` receiver) if you run one:
   a row written straight to the store waits for the mesh's next pass.
 - **Say what an ended key's rows are worth** (`agent_keys::end`): `None` holds
@@ -63,11 +67,16 @@ What a host acts on:
   What the agent forgets goes from every place, with whatever was written of it
   without knowing, and no place keeps a copy. What a place kept as an agent of its
   own, before its key was added to this one, is withdrawn by the next sync.
+  A writer is a key in one store, and a version says where the agent's records
+  began. So a home that starts again with the agent's own key replaces nothing: what
+  it sets up as a new agent stands against nothing the agent says in a node.
   **Limits:** a record is at most 16,348 bytes, as sealed: a larger node stays on
   its node (`too_large`). A write costs one row, one key grant for each other key
   of the agent, and later a withdrawal of what it replaced. An agent nobody owns
   writes no records. Where a key was ended with 64 rows named, what no other place
-  had shown of its later ones is lost.
+  had shown of its later ones is lost. A home restored from an older copy of its
+  store is not given what it wrote after that copy was made, and its next write of
+  such a record replaces it.
 - **On `Engine`, and by the same names from Python**: `agent_graph_put_node`,
   `agent_graph_put_edge`, `agent_graph_forget_node`, `agent_graph_sync`, and for
   what is no node or edge `agent_record_put`, `agent_record_read` and

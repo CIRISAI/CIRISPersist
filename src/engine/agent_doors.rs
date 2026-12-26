@@ -15,20 +15,29 @@
 //! again.
 //!
 //! WHAT A NEW PLACE HAD. A place that is being set up writes a graph of its own
-//! before the agent's owner adds its key: the first settings, an identity as
-//! new. Those are later than what the agent keeps and say nothing of it. So
-//! where the host puts a node it wrote before the key was added, nothing of the
-//! node stands against what the agent says; what the agent says nothing of is
-//! added ([`Hand::is_from_before`]). A place that was an agent of its own has
-//! records of that agent, which nobody reads now: the sync withdraws them
-//! ([`Records::leave_its_own`]), so that what the agent is asked to forget does
-//! not go on in them.
+//! before it is one of the agent's: the first settings, an identity as new.
+//! Those are later than what the agent keeps and say nothing of it. So nothing
+//! of such a node stands against what the agent says; what the agent says
+//! nothing of is added. Such a node is
+//!
+//! - one the host wrote before the agent's owner added the key, and puts now
+//!   ([`Hand::is_from_before`]);
+//! - one a new place makes while it has read nothing of the agent's, or not all
+//!   yet ([`Hand::lacks`]). What it changes of a node it has is a change like
+//!   any other;
+//! - one of a home that starts again with the agent's own first key, whatever it
+//!   did to it before it heard of the agent: it took itself for a new one
+//!   ([`crate::ask::agent_records`]).
+//!
+//! A place that was an agent of its own has records of that agent, which nobody
+//! reads now: the sync withdraws them ([`Records::leave_its_own`]), so that
+//! what the agent is asked to forget does not go on in them.
 
 use super::{BackendDispatch, Engine};
 use crate::ask::agent_keys::{self, ContentKey};
-use crate::ask::agent_record_notes::{NameKey, Note, View};
+use crate::ask::agent_record_notes::{NameKey, Note, Origin, View, Writer};
 use crate::ask::agent_records::{
-    self as records, Hand, NotReady, Record, RecordStore, Says, Standing, Versions,
+    self as records, Hand, Lacks, NotReady, Record, RecordStore, Says, Standing, Versions,
 };
 use crate::ask::produce::Pen;
 use crate::ask::wait_error;
@@ -37,7 +46,10 @@ use crate::federation::edition2::ingest::StatementOutcome;
 use crate::federation::edition2::names::RowId;
 use crate::federation::edition2::store::StatementCursor;
 use crate::federation::Error;
-use crate::graph::records::{canonical_edge_uuid, merge, DropEdge, EdgeContent, Item, NodeContent};
+use crate::graph::records::{
+    canonical_edge_uuid, merge, DropEdge, EdgeContent, Item, NodeContent, KNOWING_NOTHING,
+    WHILE_NEW,
+};
 use crate::graph::{EdgeDirection, GraphEdge, GraphNode, GraphScope, GraphService};
 use crate::present::Key;
 use chrono::{DateTime, Utc};
@@ -47,9 +59,9 @@ use chrono::{DateTime, Utc};
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A key of the agent's whose owner stated its content keys less than this ago
-/// is given the records' keys only by the places that wrote them. After it, by
-/// any: the place that wrote a record can be gone.
-const OTHERS_GIVE_AFTER_MS: u64 = 15 * 60 * 1000;
+/// is given the records' keys only by the places that wrote them, those that
+/// still write. After it, by any: such a place can be off.
+const OTHERS_GIVE_AFTER_MS: u64 = records::NEW_FOR_MS;
 
 /// The most pages of statements one sync reads.
 const PAGES: usize = 8;
@@ -229,10 +241,30 @@ fn graphs_own(name: &str) -> Result<(), AgentRecordsError> {
 struct Recipients {
     /// The agent's live keys, but for those in `keyless`.
     all: Vec<ContentKey>,
-    /// How many have no content keys stated.
-    keyless: usize,
+    /// Those with no content keys stated.
+    keyless: Vec<Key>,
     /// Those stated a while ago ([`OTHERS_GIVE_AFTER_MS`]).
     settled: Vec<ContentKey>,
+}
+
+impl Recipients {
+    /// Whether `writer` writes no more: its key speaks for the agent no longer,
+    /// or lives in another store now.
+    fn is_gone(&self, writer: &Writer) -> bool {
+        match self.all.iter().find(|k| k.key == writer.key) {
+            Some(k) => k.store() != writer.store,
+            None => !self.keyless.contains(&writer.key),
+        }
+    }
+
+    /// The keys the place `here` gives the keys of `writer`'s versions to.
+    fn of(&self, writer: &Writer, here: &Writer) -> &[ContentKey] {
+        if writer == here || self.is_gone(writer) {
+            &self.all
+        } else {
+            &self.settled
+        }
+    }
 }
 
 /// A record as this place has it.
@@ -395,7 +427,7 @@ impl<'a, S: RecordStore> Records<'a, S> {
             |k: &&ContentKey| self.now_ms.saturating_sub(k.stated_at_ms) > OTHERS_GIVE_AFTER_MS;
         Ok(Recipients {
             settled: keys.keys.iter().filter(settled).cloned().collect(),
-            keyless: keys.keyless.len(),
+            keyless: keys.keyless,
             all: keys.keys,
         })
     }
@@ -403,11 +435,7 @@ impl<'a, S: RecordStore> Records<'a, S> {
     /// Give the key of the version `note` to the agent's other keys that lack
     /// it. How many were given it.
     async fn give(&self, note: &Note, to: &Recipients) -> Result<u64, Error> {
-        let keys = if note.signer == self.hand.key {
-            &to.all
-        } else {
-            &to.settled
-        };
+        let keys = to.of(&note.by, &self.hand.writer);
         let owed = self.hand.grants_owed(self.store, note, keys, self.now_ms);
         let Some(owed) = owed.await? else {
             return Ok(0);
@@ -423,7 +451,10 @@ impl<'a, S: RecordStore> Records<'a, S> {
     /// The next version of the record `at`. `None` for more than one row
     /// carries.
     async fn write(&self, says: &Says, at: &Looked) -> Result<Option<RowId>, Error> {
-        let Some(next) = self.hand.version(says, &at.versions.seen, self.now_ms)? else {
+        let next = self
+            .hand
+            .version(self.store, says, &at.versions, self.now_ms);
+        let Some(next) = next.await? else {
             return Ok(None);
         };
         records::keep_key(self.store, &next.address, &next.dek).await?;
@@ -435,8 +466,9 @@ impl<'a, S: RecordStore> Records<'a, S> {
                 Says::Is(r) => Some(r.name.clone()),
                 Says::Forgotten(_) => None,
             },
-            signer: self.hand.key.clone(),
-            seen: next.seen,
+            by: self.hand.writer.clone(),
+            seen: next.by.seen,
+            origin: next.by.origin,
         };
         self.store.agent_record_note(self.agent(), &note).await?;
         // The version stands. A grant that fails is given by the next sync.
@@ -482,7 +514,7 @@ impl<'a, S: RecordStore> Records<'a, S> {
         if self.hand.is_first() {
             return Ok(false);
         }
-        let own = &self.hand.key;
+        let own = &self.hand.writer.key;
         let mut kept = self.store.agent_records_noted(own).await?;
         // A forgetting has no content.
         kept.retain(|n| n.name.is_some());
@@ -519,7 +551,7 @@ impl<'a, S: RecordStore> Records<'a, S> {
     /// Clear what was replaced a while ago ([`Versions::to_clear`]), and what
     /// is left here of it.
     async fn clear(&self, at: &Looked) -> Result<(), Error> {
-        let due = at.versions.to_clear(&self.hand.key, self.now_ms);
+        let due = at.versions.to_clear(&self.hand.writer.key, self.now_ms);
         if due.is_empty() {
             return Ok(());
         }
@@ -570,27 +602,47 @@ impl<'a, S: RecordStore> Records<'a, S> {
     /// Give the agent's other keys what they lack, at most [`GIVEN_AT_ONCE`]
     /// versions; how many keys were given, and whether more may be owed.
     async fn give_owed(&self, to: &Recipients) -> Result<(u64, bool), Error> {
-        let own = records::digest_of_keys(&to.all);
-        let others = records::digest_of_keys(&to.settled);
-        let owed = self
-            .store
-            .agent_records_to_grant(self.agent(), &self.hand.key, &own, &others, GIVEN_AT_ONCE)
-            .await?;
-        let mut given = 0;
-        for note in &owed {
-            let _one = ONE_AT_A_TIME.lock().await;
-            given += self.give(note, to).await?;
+        let (mut given, mut left) = (0, GIVEN_AT_ONCE);
+        for writer in self.store.agent_record_writers(self.agent()).await? {
+            let set = records::digest_of_keys(to.of(&writer, &self.hand.writer));
+            let owed = self
+                .store
+                .agent_records_to_grant(self.agent(), &writer, &set, left)
+                .await?;
+            for note in &owed {
+                let _one = ONE_AT_A_TIME.lock().await;
+                given += self.give(note, to).await?;
+            }
+            left = left.saturating_sub(u32::try_from(owed.len()).unwrap_or(left));
+            if left == 0 {
+                return Ok((given, true));
+            }
         }
-        Ok((given, owed.len() as u64 >= u64::from(GIVEN_AT_ONCE)))
+        Ok((given, false))
     }
 }
 
 // ----------------------------------------------------------------- the graph
 
-/// The versions that count, each read as `T`; `None` where one is of a form
+/// The versions that count of an edge's record; `None` where one is of a form
 /// this software does not know.
-fn contents<T>(versions: &Versions, decode: impl Fn(&[u8]) -> Option<T>) -> Option<Vec<T>> {
-    versions.heads.iter().map(|v| decode(&v.content)).collect()
+fn said_of_edge(versions: &Versions) -> Option<Vec<EdgeContent>> {
+    let heads = versions.heads.iter();
+    heads.map(|v| EdgeContent::decode(&v.content)).collect()
+}
+
+/// The versions that count of a node's record, as [`said_of_edge`]; each as
+/// what it counts for beside the others.
+fn said_of_node(versions: &Versions) -> Option<Vec<NodeContent>> {
+    let origin = versions.origin();
+    let read = |v: &records::Version| {
+        let said = NodeContent::decode(&v.content)?;
+        if v.knew_nothing(origin) {
+            return Some(said.counting_from(KNOWING_NOTHING));
+        }
+        Some(said)
+    };
+    versions.heads.iter().map(read).collect()
 }
 
 /// Write the node on this node only, as `cirisgraph_upsert_node` does.
@@ -748,8 +800,7 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
         if !ahead && !take {
             return Ok(Brought::AsItIs);
         }
-        let said = contents(&at.versions, NodeContent::decode);
-        let Some(content) = said.and_then(|c| merge(&c)) else {
+        let Some(content) = said_of_node(&at.versions).and_then(|c| merge(&c)) else {
             return Ok(Brought::AsItIs);
         };
         let mut from = at.versions.head_ids();
@@ -835,8 +886,7 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
         if current && !take {
             return Ok(Brought::AsItIs);
         }
-        let said = contents(&at.versions, EdgeContent::decode);
-        let Some(edge) = said.and_then(EdgeContent::latest) else {
+        let Some(edge) = said_of_edge(&at.versions).and_then(EdgeContent::latest) else {
             return Ok(Brought::AsItIs);
         };
         for end in [&edge.from, &edge.to] {
@@ -911,12 +961,15 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
     }
 
     /// Bring what the record found by `key` is about to what it says. The node
-    /// that was written or deleted for it, where it is one's.
+    /// that was written or deleted for it, where it is one's. What its versions
+    /// say of where the agent's records began goes into `began`.
     async fn bring(
         &self,
         key: NameKey,
+        began: &mut Option<Origin>,
     ) -> Result<(Brought, Option<GraphNodeAt>), AgentRecordsError> {
         let at = self.records.look_at(key).await?;
+        *began = began.iter().copied().chain(at.versions.origin()).min();
         if self.full {
             self.records.clear(&at).await?;
         }
@@ -951,7 +1004,7 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
                 "the node, in another place of the agent's",
             ));
         }
-        let Some(said) = contents(&at.versions, NodeContent::decode) else {
+        let Some(said) = said_of_node(&at.versions) else {
             return Ok(put_here(self.graph, given, expected_version, "newer_form").await?);
         };
         let now = i64::try_from(self.records.now_ms).unwrap_or(i64::MAX);
@@ -968,11 +1021,16 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
                 let mut had = NodeContent::of(n, now)?;
                 let written_us = n.updated_at.timestamp_micros();
                 if self.records.hand.is_from_before(written_us) {
-                    had = had.into_first();
+                    had = had.counting_from(KNOWING_NOTHING);
                 }
                 next = next.edited_from(&had);
             }
-            _ => {}
+            // The agent may have it already.
+            _ => match self.records.hand.lacks(self.records.now_ms) {
+                Lacks::Everything => next = next.counting_from(KNOWING_NOTHING),
+                Lacks::Some => next = next.counting_from(WHILE_NEW),
+                Lacks::Nothing => {}
+            },
         }
         if let Some(other) = said.as_ref().filter(|_| !at.is_followed_by(node.as_ref())) {
             next = next.beside(other);
@@ -1126,9 +1184,10 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
             matches!(item, Some(Item::Edge(..)))
         };
         let (edges, rest): (Vec<_>, Vec<_>) = changes.records.iter().partition(is_edge);
+        let mut began = None;
         for (key, _) in rest.into_iter().chain(edges) {
             let _one = ONE_AT_A_TIME.lock().await;
-            let brought = match self.bring(*key).await {
+            let brought = match self.bring(*key, &mut began).await {
                 Ok((brought, node)) => {
                     out.nodes.extend(node);
                     brought
@@ -1148,6 +1207,11 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
             }
         }
         let (store, agent) = (self.records.store, self.records.agent());
+        if let Some(origin) = began {
+            let _one = ONE_AT_A_TIME.lock().await;
+            let hand = &self.records.hand;
+            hand.hear(store, origin, self.records.now_ms).await?;
+        }
         store.set_agent_record_feed(agent, &at).await?;
         out.agent = Some(agent.clone());
         match self.records.leave_its_own().await {
@@ -1158,8 +1222,8 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
             }
         }
         let to = self.records.recipients().await?;
-        out.places = (to.all.len() + to.keyless) as u64;
-        out.keyless = to.keyless as u64;
+        out.places = (to.all.len() + to.keyless.len()) as u64;
+        out.keyless = to.keyless.len() as u64;
         let (given, owed) = self.records.give_owed(&to).await?;
         out.given = given;
         more |= owed;

@@ -9,9 +9,10 @@
 //! THE ROW. `file:v1` at `cohort_scope: self`, `author` and `sub` the agent,
 //! signed by the key of the place that wrote it. [`FORMAT`] says in clear that
 //! it is such a row. Its bytes are sealed under a key made for this one
-//! version; they are the name, the content, and how far the writer had read
-//! the record ([`Seen`]). `refs.head` is the owner's binding of the agent, so
-//! the row is at home on the owner's nodes.
+//! version; they are the name, the content, and what the writer says of itself
+//! ([`Source`]): how far it had read the record, among other things.
+//! `refs.head` is the owner's binding of the agent, so the row is at home on
+//! the owner's nodes.
 //!
 //! IT NAMES NO OTHER VERSION in its `refs`. One that was replaced is dropped
 //! whole in time, and "a row that names it as anything but its target waits"
@@ -21,12 +22,26 @@
 //! WHO READS IT. The place that wrote it keeps the version's key. Every other
 //! live key of the agent is given it by a `key_grant:content:v1` row naming the
 //! record in `refs.also.cites`; a key added later is given the keys of all
-//! records held. The owner's nodes carry these rows and read none of them.
+//! records held, and so is a key that lives in another store now, those it
+//! wrote itself among them. The owner's nodes carry these rows and read none of
+//! them.
 //!
 //! WHICH VERSION COUNTS ([`read`]). A version replaces each one its writer had
 //! read. What is left is the record: one version, or several where two places
 //! wrote without knowing of each other, and the next write has read them all.
 //! In what order the rows come makes no difference to that.
+//!
+//! A HOME THAT STARTS AGAIN. A home of the agent's is started over, or is given
+//! another database: its key comes to an empty store. It is told nothing of
+//! that, and sets itself up as a new agent. So a writer is a key in one store
+//! ([`Writer`]): there the key has read none of what it wrote before, and
+//! replaces none of it. And each version says where the agent's records began,
+//! as far as its writer knew ([`Origin`]). The home of the agent's first key
+//! begins them with the first one it writes, unless it has heard of an earlier
+//! beginning; a further place names what it has heard. Of several versions that
+//! count, one that names a later beginning than another was written by a home
+//! that took itself for a new agent ([`Version::knew_nothing`]): in a node it
+//! stands against nothing the agent says.
 //!
 //! FORGETTING is a version of its own, with a digest of the name and no
 //! content. What was written without having read it counts for nothing, however
@@ -63,7 +78,9 @@
 //! sealed bytes, and only the version's own key opens them.
 
 use super::agent_keys::{self, ContentKey};
-use super::agent_record_notes::{AgentRecordNotes, NameKey, Note, Seen};
+use super::agent_record_notes::{
+    AgentRecordNotes, Heard, NameKey, Note, Origin, Seen, StoreMark, Writer,
+};
 use super::authority::{self, Speaks};
 use super::blobs::FILE_FAMILY;
 use super::produce::{self, GrantAt, GrantAxis, GrantTo, Pen, SelfFile};
@@ -162,10 +179,26 @@ pub(crate) enum Says {
     Forgotten([u8; 32]),
 }
 
+/// What a version says of who wrote it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Source {
+    /// The store it was written in.
+    pub(crate) store: StoreMark,
+    /// How far its writer had read the record, this version counted in.
+    pub(crate) seen: Seen,
+    /// Where the agent's records began, as far as its writer knew; `None` for a
+    /// further place that had heard of none of them.
+    pub(crate) origin: Option<Origin>,
+}
+
 impl Says {
-    fn encode(&self, seen: &Seen) -> Vec<u8> {
+    fn encode(&self, by: &Source) -> Vec<u8> {
         let text = |s: &str| Value::Text(s.to_owned());
-        let mut m = vec![(text("seen"), seen.value())];
+        let mut m = vec![
+            (text("store"), by.store.value()),
+            (text("seen"), by.seen.value()),
+        ];
+        m.extend(by.origin.map(|o| (text("origin"), o.value())));
         match self {
             Self::Is(r) => {
                 m.push((text("name"), text(&r.name)));
@@ -176,9 +209,16 @@ impl Says {
         cde::encode(&sorted_map(m))
     }
 
-    fn decode(bytes: &[u8]) -> Option<(Self, Seen)> {
+    fn decode(bytes: &[u8]) -> Option<(Self, Source)> {
         let v = cde::decode(bytes).ok()?;
-        let seen = Seen::of_value(v.get_text("seen")?)?;
+        let by = Source {
+            store: StoreMark::of_value(v.get_text("store")?)?,
+            seen: Seen::of_value(v.get_text("seen")?)?,
+            origin: match v.get_text("origin") {
+                Some(o) => Some(Origin::of_value(o)?),
+                None => None,
+            },
+        };
         let says = match v.get_text("forgotten") {
             Some(of) => Self::Forgotten(of.as_bytes()?.try_into().ok()?),
             None => Self::Is(Record {
@@ -186,7 +226,7 @@ impl Says {
                 content: v.get_text("content").and_then(Value::as_bytes)?.to_vec(),
             }),
         };
-        Some((says, seen))
+        Some((says, by))
     }
 }
 
@@ -196,7 +236,7 @@ fn bound_to(agent: &str) -> Vec<u8> {
     format!("ciris:agent-record:v1 {agent}").into_bytes()
 }
 
-fn open(agent: &str, dek: &[u8; arc::DEK_LEN], sealed: &[u8]) -> Option<(Says, Seen)> {
+fn open(agent: &str, dek: &[u8; arc::DEK_LEN], sealed: &[u8]) -> Option<(Says, Source)> {
     let envelope = arc::AtRestEnvelope::from_bytes(sealed).ok()?;
     Says::decode(&arc::open(dek, &envelope, Some(&bound_to(agent))).ok()?)
 }
@@ -353,7 +393,7 @@ async fn opened<S: RecordStore>(
     store: &S,
     agent: &Key,
     row: &PRow,
-) -> Result<Option<(Says, Seen)>, Error> {
+) -> Result<Option<(Says, Source)>, Error> {
     let Some((address, sealed)) = row.payload.as_ref().and_then(sealed_in) else {
         return Ok(None);
     };
@@ -414,11 +454,15 @@ pub(crate) async fn learn<S: RecordStore>(
     if !is_record(&row) || row.author.as_ref() != Some(agent) {
         return Ok(Learned::Other);
     }
-    let Some((says, seen)) = opened(store, agent, &row).await? else {
+    let Some((says, source)) = opened(store, agent, &row).await? else {
         return Ok(Learned::Sealed);
     };
+    let by = Writer {
+        key: row.signer.clone(),
+        store: source.store,
+    };
     // One that does not count itself in is no version.
-    if seen.of(&row.signer) == 0 {
+    if source.seen.of(&by) == 0 {
         return Ok(Learned::Other);
     }
     let (digest, name) = match says {
@@ -429,8 +473,9 @@ pub(crate) async fn learn<S: RecordStore>(
         row: *id,
         name_key: name_key(store, &digest).await?,
         name,
-        signer: row.signer.clone(),
-        seen,
+        by,
+        seen: source.seen,
+        origin: source.origin,
     };
     store.agent_record_note(agent, &note).await?;
     Ok(Learned::Of(note.name_key, note.name))
@@ -478,8 +523,18 @@ pub struct Version {
     pub asserted_at_ms: i64,
     /// The record's content.
     pub content: Vec<u8>,
+    /// Where the agent's records began, as far as that place knew.
+    pub(crate) origin: Option<Origin>,
     /// The owner's binding of the agent it was written under.
     under: Option<RowId>,
+}
+
+impl Version {
+    /// Whether it was written by a home that took itself for a new agent, where
+    /// the agent's records began at `origin`.
+    pub(crate) fn knew_nothing(&self, origin: Option<Origin>) -> bool {
+        self.origin.is_some() && self.origin != origin
+    }
 }
 
 /// A version by which the agent forgot the record.
@@ -562,6 +617,11 @@ impl Versions {
     #[must_use]
     pub fn head_ids(&self) -> Vec<RowId> {
         self.heads.iter().map(|v| v.row).collect()
+    }
+
+    /// Where the agent's records began, as far as the versions that count say.
+    pub(crate) fn origin(&self) -> Option<Origin> {
+        self.heads.iter().filter_map(|v| v.origin).min()
     }
 
     /// The versions a place goes by: those that count, or the forgettings.
@@ -873,7 +933,7 @@ pub(crate) async fn read<S: RecordStore>(
         if let Some(by) = replaced {
             out.replaced.push(Replaced {
                 row: note.row,
-                by: by.signer.clone(),
+                by: by.by.key.clone(),
                 at_ms: by.number(),
             });
             out.seen.join(&note.seen);
@@ -900,6 +960,7 @@ pub(crate) async fn read<S: RecordStore>(
             signer: row.signer.clone(),
             asserted_at_ms: row.asserted_at_ms,
             content: record.content,
+            origin: note.origin,
             under: head_of(&row),
         });
         if voice == Voice::OnlyHere {
@@ -970,24 +1031,44 @@ pub(crate) async fn settle<S: RecordStore>(
 #[derive(Clone, Debug)]
 pub(crate) struct Hand {
     pub(crate) pen: Pen,
-    /// The signing key's own reference.
-    pub(crate) key: Key,
+    /// The signing key, in this store.
+    pub(crate) writer: Writer,
     /// The owner's live bindings of the agent. A row names the first.
     bindings: Vec<RowId>,
     /// What seats the signing key where it is a further one.
     cites: Vec<RowId>,
-    /// When this node first held that, by its own clock (µs): from then on it
-    /// is a place of the agent's.
+    /// Where the agent's records began, as far as this node knows.
+    heard: Option<Heard>,
+    /// Since when this store is a place of an agent that was there before it, by
+    /// this node's own clock (µs): for a further key since it first held what
+    /// seats the key, and for the agent's first key since it heard of the
+    /// agent's records. `None` in the store where these began.
     joined_us: Option<i64>,
 }
 
-/// A version to sign: its draft, the key and address of its bytes, and how far
-/// its writer had read the record.
+/// For how long a place that heard of the agent's records may still lack some,
+/// ms: as long as the others wait for the place that wrote them to give it the
+/// keys.
+pub(crate) const NEW_FOR_MS: u64 = 15 * 60 * 1000;
+
+/// What a place can lack of the agent's records, beside what others write just
+/// now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lacks {
+    /// It has heard of none.
+    Everything,
+    /// It has heard of them only just now ([`NEW_FOR_MS`]).
+    Some,
+    Nothing,
+}
+
+/// A version to sign: its draft, the key and address of its bytes, and what it
+/// says of its writer.
 pub(crate) struct NewVersion {
     pub(crate) draft: Draft,
     pub(crate) address: [u8; 32],
     pub(crate) dek: [u8; arc::DEK_LEN],
-    pub(crate) seen: Seen,
+    pub(crate) by: Source,
 }
 
 impl Hand {
@@ -996,14 +1077,11 @@ impl Hand {
     /// # Errors
     /// A wait where the agent's owner or the key's place cannot be told yet;
     /// read failures.
-    pub(crate) async fn of<D>(
-        dir: &D,
+    pub(crate) async fn of<S: RecordStore>(
+        dir: &S,
         pen: Pen,
         now_ms: u64,
-    ) -> Result<Result<Self, NotReady>, Error>
-    where
-        D: FederationDirectory + ?Sized,
-    {
+    ) -> Result<Result<Self, NotReady>, Error> {
         if !agent_keys::is_agent(dir, &pen.iss)
             .await
             .map_err(read_failed)?
@@ -1023,25 +1101,96 @@ impl Hand {
         {
             return Ok(Err(NotReady::RecordEnded));
         }
+        let kem = dir
+            .load_or_init_content_kem_identity()
+            .await
+            .map_err(failed)?;
+        let store = StoreMark::of(&kem.x25519_pubkey_b64, &kem.ml_kem_768_pubkey_b64);
         let cites = party::seating_cites(dir, &pen).await.map_err(read_failed)?;
+        let heard = dir.agent_record_origin(&pen.iss).await?;
+        let began_here = heard.is_some_and(|h| h.origin.store == store);
         let joined_us = match cites.first() {
+            _ if began_here => None,
             Some(row) => dir.edition2_first_held_us(row).await?,
-            None => None,
+            None => heard.map(|h| h.at_us),
         };
         Ok(Ok(Self {
-            key,
+            writer: Writer { key, store },
             bindings,
             cites,
+            heard,
             joined_us,
             pen,
         }))
     }
 
     /// Whether what this node wrote at `at_us`, by its own clock, is from
-    /// before it was a place of the agent's. Never for the agent's first key:
-    /// what its node has is the agent's.
+    /// before it was a place of the agent's.
     pub(crate) fn is_from_before(&self, at_us: i64) -> bool {
         self.joined_us.is_some_and(|joined| at_us < joined)
+    }
+
+    /// What this place can still lack of the agent's records at `now_ms`. The
+    /// home of the agent's first key takes itself for the agent until it hears
+    /// of another.
+    pub(crate) fn lacks(&self, now_ms: u64) -> Lacks {
+        match &self.heard {
+            None if self.is_first() => Lacks::Nothing,
+            None => Lacks::Everything,
+            Some(h) if h.origin.store == self.writer.store => Lacks::Nothing,
+            Some(h) => {
+                let heard_ms = u64::try_from(h.at_us / 1000).unwrap_or(0);
+                if now_ms.saturating_sub(heard_ms) < NEW_FOR_MS {
+                    Lacks::Some
+                } else {
+                    Lacks::Nothing
+                }
+            }
+        }
+    }
+
+    /// Where the agent's records began, for a version over `over` to say:
+    /// what this place heard, or `over` says. Else the home of the agent's first
+    /// key begins them with it.
+    async fn origin_over<S: RecordStore>(
+        &self,
+        store: &S,
+        over: &Versions,
+        now_ms: u64,
+    ) -> Result<Option<Origin>, Error> {
+        let heard = self.heard.map(|h| h.origin);
+        let known = heard.into_iter().chain(over.origin()).min();
+        if known.is_some() || !self.is_first() {
+            return Ok(known);
+        }
+        let here = Origin {
+            since_ms: now_ms,
+            store: self.writer.store,
+        };
+        self.hear(store, here, now_ms).await?;
+        Ok(Some(here))
+    }
+
+    /// This place has read that the agent's records began at `origin`: noted
+    /// where that is earlier than what it knew.
+    ///
+    /// # Errors
+    /// Read and write failures.
+    pub(crate) async fn hear<S: RecordStore>(
+        &self,
+        store: &S,
+        origin: Origin,
+        now_ms: u64,
+    ) -> Result<(), Error> {
+        let known = store.agent_record_origin(self.agent()).await?;
+        if known.is_some_and(|h| h.origin <= origin) {
+            return Ok(());
+        }
+        let heard = Heard {
+            origin,
+            at_us: i64::try_from(now_ms).unwrap_or(0).saturating_mul(1000),
+        };
+        store.set_agent_record_origin(self.agent(), &heard).await
     }
 
     /// The agent.
@@ -1051,7 +1200,7 @@ impl Hand {
 
     /// Whether it writes with the agent's own first key.
     pub(crate) fn is_first(&self) -> bool {
-        self.key == self.pen.iss
+        self.writer.key == self.pen.iss
     }
 
     /// Add to [`Versions::only_here`] the versions that stand under a binding
@@ -1088,20 +1237,25 @@ impl Hand {
         Ok(())
     }
 
-    /// The next version of a record, by a writer who had read it as far as
-    /// `seen`. `None` for more than one row carries ([`RECORD_BYTES_MAX`]).
+    /// The next version of the record `over`. `None` for more than one row
+    /// carries ([`RECORD_BYTES_MAX`]).
     ///
     /// # Errors
-    /// What the drafting refuses.
-    pub(crate) fn version(
+    /// What the drafting refuses; write failures.
+    pub(crate) async fn version<S: RecordStore>(
         &self,
+        store: &S,
         says: &Says,
-        seen: &Seen,
+        over: &Versions,
         now_ms: u64,
     ) -> Result<Option<NewVersion>, Error> {
-        let mut seen = seen.clone();
-        seen.count_in(&self.key, now_ms);
-        let plain = says.encode(&seen);
+        let mut by = Source {
+            store: self.writer.store,
+            seen: over.seen.clone(),
+            origin: self.origin_over(store, over, now_ms).await?,
+        };
+        by.seen.count_in(&self.writer, now_ms);
+        let plain = says.encode(&by);
         if plain.len() > RECORD_BYTES_MAX {
             return Ok(None);
         }
@@ -1123,7 +1277,7 @@ impl Hand {
             )?,
             address: Sha256::digest(&sealed).into(),
             dek,
-            seen,
+            by,
         }))
     }
 
@@ -1158,9 +1312,10 @@ impl Hand {
         )
     }
 
-    /// The grants `version` still lacks, of the keys `keys`: none for the key
-    /// that wrote it or this one, and none a held grant has given already.
-    /// `None` where this node has no key of the version to give.
+    /// The grants `version` still lacks, of the keys `keys`: none for one that
+    /// lives in the store it was written in or in this one, and none a held
+    /// grant has given already. `None` where this node has no key of the version
+    /// to give.
     ///
     /// # Errors
     /// Read failures; a content key that takes no wrap.
@@ -1179,10 +1334,13 @@ impl Hand {
                 g.cites.into_iter().map(move |c| (to.clone(), c))
             })
             .collect();
+        let has_it = |k: &ContentKey| {
+            let lives_in = k.store();
+            k.key == self.writer.key || [version.by.store, self.writer.store].contains(&lives_in)
+        };
         let owed: Vec<&ContentKey> = keys
             .iter()
-            .filter(|k| k.key != version.signer && k.key != self.key)
-            .filter(|k| !given.contains(&(k.key.clone(), k.occurrence)))
+            .filter(|k| !has_it(k) && !given.contains(&(k.key.clone(), k.occurrence)))
             .collect();
         if owed.is_empty() {
             return Ok(Some(Vec::new()));
@@ -1375,22 +1533,32 @@ where
 mod tests {
     use super::*;
 
-    fn seen_by(key: &str, at: u64) -> Seen {
+    fn source(origin: Option<u64>) -> Source {
+        let store = StoreMark::of("x", "m");
+        let writer = Writer {
+            key: "k".into(),
+            store,
+        };
         let mut seen = Seen::default();
-        seen.count_in(&key.to_owned(), at);
-        seen
+        seen.count_in(&writer, 7);
+        Source {
+            store,
+            seen,
+            origin: origin.map(|since_ms| Origin { since_ms, store }),
+        }
     }
 
     #[test]
     fn what_a_version_says_is_read_back() {
-        let seen = seen_by("k", 7);
         let is = Says::Is(Record {
             name: "graph/node/LOCAL/user/1".into(),
             content: vec![1, 2, 3],
         });
         for says in [is, Says::Forgotten([9; 32])] {
-            let read = Says::decode(&says.encode(&seen));
-            assert_eq!(read, Some((says, seen.clone())));
+            for by in [source(None), source(Some(5))] {
+                let read = Says::decode(&says.encode(&by));
+                assert_eq!(read, Some((says.clone(), by)));
+            }
         }
     }
 
@@ -1401,17 +1569,73 @@ mod tests {
             let m = m.iter().map(|(k, v)| (text(k), v.clone())).collect();
             Says::decode(&cde::encode(&sorted_map(m)))
         };
-        let (seen, content) = (seen_by("k", 7).value(), Value::Bytes(vec![1]));
-        let (seen, content) = (("seen", seen), ("content", content));
-        assert!(read(&[seen.clone(), content.clone(), ("name", text("n"))]).is_some());
-        assert_eq!(read(&[content.clone(), ("name", text("n"))]), None);
-        assert_eq!(read(&[seen.clone(), content]), None);
-        assert_eq!(read(&[seen.clone(), ("name", text("n"))]), None);
-        assert_eq!(
-            read(&[seen, ("forgotten", Value::Bytes(vec![9; 31]))]),
-            None
-        );
+        let by = source(None);
+        let whole = [
+            ("store", by.store.value()),
+            ("seen", by.seen.value()),
+            ("content", Value::Bytes(vec![1])),
+            ("name", text("n")),
+        ];
+        assert!(read(&whole).is_some());
+        for left_out in 0..whole.len() {
+            let mut some = whole.to_vec();
+            some.remove(left_out);
+            assert_eq!(read(&some), None, "without {}", whole[left_out].0);
+        }
+        for (name, wrong) in [
+            ("origin", Value::Uint(5)),
+            ("forgotten", Value::Bytes(vec![9; 31])),
+        ] {
+            let mut more = whole.to_vec();
+            more.push((name, wrong));
+            assert_eq!(read(&more), None, "{name}");
+        }
         assert_eq!(Says::decode(b"no CBOR"), None);
+    }
+
+    /// The home of the agent's first key lacks nothing until it hears that the
+    /// records began in another store; a further place lacks everything until it
+    /// hears where, and where that is its own store, nothing.
+    #[test]
+    fn what_a_place_can_lack_of_the_agents() {
+        let store = |x| StoreMark::of(x, "m");
+        let heard = |s, at_ms: i64| Heard {
+            origin: Origin {
+                since_ms: 5,
+                store: store(s),
+            },
+            at_us: at_ms * 1000,
+        };
+        let hand = |key: &str, heard| Hand {
+            pen: Pen {
+                kid: [1; 32],
+                iss: "agent".into(),
+            },
+            writer: Writer {
+                key: key.into(),
+                store: store("here"),
+            },
+            bindings: Vec::new(),
+            cites: Vec::new(),
+            heard,
+            joined_us: None,
+        };
+        let there = Some(heard("there", 1_000));
+        let here = Some(heard("here", 1_000));
+        let (soon, later) = (1_000 + NEW_FOR_MS - 1, 1_000 + NEW_FOR_MS);
+        for (key, heard, now_ms, lacks) in [
+            ("agent", None, soon, Lacks::Nothing),
+            ("agent", there, soon, Lacks::Some),
+            ("agent", there, later, Lacks::Nothing),
+            ("agent", here, soon, Lacks::Nothing),
+            ("further", None, later, Lacks::Everything),
+            ("further", there, soon, Lacks::Some),
+            ("further", there, later, Lacks::Nothing),
+            ("further", here, soon, Lacks::Nothing),
+        ] {
+            let got = hand(key, heard).lacks(now_ms);
+            assert_eq!(got, lacks, "{key} {heard:?} {now_ms}");
+        }
     }
 
     /// Where it cannot be told yet whether a key speaks for the agent, a place

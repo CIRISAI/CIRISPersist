@@ -134,6 +134,13 @@ pub(crate) struct NodeContent {
     set: BTreeMap<String, i64>,
 }
 
+/// Since when an attribute counts that a place wrote knowing nothing of the
+/// agent's: from before any other.
+pub(crate) const KNOWING_NOTHING: i64 = 0;
+/// And one it wrote while what the agent has was still coming in: from after
+/// those, and before any that was set by one who knew.
+pub(crate) const WHILE_NEW: i64 = 1;
+
 /// An attribute's value (`None`: taken away) and when it took it.
 type Said<'a> = (i64, Option<&'a Value>);
 
@@ -169,11 +176,19 @@ impl NodeContent {
     }
 
     /// The node as one that stands against nothing the agent says: each
-    /// attribute it has counts from before any other. What a place had of it
-    /// before it was one of the agent's is that.
-    pub(crate) fn into_first(mut self) -> Self {
-        self.set = self.attrs.keys().map(|n| (n.clone(), 0)).collect();
+    /// attribute it has counts from `early`, [`KNOWING_NOTHING`] or
+    /// [`WHILE_NEW`].
+    pub(crate) fn counting_from(mut self, early: i64) -> Self {
+        self.set = self.attrs.keys().map(|n| (n.clone(), early)).collect();
         self
+    }
+
+    /// Since when the last of its attributes counts, where none was set by one
+    /// who knew what the agent had.
+    fn early(&self) -> Option<i64> {
+        let since = |n| self.set.get(n).copied().unwrap_or(self.at);
+        let last = self.attrs.keys().map(since).max()?;
+        (last <= WHILE_NEW).then_some(last)
     }
 
     /// `None` for content of another form.
@@ -295,9 +310,12 @@ impl NodeContent {
 /// **What several versions of a node come to**, in whatever order they are
 /// given; `None` for none.
 pub(crate) fn merge(versions: &[NodeContent]) -> Option<NodeContent> {
-    let last = versions
-        .iter()
-        .max_by(|a, b| (a.at, &a.by, &a.node_type).cmp(&(b.at, &b.by, &b.node_type)))?;
+    // What it is, who wrote it and when, the last one says that counts.
+    let rank = |v: &NodeContent| (v.early().unwrap_or(i64::MAX), v.at);
+    let last = versions.iter().max_by(|a, b| {
+        let same = || (&a.by, &a.node_type).cmp(&(&b.by, &b.node_type));
+        rank(a).cmp(&rank(b)).then_with(same)
+    })?;
     let mut whole = last.clone();
     whole.made = versions.iter().map(|v| v.made).min()?;
     let names: BTreeSet<&String> = versions.iter().flat_map(NodeContent::names).collect();
@@ -495,6 +513,45 @@ mod tests {
         let mut back = all.to_vec();
         back.reverse();
         assert_eq!(merge(&back), Some(merged));
+    }
+
+    /// What a place says that knew nothing of the agent's stands against
+    /// nothing, however late it is: not what the node is, who wrote it or when
+    /// either. What only it says is added.
+    #[test]
+    fn what_a_new_place_says_stands_against_nothing() {
+        let agents = content(20, "agent", json!({"a": 1, "b": 1}));
+        let later = |a| {
+            let mut c = content(90, "setup", json!({"a": a, "c": a}));
+            c.node_type = "concept".into();
+            c
+        };
+        let nothing = later(8).counting_from(KNOWING_NOTHING);
+        let while_new = later(9).counting_from(WHILE_NEW);
+        let is = |of: &[NodeContent], attrs: Value, (at, by): (i64, &str)| {
+            for of in [of.to_vec(), of.iter().rev().cloned().collect()] {
+                let m = round(&merge(&of).expect("merged"));
+                assert_eq!(attributes(&m), attrs);
+                assert_eq!((m.at, m.by.as_str()), (at, by));
+            }
+        };
+        let agents_own = json!({"a": 1, "b": 1, "c": 9});
+        let all = [agents.clone(), nothing.clone(), while_new.clone()];
+        is(&all, agents_own, (20, "agent"));
+        let both_new = [while_new.clone(), nothing.clone()];
+        is(&both_new, json!({"a": 9, "c": 9}), (90, "setup"));
+        // Alone it is the node, as old as it was written.
+        let alone = std::slice::from_ref(&nothing);
+        is(alone, json!({"a": 8, "c": 8}), (90, "setup"));
+        // An edit of it is one like any other, in what it changed.
+        let edit = content(95, "one", json!({"a": 8, "c": 5})).edited_from(&nothing);
+        is(
+            &[agents, edit],
+            json!({"a": 1, "b": 1, "c": 5}),
+            (95, "one"),
+        );
+        // A node with nothing in it has nothing that is early.
+        assert_eq!(content(90, "p", json!({})).early(), None);
     }
 
     #[test]

@@ -77,7 +77,7 @@ async fn old_store(path: &Path, rows: i64) {
     c.execute_batch(
         "UPDATE ceg_statements SET address = NULL; \
          DROP TABLE local_agent_records; DROP TABLE local_agent_record_views; \
-         DROP TABLE local_agent_record_feed; \
+         DROP TABLE local_agent_record_origins; DROP TABLE local_agent_record_feed; \
          DROP INDEX ceg_statements_typ; DROP TABLE local_voice_proofs; \
          DROP TABLE local_blob_received; \
          DELETE FROM refinery_schema_history WHERE version >= 316; COMMIT;",

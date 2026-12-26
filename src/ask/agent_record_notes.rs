@@ -1,7 +1,7 @@
 //! v63.7.0 -- **what this node has read of an agent's durable records**
 //! (`local_agent_records`, `local_agent_record_views`,
-//! `local_agent_record_feed`, V318). Local to the node: never a row of the
-//! federation, never replicated. A record's name is inside its sealed bytes
+//! `local_agent_record_origins`, `local_agent_record_feed`, V318). Local to the
+//! node: never a row of the federation, never replicated. A record's name is inside its sealed bytes
 //! ([`super::agent_records`]); it is kept here once it has been opened, so the
 //! versions of a record are found without opening every row again.
 
@@ -11,36 +11,103 @@ use crate::federation::edition2::store::StatementCursor;
 use crate::federation::Error;
 use crate::present::Key;
 use ciris_verify_core::cde::{self, Value};
+use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 
 /// What the versions of one record are found by: a digest of its name.
 pub(crate) type NameKey = [u8; 32];
 
-/// **How far a place had read what each of the agent's keys wrote of a
-/// record** (a version vector): of each key the number of its last version
-/// there. The numbers of one key only go up.
+/// **A store the agent keeps its records in**, by the content keys it made when
+/// it was new: the first bytes of a digest of them. The owner states those keys
+/// for the agent's key that lives there, so every place can tell which store a
+/// key lives in now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct StoreMark([u8; 8]);
+
+impl StoreMark {
+    /// The store with these content keys (base64).
+    pub(crate) fn of(x25519: &str, ml_kem_768: &str) -> Self {
+        let digest = Sha256::digest(format!("ciris:agent-store:v1 {x25519} {ml_kem_768}"));
+        let mut mark = [0; 8];
+        mark.copy_from_slice(&digest[..8]);
+        Self(mark)
+    }
+
+    pub(crate) fn value(&self) -> Value {
+        Value::Bytes(self.0.to_vec())
+    }
+
+    pub(crate) fn of_value(v: &Value) -> Option<Self> {
+        v.as_bytes()?.try_into().ok().map(Self)
+    }
+}
+
+/// **Who writes versions**: a key of the agent's in one store. Where the key
+/// comes to another store (its home was started over, or was given another
+/// database) it is another writer: it has read nothing of what it wrote before.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Writer {
+    pub(crate) key: Key,
+    pub(crate) store: StoreMark,
+}
+
+/// **Where the agent's records began**, as far as who says it knew: the store of
+/// the agent's first key that wrote the first of them, and when that was, POSIX
+/// ms. Of two that are said the earlier is it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Origin {
+    pub(crate) since_ms: u64,
+    pub(crate) store: StoreMark,
+}
+
+impl Origin {
+    pub(crate) fn value(&self) -> Value {
+        Value::Array(vec![Value::Uint(self.since_ms), self.store.value()])
+    }
+
+    pub(crate) fn of_value(v: &Value) -> Option<Self> {
+        let [since, store] = v.as_array()? else {
+            return None;
+        };
+        Some(Self {
+            since_ms: since.as_u64()?,
+            store: StoreMark::of_value(store)?,
+        })
+    }
+}
+
+/// An [`Origin`], and since when this node knows it, by its own clock (µs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Heard {
+    pub(crate) origin: Origin,
+    pub(crate) at_us: i64,
+}
+
+/// **How far a place had read what each writer wrote of a record** (a version
+/// vector): of each the number of its last version there. The numbers of one
+/// writer only go up.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Seen(BTreeMap<Key, u64>);
+pub(crate) struct Seen(BTreeMap<Writer, u64>);
 
 impl Seen {
-    /// The number of the last version of `key`'s; 0 for none.
-    pub(crate) fn of(&self, key: &Key) -> u64 {
-        self.0.get(key).copied().unwrap_or(0)
+    /// The number of the last version of `writer`'s; 0 for none.
+    pub(crate) fn of(&self, writer: &Writer) -> u64 {
+        self.0.get(writer).copied().unwrap_or(0)
     }
 
     /// What `other` had read is read too.
     pub(crate) fn join(&mut self, other: &Self) {
-        for (key, n) in &other.0 {
-            let mine = self.0.entry(key.clone()).or_default();
+        for (writer, n) in &other.0 {
+            let mine = self.0.entry(writer.clone()).or_default();
             *mine = (*mine).max(*n);
         }
     }
 
-    /// The next version of `key`'s, written at `now_ms`, is counted in. Its
-    /// number is that time where the key's clock has not gone back: a place
-    /// that lost what it had numbers on from there.
-    pub(crate) fn count_in(&mut self, key: &Key, now_ms: u64) {
-        let last = self.0.entry(key.clone()).or_default();
+    /// The next version of `writer`'s, written at `now_ms`, is counted in. Its
+    /// number is that time where the clock has not gone back: a place that was
+    /// brought back from a copy of its store numbers on from there.
+    pub(crate) fn count_in(&mut self, writer: &Writer, now_ms: u64) {
+        let last = self.0.entry(writer.clone()).or_default();
         *last = last.saturating_add(1).max(now_ms);
     }
 
@@ -49,18 +116,29 @@ impl Seen {
         self.0.values().map(|n| u128::from(*n)).sum()
     }
 
+    /// A map of keys to maps of stores to numbers.
     pub(crate) fn value(&self) -> Value {
-        let entry = |(k, n): (&Key, &u64)| (Value::Text(k.clone()), Value::Uint(*n));
-        sorted_map(self.0.iter().map(entry).collect())
+        let mut of_keys: BTreeMap<&Key, Vec<(Value, Value)>> = BTreeMap::new();
+        for (w, n) in &self.0 {
+            let numbers = of_keys.entry(&w.key).or_default();
+            numbers.push((w.store.value(), Value::Uint(*n)));
+        }
+        let entry = |(k, numbers): (&Key, _)| (Value::Text(k.clone()), sorted_map(numbers));
+        sorted_map(of_keys.into_iter().map(entry).collect())
     }
 
     pub(crate) fn of_value(v: &Value) -> Option<Self> {
-        let entry = |(k, n): &(Value, Value)| Some((k.as_text()?.to_owned(), n.as_u64()?));
-        v.as_map()?
-            .iter()
-            .map(entry)
-            .collect::<Option<_>>()
-            .map(Self)
+        let mut seen = BTreeMap::new();
+        for (key, numbers) in v.as_map()? {
+            for (store, n) in numbers.as_map()? {
+                let writer = Writer {
+                    key: key.as_text()?.to_owned(),
+                    store: StoreMark::of_value(store)?,
+                };
+                seen.insert(writer, n.as_u64()?);
+            }
+        }
+        Some(Self(seen))
     }
 }
 
@@ -73,25 +151,28 @@ pub(crate) struct Note {
     pub(crate) name_key: NameKey,
     /// The record's name; `None` for a version that says the agent forgot it.
     pub(crate) name: Option<String>,
-    /// The key that signed it.
-    pub(crate) signer: Key,
+    /// Who wrote it.
+    pub(crate) by: Writer,
     /// How far its writer had read the record, this version counted in.
     pub(crate) seen: Seen,
+    /// Where the agent's records began, as far as its writer knew.
+    pub(crate) origin: Option<Origin>,
 }
 
 impl Note {
-    /// Its number among those of its key.
+    /// Its number among those of its writer.
     pub(crate) fn number(&self) -> u64 {
-        self.seen.of(&self.signer)
+        self.seen.of(&self.by)
     }
 
-    /// Whether whoever wrote this version had read `other`. A key had read all
-    /// it wrote before; of two versions of one key and one number (a key in
-    /// two places) one had read the other in every place.
+    /// Whether whoever wrote this version had read `other`. A writer had read
+    /// all it wrote before; of two versions of one writer and one number (a
+    /// home that was copied, and runs twice) one had read the other in every
+    /// place.
     pub(crate) fn had_read(&self, other: &Self) -> bool {
-        let read = self.seen.of(&other.signer);
-        let same_key = self.signer == other.signer;
-        read > other.number() || (read == other.number() && (!same_key || self.row > other.row))
+        let read = self.seen.of(&other.by);
+        let same = self.by == other.by;
+        read > other.number() || (read == other.number() && (!same || self.row > other.row))
     }
 }
 
@@ -123,15 +204,15 @@ pub(crate) trait AgentRecordNotes: Send + Sync {
     /// `address` is known.
     async fn agent_record_gone(&self, row: &RowId, address: Option<&[u8; 32]>)
         -> Result<(), Error>;
-    /// The versions whose key this node has not seen given to every key of the
-    /// set it goes by: `own` for those `signer` signed, `others` for the rest.
-    /// At most `limit`.
+    /// Who wrote the versions noted here.
+    async fn agent_record_writers(&self, agent: &str) -> Result<Vec<Writer>, Error>;
+    /// The versions by `writer` whose key this node has not seen given to every
+    /// key of `set`. At most `limit`.
     async fn agent_records_to_grant(
         &self,
         agent: &str,
-        signer: &str,
-        own: &[u8; 32],
-        others: &[u8; 32],
+        writer: &Writer,
+        set: &[u8; 32],
         limit: u32,
     ) -> Result<Vec<Note>, Error>;
     /// The key of `row` has been given to every key of `set`.
@@ -145,6 +226,10 @@ pub(crate) trait AgentRecordNotes: Send + Sync {
         key: &NameKey,
         view: Option<&View>,
     ) -> Result<(), Error>;
+    /// Where the agent's records began, as far as this node knows.
+    async fn agent_record_origin(&self, agent: &str) -> Result<Option<Heard>, Error>;
+    /// This node knows that they began there.
+    async fn set_agent_record_origin(&self, agent: &str, heard: &Heard) -> Result<(), Error>;
     /// Where the reading of this node's statements goes on.
     async fn agent_record_feed(&self, agent: &str) -> Result<Option<StatementCursor>, Error>;
     /// The reading has come this far.
@@ -155,19 +240,68 @@ fn id32(bytes: &[u8], what: &str) -> Result<[u8; 32], Error> {
     <[u8; 32]>::try_from(bytes).map_err(|_| Error::Backend(format!("{what}: not 32 bytes")))
 }
 
-/// A note as the tables hold it.
-type Parts = (Vec<u8>, Vec<u8>, Option<String>, String, Vec<u8>);
+/// A value as its column holds it.
+fn read_as<T>(bytes: &[u8], of: fn(&Value) -> Option<T>, what: &str) -> Result<T, Error> {
+    let read = cde::decode(bytes).ok().as_ref().and_then(of);
+    read.ok_or_else(|| Error::Backend(format!("{what}: not what is kept there")))
+}
 
-fn note_of((row, name_key, name, signer, seen): Parts) -> Result<Note, Error> {
-    let seen = cde::decode(&seen).ok().as_ref().and_then(Seen::of_value);
-    Ok(Note {
-        row: RowId(id32(&row, "local_agent_records.row_id")?),
-        name_key: id32(&name_key, "local_agent_records.name_key")?,
-        name,
-        signer,
-        seen: seen.ok_or_else(|| {
-            Error::Backend("local_agent_records.seen: not a map of keys to numbers".into())
-        })?,
+/// Who wrote a version, as the tables hold it: the key, and the store's mark.
+type WriterParts = (String, Vec<u8>);
+
+fn writer_of((key, store): WriterParts) -> Result<Writer, Error> {
+    let store = <[u8; 8]>::try_from(store)
+        .map_err(|_| Error::Backend("local_agent_records.store: not 8 bytes".into()))?;
+    Ok(Writer {
+        key,
+        store: StoreMark(store),
+    })
+}
+
+/// The columns of a note, in the order of [`Parts`].
+macro_rules! notes_in {
+    ($table:literal, $where:literal) => {
+        concat!(
+            "SELECT row_id, name_key, name, signer, store, seen, origin FROM ",
+            $table,
+            " WHERE ",
+            $where
+        )
+    };
+}
+
+/// A note as the tables hold it.
+struct Parts {
+    row: Vec<u8>,
+    name_key: Vec<u8>,
+    name: Option<String>,
+    by: WriterParts,
+    seen: Vec<u8>,
+    origin: Option<Vec<u8>>,
+}
+
+impl Parts {
+    fn note(self) -> Result<Note, Error> {
+        let origin = |o: Vec<u8>| read_as(&o, Origin::of_value, "local_agent_records.origin");
+        Ok(Note {
+            row: RowId(id32(&self.row, "local_agent_records.row_id")?),
+            name_key: id32(&self.name_key, "local_agent_records.name_key")?,
+            name: self.name,
+            by: writer_of(self.by)?,
+            seen: read_as(&self.seen, Seen::of_value, "local_agent_records.seen")?,
+            origin: self.origin.map(origin).transpose()?,
+        })
+    }
+}
+
+fn heard_of((origin, at_us): (Vec<u8>, i64)) -> Result<Heard, Error> {
+    Ok(Heard {
+        origin: read_as(
+            &origin,
+            Origin::of_value,
+            "local_agent_record_origins.origin",
+        )?,
+        at_us,
     })
 }
 
@@ -212,12 +346,23 @@ mod sqlite {
                 .read(move |c| {
                     c.prepare_cached(sql)?
                         .query_map(p, |r| {
-                            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                            Ok(Parts {
+                                row: r.get(0)?,
+                                name_key: r.get(1)?,
+                                name: r.get(2)?,
+                                by: (r.get(3)?, r.get(4)?),
+                                seen: r.get(5)?,
+                                origin: r.get(6)?,
+                            })
                         })?
                         .collect()
                 })
                 .await;
-            found.map_err(failed)?.into_iter().map(note_of).collect()
+            found
+                .map_err(failed)?
+                .into_iter()
+                .map(Parts::note)
+                .collect()
         }
 
         /// One statement that writes.
@@ -238,25 +383,26 @@ mod sqlite {
 
         async fn agent_record_note(&self, agent: &str, note: &Note) -> Result<(), Error> {
             let n = note.clone();
-            let seen = cde::encode(&n.seen.value());
             self.note_down(
-                "INSERT INTO local_agent_records (row_id, agent, name_key, name, signer, seen) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(row_id) DO NOTHING",
+                "INSERT INTO local_agent_records \
+                 (row_id, agent, name_key, name, signer, store, seen, origin) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT(row_id) DO NOTHING",
                 (
                     n.row.0,
                     agent.to_owned(),
                     n.name_key,
                     n.name,
-                    n.signer,
-                    seen,
+                    n.by.key,
+                    n.by.store.0,
+                    cde::encode(&n.seen.value()),
+                    n.origin.map(|o| cde::encode(&o.value())),
                 ),
             )
             .await
         }
 
         async fn agent_record_noted(&self, row: &RowId) -> Result<Option<Note>, Error> {
-            let sql = "SELECT row_id, name_key, name, signer, seen FROM local_agent_records \
-                       WHERE row_id = ?1";
+            let sql = notes_in!("local_agent_records", "row_id = ?1");
             Ok(self.notes_of(sql, (row.0,)).await?.pop())
         }
 
@@ -265,14 +411,15 @@ mod sqlite {
             agent: &str,
             key: &NameKey,
         ) -> Result<Vec<Note>, Error> {
-            let sql = "SELECT row_id, name_key, name, signer, seen FROM local_agent_records \
-                       WHERE agent = ?1 AND name_key = ?2 ORDER BY row_id";
+            let sql = notes_in!(
+                "local_agent_records",
+                "agent = ?1 AND name_key = ?2 ORDER BY row_id"
+            );
             self.notes_of(sql, (agent.to_owned(), *key)).await
         }
 
         async fn agent_records_noted(&self, agent: &str) -> Result<Vec<Note>, Error> {
-            let sql = "SELECT row_id, name_key, name, signer, seen FROM local_agent_records \
-                       WHERE agent = ?1 ORDER BY row_id";
+            let sql = notes_in!("local_agent_records", "agent = ?1 ORDER BY row_id");
             self.notes_of(sql, (agent.to_owned(),)).await
         }
 
@@ -298,19 +445,35 @@ mod sqlite {
             .map_err(failed)
         }
 
+        async fn agent_record_writers(&self, agent: &str) -> Result<Vec<Writer>, Error> {
+            let agent = agent.to_owned();
+            let found: Result<Vec<WriterParts>, rusqlite::Error> = self
+                .read(move |c| {
+                    c.prepare_cached(
+                        "SELECT DISTINCT signer, store FROM local_agent_records \
+                         WHERE agent = ?1 ORDER BY signer, store",
+                    )?
+                    .query_map(params![agent], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+                })
+                .await;
+            found.map_err(failed)?.into_iter().map(writer_of).collect()
+        }
+
         async fn agent_records_to_grant(
             &self,
             agent: &str,
-            signer: &str,
-            own: &[u8; 32],
-            others: &[u8; 32],
+            writer: &Writer,
+            set: &[u8; 32],
             limit: u32,
         ) -> Result<Vec<Note>, Error> {
-            let sql = "SELECT row_id, name_key, name, signer, seen FROM local_agent_records \
-                       WHERE agent = ?1 \
-                       AND granted_to IS NOT (CASE WHEN signer = ?2 THEN ?3 ELSE ?4 END) \
-                       ORDER BY row_id LIMIT ?5";
-            let p = (agent.to_owned(), signer.to_owned(), *own, *others, limit);
+            let sql = notes_in!(
+                "local_agent_records",
+                "agent = ?1 AND signer = ?2 AND store = ?3 AND granted_to IS NOT ?4 \
+                 ORDER BY row_id LIMIT ?5"
+            );
+            let by = writer.clone();
+            let p = (agent.to_owned(), by.key, by.store.0, *set, limit);
             self.notes_of(sql, p).await
         }
 
@@ -372,6 +535,36 @@ mod sqlite {
             }
         }
 
+        async fn agent_record_origin(&self, agent: &str) -> Result<Option<Heard>, Error> {
+            let agent = agent.to_owned();
+            self.read(move |c| {
+                c.query_row(
+                    "SELECT origin, heard_us FROM local_agent_record_origins WHERE agent = ?1",
+                    params![agent],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+            })
+            .await
+            .map_err(failed)?
+            .map(heard_of)
+            .transpose()
+        }
+
+        async fn set_agent_record_origin(&self, agent: &str, heard: &Heard) -> Result<(), Error> {
+            self.note_down(
+                "INSERT INTO local_agent_record_origins (agent, origin, heard_us) \
+                 VALUES (?1, ?2, ?3) ON CONFLICT(agent) DO UPDATE SET \
+                 origin = excluded.origin, heard_us = excluded.heard_us",
+                (
+                    agent.to_owned(),
+                    cde::encode(&heard.origin.value()),
+                    heard.at_us,
+                ),
+            )
+            .await
+        }
+
         async fn agent_record_feed(&self, agent: &str) -> Result<Option<StatementCursor>, Error> {
             let agent = agent.to_owned();
             self.read(move |c| {
@@ -429,18 +622,19 @@ mod postgres {
 
         /// The notes `sql` answers.
         async fn notes_of(&self, sql: &str, p: Params<'_>) -> Result<Vec<Note>, Error> {
-            self.note_rows(sql, p)
-                .await?
-                .iter()
-                .map(|r| {
-                    note_of((
-                        r.try_get(0).map_err(failed)?,
-                        r.try_get(1).map_err(failed)?,
-                        r.try_get(2).map_err(failed)?,
-                        r.try_get(3).map_err(failed)?,
-                        r.try_get(4).map_err(failed)?,
-                    ))
+            let parts = |r: &Row| {
+                Ok(Parts {
+                    row: r.try_get(0)?,
+                    name_key: r.try_get(1)?,
+                    name: r.try_get(2)?,
+                    by: (r.try_get(3)?, r.try_get(4)?),
+                    seen: r.try_get(5)?,
+                    origin: r.try_get(6)?,
                 })
+            };
+            let rows = self.note_rows(sql, p).await?;
+            rows.iter()
+                .map(|r| parts(r).map_err(failed)?.note())
                 .collect()
         }
 
@@ -459,24 +653,24 @@ mod postgres {
         async fn agent_record_note(&self, agent: &str, note: &Note) -> Result<(), Error> {
             self.note_down(
                 "INSERT INTO cirislens.local_agent_records \
-                 (row_id, agent, name_key, name, signer, seen) \
-                 VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (row_id) DO NOTHING",
+                 (row_id, agent, name_key, name, signer, store, seen, origin) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (row_id) DO NOTHING",
                 &[
                     &note.row.0.to_vec(),
                     &agent,
                     &note.name_key.to_vec(),
                     &note.name,
-                    &note.signer,
+                    &note.by.key,
+                    &note.by.store.0.to_vec(),
                     &cde::encode(&note.seen.value()),
+                    &note.origin.map(|o| cde::encode(&o.value())),
                 ],
             )
             .await
         }
 
         async fn agent_record_noted(&self, row: &RowId) -> Result<Option<Note>, Error> {
-            let sql =
-                "SELECT row_id, name_key, name, signer, seen FROM cirislens.local_agent_records \
-                       WHERE row_id = $1";
+            let sql = notes_in!("cirislens.local_agent_records", "row_id = $1");
             Ok(self.notes_of(sql, &[&row.0.to_vec()]).await?.pop())
         }
 
@@ -485,16 +679,18 @@ mod postgres {
             agent: &str,
             key: &NameKey,
         ) -> Result<Vec<Note>, Error> {
-            let sql =
-                "SELECT row_id, name_key, name, signer, seen FROM cirislens.local_agent_records \
-                       WHERE agent = $1 AND name_key = $2 ORDER BY row_id";
+            let sql = notes_in!(
+                "cirislens.local_agent_records",
+                "agent = $1 AND name_key = $2 ORDER BY row_id"
+            );
             self.notes_of(sql, &[&agent, &key.to_vec()]).await
         }
 
         async fn agent_records_noted(&self, agent: &str) -> Result<Vec<Note>, Error> {
-            let sql =
-                "SELECT row_id, name_key, name, signer, seen FROM cirislens.local_agent_records \
-                       WHERE agent = $1 ORDER BY row_id";
+            let sql = notes_in!(
+                "cirislens.local_agent_records",
+                "agent = $1 ORDER BY row_id"
+            );
             self.notes_of(sql, &[&agent]).await
         }
 
@@ -516,21 +712,29 @@ mod postgres {
             .await
         }
 
+        async fn agent_record_writers(&self, agent: &str) -> Result<Vec<Writer>, Error> {
+            let sql = "SELECT DISTINCT signer, store FROM cirislens.local_agent_records \
+                       WHERE agent = $1 ORDER BY signer, store";
+            let rows = self.note_rows(sql, &[&agent]).await?;
+            rows.iter()
+                .map(|r| writer_of((r.try_get(0).map_err(failed)?, r.try_get(1).map_err(failed)?)))
+                .collect()
+        }
+
         async fn agent_records_to_grant(
             &self,
             agent: &str,
-            signer: &str,
-            own: &[u8; 32],
-            others: &[u8; 32],
+            writer: &Writer,
+            set: &[u8; 32],
             limit: u32,
         ) -> Result<Vec<Note>, Error> {
-            let sql =
-                "SELECT row_id, name_key, name, signer, seen FROM cirislens.local_agent_records \
-                       WHERE agent = $1 AND granted_to IS DISTINCT FROM \
-                       (CASE WHEN signer = $2 THEN $3::bytea ELSE $4::bytea END) \
-                       ORDER BY row_id LIMIT $5";
-            let (own, others, limit) = (own.to_vec(), others.to_vec(), i64::from(limit));
-            self.notes_of(sql, &[&agent, &signer, &own, &others, &limit])
+            let sql = notes_in!(
+                "cirislens.local_agent_records",
+                "agent = $1 AND signer = $2 AND store = $3 AND granted_to IS DISTINCT FROM $4 \
+                 ORDER BY row_id LIMIT $5"
+            );
+            let (store, set, limit) = (writer.store.0.to_vec(), set.to_vec(), i64::from(limit));
+            self.notes_of(sql, &[&agent, &writer.key, &store, &set, &limit])
                 .await
         }
 
@@ -583,6 +787,25 @@ mod postgres {
             }
         }
 
+        async fn agent_record_origin(&self, agent: &str) -> Result<Option<Heard>, Error> {
+            let sql = "SELECT origin, heard_us FROM cirislens.local_agent_record_origins \
+                       WHERE agent = $1";
+            let rows = self.note_rows(sql, &[&agent]).await?;
+            rows.first()
+                .map(|r| heard_of((r.try_get(0).map_err(failed)?, r.try_get(1).map_err(failed)?)))
+                .transpose()
+        }
+
+        async fn set_agent_record_origin(&self, agent: &str, heard: &Heard) -> Result<(), Error> {
+            self.note_down(
+                "INSERT INTO cirislens.local_agent_record_origins (agent, origin, heard_us) \
+                 VALUES ($1, $2, $3) ON CONFLICT (agent) DO UPDATE SET \
+                 origin = excluded.origin, heard_us = excluded.heard_us",
+                &[&agent, &cde::encode(&heard.origin.value()), &heard.at_us],
+            )
+            .await
+        }
+
         async fn agent_record_feed(&self, agent: &str) -> Result<Option<StatementCursor>, Error> {
             let sql = "SELECT admitted_us, statement_id FROM cirislens.local_agent_record_feed \
                        WHERE agent = $1";
@@ -613,14 +836,23 @@ mod postgres {
 mod tests {
     use super::*;
 
-    fn note(row: u8, signer: &str, seen: &[(&str, u64)]) -> Note {
-        let seen = seen.iter().map(|(k, n)| ((*k).to_owned(), *n));
+    /// The writer `name` says: its key, and after a `/` the number of its store.
+    fn writer(name: &str) -> Writer {
+        let (key, store) = name.split_once('/').unwrap_or((name, "0"));
+        Writer {
+            key: key.to_owned(),
+            store: StoreMark([store.parse().expect("a number"); 8]),
+        }
+    }
+
+    fn note(row: u8, by: &str, seen: &[(&str, u64)]) -> Note {
         Note {
             row: RowId([row; 32]),
             name_key: [0; 32],
             name: None,
-            signer: signer.into(),
-            seen: Seen(seen.collect()),
+            by: writer(by),
+            seen: Seen(seen.iter().map(|(w, n)| (writer(w), *n)).collect()),
+            origin: None,
         }
     }
 
@@ -645,7 +877,18 @@ mod tests {
         assert!(!next.had_read(&over_first) && !over_first.had_read(&next));
     }
 
-    /// A key in two places that wrote one number twice: every place takes the
+    /// A key that comes to an empty store has read nothing of what it wrote,
+    /// however much later its numbers are.
+    #[test]
+    fn a_key_in_another_store_is_another_writer() {
+        let before = note(1, "a", &[("a", 10)]);
+        let again = note(2, "a/1", &[("a/1", 500)]);
+        assert!(!again.had_read(&before) && !before.had_read(&again));
+        let over_both = note(3, "a/1", &[("a", 10), ("a/1", 501)]);
+        assert!(over_both.had_read(&before) && over_both.had_read(&again));
+    }
+
+    /// A home in two places that wrote one number twice: every place takes the
     /// same of the two for the later one.
     #[test]
     fn one_number_twice_is_put_in_order() {
@@ -655,17 +898,45 @@ mod tests {
 
     #[test]
     fn numbers_go_up_whatever_the_clock_does() {
-        let (a, mut seen) = ("a".to_owned(), Seen::default());
+        let (a, b, mut seen) = (writer("a"), writer("b"), Seen::default());
         let mut last = 0;
         for now in [100, 100, 40, 200] {
             seen.count_in(&a, now);
             assert!(seen.of(&a) > last && seen.of(&a) >= now);
             last = seen.of(&a);
         }
-        assert_eq!(seen.of(&"b".to_owned()), 0);
-        let mut both = note(1, "b", &[("a", 7), ("b", 9)]).seen;
+        assert_eq!(seen.of(&b), 0);
+        let mut both = note(1, "b", &[("a", 7), ("a/1", 8), ("b", 9)]).seen;
         both.join(&seen);
-        assert_eq!((both.of(&a), both.of(&"b".to_owned())), (last, 9));
+        let numbers = [&a, &writer("a/1"), &b].map(|w| both.of(w));
+        assert_eq!(numbers, [last, 8, 9]);
         assert_eq!(Seen::of_value(&both.value()), Some(both));
+    }
+
+    #[test]
+    fn the_earlier_origin_is_the_agents() {
+        let origin = |since_ms, store: &str| Origin {
+            since_ms,
+            store: writer(store).store,
+        };
+        assert!(origin(5, "a/9") < origin(6, "a/1"));
+        assert!(origin(5, "a/1") < origin(5, "a/9"));
+        let it = origin(5, "a/1");
+        assert_eq!(Origin::of_value(&it.value()), Some(it));
+        for no in [
+            Value::Uint(5),
+            Value::Array(vec![Value::Uint(5)]),
+            Value::Array(vec![Value::Uint(5), Value::Bytes(vec![1; 7])]),
+        ] {
+            assert_eq!(Origin::of_value(&no), None, "{no:?}");
+        }
+    }
+
+    #[test]
+    fn a_store_is_known_by_its_content_keys() {
+        let it = StoreMark::of("x", "m");
+        assert_eq!(it, StoreMark::of("x", "m"));
+        assert_ne!(it, StoreMark::of("y", "m"));
+        assert_ne!(it, StoreMark::of("x", "n"));
     }
 }

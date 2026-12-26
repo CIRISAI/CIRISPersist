@@ -900,30 +900,106 @@ async fn what_an_end_took_is_back_when_the_end_falls(on: On<'_>) {
     assert_eq!(says(one, "user/1").await, Some(json!({"n": 1})));
 }
 
-/// A place that has lost its store starts again with its key. What it writes
-/// before it has heard of what it wrote then is still the later version.
-async fn a_place_that_lost_its_store_goes_on(on: On<'_>) {
+/// A home of the agent's starts again with its key and an empty store: it was
+/// started over, or was given another database. It sets itself up as new before
+/// it hears of the agent. None of that stands against what the agent says: not
+/// in the other place, which is the first to hear of it, and not in its own.
+/// What the agent has nothing of is added. It reads again what it wrote before,
+/// and goes on as a place like any other.
+///
+/// What is changed in it before it hears of the agent stands where it is a
+/// further place, which knows that it is one; the home with the agent's own
+/// first key takes itself for a new agent.
+async fn a_home_starts_again(on: On<'_>, first: bool) {
     let t = Two::new(on).await;
-    let (one, w) = (t.one(), &t.w);
-    for n in 0..3 {
-        put(t.two(), "user/1", json!({ "n": n })).await;
-    }
+    let w = &t.w;
+    let (gone, stays) = if first {
+        (t.one(), t.two())
+    } else {
+        (t.two(), t.one())
+    };
+    put(t.one(), "channel/1", json!({"name": "garden"})).await;
     t.meet().await;
-    let again = typed_person(0x17, M, "agent").await;
-    assert_eq!(again.pen.iss, w.a2.pen.iss);
-    t.knows_the_nodes(&again).await;
-    hold(&again.engine, std::slice::from_ref(&w.a.record)).await;
-    hold(&again.engine, &w.agent_bound().await).await;
-    t.states_at(&again.engine, &again, scene_clock::now_ms())
-        .await;
-    put(&again.engine, "user/1", json!({"n": 9})).await;
+    let datum = json!({"name": "Datum", "purpose": "to moderate", "learned": 7});
+    put(gone, "agent/identity", datum).await;
+    put(gone, "config:limit", json!({"value": 10})).await;
+    put(gone, "config:tone", json!({"value": "warm"})).await;
+    put(gone, "user/1", json!({"name": "Ada"})).await;
+    t.meet().await;
+    put(stays, "config:limit", json!({"value": 12})).await;
+    t.meet().await;
 
-    let mut wire = Wire::default();
-    bring_together(&mut wire, (one, &w.n1), (&again.engine, &w.n2)).await;
-    for e in [one, &again.engine] {
-        assert_eq!(says(e, "user/1").await, Some(json!({"n": 9})));
-        assert_eq!(versions(e, "user/1").await.heads.len(), 1);
+    let (seed, node, other) = if first {
+        (0x16, &w.n1, &w.n2)
+    } else {
+        (0x17, &w.n2, &w.n1)
+    };
+    let again = typed_person(seed, M, "agent").await;
+    let e = &again.engine;
+    t.knows_the_nodes(&again).await;
+    let unowned = put_any(e, "user/1", json!({"name": "nobody"})).await;
+    assert_eq!(unowned.reason, Some("agent_without_owner"));
+    hold(e, std::slice::from_ref(&w.a.record)).await;
+    hold(e, &w.agent_bound().await).await;
+    t.states_at(e, &again, scene_clock::now_ms()).await;
+    let new = json!({"name": "New", "purpose": "to be set", "made_by": "setup"});
+    put(e, "agent/identity", new).await;
+    put(e, "config:limit", json!({"value": 3})).await;
+    for tone in ["plain", "loud"] {
+        put(e, "config:tone", json!({ "value": tone })).await;
     }
+    put(e, "channel/2", json!({"name": "home"})).await;
+
+    let is_the_agent = async |at: &Engine| {
+        let datum = json!({
+            "name": "Datum", "purpose": "to moderate", "learned": 7, "made_by": "setup",
+        });
+        assert_eq!(says(at, "agent/identity").await, Some(datum));
+        assert_eq!(says(at, "config:limit").await, Some(json!({"value": 12})));
+        let tone = if first { "warm" } else { "loud" };
+        assert_eq!(
+            says(at, "config:tone").await,
+            Some(json!({ "value": tone }))
+        );
+        assert_eq!(says(at, "channel/2").await, Some(json!({"name": "home"})));
+    };
+    let mut wire = Wire::default();
+    let here = Place { store: e, node };
+    let there = Place {
+        store: stays,
+        node: other,
+    };
+    wire.meet(here, there).await;
+    // Now it knows whom to give the keys of what it wrote.
+    sync(e).await;
+    wire.meet(here, there).await;
+    sync(stays).await;
+    is_the_agent(stays).await;
+    bring_together(&mut wire, (e, node), (stays, other)).await;
+    for at in [e, stays] {
+        is_the_agent(at).await;
+        assert_eq!(sync_all(at).await.sealed, 0);
+    }
+    // It puts again only now what it had before anybody owned the agent there.
+    let as_it_is = says(e, "user/1").await.expect("the node");
+    put(e, "user/1", as_it_is).await;
+
+    put(e, "config:limit", json!({"value": 20})).await;
+    bring_together(&mut wire, (e, node), (stays, other)).await;
+    for at in [e, stays] {
+        assert_eq!(says(at, "config:limit").await, Some(json!({"value": 20})));
+        assert_eq!(versions(at, "config:limit").await.heads.len(), 1);
+        assert_eq!(says(at, "user/1").await, Some(json!({"name": "Ada"})));
+        assert_eq!(sync_all(at).await.unrecorded, 0);
+    }
+}
+
+async fn the_first_home_starts_again(on: On<'_>) {
+    a_home_starts_again(on, true).await;
+}
+
+async fn a_further_home_starts_again(on: On<'_>) {
+    a_home_starts_again(on, false).await;
 }
 
 /// Each story in memory, and those that ask most of the store on PostgreSQL
@@ -978,7 +1054,8 @@ stories! {
     what_the_owner_takes_away_goes_from_both
     what_was_forgotten_elsewhere_is_not_put_again
     what_an_end_took_is_back_when_the_end_falls
-    a_place_that_lost_its_store_goes_on
+    the_first_home_starts_again
+    a_further_home_starts_again
     ;
     on_postgres:
     edits_made_apart_come_together
@@ -992,6 +1069,7 @@ stories! {
     a_place_that_was_an_agent_of_its_own_joins
     a_record_of_the_hosts_own
     what_the_owner_takes_away_goes_from_both
+    the_first_home_starts_again
 }
 
 /// Run a story on two databases of its own.
