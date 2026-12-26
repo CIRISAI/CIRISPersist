@@ -25,11 +25,19 @@ pub struct RefusedFacts {
     commits: Vec<[u8; 32]>,
     /// The name of the roster the row is on.
     roster: Option<Obj<Id, Key>>,
+    /// The room the row is in, as its founding row; where that is not held,
+    /// the bytes of the group id, a row nobody holds: the reading waits on it.
+    room: Option<Obj<Id, Key>>,
 }
 
-/// [`RefusedFacts`] of `row`, whose seat facts are `seat`.
+/// [`RefusedFacts`] of `row`, whose seat facts are `seat`. `founding` gives a
+/// group id's founding row, where it is held.
 #[must_use]
-pub(super) fn facts(row: &PRow, seat: &SeatFacts) -> RefusedFacts {
+pub(super) fn facts(
+    row: &PRow,
+    seat: &SeatFacts,
+    founding: &dyn Fn(&Id) -> Option<Id>,
+) -> RefusedFacts {
     let Some(p) = row.payload.as_ref() else {
         return RefusedFacts::default();
     };
@@ -71,7 +79,12 @@ pub(super) fn facts(row: &PRow, seat: &SeatFacts) -> RefusedFacts {
             .and_then(|g| group_id_bytes(&g))
             .map(Obj::Row),
     };
+    let room = match &roster {
+        Some(Obj::Row(g)) => Some(Obj::Row(founding(g).unwrap_or(*g))),
+        _ => None,
+    };
     RefusedFacts {
+        room,
         for_key: text("for_key_id"),
         family,
         peers,
@@ -113,6 +126,9 @@ impl RefusedPeerRow for PRow {
     }
     fn commits(&self) -> &[[u8; 32]] {
         &self.seat.refused.commits
+    }
+    fn row_room(&self) -> Option<Obj<Id, Key>> {
+        self.seat.refused.room.clone()
     }
     fn roster_name(&self) -> Option<Obj<Id, Key>> {
         self.seat.refused.roster.clone()

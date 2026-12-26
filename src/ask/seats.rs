@@ -88,7 +88,7 @@
 //! - `target_seat` (G10): the `to`, scope and object of the held row a counted
 //!   `withdraws` targets, as presented.
 //! - `signer_founds_room`: the room's founding row lists the row's signer.
-//! - Never produced (left at the default): `under_offer`, `withdraw_scope`, `reader_ack_room`, `receipt_heads`,
+//! - Never produced (left at the default): `withdraw_scope`, `reader_ack_room`, `receipt_heads`,
 //!   `takedown_of`. See the report's NEEDS A RULE.
 //!
 //! # What is not answered here
@@ -151,6 +151,9 @@ mod dropped_rows;
 #[cfg(test)]
 mod fixtures;
 mod life_signs;
+// The door asks it once the host's facts and the measurements are in.
+#[allow(dead_code)]
+pub(crate) mod refused;
 // Connected to the readings with `standing` (see `decide`).
 #[allow(dead_code)]
 mod items;

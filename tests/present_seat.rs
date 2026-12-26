@@ -2340,17 +2340,6 @@ fn delegates_to_over_a_room_follows_section_8() {
     );
     assert_eq!((r.conf(), r.under()), (Some(Conf::Seat), Some(&rid(9))));
     assert_eq!(r.obj(), Some(Obj::Row(rid(1))));
-    // Under the ctx's one live seat: Seat with under() set.
-    let r = over(
-        SeatCtx {
-            resolve_group: Some(&f),
-            under_offer: Some(rid(8)),
-            ..Default::default()
-        },
-        &[],
-        GX,
-    );
-    assert_eq!((r.conf(), r.under()), (Some(Conf::Seat), Some(&rid(8))));
     // The room's founding key: Own.
     let r = over(
         SeatCtx {

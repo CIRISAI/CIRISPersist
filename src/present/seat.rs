@@ -63,6 +63,7 @@ const P_RECONSIDERATION: &str = "reconsideration:{grounds}";
 const P_CONTENT_CLASS: &str = "content_class:{class}";
 const P_MODERATION_BALLOT: &str = "ballot:moderation_action";
 const P_OBJECTION: &str = "objection:{state}";
+const P_CONFIG: &str = "config:{scope}";
 /// The cohort a self-roster vote states.
 const COHORT_SELF: &str = "self";
 
@@ -255,11 +256,6 @@ pub struct SeatCtx<'a> {
     /// Set only on a row that is `Other`; the room's own rows are untouched.
     /// Producer: the ask layer, for the `refs.target` of a gathered notice.
     pub content_room: Option<Obj<Id, Key>>,
-    /// An authored `delegates_to` over a room, with no `refs.also.under` on
-    /// the wire: the `Live.offer` of the signer's ONE live seat over the room
-    /// that may confer the scope. Producer: `seat::Seats::recs()` (KERNEL
-    /// ANSWERS section 8). With none or several such seats leave it `None`.
-    pub under_offer: Option<Id>,
     /// v63.7.0 — the duties a delegation's room declares beside the four every
     /// community has: the `policy.duties` of its record's first version alone
     /// (CC 4.5.13). Read by a delegation that names the seat it stands under: a
@@ -624,7 +620,13 @@ fn counted(row: &PRow) -> bool {
 /// without exactly one owner statement). `row.seat` is left as it was.
 pub fn derive(row: &mut PRow, ctx: &SeatCtx<'_>) -> Result<(), SeatPresentError> {
     let mut facts = facts_of(row, ctx)?;
-    facts.refused = Box::new(super::refused::facts(row, &facts));
+    // Kernel 0.12 (`refused_peer`): the node a configuration row is about is
+    // its `sub`; the row states no `subject_key_ids`.
+    if is_family(row, P_CONFIG) && facts.subjects.is_empty() {
+        facts.subjects = vec![row.sub.clone()];
+    }
+    let founding = |g: &Id| ctx.resolve_group.and_then(|f| f(g));
+    facts.refused = Box::new(super::refused::facts(row, &facts, &founding));
     row.seat = facts;
     Ok(())
 }
@@ -1300,8 +1302,8 @@ fn delegates(
     };
     f.obj = group_obj(row, ctx, &room);
     // CC 4.5.5: a duty delegated under a seat the row itself names is a
-    // deputy's edge and seats nobody; a conferral of the seat names none. Read
-    // before `under_offer` below, which says the same of a row that names none.
+    // deputy's edge and seats nobody; a conferral of the seat names none.
+    // `under` is what the wire states and nothing else: the Kernel reads it so.
     let deputy = f.under.is_some()
         && f.scope.as_deref().is_some_and(|s| {
             // The crate's own reading of a duty: the scope's first segment.
@@ -1310,9 +1312,6 @@ fn delegates(
                 || crate::ask::in_force::DUTY_SCOPES.contains(&duty)
                 || ctx.room_duties.iter().any(|d| d == duty)
         });
-    if f.under.is_none() {
-        f.under = ctx.under_offer;
-    }
     let conf = if f.obj.is_none() || deputy {
         None
     } else if ctx.signer_founds_room {
