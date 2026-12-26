@@ -24,7 +24,9 @@ const HOUR_MS: i64 = 60 * MINUTE_MS;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn as_time_goes_by() {
-    a_new_place_is_new_for_a_while(&Two::new(SQLITE).await).await;
+    let t = Two::new(SQLITE).await;
+    a_new_place_is_new_for_a_while(&t).await;
+    a_place_that_is_added_again_is_as_new(&t).await;
     the_host_hears_of_new_rows(&Two::new(SQLITE).await).await;
     let t = Two::new(SQLITE).await;
     a_place_that_is_gone_is_stood_in_for(&t).await;
@@ -52,6 +54,27 @@ fn a_new_place_is_new_for_a_while(t: &Two) -> Step<'_, ()> {
                 assert_eq!(says(e, id).await, Some(json!({ "value": stands })));
             }
             scene_clock::later(16 * MINUTE_MS);
+        }
+    })
+}
+
+/// So does a place that was taken out and is added again, however long ago it
+/// first heard of them.
+fn a_place_that_is_added_again_is_as_new(t: &Two) -> Step<'_, ()> {
+    Box::pin(async move {
+        let (one, two) = (t.one(), t.two());
+        t.ends_second(None).await;
+        t.meet().await;
+        put(one, "config:meanwhile", json!({"value": 1})).await;
+        t.adds_second(scene_clock::now_ms()).await;
+        t.cross().await;
+        assert!(sync(two).await.sealed > 0, "it has not been given the keys");
+        assert_eq!(says(two, "config:meanwhile").await, None);
+        put(two, "config:meanwhile", json!({"value": 2})).await;
+        t.meet().await;
+        for e in [one, two] {
+            let now = says(e, "config:meanwhile").await;
+            assert_eq!(now, Some(json!({"value": 1})));
         }
     })
 }

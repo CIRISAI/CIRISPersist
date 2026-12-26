@@ -1009,10 +1009,17 @@ impl Seat {
     /// The addings that cover `now_ms` and have every eviction in their past.
     /// None once the key has ended itself.
     fn in_force(&self, now_ms: u64) -> impl Iterator<Item = &Adding> {
+        self.unbroken().filter(move |a| a.covers(now_ms))
+    }
+
+    /// The addings since the key was last taken out, those that ran out among
+    /// them: each has every eviction in its past. None once the key has ended
+    /// itself.
+    fn unbroken(&self) -> impl Iterator<Item = &Adding> {
         let ended_itself = self.ends.iter().any(|e| e.reach != Reach::Evicted);
         self.addings
             .iter()
-            .filter(move |a| !ended_itself && a.by.covers(now_ms))
+            .filter(move |_| !ended_itself)
             .filter(|a| self.ends.iter().all(|e| a.after.contains(&e.row)))
             .map(|a| &a.by)
     }
@@ -1187,6 +1194,25 @@ where
         }
     }
     Ok(found)
+}
+
+/// **The rows by which `key` is a further key of `agent` without a break**: all
+/// that add it since it was last taken out, also those that ran out since. Its
+/// place is one of the agent's from the first of them on. Empty for a key that
+/// is taken out, and for one nobody added.
+///
+/// # Errors
+/// As [`keys_of_agent`].
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn added_by<D>(dir: &D, agent: &Key, key: &Key) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match &*seat_of(dir, agent, key).await? {
+        Read::Is(seat) => Ok(seat.unbroken().map(|a| a.row).collect()),
+        Read::Not => Ok(Vec::new()),
+        Read::Waits(l) => waiting(l.clone()),
+    }
 }
 
 // -------------------------------------------------------- its content keys

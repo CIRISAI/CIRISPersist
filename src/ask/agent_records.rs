@@ -1040,10 +1040,49 @@ pub(crate) struct Hand {
     /// Where the agent's records began, as far as this node knows.
     heard: Option<Heard>,
     /// Since when this store is a place of an agent that was there before it, by
-    /// this node's own clock (µs): for a further key since it first held what
-    /// seats the key, and for the agent's first key since it heard of the
-    /// agent's records. `None` in the store where these began.
+    /// this node's own clock (µs): for a further key since it first held a row
+    /// that adds the key and that no eviction came after, and for the agent's
+    /// first key since it heard of the agent's records. `None` in the store
+    /// where these began.
     joined_us: Option<i64>,
+}
+
+/// The mark of this store.
+async fn mark_of<S: RecordStore>(store: &S) -> Result<StoreMark, Error> {
+    let kem = store.load_or_init_content_kem_identity();
+    let kem = kem.await.map_err(failed)?;
+    Ok(StoreMark::of(
+        &kem.x25519_pubkey_b64,
+        &kem.ml_kem_768_pubkey_b64,
+    ))
+}
+
+/// **Whether `agent` is at work in this store**: one of its keys lives here,
+/// which is its first or one its owner has not taken out. Not so on a device
+/// that was a place of the agent's once and is one no more.
+///
+/// # Errors
+/// A wait where it cannot be told yet; read failures.
+pub(crate) async fn is_at_work<S: RecordStore>(
+    store: &S,
+    agent: &Key,
+    now_ms: u64,
+) -> Result<bool, Error> {
+    let here = mark_of(store).await?;
+    for w in store.agent_record_writers(agent).await? {
+        if w.store != here {
+            continue;
+        }
+        let of = agent_keys::agent_of_key(store, &w.key, now_ms).await;
+        let of = of.map_err(read_failed)?.map(|(agent, _)| agent);
+        if w.key == *agent || of.as_ref() == Some(agent) {
+            return Ok(true);
+        }
+    }
+    // One that wrote nothing here yet has its content keys from here.
+    let keys = agent_keys::content_keys_of_agent(store, agent, now_ms).await;
+    let keys = keys.map_err(read_failed)?.keys;
+    Ok(keys.iter().any(|k| k.store() == here))
 }
 
 /// For how long a place that heard of the agent's records may still lack some,
@@ -1101,19 +1140,20 @@ impl Hand {
         {
             return Ok(Err(NotReady::RecordEnded));
         }
-        let kem = dir
-            .load_or_init_content_kem_identity()
-            .await
-            .map_err(failed)?;
-        let store = StoreMark::of(&kem.x25519_pubkey_b64, &kem.ml_kem_768_pubkey_b64);
+        let store = mark_of(dir).await?;
         let cites = party::seating_cites(dir, &pen).await.map_err(read_failed)?;
         let heard = dir.agent_record_origin(&pen.iss).await?;
         let began_here = heard.is_some_and(|h| h.origin.store == store);
-        let joined_us = match cites.first() {
-            _ if began_here => None,
-            Some(row) => dir.edition2_first_held_us(row).await?,
-            None => heard.map(|h| h.at_us),
-        };
+        let mut joined_us = None;
+        if !began_here && cites.is_empty() {
+            joined_us = heard.map(|h| h.at_us);
+        } else if !began_here {
+            let added = agent_keys::added_by(dir, &pen.iss, &key).await;
+            for row in added.map_err(read_failed)? {
+                let held = dir.edition2_first_held_us(&row).await?;
+                joined_us = joined_us.into_iter().chain(held).min();
+            }
+        }
         Ok(Ok(Self {
             writer: Writer { key, store },
             bindings,
@@ -1139,8 +1179,10 @@ impl Hand {
             None => Lacks::Everything,
             Some(h) if h.origin.store == self.writer.store => Lacks::Nothing,
             Some(h) => {
-                let heard_ms = u64::try_from(h.at_us / 1000).unwrap_or(0);
-                if now_ms.saturating_sub(heard_ms) < NEW_FOR_MS {
+                // One that was added again may have heard of them long ago.
+                let since_us = h.at_us.max(self.joined_us.unwrap_or(h.at_us));
+                let since_ms = u64::try_from(since_us / 1000).unwrap_or(0);
+                if now_ms.saturating_sub(since_ms) < NEW_FOR_MS {
                     Lacks::Some
                 } else {
                     Lacks::Nothing

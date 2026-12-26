@@ -32,6 +32,8 @@ What a host acts on:
   before, put every node and edge the agent keeps again. That is the move of an
   existing graph. In a place whose key was added later, nothing it wrote before
   stands against what the agent says; what the agent has nothing of is added.
+  Nor does what a place did between the end of its key and the day it was added
+  again, when it was an agent of its own.
 - **A home may start again with an empty store and its key**: after a factory
   reset, or to leave PostgreSQL. Put its nodes as ever. Once the owner has stated
   the content keys of the new store (`agent_keys::add`), it reads again what it

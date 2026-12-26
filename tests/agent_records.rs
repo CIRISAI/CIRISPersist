@@ -498,6 +498,17 @@ async fn a_new_place_does_not_make_the_agent_new(on: On<'_>) {
         assert_eq!(kept.updated_at, home);
         assert_eq!(sync_all(e).await.unrecorded, 0);
     }
+
+    // It has read what it changes now, though its clock is an hour behind.
+    let version = node(two, "config:limit").await.expect("the node").version;
+    let behind = scene_clock::now() - chrono::Duration::hours(1);
+    let edit = a_node("config:limit", json!({"value": 11}), behind);
+    let put = two.agent_graph_put_node(edit, version).await;
+    assert!(put.expect("the node is put").recorded);
+    t.meet().await;
+    for e in [one, two] {
+        assert_eq!(says(e, "config:limit").await, Some(json!({"value": 11})));
+    }
 }
 
 /// A place that was an agent of its own, with records, is made a place of the
@@ -572,6 +583,89 @@ async fn a_place_that_was_an_agent_of_its_own_joins(on: On<'_>) {
     t.meet().await;
     assert_eq!(says(one, "user/9").await, None);
     assert_eq!(says(two, "user/8").await, Some(json!({"name": "Hedy"})));
+}
+
+/// Put a node again as the graph has it.
+async fn put_as_it_is(e: &Engine, id: &str) {
+    let node = node(e, id).await.expect("the node");
+    let version = node.version;
+    let put = e.agent_graph_put_node(node, version).await;
+    assert!(put.expect("the node is put").recorded, "{id}");
+}
+
+/// A place is taken out of the agent, goes on as an agent of its own, and is
+/// added again. What it did as that agent stands against nothing the agent
+/// says, though it had read all of it: what it changed, what it forgot, and
+/// what it makes before it hears what was written while it was away. What only
+/// it has is added. A place that never left goes on as it was when its owner
+/// states its key once more.
+async fn a_place_that_left_comes_again(on: On<'_>) {
+    let t = Two::new(on).await;
+    let (one, two) = (t.one(), t.two());
+    let a2 = &t.w.a2.pen.iss;
+    let lamp = json!({"said": "bring the lamp", "by": "one"});
+    put(one, "notes/mill", lamp).await;
+    put(one, "config:limit", json!({"value": 10})).await;
+    for (id, name) in [("user/1", "Ada"), ("user/2", "Grace")] {
+        put(one, id, json!({ "name": name })).await;
+    }
+    assert!(put_edge(one, "user/1", "user/2").await.recorded);
+    t.meet().await;
+    assert_eq!(edges(two, "user/1").await, ["user/1->user/2"]);
+
+    t.ends_second(None).await;
+    t.meet().await;
+    let bound = owns(&t.w.p, &t.w.a2, BindingScope::SelfScope, BOUND).await;
+    hold(two, &bound).await;
+    assert_eq!(sync(two).await.agent.as_ref(), Some(a2));
+    for id in ["notes/mill", "config:limit", "user/1", "user/2"] {
+        put_as_it_is(two, id).await;
+    }
+    let mine = json!({"said": "I am my own", "seen": "two"});
+    put(two, "notes/mill", mine).await;
+    put(two, "config:limit", json!({"value": 3})).await;
+    put(two, "notes/oil", json!({"said": "on the shelf"})).await;
+    assert!(forget(two, "user/2").await);
+    put(one, "config:limit", json!({"value": 12})).await;
+    put(one, "notes/tide", json!({"said": "low at noon"})).await;
+    t.meet().await;
+
+    // The rows come before the keys of what they carry.
+    t.adds_second(scene_clock::now_ms()).await;
+    t.cross().await;
+    assert_eq!(sync(two).await.failed, 0);
+    put(two, "notes/tide", json!({"said": "a fresh start"})).await;
+    for id in ["notes/mill", "config:limit", "notes/oil", "user/1"] {
+        put_as_it_is(two, id).await;
+    }
+    t.meet().await;
+    let mill = json!({"said": "bring the lamp", "by": "one", "seen": "two"});
+    for (e, at) in [(one, "one"), (two, "two")] {
+        for (id, now) in [
+            ("notes/mill", &mill),
+            ("config:limit", &json!({"value": 12})),
+            ("notes/oil", &json!({"said": "on the shelf"})),
+            ("notes/tide", &json!({"said": "low at noon"})),
+            ("user/2", &json!({"name": "Grace"})),
+        ] {
+            assert_eq!(says(e, id).await.as_ref(), Some(now), "{id} at {at}");
+        }
+        assert_eq!(edges(e, "user/1").await, ["user/1->user/2"], "at {at}");
+        assert_eq!(sync_all(e).await.unrecorded, 0);
+    }
+
+    // Changed here while no record could be made, say; it is an edit still.
+    let version = node(two, "notes/mill").await.expect("the node").version;
+    let shut = json!({"said": "the mill is shut"});
+    let changed = a_node("notes/mill", shut.clone(), scene_clock::now());
+    put_unrecorded(two, changed, version).await;
+    t.adds_second(scene_clock::now_ms()).await;
+    t.meet().await;
+    put_as_it_is(two, "notes/mill").await;
+    t.meet().await;
+    for e in [one, two] {
+        assert_eq!(says(e, "notes/mill").await, Some(shut.clone()));
+    }
 }
 
 fn is_conflict<T: std::fmt::Debug>(r: Result<T, AgentRecordsError>) -> bool {
@@ -1152,6 +1246,7 @@ stories! {
     a_graph_from_before_becomes_records
     a_new_place_does_not_make_the_agent_new
     a_place_that_was_an_agent_of_its_own_joins
+    a_place_that_left_comes_again
     a_write_that_did_not_read_the_last_is_refused
     what_is_too_large_stays_here
     a_record_of_the_hosts_own
@@ -1174,6 +1269,7 @@ stories! {
     a_graph_from_before_becomes_records
     a_new_place_does_not_make_the_agent_new
     a_place_that_was_an_agent_of_its_own_joins
+    a_place_that_left_comes_again
     a_record_of_the_hosts_own
     what_the_owner_takes_away_goes_from_both
     the_first_home_starts_again
