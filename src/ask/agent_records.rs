@@ -929,6 +929,21 @@ fn address_stated(row: &PRow) -> Option<[u8; 32]> {
     <[u8; 32]>::try_from(hex::decode(digest.strip_prefix("sha256:")?).ok()?).ok()
 }
 
+/// The address of the bytes the held version `id` carries, or carried.
+///
+/// # Errors
+/// Read failures.
+pub(crate) async fn address_of<S: RecordStore>(
+    store: &S,
+    id: &RowId,
+) -> Result<Option<[u8; 32]>, Error> {
+    let Loaded::Row(row) = rows::load_row(store, id).await.map_err(read_failed)? else {
+        return Ok(None);
+    };
+    let carried = row.payload.as_ref().and_then(sealed_in).map(|(at, _)| at);
+    Ok(carried.or_else(|| address_stated(&row)))
+}
+
 /// **What is left here of the dropped versions in `versions` goes**: the key of
 /// each, and its name. One that is all this node knows of what it shows stays
 /// until another version tells what became of the record; with
@@ -961,6 +976,9 @@ pub(crate) struct Hand {
     bindings: Vec<RowId>,
     /// What seats the signing key where it is a further one.
     cites: Vec<RowId>,
+    /// When this node first held that, by its own clock (µs): from then on it
+    /// is a place of the agent's.
+    joined_us: Option<i64>,
 }
 
 /// A version to sign: its draft, the key and address of its bytes, and how far
@@ -1006,12 +1024,24 @@ impl Hand {
             return Ok(Err(NotReady::RecordEnded));
         }
         let cites = party::seating_cites(dir, &pen).await.map_err(read_failed)?;
+        let joined_us = match cites.first() {
+            Some(row) => dir.edition2_first_held_us(row).await?,
+            None => None,
+        };
         Ok(Ok(Self {
             key,
             bindings,
             cites,
+            joined_us,
             pen,
         }))
+    }
+
+    /// Whether what this node wrote at `at_us`, by its own clock, is from
+    /// before it was a place of the agent's. Never for the agent's first key:
+    /// what its node has is the agent's.
+    pub(crate) fn is_from_before(&self, at_us: i64) -> bool {
+        self.joined_us.is_some_and(|joined| at_us < joined)
     }
 
     /// The agent.

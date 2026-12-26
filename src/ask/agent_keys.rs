@@ -1505,7 +1505,8 @@ fn within_reach(at: &OwedScope, other: Option<&OwedScope>) -> bool {
 /// for an agent with no live owner, or no binding at that cohort;
 /// `agent_occurrence_not_owner_authored` for another signer; a key that is no
 /// agent's, that ended itself, or whose eviction is placed where the row's
-/// readers cannot have it (add a new key). [`PlanError::Read`].
+/// readers cannot have it (add a new key); a key with live further keys of its
+/// own, and an agent that is a further key of another. [`PlanError::Read`].
 pub async fn add<D>(dir: &D, pen: &Pen, new: &NewAgentKey<'_>) -> Result<Draft, PlanError>
 where
     D: FederationDirectory + ?Sized,
@@ -1523,6 +1524,22 @@ where
     };
     if !seats::key_ends_of(dir, &key).await?.is_empty() {
         return Err(refuse("the key has ended itself: add a new key"));
+    }
+    if key != agent {
+        // One agent has one list of keys. The places of an agent that is added
+        // to another would go on as the agent it was.
+        let now_ms = new.asserted_at_ms;
+        let its_own = keys_of_agent(dir, &key, now_ms).await?;
+        if its_own.iter().any(|k| k.live) {
+            return Err(refuse(
+                "the key is an agent that runs in other places too: end those keys first",
+            ));
+        }
+        if let Some((of, _)) = agent_of_key(dir, &agent, now_ms).await? {
+            return Err(refuse(&format!(
+                "the agent is itself a place of {of}: add the key to that one"
+            )));
+        }
     }
     let binding = on
         .bindings

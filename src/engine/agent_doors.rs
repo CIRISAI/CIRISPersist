@@ -13,6 +13,16 @@
 //! without a record (then it is left as it is until it is put again). The
 //! host's one-time move of an existing graph is that: put every node it keeps
 //! again.
+//!
+//! WHAT A NEW PLACE HAD. A place that is being set up writes a graph of its own
+//! before the agent's owner adds its key: the first settings, an identity as
+//! new. Those are later than what the agent keeps and say nothing of it. So
+//! where the host puts a node it wrote before the key was added, nothing of the
+//! node stands against what the agent says; what the agent says nothing of is
+//! added ([`Hand::is_from_before`]). A place that was an agent of its own has
+//! records of that agent, which nobody reads now: the sync withdraws them
+//! ([`Records::leave_its_own`]), so that what the agent is asked to forget does
+//! not go on in them.
 
 use super::{BackendDispatch, Engine};
 use crate::ask::agent_keys::{self, ContentKey};
@@ -20,6 +30,7 @@ use crate::ask::agent_record_notes::{NameKey, Note, View};
 use crate::ask::agent_records::{
     self as records, Hand, NotReady, Record, RecordStore, Says, Standing, Versions,
 };
+use crate::ask::produce::Pen;
 use crate::ask::wait_error;
 use crate::federation::edition2::emit::Draft;
 use crate::federation::edition2::ingest::StatementOutcome;
@@ -44,6 +55,23 @@ const OTHERS_GIVE_AFTER_MS: u64 = 15 * 60 * 1000;
 const PAGES: usize = 8;
 /// The most versions one sync looks at for keys they lack.
 const GIVEN_AT_ONCE: u32 = 500;
+/// The most versions one sync withdraws of what the place kept as an agent of
+/// its own.
+const LEFT_AT_ONCE: usize = 100;
+
+/// Counts the rows [`Records::sign_and_put`] wrote.
+static WRITTEN: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(0));
+
+/// **A receiver whose value changes each time a row of an agent's records was
+/// written by this process**, on any engine of it: by the host that keeps
+/// something, or by a sync that gives a key. A row written straight to the store
+/// waits for the mesh's next pass, so a host that runs the mesh wakes it on
+/// this.
+#[must_use]
+pub fn agent_rows_written() -> tokio::sync::watch::Receiver<u64> {
+    WRITTEN.subscribe()
+}
 
 /// Why a verb over the agent's records or its graph did not do it.
 #[derive(Debug, thiserror::Error)]
@@ -108,13 +136,29 @@ pub struct AgentPut {
     pub reason: Option<&'static str>,
 }
 
+/// A node of the agent's graph.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct GraphNodeAt {
+    /// Its scope.
+    pub scope: GraphScope,
+    /// Its id in that scope.
+    pub node_id: String,
+}
+
 /// What one [`Engine::agent_graph_sync`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct AgentSync {
-    /// Why nothing was read; as [`AgentPut::reason`]. Once it is `None` after
-    /// it was not, the host puts the nodes it keeps again.
+    /// Why nothing was read; as [`AgentPut::reason`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_ready: Option<&'static str>,
+    /// The agent whose records these are; `None` where nothing was read. A host
+    /// that has not put the nodes it keeps as this agent does so now: the first
+    /// time there is one, and when it is another than before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Key>,
+    /// The nodes this call wrote or deleted. A host that keeps what it read of
+    /// one reads it again.
+    pub nodes: Vec<GraphNodeAt>,
     /// Nodes and edges written from what came.
     pub shown: u64,
     /// Nodes and edges deleted: the agent forgot them, or an end of a key holds
@@ -335,7 +379,10 @@ impl<'a, S: RecordStore> Records<'a, S> {
             .await
             .map_err(|e| failed(&e))?;
         match self.engine.put_edition2_statement(&statement, None).await? {
-            StatementOutcome::Row { row_id, .. } => Ok(row_id),
+            StatementOutcome::Row { row_id, .. } => {
+                WRITTEN.send_modify(|n| *n = n.wrapping_add(1));
+                Ok(row_id)
+            }
             other => Err(failed(&format_args!("a row does not stand: {other:?}"))),
         }
     }
@@ -425,6 +472,48 @@ impl<'a, S: RecordStore> Records<'a, S> {
             row.ok_or(AgentRecordsError::TooLarge)?;
         }
         Ok((says, self.withdraw(&at.versions.held()).await?))
+    }
+
+    /// **What this place kept as an agent of its own**, before its key was added
+    /// to this one, is withdrawn under the key's own name, and its keys go. The
+    /// graph has what it said, and the host puts that again as this agent's.
+    /// Whether there is more of it.
+    async fn leave_its_own(&self) -> Result<bool, Error> {
+        if self.hand.is_first() {
+            return Ok(false);
+        }
+        let own = &self.hand.key;
+        let mut kept = self.store.agent_records_noted(own).await?;
+        // A forgetting has no content.
+        kept.retain(|n| n.name.is_some());
+        if kept.is_empty() {
+            return Ok(false);
+        }
+        let pen = Pen {
+            iss: own.clone(),
+            ..self.hand.pen.clone()
+        };
+        // Without an owner of its own its rows go nowhere, and only the keys go.
+        let itself = Hand::of(self.store, pen, self.now_ms).await?.ok();
+        let itself = itself.map(|hand| Self {
+            engine: self.engine,
+            store: self.store,
+            hand,
+            now_ms: self.now_ms,
+        });
+        for n in kept.iter().take(LEFT_AT_ONCE) {
+            let address = records::address_of(self.store, &n.row).await?;
+            if let Some(itself) = &itself {
+                itself.withdraw(&[n.row]).await?;
+            }
+            self.store
+                .set_agent_record_view(own, &n.name_key, None)
+                .await?;
+            self.store
+                .agent_record_gone(&n.row, address.as_ref())
+                .await?;
+        }
+        Ok(kept.len() > LEFT_AT_ONCE)
     }
 
     /// Clear what was replaced a while ago ([`Versions::to_clear`]), and what
@@ -821,18 +910,27 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
         })
     }
 
-    /// Bring what the record found by `key` is about to what it says.
-    async fn bring(&self, key: NameKey) -> Result<Brought, AgentRecordsError> {
+    /// Bring what the record found by `key` is about to what it says. The node
+    /// that was written or deleted for it, where it is one's.
+    async fn bring(
+        &self,
+        key: NameKey,
+    ) -> Result<(Brought, Option<GraphNodeAt>), AgentRecordsError> {
         let at = self.records.look_at(key).await?;
         if self.full {
             self.records.clear(&at).await?;
         }
         let name = at.versions.name.clone();
-        match name.as_deref().map(|n| (n, Item::of_name(n))) {
-            Some((n, Some(Item::Node(scope, id)))) => self.bring_node(scope, &id, n, at).await,
-            Some((n, Some(Item::Edge(scope, id)))) => self.bring_edge(scope, &id, n, at).await,
-            _ => self.bring_other(name.as_deref(), at).await,
-        }
+        let brought = match name.as_deref().map(|n| (n, Item::of_name(n))) {
+            Some((n, Some(Item::Node(scope, node_id)))) => {
+                let brought = self.bring_node(scope, &node_id, n, at).await?;
+                let changed = !matches!(brought, Brought::AsItIs | Brought::Unrecorded);
+                return Ok((brought, changed.then_some(GraphNodeAt { scope, node_id })));
+            }
+            Some((n, Some(Item::Edge(scope, id)))) => self.bring_edge(scope, &id, n, at).await?,
+            _ => self.bring_other(name.as_deref(), at).await?,
+        };
+        Ok((brought, None))
     }
 
     async fn put_node(
@@ -866,7 +964,14 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
             (Some(before), Some(n)) if at.is_followed_by(Some(n)) => {
                 next = next.edited_from(before);
             }
-            (_, Some(n)) => next = next.edited_from(&NodeContent::of(n, now)?),
+            (_, Some(n)) => {
+                let mut had = NodeContent::of(n, now)?;
+                let written_us = n.updated_at.timestamp_micros();
+                if self.records.hand.is_from_before(written_us) {
+                    had = had.into_first();
+                }
+                next = next.edited_from(&had);
+            }
             _ => {}
         }
         if let Some(other) = said.as_ref().filter(|_| !at.is_followed_by(node.as_ref())) {
@@ -1023,20 +1128,35 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
         let (edges, rest): (Vec<_>, Vec<_>) = changes.records.iter().partition(is_edge);
         for (key, _) in rest.into_iter().chain(edges) {
             let _one = ONE_AT_A_TIME.lock().await;
-            match self.bring(*key).await {
-                Ok(Brought::AsItIs) => {}
-                Ok(Brought::Written) => out.shown += 1,
-                Ok(Brought::Deleted) => out.deleted += 1,
-                Ok(Brought::TakenOver) => out.taken_over += 1,
-                Ok(Brought::Unrecorded) => out.unrecorded += 1,
+            let brought = match self.bring(*key).await {
+                Ok((brought, node)) => {
+                    out.nodes.extend(node);
+                    brought
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, "a record of the agent's is not shown");
                     out.failed += 1;
+                    continue;
                 }
+            };
+            match brought {
+                Brought::AsItIs => {}
+                Brought::Written => out.shown += 1,
+                Brought::Deleted => out.deleted += 1,
+                Brought::TakenOver => out.taken_over += 1,
+                Brought::Unrecorded => out.unrecorded += 1,
             }
         }
         let (store, agent) = (self.records.store, self.records.agent());
         store.set_agent_record_feed(agent, &at).await?;
+        out.agent = Some(agent.clone());
+        match self.records.leave_its_own().await {
+            Ok(left) => more |= left,
+            Err(e) => {
+                tracing::warn!(error = %e, "what this place kept as itself is not withdrawn");
+                out.failed += 1;
+            }
+        }
         let to = self.records.recipients().await?;
         out.places = (to.all.len() + to.keyless) as u64;
         out.keyless = to.keyless as u64;

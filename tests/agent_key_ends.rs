@@ -12,11 +12,13 @@ use agent_scene::*;
 use ciris_persist::ask::agent_keys::{keys_of_agent, AgentKey};
 use ciris_persist::ask::audience::MayReceive;
 use ciris_persist::ask::occurrence_plan::OwedScope;
-use ciris_persist::ask::party::trusted_through_of;
+use ciris_persist::ask::party::{seating_cites, speaker_of, trusted_through_of};
 use ciris_persist::ask::produce::{
-    claim_withdraw, evict_device, revoke_key, revoke_owner_binding, BindingScope, Eviction,
-    GrantPlacement, KeyRevocation, Pen,
+    claim_withdraw, deferral_request_citing, deferral_response, evict_device, identity_amendment,
+    revoke_key, revoke_owner_binding, BindingScope, DeferralAnswer, Eviction, GrantPlacement,
+    KeyRevocation, Pen,
 };
+use ciris_persist::ask::seats::AskError;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::Engine;
 use erase_scene::*;
@@ -435,5 +437,82 @@ async fn one_key_withdraws_what_another_signed() {
         setting(s, &w.a, "kept").await,
         Set::InForce(id_of(&kept)),
         "an ended key withdraws nothing"
+    );
+}
+
+async fn word_of(store: &Engine, statement: &[u8]) -> Option<String> {
+    let dir = store.federation_directory();
+    speaker_of(dir.as_ref(), &id_of(statement))
+        .await
+        .expect("whose word it is")
+}
+
+/// The agent asks by any of its keys, and changes itself by any of them: the
+/// request names the row that added the key, the answer names the request and
+/// the change the answer. A key's own word is its own, and an ended key's is
+/// nobody's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whose_word_a_row_is() {
+    let w = world().await;
+    let s = &w.n1.engine;
+    w.working(s).await;
+    let pen = as_identity(&w.a2, &w.a);
+    let digest = [9; 32];
+    // A request by the further key, the owner's answer, and the change.
+    let asks = async |ts: u64| {
+        let dir = s.federation_directory();
+        let on: Vec<[u8; 32]> = seating_cites(dir.as_ref(), &pen)
+            .await
+            .expect("what the key stands on")
+            .iter()
+            .map(|r| r.0)
+            .collect();
+        let d = deferral_request_citing(&pen, "d-1", &[7; 32], None, ts, &on).expect("request");
+        let request = sign(&w.a2, &d).await;
+        let answer = DeferralAnswer::Approved {
+            amendment_digest: Some(&digest),
+        };
+        let (agent, of) = (&w.a.pen.iss, id_of(&request).0);
+        let d = deferral_response(&w.p.pen, agent, &of, None, "d-1", answer, None, ts + 1);
+        let response = sign(&w.p, &d.expect("response")).await;
+        let by = id_of(&response).0;
+        let d = identity_amendment(&pen, &digest, &by, None, None, ts + 2).expect("amendment");
+        let change = sign(&w.a2, &d).await;
+        [request, response, change]
+    };
+    let whose = async |rows: &[Vec<u8>; 3]| {
+        let [request, response, change] = rows;
+        [
+            word_of(s, request).await,
+            word_of(s, response).await,
+            word_of(s, change).await,
+        ]
+    };
+    let (a, p) = (Some(w.a.pen.iss.clone()), Some(w.p.pen.iss.clone()));
+    let rows = asks(ADDED + 2).await;
+    hold(s, &rows).await;
+    assert_eq!(whose(&rows).await, [a.clone(), p.clone(), a.clone()]);
+    let itself = config_on(&w.a2, &w.a2.pen, "mine", None, &[], ADDED + 5).await;
+    hold(s, std::slice::from_ref(&itself)).await;
+    assert_eq!(word_of(s, &itself).await, Some(w.a2.pen.iss.clone()));
+
+    let by_p = (&w.p, &w.p.pen);
+    let ends = end_key_trusting(s, by_p, &w.a, &w.a2, Some(&[]), ENDED).await;
+    hold(s, &ends.expect("the owner ends the key")).await;
+    assert_eq!(whose(&rows).await, [None, p.clone(), None]);
+
+    let at = OwedScope::SelfScope;
+    let again = add_key(s, by_p, &w.a, &w.a2, &at, ENDED + 1).await;
+    hold(s, &again.expect("the owner adds it again")).await;
+    assert_eq!(whose(&rows).await, [None, p.clone(), None]);
+    let later = asks(ENDED + 2).await;
+    hold(s, &later).await;
+    assert_eq!(whose(&later).await, [a.clone(), p, a]);
+
+    let dir = s.federation_directory();
+    let not_held = speaker_of(dir.as_ref(), &RowId([1; 32])).await;
+    assert!(
+        matches!(not_held, Err(AskError::Waiting { .. })),
+        "{not_held:?}"
     );
 }

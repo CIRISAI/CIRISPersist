@@ -136,6 +136,47 @@ where
         .unwrap_or_default())
 }
 
+/// v63.7.0 (CC 2.6.1.7, CC 3.3.6) -- **whose word the held row `row` is**, as
+/// far as this node knows now: the person or the agent its author's key speaks
+/// for on it. A key that signed under its own name speaks for itself, or for
+/// the person whose list has it. `None` where it speaks for nobody: an end of
+/// the key does not reach the row, or the key is not one of the author's. The
+/// key that signed is the row's signer whatever this says.
+///
+/// # Errors
+/// [`AskError::Waiting`] where the row, or one the answer needs, is not held;
+/// read failures.
+pub async fn speaker_of<D>(dir: &D, row: &RowId) -> Result<Option<Key>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use super::authority::{speaks_for, Speaks};
+    let waiting = |lacks: Vec<RowId>| AskError::Waiting {
+        lacks,
+        not_presentable: Vec::new(),
+    };
+    let super::rows::Loaded::Row(r) = super::rows::load_row(dir, row).await? else {
+        return Err(waiting(vec![*row]));
+    };
+    let mut lacks = Vec::new();
+    for v in r
+        .voices
+        .iter()
+        .filter(|v| Some(&v.iss) == r.author.as_ref())
+    {
+        match speaks_for(dir, &r, &v.key, &v.iss, &[]).await? {
+            Speaks::Yes { party } => return Ok(Some(party)),
+            Speaks::No => {}
+            Speaks::NotYet { waits_on } => lacks.push(waits_on),
+        }
+    }
+    if lacks.is_empty() {
+        Ok(None)
+    } else {
+        Err(waiting(lacks))
+    }
+}
+
 /// v63.1.0 — **the one identity that issued a held key record of `key`**
 /// (the record's `author`, where it is not the key itself). A key whose add
 /// is not complete yet is no one's device (Kernel 0.7.4), but its record

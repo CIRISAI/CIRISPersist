@@ -12,6 +12,8 @@ trait	put_touch_claim	exempt	-	a node-local touch claim: the door refuses the ea
 trait	put_wholeness_witness	composite	federation/evidence_admit.rs::put_wholeness_witness_planned > witness/admit.rs::admit_witness	CC 6.1 object: ONE composite over its 6.1 preimage (Sig19); a lone half / the bound-hybrid pair refused by name
 trait	widen_audience	exempt	-	the widening of a row this node holds: it reads the prior and ends in a named Unsupported (the authored put is deleted at v63.0.0); no object is verified or written
 trait	withdraw_location_proof	exempt	-	a node-local location-proof withdrawal: the door refuses the earlier form by name (`refuse_earlier_form("location_proof")`)
+pyo3	agent_graph_put_edge	exempt	-	a producer: takes an unsigned edge of the agent's own graph, stores it and signs the engine's own edition-2 row of it; no signed object is admitted
+pyo3	agent_graph_put_node	exempt	-	a producer: takes an unsigned node of the agent's own graph, stores it and signs the engine's own edition-2 row of it; no signed object is admitted
 pyo3	audit_record_entry	composite	audit/sqlite.rs::record_entry > audit/verify.rs::verify_entry_signature | audit/postgres.rs::record_entry > audit/verify.rs::verify_entry_signature	F0-cp8: ONE composite over the entry's binary preimage under the signer's identity-ref (CC 6.1.3); a lone Ed25519 is refused verify_component_signature
 pyo3	ceremony_record	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	cirisgraph_upsert_edge	exempt	-	agent-local store of an unsigned record; no signed object is admitted

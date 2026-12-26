@@ -394,6 +394,36 @@ async fn the_producer_refuses_what_would_not_count() {
         "{nothing_to_end}"
     );
 
+    // One agent, one list of keys: neither is an agent with places of its own
+    // made a place of another, nor does a place get places.
+    let third = typed_person(0x19, M, "agent").await;
+    hold(s, std::slice::from_ref(&third.record)).await;
+    hold(s, &owns(&w.p, &w.a2, BindingScope::SelfScope, BOUND).await).await;
+    let to_a2 = add_key(s, by_p, &w.a2, &third, &at, ADDED - 2).await;
+    hold(s, &to_a2.expect("a place of the other agent")).await;
+    let has_places = why(add_key(s, by_p, &w.a, &w.a2, &at, ADDED).await);
+    assert!(
+        has_places.contains("runs in other places too"),
+        "{has_places}"
+    );
+    let ends = end_key(s, by_p, &w.a2, &third, ADDED - 1).await;
+    hold(s, &ends.expect("that place is ended")).await;
+    let other = world().await.n1.engine;
+    hold(&other, &w.records().await).await;
+    hold(&other, &w.agent_bound().await).await;
+    hold(&other, &w.added(&other).await).await;
+    hold(&other, std::slice::from_ref(&third.record)).await;
+    hold(
+        &other,
+        &owns(&w.p, &w.a2, BindingScope::SelfScope, BOUND).await,
+    )
+    .await;
+    let to_a_place = why(add_key(&other, by_p, &w.a2, &third, &at, ADDED + 1).await);
+    assert!(
+        to_a_place.contains("the agent is itself a place of"),
+        "{to_a_place}"
+    );
+
     let owed = |s: &Engine| {
         let dir = s.federation_directory();
         let agent = w.a.pen.iss.clone();

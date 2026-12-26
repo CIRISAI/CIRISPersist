@@ -7546,10 +7546,12 @@ impl PyEngine {
     /// starts, and some time after a call with `failed`.
     ///
     /// Returns JSON `{"shown", "deleted", "taken_over", "unrecorded", "sealed",
-    /// "given", "places", "keyless", "failed": int, "more": bool,
-    /// "not_ready"?: str}`. `not_ready` says why nothing was read, with the
-    /// words of `agent_graph_put_node`'s `reason`; once it is gone after it was
-    /// there, the host puts the nodes it keeps again.
+    /// "given", "places", "keyless", "failed": int, "more": bool, "nodes":
+    /// [{"scope", "node_id"}], "agent"?: str, "not_ready"?: str}`. `nodes` are
+    /// those it wrote or deleted: what the host keeps of one it reads again.
+    /// `agent` is the agent whose records these are: a host that has not put the
+    /// nodes it keeps as this one puts them all again. `not_ready` says why
+    /// nothing was read, with the words of `agent_graph_put_node`'s `reason`.
     #[cfg(feature = "cirisgraph")]
     #[pyo3(signature = (full = false))]
     fn agent_graph_sync(&self, py: Python<'_>, full: bool) -> PyResult<String> {

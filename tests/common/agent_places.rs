@@ -188,6 +188,7 @@ pub fn bring_together<'a>(
 pub fn quiet(s: &AgentSync) -> bool {
     *s == AgentSync {
         not_ready: s.not_ready,
+        agent: s.agent.clone(),
         unrecorded: s.unrecorded,
         sealed: s.sealed,
         places: s.places,
@@ -333,6 +334,7 @@ pub fn put_edge<'a>(e: &'a Engine, from: &'a str, to: &'a str) -> Step<'a, Agent
 
 /// The edge `from -> to` in the graph alone, by the id the agent gives it, as
 /// from before there were records. On Postgres the graph takes no such id.
+#[allow(irrefutable_let_patterns)] // one kind of store without `postgres`
 pub async fn put_edge_unrecorded(e: &Engine, from: &str, to: &str) {
     if let BackendDispatch::Sqlite(store) = e.backend() {
         let graph = SqliteGraphBackend::new(store.conn_handle());

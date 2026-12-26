@@ -168,6 +168,14 @@ impl NodeContent {
         })
     }
 
+    /// The node as one that stands against nothing the agent says: each
+    /// attribute it has counts from before any other. What a place had of it
+    /// before it was one of the agent's is that.
+    pub(crate) fn into_first(mut self) -> Self {
+        self.set = self.attrs.keys().map(|n| (n.clone(), 0)).collect();
+        self
+    }
+
     /// `None` for content of another form.
     pub(crate) fn decode(content: &[u8]) -> Option<Self> {
         from_json(content, |c: &Self| c.v)

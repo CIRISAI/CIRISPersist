@@ -4041,6 +4041,24 @@ pub fn deferral_request(
     room: Option<&str>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
+    deferral_request_citing(pen, deferral_id, reason_digest, room, asserted_at_ms, &[])
+}
+
+/// v63.7.0 -- [`deferral_request`] by a further key of an agent, with the row
+/// that adds the key (`refs.also.cites`; [`crate::ask::party::seating_cites`]).
+/// The answer names the request, and an [`identity_amendment`] names the answer,
+/// so the adding is in the past of all three.
+///
+/// # Errors
+/// As [`deferral_request`].
+pub fn deferral_request_citing(
+    pen: &Pen,
+    deferral_id: &str,
+    reason_digest: &Digest32,
+    room: Option<&str>,
+    asserted_at_ms: u64,
+    cites: &[Digest32],
+) -> Result<Draft, Error> {
     const DIM: &str = "deferral:request:v1";
     let mut m = self_members(pen, DIM, room, asserted_at_ms);
     m.push((t("deferral_id"), t(deferral_id)));
@@ -4048,6 +4066,13 @@ pub fn deferral_request(
         t("reason_digest"),
         ciris_verify_core::edition2::hash_digest_value(reason_digest),
     ));
+    if !cites.is_empty() {
+        let refs = Refs {
+            cites,
+            ..Refs::default()
+        };
+        m.push((t("refs"), refs.value()));
+    }
     finish(
         pen,
         &pen.iss,

@@ -26,9 +26,14 @@ What a host acts on:
   methods write stays on its node. On `Conflict` the node has changed, here or in
   another place: read it and put it again.
 - **Call `agent_graph_sync`**: with `full` at start, without it when rows came in
-  or every few seconds, and again at once while it says `more`. Once `not_ready`
-  is gone, put every node and edge the agent keeps again. That is the move of an
-  existing graph.
+  or every few seconds, and again at once while it says `more`. `nodes` are those
+  it wrote or deleted: read again what you keep of them. `agent` says whose
+  records these are: the first time there is one, and when it is another than
+  before, put every node and edge the agent keeps again. That is the move of an
+  existing graph. In a place whose key was added later, nothing it wrote before
+  stands against what the agent says; what the agent has nothing of is added.
+- **Wake the mesh on `agent_rows_written()`** (a `watch` receiver) if you run one:
+  a row written straight to the store waits for the mesh's next pass.
 - **Say what an ended key's rows are worth** (`agent_keys::end`): `None` holds
   good all of them this node holds, as far as an end can name them, for a key
   that is only given up. A list holds good those alone, and an empty one none:
@@ -43,6 +48,8 @@ What a host acts on:
   them, live or ended; `agent_of_key` says which agent a key signs as, and
   `content_keys_of_agent` who its content is wrapped to. An agent that changes its
   owner has its further keys back once the new owner has added them.
+  `add` refuses a key with live further keys of its own, and an agent that is
+  itself a further key.
   **Limits:** the end of the agent's first key ends every further one. A key two
   agents have added signs as neither. CIRISVerify and the Kernel do not state
   these rules yet: persist composes them from their answers.
@@ -53,7 +60,8 @@ What a host acts on:
   two versions. Of a node each attribute's later value stands, and the next write
   leaves one.
   What the agent forgets goes from every place, with whatever was written of it
-  without knowing, and no place keeps a copy.
+  without knowing, and no place keeps a copy. What a place kept as an agent of its
+  own, before its key was added to this one, is withdrawn by the next sync.
   **Limits:** a record is at most 16,348 bytes, as sealed: a larger node stays on
   its node (`too_large`). A write costs one row, one key grant for each other key
   of the agent, and later a withdrawal of what it replaced. An agent nobody owns
@@ -64,8 +72,11 @@ What a host acts on:
   what is no node or edge `agent_record_put`, `agent_record_read` and
   `agent_record_forget`.
 - **`ask::produce`**: `self_file`, a small file at its author's own `self`;
-  `OccurrenceKind::KeyOfAgent`; `config_set_citing`. **`ask::party::seating_cites`**:
-  the rows a key that signs as another identity has to name.
+  `OccurrenceKind::KeyOfAgent`; `config_set_citing` and `deferral_request_citing`.
+  **`ask::party::seating_cites`**: the rows a key that signs as another identity
+  has to name. **`ask::party::speaker_of`**: whose word a held row is, the person's
+  or the agent's its key speaks for; `None` where the key was ended and the end
+  does not hold the row good.
 
 ### Changed
 

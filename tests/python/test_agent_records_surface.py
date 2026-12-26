@@ -69,8 +69,10 @@ def test_the_graph_works_where_the_engine_is_no_agent(engine_factory) -> None:
         UUID(held["edge_id"])
 
         done = json.loads(eng.agent_graph_sync())
-        assert set(done) == SYNC | {"not_ready", "more"}
+        # No ``agent``: the engine writes as none.
+        assert set(done) == SYNC | {"not_ready", "more", "nodes"}
         assert done["not_ready"] == "not_an_agent" and done["more"] is False
+        assert done["nodes"] == []
         assert all(done[k] == 0 for k in SYNC)
 
         assert eng.agent_graph_forget_node("user/1", "LOCAL") is True

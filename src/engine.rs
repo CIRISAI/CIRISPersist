@@ -110,7 +110,7 @@ mod person_doors;
 #[cfg(all(any(feature = "postgres", feature = "sqlite"), feature = "cirisgraph"))]
 mod agent_doors;
 #[cfg(all(any(feature = "postgres", feature = "sqlite"), feature = "cirisgraph"))]
-pub use agent_doors::{AgentPut, AgentRecordsError, AgentSync};
+pub use agent_doors::{agent_rows_written, AgentPut, AgentRecordsError, AgentSync, GraphNodeAt};
 
 // The author's own copy: the keys this device holds and what stays.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]

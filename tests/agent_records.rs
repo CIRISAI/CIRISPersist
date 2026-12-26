@@ -52,6 +52,32 @@ async fn what_one_place_keeps_the_other_has(on: On<'_>) {
     assert_eq!(versions(t.two(), "user/1").await, before);
 }
 
+/// A host that keeps what it has read hears which nodes to read again: those a
+/// sync wrote or deleted, and no others.
+async fn a_sync_says_which_nodes_it_changed(on: On<'_>) {
+    let t = Two::new(on).await;
+    let (one, two) = (t.one(), t.two());
+    let changed = async || {
+        t.cross().await;
+        let nodes = sync(two).await.nodes.into_iter();
+        let mut ids: Vec<_> = nodes.map(|n| (n.scope.as_sql_str(), n.node_id)).collect();
+        ids.sort();
+        ids
+    };
+    let at = |id: &str| ("LOCAL", id.to_owned());
+    put(two, "user/3", json!({"n": 1})).await;
+    put(one, "user/1", json!({"n": 1})).await;
+    put(one, "user/2", json!({"n": 1})).await;
+    put_edge(one, "user/1", "user/2").await;
+    assert_eq!(changed().await, [at("user/1"), at("user/2")]);
+    assert_eq!(changed().await, []);
+    put(one, "user/2", json!({"n": 2})).await;
+    assert_eq!(changed().await, [at("user/2")]);
+    assert!(forget(one, "user/1").await);
+    assert_eq!(changed().await, [at("user/1")]);
+    assert_eq!(changed().await, []);
+}
+
 /// Both places change one node while apart: of each attribute the later value
 /// stands, in both, and the next write leaves one version.
 async fn edits_made_apart_come_together(on: On<'_>) {
@@ -410,6 +436,142 @@ async fn a_graph_from_before_becomes_records(on: On<'_>) {
     // One id for the edge in both, whatever store each has.
     let ids = edge_ids(one, "user/3").await;
     assert_eq!(ids, edge_ids(two, "user/3").await);
+}
+
+/// A place that has just been set up has a graph of its own by the time the
+/// agent's owner adds its key: what every new agent starts with. None of that
+/// stands against what the agent says, however late it was written and whether
+/// or not the place can read the agent's yet when it puts it again. What the
+/// agent has nothing of is added, as old as it is; and what the place writes
+/// once it is one of the agent's is an edit like any other.
+async fn a_new_place_does_not_make_the_agent_new(on: On<'_>) {
+    let t = Two::apart(on).await;
+    let (one, two) = (t.one(), t.two());
+    let datum = json!({"name": "Datum", "purpose": "to moderate", "learned": 7});
+    put(one, "agent/identity", datum).await;
+    put(one, "config:limit", json!({"value": 10})).await;
+    put(one, "config:tone", json!({"value": "warm"})).await;
+
+    let fresh = json!({"name": "New", "purpose": "to be set", "made_by": "setup"});
+    for (id, has) in [
+        ("agent/identity", &fresh),
+        ("config:limit", &json!({"value": 3})),
+        ("config:tone", &json!({"value": "plain"})),
+        ("channel/2", &json!({"name": "home"})),
+    ] {
+        let put = put_any(two, id, has.clone()).await;
+        assert_eq!(put.reason, Some("agent_without_owner"));
+    }
+    let home = node(two, "channel/2").await.expect("the node").updated_at;
+
+    // The rows come before the keys of what they carry. The host puts what it
+    // has, and the agent goes on in the new place.
+    t.adds_second(ADDED).await;
+    t.cross().await;
+    let first = sync(two).await;
+    assert_eq!((first.not_ready, first.sealed), (None, 3));
+    for id in ["agent/identity", "channel/2"] {
+        let as_it_is = says(two, id).await.expect("the node");
+        put(two, id, as_it_is).await;
+    }
+    let edited = json!({"name": "New", "purpose": "to teach", "made_by": "setup"});
+    put(two, "agent/identity", edited).await;
+    t.meet().await;
+    // And one it puts again only now, when it has read the agent's.
+    assert_eq!(sync_all(two).await.unrecorded, 2);
+    for id in ["config:limit", "config:tone"] {
+        let as_it_is = says(two, id).await.expect("the node");
+        put(two, id, as_it_is).await;
+    }
+    t.meet().await;
+
+    let now = json!({
+        "name": "Datum", "purpose": "to teach", "learned": 7, "made_by": "setup",
+    });
+    for e in [one, two] {
+        assert_eq!(says(e, "agent/identity").await, Some(now.clone()));
+        assert_eq!(says(e, "config:limit").await, Some(json!({"value": 10})));
+        let tone = json!({"value": "warm"});
+        assert_eq!(says(e, "config:tone").await, Some(tone));
+        let kept = node(e, "channel/2").await.expect("the new place's own");
+        assert_eq!(kept.attributes, json!({"name": "home"}));
+        assert_eq!(kept.updated_at, home);
+        assert_eq!(sync_all(e).await.unrecorded, 0);
+    }
+}
+
+/// A place that was an agent of its own, with records, is made a place of the
+/// agent. Its host hears whose place it is now and puts what the graph has as
+/// that agent's; nothing is left of it in rows of the agent it was, so what is
+/// forgotten then is gone. Once its key is ended it is the agent it was again.
+async fn a_place_that_was_an_agent_of_its_own_joins(on: On<'_>) {
+    let t = Two::apart(on).await;
+    let (one, two) = (t.one(), t.two());
+    let (a, a2) = (&t.w.a.pen.iss, &t.w.a2.pen.iss);
+    let bound = owns(&t.w.p, &t.w.a2, BindingScope::SelfScope, BOUND).await;
+    hold(two, &bound).await;
+    let grace = json!({"name": "Grace", "seen": 2});
+    put(two, "user/7", json!({"name": "Grace", "seen": 1})).await;
+    put(two, "user/7", grace.clone()).await;
+    put(two, "user/8", json!({"name": "Hedy"})).await;
+    assert_eq!(sync(two).await.agent.as_ref(), Some(a2));
+    assert_eq!(sync(one).await.agent.as_ref(), Some(a));
+    put(one, "user/1", json!({"name": "Ada"})).await;
+    t.cross().await;
+    let was: Vec<RowId> = [versions(two, "user/7").await, versions(two, "user/8").await]
+        .iter()
+        .flat_map(ciris_persist::ask::agent_records::Versions::held)
+        .collect();
+    assert_eq!(was.len(), 3);
+    for row in &was {
+        assert!(
+            !statement(one, row).await.is_empty(),
+            "the owner's nodes have it"
+        );
+    }
+
+    t.adds_second(ADDED).await;
+    t.cross().await;
+    let first = sync(two).await;
+    assert_eq!(
+        (first.agent.as_ref(), first.failed),
+        (Some(a), 0),
+        "{first:?}"
+    );
+    assert_eq!(
+        says(two, "user/7").await,
+        Some(grace.clone()),
+        "it is there"
+    );
+    for id in ["user/7", "user/8"] {
+        assert_eq!(versions(two, id).await.held(), [], "not as the agent's");
+        let as_it_is = says(two, id).await.expect("the node");
+        put(two, id, as_it_is).await;
+    }
+    t.meet().await;
+    assert_eq!(says(one, "user/7").await, Some(grace));
+    assert_eq!(says(two, "user/1").await, Some(json!({"name": "Ada"})));
+    for e in [one, two] {
+        for row in &was {
+            assert_eq!(statements(e, row).await, [], "the row it was in");
+        }
+    }
+
+    assert!(forget(one, "user/7").await);
+    t.meet().await;
+    for e in [one, two] {
+        assert!(is_forgotten(e, "user/7").await);
+        assert_eq!(has(e, "Grace").await, NOTHING);
+    }
+
+    t.ends_second(None).await;
+    t.meet().await;
+    let alone = sync(two).await;
+    assert_eq!(alone.agent.as_ref(), Some(a2), "{alone:?}");
+    put(two, "user/9", json!({"name": "Mary"})).await;
+    t.meet().await;
+    assert_eq!(says(one, "user/9").await, None);
+    assert_eq!(says(two, "user/8").await, Some(json!({"name": "Hedy"})));
 }
 
 fn is_conflict<T: std::fmt::Debug>(r: Result<T, AgentRecordsError>) -> bool {
@@ -794,6 +956,7 @@ macro_rules! stories {
 stories! {
     in_memory:
     what_one_place_keeps_the_other_has
+    a_sync_says_which_nodes_it_changed
     edits_made_apart_come_together
     what_one_place_forgets_goes_from_both
     an_edit_that_did_not_know_of_it_is_forgotten_too
@@ -804,6 +967,8 @@ stories! {
     edges_come_and_go_with_their_nodes
     edges_of_a_node_without_a_record_go_with_it
     a_graph_from_before_becomes_records
+    a_new_place_does_not_make_the_agent_new
+    a_place_that_was_an_agent_of_its_own_joins
     a_write_that_did_not_read_the_last_is_refused
     what_is_too_large_stays_here
     a_record_of_the_hosts_own
@@ -823,6 +988,8 @@ stories! {
     what_an_ended_key_wrote_stays_with_the_agent
     edges_come_and_go_with_their_nodes
     a_graph_from_before_becomes_records
+    a_new_place_does_not_make_the_agent_new
+    a_place_that_was_an_agent_of_its_own_joins
     a_record_of_the_hosts_own
     what_the_owner_takes_away_goes_from_both
 }
