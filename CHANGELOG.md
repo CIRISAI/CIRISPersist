@@ -111,11 +111,20 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   room, and `may_offer_blob` finds no file row for a blob only such rows name. The
   node keeps what it holds; the member's key record, membership rows and every
   quarantine row still go, so a release always arrives; other rooms are untouched.
+
+## [63.6.2] - 2026-12-26
+
+**Summary.** What a moderator decides about somebody who has left a room reaches
+everybody in it. No migration, no call changed.
+
+### Fixed
+
 - **A row about somebody who has left the room still goes to its members**
   (CC 5.2). `may_receive` held the people a row names to the members of today, so
   once somebody left or was removed, a report of their message, a moderator's hold
-  on it and a quarantine's release were served to nobody. They are held to the
-  members at the head the row names, as the Kernel reads it.
+  on it and a quarantine's release were served to nobody: a node that did not have
+  the row yet went on showing the message. They are held to the members at the
+  head the row names, as the Kernel reads it.
 
 ## [63.6.1] - 2026-12-26
 
