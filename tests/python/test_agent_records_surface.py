@@ -18,6 +18,7 @@ SYNC = {
     "shown",
     "deleted",
     "taken_over",
+    "of_another_owner",
     "unrecorded",
     "sealed",
     "given",
