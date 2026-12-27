@@ -4484,3 +4484,283 @@ on_both!(
     postgres_a_quarantine_keeps_the_members_rows_from_every_peer,
     quarantine_body
 );
+
+/// v63.6.2 (CC 5.2) - whom a row names is judged by the members at the head it
+/// names. Person 2 leaves the room (and person 3 is removed); a moderator's hold on
+/// their messages and a member's report of them, written while they were members,
+/// still go to the members, and to nobody outside.
+async fn about_former_members_body(dsn: &str) {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    use ciris_persist::ask::produce::{resign, ResignRefs, VoiceEntries};
+    let ps = people(dsn, 5).await;
+    let (a, b, c, d, outside) = (&ps[0], &ps[1], &ps[2], &ps[3], &ps[4]);
+    let dir = a.engine.federation_directory();
+    let dir = dir.as_ref();
+    let mut records = Vec::new();
+    for id in dir
+        .edition2_rows_of_family("key:record")
+        .await
+        .expect("records")
+    {
+        use ciris_persist::ask::rows::{load_row, Loaded};
+        if let Ok(Loaded::Row(r)) = load_row(dir, &id).await {
+            if r.sub == c.pen.iss {
+                records.push(id);
+            }
+        }
+    }
+    let (group, head) = room_n(&ps[..4], &[0]).await;
+    let mut about = Vec::new();
+    for (i, by) in [c, d].into_iter().enumerate() {
+        let at = 1500 + i as u64;
+        let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(at))]);
+        let facts = ContentFacts {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at,
+        };
+        let msg = content_row(&by.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft;
+        let item = put(&a.engine, &sign(by, &msg).await).await;
+        for (who, class) in [(a, "infohazard"), (b, "reported")] {
+            let f = content_class_flag(
+                &who.pen,
+                &act(&group, &head, 1600 + i as u64),
+                &Flag {
+                    after: &[],
+                    item: &item.0,
+                    author: &by.pen.iss,
+                    class,
+                },
+            )
+            .unwrap();
+            about.push(put(&a.engine, &sign(who, &f).await).await);
+        }
+    }
+    let goes = |row: RowId, to: &Person| {
+        let to = to.pen.iss.clone();
+        async move { may_receive(dir, &row, &to).await.expect("audience") }
+    };
+    for row in &about {
+        assert_eq!(goes(*row, b).await, MayReceive::Yes);
+        assert_eq!(goes(*row, outside).await, MayReceive::No);
+    }
+    let bye = resign(
+        &c.pen,
+        GroupKind::Community,
+        &group,
+        &ResignRefs::PublicRoom {
+            head: &head.0,
+            voice: &records[0].0,
+            voice_cites: &[],
+            trusted_through: &[],
+        },
+        None,
+        2000,
+    )
+    .unwrap();
+    put(&a.engine, &sign(c, &bye).await).await;
+    let out = counted_removal(
+        &a.pen,
+        &Change {
+            kind: GroupKind::Community,
+            group: &group,
+            member: &d.pen.iss,
+            head: &head.0,
+            further_heads: &[],
+            effective_at_ms: 2100,
+            asserted_at_ms: 2100,
+            voice: RoomVoice::Public,
+            voice_entries: VoiceEntries::NoneCited,
+        },
+        2100,
+        &[],
+        None,
+    )
+    .unwrap();
+    let out = sign(a, &out).await;
+    put(&a.engine, &out).await;
+    for by in [b, c] {
+        let v = further_voice(&out, &by.pen).unwrap();
+        put(&a.engine, &sign(by, &v).await).await;
+    }
+    for row in &about {
+        assert_eq!(
+            goes(*row, b).await,
+            MayReceive::Yes,
+            "still a member's to have"
+        );
+        assert_eq!(goes(*row, outside).await, MayReceive::No);
+    }
+}
+
+on_both!(
+    sqlite_a_row_about_a_former_member_goes_to_the_members,
+    postgres_a_row_about_a_former_member_goes_to_the_members,
+    about_former_members_body
+);
+
+/// v63.6.2 - what is read for a row about somebody who is no member is read once
+/// and not for every peer, whether it is a yes or stays a no; and a no is not kept
+/// once a voice lands that makes the person a member at that head.
+async fn read_once_body(dsn: &str) {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    use ciris_persist::ask::counters::counters;
+    use ciris_persist::ask::produce::{
+        accept_invitation, counted_widening, propose_member, resign, Proposal, ResignRefs,
+        VoiceEntries,
+    };
+    let ps = people(dsn, 5).await;
+    let (a, b, c, d, new) = (&ps[0], &ps[1], &ps[2], &ps[3], &ps[4]);
+    let dir = a.engine.federation_directory();
+    let dir = dir.as_ref();
+    let (group, head) = room_n(&ps[..4], &[0]).await;
+    let mut record = None;
+    for id in dir
+        .edition2_rows_of_family("key:record")
+        .await
+        .expect("records")
+    {
+        use ciris_persist::ask::rows::{load_row, Loaded};
+        if let Ok(Loaded::Row(r)) = load_row(dir, &id).await {
+            if r.sub == c.pen.iss {
+                record = Some(id);
+            }
+        }
+    }
+    let flag = |of: &Person, head: &RowId, at: u64| {
+        content_class_flag(
+            &a.pen,
+            &act(&group, head, at),
+            &Flag {
+                after: &[],
+                item: &head.0,
+                author: &of.pen.iss,
+                class: "infohazard",
+            },
+        )
+        .unwrap()
+    };
+    let bye = resign(
+        &c.pen,
+        GroupKind::Community,
+        &group,
+        &ResignRefs::PublicRoom {
+            head: &head.0,
+            voice: &record.expect("c's record").0,
+            voice_cites: &[],
+            trusted_through: &[],
+        },
+        None,
+        1200,
+    )
+    .unwrap();
+    // One voice of an admission that needs more.
+    let prop = propose_member(
+        &a.pen,
+        &new.pen.iss,
+        &Proposal {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head.0,
+            role: None,
+            asserted_at_ms: 1300,
+            expires_at_ms: 900_000,
+            voice: RoomVoice::Public,
+            voice_entries: VoiceEntries::NoneCited,
+        },
+    )
+    .unwrap();
+    let prop = put(&a.engine, &sign(a, &prop).await).await;
+    let yes = accept_invitation(
+        &new.pen,
+        GroupKind::Community,
+        &group,
+        &prop.0,
+        None,
+        &RoomVoice::Public,
+        1310,
+    )
+    .unwrap();
+    let yes = put(&a.engine, &sign(new, &yes).await).await;
+    let wid = counted_widening(
+        &a.pen,
+        &Change {
+            kind: GroupKind::Community,
+            group: &group,
+            member: &new.pen.iss,
+            head: &head.0,
+            further_heads: &[],
+            effective_at_ms: 1320,
+            asserted_at_ms: 1320,
+            voice: RoomVoice::Public,
+            voice_entries: VoiceEntries::NoneCited,
+        },
+        &yes.0,
+        None,
+        1320,
+    )
+    .unwrap();
+    let wid = sign(a, &wid).await;
+    let wid_id = put(&a.engine, &wid).await;
+    let about_c = put(&a.engine, &sign(a, &flag(c, &head, 1400)).await).await;
+    let about_new = put(&a.engine, &sign(a, &flag(new, &wid_id, 1410)).await).await;
+    put(&a.engine, &sign(c, &bye).await).await;
+
+    let ask = |row: RowId, to: &Person| {
+        let to = to.pen.iss.clone();
+        async move { may_receive(dir, &row, &to).await.expect("audience") }
+    };
+    let refused = |m: &MayReceive| matches!(m, MayReceive::Undecided { .. });
+    assert_eq!(ask(about_c, b).await, MayReceive::Yes);
+    let no = ask(about_new, b).await;
+    assert!(refused(&no), "not admitted yet: {no:?}");
+    // Asked again for others, and after a message has landed.
+    for landed in [false, true] {
+        if landed {
+            let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+            let facts = ContentFacts {
+                kind: GroupKind::Community,
+                group: &group,
+                head: &head.0,
+                prev: None,
+                further_prev: &[],
+                answers: None,
+                voice: RoomVoice::Public,
+                asserted_at_ms: 1500,
+            };
+            let msg = content_row(&b.pen, "chat:message:v1", &body, &facts).unwrap();
+            put(&a.engine, &sign(b, &msg.draft).await).await;
+            // What every row of the room asks once.
+            ask(about_c, a).await;
+        }
+        let before = counters().seat_gathers;
+        for to in [a, b, d] {
+            assert_eq!(ask(about_c, to).await, MayReceive::Yes);
+            assert!(refused(&ask(about_new, to).await));
+        }
+        // The counter is the process's: other tests here may add some.
+        println!(
+            "PROBE landed {landed}: {} gathers",
+            counters().seat_gathers - before
+        );
+    }
+    // The missing voices land: the admission concludes, and the no is read again.
+    for by in [b, d] {
+        let v = further_voice(&wid, &by.pen).unwrap();
+        put(&a.engine, &sign(by, &v).await).await;
+    }
+    assert_eq!(ask(about_new, b).await, MayReceive::Yes);
+}
+
+on_both!(
+    sqlite_a_row_about_no_member_is_read_once,
+    postgres_a_row_about_no_member_is_read_once,
+    read_once_body
+);
