@@ -38,11 +38,11 @@
 //! stated, the first key's by a row of its own (identity and occurrence both
 //! the agent), which adds nothing.
 //!
-//! NEEDS FROM KERNEL, NEEDS FROM VERIFY. The Kernel reads an agent's key as
-//! itself and has no list of an agent's keys; Verify's `key_of_at` takes an
-//! occurrence only where its identity authored it. Until they state the rule
-//! it is composed here, from Verify's answer for each statement and the
-//! Kernel's for the owner, the owner's keys and an end of a key.
+//! WHOSE RULES. Whether a row adds a key is CIRISVerify's reading (27.4.0).
+//! NEEDS FROM KERNEL: it reads an agent's key as itself and has no list of an
+//! agent's keys. Until it states what each is worth ([`speaks`]) that is
+//! composed here, from the Kernel's answers for the owner, the owner's keys and
+//! an end of a key (CIRISPersist#1386, CIRISPersist#1387).
 
 use super::audience::{self, AudienceError, OwnerRead, OWNERSHIP_PREFIX};
 use super::authority::{self, Speaks};
@@ -79,10 +79,6 @@ use std::sync::Arc;
 
 /// The `device_class` of an agent's key (CC 3.3.6).
 pub(crate) const DEVICE_CLASS: &str = "agent";
-
-/// The dimensions of a binding that makes a person an agent's owner, up to
-/// the kind of the key it binds (`node` or `agent`).
-const OWNS: &str = "ownership:responsible_party:";
 
 // ------------------------------------------------------ whose statement it is
 
@@ -289,91 +285,64 @@ impl Adding {
         self.from_ms <= at_ms && self.until_ms.is_none_or(|u| at_ms < u)
     }
 
-    /// **Whether the row adds the key**: the identity is an agent's, the key
-    /// an agent's and the author a person; the key and the author have each
+    /// **Whether the row adds the key**, by CIRISVerify's reading of it
+    /// (`KeyRecordDirectory::insert_occurrence`, CC 2.6.1.7, CC 3.3.6): the
+    /// identity is an agent's by its own word; the key and the author have each
     /// stated the row; and the row names, under `refs.also.cites`, an owner
-    /// binding of the agent by that person, which is held, stated by the person
-    /// and by the agent's own key (CC 2.6.1.7). Whether the binding is still in
-    /// force is for [`speaks`].
+    /// binding of the agent by that author, of either leaf, stated by the
+    /// author and by the agent's own key. It is handed every row held that the
+    /// answer rests on. Whether the binding is still in force is for
+    /// [`speaks`].
     async fn holds<D>(&self, dir: &D) -> Result<Proof, Error>
     where
         D: FederationDirectory + ?Sized,
     {
-        // The kinds first: the author is a person before any statement of
-        // theirs is proven, and a person's statement asks nothing here, so the
-        // proof is one step deep.
-        for (key, kind) in [
-            (&self.agent, Kind::Agent),
-            (&self.key, Kind::Agent),
-            (&self.by, Kind::Person),
-        ] {
-            match kind_of(dir, key).await? {
-                k if k == kind => {}
-                Kind::NotHeld => return Ok(Proof::Waits(vec![key.clone()])),
-                _ => return Ok(Proof::No),
+        let thumbprint = |k: &Key| identity_ref_thumbprint(k);
+        let (Some(kid), Some(iss)) = (thumbprint(&self.key), thumbprint(&self.agent)) else {
+            return Ok(Proof::No);
+        };
+        // The author is a person: an agent's owner is none of its own kind.
+        match kind_of(dir, &self.by).await? {
+            Kind::Person => {}
+            Kind::NotHeld => return Ok(Proof::Waits(vec![self.by.clone()])),
+            _ => return Ok(Proof::No),
+        }
+        let voices = dir.edition2_voices(&self.row).await?;
+        let mut bindings = Vec::new();
+        for of in [&self.agent, &self.key] {
+            let family = family_id(OWNERSHIP_PREFIX);
+            bindings.extend(dir.edition2_statements_about(&family, of).await?);
+        }
+        let mut cited = Vec::new();
+        for c in &self.cites {
+            cited.extend(dir.edition2_voices(c).await?);
+        }
+        // The keys that signed any of it, and the devices its author has.
+        let signed: Vec<&[u8]> = voices.iter().chain(&bindings).map(Vec::as_slice).collect();
+        // Off the stack: a proof is asked deep inside other readings.
+        let keys = super::admit::key_directory_of_person(dir, &signed, &self.by);
+        let mut keys = Box::pin(keys).await?;
+        for of in [&self.agent, &self.key, &self.by] {
+            for record in dir.edition2_statements_about(KEY_RECORD_FAMILY, of).await? {
+                keys.insert(record);
             }
         }
-        let kept = rows::proof_state(dir).await;
-        let kept = kept.as_deref();
-        let by_itself = |v: &AdmittedRow, key: &Key| v.iss == *key && identity_ref(&v.kid) == *key;
-        let mut waits = Vec::new();
-        if !stated(dir, kept, &self.voices, |v| by_itself(v, &self.key)).await? {
-            waits.push(format!("row:{}:{}", self.row.hex(), self.key));
+        for binding in bindings {
+            keys.insert_owner_binding(binding);
         }
-        if !stated(dir, kept, &self.voices, |v| v.iss == self.by).await? {
-            waits.push(format!("row:{}:{}", self.row.hex(), self.by));
+        for row in &cited {
+            keys.hold_row(row);
         }
-        // The binding is one the row itself names (CC 2.6.1.7): another that is
-        // held does not stand in for it.
-        let mut bound = false;
-        let mut lacks = Vec::new();
-        for cited in &self.cites {
-            let mut voices = Vec::new();
-            for st in dir.edition2_voices(cited).await? {
-                voices.extend(rows::decode_statement(&st).ok());
-            }
-            let Some(first) = voices.first() else {
-                lacks.push(format!("row:{}", cited.hex()));
-                continue;
-            };
-            if !self.is_bound_by(first) {
-                continue;
-            }
-            let by_owner = stated(dir, kept, &voices, |v| v.iss == self.by).await?;
-            let by_agent = stated(dir, kept, &voices, |v| by_itself(v, &self.agent)).await?;
-            if by_owner && by_agent {
-                bound = true;
-                break;
-            }
-            for (there, who) in [(by_owner, &self.by), (by_agent, &self.agent)] {
-                if !there {
-                    lacks.push(format!("row:{}:{who}", cited.hex()));
-                }
-            }
+        for voice in voices {
+            keys.insert_occurrence(voice);
         }
-        if !bound {
-            if lacks.is_empty() {
-                // Every row it names is held, and none is the binding.
-                return Ok(Proof::No);
+        Ok(match keys.key_of_at(&kid, &iss, self.from_ms) {
+            KeyOf::Yes => Proof::Yes,
+            KeyOf::Waiting(on) => {
+                Proof::Waits(on.iter().map(super::admit::missing_label).collect())
             }
-            waits.append(&mut lacks);
-        }
-        Ok(if waits.is_empty() {
-            Proof::Yes
-        } else {
-            Proof::Waits(waits)
+            _ => Proof::No,
         })
-    }
-
-    /// Whether `v` states that the author owns the agent, outside any room.
-    fn is_bound_by(&self, v: &AdmittedRow) -> bool {
-        v.family == family_id(OWNERSHIP_PREFIX)
-            && v.row_type == attestation_type::DELEGATES_TO
-            && v.author.as_ref() == Some(&self.by)
-            && v.sub == self.agent
-            && text(&v.payload, "dimension").is_some_and(|d| d.starts_with(OWNS))
-            && v.payload.get_text("community_id").is_none()
-            && v.payload.get_text("family_id").is_none()
     }
 }
 

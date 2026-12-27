@@ -39,7 +39,7 @@ use serde_json::Value as J;
 
 use super::halt::{
     verify_invocation_row, HaltReading, HaltRoster, InvocationRow, RosterHolder,
-    FAMILY_CONSTITUTIONAL,
+    FAMILY_CONSTITUTIONAL, FAMILY_DRILL,
 };
 use super::halt_fixture::{iref, key, map};
 
@@ -257,6 +257,17 @@ fn i2363_no_source_spells_the_removed_halt_token() {
 
 /// A constitutional halt by `k` (a holder of the vector's genesis roster).
 fn halt(k: &CompositeSigningKey, id: &str, nonce: u8, at: u64, until: u64) -> Vec<u8> {
+    invoke(FAMILY_CONSTITUTIONAL, k, id, nonce, at, until)
+}
+
+fn invoke(
+    family: &str,
+    k: &CompositeSigningKey,
+    id: &str,
+    nonce: u8,
+    at: u64,
+    until: u64,
+) -> Vec<u8> {
     let m = map(vec![
         ("accord_root", Value::Text(ACCORD.into())),
         ("asserted_at", Value::Uint(at)),
@@ -265,16 +276,7 @@ fn halt(k: &CompositeSigningKey, id: &str, nonce: u8, at: u64, until: u64) -> Ve
         ("nonce", Value::Bytes(vec![nonce; 32])),
         ("valid_until", Value::Uint(until)),
     ]);
-    sign_row_statement(
-        k,
-        &iref(k),
-        ACCORD,
-        "scores",
-        FAMILY_CONSTITUTIONAL,
-        &m,
-        vec![],
-    )
-    .unwrap()
+    sign_row_statement(k, &iref(k), ACCORD, "scores", family, &m, vec![]).unwrap()
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -389,20 +391,18 @@ pub(crate) async fn body(d: &dyn crate::federation::FederationDirectory) {
             halt(&key(3), "halt-dedup", 0x23, 2_500_000, 3_500_000),
         ),
     ] {
-        // v62.0.0 (wave GC4; CC 2.7.2, 2.7.3) — a replay is KEPT and
-        // concludes nothing (held `accord_invocation_replayed`), never
-        // refused; it does not latch.
+        // v63.8.0 (CC 4.2.1.1) — a shared id or nonce makes no halt a replay:
+        // each latches, and nothing holds it.
         let out = put_invocation(d, &st, Some(genesis))
             .await
             .unwrap_or_else(|e| panic!("I2104 {why}: held, not refused: {e:?}"));
-        assert!(out.held && !out.latched, "I2104 {why}: held, no latch");
+        assert!(!out.held && out.latched, "I2104 {why}: a halt of its own");
         assert_eq!(
             super::fold::why_held(d, &super::names::RowId(*out.invocation.row_id()))
                 .await
                 .unwrap()
-                .map(|h| h.reason)
-                .as_deref(),
-            Some(malformed_row::ACCORD_INVOCATION_REPLAYED),
+                .map(|h| h.reason),
+            None,
             "I2104 {why}"
         );
     }
@@ -417,21 +417,16 @@ pub(crate) async fn body(d: &dyn crate::federation::FederationDirectory) {
 }
 
 /// **I3790 / I3791 (wave GC4; CC 2.7.2 "one set, one answer", CC 2.7.3)** —
-/// the invocation replay is a FOLD, not a refusal, and its answer does not
-/// depend on arrival order. Two constitutional halts of one accord share a
-/// `nonce`; `early` is asserted first and `late` within `early`'s
-/// `valid_until`.
+/// the replay of a drill is a FOLD, not a refusal, and its answer does not
+/// depend on arrival order. Two drills of one accord share a `nonce`; `early`
+/// is asserted first and `late` within `early`'s `valid_until`. In either order
+/// `late` is HELD (kept, reason `accord_invocation_replayed`) and `early`
+/// concludes.
 ///
-/// - I3790, `early` then `late`: `late` is HELD (kept, no latch, reason
-///   `accord_invocation_replayed`); `early` is counted and is the active halt.
-/// - I3791, `late` then `early` (another nonce), on a FRESH node (no halt in
-///   force: C2-fix's latch table holds a halt arriving while another is in
-///   force to "changes nothing"): `late` is counted and latches first; `early`'s arrival UN-concludes it (held, reason
-///   `accord_invocation_replayed`, its latch cleared) and `early` is the
-///   active halt — the same standing as I3790.
+/// v63.8.0 (CC 4.2.1.1) — of ONE KIND: a drill makes no halt a replay, nor a
+/// halt a drill, and no halt is one of another halt (I2104).
 ///
-/// Mutation targets: the rank comparison in `replay_fold`, the
-/// `clear_active_halt` of a row that becomes a replay.
+/// Mutation target: the rank comparison in `replay_fold`.
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub(crate) async fn replay_order_body(
     d: &dyn crate::federation::FederationDirectory,
@@ -443,87 +438,37 @@ pub(crate) async fn replay_order_body(
     let v = vectors();
     let rs = rosters(&v);
     let genesis = &rs["genesis"];
-    let b1 = key(2);
-    let c1 = key(3);
-    let held_reason =
-        |row: RowId| async move { why_held(d, &row).await.unwrap().map(|h| h.reason) };
-    let active = || async {
-        d.get_active_halt(ACCORD)
-            .await
-            .unwrap()
-            .map(|h| h.active_halt_id)
-    };
-
-    // I3790: early, then late.
-    let early = halt(&b1, "gc4-early-1", 0x31, 5_000_000, 6_000_000);
-    let late = halt(&c1, "gc4-late-1", 0x31, 5_500_000, 6_500_000);
-    let e = put_invocation(d, &early, Some(genesis))
-        .await
-        .expect("I3790 early");
-    assert!(!e.held && e.latched, "I3790: early counts and latches");
-    let l = put_invocation(d, &late, Some(genesis))
-        .await
-        .expect("I3790: a replay is held, never refused");
-    assert!(l.new && l.held && !l.latched, "I3790: late is held: {l:?}");
-    let (e_id, l_id) = (RowId(*e.invocation.row_id()), RowId(*l.invocation.row_id()));
-    assert_eq!(
-        held_reason(l_id).await.as_deref(),
-        Some(reason::ACCORD_INVOCATION_REPLAYED),
-        "I3790"
-    );
-    assert_eq!(held_reason(e_id).await, None, "I3790: early concludes");
-    assert_eq!(
-        active().await,
-        Some(e_id.hex()),
-        "I3790: early is the active halt"
-    );
-
-    // I3791: late, then early. v62.0.0 (TF-fix1): on a FRESH node. Since
-    // C2-fix (the latch table, CC 4.2.1.1) a halt that arrives while another
-    // is in force (here I3790's `early`, latched at receipt and inside its
-    // fuse) changes nothing, so "alone" must mean no halt in force: I3791's
-    // two halts run on `d2`, with I3790's standing left behind on `d`.
-    let d = d2;
-    let held_reason =
-        |row: RowId| async move { why_held(d, &row).await.unwrap().map(|h| h.reason) };
-    let active = || async {
-        d.get_active_halt(ACCORD)
-            .await
-            .unwrap()
-            .map(|h| h.active_halt_id)
-    };
-    let early = halt(&b1, "gc4-early-2", 0x41, 7_000_000, 8_000_000);
-    let late = halt(&c1, "gc4-late-2", 0x41, 7_500_000, 8_500_000);
-    let l = put_invocation(d, &late, Some(genesis))
-        .await
-        .expect("I3791 late");
-    assert!(
-        !l.held && l.latched,
-        "I3791: alone, late counts and latches"
-    );
-    let l_id = RowId(*l.invocation.row_id());
-    assert_eq!(active().await, Some(l_id.hex()), "I3791: late latched");
-    let e = put_invocation(d, &early, Some(genesis))
-        .await
-        .expect("I3791 early");
-    let e_id = RowId(*e.invocation.row_id());
-    assert!(!e.held && e.latched, "I3791: early counts and latches");
-    assert_eq!(
-        held_reason(l_id).await.as_deref(),
-        Some(reason::ACCORD_INVOCATION_REPLAYED),
-        "I3791: late is UN-concluded by early's arrival"
-    );
-    assert_eq!(held_reason(e_id).await, None, "I3791: early concludes");
-    assert_eq!(
-        active().await,
-        Some(e_id.hex()),
-        "I3791: the same active halt as I3790's order"
-    );
-    // A re-offer of the replay changes nothing.
-    let again = put_invocation(d, &late, Some(genesis))
-        .await
-        .expect("I3791 re-offer");
-    assert!(!again.new && again.held, "I3791: still held");
+    let (b1, c1) = (key(2), key(3));
+    let early = invoke(FAMILY_DRILL, &b1, "gc4-early", 0x31, 5_000_000, 6_000_000);
+    let late = invoke(FAMILY_DRILL, &c1, "gc4-late", 0x31, 5_500_000, 6_500_000);
+    let id = |st: &[u8]| RowId::of_statement(st).expect("a row");
+    for (n, d, order) in [
+        ("I3790", d, [&early, &late]),
+        ("I3791", d2, [&late, &early]),
+    ] {
+        for st in order {
+            let out = put_invocation(d, st, Some(genesis))
+                .await
+                .unwrap_or_else(|e| panic!("{n}: a replay is held, never refused: {e:?}"));
+            assert!(out.new && !out.latched, "{n}: {out:?}");
+        }
+        let held = |row: RowId| async move { why_held(d, &row).await.unwrap().map(|h| h.reason) };
+        assert_eq!(
+            held(id(&late)).await.as_deref(),
+            Some(reason::ACCORD_INVOCATION_REPLAYED),
+            "{n}: late is the replay"
+        );
+        assert_eq!(held(id(&early)).await, None, "{n}: early concludes");
+        let again = put_invocation(d, &late, Some(genesis)).await;
+        let again = again.unwrap_or_else(|e| panic!("{n}: {e:?}"));
+        assert!(!again.new && again.held, "{n}: still held");
+        // A halt that repeats both latches, and holds nobody.
+        let halt = halt(&b1, "gc4-early", 0x31, 5_600_000, 6_600_000);
+        let out = put_invocation(d, &halt, Some(genesis)).await;
+        let out = out.unwrap_or_else(|e| panic!("{n}: {e:?}"));
+        assert!(out.latched && !out.held, "{n}: a drill silences no halt");
+        assert_eq!(held(id(&early)).await, None, "{n}");
+    }
 }
 
 #[cfg(feature = "sqlite")]

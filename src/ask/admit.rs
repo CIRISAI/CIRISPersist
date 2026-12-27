@@ -1019,7 +1019,7 @@ pub enum VoiceReading {
     KeyWalkTruncated,
 }
 
-fn missing_label(m: &MissingKey) -> String {
+pub(super) fn missing_label(m: &MissingKey) -> String {
     match m {
         MissingKey::Kid(k) | MissingKey::CoveringRecord { kid: k, .. } => identity_ref(k),
         MissingKey::Proof { kid, .. } => format!("proof:{}", identity_ref(kid)),
@@ -2111,6 +2111,47 @@ where
     D: FederationDirectory + ?Sized,
 {
     key_directory_over_in(dir, statements, None).await
+}
+
+/// v63.8.0 — [`key_directory_over`] for the proof that `person` added a key to an
+/// agent: of the occurrences, only those of `person`'s own devices are read. An
+/// occurrence about the added key is what the proof is of, and asking whether it
+/// concludes would ask for the proof again; a person's device rows ask nothing of
+/// an agent's.
+///
+/// # Errors
+/// As [`key_directory_over`].
+pub(super) async fn key_directory_of_person<D>(
+    dir: &D,
+    statements: &[&[u8]],
+    person: &str,
+) -> Result<KeyRecordDirectory, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut kd = KeyRecordDirectory::new();
+    let concluded = ConcludedOver { dir };
+    for s in statements {
+        let mut g = gather_keys(dir, s, None).await?;
+        g.occurrences.retain(|(_, st)| {
+            statement_parts(st).is_some_and(|(_, p)| {
+                p.get_text("identity_key_id").and_then(Value::as_text) == Some(person)
+            })
+        });
+        kd.hold_genesis_placed_rows(g.genesis_placed.iter().copied());
+        for (holder, commitment) in &g.recovery {
+            kd.hold_recovery_commitment(holder, *commitment);
+        }
+        for r in &g.records {
+            kd.insert(r.clone());
+        }
+        for (row, st) in &g.occurrences {
+            if concluded.is_concluded(row).await {
+                kd.insert_occurrence(st.clone());
+            }
+        }
+    }
+    Ok(kd)
 }
 
 /// v62.8.0 — [`key_directory_over`], reading no key record that renews an

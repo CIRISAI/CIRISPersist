@@ -146,7 +146,7 @@ pub struct InvocationOutcome {
     pub invocation: InvocationRow,
     /// Was the statement new here.
     pub new: bool,
-    /// Did it latch the accord's active halt (a constitutional halt).
+    /// Did it latch (a constitutional halt), by itself or beside others.
     pub latched: bool,
     /// v62.0.0 (wave GC4; CC 2.7.2, 2.7.3) — the statement is HELD and
     /// concludes nothing: an earlier invocation of the same accord carries
@@ -198,11 +198,10 @@ struct HeldInvocation {
     valid_until: u64,
     invocation_id: String,
     nonce: Vec<u8>,
-    constitutional: bool,
 }
 
 impl HeldInvocation {
-    fn of(statement: &[u8], family: &str) -> Option<Self> {
+    fn of(statement: &[u8]) -> Option<Self> {
         let (_, p) = statement_parts(statement)?;
         Some(Self {
             row: RowId::of_statement(statement)?,
@@ -213,7 +212,6 @@ impl HeldInvocation {
                 .and_then(Value::as_text)?
                 .to_owned(),
             nonce: p.get_text("nonce").and_then(Value::as_bytes)?.to_vec(),
-            constitutional: family == FAMILY_CONSTITUTIONAL,
         })
     }
 
@@ -490,14 +488,12 @@ pub fn lifecycle_draft(
 ///   naming the key or the bundle;
 /// - `iss_not_holder` is refused by that name; every other refusal is
 ///   `accord_invocation_invalid` with the reader's token;
-/// - v62.0.0 (wave GC4; CC 2.7.2, 2.7.3) — an invocation that collides with
-///   an earlier-ranked held invocation of the same accord (the same
-///   `invocation_id` or `nonce`, within that one's `valid_until`) is a
-///   replay: KEPT, concluding nothing (`held`, fold reason
-///   `accord_invocation_replayed`), never refused. An invocation that
-///   out-ranks a held one it collides with makes THAT one the replay: it is
-///   recorded held, and the active halt it latched is cleared. Whichever
-///   arrives first, the same invocation counts;
+/// - v62.0.0 (wave GC4; CC 2.7.2, 2.7.3) — a drill or a notify that collides
+///   with an earlier-ranked one of its kind (the same `invocation_id` or
+///   `nonce`, within that one's `valid_until`) is a replay: KEPT, concluding
+///   nothing (`held`, fold reason `accord_invocation_replayed`), never refused.
+///   Whichever arrives first, the same one counts. v63.8.0 — a constitutional
+///   halt is no replay of anything;
 /// - a valid invocation is kept in `ceg_statements`; a constitutional halt
 ///   latches the accord's active halt (`set_active_halt(accord_root, row
 ///   id)`): ONE holder's statement, no count.
@@ -586,7 +582,7 @@ where
     let mut family_of: BTreeMap<RowId, &'static str> = BTreeMap::new();
     for family in INVOCATION_FAMILIES {
         for st in dir.edition2_statements_about(family, accord_root).await? {
-            if let Some(h) = HeldInvocation::of(&st, family) {
+            if let Some(h) = HeldInvocation::of(&st) {
                 family_of.insert(h.row, family);
                 held.push(h);
             }
@@ -600,15 +596,26 @@ where
             .copied()
             .find(|f| *f == admitted.family)
         {
-            if let Some(h) = HeldInvocation::of(bytes, f) {
+            if let Some(h) = HeldInvocation::of(bytes) {
                 e.insert(f);
                 held.push(h);
             }
         }
     }
-    let replays = replay_fold(held);
+    // A drill repeats a drill, and a notify a notify. A constitutional halt
+    // repeats nothing: each is a halt of its own (CC 4.2.1.1).
+    let mut replays = BTreeMap::new();
+    for kind in [FAMILY_NOTIFY, FAMILY_DRILL] {
+        let of_kind = |h: &&HeldInvocation| family_of.get(&h.row) == Some(&kind);
+        replays.extend(replay_fold(held.iter().filter(of_kind).cloned().collect()));
+    }
     for (row, family) in &family_of {
-        let was_held = super::fold::why_held(dir, row).await?.is_some();
+        let held_as_replay = |h: super::fold::HeldReason| {
+            h.reason == super::fold::reason::ACCORD_INVOCATION_REPLAYED
+        };
+        let was_held = super::fold::why_held(dir, row)
+            .await?
+            .is_some_and(held_as_replay);
         match replays.get(row) {
             Some(by) if !was_held || *row == own => {
                 record_replay(
@@ -625,7 +632,6 @@ where
                     ),
                 )
                 .await?;
-                forget_halt(dir, accord_root, row).await?;
             }
             None if was_held => {
                 super::fold::record(
@@ -637,20 +643,11 @@ where
                     std::iter::once(super::fold::Dep::Row(*row).read_key()).collect(),
                 )
                 .await?;
-                // No longer a replay: a constitutional halt latches below.
             }
             _ => {}
         }
     }
-    if replays.contains_key(&own) {
-        settle_latch(dir, accord_root, reading, None).await?;
-        return Ok(InvocationOutcome {
-            invocation: inv,
-            new,
-            latched: false,
-            held: true,
-        });
-    }
+    let replay = replays.contains_key(&own);
     if inv.kind() == InvokeKind::Constitutional && !judged {
         super::fold::record(
             dir,
@@ -679,7 +676,7 @@ where
         invocation: inv,
         new,
         latched,
-        held: false,
+        held: replay,
     })
 }
 
@@ -839,7 +836,10 @@ struct LatchRead {
 /// So a halt latches, once, from zero, whenever this node first can read it:
 /// when it arrives, also while another stands; when a bundle that seats its
 /// signer is held; and when a store of an earlier version is opened, which kept
-/// one halt and no record of the others. A replay (CC 2.7.2) is not applied.
+/// one halt and no record of the others. Nothing is ever taken out of it, and an
+/// `invocation_id` or nonce it shares with another row neither ranks, joins nor
+/// clears a halt (CC 4.2.1.1): both are the signer's to write, and anybody's to
+/// copy.
 ///
 /// `offered` is a halt the door has just judged valid, with the fuse of the
 /// roster it was judged under.
@@ -897,15 +897,8 @@ where
     latch.adopt_fuse(fuse);
     let new: Vec<RowId> = halts.keys().filter(|h| !had.contains(h)).copied().collect();
     if !new.is_empty() {
-        let mut all = Vec::new();
-        for family in INVOCATION_FAMILIES {
-            for st in dir.edition2_statements_about(family, accord_root).await? {
-                all.extend(HeldInvocation::of(&st, family));
-            }
-        }
-        let replays = replay_fold(all);
         let roster = state.halt_roster(accord_root);
-        for id in new.into_iter().filter(|h| !replays.contains_key(h)) {
+        for id in new {
             let st = &halts[&id];
             let offered = offered.filter(|(inv, _)| *inv.row_id() == id.0);
             let in_force = roster
@@ -982,34 +975,6 @@ where
         }
     }
     Ok(changed)
-}
-
-/// `row` is no halt after all (a replay): the latch keeps no record of it, and
-/// nobody pauses for it. The others keep their time.
-async fn forget_halt<F>(dir: &F, accord_root: &str, row: &RowId) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let Some(json) = dir.get_halt_latch(accord_root).await? else {
-        return dir.clear_active_halt(accord_root, &row.hex()).await;
-    };
-    let unread = |e: serde_json::Error| Error::Backend(format!("halt latch: {e}"));
-    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&json) else {
-        return Ok(());
-    };
-    let is_it = |halt: Option<&serde_json::Value>| {
-        halt.and_then(|h| serde_json::from_value::<[u8; 32]>(h.get("halt_row")?.clone()).ok())
-            == Some(row.0)
-    };
-    if let Some(all) = v.get_mut("halts").and_then(|h| h.as_array_mut()) {
-        all.retain(|k| !is_it(k.get("halt")));
-    }
-    if is_it(v.get("halt")) {
-        v["halt"] = serde_json::Value::Null;
-    }
-    let latch: HaltLatch = serde_json::from_value(v).map_err(unread)?;
-    let fuse = fuse_secs(dir, accord_root).await?;
-    store_latch(dir, accord_root, &latch, fuse).await
 }
 
 /// The leaf of a lifecycle statement's `dimension`

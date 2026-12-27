@@ -131,7 +131,9 @@ What a host acts on:
 - **A second halt is no longer lost behind a first** (CC 4.2.1.1, CC 4.2.1.3;
   CIRISVerify 27.4.0). One that arrived while another stood was kept and never
   applied, so it paused nobody once the first was resumed or had lapsed, and its
-  confirmation was lost with it. `HaltInForce::standing` names every halt that
+  confirmation was lost with it. Nor is one taken back by a later row that repeats
+  its `invocation_id` or nonce, a drill's among them: that cleared it, or kept it
+  from pausing anybody. `HaltInForce::standing` names every halt that
   stands. `FederationDirectory::get_halt_latch` is new: the latch is kept while no
   halt stands too.
 

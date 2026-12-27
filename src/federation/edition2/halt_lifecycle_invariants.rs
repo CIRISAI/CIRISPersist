@@ -1266,6 +1266,52 @@ pub(crate) async fn an_earlier_store_latches_what_it_dropped(d: &dyn FederationD
     );
 }
 
+/// **I3952** (the Constitution's ruling of 2026-12-27) — no later row takes a
+/// halt out of the latch. One with a confirmed halt's nonce and an earlier
+/// `asserted_at` leaves it confirmed; a drill with a halt's nonce does not
+/// silence it.
+pub(crate) async fn no_row_takes_a_halt_out(d: &dyn FederationDirectory) {
+    install_v2(d).await.unwrap();
+    let r = roster(d).await;
+    let at = now_ms();
+    let now = crate::host::clock::now();
+    let on = |ms: u64| reading(0xa1, ms);
+    let halt = holder_halt(0, "i3952-halt", 0xa1, at, at + 48 * HOUR_MS);
+    let id = row_of(&halt);
+    let out = put_invocation_with(d, &halt, Some(&r), now, on(0)).await;
+    assert!(out.unwrap().latched, "I3952");
+    counted(d, &id, "confirmed", 0xa2, at + 1, on(1_000)).await;
+    let copy = holder_halt(1, "i3952-copy", 0xa1, at - 10, at + 48 * HOUR_MS);
+    put_invocation_with(d, &copy, Some(&r), now, on(2_000))
+        .await
+        .unwrap();
+    let f = halt_in_force_with(d, ACCORD, now, on(9 * FUSE_MS)).await;
+    let f = f.unwrap().expect("I3952: a confirmed halt stands");
+    assert_eq!((f.standing, f.confirmed), (vec![id], true), "I3952");
+
+    use super::halt::{invocation_draft, InvocationTerms, InvokeKind};
+    let s = bundle_v2();
+    let i = 2usize;
+    let terms = InvocationTerms {
+        kind: InvokeKind::Drill,
+        holder: s.holder_identity_ref(i).to_owned(),
+        accord_root: ACCORD.to_owned(),
+        invocation_id: "i3952-drill".to_owned(),
+        nonce: [0xa3; 32],
+        asserted_at_ms: at,
+        valid_until_ms: at + 48 * HOUR_MS,
+        payload_digest: None,
+    };
+    let key = s.holder_key(i);
+    let kid = ciris_verify_core::edition2::thumbprint(key.public_key());
+    let draft = invocation_draft(&terms, &kid).expect("I3952: a draft");
+    let drill = draft.assemble(key.sign(&draft.sig_structure).unwrap());
+    put_accord_row(d, &drill).await.expect("I3952: a drill");
+    let later = holder_halt(0, "i3952-later", 0xa3, at + 5, at + 48 * HOUR_MS);
+    let out = put_invocation_with(d, &later, Some(&r), now, on(3_000)).await;
+    assert!(out.unwrap().latched, "I3952: a drill silences no halt");
+}
+
 /// **I2484** — the accord-root rescan path is unreachable, and the waiting
 /// row is re-concluded by `ask::admit::recheck`. With no bundle held, a halt
 /// offered at a feed position is KEPT HELD (`Pending`, never
@@ -1396,6 +1442,11 @@ mod sqlite {
     }
 
     #[tokio::test]
+    async fn i3952_no_row_takes_a_halt_out_sqlite() {
+        Box::pin(super::no_row_takes_a_halt_out(&store().await)).await;
+    }
+
+    #[tokio::test]
     async fn i2484_waiting_halt_reconcluded_sqlite() {
         Box::pin(super::a_waiting_halt_is_reconcluded_by_recheck(
             &store().await,
@@ -1510,6 +1561,12 @@ mod postgres {
     async fn i3951_an_earlier_store_postgres() {
         let Some(b) = store().await else { return };
         Box::pin(super::an_earlier_store_latches_what_it_dropped(&b)).await;
+    }
+
+    #[tokio::test]
+    async fn i3952_no_row_takes_a_halt_out_postgres() {
+        let Some(b) = store().await else { return };
+        Box::pin(super::no_row_takes_a_halt_out(&b)).await;
     }
 
     #[tokio::test]

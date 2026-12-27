@@ -524,7 +524,7 @@ dependencies = [
 [[package]]
 name = "ciris-crypto"
 version = "27.4.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?rev=068d060c5721750357b113c4c3dcd35d0f76cf4d#068d060c5721750357b113c4c3dcd35d0f76cf4d"
+source = "git+https://github.com/CIRISAI/CIRISVerify?rev=1a2bccddaeb9da07079a0e3597f5818577a26b99#1a2bccddaeb9da07079a0e3597f5818577a26b99"
 dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
@@ -552,7 +552,7 @@ dependencies = [
 [[package]]
 name = "ciris-host-abi"
 version = "27.4.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?rev=068d060c5721750357b113c4c3dcd35d0f76cf4d#068d060c5721750357b113c4c3dcd35d0f76cf4d"
+source = "git+https://github.com/CIRISAI/CIRISVerify?rev=1a2bccddaeb9da07079a0e3597f5818577a26b99#1a2bccddaeb9da07079a0e3597f5818577a26b99"
 dependencies = [
  "proc-macro2",
  "wasmparser",
@@ -569,7 +569,7 @@ source = "git+https://github.com/CIRISAI/CIRISKernel?tag=kernel-v0.12.3#ae00a7c6
 [[package]]
 name = "ciris-keyring"
 version = "27.4.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?rev=068d060c5721750357b113c4c3dcd35d0f76cf4d#068d060c5721750357b113c4c3dcd35d0f76cf4d"
+source = "git+https://github.com/CIRISAI/CIRISVerify?rev=1a2bccddaeb9da07079a0e3597f5818577a26b99#1a2bccddaeb9da07079a0e3597f5818577a26b99"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -664,7 +664,7 @@ dependencies = [
 [[package]]
 name = "ciris-verify-core"
 version = "27.4.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?rev=068d060c5721750357b113c4c3dcd35d0f76cf4d#068d060c5721750357b113c4c3dcd35d0f76cf4d"
+source = "git+https://github.com/CIRISAI/CIRISVerify?rev=1a2bccddaeb9da07079a0e3597f5818577a26b99#1a2bccddaeb9da07079a0e3597f5818577a26b99"
 dependencies = [
  "android_system_properties",
  "base64 0.21.7",
