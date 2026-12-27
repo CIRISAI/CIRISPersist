@@ -4044,3 +4044,122 @@ async fn postgres_a_moderators_flag_hides_the_item() {
     };
     withhold_body(&dsn).await;
 }
+
+/// v63.6.2 (CC 5.2) - whom a row names is judged by the members at the head it
+/// names. Person 2 leaves the room (and person 3 is removed); a moderator's hold on
+/// their messages and a member's report of them, written while they were members,
+/// still go to the members, and to nobody outside.
+async fn about_former_members_body(dsn: &str) {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    use ciris_persist::ask::produce::{resign, ResignRefs, VoiceEntries};
+    let ps = people(dsn, 5).await;
+    let (a, b, c, d, outside) = (&ps[0], &ps[1], &ps[2], &ps[3], &ps[4]);
+    let dir = a.engine.federation_directory();
+    let dir = dir.as_ref();
+    let mut records = Vec::new();
+    for id in dir
+        .edition2_rows_of_family("key:record")
+        .await
+        .expect("records")
+    {
+        use ciris_persist::ask::rows::{load_row, Loaded};
+        if let Ok(Loaded::Row(r)) = load_row(dir, &id).await {
+            if r.sub == c.pen.iss {
+                records.push(id);
+            }
+        }
+    }
+    let (group, head) = room_n(&ps[..4], &[0]).await;
+    let mut about = Vec::new();
+    for (i, by) in [c, d].into_iter().enumerate() {
+        let at = 1500 + i as u64;
+        let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(at))]);
+        let facts = ContentFacts {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at,
+        };
+        let msg = content_row(&by.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft;
+        let item = put(&a.engine, &sign(by, &msg).await).await;
+        for (who, class) in [(a, "infohazard"), (b, "reported")] {
+            let f = content_class_flag(
+                &who.pen,
+                &act(&group, &head, 1600 + i as u64),
+                &Flag {
+                    item: &item.0,
+                    author: &by.pen.iss,
+                    class,
+                },
+            )
+            .unwrap();
+            about.push(put(&a.engine, &sign(who, &f).await).await);
+        }
+    }
+    let goes = |row: RowId, to: &Person| {
+        let to = to.pen.iss.clone();
+        async move { may_receive(dir, &row, &to).await.expect("audience") }
+    };
+    for row in &about {
+        assert_eq!(goes(*row, b).await, MayReceive::Yes);
+        assert_eq!(goes(*row, outside).await, MayReceive::No);
+    }
+    let bye = resign(
+        &c.pen,
+        GroupKind::Community,
+        &group,
+        &ResignRefs::PublicRoom {
+            head: &head.0,
+            voice: &records[0].0,
+            voice_cites: &[],
+            trusted_through: &[],
+        },
+        None,
+        2000,
+    )
+    .unwrap();
+    put(&a.engine, &sign(c, &bye).await).await;
+    let out = counted_removal(
+        &a.pen,
+        &Change {
+            kind: GroupKind::Community,
+            group: &group,
+            member: &d.pen.iss,
+            head: &head.0,
+            effective_at_ms: 2100,
+            asserted_at_ms: 2100,
+            voice: RoomVoice::Public,
+            voice_entries: VoiceEntries::NoneCited,
+        },
+        2100,
+        &[],
+        None,
+    )
+    .unwrap();
+    let out = sign(a, &out).await;
+    put(&a.engine, &out).await;
+    for by in [b, c] {
+        let v = further_voice(&out, &by.pen).unwrap();
+        put(&a.engine, &sign(by, &v).await).await;
+    }
+    for row in &about {
+        assert_eq!(
+            goes(*row, b).await,
+            MayReceive::Yes,
+            "still a member's to have"
+        );
+        assert_eq!(goes(*row, outside).await, MayReceive::No);
+    }
+}
+
+on_both!(
+    sqlite_a_row_about_a_former_member_goes_to_the_members,
+    postgres_a_row_about_a_former_member_goes_to_the_members,
+    about_former_members_body
+);
