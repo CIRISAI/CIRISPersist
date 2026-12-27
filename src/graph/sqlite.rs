@@ -380,6 +380,15 @@ fn decode_edge_row(row: &rusqlite::Row<'_>) -> Result<GraphEdge, Error> {
     })
 }
 
+impl super::records::DropEdge for SqliteGraphBackend {
+    async fn drop_edge(&self, edge_id: &str) -> Result<(), Error> {
+        let sql = "DELETE FROM cirisgraph_edges WHERE edge_id = ?1";
+        let done = self.conn.lock().execute(sql, params![edge_id]);
+        done.map(|_| ())
+            .map_err(|e| map_sqlite_error(e, "drop_edge"))
+    }
+}
+
 impl GraphService for SqliteGraphBackend {
     async fn upsert_node(
         &self,

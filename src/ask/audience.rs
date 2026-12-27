@@ -499,9 +499,14 @@ where
     } else {
         None
     };
+    // v63.8.0 (CC 5.2, CC 3.3.6) — a row by an agent's further key is the
+    // agent's: at `self` it is for the nodes of the agent's owner, whichever
+    // of the agent's keys signed it.
+    let agent = crate::ask::agent_keys::agent_behind(dir, &p).await?;
+    let signer = p.signer.clone();
     let roster = |r: &Id| -> BTreeSet<Key> { roster_of(r) };
-    let voice = |_: &Key| -> Option<Key> { None };
-    let keys = |_: &Key| -> BTreeSet<Key> { BTreeSet::new() };
+    let voice = |k: &Key| -> Option<Key> { agent.clone().filter(|_| *k == signer) };
+    let keys = |k: &Key| -> BTreeSet<Key> { agent.iter().filter(|a| *a == k).cloned().collect() };
     let person = PersonsOf {
         voice: &voice,
         keys: &keys,
@@ -1421,6 +1426,21 @@ pub(crate) async fn live_owner_read<D>(dir: &D, node: &Key) -> Result<OwnerRead,
 where
     D: FederationDirectory + ?Sized,
 {
+    Ok(live_owner_bindings(dir, node).await?.0)
+}
+
+/// v63.8.0 — [`live_owner_read`] with the live bindings the owner has the node
+/// by; none beside any other answer.
+///
+/// # Errors
+/// [`AudienceError`] for a read failure.
+pub(crate) async fn live_owner_bindings<D>(
+    dir: &D,
+    node: &Key,
+) -> Result<(OwnerRead, Vec<RowId>), AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await?;
     let federation_ids = not_by_room_keys(dir, &ids).await?;
     let reading = match crate::ask::seats::owner_reading(
@@ -1437,12 +1457,12 @@ where
             not_presentable,
         }) => {
             lacks.extend(not_presentable.into_iter().map(|(i, _)| i));
-            return Ok(OwnerRead::Waiting(lacks));
+            return Ok((OwnerRead::Waiting(lacks), Vec::new()));
         }
         Err(e) => return Err(e.into()),
     };
     let Some(owner) = reading.owner else {
-        return Ok(OwnerRead::NoOwner);
+        return Ok((OwnerRead::NoOwner, Vec::new()));
     };
     // The crate's `nodes_of` drops a node whose key or owner revoked itself;
     // `Seats::owner` does not: the node receives for its owner only when the
@@ -1453,9 +1473,9 @@ where
             .get(&owner)
             .is_some_and(|ns| ns.contains(node))
         {
-            OwnerRead::Owner(owner)
+            (OwnerRead::Owner(owner), reading.live)
         } else {
-            OwnerRead::NoOwner
+            (OwnerRead::NoOwner, Vec::new())
         },
     )
 }

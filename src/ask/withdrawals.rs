@@ -270,7 +270,7 @@ where
 /// Whether `id` has an ERASURE RECORD: the tombstone the erasure path writes
 /// (an attestation-plane purge tombstone) or the kept row stub of a drop. A
 /// row merely never held has none.
-async fn erased<D>(dir: &D, id: &RowId) -> Result<bool, rows::Error>
+pub(super) async fn erased<D>(dir: &D, id: &RowId) -> Result<bool, rows::Error>
 where
     D: FederationDirectory + ?Sized,
 {

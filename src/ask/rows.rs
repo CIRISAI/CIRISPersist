@@ -674,6 +674,8 @@ pub struct Kept {
     /// generation and is asked for again: never carried to another. The
     /// [`MADE_MAX`] last asked for, the newest last.
     made: std::sync::Mutex<Vec<Made>>,
+    /// v63.8.0 — the answers of [`answered`], by question, AT this generation.
+    answers: std::sync::Mutex<BTreeMap<String, Answer>>,
 }
 
 /// A lane's key and what it built.
@@ -714,6 +716,52 @@ pub(crate) fn make_here<T: Send + Sync + 'static>(key: [u8; 32], v: &Arc<T>) {
         }
         made.push((key, v.clone()));
     });
+}
+
+/// v63.8.0 — an answer kept by [`answered`].
+type Answer = Arc<dyn std::any::Any + Send + Sync>;
+
+/// v63.8.0 — what [`answered`] runs for an answer it has not kept.
+pub(crate) type Asked<'a, T, E> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'a>>;
+
+/// The most answers one generation keeps; past it they are asked again.
+const ANSWERS_MAX: usize = 4_096;
+
+/// v63.8.0 — **the answer to `question`, kept until the store changes**: the
+/// one read at this generation, else `ask`'s. `question` spells out everything
+/// `ask` reads beside the rows held, and `ask` reads no clock and no reader.
+/// Nothing is kept of a failure, nor for a directory that keeps no generation.
+/// No lock is held while `ask` runs. Its future is boxed: the readings that
+/// keep an answer are asked from inside each other.
+pub(crate) async fn answered<'a, D, T, E>(
+    dir: &D,
+    question: String,
+    ask: impl FnOnce() -> Asked<'a, T, E> + Send,
+) -> Result<Arc<T>, E>
+where
+    D: FederationDirectory + ?Sized,
+    T: Send + Sync + 'static,
+{
+    let Some(kept) = proof_state(dir).await else {
+        return ask().await.map(Arc::new);
+    };
+    let answers = || {
+        kept.answers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let known = answers().get(&question).cloned();
+    if let Some(v) = known.and_then(|a| a.downcast::<T>().ok()) {
+        return Ok(v);
+    }
+    let v = Arc::new(ask().await?);
+    let mut a = answers();
+    if a.len() >= ANSWERS_MAX {
+        a.clear();
+    }
+    a.insert(question, v.clone());
+    Ok(v)
 }
 
 /// How many proofs are written to the store in one go.
@@ -1656,6 +1704,7 @@ impl Scan {
                 for_everyone: base.for_everyone.clone(),
                 unproven: ProofSet::default(),
                 made: std::sync::Mutex::default(),
+                answers: std::sync::Mutex::default(),
             }));
         }
         // v63.4.0 — the proofs an earlier run of this store wrote down.
@@ -1675,6 +1724,7 @@ impl Scan {
             for_everyone: Arc::default(),
             unproven: ProofSet::default(),
             made: std::sync::Mutex::default(),
+            answers: std::sync::Mutex::default(),
         }))
     }
 

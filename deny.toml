@@ -59,8 +59,9 @@ ignore = [
     # v63.7.0 — zbus 3.15.2 (secret-service 3.1.0 <- ciris-keyring 27.0.0, Linux
     # alone): a message with a header field it does not know, from a local peer
     # on the session bus, ends the connection to the desktop's key service. A
-    # local denial of service, no disclosure. Patched from zbus 6.9.0, which
-    # only a CIRISVerify release can bring: to be dropped with that pin.
+    # local denial of service, no disclosure. No code of the keyring opens such
+    # a connection, and CIRISVerify 27.3.0 drops the crate (CIRISVerify#415):
+    # this line goes with that pin.
     "RUSTSEC-2026-0724",
 
     # v62.0.0 (slice D) — the fourteen hickory-proto ignores (RUSTSEC-2026-0118,
