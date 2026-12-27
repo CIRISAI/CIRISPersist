@@ -1999,8 +1999,23 @@ where
     } else {
         kblob::HeldUnder::Recorded(&entries)
     };
+    // v63.7.0 (CC 3.1.9.2; CIRISPersist#1369) — what a standing quarantine keeps
+    // back, for each row that names the blob: another row still serves it.
+    let mut quarantined = BTreeMap::new();
+    for f in &files {
+        let w = crate::ask::quarantine::withheld(dir, &f.id)
+            .await
+            .map_err(|e| AudienceError::Seats(Box::new(e)))?;
+        quarantined.insert(f.id, w);
+    }
+    let withheld = |id: &Id| {
+        quarantined
+            .get(id)
+            .cloned()
+            .unwrap_or(crate::present::k5::quarantine::Withheld::Free)
+    };
     Ok(g.readings(me, |rd| {
-        kblob::may_offer_under(
+        match kblob::may_offer_unwithheld(
             &files,
             &custody,
             peer,
@@ -2010,7 +2025,13 @@ where
             bytes_held,
             rd,
             held_under,
-        )
+            &withheld,
+        ) {
+            kblob::Offer::Gates(v) => v,
+            // No row of those that name it may serve: to a peer it is a blob no
+            // file row names.
+            _ => Verdict::Refuse(kblob::Refusal::NoFileRow),
+        }
     }))
 }
 

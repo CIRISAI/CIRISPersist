@@ -2867,8 +2867,9 @@ async fn a_removal_closes_the_newest_epoch(dsn: &str) {
 
 /// v63.6.0 (CIRISServer#1121): B and C are let in at the same time, so B is
 /// seated under one head and C under the other. B's mint is owed to C, and no
-/// head seats both: the answer says to send none yet, and a grant naming either
-/// head concludes nothing. A's mint reaches both, each at its own head.
+/// head seats both: a grant naming either head concludes nothing. v63.7.0
+/// (CIRISServer#1124): the answer names both heads, and a grant naming them
+/// concludes. A's mint reaches both, each at its own head.
 async fn two_let_in_at_once(dsn: &str) {
     use ciris_persist::ask::key_grants::{grant_reading, GrantReading};
     use ciris_persist::ask::seats::{group_id32, wrap_set_to};
@@ -2898,13 +2899,22 @@ async fn two_let_in_at_once(dsn: &str) {
 
     let of_b = grant_all::as_one_by_one(dir, &group, &[(pb.clone(), 1)], pb, pb, "B").await;
     let to_c = of_b.mints[0].to.iter().find(|r| r.to.key == *pc);
-    assert_eq!(to_c.expect("C is owed it").head, None, "send none yet");
+    let to_c = to_c.expect("C is owed it");
+    let (least, other) = (wid_b.min(wid_c), wid_b.max(wid_c));
+    assert_eq!(
+        (to_c.head, &to_c.further_heads, to_c.cite.len()),
+        (Some(least), &vec![other], 0)
+    );
     let wrap = wrap_set_to(dir, &group_id32(&group).unwrap()).await;
     let wrap = wrap.expect("wrap set");
     let t = wrap.iter().find(|w| w.key == *pc).expect("C");
-    for (head, other) in [(wid_b, wid_c), (wid_c, wid_b)] {
+    for (head, cited, further) in [
+        (wid_b, vec![wid_c], vec![]),
+        (wid_c, vec![wid_b], vec![]),
+        (least, vec![], vec![other.0]),
+    ] {
         let mut roster = t.roster_heads.clone();
-        roster.push(other);
+        roster.extend(cited);
         roster.sort_unstable();
         let d = key_grant(
             &b.pen,
@@ -2922,7 +2932,7 @@ async fn two_let_in_at_once(dsn: &str) {
                 kind: GroupKind::Community,
                 id: &group,
                 head: &head.0,
-                further_heads: &[],
+                further_heads: &further,
             },
             "xwing_hpke_aes256_gcm_hkdf_sha256",
             b"wrapped",
@@ -2931,7 +2941,8 @@ async fn two_let_in_at_once(dsn: &str) {
         .expect("grant draft");
         let g = put(&store, &b.engine.sign_draft(&d).await.expect("signs")).await;
         let r = grant_reading(dir, &g).await.expect("read");
-        assert!(!matches!(r, GrantReading::Concludes { .. }), "{r:?}");
+        let concludes = matches!(r, GrantReading::Concludes { .. });
+        assert_eq!(concludes, !further.is_empty(), "{r:?}");
     }
 
     // A writes epoch 2, and every grant names a head its recipient is no member

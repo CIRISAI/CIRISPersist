@@ -224,7 +224,7 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 3.1.12	CLM-study-rows	CIRISPersist	src/schema/study.rs#check_row	ciris-persist@63.8.0	5ff7530b39e6191a9019481e952a5d21833d569d8d0483de862e09707de9e6d5
 3.1.12	CLM-study-rows	CIRISPersist	src/schema/study.rs#check_blob	ciris-persist@63.8.0	5b02709d586067f23d049d4b782d2e9e7bf6ac057e7b1ff8e7ab4b825621235a
 3.1.12	CLM-study-rows	CIRISPersist	src/schema/study.rs#check_record	ciris-persist@63.8.0	ff1188b3409aacb47902f17abb73c7bc853c94855404af4ed8a2c8eba35440a8
-3.3.4	CLM-federation-short-served	CIRISPersist	src/ask/audience.rs#placement_with_roster_in	ciris-persist@63.8.0	c327a23231de4d782c287ec0fb1cb1868d56168b6e07dea7868ab80b96db999e
+3.3.4	CLM-federation-short-served	CIRISPersist	src/ask/audience.rs#placement_with_roster_in	ciris-persist@63.8.0	ed52fd9bf210aef86e36d777f4149426a5e48a8d81d83e254ba449185436ebb7
 3.3.4	CLM-federation-short-served	CIRISPersist	src/ask/accord.rs#accord_set	ciris-persist@63.8.0	fbb7fefd86a4cce1b70943494d0b09c4254abbdb1e20a41f8b5e72fc91807ec8
 4.5.13	CLM-moderator-withhold	CIRISPersist	src/ask/moderation.rs#item_view	ciris-persist@63.8.0	926f846d6ad981f63275d321696cbac9d44fb126effb7427fde8f35f3bf94640
 3.2	CLM-attach-gate	CIRISPersist	src/ask/accord_root.rs#attached_heads	ciris-persist@63.8.0	e33ff24368ed4231fecf309646eb80102e46d60702f5a4b53a8ce74f74f91f76

@@ -212,11 +212,24 @@ What a host acts on:
   says which), and the next admission or removal names them too
   (`Change::further_heads`) and is the one head after it. 63.4.2 and 63.6.0 read
   such rows rightly already.
+- **A quarantined member's rows go to no peer again** (CIRISPersist#1369;
+  CC 3.1.9.2). Since 62.0.0 no serve door asked whether a quarantine stands. While
+  one does, `may_receive` answers `No` for every row the member issued in that
+  room, and `may_offer_blob` finds no file row for a blob only such rows name. The
+  node keeps what it holds; the member's key record, membership rows and every
+  quarantine row still go, so a release always arrives; other rooms are untouched.
+- **A row about somebody who has left the room still goes to its members**
+  (CC 5.2). `may_receive` held the people a row names to the members of today, so
+  once somebody left or was removed, a report of their message, a moderator's hold
+  on it and a quarantine's release were served to nobody. They are held to the
+  members at the head the row names, as the Kernel reads it.
 
-## [63.6.1] - unreleased
+## [63.6.1] - 2026-12-26
 
-**Summary.** A call starts as fast after many calls in a chat as after the first
-(CIRISServer#1143). No migration, no call changed; one added.
+**Summary.** A call no longer starts slower and slower as a chat gathers calls
+(CIRISServer#1143). No migration, no call changed; one added. Between two nodes,
+with CIRISEdge's half, 200 calls in one chat all came about: 0.7 seconds to join at
+the start, 2.9 at the end. The 40th took 25 before.
 
 ### Fixed
 
