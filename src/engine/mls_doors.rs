@@ -338,6 +338,23 @@ impl Engine {
             .map_err(|e| MlsError::Draft(e.to_string()))
     }
 
+    /// v63.6.1 (CIRISServer#1143) — **whether one Commit is a start of the reader**
+    /// ([`mls::is_welcome_start`]): the answer of [`Engine::mls_welcome_starts`]
+    /// for that Commit, at a cost that does not grow with the calls ever made in
+    /// the room.
+    ///
+    /// # Errors
+    /// [`MlsError`].
+    pub async fn mls_is_welcome_start(
+        &self,
+        room: &GroupId32,
+        me: &[Key],
+        commit: &RowId,
+        trees: Trees<'_>,
+    ) -> Result<bool, MlsError> {
+        on_backend!(self, b => mls::is_welcome_start(b, room, me, commit, trees).await)
+    }
+
     /// **The starts of this node's device keys** (`mls::welcome_starts`): the
     /// Commits a counting Welcome for one of `me` makes the reader's start.
     ///

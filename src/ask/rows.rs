@@ -659,6 +659,50 @@ pub struct Kept {
     /// (`ask::list_owed`). What a row states never changes, so this is carried
     /// across generations.
     for_everyone: Arc<ProofSet>,
+    /// v63.6.1 (CIRISServer#1143) — what a lane built over the rows of THIS
+    /// generation and is asked for again: never carried to another. The
+    /// [`MADE_MAX`] last asked for, the newest last.
+    made: std::sync::Mutex<Vec<Made>>,
+}
+
+/// A lane's key and what it built.
+type Made = ([u8; 32], Arc<dyn std::any::Any + Send + Sync>);
+
+/// The most a generation keeps in [`Kept::made`]: each may hold a room's rows.
+const MADE_MAX: usize = 4;
+
+/// What was built under `key` over the store as this read door sees it
+/// ([`held`]). `None` outside one.
+pub(crate) fn made_here<T: Send + Sync + 'static>(key: &[u8; 32]) -> Option<Arc<T>> {
+    HELD.try_with(|k| {
+        let mut made = k
+            .made
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let i = made.iter().position(|(m, _)| m == key)?;
+        let one = made.remove(i);
+        let got = one.1.clone();
+        made.push(one);
+        got.downcast::<T>().ok()
+    })
+    .ok()
+    .flatten()
+}
+
+/// Keep `v` under `key` for the rest of this generation. `key` must spell out
+/// everything `v` was built from beside the store.
+pub(crate) fn make_here<T: Send + Sync + 'static>(key: [u8; 32], v: &Arc<T>) {
+    let _ = HELD.try_with(|k| {
+        let mut made = k
+            .made
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        made.retain(|(m, _)| *m != key);
+        if made.len() >= MADE_MAX {
+            made.remove(0);
+        }
+        made.push((key, v.clone()));
+    });
 }
 
 /// How many proofs are written to the store in one go.
@@ -1591,6 +1635,7 @@ impl Scan {
                 proven_new: base.proven_new.clone(),
                 for_everyone: base.for_everyone.clone(),
                 unproven: ProofSet::default(),
+                made: std::sync::Mutex::default(),
             }));
         }
         // v63.4.0 — the proofs an earlier run of this store wrote down.
@@ -1609,6 +1654,7 @@ impl Scan {
             proven_new: Arc::default(),
             for_everyone: Arc::default(),
             unproven: ProofSet::default(),
+            made: std::sync::Mutex::default(),
         }))
     }
 
