@@ -54,9 +54,11 @@ use crate::federation::edition2::store::Generation;
 use crate::federation::FederationDirectory;
 use crate::present::audience::{derive, derive_key, key_record_room, AudCtx, AudKeyCtx};
 use crate::present::content::ContentError;
+use crate::present::k5::audience as kaudience;
 use crate::present::k5::audience::{
     bundle_placed, place, Audience, Joins, PersonsOf, Placed, Placement,
 };
+use crate::present::k5::seat::{self as kseat, Obj};
 use crate::present::k5::Wait;
 use crate::present::{Id, Key};
 use ciris_verify_core::namespace_match::family_id;
@@ -161,6 +163,9 @@ pub struct AudienceContext {
     /// it was read again for each message of a chat. Shared by clones of the
     /// context.
     rooms: Arc<std::sync::Mutex<BTreeMap<String, KeptRoom>>>,
+    /// v63.6.2 — whom a row that names somebody who is no member now may name
+    /// ([`seated_at_row`]), read once per context.
+    seated: Arc<std::sync::Mutex<BTreeMap<RowId, BTreeSet<Key>>>>,
     /// v63.5.0 (CIRISPersist#1368) — the persons this node holds a standing
     /// minor statement of (`age_guard::minors_on_record`). Which rows stand is
     /// read at the clock's now when the context is built.
@@ -184,8 +189,11 @@ type KeptOf = ([u8; 16], KeptContext);
 /// One peer's standing in a context: read once, by whoever asks first.
 type KeptStanding = Arc<tokio::sync::OnceCell<Arc<PeerStanding>>>;
 
-/// A room's founding row and its concluded wrap set.
-type RoomOf = (Id, BTreeSet<Key>);
+/// A room's founding row, its concluded wrap set, and what the room's own
+/// records come to ([`crate::ask::seats::Presented::fingerprint`]): another one
+/// as soon as a record or a voice of the room's membership lands, the same after
+/// a message or a grant.
+type RoomOf = (Id, BTreeSet<Key>, Option<[u8; 32]>);
 
 /// A room in a context: read once, by whoever asks first.
 ///
@@ -227,7 +235,7 @@ where
             let cr = crate::ask::seats::concluded_room(dir, gid)
                 .await
                 .map_err(NotKept::Failed)?;
-            let of = (cr.room(), cr.wrap_keys());
+            let of = (cr.room(), cr.wrap_keys(), cr.presented().fingerprint());
             if cr.is_whole() {
                 Ok(of)
             } else {
@@ -273,6 +281,7 @@ impl AudienceContext {
                 pending,
                 peers: Arc::default(),
                 rooms: Arc::default(),
+                seated: Arc::default(),
                 minors: Arc::new(
                     crate::ask::age_guard::minors_on_record(dir)
                         .await
@@ -400,6 +409,22 @@ pub async fn placement_with_roster_in<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    placement_at(dir, ctx, row, room_of_group, roster_of, &BTreeSet::new()).await
+}
+
+/// [`placement_with_roster_in`], `at_head` the keys seated at the head the row
+/// names: whom it may name beside the members of today ([`seated_at_row`]).
+async fn placement_at<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    row: &RowId,
+    room_of_group: &(dyn Fn(&str) -> Option<Id> + Sync),
+    roster_of: &(dyn Fn(&Id) -> BTreeSet<Key> + Sync),
+    at_head: &BTreeSet<Key>,
+) -> Result<Placed<Id, Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let mut p = match rows::load_row_as_stored(dir, row).await? {
         Loaded::Row(p) => *p,
         Loaded::Absent | Loaded::NotPresentable { .. } | Loaded::Unproven { .. } => {
@@ -482,10 +507,14 @@ where
         keys: &keys,
     };
     let history = |_: &Id| None;
-    let at_head = |r: &Id, _: &Id| -> Result<BTreeSet<Key>, Wait<Id>> { Ok(roster_of(r)) };
+    let within = |r: &Id, _: &Id| -> Result<BTreeSet<Key>, Wait<Id>> {
+        let mut keys = roster_of(r);
+        keys.extend(at_head.iter().cloned());
+        Ok(keys)
+    };
     let joins = Joins {
         history: &history,
-        at_head: &at_head,
+        at_head: &within,
     };
     if let Some(followed) = followed {
         let mut set: Vec<&crate::present::PRow> = vec![&p];
@@ -997,20 +1026,29 @@ where
     // row. Persist derives nothing from the owner's bindings.
     // A row that names a room: resolve each room it names through the seat
     // lane (its founding row and its concluded wrap set), then place it.
-    let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
+    let mut rooms: BTreeMap<String, RoomOf> = BTreeMap::new();
+    // v63.6.2 — whom the row may name: a member at the head it names, though gone
+    // since. Read only where the members of today do not do, for it concludes the
+    // room with the row in it.
+    let mut at_head: Option<BTreeSet<Key>> = None;
+    let none = BTreeSet::new();
     let placed = loop {
         let attempt = {
-            let rog = |g: &str| -> Option<Id> { rooms.get(g).map(|(f, _)| *f) };
+            let rog = |g: &str| -> Option<Id> { rooms.get(g).map(|(f, ..)| *f) };
             let roster = |f: &Id| -> BTreeSet<Key> {
                 rooms
                     .values()
-                    .find(|(x, _)| x == f)
-                    .map(|(_, k)| k.clone())
+                    .find(|(x, ..)| x == f)
+                    .map(|(_, k, _)| k.clone())
                     .unwrap_or_default()
             };
-            placement_with_roster_in(dir, ctx, row, &rog, &roster).await
+            let seated = at_head.as_ref().unwrap_or(&none);
+            placement_at(dir, ctx, row, &rog, &roster, seated).await
         };
         match attempt {
+            Ok(Placed::Refused(kaudience::Refusal::NamedOutsideAudience)) if at_head.is_none() => {
+                at_head = Some(seated_at_row(dir, ctx, row, &rooms).await?);
+            }
             Err(AudienceError::RoomUnresolved { room, .. })
                 if !rooms.contains_key(&room) && rooms.len() < MAX_ROOMS_PER_ROW =>
             {
@@ -1078,6 +1116,63 @@ where
         },
         Err(e) => return Err(e),
     })
+}
+
+/// The keys seated at the head `row` names, in the one room it is placed in (the
+/// Kernel's `seat::members_at_row`): "a row there may name only keys that were
+/// members at its own head, so its placement never changes with a later removal".
+/// Without it a row ABOUT somebody who has left the room (a report of their
+/// message, a moderator's hold, a quarantine's release) went to nobody. None where
+/// the room or the row cannot be read: the refusal stands.
+///
+/// Asked for every peer, so it is kept, an answer that changes nothing too: for
+/// this context, and beyond it for as long as the room's records stay as they are.
+/// Not for good: a voice that lands later can still conclude an admission.
+async fn seated_at_row<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    row: &RowId,
+    rooms: &BTreeMap<String, RoomOf>,
+) -> Result<BTreeSet<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let seated = || {
+        ctx.seated
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some(kept) = seated().get(row) {
+        return Ok(kept.clone());
+    }
+    let mut out = BTreeSet::new();
+    let question = format!("seated at the head of {row:+?}");
+    for (name, (.., over)) in rooms {
+        let Some(gid) = crate::ask::seats::group_id32(name) else {
+            continue;
+        };
+        if let Some(kept) = crate::ask::seats::kept_answer::<BTreeSet<Key>>(*over, &question) {
+            out.extend(kept.iter().cloned());
+            continue;
+        }
+        match crate::ask::seats::concluded_room_with(dir, &gid, vec![*row]).await {
+            Ok(cr) => {
+                let room = Obj::Row(cr.room());
+                let at = cr.ask(|c, spec, law| kseat::members_at_row(c, law, spec, row, &room));
+                // One that waits is asked again when the store has changed.
+                if let Ok(at) = at {
+                    crate::ask::seats::keep_answer(*over, &question, at.clone());
+                    out.extend(at);
+                }
+            }
+            Err(e) if crate::ask::key_grants::is_storage_failure(&e) => {
+                return Err(AudienceError::Seats(Box::new(e)))
+            }
+            Err(_) => {}
+        }
+    }
+    seated().insert(*row, out.clone());
+    Ok(out)
 }
 
 /// The owner a held owner binding names, as an audience.

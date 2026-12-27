@@ -15878,7 +15878,7 @@
     "decimal_id": "3.3.4",
     "claim_id": "CLM-federation-short-served",
     "repo": "CIRISPersist",
-    "path#symbol": "src/ask/audience.rs#placement_with_roster_in",
+    "path#symbol": "src/ask/audience.rs#placement_at",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "v63.4.0-reserved-ids",
     "witness": "tests/held_successors.rs `a_short_successor_is_listed_until_its_count_is_met` (sqlite, postgres): a later bundle held short of its count answers `may_receive` Yes to a stranger; tests/ask_pending.rs `a_short_root_grant_is_listed_for_the_holders_who_may_voice_it` (sqlite, postgres)"
