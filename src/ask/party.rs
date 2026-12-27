@@ -316,8 +316,11 @@ where
 /// `key` signed has in its past (a consent series' `prev` chain carries the
 /// rest). Computed from the rows held, as
 /// [`super::consent::consent_refs`] is, so no host assembles it. Past 64 tips
-/// 64 are kept, in this order: the key's own record, the owner bindings it
-/// signed, the other rows, each the newest first; the door admits no more.
+/// 64 are kept, in this order: the key's own record, its `mls:leaf_vouch` rows,
+/// the owner bindings it signed, the other rows, each the newest first; the door
+/// admits no more. v63.8.0 — the vouches before the rest: where an end names none
+/// of a device's, every Commit whose tree held the device stops standing, the
+/// other members' among them (the Kernel's reading from 0.6.20 on).
 /// Sorted by row id.
 ///
 /// A row that ends `key` itself (an eviction, a revocation, a resignation of
@@ -366,8 +369,9 @@ where
         .copied()
         .collect();
     if tips.len() > MAX {
-        // The key's own record first (its signatures stay checkable), then the
-        // bindings of agents and nodes, then the rest, each the newest first.
+        // The key's own record first (its signatures stay checkable), then its
+        // leaf vouches, then the bindings of agents and nodes, then the rest,
+        // each the newest first.
         // A room seat needs no name: removing a device takes no seat it
         // accepted.
         let family_id = ciris_verify_core::namespace_match::family_id;
@@ -377,10 +381,12 @@ where
             if let Loaded::Row(r) = rows::load_row(dir, id).await? {
                 let rank = if r.family.starts_with("key:record") {
                     0
-                } else if r.family == bindings {
+                } else if crate::present::mls::is_family(&r, crate::present::mls::P_LEAF_VOUCH) {
                     1
-                } else {
+                } else if r.family == bindings {
                     2
+                } else {
+                    3
                 };
                 dated.push((rank, std::cmp::Reverse(r.asserted_at_ms), *id));
             }

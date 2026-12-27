@@ -128,6 +128,12 @@ What a host acts on:
 
 ### Fixed
 
+- **Taking an old, busy device off a person's list no longer stops their rooms'
+  groups.** The removal names the newest of what the device signed, at most 64
+  rows, and could leave out the vouches it made for its place in each room. Then
+  every change of a group that held the device stops standing, those of other
+  members among them. The vouches are named before all else but the key's own
+  record.
 - **A second halt is no longer lost behind a first** (CC 4.2.1.1, CC 4.2.1.3;
   CIRISVerify 27.4.0). One that arrived while another stood was kept and never
   applied, so it paused nobody once the first was resumed or had lapsed, and its
