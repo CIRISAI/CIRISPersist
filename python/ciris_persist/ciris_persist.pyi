@@ -1000,6 +1000,18 @@ class Engine:
     def cirisgraph_upsert_node(self, node_json: str, expected_version: int, bulk_import: bool = False) -> None:
         """(derived) empirical — v0.8.0 — Upsert a graph node with AV-48 optimistic-concurrency gate. Pass expected_version = 0 for new rows; current version for updates. [build-conditional: #[cfg(feature = "cirisgraph")]]"""
 
+    def correlation_delete(self, correlation_id: str) -> bool:
+        """v63.7.0 — Delete one correlation by id. ``True`` when there was
+        one, ``False`` when not (no error, so a retry is safe).
+        """
+
+    def correlation_delete_many(self, correlation_ids: list[str]) -> int:
+        """v63.7.0 — Delete the correlations with these ids in one
+        transaction. Returns how many there were; an id that names none is
+        not counted and is no error. Raises ``ValueError`` on an empty id,
+        and deletes nothing.
+        """
+
     def correlation_get(self, correlation_id: str) -> str | None:
         """v1.5.11 — Read one correlation by id. Returns the JSON-
         encoded ``Correlation`` row or ``None`` when no matching row.

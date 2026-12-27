@@ -56,6 +56,12 @@ yanked = "warn"
 ignore = [
     "RUSTSEC-2024-0388",  # derivative unmaintained (via ciris-keyring TPM derive stack)
     "RUSTSEC-2024-0384",  # instant unmaintained (Phase 2.3 Reticulum may obsolete)
+    # v63.7.0 — zbus 3.15.2 (secret-service 3.1.0 <- ciris-keyring 27.0.0, Linux
+    # alone): a message with a header field it does not know, from a local peer
+    # on the session bus, ends the connection to the desktop's key service. A
+    # local denial of service, no disclosure. Patched from zbus 6.9.0, which
+    # only a CIRISVerify release can bring: to be dropped with that pin.
+    "RUSTSEC-2026-0724",
 
     # v62.0.0 (slice D) — the fourteen hickory-proto ignores (RUSTSEC-2026-0118,
     # 0119, 0487, 0489, 0490, 0491, 0504, 0505, 0511, 0512, 0514, 0530, 0531,

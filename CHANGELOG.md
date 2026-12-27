@@ -11,6 +11,11 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Added
 
+- **Correlations can be deleted**: `CorrelationService::delete_correlation` and
+  `delete_correlations`, from Python `correlation_delete(id) -> bool` and
+  `correlation_delete_many(ids) -> int`. The ids go in one transaction; one that
+  names no row is no error. There is no delete by a filter. What was derived from
+  a row, a telemetry rollup among it, stays.
 - **`Engine::room_tips_of`** (CIRISPersist#1381; CC 3.1.3.2): the newest content
   rows of one member in one room, for the removal or the resignation that ends
   their stay to name in `trusted_through`: 64 to a row (`RoomTips::to_name`), the
@@ -55,6 +60,10 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Fixed
 
+- **On SQLite a deleted task, thought, graph node or secret leaves the write-ahead
+  log too.** The row was gone and zeroed in the database file, but its old bytes
+  stayed in the `-wal` file until something else reset it. The log is now
+  truncated with the store's next write, as for withdrawn content since 62.0.5.
 - **A device whose branch of a room's keys lost is started again** once another
   person of the room followed the other branch (Kernel 0.12.2); a join row counts
   as that person's word (Kernel 0.12.3).

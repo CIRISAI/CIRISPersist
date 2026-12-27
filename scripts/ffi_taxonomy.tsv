@@ -191,6 +191,8 @@ Engine	cirisgraph_query_nodes	empirical
 Engine	cirisgraph_upsert_edge	empirical	
 Engine	cirisgraph_upsert_node	empirical	
 Engine	close	structural	
+Engine	correlation_delete	empirical	
+Engine	correlation_delete_many	empirical	
 Engine	correlation_get	empirical	
 Engine	correlation_query	empirical	
 Engine	correlation_record	empirical	

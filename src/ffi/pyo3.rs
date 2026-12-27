@@ -9113,6 +9113,84 @@ impl PyEngine {
         })
     }
 
+    /// v63.7.0 — Delete one correlation by id. Returns true when there was
+    /// one, false when not (no error, so a retry is safe).
+    #[cfg(feature = "cirislens_correlations")]
+    fn correlation_delete(&self, py: Python<'_>, correlation_id: &str) -> PyResult<bool> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let runtime = self.runtime.clone();
+            let correlation_id = correlation_id.to_owned();
+            py.detach(move || match &self.backend {
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(pg) => {
+                    let backend = pg.clone();
+                    runtime.block_on(async move {
+                        use crate::correlations::CorrelationService;
+                        backend
+                            .delete_correlation(&correlation_id)
+                            .await
+                            .map_err(|e| translate_error_kind(e.kind(), e.to_string()))
+                    })
+                }
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(sq) => {
+                    let backend = crate::correlations::sqlite::SqliteCorrelationBackend::new(
+                        sq.conn_handle(),
+                    );
+                    runtime.block_on(async move {
+                        use crate::correlations::CorrelationService;
+                        backend
+                            .delete_correlation(&correlation_id)
+                            .await
+                            .map_err(|e| translate_error_kind(e.kind(), e.to_string()))
+                    })
+                }
+            })
+        })
+    }
+
+    /// v63.7.0 — Delete the correlations with these ids in one transaction.
+    /// Returns how many there were: an id that names none is not counted and
+    /// is no error. Raises `ValueError` on an empty id, and deletes nothing.
+    #[cfg(feature = "cirislens_correlations")]
+    fn correlation_delete_many(
+        &self,
+        py: Python<'_>,
+        correlation_ids: Vec<String>,
+    ) -> PyResult<u64> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let runtime = self.runtime.clone();
+            py.detach(move || match &self.backend {
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(pg) => {
+                    let backend = pg.clone();
+                    runtime.block_on(async move {
+                        use crate::correlations::CorrelationService;
+                        backend
+                            .delete_correlations(&correlation_ids)
+                            .await
+                            .map_err(|e| translate_error_kind(e.kind(), e.to_string()))
+                    })
+                }
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(sq) => {
+                    let backend = crate::correlations::sqlite::SqliteCorrelationBackend::new(
+                        sq.conn_handle(),
+                    );
+                    runtime.block_on(async move {
+                        use crate::correlations::CorrelationService;
+                        backend
+                            .delete_correlations(&correlation_ids)
+                            .await
+                            .map_err(|e| translate_error_kind(e.kind(), e.to_string()))
+                    })
+                }
+            })
+        })
+    }
+
     /// v1.5.11 — Cursor-paged query. Returns JSON-encoded
     /// `CorrelationListPage`. Filter shape mirrors
     /// `CorrelationFilter` — see the

@@ -486,6 +486,10 @@ impl ThoughtService for SqliteThoughtBackend {
                     params![thought_id_owned],
                 )
                 .map_err(|e| map_sqlite_error(e, "delete_thought exec"))?;
+            if changed > 0 {
+                // The deleted text leaves the -wal too.
+                crate::store::sqlite_erasure_floor::owe_for(&conn);
+            }
             Ok(changed > 0)
         })()
     }
@@ -1033,5 +1037,20 @@ mod tests {
         // Both thoughts are gone via cascade.
         assert!(thoughts.get_thought(&th1).await.unwrap().is_none());
         assert!(thoughts.get_thought(&th2).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_deleted_thought_leaves_the_files_of_the_store() {
+        let d = crate::store::sqlite_erasure_floor::OnDisk::new().await;
+        let tasks = SqliteTaskBackend::new(d.store.conn_handle());
+        let svc = SqliteThoughtBackend::new(d.store.conn_handle());
+        tasks.upsert_task(mk_task("t-1", "occ-1")).await.unwrap();
+        let mut t = mk_thought("th-1", "t-1", ThoughtStatus::Pending, "occ-1");
+        t.content = "a-word-only-this-thought-says".into();
+        svc.upsert_thought(t).await.unwrap();
+        assert!(d.has("a-word-only-this-thought-says"));
+        assert!(svc.delete_thought("th-1").await.unwrap());
+        d.next_write().await;
+        assert!(!d.has("a-word-only-this-thought-says"));
     }
 }

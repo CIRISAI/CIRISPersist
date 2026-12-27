@@ -543,6 +543,8 @@ impl GraphService for SqliteGraphBackend {
                         params![&node_id, &scope_str],
                     )
                     .map_err(|e| map_sqlite_error(e, "delete_node"))?;
+                // The deleted text leaves the -wal too.
+                crate::store::sqlite_erasure_floor::owe_for(&conn);
                 Ok(n > 0)
             } else {
                 let now = fmt_datetime(crate::host::clock::now());
@@ -2000,5 +2002,26 @@ mod tests {
             let encoded = encode_attributes(&v, false).expect("encode succeeds");
             assert!(std::str::from_utf8(encoded.as_bytes()).is_ok());
         }
+    }
+
+    #[tokio::test]
+    async fn a_deleted_node_leaves_the_files_of_the_store() {
+        let d = crate::store::sqlite_erasure_floor::OnDisk::new().await;
+        let svc = SqliteGraphBackend::new(d.store.conn_handle());
+        let now = chrono::Utc::now();
+        let node: GraphNode = serde_json::from_value(serde_json::json!({
+            "node_id": "n-1", "scope": "LOCAL", "node_type": "user",
+            "attributes": {"note": "a-word-only-this-node-says"},
+            "version": 1, "updated_by": "test", "updated_at": now, "created_at": now,
+        }))
+        .unwrap();
+        svc.upsert_node(node, 0, false).await.unwrap();
+        assert!(d.has("a-word-only-this-node-says"));
+        assert!(svc
+            .delete_node("n-1", GraphScope::Local, true)
+            .await
+            .unwrap());
+        d.next_write().await;
+        assert!(!d.has("a-word-only-this-node-says"));
     }
 }
