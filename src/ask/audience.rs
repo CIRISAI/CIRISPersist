@@ -54,9 +54,11 @@ use crate::federation::edition2::store::Generation;
 use crate::federation::FederationDirectory;
 use crate::present::audience::{derive, derive_key, key_record_room, AudCtx, AudKeyCtx};
 use crate::present::content::ContentError;
+use crate::present::k5::audience as kaudience;
 use crate::present::k5::audience::{
     bundle_placed, place, Audience, Joins, PersonsOf, Placed, Placement,
 };
+use crate::present::k5::seat::{self as kseat, Obj};
 use crate::present::k5::Wait;
 use crate::present::{Id, Key};
 use ciris_verify_core::namespace_match::family_id;
@@ -400,6 +402,22 @@ pub async fn placement_with_roster_in<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    placement_at(dir, ctx, row, room_of_group, roster_of, &BTreeSet::new()).await
+}
+
+/// [`placement_with_roster_in`], `at_head` the keys seated at the head the row
+/// names: whom it may name beside the members of today ([`seated_at_row`]).
+async fn placement_at<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    row: &RowId,
+    room_of_group: &(dyn Fn(&str) -> Option<Id> + Sync),
+    roster_of: &(dyn Fn(&Id) -> BTreeSet<Key> + Sync),
+    at_head: &BTreeSet<Key>,
+) -> Result<Placed<Id, Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let mut p = match rows::load_row_as_stored(dir, row).await? {
         Loaded::Row(p) => *p,
         Loaded::Absent | Loaded::NotPresentable { .. } | Loaded::Unproven { .. } => {
@@ -482,10 +500,14 @@ where
         keys: &keys,
     };
     let history = |_: &Id| None;
-    let at_head = |r: &Id, _: &Id| -> Result<BTreeSet<Key>, Wait<Id>> { Ok(roster_of(r)) };
+    let within = |r: &Id, _: &Id| -> Result<BTreeSet<Key>, Wait<Id>> {
+        let mut keys = roster_of(r);
+        keys.extend(at_head.iter().cloned());
+        Ok(keys)
+    };
     let joins = Joins {
         history: &history,
-        at_head: &at_head,
+        at_head: &within,
     };
     if let Some(followed) = followed {
         let mut set: Vec<&crate::present::PRow> = vec![&p];
@@ -983,6 +1005,18 @@ where
     D: FederationDirectory + ?Sized,
 {
     let _ = peer;
+    // v63.7.0 (CC 3.1.9.2; CIRISPersist#1369) — a row of a member quarantined in
+    // the row's room goes to no peer, that member's own nodes among them.
+    match crate::ask::quarantine::withheld(dir, row)
+        .await
+        .map_err(|e| AudienceError::Seats(Box::new(e)))?
+    {
+        crate::present::k5::quarantine::Withheld::Free => {}
+        crate::present::k5::quarantine::Withheld::Waits(w) => {
+            return Ok(MayReceive::Waiting { lacks: vec![w] })
+        }
+        _ => return Ok(MayReceive::No),
+    }
     // v62.0.3 (CC 4.5.3, CC 5.3) — a small file's row IS its bytes: while a
     // standing takedown tombstone names its digest it is withheld whole.
     if crate::ask::takedown::withheld_row(dir, row)
@@ -998,6 +1032,11 @@ where
     // A row that names a room: resolve each room it names through the seat
     // lane (its founding row and its concluded wrap set), then place it.
     let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
+    // v63.7.0 — whom the row may name: a member at the head it names, though gone
+    // since. Read only where the members of today do not do, for it concludes the
+    // room with the row in it.
+    let mut at_head: Option<BTreeSet<Key>> = None;
+    let none = BTreeSet::new();
     let placed = loop {
         let attempt = {
             let rog = |g: &str| -> Option<Id> { rooms.get(g).map(|(f, _)| *f) };
@@ -1008,9 +1047,13 @@ where
                     .map(|(_, k)| k.clone())
                     .unwrap_or_default()
             };
-            placement_with_roster_in(dir, ctx, row, &rog, &roster).await
+            let seated = at_head.as_ref().unwrap_or(&none);
+            placement_at(dir, ctx, row, &rog, &roster, seated).await
         };
         match attempt {
+            Ok(Placed::Refused(kaudience::Refusal::NamedOutsideAudience)) if at_head.is_none() => {
+                at_head = Some(seated_at_row(dir, row, &rooms).await?);
+            }
             Err(AudienceError::RoomUnresolved { room, .. })
                 if !rooms.contains_key(&room) && rooms.len() < MAX_ROOMS_PER_ROW =>
             {
@@ -1078,6 +1121,40 @@ where
         },
         Err(e) => return Err(e),
     })
+}
+
+/// The keys seated at the head `row` names, in the one room it is placed in (the
+/// Kernel's `seat::members_at_row`): "a row there may name only keys that were
+/// members at its own head, so its placement never changes with a later removal".
+/// Without it a row ABOUT somebody who has left the room (a report of their
+/// message, a moderator's hold, a quarantine's release) went to nobody. None where
+/// the room or the row cannot be read: the refusal stands.
+async fn seated_at_row<D>(
+    dir: &D,
+    row: &RowId,
+    rooms: &BTreeMap<String, (Id, BTreeSet<Key>)>,
+) -> Result<BTreeSet<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = BTreeSet::new();
+    for gid in rooms
+        .keys()
+        .filter_map(|r| crate::ask::seats::group_id32(r))
+    {
+        match crate::ask::seats::concluded_room_with(dir, &gid, vec![*row]).await {
+            Ok(cr) => {
+                let room = Obj::Row(cr.room());
+                let at = cr.ask(|c, spec, law| kseat::members_at_row(c, law, spec, row, &room));
+                out.extend(at.unwrap_or_default());
+            }
+            Err(e) if crate::ask::key_grants::is_storage_failure(&e) => {
+                return Err(AudienceError::Seats(Box::new(e)))
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(out)
 }
 
 /// The owner a held owner binding names, as an audience.

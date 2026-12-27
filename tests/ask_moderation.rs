@@ -4299,3 +4299,188 @@ on_both!(
     postgres_a_report_reads_what_duty_holders_did_to_its_item,
     acted_on_body
 );
+
+/// v63.7.0 (CC 3.1.9.2; CIRISPersist#1369) - person 0 holds `slash`. While its
+/// quarantine of person 2 in a room stands, no peer is served what 2 wrote in
+/// THAT room, neither rows nor a blob only 2's row names. A marker by a member
+/// without the duty withholds nothing; 2's rows in another room, its key record and
+/// the quarantine row itself still go; a release brings everything back.
+async fn quarantine_body(dsn: &str) {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    use ciris_persist::ask::blobs::may_offer_blob;
+    use ciris_persist::ask::produce::{file_row, FileAddress, FileBody};
+    use ciris_persist::present::k5::copy::{LinkFacts, Want};
+    use ciris_persist::present::k5::planes::LinkShaping;
+    use sha2::Digest as _;
+    let ps = people(dsn, 4).await;
+    let (a, b, c, d) = (&ps[0], &ps[1], &ps[2], &ps[3]);
+    let dir = a.engine.federation_directory();
+    let dir = dir.as_ref();
+    let (group, head) = room_n(&ps, &[0]).await;
+    let (other, other_head) = room_n(&ps, &[0]).await;
+    let say = |by: &Person, group: &str, head: &RowId, at: u64| {
+        let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(at))]);
+        let facts = ContentFacts {
+            kind: GroupKind::Community,
+            group,
+            head: &head.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at,
+        };
+        content_row(&by.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft
+    };
+    let of_c = put(&a.engine, &sign(c, &say(c, &group, &head, 1500)).await).await;
+    let of_d = put(&a.engine, &sign(d, &say(d, &group, &head, 1500)).await).await;
+    let elsewhere = put(
+        &a.engine,
+        &sign(c, &say(c, &other, &other_head, 1500)).await,
+    )
+    .await;
+    // A file of c's, and one of d's over other bytes.
+    let file = |by: &Person, fill: u8| {
+        let bytes = vec![fill; 20_000];
+        let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+        let digest = format!("sha256:{}", hex::encode(sha));
+        let facts = ContentFacts {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 1600,
+        };
+        let body = FileBody::Public {
+            format: "text/plain",
+            name: "f.txt",
+            codec: None,
+        };
+        let row = file_row(
+            &by.pen,
+            FileAddress::Digest(&digest),
+            20_000,
+            None,
+            &body,
+            &facts,
+        )
+        .unwrap()
+        .draft;
+        (row, sha)
+    };
+    let (fc, c_sha) = file(c, 1);
+    let (fd, d_sha) = file(d, 2);
+    put(&a.engine, &sign(c, &fc).await).await;
+    put(&a.engine, &sign(d, &fd).await).await;
+    let link = LinkFacts {
+        attributed: Some(b.pen.iss.clone()),
+        key_matches_row: true,
+        announced: false,
+        shaping: LinkShaping::None,
+        wants: Want::Bytes,
+        whole_size: 20_000,
+    };
+    let offer = |sha: [u8; 32]| {
+        let link = &link;
+        async move {
+            may_offer_blob(dir, &a.pen.iss, &b.pen.iss, &sha, link, true)
+                .await
+                .expect("offer")
+                .word()
+                .to_owned()
+        }
+    };
+    let goes = |row: RowId, to: &Person| {
+        let to = to.pen.iss.clone();
+        async move { may_receive(dir, &row, &to).await.expect("audience") }
+    };
+    let mut c_keys = Vec::new();
+    for id in dir
+        .edition2_rows_of_family("key:record")
+        .await
+        .expect("records")
+    {
+        use ciris_persist::ask::rows::{load_row, Loaded};
+        if let Ok(Loaded::Row(r)) = load_row(dir, &id).await {
+            if r.sub == c.pen.iss {
+                c_keys.push(id);
+            }
+        }
+    }
+    assert_eq!(c_keys.len(), 1);
+    let (blob_c, blob_d) = (offer(c_sha).await, offer(d_sha).await);
+    assert_ne!(blob_c, "no_file_row");
+    let all_go = || async {
+        for row in [of_c, of_d, elsewhere, c_keys[0]] {
+            assert_eq!(goes(row, b).await, MayReceive::Yes);
+        }
+        assert_eq!(offer(c_sha).await, blob_c);
+        assert_eq!(offer(d_sha).await, blob_d);
+    };
+    all_go().await;
+    // d holds no duty: its marker withholds nothing.
+    let no = quarantine_withhold(&d.pen, &act(&group, &head, 2000), &c.pen.iss).unwrap();
+    put(&a.engine, &sign(d, &no).await).await;
+    all_go().await;
+
+    let mark = quarantine_withhold(&a.pen, &act(&group, &head, 2100), &c.pen.iss).unwrap();
+    let mark = sign(a, &mark).await;
+    let mark_id = put(&a.engine, &mark).await;
+    for to in [b, c, d] {
+        assert_eq!(goes(of_c, to).await, MayReceive::No, "toward every peer");
+    }
+    assert_eq!(offer(c_sha).await, "no_file_row");
+    for row in [of_d, elsewhere, c_keys[0], mark_id] {
+        assert_eq!(goes(row, b).await, MayReceive::Yes);
+    }
+    assert_eq!(offer(d_sha).await, blob_d);
+    // c leaves the room: the resignation still goes out.
+    let bye = ciris_persist::ask::produce::resign(
+        &c.pen,
+        GroupKind::Community,
+        &group,
+        &ciris_persist::ask::produce::ResignRefs::PublicRoom {
+            head: &head.0,
+            voice: &c_keys[0].0,
+            voice_cites: &[],
+            trusted_through: &[],
+        },
+        None,
+        2200,
+    )
+    .unwrap();
+    let bye = put(&a.engine, &sign(c, &bye).await).await;
+    assert_eq!(goes(bye, b).await, MayReceive::Yes);
+    assert_eq!(goes(of_c, b).await, MayReceive::No);
+
+    // c is gone; what was written ABOUT it while it was a member still goes.
+    let about = content_class_flag(
+        &a.pen,
+        &act(&group, &head, 2250),
+        &Flag {
+            after: &[],
+            item: &of_c.0,
+            author: &c.pen.iss,
+            class: "infohazard",
+        },
+    )
+    .unwrap();
+    let about = put(&a.engine, &sign(a, &about).await).await;
+    assert_eq!(goes(about, b).await, MayReceive::Yes);
+    assert_eq!(goes(mark_id, b).await, MayReceive::Yes);
+    let freed = quarantine_release(&a.pen, &act(&group, &head, 2300), &c.pen.iss, &mark).unwrap();
+    let freed = put(&a.engine, &sign(a, &freed).await).await;
+    assert_eq!(goes(freed, b).await, MayReceive::Yes);
+    all_go().await;
+}
+
+on_both!(
+    sqlite_a_quarantine_keeps_the_members_rows_from_every_peer,
+    postgres_a_quarantine_keeps_the_members_rows_from_every_peer,
+    quarantine_body
+);

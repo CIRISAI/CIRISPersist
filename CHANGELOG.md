@@ -105,6 +105,17 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   says which), and the next admission or removal names them too
   (`Change::further_heads`) and is the one head after it. 63.4.2 and 63.6.0 read
   such rows rightly already.
+- **A quarantined member's rows go to no peer again** (CIRISPersist#1369;
+  CC 3.1.9.2). Since 62.0.0 no serve door asked whether a quarantine stands. While
+  one does, `may_receive` answers `No` for every row the member issued in that
+  room, and `may_offer_blob` finds no file row for a blob only such rows name. The
+  node keeps what it holds; the member's key record, membership rows and every
+  quarantine row still go, so a release always arrives; other rooms are untouched.
+- **A row about somebody who has left the room still goes to its members**
+  (CC 5.2). `may_receive` held the people a row names to the members of today, so
+  once somebody left or was removed, a report of their message, a moderator's hold
+  on it and a quarantine's release were served to nobody. They are held to the
+  members at the head the row names, as the Kernel reads it.
 
 ## [63.6.1] - unreleased
 

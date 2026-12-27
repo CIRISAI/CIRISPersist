@@ -78,6 +78,7 @@ pub mod party;
 pub mod pending;
 pub mod person;
 pub mod produce;
+pub mod quarantine;
 pub mod reads;
 pub(crate) mod refusal_door;
 pub mod refusal_facts;
