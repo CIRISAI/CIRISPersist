@@ -56,9 +56,15 @@ pub struct GrantRecipient {
     /// minter must be members AT that head (CC 4.4.3.16, as the Kernel reads
     /// it: a cite seats nobody), so where the room has several heads it
     /// depends on the recipient; of those that serve, the least row id.
-    /// `None`: the two are seated under different heads. No grant to this key
-    /// can conclude before a later change joins the heads: send none yet.
+    /// `None`: the heads held here do not seat both, not even together. No
+    /// grant to this key can conclude yet: send none.
     pub head: Option<RowId>,
+    /// v63.7.0 (CC 2.6.1.4; CIRISServer#1124) — the further heads the grant
+    /// names in `refs.further_heads`: empty where one head seats both; else all
+    /// the room's other heads, for a grant is read at the roster its heads give
+    /// together. Two people admitted at one moment, over one head, are seated
+    /// at no single one.
+    pub further_heads: Vec<RowId>,
     /// What the grant cites beside `head` (`refs.also.cites`, with
     /// `to.roster_heads` and the signer's): the room's other heads, and every
     /// removal no head has in its past. Without them the mint would not cover
@@ -346,11 +352,12 @@ where
     out.to = to
         .into_iter()
         .map(|to| {
-            let (head, cite) = judge.head_for(&[minter, &to.voice]);
+            let (head, further_heads, cite) = judge.head_for(&[minter, &to.voice]);
             GrantRecipient {
                 kem_xwing_pubkey: cr.kem_xwing_pubkey(&to.key),
                 to,
                 head,
+                further_heads,
                 cite,
             }
         })
@@ -507,22 +514,32 @@ pub(super) struct Judge<'a> {
     all: Option<Answers>,
     community: &'a str,
     /// [`seats::ConcludedRoom::heads_with_members`].
-    heads: (Vec<(RowId, BTreeSet<Key>)>, Vec<RowId>),
+    heads: seats::HeadsWithMembers,
 }
 
 impl Judge<'_> {
-    /// The least head at which every one of `voices` is seated, and what a
-    /// grant naming it cites.
-    fn head_for(&self, voices: &[&Key]) -> (Option<RowId>, Vec<RowId>) {
-        let (heads, left) = &self.heads;
+    /// The least head at which every one of `voices` is seated; where there is
+    /// none, all the heads if they seat them together, the least first. And what
+    /// a grant naming them cites.
+    fn head_for(&self, voices: &[&Key]) -> (Option<RowId>, Vec<RowId>, Vec<RowId>) {
+        let seats::HeadsWithMembers {
+            heads,
+            together,
+            left,
+        } = &self.heads;
         let head = heads
             .iter()
             .find(|(_, at)| voices.iter().all(|v| at.contains(*v)))
             .map(|h| h.0);
+        if head.is_none() && voices.iter().all(|v| together.contains(*v)) {
+            let mut all = heads.iter().map(|h| h.0);
+            let least = all.next();
+            return (least, all.collect(), left.clone());
+        }
         let all = heads.iter().map(|h| h.0).chain(left.iter().copied());
         let mut cite: Vec<RowId> = all.filter(|r| Some(*r) != head).collect();
         cite.sort_unstable();
-        (head, cite)
+        (head, Vec::new(), cite)
     }
 
     /// The reading of the epoch grant `p`.

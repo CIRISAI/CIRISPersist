@@ -64,6 +64,7 @@ fn an_epoch_grant_takes_both_algorithms() {
             kind: GroupKind::Community,
             id: group,
             head: &head,
+            further_heads: &[],
         };
         key_grant(&p, &to(&p), &axis, &placed, algorithm, b"w", 1_000)
             .unwrap_or_else(|e| panic!("an epoch grant takes {algorithm}: {e:?}"));

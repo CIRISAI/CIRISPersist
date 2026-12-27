@@ -7636,20 +7636,23 @@ impl Engine {
                             .ok(),
                         None => None,
                     };
-                    match heads.and_then(|h| h.heads.first().copied()) {
-                        Some(h) => Some(h.0),
-                        None => {
+                    // Every head: the roster they give together seats whoever
+                    // was admitted at the same moment as another.
+                    match heads.map(|h| h.heads.iter().map(|r| r.0).collect::<Vec<_>>()) {
+                        Some(h) if !h.is_empty() => Some(h),
+                        _ => {
                             tracing::warn!(family = %f, "no roster head: content grant not emitted");
                             continue;
                         }
                     }
                 }
             };
-            let placement = match (&g.cohort, head.as_ref()) {
-                (Cohort::Family(f), Some(h)) => GrantAt::Room {
+            let placement = match (&g.cohort, head.as_deref()) {
+                (Cohort::Family(f), Some([h, further @ ..])) => GrantAt::Room {
                     kind: GroupKind::Family,
                     id: f,
                     head: h,
+                    further_heads: further,
                 },
                 _ => GrantAt::SelfScope,
             };

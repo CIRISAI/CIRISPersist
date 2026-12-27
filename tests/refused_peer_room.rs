@@ -241,6 +241,7 @@ async fn a_refused_peers_rows_are_taken_in_a_room_both_are_in_alone() {
             group: &both,
             member: &b.pen.iss,
             head: &both_head.0,
+            further_heads: &[],
             effective_at_ms: 3_000,
             asserted_at_ms: 3_000,
             voice: RoomVoice::Public,

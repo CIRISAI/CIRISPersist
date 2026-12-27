@@ -227,6 +227,7 @@ async fn a_family_is_founded_widened_and_read_on_the_seat_lane_on(dsn: &str) {
             group: &founded.group,
             member: &c.pen.iss,
             head: &founding,
+            further_heads: &[],
             effective_at_ms: 4000,
             asserted_at_ms: 4000,
             voice: RoomVoice::Public,

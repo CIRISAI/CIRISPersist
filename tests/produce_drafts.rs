@@ -412,6 +412,7 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
             group: &group,
             member: &c.pen.iss,
             head: &founding_row,
+            further_heads: &[],
             effective_at_ms: 7000,
             asserted_at_ms: 7000,
             voice: RoomVoice::Public,
@@ -469,6 +470,7 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
             group: &group,
             member: &c.pen.iss,
             head: &founding_row,
+            further_heads: &[],
             effective_at_ms: 4000,
             asserted_at_ms: 4000,
             voice: RoomVoice::Public,
@@ -530,6 +532,7 @@ async fn key_grants_state_their_placement_and_pass_verify() {
         kind: GroupKind::Community,
         id: GROUP,
         head: &roster,
+        further_heads: &[],
     };
     // One row per recipient; the signer is a recipient too.
     let drafts = key_grants(
@@ -605,11 +608,13 @@ async fn key_grants_state_their_placement_and_pass_verify() {
             kind: GroupKind::Community,
             id: "group-OTHER",
             head: &roster,
+            further_heads: &[],
         },
         GrantAt::Room {
             kind: GroupKind::Family,
             id: GROUP,
             head: &roster,
+            further_heads: &[],
         },
         GrantAt::SelfScope,
     ] {
@@ -619,6 +624,7 @@ async fn key_grants_state_their_placement_and_pass_verify() {
         kind: GroupKind::Family,
         id: GROUP,
         head: &roster,
+        further_heads: &[],
     };
     let c = GrantAxis::Content {
         at_rest_sha256: hash(9),
@@ -1239,6 +1245,7 @@ async fn a_device_voice_on_a_counted_row_is_what_verify_says() {
                 group: GROUP,
                 member: &a.pen.iss,
                 head: &hash(0x77),
+                further_heads: &[],
                 effective_at_ms: 7000,
                 asserted_at_ms: 7000,
                 voice: RoomVoice::Public,
@@ -1292,6 +1299,7 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
         kind: GroupKind::Community,
         id: GROUP,
         head: &roster,
+        further_heads: &[],
         voice: &voice,
     };
     let st = sign(
@@ -1326,6 +1334,7 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
         kind: GroupKind::Community,
         id: GROUP,
         head: &roster,
+        further_heads: &[],
     };
     let st = sign(
         &a,
@@ -1454,6 +1463,7 @@ async fn a_private_row_cannot_be_drafted_without_its_head_nor_a_public_row_with_
         group: GROUP,
         member: &a.pen.iss,
         head: &head,
+        further_heads: &[],
         effective_at_ms: 1,
         asserted_at_ms: 1,
         voice,
@@ -3450,6 +3460,7 @@ async fn a_founder_only_family_seats_by_its_founder_on(dsn: &str) {
             group: &founded.group,
             member: &c.pen.iss,
             head: &founding,
+            further_heads: &[],
             effective_at_ms: 4000,
             asserted_at_ms: 4000,
             voice: RoomVoice::Public,
@@ -3968,6 +3979,7 @@ async fn a_content_grant_takes_one_wrap_algorithm() {
         kind: GroupKind::Family,
         id: GROUP,
         head: &roster,
+        further_heads: &[],
     };
     let content = GrantAxis::Content {
         at_rest_sha256: hash(9),

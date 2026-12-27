@@ -212,6 +212,7 @@ async fn vote(dsns: [&str; 3], choice: &str, want: Vote, answers: Option<[u8; 32
                 group: &group,
                 member: &m.pen.iss,
                 head: &head.0,
+                further_heads: &[],
                 effective_at_ms: at + 20,
                 asserted_at_ms: at + 20,
                 voice: RoomVoice::Private(&heads[0].0),

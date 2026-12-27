@@ -3779,6 +3779,17 @@ pub struct ConcludedRoom {
     reader: Option<Key>,
 }
 
+/// What [`ConcludedRoom::heads_with_members`] answers.
+#[derive(Debug)]
+pub(crate) struct HeadsWithMembers {
+    /// Each roster head, by row id, with the voices seated at it.
+    pub(crate) heads: Vec<(RowId, BTreeSet<Key>)>,
+    /// The voices seated at all the heads together.
+    pub(crate) together: BTreeSet<Key>,
+    /// The removals that are no head and in no head's past.
+    pub(crate) left: Vec<RowId>,
+}
+
 /// v62.3.0 (CIRISPersist#1323; CC rc23 3.3.2, the Constitution's ruling of
 /// 2026-12-07) — one key a wrap goes to, with what its key grant states: the
 /// voice (`sub`), the key (`recipient_key`) and the heads of the voice's key
@@ -4021,9 +4032,11 @@ impl ConcludedRoom {
 
     /// The room's roster heads (`Seats::tips`, by row id), each with the
     /// voices seated AT it: the Kernel reads who is a member at the head a row
-    /// names, whatever else the row cites. And the room's removals that are no
-    /// head and in no head's past.
-    pub(crate) fn heads_with_members(&self) -> (Vec<(RowId, BTreeSet<Key>)>, Vec<RowId>) {
+    /// names, whatever else the row cites. Then the voices seated at all the
+    /// heads together, as a row that names every one of them reads the roster
+    /// (CC 2.7.8). And the room's removals that are no head and in no head's
+    /// past.
+    pub(crate) fn heads_with_members(&self) -> HeadsWithMembers {
         let removals = self.removals().to_vec();
         let (law, obj) = (self.presented.law, Obj::Row(self.room));
         self.presented.read(|sc, spec| {
@@ -4043,22 +4056,27 @@ impl ConcludedRoom {
                 if self.kind == Some(CommunityKind::Infrastructure) {
                     scopes.push(NODE);
                 }
-                let mut heads: Vec<(RowId, BTreeSet<Key>)> = tips
-                    .iter()
-                    .map(|&t| {
-                        let h = c.g.row(t).id;
-                        let at =
-                            seat::members_in_scopes(&rows, &past, law, spec, &obj, &[h], &scopes);
-                        (h, at.into_iter().flatten().collect())
-                    })
-                    .collect();
-                heads.sort_unstable_by_key(|h| h.0);
+                let at = |heads: &[RowId]| -> BTreeSet<Key> {
+                    seat::members_in_scopes(&rows, &past, law, spec, &obj, heads, &scopes)
+                        .into_iter()
+                        .flatten()
+                        .collect()
+                };
+                let mut ids: Vec<RowId> = tips.iter().map(|&t| c.g.row(t).id).collect();
+                ids.sort_unstable();
+                let heads: Vec<(RowId, BTreeSet<Key>)> =
+                    ids.iter().map(|h| (*h, at(&[*h]))).collect();
+                let together = at(&ids);
                 let left = removals
                     .iter()
                     .copied()
                     .filter(|r| !heads.iter().any(|(h, _)| h == r || past(r, h)))
                     .collect();
-                (heads, left)
+                HeadsWithMembers {
+                    heads,
+                    together,
+                    left,
+                }
             })
         })
     }
