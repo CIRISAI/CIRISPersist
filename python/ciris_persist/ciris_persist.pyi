@@ -1028,7 +1028,7 @@ class Engine:
         ``failed``.
 
         Returns JSON ``{"shown", "deleted", "taken_over", "unrecorded",
-        "sealed", "given", "failed": int, "more": bool,
+        "sealed", "given", "of_another_owner", "failed": int, "more": bool,
         "nodes": [{"scope": str, "node_id": str}], "places"?, "keyless"?: int,
         "agent"?: str, "not_ready"?: str}``.
         ``nodes`` are those it wrote or deleted, also where something failed:
@@ -1037,7 +1037,9 @@ class Engine:
         the nodes it keeps as this one puts them all again. ``places`` counts
         the agent's keys that count now, this node's among them, and ``keyless``
         those of them that read nothing; both are left out where that is not
-        known. ``not_ready`` says why nothing was read, with the words of
+        known. ``of_another_owner`` counts what went because the agent has
+        another owner now: what the host kept of the agent's elsewhere goes too.
+        ``not_ready`` says why nothing was read, with the words of
         :meth:`agent_graph_put_node`'s ``reason``.
         [build-conditional: #[cfg(feature = "cirisgraph")]]
         """

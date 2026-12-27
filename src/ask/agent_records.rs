@@ -66,10 +66,17 @@
 //! take most of them with it. So what a place already showed of such a key goes
 //! on counting there ([`read`]'s `shown`), and the place writes it again under
 //! its own key ([`Versions::only_here`]), for the others and for those to come.
-//! So does what it showed when the agent's owner changes. It does not where the
+//! So does what it showed when its owner binds the agent anew. It does not where the
 //! end names fewer rows than it could: then what it leaves out is not held good
 //! ([`agent_keys::outlasts_its_key`]). What the key signs after its end was
 //! shown nowhere, and counts for nothing.
+//!
+//! ANOTHER OWNER. What the agent kept is its owner's of that time (CC 6.1.5.3):
+//! the owner whose binding the version names. Once another person owns the
+//! agent, a place opens none of it, writes none of it again, gives nobody its
+//! keys, and takes it out of its graph ([`of_another_owner`]). It withdraws
+//! nothing: the former owner's nodes keep what they have. The same
+//! person binding the agent anew is no other owner.
 //!
 //! NEEDS FROM KERNEL. The Kernel concludes a content grant over a sealed
 //! disclosure and at `self` for a person's devices. For an agent's own file it
@@ -454,6 +461,9 @@ pub(crate) async fn learn<S: RecordStore>(
     if !is_record(&row) || row.author.as_ref() != Some(agent) {
         return Ok(Learned::Other);
     }
+    if is_of_another_owner(store, agent, &row).await? {
+        return Ok(Learned::Other);
+    }
     let Some((says, source)) = opened(store, agent, &row).await? else {
         return Ok(Learned::Sealed);
     };
@@ -479,6 +489,93 @@ pub(crate) async fn learn<S: RecordStore>(
     };
     store.agent_record_note(agent, &note).await?;
     Ok(Learned::Of(note.name_key, note.name))
+}
+
+/// Whether the version `row` was written while somebody else owned the agent
+/// than does now (CC 6.1.5.3): the agent's memory of that time is theirs.
+async fn is_of_another_owner<D>(store: &D, agent: &Key, row: &PRow) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(under) = head_of(row) else {
+        return Ok(false);
+    };
+    agent_keys::is_of_another_owner(store, agent, &under)
+        .await
+        .map_err(read_failed)
+}
+
+/// **Whether the held row `id` is of what an agent kept under another owner** than
+/// it has now: a version of a record, or a grant of one's key. Such a row goes
+/// to nobody from here: at the agent's `self` it would go to the nodes of the
+/// owner of today, and tell them how much there was, and from when.
+///
+/// # Errors
+/// A wait where that cannot be told yet; read failures.
+pub(crate) async fn is_another_owners_row<D>(dir: &D, id: &RowId) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let load = async |id: &RowId| -> Result<Option<Box<PRow>>, Error> {
+        Ok(match rows::load_row(dir, id).await.map_err(read_failed)? {
+            Loaded::Row(row) => Some(row),
+            _ => None,
+        })
+    };
+    let Some(row) = load(id).await? else {
+        return Ok(false);
+    };
+    let Some(agent) = row.author.clone() else {
+        return Ok(false);
+    };
+    if is_record(&row) {
+        return is_of_another_owner(dir, &agent, &row).await;
+    }
+    let gives_a_key = row.payload.as_ref().is_some_and(|p| {
+        member(p, "dimension") == Some(super::content_grants::CONTENT_GRANT_DIMENSION)
+    });
+    if !gives_a_key || !agent_keys::is_agent(dir, &agent).await? {
+        return Ok(false);
+    }
+    for cited in row.refs.iter().filter(|n| n.role == CITES) {
+        if let Some(of) = load(&cited.row).await?.filter(|r| is_record(r)) {
+            return is_of_another_owner(dir, &agent, &of).await;
+        }
+    }
+    Ok(false)
+}
+
+/// **Those of `notes` that were written while somebody else owned the agent**
+/// than does now. One whose row is not held any more is not among them: what is
+/// left of it goes with its withdrawal ([`settle`]).
+///
+/// # Errors
+/// A wait where that cannot be told yet; read failures.
+pub(crate) async fn of_another_owner<S: RecordStore>(
+    store: &S,
+    agent: &Key,
+    notes: Vec<Note>,
+) -> Result<Vec<Note>, Error> {
+    let mut told: BTreeMap<Option<RowId>, bool> = BTreeMap::new();
+    let mut out = Vec::new();
+    for n in notes {
+        let Loaded::Row(row) = rows::load_row(store, &n.row).await.map_err(read_failed)? else {
+            continue;
+        };
+        let under = head_of(&row);
+        let theirs = match told.get(&under) {
+            Some(t) => *t,
+            None => {
+                let t = is_of_another_owner(store, agent, &row).await?;
+                told.insert(under, t);
+                t
+            }
+        };
+        if theirs {
+            out.push(n);
+        }
+    }
+    Ok(out)
 }
 
 // --------------------------------------------------- which version counts
@@ -587,9 +684,8 @@ pub struct Versions {
     pub forgettings: Vec<Forgetting>,
     /// Those of `heads` and `forgettings` no other place would go by: their key
     /// does not speak for the agent any more, and they count because this place
-    /// went by them before (see the module); or an owner the agent does not
-    /// have any more stands behind them, so they go to no node of the one it
-    /// has.
+    /// went by them before (see the module); or the binding they name has ended
+    /// and its owner has bound the agent anew.
     pub only_here: Vec<RowId>,
     /// The held versions another replaced.
     pub replaced: Vec<Replaced>,

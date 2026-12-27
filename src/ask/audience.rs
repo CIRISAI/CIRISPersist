@@ -1115,11 +1115,20 @@ where
             // bound NODE, and a node's self is its owner's: the person's
             // other nodes hold the row too.
             let selfs = matches!(at, Placement::SelfCollective | Placement::Addressed);
-            if ks.contains(peer) || ctx.standing(dir, peer).await?.within(&ks, selfs) {
-                MayReceive::Yes
-            } else {
-                MayReceive::No
+            if !(ks.contains(peer) || ctx.standing(dir, peer).await?.within(&ks, selfs)) {
+                return Ok(MayReceive::No);
             }
+            // v63.8.0 (CC 6.1.5.3) — what an agent kept under a former owner is
+            // not the owner's of today, sealed or not.
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            if matches!(at, Placement::SelfCollective)
+                && crate::ask::agent_records::is_another_owners_row(dir, row)
+                    .await
+                    .map_err(|e| AudienceError::Gather(rows::Error::Directory(Box::new(e))))?
+            {
+                return Ok(MayReceive::No);
+            }
+            MayReceive::Yes
         }
         // Kernel 0.6: the members at the row's head need a row not held.
         Ok(Placed::Wait(w)) => MayReceive::Waiting { lacks: vec![w.0] },

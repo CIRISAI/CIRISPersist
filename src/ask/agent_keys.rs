@@ -7,10 +7,10 @@
 //!
 //! WHO ADDS ONE: the agent's OWNER, a person (CC 3.3.6: "an agent's occurrence
 //! binds the agent's own identity, and its owner authors it"), by an owner
-//! binding of the agent that is held. The added key states the row too. An
-//! agent adds no key to itself, and no occurrence it authored proves one. A
-//! row written here names the binding in `refs.also.cites`, so whoever gets
-//! the row knows what it stands on.
+//! binding of the agent that the row names in `refs.also.cites` and that is
+//! held: a row that names none adds nothing, whatever else is held. The added
+//! key states the row too. An agent adds no key to itself, and no occurrence it
+//! authored proves one.
 //!
 //! TWO QUESTIONS, as for a person's devices (CC 2.6.1.7: "an eviction ends
 //! authority and not authorship"):
@@ -27,8 +27,9 @@
 //!   that has a later adding in its own past, where that adding has the
 //!   eviction in its past (CC 2.6.1.7).
 //!
-//! WHAT FOLLOWS. When the agent changes owner, its further keys count again
-//! once the new owner has added them. When its first key is revoked it has no
+//! WHAT FOLLOWS. When the agent changes owner, none of its further keys counts,
+//! and the new owner adds new ones: [`add`] refuses a key another owner added,
+//! which would bring back what it signed in between. When its first key is revoked it has no
 //! owner, and no further key counts. A key two agents have added signs as
 //! neither.
 //!
@@ -290,9 +291,10 @@ impl Adding {
 
     /// **Whether the row adds the key**: the identity is an agent's, the key
     /// an agent's and the author a person; the key and the author have each
-    /// stated the row; and an owner binding of the agent by that person is
-    /// held, stated by the person and by the agent's own key. Whether the
-    /// binding is still in force is for [`speaks`].
+    /// stated the row; and the row names, under `refs.also.cites`, an owner
+    /// binding of the agent by that person, which is held, stated by the person
+    /// and by the agent's own key (CC 2.6.1.7). Whether the binding is still in
+    /// force is for [`speaks`].
     async fn holds<D>(&self, dir: &D) -> Result<Proof, Error>
     where
         D: FederationDirectory + ?Sized,
@@ -321,27 +323,40 @@ impl Adding {
         if !stated(dir, kept, &self.voices, |v| v.iss == self.by).await? {
             waits.push(format!("row:{}:{}", self.row.hex(), self.by));
         }
+        // The binding is one the row itself names (CC 2.6.1.7): another that is
+        // held does not stand in for it.
         let mut bound = false;
-        for voices in voices_about(dir, &family_id(OWNERSHIP_PREFIX), &self.agent).await? {
-            bound = self.is_bound_by(&voices[0])
-                && stated(dir, kept, &voices, |v| v.iss == self.by).await?
-                && stated(dir, kept, &voices, |v| by_itself(v, &self.agent)).await?;
-            if bound {
+        let mut lacks = Vec::new();
+        for cited in &self.cites {
+            let mut voices = Vec::new();
+            for st in dir.edition2_voices(cited).await? {
+                voices.extend(rows::decode_statement(&st).ok());
+            }
+            let Some(first) = voices.first() else {
+                lacks.push(format!("row:{}", cited.hex()));
+                continue;
+            };
+            if !self.is_bound_by(first) {
+                continue;
+            }
+            let by_owner = stated(dir, kept, &voices, |v| v.iss == self.by).await?;
+            let by_agent = stated(dir, kept, &voices, |v| by_itself(v, &self.agent)).await?;
+            if by_owner && by_agent {
+                bound = true;
                 break;
+            }
+            for (there, who) in [(by_owner, &self.by), (by_agent, &self.agent)] {
+                if !there {
+                    lacks.push(format!("row:{}:{who}", cited.hex()));
+                }
             }
         }
         if !bound {
-            // The rows it names that are not held may be the binding; else it
-            // is a row about the agent.
-            let before = waits.len();
-            for cited in &self.cites {
-                if dir.edition2_voices(cited).await?.is_empty() {
-                    waits.push(format!("row:{}", cited.hex()));
-                }
+            if lacks.is_empty() {
+                // Every row it names is held, and none is the binding.
+                return Ok(Proof::No);
             }
-            if waits.len() == before {
-                waits.push(self.agent.clone());
-            }
+            waits.append(&mut lacks);
         }
         Ok(if waits.is_empty() {
             Proof::Yes
@@ -1467,6 +1482,42 @@ where
     Ok(bound.into_iter().map(|(_, id)| id).collect())
 }
 
+/// **Whether `binding` is one by which somebody else owned `agent` than the
+/// person who owns it now** (CC 6.1.5.3): what the agent kept under it is that
+/// person's. No where nobody owns the agent now, where the binding is one of the
+/// owner's of today, ended or not, and where it is not held: nothing is let go
+/// on a guess.
+///
+/// # Errors
+/// [`AskError::Waiting`] where it cannot be told yet whether the two are one
+/// person; read failures.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn is_of_another_owner<D>(
+    dir: &D,
+    agent: &Key,
+    binding: &RowId,
+) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let owned = owner_of(dir, agent).await?;
+    let Read::Is(now) = &*owned else {
+        return Ok(false);
+    };
+    if now.bindings.contains(binding) {
+        return Ok(false);
+    }
+    let heads = rows::heads(dir, &[*binding]).await?;
+    let author = heads
+        .get(binding)
+        .filter(|h| h.family == family_id(OWNERSHIP_PREFIX))
+        .and_then(|h| h.author.clone());
+    match author {
+        Some(then) => Ok(!audience::stand_for_one_person(dir, &then, &now.person).await?),
+        None => Ok(false),
+    }
+}
+
 async fn standing<D>(dir: &D, pen: &Pen, agent: &Key) -> Result<Standing, PlanError>
 where
     D: FederationDirectory + ?Sized,
@@ -1552,7 +1603,8 @@ fn within_reach(at: &OwedScope, other: Option<&OwedScope>) -> bool {
 /// `agent_occurrence_not_owner_authored` for another signer; a key that is no
 /// agent's, that ended itself, or whose eviction is placed where the row's
 /// readers cannot have it (add a new key); a key with live further keys of its
-/// own, a key that is a live one of another agent, and an agent that is a
+/// own, a key another owner of the agent added before, a key that is a live one
+/// of another agent, and an agent that is a
 /// further key of another. [`PlanError::Read`].
 pub async fn add<D>(dir: &D, pen: &Pen, new: &NewAgentKey<'_>) -> Result<Draft, PlanError>
 where
@@ -1586,6 +1638,18 @@ where
             return Err(refuse(&format!(
                 "the agent is itself a place of {of}: add the key to that one"
             )));
+        }
+        // Until the Kernel reads each row by the owner of its time, adding the key
+        // would hold good what it signed while no owner stood behind it.
+        let earlier = addings_to(dir, &key, &agent).await;
+        let earlier = earlier.map_err(rows::Error::from)?;
+        if earlier
+            .iter()
+            .any(|(a, p)| a.by != pen.iss && *p != Proof::No)
+        {
+            return Err(refuse(
+                "another owner of the agent added the key before: make a new key for the place",
+            ));
         }
         match agent_of_key(dir, &key, now_ms).await? {
             Some((of, _)) if of != agent => {

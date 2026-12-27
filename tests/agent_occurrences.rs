@@ -235,10 +235,11 @@ async fn nobody_else_adds_a_key() {
     }
 }
 
-/// Any owner binding of the agent by the author that is held will do: a row
-/// that names none, or names another, stands on the one held.
+/// The row that adds a key names the owner binding it stands on (CC 2.6.1.7): one
+/// that names none, or names another row, adds nothing, though the binding is
+/// held. A later row that names it does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_held_binding_need_not_be_the_one_named() {
+async fn the_binding_has_to_be_named() {
     let w = world().await;
     let good = w.terms().await;
     let of_the_node = owns(&w.p, &w.n2, BindingScope::Federation, BOUND).await;
@@ -257,10 +258,13 @@ async fn a_held_binding_need_not_be_the_one_named() {
             ..good.clone()
         };
         hold(s, &w.added_by(&t, &w.p).await).await;
+        hold(s, &of_the_node).await;
+        assert_eq!(signs_as(s, &w.a2).await, None, "{what}");
+        hold(s, &w.added_by(&good, &w.p).await).await;
         assert_eq!(
             signs_as(s, &w.a2).await,
             Some(w.a.pen.iss.clone()),
-            "{what}"
+            "{what}, and then the one that names it"
         );
     }
 }

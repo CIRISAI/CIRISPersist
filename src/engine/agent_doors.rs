@@ -190,6 +190,11 @@ pub struct AgentSync {
     /// Records written again by this place, whose last version no other place
     /// would go by ([`Versions::only_here`]).
     pub taken_over: u64,
+    /// Versions this place let go because somebody else owned the agent when
+    /// they were written, with what the graph had of them (`nodes` has those).
+    /// More than none says that the agent has another owner now: what the host
+    /// kept of the agent's outside these records is the former owner's too.
+    pub of_another_owner: u64,
     /// Nodes changed on this node without a record, and left as they are.
     pub unrecorded: u64,
     /// Versions this node has no key for yet.
@@ -354,6 +359,14 @@ async fn known<S: RecordStore>(engine: &Engine, store: &S, name: &str) -> Result
     let key = records::name_key(store, &records::name_digest(&pen.iss, name)).await?;
     let view = store.agent_record_view(&pen.iss, &key).await?;
     let shown: &[RowId] = view.as_ref().map_or(&[], |v| &v.shown);
+    let notes = store.agent_record_versions(&pen.iss, &key).await?;
+    if !records::of_another_owner(store, &pen.iss, notes)
+        .await?
+        .is_empty()
+    {
+        // The next sync takes it out.
+        return Ok(Versions::default());
+    }
     records::read(store, &pen.iss, &key, shown).await
 }
 
@@ -638,7 +651,8 @@ impl<'a, S: RecordStore> Records<'a, S> {
                 break;
             }
         }
-        if full || kept.is_none() || changes.standing {
+        changes.standing |= full || kept.is_none();
+        if changes.standing {
             records::all_records(self.store, self.agent(), &mut changes).await?;
         }
         for key in self
@@ -956,6 +970,89 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
         })
     }
 
+    /// **What the agent kept under another owner goes from this place** (see
+    /// [`crate::ask::agent_records`]): of `kept`, those versions, with their
+    /// keys and names, and the graph's nodes and edges that were written from
+    /// them, whatever was changed of those here since. Nothing is withdrawn.
+    /// The nodes that went; and how many versions did. Asked with the one-at-a-time
+    /// lock held.
+    async fn leave_another_owners(
+        &self,
+        kept: Vec<Note>,
+    ) -> Result<(Vec<GraphNodeAt>, u64), AgentRecordsError> {
+        let (store, agent) = (self.records.store, self.records.agent());
+        let theirs = records::of_another_owner(store, agent, kept).await?;
+        let mut by_record: std::collections::BTreeMap<NameKey, Vec<Note>> =
+            std::collections::BTreeMap::new();
+        for n in theirs {
+            by_record.entry(n.name_key).or_default().push(n);
+        }
+        // Edges before nodes: a node that goes has its edges looked at again.
+        let mut nodes = Vec::new();
+        let mut last = Vec::new();
+        let mut gone = 0;
+        for (key, notes) in by_record {
+            let named = notes.iter().find_map(|n| n.name.as_deref());
+            let item = named.and_then(Item::of_name);
+            if let Some(Item::Node(scope, id)) = item {
+                last.push((key, notes, scope, id));
+                continue;
+            }
+            let shown = self.is_shown(&key, &notes).await?;
+            if let Some(Item::Edge(_, id)) = item.filter(|_| shown) {
+                self.graph.drop_edge(&id).await?;
+            }
+            gone += self.let_versions_go(&key, &notes, shown).await?;
+        }
+        for (key, notes, scope, id) in last {
+            let shown = self.is_shown(&key, &notes).await?;
+            if shown && self.delete_node(scope, &id).await? {
+                nodes.push(GraphNodeAt { scope, node_id: id });
+            }
+            gone += self.let_versions_go(&key, &notes, shown).await?;
+        }
+        Ok((nodes, gone))
+    }
+
+    /// Whether what this place goes by of the record `key` is one of `notes`.
+    async fn is_shown(&self, key: &NameKey, notes: &[Note]) -> Result<bool, Error> {
+        let view = self
+            .records
+            .store
+            .agent_record_view(self.records.agent(), key);
+        let view = view.await?;
+        Ok(view.is_some_and(|v| notes.iter().any(|n| v.shown.contains(&n.row))))
+    }
+
+    /// The keys and names of the versions `notes` of the record `key` go, and
+    /// with `shown` what this place goes by. How many.
+    async fn let_versions_go(
+        &self,
+        key: &NameKey,
+        notes: &[Note],
+        shown: bool,
+    ) -> Result<u64, Error> {
+        if shown {
+            self.records.set_view(key, None).await?;
+        }
+        let store = self.records.store;
+        for n in notes {
+            let address = records::address_of(store, &n.row).await?;
+            store.agent_record_gone(&n.row, address.as_ref()).await?;
+        }
+        Ok(notes.len() as u64)
+    }
+
+    /// [`Self::leave_another_owners`] of the one record `name`, before a verb
+    /// reads it: the owner can have changed since the last sync.
+    async fn leave_if_another_owners(&self, name: &str) -> Result<(), AgentRecordsError> {
+        let (store, agent) = (self.records.store, self.records.agent());
+        let digest = records::name_digest(agent, name);
+        let key = records::name_key(store, &digest).await?;
+        let kept = store.agent_record_versions(agent, &key).await?;
+        self.leave_another_owners(kept).await.map(|_| ())
+    }
+
     /// The next version of the record `at`, with this content.
     async fn write_version(
         &self,
@@ -1130,6 +1227,7 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
     ) -> Result<AgentPut, AgentRecordsError> {
         let (scope, id) = (given.scope, given.node_id.clone());
         let name = Item::Node(scope, id.clone()).name();
+        self.leave_if_another_owners(&name).await?;
         let node = self.graph.get_node(&id, scope).await?;
         if node.as_ref().map_or(0, |n| n.version) != expected_version {
             return Err(AgentRecordsError::Changed("the node, since it was read"));
@@ -1258,6 +1356,7 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
         };
         let (scope, id) = (given.scope, given.edge_id.clone());
         let name = Item::Edge(scope, id.clone()).name();
+        self.leave_if_another_owners(&name).await?;
         for end in [&given.source_node_id, &given.target_node_id] {
             if self.node_forgotten(scope, end).await? {
                 return Ok(answer(false, Some("node_forgotten")));
@@ -1295,6 +1394,7 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
         content: &[u8],
         expect: &[RowId],
     ) -> Result<RowId, AgentRecordsError> {
+        self.leave_if_another_owners(name).await?;
         let at = self.records.look(name).await?;
         let mut expect = expect.to_vec();
         expect.sort_unstable();
@@ -1313,6 +1413,7 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
 
     /// Forget a record that is no node or edge. Whether there was anything.
     async fn forget_other(&self, name: &str) -> Result<bool, AgentRecordsError> {
+        self.leave_if_another_owners(name).await?;
         let at = self.records.look(name).await?;
         let (said, withdrawn) = self.records.forget(name, &at).await?;
         self.let_go(&self.records.look(name).await?).await?;
@@ -1325,6 +1426,9 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
         let others = self.records.others_here().await?;
         let all = node_and_edges(self.graph, scope, id).await?;
         let name = Item::Node(scope, id.to_owned()).name();
+        for it in &all {
+            self.leave_if_another_owners(it).await?;
+        }
         let mut with_it: Vec<RowId> = Vec::new();
         for edge in all.iter().filter(|n| **n != name) {
             with_it.extend(self.records.look(edge).await?.versions.held());
@@ -1355,6 +1459,13 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
             sealed: changes.sealed,
             ..AgentSync::default()
         };
+        if changes.standing {
+            // Before anything is shown, written again or given.
+            let _one = ONE_AT_A_TIME.lock().await;
+            let kept = self.records.store;
+            let kept = kept.agent_records_noted(self.records.agent()).await?;
+            (out.nodes, out.of_another_owner) = self.leave_another_owners(kept).await?;
+        }
         // Nodes before edges: an edge asks after its nodes.
         let is_edge = |(_, name): &(&NameKey, &Option<String>)| {
             let item = name.as_deref().and_then(Item::of_name);

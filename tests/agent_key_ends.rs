@@ -336,13 +336,14 @@ async fn a_key_ends_itself() {
     assert!(again.contains("ended itself"), "{again}");
 }
 
-/// A new owner: the keys the old one added do not count until the new one adds
-/// them, and the old one has no more say.
+/// A new owner: the keys the old one added do not count, the old one has no more
+/// say, and the new one cannot add them again, which would hold good what they
+/// signed in between. A new key the new owner adds counts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_owner_adds_the_keys_anew() {
+async fn a_new_owner_adds_new_keys() {
     let w = world().await;
     let s = &w.n1.engine;
-    let (_, before) = w.working(s).await;
+    w.working(s).await;
     let by_p = w.agent_bound().await;
     let d = revoke_owner_binding(
         &w.p.pen,
@@ -385,7 +386,7 @@ async fn a_new_owner_adds_the_keys_anew() {
         by_old.contains("agent_occurrence_not_owner_authored"),
         "{by_old}"
     );
-    let added = add_key(
+    let again = why(add_key(
         s,
         (&w.q, &w.q.pen),
         &w.a,
@@ -393,14 +394,24 @@ async fn a_new_owner_adds_the_keys_anew() {
         &OwedScope::SelfScope,
         ENDED + 12,
     )
+    .await);
+    assert!(again.contains("another owner"), "{again}");
+    let a3 = typed_person(0x19, M, "agent").await;
+    hold(s, std::slice::from_ref(&a3.record)).await;
+    let added = add_key(
+        s,
+        (&w.q, &w.q.pen),
+        &w.a,
+        &a3,
+        &OwedScope::SelfScope,
+        ENDED + 13,
+    )
     .await
-    .expect("the new owner adds the key");
+    .expect("the new owner adds a new key");
     hold(s, &added).await;
-    assert_eq!(signs_as(s, &w.a2).await, Some(w.a.pen.iss.clone()));
-    assert_eq!(
-        setting(s, &w.a, "before").await,
-        Set::InForce(id_of(&before))
-    );
+    assert_eq!(signs_as(s, &a3).await, Some(w.a.pen.iss.clone()));
+    assert_eq!(signs_as(s, &w.a2).await, None);
+    assert_eq!(setting(s, &w.a, "before").await, Set::Nothing);
 }
 
 /// One key of the agent takes back what another signed; an ended key does not.

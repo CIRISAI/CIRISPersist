@@ -832,59 +832,149 @@ async fn everything_offered_again_changes_nothing(on: On<'_>) {
     }
 }
 
-/// While nobody owns the agent nothing can be withdrawn, so nothing recorded is
-/// deleted: it would come back. With another owner the agent keeps what it
-/// knows, and it goes to the new owner's nodes and no longer to the old one's.
-async fn an_agent_that_changes_its_owner_keeps_what_it_knows(on: On<'_>) {
-    let t = Two::new(on).await;
-    let (one, w) = (t.one(), &t.w);
-    put(one, "user/1", json!({"n": 1})).await;
-    put(t.two(), "user/2", json!({"n": 2})).await;
-    put(one, "user/zebra", json!({"n": 3})).await;
-    let own = "claim/wakeup/1";
-    let put_own = one.agent_record_put(own, b"one", &[]).await;
-    put_own.expect("the record is put");
-    t.meet().await;
-    assert!(forget(one, "user/zebra").await);
+/// The owner's binding of the agent ends, at the first place.
+async fn ends_the_binding(t: &Two, at_ms: u64) {
+    let w = &t.w;
     let ends = KeyRevocation {
         revoked_key: &w.a.pen.iss,
         revoked_after_ms: None,
         placement: GrantPlacement::SelfScope,
         cites: &[],
         trusted_through: &[],
-        asserted_at_ms: scene_clock::now_ms(),
+        asserted_at_ms: at_ms,
     };
     let binding = id_of(&w.agent_bound().await[0]);
     let gone = revoke_owner_binding(&w.p.pen, &ends, &binding.0).expect("the owner's end");
-    hold(one, &[sign(&w.p, &gone).await]).await;
+    hold(t.one(), &[sign(&w.p, &gone).await]).await;
+}
+
+/// Two nodes, an edge between them, a record of the host's own, and a node
+/// that was forgotten; both places have them.
+async fn keeps_some(t: &Two) -> [RowId; 2] {
+    let one = t.one();
+    put(one, "user/1", json!({"n": 1})).await;
+    put(t.two(), "user/2", json!({"n": 2})).await;
+    put(one, "user/zebra", json!({"n": 3})).await;
+    let put_own = one.agent_record_put(OWN, b"one", &[]).await;
+    put_own.expect("the record is put");
+    t.meet().await;
+    assert!(forget(one, "user/zebra").await);
+    let mut heads = Vec::new();
+    for id in ["user/1", "user/2"] {
+        heads.push(versions(one, id).await.head_ids()[0]);
+    }
+    [heads[0], heads[1]]
+}
+
+const OWN: &str = "claim/wakeup/1";
+
+/// While nobody owns the agent its graph stays, and nothing can be withdrawn.
+/// Bound anew by the same person it has what it had: the versions are written
+/// again, under the new binding.
+async fn an_agent_bound_anew_by_its_owner_keeps_what_it_knows(on: On<'_>) {
+    let t = Two::new(on).await;
+    let (one, w) = (t.one(), &t.w);
+    keeps_some(&t).await;
+    ends_the_binding(&t, scene_clock::now_ms()).await;
 
     assert_eq!(sync(one).await.not_ready, Some("agent_without_owner"));
     let no = one.agent_graph_forget_node("user/1", GraphScope::Local);
     let no = no.await.expect_err("it cannot be withdrawn");
     assert!(no.to_string().contains("agent_without_owner"), "{no}");
     let no = one
-        .agent_record_forget(own)
+        .agent_record_forget(OWN)
         .await
         .expect_err("nor can this");
     assert!(no.to_string().contains("agent_without_owner"), "{no}");
     assert_eq!(says(one, "user/1").await, Some(json!({"n": 1})));
 
     let now = scene_clock::now_ms();
-    hold(one, &owns(&w.q, &w.a, BindingScope::SelfScope, now).await).await;
+    hold(one, &owns(&w.p, &w.a, BindingScope::SelfScope, now).await).await;
     let done = sync_all(one).await;
     // Two nodes, the host's own record, and that one was forgotten.
     assert_eq!((done.taken_over, done.deleted), (4, 0), "{done:?}");
+    assert_eq!(done.of_another_owner, 0, "{done:?}");
     assert!(is_forgotten(one, "user/zebra").await);
     for (id, n) in [("user/1", 1), ("user/2", 2)] {
         assert_eq!(says(one, id).await, Some(json!({ "n": n })));
-        let heads = versions(one, id).await.head_ids();
-        assert_eq!(heads.len(), 1);
-        assert_eq!(served(one, &heads[0], &w.z).await, MayReceive::Yes);
-        assert_eq!(served(one, &heads[0], &w.n1).await, MayReceive::No);
+        assert_eq!(versions(one, id).await.head_ids().len(), 1);
     }
     assert!(quiet(&sync_all(one).await));
-    assert!(forget(one, "user/2").await);
-    assert_eq!(has(one, "user/2").await, NOTHING);
+}
+
+/// **Another owner is handed none of what the agent kept** (CC 6.1.5.3): it goes
+/// from the graph and from the records, is not written again, and nothing is
+/// withdrawn, so the former owner's nodes keep what they have. What the agent keeps
+/// from then on is the new owner's.
+async fn another_owner_gets_nothing_the_agent_kept(on: On<'_>) {
+    let t = Two::new(on).await;
+    let (one, w) = (t.one(), &t.w);
+    let old = keeps_some(&t).await;
+    ends_the_binding(&t, scene_clock::now_ms()).await;
+    // Changed while nobody owns it: still what the agent knew by the old one.
+    let mut edited = node(one, "user/2").await.expect("the node");
+    let had = edited.version;
+    edited.version = had + 1;
+    put_unrecorded(one, edited, had).await;
+
+    let now = scene_clock::now_ms();
+    hold(one, &owns(&w.q, &w.a, BindingScope::SelfScope, now).await).await;
+    // Not to be read before the sync either, nor written over.
+    let read = one.agent_record_read(OWN).await.expect("a read");
+    assert!(read.heads.is_empty(), "{read:?}");
+    let done = sync_all(one).await;
+    assert!(done.of_another_owner >= 4, "{done:?}");
+    assert_eq!((done.taken_over, done.given), (0, 0), "{done:?}");
+    let mut went: Vec<&str> = done.nodes.iter().map(|n| n.node_id.as_str()).collect();
+    went.sort_unstable();
+    assert_eq!(went, ["user/1", "user/2"]);
+    for id in ["user/1", "user/2", "user/zebra"] {
+        assert_eq!(says(one, id).await, None, "{id}");
+        assert!(versions(one, id).await.head_ids().is_empty(), "{id}");
+    }
+    // Nothing is withdrawn: the former owner's nodes keep what they have. From
+    // here the rows go to nobody any more.
+    for row in &old {
+        assert!(
+            !statements(one, row).await.is_empty(),
+            "nothing is withdrawn"
+        );
+        assert_eq!(served(one, row, &w.n1).await, MayReceive::No);
+        for (it, _) in statements(one, row).await {
+            assert_eq!(
+                served(one, &it, &w.z).await,
+                MayReceive::No,
+                "its key grants too"
+            );
+        }
+    }
+    // Looking at everything again opens none of it.
+    let full = one.agent_graph_sync(true).await.expect("a full sync");
+    assert_eq!((full.shown, full.of_another_owner), (0, 0), "{full:?}");
+    assert_eq!(says(one, "user/1").await, None);
+
+    put(one, "user/1", json!({"n": 10})).await;
+    assert_eq!(says(one, "user/1").await, Some(json!({"n": 10})));
+    let new = versions(one, "user/1").await.head_ids();
+    assert_eq!(served(one, &new[0], &w.z).await, MayReceive::Yes);
+    assert_eq!(served(one, &new[0], &w.n1).await, MayReceive::No);
+    assert!(quiet(&sync_all(one).await));
+    assert_eq!(says(one, "user/1").await, Some(json!({"n": 10})));
+}
+
+/// The host writes before it syncs: what it read is the former owner's, so the
+/// write is refused and the node is gone.
+async fn a_write_before_the_sync_carries_nothing_over(on: On<'_>) {
+    let t = Two::new(on).await;
+    let (one, w) = (t.one(), &t.w);
+    keeps_some(&t).await;
+    let old = node(one, "user/1").await.expect("the node");
+    let had = old.version;
+    ends_the_binding(&t, scene_clock::now_ms()).await;
+    let now = scene_clock::now_ms();
+    hold(one, &owns(&w.q, &w.a, BindingScope::SelfScope, now).await).await;
+    assert!(is_conflict(one.agent_graph_put_node(old, had).await));
+    assert_eq!(says(one, "user/1").await, None);
 }
 
 /// The statement of a held row.
@@ -1283,7 +1373,9 @@ stories! {
     what_is_too_large_stays_here
     a_record_of_the_hosts_own
     everything_offered_again_changes_nothing
-    an_agent_that_changes_its_owner_keeps_what_it_knows
+    an_agent_bound_anew_by_its_owner_keeps_what_it_knows
+    another_owner_gets_nothing_the_agent_kept
+    a_write_before_the_sync_carries_nothing_over
     a_withdrawal_alone_takes_nothing_from_the_graph
     what_the_owner_takes_away_goes_from_both
     what_was_forgotten_elsewhere_is_not_put_again
@@ -1305,6 +1397,8 @@ stories! {
     a_record_of_the_hosts_own
     what_the_owner_takes_away_goes_from_both
     the_first_home_starts_again
+    an_agent_bound_anew_by_its_owner_keeps_what_it_knows
+    another_owner_gets_nothing_the_agent_kept
 }
 
 mod on_one_database {

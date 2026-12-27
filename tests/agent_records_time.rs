@@ -15,7 +15,10 @@ mod scene_clock;
 
 use agent_places::*;
 use agent_scene::*;
+use ciris_persist::federation::edition2::emit::key_record_draft;
+use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::graph::GraphScope;
+use ciris_persist::Engine;
 use erase_scene::typed_person;
 use serde_json::json;
 
@@ -36,6 +39,7 @@ async fn as_time_goes_by() {
     what_a_place_that_is_gone_replaced_is_cleared(&t).await;
     an_end_after_the_clearing(&t).await;
     a_key_record_that_ends(&t).await;
+    a_first_place_that_broke_stops_no_other(&t).await;
 }
 
 /// What a place makes while the agent's records are still coming in does not
@@ -274,4 +278,32 @@ fn a_key_record_that_ends(t: &Two) -> Step<'_, ()> {
         assert!(no.to_string().contains("key_record_ended"), "{no}");
         assert_eq!(says(one, "user/1").await, Some(json!({"n": 1})));
     })
+}
+
+/// The first place broke more than a year ago: nobody ended its key, and its
+/// record ran out with nobody to renew it. A further place that renews its own
+/// goes on writing as the agent, and what the first one wrote is still there.
+fn a_first_place_that_broke_stops_no_other(t: &Two) -> Step<'_, ()> {
+    Box::pin(async move {
+        let two = t.two();
+        assert_eq!(sync(two).await.not_ready, Some("key_record_ended"));
+        let now = scene_clock::now_ms();
+        let again = key_record_draft(&t.w.a2.key, &["agent"], now, None, None).expect("a record");
+        hold(two, &[sign(&t.w.a2, &again).await]).await;
+        scene_clock::later(MINUTE_MS);
+        let done = sync_all(two).await;
+        assert_eq!(done.not_ready, None, "{done:?}");
+        assert_eq!(says(two, "user/1").await, says(t.one(), "user/1").await);
+        let put = put_any(two, "user/5", json!({"n": 5})).await;
+        assert!(put.recorded, "{put:?}");
+        let head = versions(two, "user/5").await.head_ids()[0];
+        assert_eq!(signs_as(two, &t.w.a2).await, Some(t.w.a.pen.iss.clone()));
+        assert!(statement_is_the_agents(two, &head, &t.w.a).await);
+    })
+}
+
+async fn statement_is_the_agents(e: &Engine, row: &RowId, agent: &erase_scene::Person) -> bool {
+    let dir = e.federation_directory();
+    let whose = ciris_persist::ask::party::speaker_of(dir.as_ref(), row).await;
+    whose.expect("whose word it is").as_ref() == Some(&agent.pen.iss)
 }

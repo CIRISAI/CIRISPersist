@@ -862,7 +862,11 @@ where
     // of its records is its own (CC 2.4.1.1: such a copy MAY be kept, and "gives
     // way to every duty to delete"). So it is asked for a holder who is nobody.
     let nobody = Key::new();
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
     let of_an_agent = super::agent_records::is_record(&t);
+    // Without a store there are no records.
+    #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
+    let of_an_agent = false;
     let node = node.map(|n| if of_an_agent { &nobody } else { n });
     let mut lacks: Vec<RowId> = Vec::new();
     let subjects: Vec<Key> = t

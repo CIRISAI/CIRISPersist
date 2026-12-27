@@ -39,6 +39,13 @@ What a host acts on:
   reset, or to leave PostgreSQL. Put its nodes as ever. Once the owner has stated
   the content keys of the new store (`agent_keys::add`), it reads again what it
   wrote before.
+- **Another owner is handed none of what the agent kept** (CC 6.1.5.3). The next
+  `agent_graph_sync` takes it out of the graph and drops its keys and names;
+  `of_another_owner` says how much, and `nodes` which. Drop what you keep of it
+  elsewhere. Nothing is withdrawn: the former owner's nodes keep
+  what they have, and this one sends them no more of it. The sealed rows stay in
+  this store and are not opened.
+  Where the same person binds the agent anew it keeps everything.
 - **Two processes on one database** have a key each, so they are two agents on one
   graph until the owner adds one key to the other. Neither undoes what the other
   did, and what one forgets the other forgets with its next sync. Only as one
@@ -58,11 +65,15 @@ What a host acts on:
   `add` and `end` draft the owner's rows from what is held; `keys_of_agent` lists
   them, live or ended, and where the rows that add each are placed (`scopes_owed`
   says where they have to be); `agent_of_key` says which agent a key signs as, and
-  `content_keys_of_agent` who its content is wrapped to. An agent that changes its
-  owner has its further keys back once the new owner has added them.
-  `add` refuses a key with live further keys of its own, a key that is a live one
-  of another agent, and an agent that is itself a further key.
-  **Limits:** the end of the agent's first key ends every further one. A key two
+  `content_keys_of_agent` who its content is wrapped to. The row
+  that adds a key has to name the owner's binding of the agent, of either kind
+  (CC 2.6.1.7). `add` refuses a key with live further keys of its own, a key
+  another owner of the agent added before (make a new one), a key that is a live
+  one of another agent, and an agent that is itself a further key.
+  **Limits:** where the owner ends the agent's first key, or it ends itself, every
+  further one ends with it; one that only is not there any more, or whose record
+  ran out, stops no other. After a change of owner what the earlier further keys
+  signed counts for nothing. A key two
   agents have added signs as neither. CIRISVerify and the Kernel do not state
   these rules yet: persist composes them from their answers.
 - **`ask::agent_records`** (CC 3.3.13, CC 4.4.3.4, CC 4.4.3.16, CC 2.7.10): one
