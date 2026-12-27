@@ -6032,7 +6032,8 @@ pub trait FederationDirectory: Send + Sync {
     /// #302 (H2) — set the active CONSTITUTIONAL halt for a family (upsert;
     /// at most one active halt per family). v62.0.0 (HALT-235) — with the
     /// node's halt latch as JSON (`latch_json`, CIRISVerify 23.5.0's
-    /// `HaltLatch`); `None` writes a row the halt door re-derives. A re-store
+    /// `HaltLatch`); `None` writes a row the halt door re-derives. An empty
+    /// `active_halt_id` stores the latch while no halt is active. A re-store
     /// of the same halt keeps its `set_at`.
     async fn set_active_halt(
         &self,
@@ -6046,6 +6047,15 @@ pub trait FederationDirectory: Send + Sync {
         &self,
         family_key_id: &str,
     ) -> Result<Option<types::ActiveHalt>, Error>;
+
+    /// v63.8.0 (CC 4.2.1.1) — the accord's halt latch as JSON, also while no halt
+    /// is active: it keeps every halt this node has latched, by row id.
+    async fn get_halt_latch(&self, family_key_id: &str) -> Result<Option<String>, Error> {
+        let _ = family_key_id;
+        Err(Error::Unsupported {
+            method: "get_halt_latch",
+        })
+    }
 
     /// #302 (H2) — clear the active halt iff it matches `active_halt_id` (a
     /// resume un-fires the specific halt). A no-op if a different / no halt is

@@ -40,13 +40,21 @@
 //! latch at an instant. The transitions are Verify's `HaltLatch` table
 //! (`accord_halt_latch`, model `AccordHaltFuse.tla`):
 //!
-//! | row (verified)          | no halt in force     | lone halt                                  | confirmed halt  |
-//! |-------------------------|----------------------|--------------------------------------------|-----------------|
-//! | constitutional          | **latch** (receipt)  | changes nothing (the fuse is not reset)    | changes nothing |
-//! | `confirmed` (counted)   | changes nothing      | **confirm**, if it names this halt         | changes nothing |
-//! | `active` (counted)      | changes nothing      | **resume**, if it names this halt          | **resume**, if it names this halt |
-//! | time                    | —                    | **lapses** once `halt_fuse_secs` are COUNTED | never lapses  |
+//! | row (verified)          | no record of the halt it names | it stands, lone                              | it stands, confirmed | it lapsed or was resumed |
+//! |-------------------------|--------------------------------|----------------------------------------------|----------------------|--------------------------|
+//! | constitutional          | **latch**, its own fuse        | changes nothing                              | changes nothing      | never latches again      |
+//! | `confirmed` (counted)   | kept for that halt             | **confirm**                                  | changes nothing      | changes nothing          |
+//! | `active` (counted)      | that halt will not latch       | **resume**                                   | **resume**           | changes nothing          |
+//! | time                    | —                              | **lapses** once `halt_fuse_secs` are COUNTED | never lapses         | —                        |
 //!
+//! - v63.8.0 (CC 4.2.1.1, CC 4.2.1.3; CIRISVerify 27.4.0) — EACH HALT LATCHES
+//!   BY ITSELF, and the node is paused while any stands. A halt that arrives
+//!   behind another is not lost when that one is resumed or lapses. The latch
+//!   keeps every halt by row id with how it ended, also while none stands, so
+//!   none latches twice. Every read applies the held halts it has no record of
+//!   ([`read_latch`]): one whose signer only a later bundle seats, and those an
+//!   earlier version kept and never applied, which latch once, from zero,
+//!   unless a counted resumption naming them is held.
 //! - v62.0.0 (HALT-235; CIRISVerify 23.5.0, a SECURITY release) — the fuse
 //!   is ELAPSED time counted on this node's monotonic fuse clock from
 //!   receipt ([`halt_reading`]; Verify's `HaltLatch::advance`), never a
@@ -60,17 +68,11 @@
 //!   `halt_fuse_secs` (86400 when the charter omits it); `set_at` is a report.
 //! - A lapsed halt is gone before anything else is judged: a confirmation
 //!   counted after the fuse confirms nothing, and a fresh halt latches anew.
-//! - A confirmation is KEPT as the latch's state: the counted `confirmed` row
-//!   that confirmed the halt in force concludes (its fold state is clear); a
-//!   counted row that changed nothing is not concluded (it keeps whatever
-//!   hold its short voices recorded, `count_short`, or none), so it never
-//!   confirms a halt latched later. There is no registered token yet for
-//!   "counted, names no halt in force"; see C2-fix's notes.
-//! - A halt received after its `valid_until` that a counted `active` row
-//!   already names does not fire (CC 4.2.1.1).
+//! - The counted `confirmed` row that confirmed a halt concludes (its fold
+//!   state is clear); a counted row that changed nothing is not concluded.
 //! - A re-put of a held halt is not a new receipt: it latches nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use ciris_verify_core::cde::Value;
@@ -500,11 +502,9 @@ pub fn lifecycle_draft(
 ///   latches the accord's active halt (`set_active_halt(accord_root, row
 ///   id)`): ONE holder's statement, no count.
 ///
-/// v62.0.0 (C2-fix) — a constitutional halt latches only as the latch
-/// table above allows: not while another halt is in force (a second halt
-/// changes nothing and does not reset the fuse), not on a re-put of a held
-/// halt, and not when received after its `valid_until` while a counted
-/// `active` row names it. A lapsed halt in the table is replaced.
+/// A constitutional halt latches as the latch table above has it: by itself,
+/// also while another stands, once, and not where a counted `active` row that
+/// names it is held.
 ///
 /// # Errors
 /// As above; directory failures.
@@ -552,6 +552,8 @@ pub(crate) async fn put_invocation_with<F>(
 where
     F: FederationDirectory + ?Sized,
 {
+    // The wall instant of receipt is the store's own (`edition2_first_held_us`).
+    let _ = now;
     let Some(roster) = roster else {
         super::door::require_statement_form(bytes)?;
         // No bundle in force is held for the accord: wait on it.
@@ -604,8 +606,6 @@ where
             }
         }
     }
-    let constitutional: BTreeMap<RowId, bool> =
-        held.iter().map(|h| (h.row, h.constitutional)).collect();
     let replays = replay_fold(held);
     for (row, family) in &family_of {
         let was_held = super::fold::why_held(dir, row).await?.is_some();
@@ -625,7 +625,7 @@ where
                     ),
                 )
                 .await?;
-                dir.clear_active_halt(accord_root, &row.hex()).await?;
+                forget_halt(dir, accord_root, row).await?;
             }
             None if was_held => {
                 super::fold::record(
@@ -637,20 +637,13 @@ where
                     std::iter::once(super::fold::Dep::Row(*row).read_key()).collect(),
                 )
                 .await?;
-                // No longer a replay: a constitutional halt latches if none is.
-                if *row != own
-                    && constitutional.get(row).copied().unwrap_or(false)
-                    && dir.get_active_halt(accord_root).await?.is_none()
-                {
-                    // HALT-235 — no latch yet: the next read re-derives it
-                    // from this invocation (elapsed zero).
-                    dir.set_active_halt(accord_root, &row.hex(), None).await?;
-                }
+                // No longer a replay: a constitutional halt latches below.
             }
             _ => {}
         }
     }
     if replays.contains_key(&own) {
+        settle_latch(dir, accord_root, reading, None).await?;
         return Ok(InvocationOutcome {
             invocation: inv,
             new,
@@ -669,22 +662,19 @@ where
         )
         .await?;
     }
-    let mut latched = inv.kind() == InvokeKind::Constitutional
-        && (new || !judged)
-        && latch_allows(dir, roster, &inv, own, now, reading).await?;
-    if latched {
-        // v62.0.0 (HALT-235; CIRISVerify 23.5.0) — the halt latches on a
-        // clear latch at this reading: its fuse is counted from here.
-        let fuse = u64::from(roster.halt_fuse_secs());
-        let mut latch = HaltLatch::new();
-        latched = matches!(
-            latch.apply_forward(ForwardRow::Invocation(&inv), reading, ms_of(now), fuse),
-            LatchOutcome::Paused
-        );
-        if latched {
-            store_latch(dir, accord_root, &hex::encode(inv.row_id()), &latch).await?;
-        }
-    }
+    // Every held halt the latch has no record of latches, this one among them:
+    // each by itself, whether or not another stands (CC 4.2.1.1).
+    let fuse = u64::from(roster.halt_fuse_secs());
+    let before = stored_latch(dir, accord_root).await?.0;
+    let offered = (inv.kind() == InvokeKind::Constitutional).then_some((&inv, fuse));
+    settle_latch(dir, accord_root, reading, offered).await?;
+    let after = stored_latch(dir, accord_root).await?.0;
+    let latched = inv.kind() == InvokeKind::Constitutional
+        && !before
+            .records(fuse)
+            .iter()
+            .any(|k| k.halt.halt_row == own.0)
+        && after.active_halts(fuse).any(|h| h.halt_row == own.0);
     Ok(InvocationOutcome {
         invocation: inv,
         new,
@@ -741,6 +731,10 @@ pub struct HaltInForce {
     /// answer was made at (`None` for an earlier-form halt or one that could
     /// not be re-derived). The door stores it.
     pub latch: Option<HaltLatch>,
+    /// v63.8.0 — every halt that stands, by row id, in the order this node
+    /// latched them; `halt_row` is the first. The node is paused while any
+    /// stands, and `remaining_ms` is the time until none does.
+    pub standing: Vec<RowId>,
 }
 
 /// v62.0.0 (HALT-235; CIRISVerify 23.5.0) — **one reading of this node's
@@ -806,60 +800,216 @@ fn ms_of(t: DateTime<Utc>) -> Option<u64> {
     u64::try_from(t.timestamp_millis()).ok()
 }
 
-/// v62.0.0 (HALT-235; CC 4.2.1.1) — **re-derive the latch of a stored halt
-/// that carries none** (a row written before the latch was stored, or by the
-/// earlier-form host verb): the invocation the row names is read again under
-/// the roster in force and re-applied to a clear latch at `reading`, at the
-/// wall instant of its admission (`edition2_first_held_us`) when the store
-/// knows it. The halt re-latches with ZERO elapsed: an upgrade only ever
-/// extends a halt, it never comes up un-halted. Only the halt the row names
-/// is re-applied (never every held invocation: an old, long-lapsed halt
-/// would pause agents again). `None`: the invocation or the roster is not
-/// held, so it cannot be re-read (the caller keeps the halt in force).
-async fn derive_latch<F>(
+/// The latch this node stored for `accord_root`, and the reading it was last
+/// advanced to. A clear one where none is stored, or one of a shape that does
+/// not read: then every held row is applied again ([`read_latch`]).
+async fn stored_latch<F>(
     dir: &F,
     accord_root: &str,
-    halt_row: &RowId,
-    reading: MonotonicReading,
-    fuse: u64,
-) -> Result<Option<HaltLatch>, Error>
+) -> Result<(HaltLatch, Option<MonotonicReading>), Error>
 where
     F: FederationDirectory + ?Sized,
 {
-    let Some(roster) = roster_in_force(dir, accord_root).await? else {
-        return Ok(None);
+    let Some(json) = dir.get_halt_latch(accord_root).await? else {
+        return Ok((HaltLatch::new(), None));
     };
-    let Some(bytes) = dir.edition2_voices(halt_row).await?.into_iter().next() else {
-        return Ok(None);
+    let Ok(latch) = serde_json::from_str::<HaltLatch>(&json) else {
+        return Ok((HaltLatch::new(), None));
     };
-    let Ok((inv, _)) = read_invocation(&bytes, &roster) else {
-        return Ok(None);
-    };
-    let received_wall_ms = dir
-        .edition2_first_held_us(halt_row)
-        .await
+    let at = serde_json::from_str::<serde_json::Value>(&json)
         .ok()
-        .flatten()
-        .and_then(|us| u64::try_from(us / 1000).ok());
-    let mut latch = HaltLatch::new();
-    match latch.apply_forward(
-        ForwardRow::Invocation(&inv),
-        reading,
-        received_wall_ms,
-        fuse,
-    ) {
-        LatchOutcome::Paused => Ok(Some(latch)),
-        _ => Ok(None),
-    }
+        .and_then(|v| serde_json::from_value(v.get("checkpoint")?.clone()).ok());
+    Ok((latch, at))
 }
 
-/// The latch a stored halt carries, parsed; `None` for none or for a latch
-/// of another shape (a 23.4-shaped latch does not deserialize under 23.5.0).
-fn stored_latch(active: &crate::federation::types::ActiveHalt) -> Option<HaltLatch> {
-    active
-        .latch_json
-        .as_deref()
-        .and_then(|j| serde_json::from_str::<HaltLatch>(j).ok())
+/// The latch over what this node holds ([`read_latch`]).
+struct LatchRead {
+    latch: HaltLatch,
+    /// The fuse in force, seconds.
+    fuse: u64,
+    /// Whether a held row was applied that the stored latch did not have.
+    applied: bool,
+}
+
+/// v63.8.0 (CC 4.2.1.1, CC 4.2.1.3; CIRISVerify 27.4.0) — **the accord's latch at
+/// `reading`**: the stored one, with every held row applied that it has no
+/// record of. The latch keeps each halt by row id with how it ended, so a halt
+/// never latches twice, and rows may be applied in any order.
+///
+/// So a halt latches, once, from zero, whenever this node first can read it:
+/// when it arrives, also while another stands; when a bundle that seats its
+/// signer is held; and when a store of an earlier version is opened, which kept
+/// one halt and no record of the others. A replay (CC 2.7.2) is not applied.
+///
+/// `offered` is a halt the door has just judged valid, with the fuse of the
+/// roster it was judged under.
+///
+/// `None`: this node has no halt and no latch of the accord.
+async fn read_latch<F>(
+    dir: &F,
+    accord_root: &str,
+    reading: MonotonicReading,
+    offered: Option<(&InvocationRow, u64)>,
+) -> Result<Option<LatchRead>, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let held = dir
+        .edition2_statements_about(FAMILY_CONSTITUTIONAL, accord_root)
+        .await?;
+    if held.is_empty() && dir.get_halt_latch(accord_root).await?.is_none() {
+        return Ok(None);
+    }
+    let fuse = fuse_secs(dir, accord_root).await?;
+    let (mut latch, at) = stored_latch(dir, accord_root).await?;
+    let mut applied = false;
+    let mut halts: BTreeMap<RowId, Vec<u8>> = BTreeMap::new();
+    for st in held {
+        if let Some(id) = RowId::of_statement(&st) {
+            halts.entry(id).or_insert(st);
+        }
+    }
+    let state = super::genesis::genesis_in_force(dir).await?;
+    // First what is held about the halts the latch has, on the time it had
+    // counted: a confirmation this node counted before the fuse ran holds,
+    // though the latch was not stored with it.
+    let had: BTreeSet<RowId> = latch
+        .records(fuse)
+        .iter()
+        .map(|k| RowId(k.halt.halt_row))
+        .collect();
+    let standing: Vec<RowId> = latch
+        .active_halts(fuse)
+        .map(|h| RowId(h.halt_row))
+        .collect();
+    for id in standing {
+        let Some(inv) = halts
+            .get(&id)
+            .and_then(|st| verified_halt(st, &state.valid))
+        else {
+            continue;
+        };
+        applied |=
+            apply_lifecycle(dir, &mut latch, &inv, &state, at.unwrap_or(reading), fuse).await?;
+    }
+    // A regression signal changes nothing here: the time is not counted.
+    let _ = latch.advance(reading);
+    latch.adopt_fuse(fuse);
+    let new: Vec<RowId> = halts.keys().filter(|h| !had.contains(h)).copied().collect();
+    if !new.is_empty() {
+        let mut all = Vec::new();
+        for family in INVOCATION_FAMILIES {
+            for st in dir.edition2_statements_about(family, accord_root).await? {
+                all.extend(HeldInvocation::of(&st, family));
+            }
+        }
+        let replays = replay_fold(all);
+        let roster = state.halt_roster(accord_root);
+        for id in new.into_iter().filter(|h| !replays.contains_key(h)) {
+            let st = &halts[&id];
+            let offered = offered.filter(|(inv, _)| *inv.row_id() == id.0);
+            let in_force = roster
+                .as_ref()
+                .and_then(|r| read_invocation(st, r).ok())
+                .map(|(inv, _)| inv);
+            // One this node judged valid when it came stays a halt, also where a
+            // later bundle no longer seats its signer.
+            let inv = match offered.map(|(inv, _)| inv.clone()).or(in_force) {
+                Some(inv) => Some(inv),
+                None if dir.fold_state(&id).await?.is_some() => verified_halt(st, &state.valid),
+                None => None,
+            };
+            let Some(inv) = inv else { continue };
+            let received = dir.edition2_first_held_us(&id).await.ok().flatten();
+            let received = received.and_then(|us| u64::try_from(us / 1000).ok());
+            let row = ForwardRow::Invocation(&inv);
+            let fuse = offered.map_or(fuse, |(_, f)| f);
+            let _ = latch.apply_forward(row, reading, received, fuse);
+            apply_lifecycle(dir, &mut latch, &inv, &state, reading, fuse).await?;
+            applied = true;
+        }
+    }
+    Ok(Some(LatchRead {
+        latch,
+        fuse,
+        applied,
+    }))
+}
+
+/// Apply the counted lifecycle rows held of `halt` that `latch` does not have
+/// yet: those this door concluded, and those that count under the bundle in
+/// force. Whether one changed it.
+async fn apply_lifecycle<F>(
+    dir: &F,
+    latch: &mut HaltLatch,
+    halt: &InvocationRow,
+    state: &super::genesis::GenesisInForce,
+    at: MonotonicReading,
+    fuse: u64,
+) -> Result<bool, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let mut changed = false;
+    for id in dir
+        .edition2_rows_naming(&RowId(*halt.row_id()), "target")
+        .await?
+    {
+        let voices = dir.edition2_voices(&id).await?;
+        let Some(first) = voices.first().filter(|v| is_lifecycle(v)) else {
+            continue;
+        };
+        let Some(head) = named_head(first) else {
+            continue;
+        };
+        let bundle = match state.head_standing(&head) {
+            super::genesis::HeadStanding::InForce(p) => Some(p),
+            super::genesis::HeadStanding::Superseded => {
+                let concluded =
+                    dir.fold_state(&id).await?.is_some() && dir.fold_held(&id).await?.is_none();
+                state
+                    .valid
+                    .iter()
+                    .find(|p| concluded && p.object_id == head)
+            }
+            super::genesis::HeadStanding::NotHeld => None,
+        };
+        let Some(bundle) = bundle else { continue };
+        let roster = HaltRoster::from_placement(bundle);
+        if let HaltReading::Valid(row) = verify_lifecycle_row(&voices, &roster, halt) {
+            let did = latch.apply_forward(ForwardRow::Lifecycle(&row), at, None, fuse);
+            changed |= !matches!(did, LatchOutcome::Unchanged { .. });
+        }
+    }
+    Ok(changed)
+}
+
+/// `row` is no halt after all (a replay): the latch keeps no record of it, and
+/// nobody pauses for it. The others keep their time.
+async fn forget_halt<F>(dir: &F, accord_root: &str, row: &RowId) -> Result<(), Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let Some(json) = dir.get_halt_latch(accord_root).await? else {
+        return dir.clear_active_halt(accord_root, &row.hex()).await;
+    };
+    let unread = |e: serde_json::Error| Error::Backend(format!("halt latch: {e}"));
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return Ok(());
+    };
+    let is_it = |halt: Option<&serde_json::Value>| {
+        halt.and_then(|h| serde_json::from_value::<[u8; 32]>(h.get("halt_row")?.clone()).ok())
+            == Some(row.0)
+    };
+    if let Some(all) = v.get_mut("halts").and_then(|h| h.as_array_mut()) {
+        all.retain(|k| !is_it(k.get("halt")));
+    }
+    if is_it(v.get("halt")) {
+        v["halt"] = serde_json::Value::Null;
+    }
+    let latch: HaltLatch = serde_json::from_value(v).map_err(unread)?;
+    let fuse = fuse_secs(dir, accord_root).await?;
+    store_latch(dir, accord_root, &latch, fuse).await
 }
 
 /// The leaf of a lifecycle statement's `dimension`
@@ -944,121 +1094,140 @@ where
     F: FederationDirectory + ?Sized,
 {
     let _ = now;
-    let Some(active) = dir.get_active_halt(accord_root).await? else {
-        return Ok(None);
-    };
-    let Some(halt_row) = row_id_of_hex(&active.active_halt_id) else {
-        // A halt of the earlier form: no edition-2 row confirms, ends or
-        // lapses it here; it is reported as it stands.
-        return Ok(Some(HaltInForce {
-            halt_id: active.active_halt_id,
-            halt_row: None,
-            received_at: active.set_at,
-            confirmed: false,
-            remaining_ms: None,
-            latch: None,
-        }));
-    };
-    if concluded_lifecycle(dir, &halt_row, LifecycleKind::Active).await? {
-        return Ok(None);
+    let read = read_latch(dir, accord_root, reading, None).await?;
+    if let Some(r) = read.as_ref().filter(|r| r.applied) {
+        // A held halt that was never applied is noted as of now, so that its
+        // time is counted from here.
+        store_latch(dir, accord_root, &r.latch, r.fuse).await?;
     }
-    let confirmed = concluded_lifecycle(dir, &halt_row, LifecycleKind::Confirmed).await?;
-    let fuse = fuse_secs(dir, accord_root).await?;
-    // The stored latch, else re-derived (an upgraded store, or a row the
-    // earlier-form verb wrote); one that cannot be re-derived keeps the halt
-    // in force and never lapses (never un-halted).
-    let latch = match stored_latch(&active) {
-        Some(l) => Some(l),
-        None => derive_latch(dir, accord_root, &halt_row, reading, fuse).await?,
-    };
-    let Some(mut latch) = latch else {
-        return Ok(Some(HaltInForce {
-            halt_id: active.active_halt_id,
-            halt_row: Some(halt_row),
-            received_at: active.set_at,
-            confirmed,
-            remaining_ms: None,
-            latch: None,
-        }));
-    };
-    // A regression signal changes nothing here: the time is not counted.
-    let _ = latch.advance(reading);
-    let names_it = latch
-        .active_halt(fuse)
-        .is_some_and(|h| h.halt_row == halt_row.0);
-    // v62.0.3 — confirmation is read from TWO places and either one holds
-    // the halt: the latch's `confirmed` (Verify's table: a confirmed halt
-    // never lapses) and the door's recorded counted `confirmed` row (the
-    // memory a latch re-derived at zero elapsed, or lost, does not have).
-    // They are OR'd, so the answer never lapses a halt either has confirmed
-    // (never un-halted); `confirmed` reports the OR.
-    let confirmed = confirmed
-        || latch
-            .active_halt(fuse)
-            .is_some_and(|h| h.halt_row == halt_row.0 && h.confirmed);
-    if !confirmed && !names_it {
-        return Ok(None);
-    }
-    let remaining_ms = if confirmed {
-        None
-    } else {
-        latch.remaining_ms(fuse)
-    };
-    Ok(Some(HaltInForce {
-        halt_id: active.active_halt_id,
-        halt_row: Some(halt_row),
-        received_at: active.set_at,
-        confirmed,
-        remaining_ms,
-        latch: Some(latch),
-    }))
+    in_force_of(dir, accord_root, read).await
 }
 
-/// Clear a halt the table still keeps but that is no longer in force at
-/// `reading` (lapsed, or ended): "a lone halt whose fuse has run is gone
-/// before anything else is judged". A halt in force has its advanced latch
-/// STORED (HALT-235: every door that judges an accord row checkpoints the
-/// fuse). Returns the halt in force.
-async fn settle_latch<F>(
+/// What `read` says is in force, and a halt the table keeps that the latch
+/// cannot tell of.
+async fn in_force_of<F>(
     dir: &F,
     accord_root: &str,
-    now: DateTime<Utc>,
-    reading: MonotonicReading,
+    read: Option<LatchRead>,
 ) -> Result<Option<HaltInForce>, Error>
 where
     F: FederationDirectory + ?Sized,
 {
-    let in_force = halt_in_force_with(dir, accord_root, now, reading).await?;
-    match &in_force {
-        None => {
-            if let Some(stale) = dir.get_active_halt(accord_root).await? {
-                dir.clear_active_halt(accord_root, &stale.active_halt_id)
-                    .await?;
-            }
-        }
-        Some(h) => {
-            if let Some(latch) = &h.latch {
-                store_latch(dir, accord_root, &h.halt_id, latch).await?;
-            }
+    let active = dir.get_active_halt(accord_root).await?;
+    if let Some(a) = &active {
+        let halt_row = row_id_of_hex(&a.active_halt_id);
+        let known = halt_row.is_some_and(|h| {
+            read.as_ref().is_some_and(|r| {
+                r.latch
+                    .records(r.fuse)
+                    .iter()
+                    .any(|k| k.halt.halt_row == h.0)
+            })
+        });
+        // A halt of the earlier form: no edition-2 row confirms, ends or
+        // lapses it here; it is reported as it stands. So is one whose
+        // invocation cannot be read here (never un-halted), unless a counted
+        // resumption ended it.
+        let ended = match &halt_row {
+            Some(h) if !known => concluded_lifecycle(dir, h, LifecycleKind::Active).await?,
+            _ => false,
+        };
+        if !known && !ended {
+            let confirmed = match &halt_row {
+                Some(h) => concluded_lifecycle(dir, h, LifecycleKind::Confirmed).await?,
+                None => false,
+            };
+            return Ok(Some(HaltInForce {
+                halt_id: a.active_halt_id.clone(),
+                standing: halt_row.into_iter().collect(),
+                halt_row,
+                received_at: a.set_at,
+                confirmed,
+                remaining_ms: None,
+                latch: None,
+            }));
         }
     }
-    Ok(in_force)
+    let Some(LatchRead { latch, fuse, .. }) = read else {
+        return Ok(None);
+    };
+    let standing: Vec<RowId> = latch
+        .active_halts(fuse)
+        .map(|h| RowId(h.halt_row))
+        .collect();
+    let Some(first) = latch.active_halt(fuse).cloned() else {
+        return Ok(None);
+    };
+    let halt_id = hex::encode(first.halt_row);
+    let set_at = active
+        .filter(|a| a.active_halt_id == halt_id)
+        .map(|a| a.set_at);
+    let received = first
+        .received_wall_ms
+        .and_then(|ms| i64::try_from(ms).ok())
+        .and_then(DateTime::from_timestamp_millis);
+    Ok(Some(HaltInForce {
+        halt_id,
+        halt_row: Some(RowId(first.halt_row)),
+        received_at: set_at.or(received).unwrap_or_else(crate::host::clock::now),
+        confirmed: first.confirmed,
+        remaining_ms: latch.remaining_ms(fuse),
+        latch: Some(latch),
+        standing,
+    }))
 }
 
-/// v62.0.0 (HALT-235) — store the node's latch with its halt row (the whole
-/// `HaltLatch` JSON).
+/// The latch at `reading`, STORED (HALT-235: every door that judges an accord
+/// row checkpoints the fuse), with every held halt applied. Returns the halt in
+/// force.
+async fn settle_latch<F>(
+    dir: &F,
+    accord_root: &str,
+    reading: MonotonicReading,
+    offered: Option<(&InvocationRow, u64)>,
+) -> Result<Option<HaltInForce>, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let read = read_latch(dir, accord_root, reading, offered).await?;
+    if let Some(r) = &read {
+        store_latch(dir, accord_root, &r.latch, r.fuse).await?;
+    }
+    in_force_of(dir, accord_root, read).await
+}
+
+/// v62.0.0 (HALT-235) — store the node's latch (the whole `HaltLatch` JSON).
+/// v63.8.0 — also while no halt stands: it says which halts this node has had.
+/// The row names the first halt that stands, or none. One the latch has no
+/// record of, which it cannot speak of, stays named.
 async fn store_latch<F>(
     dir: &F,
     accord_root: &str,
-    halt_id: &str,
     latch: &HaltLatch,
+    fuse: u64,
 ) -> Result<(), Error>
 where
     F: FederationDirectory + ?Sized,
 {
     let json = serde_json::to_string(latch)
         .map_err(|e| Error::Backend(format!("halt latch: serialize: {e}")))?;
-    dir.set_active_halt(accord_root, halt_id, Some(&json)).await
+    let first = latch
+        .active_halt(fuse)
+        .map(|h| hex::encode(h.halt_row))
+        .unwrap_or_default();
+    let named = match dir.get_active_halt(accord_root).await? {
+        Some(a) => match row_id_of_hex(&a.active_halt_id) {
+            None => Some(a.active_halt_id),
+            Some(h) => {
+                let known = latch.records(fuse).iter().any(|k| k.halt.halt_row == h.0);
+                let ended = known || concluded_lifecycle(dir, &h, LifecycleKind::Active).await?;
+                (!ended && dir.edition2_voices(&h).await?.is_empty()).then_some(a.active_halt_id)
+            }
+        },
+        None => None,
+    };
+    let id = named.unwrap_or(first);
+    dir.set_active_halt(accord_root, &id, Some(&json)).await
 }
 
 /// v62.0.0 (HALT-235) — **checkpoint the accord's fuse now** (the periodic
@@ -1074,7 +1243,7 @@ pub async fn checkpoint_fuse<F>(dir: &F, accord_root: &str) -> Result<Option<Hal
 where
     F: FederationDirectory + ?Sized,
 {
-    settle_latch(dir, accord_root, crate::host::clock::now(), halt_reading()).await
+    settle_latch(dir, accord_root, halt_reading(), None).await
 }
 
 /// [`checkpoint_fuse`] at an explicit fuse `reading` (the witnesses' seam).
@@ -1090,34 +1259,7 @@ pub(crate) async fn checkpoint_fuse_with<F>(
 where
     F: FederationDirectory + ?Sized,
 {
-    settle_latch(dir, accord_root, crate::host::clock::now(), reading).await
-}
-
-/// May the constitutional halt `inv` latch at `now`?
-async fn latch_allows<F>(
-    dir: &F,
-    roster: &HaltRoster,
-    inv: &InvocationRow,
-    own: RowId,
-    now: DateTime<Utc>,
-    reading: MonotonicReading,
-) -> Result<bool, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    if settle_latch(dir, roster.accord_root(), now, reading)
-        .await?
-        .is_some()
-    {
-        // A second halt changes nothing and does not reset the fuse.
-        return Ok(false);
-    }
-    let received_after = u64::try_from(now.timestamp_millis()).is_ok_and(|n| n > inv.valid_until());
-    if received_after && concluded_lifecycle(dir, &own, LifecycleKind::Active).await? {
-        // Past its valid_until, a halt a held resumption names does not fire.
-        return Ok(false);
-    }
-    Ok(true)
+    settle_latch(dir, accord_root, reading, None).await
 }
 
 /// What [`put_lifecycle`] did.
@@ -1318,6 +1460,9 @@ where
     let admitted: AdmittedRow =
         super::door::admit_row(bytes, &roster, None, SelectContext::default())?;
     let row_id = admitted.row_id;
+    let accord_root = roster.accord_root();
+    // As the latch stands without this row.
+    settle_latch(dir, accord_root, reading, None).await?;
     let new = dir.put_edition2_statement(&admitted).await?;
     let mut voices = dir.edition2_voices(&row_id).await?;
     if !voices.iter().any(|v| v.as_slice() == bytes) {
@@ -1338,41 +1483,12 @@ where
             return Ok(LifecycleOutcome::Pending { row_id, new });
         }
     };
-    let accord_root = roster.accord_root();
-    let in_force = settle_latch(dir, accord_root, now, reading).await?;
-    let names_it = in_force
-        .as_ref()
-        .and_then(|h| h.halt_row)
-        .is_some_and(|h| h.0 == *row.target());
     let kind = row.kind();
-    let applied = match kind {
-        LifecycleKind::Confirmed => {
-            let applies = names_it && in_force.as_ref().is_some_and(|h| !h.confirmed);
-            // v62.0.0 (HALT-235) — the latch records the confirmation (a
-            // confirmed halt never lapses), stored with the row.
-            if applies {
-                if let Some(h) = in_force.as_ref() {
-                    if let Some(mut latch) = h.latch.clone() {
-                        let fuse = u64::from(roster.halt_fuse_secs());
-                        let _ = latch.apply_forward(
-                            ForwardRow::Lifecycle(&row),
-                            reading,
-                            ms_of(now),
-                            fuse,
-                        );
-                        store_latch(dir, accord_root, &h.halt_id, &latch).await?;
-                    }
-                }
-            }
-            applies
-        }
-        LifecycleKind::Active => {
-            if names_it {
-                dir.clear_active_halt(accord_root, &target.hex()).await?;
-            }
-            names_it
-        }
-    };
+    let (mut latch, _) = stored_latch(dir, accord_root).await?;
+    let fuse = fuse_secs(dir, accord_root).await?;
+    let did = latch.apply_forward(ForwardRow::Lifecycle(&row), reading, ms_of(now), fuse);
+    store_latch(dir, accord_root, &latch, fuse).await?;
+    let applied = matches!(did, LatchOutcome::Confirmed | LatchOutcome::Resumed);
     // A counted resumption is remembered whether or not it ended a halt in
     // force (Verify's `held_resumptions`): a late halt it names never fires.
     if applied || kind == LifecycleKind::Active {

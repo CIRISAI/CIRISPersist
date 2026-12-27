@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 190 delegations, generated. Every one: fault first, then delegate.
+// 191 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -743,6 +743,12 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.get_goal(goal_id).await
+    }
+    async fn get_halt_latch(&self, family_key_id: &str) -> Result<Option<String>, Error> {
+        if let Some(e) = self.faulted("get_halt_latch") {
+            return Err(e);
+        }
+        self.inner.get_halt_latch(family_key_id).await
     }
     async fn key_grant_held_owner(
         &self,

@@ -354,15 +354,14 @@ pub(crate) async fn body(d: &dyn crate::federation::FederationDirectory) {
     let out = put_invocation(d, &seated, Some(rotated))
         .await
         .expect("I2364 is valid under the later roster");
-    // v62.0.0 (C2-fix, CC 4.2.1.1; Verify's `HaltLatch`) — valid, kept, and
-    // it changes nothing: A1's first halt is still in force, and a second
-    // halt neither replaces it nor resets its fuse.
-    assert!(out.new && !out.latched && !out.held, "I2364: {out:?}");
+    // v63.8.0 (CC 4.2.1.1; Verify's `HaltLatch`) — a halt of its own: it
+    // latches, and A1's first halt is still in force with its own fuse.
+    assert!(out.new && out.latched && !out.held, "I2364: {out:?}");
     let active = d.get_active_halt(ACCORD).await.unwrap().expect("I2364");
     assert_eq!(
         (active.active_halt_id, active.set_at),
         (first.active_halt_id, first.set_at),
-        "I2364: the halt in force and its fuse are unchanged"
+        "I2364: the first halt and its fuse are unchanged"
     );
     // The first key, under the later roster that no longer seats it, waits.
     let e = put_invocation(d, &by_id("halt_a1_first_key_under_rotated"), Some(rotated))

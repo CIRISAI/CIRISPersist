@@ -10242,12 +10242,40 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         let row_opt = client
             .query_opt(
                 "SELECT family_key_id, active_halt_id, set_at, latch_json::text AS latch_json \
-                 FROM cirislens.accord_active_halt WHERE family_key_id = $1",
+                 FROM cirislens.accord_active_halt \
+                 WHERE family_key_id = $1 AND active_halt_id <> ''",
                 &[&family_key_id],
             )
             .await
             .map_err(|e| crate::federation::Error::Backend(format!("get_active_halt: {e}")))?;
         row_opt.map(pg_row_to_active_halt).transpose()
+    }
+
+    async fn get_halt_latch(
+        &self,
+        family_key_id: &str,
+    ) -> Result<Option<String>, crate::federation::Error> {
+        let failed = |e: &dyn std::fmt::Display| {
+            crate::federation::Error::Backend(format!("get_halt_latch: {e}"))
+        };
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let row = client
+            .query_opt(
+                "SELECT latch_json::text AS latch_json \
+                 FROM cirislens.accord_active_halt WHERE family_key_id = $1",
+                &[&family_key_id],
+            )
+            .await
+            .map_err(|e| failed(&e))?;
+        match row {
+            Some(r) => r
+                .try_get::<_, Option<String>>("latch_json")
+                .map_err(|e| failed(&e)),
+            None => Ok(None),
+        }
     }
 
     async fn clear_active_halt(

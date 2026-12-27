@@ -12,10 +12,17 @@ own key, and keep one memory (CIRISAgent#840). The agent's owner adds a key for
 each further place, and what that key signs counts as the agent's. The nodes and
 edges the agent keeps, and records of the host's own, are sealed rows at the
 agent's `self`: they come to every place it runs in as what a person keeps at
-`self` comes to their devices. An agent in one place works as before. The pins
-stay as in 63.7.0. Migration V319 adds four local tables.
+`self` comes to their devices. An agent in one place works as before. The pin
+moves to CIRISVerify 27.4.0. Migration V319 adds four local tables.
 
 What a host acts on:
+- **The update can pause agents once, for up to the halt fuse (24 hours unless the
+  charter states another).** Each constitutional halt latches by itself now (CC
+  4.2.1.1). A node that holds a row of an earlier halt pauses for it once after the
+  update, also where that halt is long over: earlier versions kept no record that
+  tells. It does not where it holds a counted resumption that names that halt, so
+  the holders can sign one before nodes update. A node that never held a halt row
+  notices nothing. Drills and notices pause nobody.
 - **The owner adds a key of the agent's with `ask::agent_keys::add`**: the owner
   signs the draft, the added key its own statement of it (`further_voice`). Once,
   the same call with the agent's first key states that key's content keys. A key
@@ -118,6 +125,15 @@ What a host acts on:
   has to name. **`ask::party::speaker_of`**: whose word a held row is, the person's
   or the agent's its key speaks for; `None` where the key was ended and the end
   does not hold the row good.
+
+### Fixed
+
+- **A second halt is no longer lost behind a first** (CC 4.2.1.1, CC 4.2.1.3;
+  CIRISVerify 27.4.0). One that arrived while another stood was kept and never
+  applied, so it paused nobody once the first was resumed or had lapsed, and its
+  confirmation was lost with it. `HaltInForce::standing` names every halt that
+  stands. `FederationDirectory::get_halt_latch` is new: the latch is kept while no
+  halt stands too.
 
 ### Changed
 

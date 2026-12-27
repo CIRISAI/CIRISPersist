@@ -5677,7 +5677,8 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             move |conn| -> Result<Option<crate::federation::types::ActiveHalt>, rusqlite::Error> {
                 conn.query_row(
                     "SELECT family_key_id, active_halt_id, set_at, latch_json \
-                     FROM accord_active_halt WHERE family_key_id = ?1",
+                     FROM accord_active_halt \
+                     WHERE family_key_id = ?1 AND active_halt_id <> ''",
                     [&fam],
                     sqlite_row_to_active_halt,
                 )
@@ -5686,6 +5687,24 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         )
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("get_active_halt: {e}")))
+    }
+
+    async fn get_halt_latch(
+        &self,
+        family_key_id: &str,
+    ) -> Result<Option<String>, crate::federation::Error> {
+        let fam = family_key_id.to_owned();
+        self.read(move |conn| -> Result<Option<String>, rusqlite::Error> {
+            conn.query_row(
+                "SELECT latch_json FROM accord_active_halt WHERE family_key_id = ?1",
+                [&fam],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(Option::flatten)
+        })
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("get_halt_latch: {e}")))
     }
 
     async fn clear_active_halt(
