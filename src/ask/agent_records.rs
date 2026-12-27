@@ -23,8 +23,8 @@
 //! live key of the agent is given it by a `key_grant:content:v1` row naming the
 //! record in `refs.also.cites`; a key added later is given the keys of all
 //! records held, and so is a key that lives in another store now, those it
-//! wrote itself among them. The owner's nodes carry these rows and read none of
-//! them.
+//! wrote itself among them. The owner's nodes carry these rows; their own devices
+//! are given the keys too (below).
 //!
 //! WHICH VERSION COUNTS ([`read`]). A version replaces each one its writer had
 //! read. What is left is the record: one version, or several where two places
@@ -58,7 +58,15 @@
 //! that replaced it withdraws it a day later. So a withdrawal the agent signed
 //! says nothing of the record. Where one comes before the version that replaced
 //! what it withdraws, the record is as it was until that version comes. One of
-//! another hand (the owner's, a purge) takes the record away with it.
+//! another hand (the owner's, a purge) takes the record away with it, and the
+//! place that sees it says that the agent forgot the record: so what a place
+//! that has not heard of it writes meanwhile counts for nothing.
+//!
+//! THE OWNER READS IT TOO ([`owners_records`]). Each device of the agent's owner
+//! whose content keys are stated is given each version's key as the agent's own
+//! keys are, and opens the versions it holds. It writes none, and keeps neither
+//! a key nor a name. What the agent kept under another owner is not theirs: a
+//! device opens the versions that name a binding of its own person.
 //!
 //! A KEY THAT IS ENDED. What a key wrote counts while it stands, and once it is
 //! ended only as far as the end names it, which is 64 rows and what those name
@@ -76,7 +84,9 @@
 //! agent, a place opens none of it, writes none of it again, gives nobody its
 //! keys, and takes it out of its graph ([`of_another_owner`]). It withdraws
 //! nothing: the former owner's nodes keep what they have. The same
-//! person binding the agent anew is no other owner.
+//! person binding the agent anew is no other owner. ONE THING GOES WITH THE
+//! AGENT: a record whose content is an amendment that counts in its profile
+//! ([`agent_profile`]). It is written again under the new owner's binding.
 //!
 //! NEEDS FROM KERNEL. The Kernel concludes a content grant over a sealed
 //! disclosure and at `self` for a person's devices. For an agent's own file it
@@ -84,7 +94,8 @@
 //! concludes them. What is relied on here is less: the signed row commits the
 //! sealed bytes, and only the version's own key opens them.
 
-use super::agent_keys::{self, ContentKey};
+use super::agent_keys::{self, Reader};
+use super::agent_profile;
 use super::agent_record_notes::{
     AgentRecordNotes, Heard, NameKey, Note, Origin, Seen, StoreMark, Writer,
 };
@@ -300,7 +311,8 @@ fn sealed_in(payload: &Value) -> Option<([u8; 32], &[u8])> {
 
 // ------------------------------------------------------------------- opening
 
-/// A `key_grant:content:v1` statement of the agent's over a record.
+/// A `key_grant:content:v1` statement of the agent's over a record: to a key of
+/// its own, or to a device of its owner's (`sub` says whose key it is).
 struct Grant {
     recipient: Key,
     /// The rows it cites: the record, and the row that states the recipient's
@@ -315,8 +327,7 @@ impl Grant {
         let p = &v.payload;
         let of_content = member(p, "dimension")
             == Some(super::content_grants::CONTENT_GRANT_DIMENSION)
-            && v.iss == *agent
-            && v.sub == *agent;
+            && v.iss == *agent;
         if !of_content {
             return None;
         }
@@ -393,13 +404,24 @@ async fn kept_key<S: RecordStore>(
     Ok(arc::unwrap_dek_for_persist(&master, &wrapped).ok())
 }
 
+/// Whether a key a grant gives is kept on this node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keep {
+    /// In a place of the agent's.
+    Yes,
+    /// On a device of its owner's: it opens each version anew, so nothing is
+    /// left there of what the agent forgets.
+    No,
+}
+
 /// What a held version says: opened with the key kept here, else with one a
-/// grant gives this node, which is then kept. `None` where neither opens it
-/// (yet).
+/// grant gives this node, which is then kept (`keep`). `None` where neither
+/// opens it (yet).
 async fn opened<S: RecordStore>(
     store: &S,
     agent: &Key,
     row: &PRow,
+    keep: Keep,
 ) -> Result<Option<(Says, Source)>, Error> {
     let Some((address, sealed)) = row.payload.as_ref().and_then(sealed_in) else {
         return Ok(None);
@@ -423,7 +445,9 @@ async fn opened<S: RecordStore>(
             continue;
         };
         if let Some(says) = open(agent, &dek, sealed) {
-            keep_key(store, &address, &dek).await?;
+            if keep == Keep::Yes {
+                keep_key(store, &address, &dek).await?;
+            }
             return Ok(Some(says));
         }
     }
@@ -461,10 +485,10 @@ pub(crate) async fn learn<S: RecordStore>(
     if !is_record(&row) || row.author.as_ref() != Some(agent) {
         return Ok(Learned::Other);
     }
-    if is_of_another_owner(store, agent, &row).await? {
+    if is_of_another_owner(store, agent, &row).await? && !is_profile(store, agent, &row).await? {
         return Ok(Learned::Other);
     }
-    let Some((says, source)) = opened(store, agent, &row).await? else {
+    let Some((says, source)) = opened(store, agent, &row, Keep::Yes).await? else {
         return Ok(Learned::Sealed);
     };
     let by = Writer {
@@ -503,6 +527,25 @@ where
     agent_keys::is_of_another_owner(store, agent, &under)
         .await
         .map_err(read_failed)
+}
+
+/// Whether what the version `row` says of its record is an amendment that counts
+/// in the agent's profile ([`agent_profile`]): that goes with the agent to a
+/// later owner. The record is kept with exactly the amendment's bytes.
+async fn is_profile<S: RecordStore>(store: &S, agent: &Key, row: &PRow) -> Result<bool, Error> {
+    let amendments = agent_profile::amendments_of(store, agent)
+        .await
+        .map_err(read_failed)?;
+    if amendments.is_empty() {
+        return Ok(false);
+    }
+    Ok(match opened(store, agent, row, Keep::No).await? {
+        Some((Says::Is(r), _)) => {
+            let digest: [u8; 32] = Sha256::digest(&r.content).into();
+            amendments.contains(&digest)
+        }
+        _ => false,
+    })
 }
 
 /// **Whether the held row `id` is of what an agent kept under another owner** than
@@ -546,7 +589,7 @@ where
 }
 
 /// **Those of `notes` that were written while somebody else owned the agent**
-/// than does now. One whose row is not held any more is not among them: what is
+/// than does now, but for the amendments of its profile. One whose row is not held any more is not among them: what is
 /// left of it goes with its withdrawal ([`settle`]).
 ///
 /// # Errors
@@ -571,7 +614,7 @@ pub(crate) async fn of_another_owner<S: RecordStore>(
                 t
             }
         };
-        if theirs {
+        if theirs && !is_profile(store, agent, &row).await? {
             out.push(n);
         }
     }
@@ -702,6 +745,8 @@ pub struct Versions {
     pub gone: Vec<Gone>,
     /// The versions nothing can be said of yet.
     pub waiting: Vec<RowId>,
+    /// Whether another hand than the agent's took the record away, its owner's.
+    pub(crate) taken_away: bool,
     /// The record's name, where a version noted here says it.
     pub(crate) name: Option<String>,
     /// How far this place has read the record.
@@ -910,8 +955,19 @@ pub(crate) async fn read<S: RecordStore>(
     key: &NameKey,
     shown: &[RowId],
 ) -> Result<Versions, Error> {
+    let notes = store.agent_record_versions(agent, key).await?;
+    read_over(store, agent, notes, shown, Keep::Yes).await
+}
+
+/// [`read`] over the versions `notes` of one record.
+async fn read_over<S: RecordStore>(
+    store: &S,
+    agent: &Key,
+    mut notes: Vec<Note>,
+    shown: &[RowId],
+    keep: Keep,
+) -> Result<Versions, Error> {
     let mut out = Versions::default();
-    let mut notes = store.agent_record_versions(agent, key).await?;
     // No version had read one that comes before it here.
     notes.sort_by_key(|n| Reverse((n.seen.total(), n.row)));
     let (forgettings, versions): (Vec<&Note>, Vec<&Note>) =
@@ -949,7 +1005,7 @@ pub(crate) async fn read<S: RecordStore>(
         }
         let says = match voice {
             Voice::Waits => None,
-            _ => opened(store, agent, &row).await?,
+            _ => opened(store, agent, &row, keep).await?,
         };
         let Some((Says::Forgotten(of), _)) = says else {
             out.waiting.push(note.row);
@@ -1045,7 +1101,7 @@ pub(crate) async fn read<S: RecordStore>(
         }
         let says = match voice {
             Voice::Waits => None,
-            _ => opened(store, agent, &row).await?,
+            _ => opened(store, agent, &row, keep).await?,
         };
         let Some((Says::Is(record), _)) = says else {
             out.waiting.push(note.row);
@@ -1077,6 +1133,7 @@ pub(crate) async fn read<S: RecordStore>(
     } else {
         Standing::Unknown
     };
+    out.taken_away = taken_away && out.standing == Standing::Void;
     Ok(out)
 }
 
@@ -1119,6 +1176,135 @@ pub(crate) async fn settle<S: RecordStore>(
         store.agent_record_gone(&g.row, g.address.as_ref()).await?;
     }
     Ok(())
+}
+
+// ------------------------------------------------------- the owner's reading
+
+/// What a device of an agent's owner reads of its records.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnersRecords {
+    /// The records it can open a version of, by name.
+    pub records: Vec<(String, Versions)>,
+    /// Versions held that it has no key for yet: the agent gives it with its
+    /// next sync, or the row that gives it is still on its way.
+    pub sealed: u64,
+}
+
+/// **The records of `agent` for `person`, its owner**, over the rows this
+/// device holds. Those written under a binding of `person`'s, also where the
+/// agent has another owner since. Nothing is kept of the reading. With `only`,
+/// the record of that name alone.
+///
+/// # Errors
+/// A wait where it cannot be told yet whose a row is; read failures.
+pub(crate) async fn owners_records<S: RecordStore>(
+    store: &S,
+    agent: &Key,
+    person: &Key,
+    only: Option<&str>,
+) -> Result<OwnersRecords, Error> {
+    let held = rows::rows_about_in_family(store, FILE_FAMILY, agent)
+        .await
+        .map_err(read_failed)?;
+    let mut theirs: BTreeMap<RowId, bool> = BTreeMap::new();
+    let mut out = OwnersRecords::default();
+    let mut records: BTreeMap<NameKey, Vec<Note>> = BTreeMap::new();
+    for id in held {
+        let Loaded::Row(row) = rows::load_row(store, &id).await.map_err(read_failed)? else {
+            continue;
+        };
+        if !is_record(&row) || row.author.as_ref() != Some(agent) {
+            continue;
+        }
+        let Some(under) = head_of(&row) else {
+            continue;
+        };
+        let is_theirs = match theirs.get(&under) {
+            Some(t) => *t,
+            None => {
+                let t = agent_keys::is_binding_of(store, agent, &under, person)
+                    .await
+                    .map_err(read_failed)?;
+                theirs.insert(under, t);
+                t
+            }
+        };
+        if !is_theirs {
+            continue;
+        }
+        let Some((says, source)) = opened(store, agent, &row, Keep::No).await? else {
+            out.sealed += 1;
+            continue;
+        };
+        let (digest, name) = match says {
+            Says::Is(r) => (name_digest(agent, &r.name), Some(r.name)),
+            Says::Forgotten(digest) => (digest, None),
+        };
+        let note = Note {
+            row: id,
+            name_key: digest,
+            name,
+            by: Writer {
+                key: row.signer.clone(),
+                store: source.store,
+            },
+            seen: source.seen,
+            origin: source.origin,
+        };
+        if note.number() > 0 {
+            records.entry(digest).or_default().push(note);
+        }
+    }
+    if let Some(name) = only {
+        let of = name_digest(agent, name);
+        records.retain(|digest, _| *digest == of);
+    }
+    for notes in records.into_values() {
+        let Some(name) = notes.iter().find_map(|n| n.name.clone()) else {
+            continue;
+        };
+        let versions = read_over(store, agent, notes, &[], Keep::No).await?;
+        out.records.push((name, versions));
+    }
+    out.records.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// The withdrawals by which `pen`, a key of the owner's, takes away the held
+/// versions `of` (CC 2.4.1.1 rule 5): each names the binding its target was
+/// written under.
+///
+/// # Errors
+/// Read failures; what the drafting refuses.
+pub(crate) async fn owners_withdrawals<S: RecordStore>(
+    store: &S,
+    pen: &Pen,
+    of: &Versions,
+    now_ms: u64,
+) -> Result<Vec<Draft>, Error> {
+    let cites = party::seating_cites(store, pen)
+        .await
+        .map_err(read_failed)?;
+    let cites: Vec<Digest32> = cites.iter().map(|r| r.0).collect();
+    let mut out = Vec::new();
+    for id in of.held() {
+        let Loaded::Row(row) = rows::load_row(store, &id).await.map_err(read_failed)? else {
+            continue;
+        };
+        let Some(statement) = store.edition2_voices(&id).await?.into_iter().next() else {
+            continue;
+        };
+        let head = head_of(&row).map(|h| h.0);
+        out.push(produce::claim_withdraw_voiced(
+            pen,
+            &statement,
+            head.as_ref(),
+            None,
+            &cites,
+            now_ms,
+        )?);
+    }
+    Ok(out)
 }
 
 // ------------------------------------------------------------------- writing
@@ -1425,19 +1611,20 @@ impl Hand {
         row: &RowId,
         address: &[u8; 32],
         dek: &[u8; arc::DEK_LEN],
-        to: &ContentKey,
+        to: &Reader,
         now_ms: u64,
     ) -> Result<Draft, Error> {
-        let wrapped = arc::wrap_dek_v2(&to.x25519, &to.ml_kem_768, dek).map_err(failed)?;
+        let k = &to.key;
+        let wrapped = arc::wrap_dek_v2(&k.x25519, &k.ml_kem_768, dek).map_err(failed)?;
         let mut cites = self.cites.clone();
         cites.push(*row);
         produce::key_grant_signed(
             &self.pen,
             &cites,
             &GrantTo {
-                voice: self.agent(),
-                key: &to.key,
-                roster: &[to.occurrence],
+                voice: &to.voice,
+                key: &k.key,
+                roster: &to.roster,
             },
             &GrantAxis::Content {
                 at_rest_sha256: *address,
@@ -1461,7 +1648,7 @@ impl Hand {
         &self,
         store: &S,
         version: &Note,
-        keys: &[ContentKey],
+        keys: &[Reader],
         now_ms: u64,
     ) -> Result<Option<Vec<Draft>>, Error> {
         let given: BTreeSet<(Key, RowId)> = grants_of(store, self.agent(), &version.row)
@@ -1472,13 +1659,14 @@ impl Hand {
                 g.cites.into_iter().map(move |c| (to.clone(), c))
             })
             .collect();
-        let has_it = |k: &ContentKey| {
-            let lives_in = k.store();
-            k.key == self.writer.key || [version.by.store, self.writer.store].contains(&lives_in)
+        let has_it = |r: &Reader| {
+            let lives_in = r.key.store();
+            r.key.key == self.writer.key
+                || [version.by.store, self.writer.store].contains(&lives_in)
         };
-        let owed: Vec<&ContentKey> = keys
+        let owed: Vec<&Reader> = keys
             .iter()
-            .filter(|k| !has_it(k) && !given.contains(&(k.key.clone(), k.occurrence)))
+            .filter(|r| !has_it(r) && !given.contains(&(r.key.key.clone(), r.key.occurrence)))
             .collect();
         if owed.is_empty() {
             return Ok(Some(Vec::new()));
@@ -1533,9 +1721,9 @@ impl Hand {
 
 /// What names a set of content keys: another key, or content keys stated
 /// again, make it another set.
-pub(crate) fn digest_of_keys<'a>(keys: impl IntoIterator<Item = &'a ContentKey>) -> [u8; 32] {
+pub(crate) fn digest_of_keys<'a>(keys: impl IntoIterator<Item = &'a Reader>) -> [u8; 32] {
     let mut h = Sha256::new();
-    for k in keys {
+    for k in keys.into_iter().map(|r| &r.key) {
         h.update(k.key.as_bytes());
         h.update([0]);
         h.update(k.occurrence.0);

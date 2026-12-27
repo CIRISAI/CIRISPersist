@@ -45,7 +45,16 @@ What a host acts on:
   elsewhere. Nothing is withdrawn: the former owner's nodes keep
   what they have, and this one sends them no more of it. The sealed rows stay in
   this store and are not opened.
-  Where the same person binds the agent anew it keeps everything.
+  Where the same person binds the agent anew it keeps everything. **The agent's
+  profile goes with it** (CC 3.3.6): a record whose content is an amendment that a
+  counted link of its `identity_amendment` chain names by digest. So keep each
+  applied amendment as a record of its own (`agent_record_put`), with exactly the
+  bytes that were approved.
+- **The owner reads what their agent keeps, on their own devices**:
+  `Engine::owner_agent_records`, `owner_agent_record_read` and
+  `owner_agent_record_withdraw`. They need the device's content keys stated on its
+  `identity:occurrence` row, as for the person's own files. `sealed` counts the
+  versions held that have no key here yet: the agent gives it with its next sync.
 - **Two processes on one database** have a key each, so they are two agents on one
   graph until the owner adds one key to the other. Neither undoes what the other
   did, and what one forgets the other forgets with its next sync. Only as one
@@ -78,8 +87,10 @@ What a host acts on:
   these rules yet: persist composes them from their answers.
 - **`ask::agent_records`** (CC 3.3.13, CC 4.4.3.4, CC 4.4.3.16, CC 2.7.10): one
   `file:v1` row for each version of a record, sealed under a key of its own that
-  only the agent's live keys are given. The owner's nodes carry these rows and
-  read none of them. Two places that write without knowing of each other leave
+  the agent's live keys and its owner's devices are given. The owner reads and
+  takes away, and writes none. What they take away every place forgets, with what
+  one that had not heard of it wrote meanwhile. A device keeps nothing of the
+  reading, and opens every version it holds each time. Two places that write without knowing of each other leave
   two versions. Of a node each attribute's later value stands, and the next write
   leaves one.
   What the agent forgets goes from every place, with whatever was written of it
@@ -90,7 +101,7 @@ What a host acts on:
   it sets up as a new agent stands against nothing the agent says in a node.
   **Limits:** a record is at most 16,348 bytes, as sealed: a larger node stays on
   its node (`too_large`). A write costs one row, one key grant for each other key
-  of the agent, and later a withdrawal of what it replaced. An agent nobody owns
+  of the agent and each device of its owner's, and later a withdrawal of what it replaced. An agent nobody owns
   writes no records. Where a key was ended with 64 rows named, what no other place
   had shown of its later ones is lost. A home restored from an older copy of its
   store is not given what it wrote after that copy was made, and its next write of
@@ -116,6 +127,9 @@ What a host acts on:
   authored for a key of its own proves none: its owner authors it.
 - **An engine whose key is an agent's further key signs as the agent**, and its
   rows name the row that added the key.
+- **The owner of an agent takes back what it signed from any of their devices** (CC
+  2.4.1.1 rule 5). Such a withdrawal counted only where the owner's first key had
+  signed it.
 - **Every held statement is proved once more, when it is first read** after the
   update, since the reader of the proofs is a new one; then the proof is kept.
 - **An edge the agent puts has one id in every store.** On PostgreSQL the graph

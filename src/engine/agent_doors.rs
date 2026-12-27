@@ -45,7 +45,7 @@
 //! if it is added again, it is as new as it was the first time.
 
 use super::{BackendDispatch, Engine};
-use crate::ask::agent_keys::{self, ContentKey};
+use crate::ask::agent_keys::{self, ContentKey, Reader};
 use crate::ask::agent_record_notes::{self as notes, NameKey, Note, Origin, View, Writer};
 use crate::ask::agent_records::{
     self as records, Hand, Lacks, NotReady, Record, RecordStore, Says, Standing, Versions,
@@ -199,7 +199,7 @@ pub struct AgentSync {
     pub unrecorded: u64,
     /// Versions this node has no key for yet.
     pub sealed: u64,
-    /// Keys of records given to the agent's other keys.
+    /// Keys of records given to the agent's other keys and its owner's devices.
     pub given: u64,
     /// The agent's keys that count now, this node's among them: one for each
     /// place it runs in. `None` where that is not known: nothing was read, or
@@ -275,8 +275,13 @@ struct Recipients {
     all: Vec<ContentKey>,
     /// Those with no content keys stated.
     keyless: Vec<Key>,
-    /// Those stated a while ago ([`OTHERS_GIVE_AFTER_MS`]).
-    settled: Vec<ContentKey>,
+    /// The devices of the agent's owner. They write nothing.
+    owners: Vec<Reader>,
+    /// The agent.
+    agent: Key,
+    /// What was stated before this is stated a while ago
+    /// ([`OTHERS_GIVE_AFTER_MS`]), POSIX ms.
+    settled_before_ms: u64,
 }
 
 impl Recipients {
@@ -289,13 +294,15 @@ impl Recipients {
         }
     }
 
-    /// The keys the place `here` gives the keys of `writer`'s versions to.
-    fn of(&self, writer: &Writer, here: &Writer) -> &[ContentKey] {
-        if writer == here || self.is_gone(writer) {
-            &self.all
-        } else {
-            &self.settled
-        }
+    /// The keys the place `here` gives the keys of `writer`'s versions to: the
+    /// agent's other keys, and its owner's devices.
+    fn of(&self, writer: &Writer, here: &Writer) -> Vec<Reader> {
+        let to_all = writer == here || self.is_gone(writer);
+        let agents = self.all.iter().map(|k| Reader::of_agent(&self.agent, k));
+        agents
+            .chain(self.owners.iter().cloned())
+            .filter(|r| to_all || r.key.stated_at_ms < self.settled_before_ms)
+            .collect()
     }
 }
 
@@ -484,27 +491,32 @@ impl<'a, S: RecordStore> Records<'a, S> {
         let keys = agent_keys::content_keys_of_agent(self.store, self.agent(), self.now_ms)
             .await
             .map_err(|e| wait_error::federation_error(e, "ask:agent_records", "content keys"))?;
-        let settled =
-            |k: &&ContentKey| self.now_ms.saturating_sub(k.stated_at_ms) > OTHERS_GIVE_AFTER_MS;
+        let owners = agent_keys::devices_of_owner(self.store, self.agent())
+            .await
+            .map_err(|e| wait_error::federation_error(e, "ask:agent_records", "its owner"))?;
         Ok(Recipients {
-            settled: keys.keys.iter().filter(settled).cloned().collect(),
+            owners,
+            agent: self.agent().clone(),
+            settled_before_ms: self.now_ms.saturating_sub(OTHERS_GIVE_AFTER_MS),
             keyless: keys.keyless,
             all: keys.keys,
         })
     }
 
-    /// Give the key of the version `note` to the agent's other keys that lack
-    /// it. How many were given it.
-    async fn give(&self, note: &Note, to: &Recipients) -> Result<u64, Error> {
-        let keys = to.of(&note.by, &self.hand.writer);
-        let owed = self.hand.grants_owed(self.store, note, keys, self.now_ms);
+    /// Give the key of the version `note` to the agent's other keys and to its
+    /// owner's devices that lack it; with `is_new`, one written just now, also to
+    /// a device that has returned. How many were given it.
+    async fn give(&self, note: &Note, to: &Recipients, is_new: bool) -> Result<u64, Error> {
+        let mut keys = to.of(&note.by, &self.hand.writer);
+        keys.retain(|r| is_new || !r.returned);
+        let owed = self.hand.grants_owed(self.store, note, &keys, self.now_ms);
         let Some(owed) = owed.await? else {
             return Ok(0);
         };
         for grant in &owed {
             self.sign_and_put(grant).await?;
         }
-        let set = records::digest_of_keys(keys);
+        let set = records::digest_of_keys(keys.iter().filter(|r| !r.returned));
         self.store.agent_record_granted(&note.row, &set).await?;
         Ok(owed.len() as u64)
     }
@@ -533,7 +545,7 @@ impl<'a, S: RecordStore> Records<'a, S> {
         };
         self.store.agent_record_note(self.agent(), &note).await?;
         // The version stands. A grant that fails is given by the next sync.
-        let given = async { self.give(&note, &self.recipients().await?).await };
+        let given = async { self.give(&note, &self.recipients().await?, true).await };
         if let Err(e) = given.await {
             tracing::warn!(error = %e, "a record's key is not given yet");
         }
@@ -671,14 +683,15 @@ impl<'a, S: RecordStore> Records<'a, S> {
     async fn give_owed(&self, to: &Recipients) -> Result<(u64, bool), Error> {
         let (mut given, mut left) = (0, GIVEN_AT_ONCE);
         for writer in self.store.agent_record_writers(self.agent()).await? {
-            let set = records::digest_of_keys(to.of(&writer, &self.hand.writer));
+            let keys = to.of(&writer, &self.hand.writer);
+            let set = records::digest_of_keys(keys.iter().filter(|r| !r.returned));
             let owed = self
                 .store
                 .agent_records_to_grant(self.agent(), &writer, &set, left)
                 .await?;
             for note in &owed {
                 let _one = ONE_AT_A_TIME.lock().await;
-                given += self.give(note, to).await?;
+                given += self.give(note, to, false).await?;
             }
             left = left.saturating_sub(u32::try_from(owed.len()).unwrap_or(left));
             if left == 0 {
@@ -1193,7 +1206,13 @@ impl<S: RecordStore, G: GraphService + DropEdge> Place<'_, S, G> {
         key: NameKey,
         began: &mut Option<Origin>,
     ) -> Result<(Brought, Option<GraphNodeAt>), AgentRecordsError> {
-        let at = self.records.look_at(key).await?;
+        let mut at = self.records.look_at(key).await?;
+        if let Some(name) = at.versions.name.clone().filter(|_| at.versions.taken_away) {
+            // The owner took it away. Said as a forgetting, it reaches what a
+            // place writes that has not heard of it.
+            self.records.forget(&name, &at).await?;
+            at = self.records.look_at(key).await?;
+        }
         *began = began.iter().copied().chain(at.versions.origin()).min();
         if self.full {
             self.records.clear(&at).await?;
@@ -1704,5 +1723,86 @@ impl Engine {
             let place = Place { records, graph, full: false };
             Box::pin(place.forget_other(name)).await
         })
+    }
+
+    /// **What an agent of this engine's person keeps, for the person to read**:
+    /// on a device of the agent's owner, or on the owner's first key. The
+    /// records of `agent` this device holds and can open, by name, and how many
+    /// versions it has no key for yet. Nothing is changed, and nothing of the
+    /// reading is kept. Empty for an agent that is not theirs.
+    ///
+    /// It opens every version held of the agent's each time.
+    ///
+    /// # Errors
+    /// A wait where it cannot be told yet whose a record is; read failures.
+    pub async fn owner_agent_records(
+        &self,
+        agent: &str,
+    ) -> Result<records::OwnersRecords, AgentRecordsError> {
+        self.owners_records(agent, None).await
+    }
+
+    /// [`Self::owner_agent_records`] of the one record `name`.
+    ///
+    /// # Errors
+    /// As [`Self::owner_agent_records`].
+    pub async fn owner_agent_record_read(
+        &self,
+        agent: &str,
+        name: &str,
+    ) -> Result<Versions, AgentRecordsError> {
+        let read = self.owners_records(agent, Some(name)).await?;
+        Ok(read
+            .records
+            .into_iter()
+            .next()
+            .map(|r| r.1)
+            .unwrap_or_default())
+    }
+
+    async fn owners_records(
+        &self,
+        agent: &str,
+        name: Option<&str>,
+    ) -> Result<records::OwnersRecords, AgentRecordsError> {
+        let Some(pen) = self.own_pen_if_composite("owner_agent_records").await? else {
+            return Ok(records::OwnersRecords::default());
+        };
+        let agent = agent.to_owned();
+        on_graph!(self, store, _graph => {
+            Ok(Box::pin(records::owners_records(store, &agent, &pen.iss, name)).await?)
+        })
+    }
+
+    /// **The owner takes away what their agent keeps under `name`** (CC 2.4.1.1
+    /// rule 5): every version held here is withdrawn, and each place of the
+    /// agent's forgets the record with its next sync, with whatever another
+    /// place wrote of it meanwhile. How many versions were withdrawn. The owner
+    /// changes nothing the agent keeps: they read it, and take it away.
+    ///
+    /// # Errors
+    /// As [`Self::owner_agent_records`]; a failure to withdraw: then not all is
+    /// gone, and the caller asks again.
+    pub async fn owner_agent_record_withdraw(
+        &self,
+        agent: &str,
+        name: &str,
+    ) -> Result<u64, AgentRecordsError> {
+        let versions = self.owner_agent_record_read(agent, name).await?;
+        let Some(pen) = self.own_pen_if_composite("owner_agent_records").await? else {
+            return Ok(0);
+        };
+        let drafts = on_graph!(self, store, _graph => {
+            Ok::<_, AgentRecordsError>(
+                records::owners_withdrawals(store, &pen, &versions, now_ms()).await?,
+            )
+        })?;
+        for draft in &drafts {
+            let failed = |e: &dyn std::fmt::Display| Error::Backend(format!("agent_records: {e}"));
+            let statement = self.sign_draft(draft).await.map_err(|e| failed(&e))?;
+            let put: PutFuture<'_> = Box::pin(self.put_edition2_statement(&statement, None));
+            put.await?;
+        }
+        Ok(drafts.len() as u64)
     }
 }

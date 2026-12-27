@@ -16,16 +16,19 @@ mod scene_clock;
 
 use agent_places::*;
 use agent_scene::*;
-use ciris_persist::ask::agent_records::Standing;
+use ciris_persist::ask::agent_records::{OwnersRecords, Standing};
 use ciris_persist::ask::audience::MayReceive;
 use ciris_persist::ask::produce::{
-    evict_device, revoke_owner_binding, BindingScope, Eviction, GrantPlacement, KeyRevocation,
+    deferral_request_citing, deferral_response, evict_device, identity_amendment,
+    revoke_owner_binding, BindingScope, DeferralAnswer, DeferralCell, Eviction, GrantPlacement,
+    KeyRevocation,
 };
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::graph::GraphScope;
 use ciris_persist::{AgentPut, AgentRecordsError, Engine};
-use erase_scene::{add_device_at, typed_person, withdraw_by_hand_as};
+use erase_scene::{add_device_at, add_device_with, typed_person, withdraw_by_hand_as};
 use serde_json::json;
+use sha2::{Digest as _, Sha256};
 
 const NOTHING: Vec<String> = Vec::new();
 
@@ -977,6 +980,260 @@ async fn a_write_before_the_sync_carries_nothing_over(on: On<'_>) {
     assert_eq!(says(one, "user/1").await, None);
 }
 
+/// A device of the owner's, with a store of its own and content keys, and the
+/// way between it and the first place.
+struct Phone<'a> {
+    t: &'a Two,
+    wire: Wire,
+}
+
+impl<'a> Phone<'a> {
+    async fn of(t: &'a Two) -> Self {
+        let (w, d) = (&t.w, &t.w.d);
+        // Without a record of its own making: that would found a person's list.
+        for of in [&w.p, &w.n1, &w.n2] {
+            hold(&d.engine, std::slice::from_ref(&of.record)).await;
+        }
+        hold(&d.engine, &w.records().await[7..11]).await;
+        let (x, m) = content_keys(&d.engine).await;
+        add_device_with(t.one(), &w.p, d, 600, true, None, Some((&x, &m))).await;
+        Self {
+            t,
+            wire: Wire::default(),
+        }
+    }
+
+    fn store(&self) -> &'a Engine {
+        &self.t.w.d.engine
+    }
+
+    /// What it and the first place have for each other crosses.
+    async fn cross(&mut self) {
+        let w = &self.t.w;
+        let [a, b] = [(self.t.one(), &w.n1), (self.store(), &w.n2)]
+            .map(|(store, node)| Place { store, node });
+        self.wire.meet(a, b).await;
+    }
+
+    async fn all(&self) -> OwnersRecords {
+        let read = self.store().owner_agent_records(&self.t.w.a.pen.iss).await;
+        read.expect("the owner reads")
+    }
+
+    /// The names of the records it reads something in.
+    async fn names(&self) -> Vec<String> {
+        let all = self.all().await.records.into_iter();
+        all.filter(|(_, v)| !v.heads.is_empty())
+            .map(|r| r.0)
+            .collect()
+    }
+
+    async fn says(&self, name: &str, what: &str) -> bool {
+        let of = self
+            .store()
+            .owner_agent_record_read(&self.t.w.a.pen.iss, name);
+        let versions = of.await.expect("the owner reads");
+        let holds = |c: &[u8]| c.windows(what.len()).any(|w| w == what.as_bytes());
+        versions.heads.iter().any(|v| holds(&v.content))
+    }
+}
+
+fn named(id: &str) -> String {
+    format!("graph/node/LOCAL/{id}")
+}
+
+/// **The owner's own device reads what the agent keeps**, by either place, also
+/// what was kept before the device was there. It is no place of the agent, it
+/// keeps nothing of the reading, and what the agent forgets is gone from it.
+/// Nobody else reads any of it.
+async fn the_owners_device_reads_what_the_agent_keeps(on: On<'_>) {
+    let t = Two::new(on).await;
+    put(t.one(), "user/1", json!({"name": "Quagga"})).await;
+    t.meet().await;
+    let mut phone = Phone::of(&t).await;
+    phone.cross().await;
+    let before = phone.all().await;
+    assert!(before.records.is_empty() && before.sealed > 0, "{before:?}");
+
+    let done = sync_all(t.one()).await;
+    assert!(done.given > 0, "{done:?}");
+    assert_eq!(done.places, Some(2), "a device is no place: {done:?}");
+    phone.cross().await;
+    assert_eq!(phone.all().await.sealed, 0);
+    assert_eq!(phone.names().await, [named("user/1")]);
+    assert!(phone.says(&named("user/1"), "Quagga").await);
+    assert!(quiet(&sync_all(t.one()).await), "it is given once");
+
+    // What is kept from now on, by either place.
+    put(t.one(), "user/1", json!({"name": "Okapi"})).await;
+    put(t.two(), "user/2", json!({"name": "Bongo"})).await;
+    let own = t.one().agent_record_put(OWN, b"one", &[]).await;
+    own.expect("the record is put");
+    t.meet().await;
+    phone.cross().await;
+    assert!(phone.says(&named("user/1"), "Okapi").await);
+    assert!(!phone.says(&named("user/1"), "Quagga").await);
+    assert!(phone.says(OWN, "one").await);
+    scene_clock_passes(&t).await;
+    phone.cross().await;
+    assert!(phone.says(&named("user/2"), "Bongo").await);
+
+    // It writes none of it, and nobody else reads it.
+    let put = put_any(phone.store(), "user/3", json!({"n": 3})).await;
+    assert!(!put.recorded, "{put:?}");
+    // Not even how much there is, where the rows are held.
+    let q = &t.w.q;
+    t.knows_the_nodes(q).await;
+    let [a, b] =
+        [(t.one(), &t.w.n1), (&q.engine, &t.w.n2)].map(|(store, node)| Place { store, node });
+    Wire::default().meet(a, b).await;
+    let row = versions(t.one(), "user/1").await.head_ids()[0];
+    assert!(
+        !statements(&q.engine, &row).await.is_empty(),
+        "it has the row"
+    );
+    let other = q.engine.owner_agent_records(&t.w.a.pen.iss).await;
+    assert_eq!(other.expect("a read"), OwnersRecords::default());
+
+    assert!(forget(t.one(), "user/1").await);
+    phone.cross().await;
+    assert!(!phone.names().await.contains(&named("user/1")));
+    for word in ["Quagga", "Okapi"] {
+        assert_eq!(has(phone.store(), word).await, NOTHING, "{word}");
+    }
+}
+
+/// The places bring their graphs to the records, and the keys go to whom they
+/// are owed.
+async fn scene_clock_passes(t: &Two) {
+    t.meet().await;
+    sync_all(t.two()).await;
+    sync_all(t.one()).await;
+    t.meet().await;
+}
+
+/// **What the owner takes away is gone in every place**, also what a place that
+/// had not heard of it wrote of it meanwhile. The owner changes nothing else.
+async fn the_owner_takes_a_record_away_for_good(on: On<'_>) {
+    let t = Two::new(on).await;
+    let (one, two) = (t.one(), t.two());
+    put(one, "user/1", json!({"name": "Quagga"})).await;
+    put(one, "user/2", json!({"name": "Bongo"})).await;
+    t.meet().await;
+    let mut phone = Phone::of(&t).await;
+    sync_all(one).await;
+    phone.cross().await;
+
+    let name = named("user/1");
+    let gone = phone
+        .store()
+        .owner_agent_record_withdraw(&t.w.a.pen.iss, &name);
+    assert!(gone.await.expect("the owner takes it away") > 0);
+    // The second place has not heard of it.
+    put(two, "user/1", json!({"name": "Quagga", "seen": "Okapi"})).await;
+    phone.cross().await;
+    sync_all(one).await;
+    assert_eq!(says(one, "user/1").await, None);
+    t.meet().await;
+    for e in [one, two] {
+        assert_eq!(says(e, "user/1").await, None);
+        assert_eq!(says(e, "user/2").await, Some(json!({"name": "Bongo"})));
+        for word in ["Quagga", "Okapi"] {
+            assert_eq!(has(e, word).await, NOTHING, "{word}");
+        }
+    }
+    // The agent may write of it again.
+    put(two, "user/1", json!({"name": "Eland"})).await;
+    t.meet().await;
+    assert_eq!(says(one, "user/1").await, Some(json!({"name": "Eland"})));
+}
+
+/// **The agent's profile goes with it to another owner** (CC 3.3.6): the content
+/// its owner approved, which a counted link of its chain names by digest. Not
+/// what no link names, nor what one names whose approval is not held.
+async fn the_profile_goes_to_another_owner(on: On<'_>) {
+    let t = Two::new(on).await;
+    let (one, w) = (t.one(), &t.w);
+    let kept: [(&str, &[u8]); 3] = [
+        ("profile/1", b"calm, and curious"),
+        ("profile/draft", b"never asked for"),
+        ("profile/2", b"asked for, no answer held"),
+    ];
+    for (name, content) in kept {
+        let put = one.agent_record_put(name, content, &[]).await;
+        put.expect("the record is put");
+    }
+    let binding = id_of(&w.agent_bound().await[0]).0;
+    let cell = DeferralCell::Steward;
+    let mut prev = None;
+    for (name, content) in [kept[0], kept[2]] {
+        let ts = scene_clock::now_ms();
+        let digest: [u8; 32] = Sha256::digest(content).into();
+        let d = deferral_request_citing(&w.a.pen, name, &[7; 32], cell, ts, &[]);
+        let request = sign(&w.a, &d.expect("request")).await;
+        let answer = DeferralAnswer::Approved {
+            amendment_digest: Some(&digest),
+        };
+        let (agent, of) = (&w.a.pen.iss, id_of(&request).0);
+        let head = Some(&binding);
+        let d = deferral_response(&w.p.pen, agent, &of, head, name, answer, cell, ts + 1);
+        let response = sign(&w.p, &d.expect("response")).await;
+        let by = id_of(&response).0;
+        let d = identity_amendment(&w.a.pen, &digest, &by, prev.as_ref(), cell, ts + 2);
+        let change = sign(&w.a, &d.expect("amendment")).await;
+        prev = Some(id_of(&change).0);
+        let rows = if name == "profile/1" {
+            vec![request, response, change]
+        } else {
+            vec![request, change]
+        };
+        hold(one, &rows).await;
+    }
+    put(one, "user/1", json!({"n": 1})).await;
+
+    ends_the_binding(&t, scene_clock::now_ms()).await;
+    let now = scene_clock::now_ms();
+    let by_q = owns(&w.q, &w.a, BindingScope::SelfScope, now).await;
+    hold(one, &by_q).await;
+    let done = sync_all(one).await;
+    assert_eq!((done.taken_over, done.of_another_owner), (1, 3), "{done:?}");
+    let read = async |name: &str| {
+        let versions = one.agent_record_read(name).await.expect("a read");
+        let heads = versions.heads.into_iter();
+        heads.map(|v| (v.row, v.content)).collect::<Vec<_>>()
+    };
+    let profile = read(kept[0].0).await;
+    assert_eq!(profile.len(), 1);
+    assert_eq!(profile[0].1, kept[0].1);
+    assert_eq!(served(one, &profile[0].0, &w.z).await, MayReceive::Yes);
+    assert!(read(kept[1].0).await.is_empty());
+    assert!(read(kept[2].0).await.is_empty());
+    assert_eq!(says(one, "user/1").await, None);
+    assert!(quiet(&sync_all(one).await));
+}
+
+/// The former owner's device goes on reading what it was given, and is given
+/// nothing of what the agent keeps for another owner.
+async fn a_former_owner_keeps_what_they_had(on: On<'_>) {
+    let t = Two::new(on).await;
+    let (one, w) = (t.one(), &t.w);
+    let mut phone = Phone::of(&t).await;
+    put(one, "user/1", json!({"name": "Quagga"})).await;
+    phone.cross().await;
+    assert!(phone.says(&named("user/1"), "Quagga").await);
+    ends_the_binding(&t, scene_clock::now_ms()).await;
+    phone.cross().await;
+    let now = scene_clock::now_ms();
+    let by_q = owns(&w.q, &w.a, BindingScope::SelfScope, now).await;
+    hold(one, &by_q).await;
+    sync_all(one).await;
+    let new = put_any(one, "user/2", json!({"name": "Okapi"})).await;
+    assert!(new.recorded, "{new:?}");
+    phone.cross().await;
+    assert_eq!(phone.names().await, [named("user/1")]);
+    assert!(phone.says(&named("user/1"), "Quagga").await);
+}
+
 /// The statement of a held row.
 async fn statement(e: &Engine, row: &RowId) -> Vec<u8> {
     let voices = e.federation_directory().edition2_voices(row).await;
@@ -1376,6 +1633,10 @@ stories! {
     an_agent_bound_anew_by_its_owner_keeps_what_it_knows
     another_owner_gets_nothing_the_agent_kept
     a_write_before_the_sync_carries_nothing_over
+    the_owners_device_reads_what_the_agent_keeps
+    the_owner_takes_a_record_away_for_good
+    a_former_owner_keeps_what_they_had
+    the_profile_goes_to_another_owner
     a_withdrawal_alone_takes_nothing_from_the_graph
     what_the_owner_takes_away_goes_from_both
     what_was_forgotten_elsewhere_is_not_put_again
@@ -1399,6 +1660,8 @@ stories! {
     the_first_home_starts_again
     an_agent_bound_anew_by_its_owner_keeps_what_it_knows
     another_owner_gets_nothing_the_agent_kept
+    the_owners_device_reads_what_the_agent_keeps
+    the_owner_takes_a_record_away_for_good
 }
 
 mod on_one_database {

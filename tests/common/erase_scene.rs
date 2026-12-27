@@ -97,6 +97,20 @@ pub async fn add_device_at(
     concluded: bool,
     head: Option<[u8; 32]>,
 ) {
+    add_device_with(store, p, dev, at_ms, concluded, head, None).await;
+}
+
+/// [`add_device_at`] with the content keys the device states,
+/// `(x25519, ml_kem_768)`.
+pub async fn add_device_with(
+    store: &Engine,
+    p: &Person,
+    dev: &Person,
+    at_ms: u64,
+    concluded: bool,
+    head: Option<[u8; 32]>,
+    keys: Option<(&[u8], &[u8])>,
+) {
     let rec = key_record(&KeyRecord {
         key: &dev.key,
         identity_types: &["user"],
@@ -129,7 +143,7 @@ pub async fn add_device_at(
             asserted_at_ms: at_ms,
             valid_until_ms: None,
             hardware_attestation: None,
-            encryption_pubkeys: None,
+            encryption_pubkeys: keys,
             transport: None,
             dial_hints: &[],
             head: &head.0,

@@ -38,6 +38,8 @@ pub mod agent_keys;
 #[allow(clippy::large_futures)]
 mod agent_keys_invariants;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) mod agent_profile;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod agent_record_notes;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub mod agent_records;

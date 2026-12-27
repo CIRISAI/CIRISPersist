@@ -1403,6 +1403,116 @@ where
     Ok(out)
 }
 
+/// One key the records of an agent are opened by: the agent's own, or a device
+/// of its owner's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Reader {
+    /// The key, and the content keys stated for it.
+    pub(crate) key: ContentKey,
+    /// Whose key it is: the agent's, or its owner's.
+    pub(crate) voice: Key,
+    /// The rows a grant to it cites, so that whose key it is stands in the
+    /// grant's own past.
+    pub(crate) roster: Vec<RowId>,
+    /// A device of the owner's that was taken off their list and is on it
+    /// again: it is given what is written from then on, and nothing earlier by
+    /// itself.
+    pub(crate) returned: bool,
+}
+
+impl Reader {
+    /// A live key of the agent's.
+    pub(crate) fn of_agent(agent: &Key, key: &ContentKey) -> Self {
+        Self {
+            voice: agent.clone(),
+            roster: vec![key.occurrence],
+            key: key.clone(),
+            returned: false,
+        }
+    }
+}
+
+/// **The devices of the agent's owner that read what it keeps** (CC 4.4.3.16,
+/// CC 5.2): each live key of the person whose content keys are stated. A device
+/// is no place of the agent: it writes none of its records. Empty for an agent
+/// nobody owns, and while the owner or their list cannot be told: then they are
+/// given what they lack once it can.
+///
+/// # Errors
+/// Read failures.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn devices_of_owner<D>(dir: &D, agent: &Key) -> Result<Vec<Reader>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    let owned = owner_of(dir, agent).await?;
+    let Read::Is(owner) = &*owned else {
+        return Ok(Vec::new());
+    };
+    let person = &owner.person;
+    let devices = match seats::devices_of(dir, person, false, seats::Reader::Everyone).await {
+        Ok(d) => d,
+        Err(AskError::Waiting { .. }) => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for d in devices.into_iter().filter(|d| d.live) {
+        let (Some(row), Some(x), Some(m)) = (d.occurrence_row, &d.x25519, &d.ml_kem_768) else {
+            continue;
+        };
+        let Loaded::Row(stated) = rows::load_row(dir, &row).await? else {
+            continue;
+        };
+        let mut roster = d.roster_heads;
+        if !roster.contains(&row) {
+            roster.push(row);
+        }
+        out.push(Reader {
+            key: ContentKey {
+                key: d.key,
+                occurrence: row,
+                stated_at_ms: u64::try_from(stated.asserted_at_ms).unwrap_or(0),
+                x25519: B64.encode(x),
+                ml_kem_768: B64.encode(m),
+            },
+            voice: person.clone(),
+            roster,
+            returned: d.returned,
+        });
+    }
+    out.sort_by(|a, b| a.key.key.cmp(&b.key.key));
+    Ok(out)
+}
+
+/// The binding by which `person` owned `agent`: whether `binding` is one of
+/// theirs, ended or not.
+///
+/// # Errors
+/// [`AskError::Waiting`] where it cannot be told yet; read failures.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn is_binding_of<D>(
+    dir: &D,
+    agent: &Key,
+    binding: &RowId,
+    person: &Key,
+) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Loaded::Row(row) = rows::load_row(dir, binding).await? else {
+        return Ok(false);
+    };
+    let Some(by) = row
+        .author
+        .clone()
+        .filter(|_| row.family == family_id(OWNERSHIP_PREFIX) && row.sub == *agent)
+    else {
+        return Ok(false);
+    };
+    audience::stand_for_one_person(dir, &by, person).await
+}
+
 // ------------------------------------------------------------------ writing
 
 /// What the owner states of a key it adds to an agent ([`add`]).
