@@ -596,8 +596,7 @@ fn differences(
         all.push(format!("statement {} {what} among those not erased, unlike in the log", hex(id)));
     }
     let newest = index.newest()?;
-    if newest != model.newest()? && !newest.is_some_and(|h| known(&h.number)) || newest.as_ref() != has.values().last()
-    {
+    if newest != model.newest()? && !newest.is_some_and(|h| known(&h.number)) {
         let number = newest.map_or("none".into(), |h| format!("number {}", h.number));
         all.push(format!("it says that the newest is {number}, and that is another one"));
     }

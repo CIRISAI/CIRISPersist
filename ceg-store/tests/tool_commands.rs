@@ -457,9 +457,12 @@ fn an_index_of_another_format() {
     let ours = sound.read("index");
     assert_eq!(ours[..8], *b"cegidx\0\x03");
     assert!(sound.run("check", &[]).out.ends_with("all is sound\n"));
-    let of = |format: u8| {
+    // the head with the higher sequence number is the newer one
+    let sequence = |head: usize| u64::from_le_bytes(ours[head + 8..head + 16].try_into().unwrap());
+    let (newer, older) = if sequence(0) > sequence(4096) { (0, 4096) } else { (4096, 0) };
+    let with = |format: u8, heads: &[usize]| {
         let mut index = ours.clone();
-        for head in [0, 4096] {
+        for head in heads.iter().copied() {
             index[head + 7] = format;
             let mut crc = crc32fast::Hasher::new();
             crc.update(&index[head..head + 24]);
@@ -471,6 +474,9 @@ fn an_index_of_another_format() {
         files.insert("index".into(), index);
         Folder::of(&files)
     };
+    let of = |format| with(format, &[0, 4096]);
+    let has_format_4 = |heads: &[usize]| with(4, heads).run("check", &[]).out.contains("the index has format 4");
+    assert!(has_format_4(&[newer]) && !has_format_4(&[older]));
     assert!(of(3).run("check", &[]).out.ends_with("all is sound\n"), "the heads are written right");
     for (format, advice, not) in [
         (2, "the next open makes a new one", "A newer tool can read it"),
