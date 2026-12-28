@@ -29,6 +29,11 @@ Each statement here says whether it was tested or only read.
   the power-cut tests and record what is done to it. They would also make a second type of the store, and with it a
   second type of everything here.
 
+### The files
+
+`files.rs` wraps the system's files, to leave out the syncs of a store in memory. It passes `names` on, so the store can list
+the folder and tell of files that no record names.
+
 ### The features
 
 - `ceg` is off by default. It implies `sqlite`, because the doors that all backends share are compiled only with a
@@ -335,22 +340,37 @@ that today.
 
 ### Where the backend stands
 
-Measured on 2026-12-28 with the code of the parts "rows", "keys and fold", "erase" and "blobs" together (commit a2836910),
-in the same features as below: **894 of the 963 tests that take an address pass on the backend as it is.** Of the tests
-that take none, one failed (`link_material_gate`: a function was called `link`), and it passes since it was renamed.
+On the tag `v63.8.0`, all features but those that need Postgres, Python or a model, without `key_walk_needed`:
 
-| the 69 that do not pass | tests |
-|---|---|
-| two engines are open on one store at the same time, and the store is locked for the second | 25 |
-| it needs a function that is missing: `put_at_rest_grant` 2, `removal_acks_among` 2, `get_active_halt`, `insert_trace_events_batch`, `list_attestations`, `record_entry` | 8 |
-| it tests SQLite itself, kind (i) below | 10 |
-| it is in `src/ask` and gets its arm in step 3 | 10 |
-| its twin is not written yet, kind (iii) below | 13 |
-| it opens a bare SQLite backend beside the engine: `bootstrap_hints_follow_acceptance`, `directory_reader_node` | 2 |
-| `kept_memory`: an admitted row leaves 763 bytes in memory, and the test allows 511 | 1 |
+| commit | tests that take an address | pass on the backend as it is |
+|---|---|---|
+| 0139b029 | 1,087 | 952 |
+| de4102fd | 1,088 | 1,008 |
+| @NEW@ | @ALL@ | @PASS@ |
+
+On the base before the tag it was 18, 73 and 894 of about 960.
+
+@LEFT@
 
 `count.py now NOTES LOG` makes the number and the list of missing functions. The sorting is by the error each test gives.
-The rest of this chapter is how the list of functions was found, before a part was written.
+The rest of this chapter is how the list of functions was found, before a part was written. The mirror it speaks of was
+last built at 0139b029; since then the backend itself says more than the mirror did, and it is not kept up.
+
+### Passes, and does not show what its name says
+
+In one process two engines on one folder have one open store (`shared.rs`). Another process is refused. So these tests pass and show
+less here than on SQLite:
+
+| tests | the name says | what runs here |
+|---|---|---|
+| `tests/agent_records.rs`: `on_one_database::two_agents_on_one_sqlite_file` (does not pass yet) | two processes on one database, which the tag promises (`src/engine/agent_doors.rs`, "TWO PROCESSES ON ONE DATABASE") | one process, one open store. **Two processes on one store are refused.** The lead takes this to the owner |
+| `tests/founding_record_voices.rs`: 3 `..a_store_opened_again` | a store is read whole when it is opened again | the first engine is still there, so nothing is opened and nothing comes from the files |
+| `tests/owner_two_first_records.rs`: 9 `first_..`, `second_..`, at the stage "reopened" | the same | the same. The test itself says that it is no cold read, on SQLite either |
+| `tests/silence.rs`: `the_answer_survives_a_restart` | an answer outlives a restart | the other person's engine has the store open all the while |
+
+The other tests of the 25 that need the shared store put two nodes or persons on one store to save a second one, and mean no more
+than that: `tree_cache_evict` 5, `build_blob_flow` 1, `first_key_served` 3, `erasure_floor_v62`, `erasure_keeps_unpresentable`,
+`silence` 1. That a store is there after a close and an open is shown by `tests/ceg_shell.rs` and the parts' own tests.
 
 ### How the list was found
 
@@ -452,7 +472,7 @@ because 63.9.0 changes it at the same time. So **908 of the 961 can pass on the 
 | `src`: `retention::tests::delete_traces_older_than_caps_rows_sqlite` | writes 20 traces with SQL |
 | `src`: `retention::tests::observation_prunes_are_bounded_and_age_ordered_767` | writes peers with SQL |
 | `src`: `retention::tests::transport_prune_spares_assertions_and_takes_stale_observations_776` | writes destinations with SQL |
-| `tests/erasure_floor_v62.rs`: `a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk` | asks whether the WAL still has to be cut. Its search through the files goes into folders, so that half can stay. Written, but it opens the store twice |
+| `tests/erasure_floor_v62.rs`: `a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk` | asks whether the WAL still has to be cut. Its search through the files goes into folders, so that half can stay. Written |
 | `tests/root_edge_gate.rs`: `sqlite_an_edge_off_the_anchors_line_concludes_nothing_unless_carried` | runs a migration's `INSERT` for edges held before it |
 | `tests/scan_advance.rs`: `an_advanced_scan_is_the_whole_read` | deletes a row with SQL |
 | `tests/scan_index_review.rs`: `the_reviewed_reads` | writes a cycle of names, deletes a row and damages one, with SQL |

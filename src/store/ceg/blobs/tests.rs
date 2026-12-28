@@ -1161,11 +1161,13 @@ async fn how_long_a_small_write_waits_for_blobs() {
             let key = [&[writers][..], &n.to_be_bytes()].concat();
             let write = ceg.statements("test", move |s| {
                 let _alone = s.lock();
-                Ok::<_, crate::store::ceg::Failed<crate::store::Error>>(s.store.change(&[Change {
-                    space: spaces::DEVICE,
-                    key: &key,
-                    value: Some(b"small"),
-                }])?)
+                Ok::<_, crate::store::ceg::Failed<crate::store::Error>>(s.store.change(&[
+                    Change {
+                        space: spaces::DEVICE,
+                        key: &key,
+                        value: Some(b"small"),
+                    },
+                ])?)
             });
             write.await.unwrap();
             waits.push(start.elapsed());
