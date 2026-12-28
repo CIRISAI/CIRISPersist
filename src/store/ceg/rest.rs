@@ -1,6 +1,51 @@
-//! Everything else: traces, hints, the halt, seals, receipts, the queue, the reads for a lens.
+//! Everything else: traces, hints, the halt, receipts, the queue, the reads for a lens.
 #![allow(unused_variables)] // until the last "not yet" here has gone
 use super::{not_yet, CegBackend};
+
+// What the engine asks and no trait has.
+impl CegBackend {
+    pub(crate) async fn storage_summary(
+        &self,
+    ) -> Result<crate::retention::StorageSummary, crate::retention::RetentionError> {
+        not_yet("storage_summary")
+    }
+
+    pub(crate) async fn storage_summary_with_table_bytes(
+        &self,
+    ) -> Result<crate::retention::StorageSummary, crate::retention::RetentionError> {
+        not_yet("storage_summary_with_table_bytes")
+    }
+
+    pub(crate) async fn store_space(
+        &self,
+    ) -> Result<crate::maintenance::StoreFootprint, crate::maintenance::Error> {
+        not_yet("store_space")
+    }
+
+    pub(crate) async fn prune_announced_peers_not_seen_since(
+        &self,
+        cutoff: chrono::DateTime<chrono::Utc>,
+        max_rows: usize,
+    ) -> Result<usize, crate::retention::RetentionError> {
+        not_yet("prune_announced_peers_not_seen_since")
+    }
+
+    pub(crate) async fn prune_transport_destinations_not_seen_since(
+        &self,
+        cutoff: chrono::DateTime<chrono::Utc>,
+        max_rows: usize,
+    ) -> Result<usize, crate::retention::RetentionError> {
+        not_yet("prune_transport_destinations_not_seen_since")
+    }
+
+    pub(crate) async fn delete_traces_older_than(
+        &self,
+        ts: chrono::DateTime<chrono::Utc>,
+        max_rows: usize,
+    ) -> Result<usize, crate::retention::RetentionError> {
+        not_yet("delete_traces_older_than")
+    }
+}
 
 impl CegBackend {
     // Backend
@@ -158,37 +203,6 @@ impl CegBackend {
         not_yet("remove_dial_hints")
     }
 
-    pub(crate) async fn put_disclosure_seal(
-        &self,
-        digest: &[u8; 32],
-        at_rest_sha256: &[u8; 32],
-        row_id: &str,
-        wrapped_dek: &str,
-        cohort_scope: &str,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("put_disclosure_seal")
-    }
-
-    pub(crate) async fn disclosure_seal_of(
-        &self,
-        digest: &[u8; 32],
-    ) -> Result<Option<[u8; 32]>, crate::federation::Error> {
-        not_yet("disclosure_seal_of")
-    }
-
-    pub(crate) async fn disclosure_seal_rows_at(
-        &self,
-        at_rest_sha256: &[u8; 32],
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        not_yet("disclosure_seal_rows_at")
-    }
-
-    pub(crate) async fn list_disclosure_seals(
-        &self,
-    ) -> Result<Vec<([u8; 32], [u8; 32], String)>, crate::federation::Error> {
-        not_yet("list_disclosure_seals")
-    }
-
     pub(crate) async fn list_derived_hex(
         &self,
         original_sha256_hex: &str,
@@ -211,20 +225,6 @@ impl CegBackend {
         limit: u32,
     ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
         not_yet("list_widening_candidates")
-    }
-
-    pub(crate) async fn dag_streams_naming(
-        &self,
-        sha256: &[u8; 32],
-    ) -> Result<Option<Vec<String>>, crate::federation::Error> {
-        not_yet("dag_streams_naming")
-    }
-
-    pub(crate) async fn dag_manifests_of_chunk(
-        &self,
-        chunk_sha256: &[u8; 32],
-    ) -> Result<Vec<[u8; 32]>, crate::federation::Error> {
-        not_yet("dag_manifests_of_chunk")
     }
 
     pub(crate) async fn put_delivery_receipt_edition2(
@@ -1048,9 +1048,7 @@ impl CegBackend {
     > {
         not_yet("removal_acks_among")
     }
-}
 
-impl CegBackend {
     // MaintenanceService
 
     pub(crate) async fn vacuum_substrate(
@@ -1106,50 +1104,5 @@ impl CegBackend {
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<Vec<crate::maintenance::RetentionReport>, crate::maintenance::Error> {
         not_yet("run_retention")
-    }
-}
-
-// What the engine asks and no trait has.
-impl CegBackend {
-    pub(crate) async fn storage_summary(
-        &self,
-    ) -> Result<crate::retention::StorageSummary, crate::retention::RetentionError> {
-        not_yet("storage_summary")
-    }
-
-    pub(crate) async fn storage_summary_with_table_bytes(
-        &self,
-    ) -> Result<crate::retention::StorageSummary, crate::retention::RetentionError> {
-        not_yet("storage_summary_with_table_bytes")
-    }
-
-    pub(crate) async fn store_space(
-        &self,
-    ) -> Result<crate::maintenance::StoreFootprint, crate::maintenance::Error> {
-        not_yet("store_space")
-    }
-
-    pub(crate) async fn prune_announced_peers_not_seen_since(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-        max_rows: usize,
-    ) -> Result<usize, crate::retention::RetentionError> {
-        not_yet("prune_announced_peers_not_seen_since")
-    }
-
-    pub(crate) async fn prune_transport_destinations_not_seen_since(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-        max_rows: usize,
-    ) -> Result<usize, crate::retention::RetentionError> {
-        not_yet("prune_transport_destinations_not_seen_since")
-    }
-
-    pub(crate) async fn delete_traces_older_than(
-        &self,
-        ts: chrono::DateTime<chrono::Utc>,
-        max_rows: usize,
-    ) -> Result<usize, crate::retention::RetentionError> {
-        not_yet("delete_traces_older_than")
     }
 }

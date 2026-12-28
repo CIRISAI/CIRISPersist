@@ -13,9 +13,10 @@
 //! | `spaces.rs` | the spaces of this device's facts, one line for each |
 //! | `rule.rs` | what a statement is found by, read from its bytes |
 //! | `rows.rs` | statements in and out, the `edition2_*` reads, heads, the generation |
-//! | `fold.rs` | fold records and their reads, the key projection, roster proposals |
+//! | `fold.rs` | fold records and their reads, roster proposals |
 //! | `erase.rs` | dropping, tombstones, purge |
-//! | `keys.rs` | keys, people, attestations, grants, the content keys |
+//! | `keys.rs` | keys and what is worked out about them, people, families and rooms, attestations, consent |
+//! | `sealed.rs` | the content master, the keys of rooms and streams, grants, the seals of private words |
 //! | `blobs.rs` | bytes, streams and chunks |
 //! | `rest.rs` | everything else |
 //! | `audit.rs` | the audit service (feature `cirisaudit`) |
@@ -41,6 +42,7 @@ mod fold;
 mod keys;
 mod rest;
 mod rows;
+mod sealed;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

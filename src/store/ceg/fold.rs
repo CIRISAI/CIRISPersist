@@ -1,4 +1,4 @@
-//! Fold records and their reads, the key projection, roster proposals.
+//! Fold records and their reads, roster proposals.
 #![allow(unused_variables)] // until the last "not yet" here has gone
 use super::{not_yet, CegBackend};
 
@@ -102,33 +102,11 @@ impl CegBackend {
         not_yet("clear_accord_skip")
     }
 
-    pub(crate) async fn clear_occurrence_projection(
-        &self,
-        identity_key_id: &str,
-        occurrence_key_id: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        not_yet("clear_occurrence_projection")
-    }
-
     pub(crate) async fn unconclude_attestation(
         &self,
         attestation_id: &str,
     ) -> Result<bool, crate::federation::Error> {
         not_yet("unconclude_attestation")
-    }
-
-    pub(crate) async fn upsert_edition2_key_projection(
-        &self,
-        set: &crate::federation::edition2::projection::ProjectionSet,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("upsert_edition2_key_projection")
-    }
-
-    pub(crate) async fn key_edition(
-        &self,
-        key_id: &str,
-    ) -> Result<Option<i16>, crate::federation::Error> {
-        not_yet("key_edition")
     }
 
     pub(crate) async fn note_self_roster_proposal(

@@ -90,7 +90,7 @@ UNDER = {"AuditService": '#[cfg(feature = "cirisaudit")]'}
 # Short names every file of Rust knows, and short names of a signature itself.
 KNOWN = {"Self", "Result", "Option", "Vec", "String", "Send", "Sync", "Some", "None", "Fn", "FnMut", "FnOnce", "Box"}
 
-GROUPS = ("rows", "fold", "erase", "keys", "blobs", "rest", "audit")
+GROUPS = ("rows", "fold", "erase", "keys", "sealed", "blobs", "rest", "audit")
 
 # Which group a function belongs to: the first line that matches `Trait::function`, else "rest". The lines follow
 # the count by running (STEP2.md).
@@ -99,17 +99,19 @@ RULES: list[tuple[str, str]] = [
     ("settings", r"::(as_dyn_directory|\w+_surface|withdrawn_bytes_evictor|withdraws_delegation_depth|node_key_id"
                  r"|peer_quota_observation|own_holder_key_id|inline_bytes_cap|perceptual_hash_matcher|admission_cx"
                  r"|tombstone_plane_present|pause_after_tombstone_precheck|blob_admission_gate)$"),
-    ("fold", r"::(fold_\w+|put_fold_\w+|\w*accord_skips?|upsert_edition2_key_projection|key_edition"
-             r"|\w*roster_proposals?|vote_window_first_held|\w*cosign_(receipts?|signatures|alias|aliases)"
-             r"|clear_occurrence_projection|unconclude_attestation)$"),
+    ("fold", r"::(fold_\w+|put_fold_\w+|\w*accord_skips?|\w*roster_proposals?|vote_window_first_held|\w*cosign_(receipts?|signatures|alias|aliases)"
+             r"|unconclude_attestation)$"),
     ("rows", r"::(edition2_\w+|put_edition2_(statement|genesis|object)|stream_named_digests|blob_received_under"
              r"|\w*voice_proofs|trace_id_of_blob|note_blob_received|root_edges_carried)$"),
     ("erase", r"::(drop_\w+_row|purge_\w+|list_purge_\w+|put_erasure_\w+|store_purge_execution"
               r"|list_withdrawals_since|delete_traces_for_agent_id_hash)$"),
     ("audit", r"^AuditService::"),
+    ("sealed", r"^BlobFloorStore::store_stream_dek(_grants)?$"),
     ("blobs", r"^(HeldBlobScope|ManifestBlobs|BlobFloorStore|BlobWriteStore|TreeCacheStore|RoomEvictionStore)::"),
     ("blobs", r"^Backend::\w*trace_blob\w*$"),
-    ("keys", r"^BlobStorage::(\w*at_rest_grant\w*|community_dek_\w+|stream_dek_\w+|stream_key_state|\w*key_grant\w*"
+    ("blobs", r"^FederationDirectory::dag_\w+$"),
+    ("sealed", r"^FederationDirectory::\w*disclosure_seal\w*$"),
+    ("sealed", r"^BlobStorage::(\w*at_rest_grant\w*|community_dek_\w+|stream_dek_\w+|stream_key_state|\w*key_grant\w*"
              r"|load_\w+|minter_of_blob|\w*blob_epoch\w*)$"),
     ("blobs", r"^BlobStorage::"),
     ("keys", r"^(AttestationStore|GroupPlaneStore|OccurrenceStore|FamilyStore|ConsentStore|KeyPlaneStore"

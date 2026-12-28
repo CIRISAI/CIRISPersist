@@ -2,6 +2,16 @@
 #![allow(unused_variables)] // until the last "not yet" here has gone
 use super::{not_yet, CegBackend};
 
+// What the engine asks and no trait has.
+impl CegBackend {
+    pub(crate) async fn pinned_blob_bytes(
+        &self,
+        media_types: &[String],
+    ) -> Result<u64, crate::federation::BlobError> {
+        not_yet("pinned_blob_bytes")
+    }
+}
+
 impl CegBackend {
     // Backend
 
@@ -28,6 +38,22 @@ impl CegBackend {
         author_key_id: &str,
     ) -> Result<(), crate::store::Error> {
         not_yet("store_trace_blob")
+    }
+
+    // FederationDirectory
+
+    pub(crate) async fn dag_streams_naming(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<Vec<String>>, crate::federation::Error> {
+        not_yet("dag_streams_naming")
+    }
+
+    pub(crate) async fn dag_manifests_of_chunk(
+        &self,
+        chunk_sha256: &[u8; 32],
+    ) -> Result<Vec<[u8; 32]>, crate::federation::Error> {
+        not_yet("dag_manifests_of_chunk")
     }
 
     // HeldBlobScope
@@ -405,25 +431,6 @@ impl CegBackend {
         not_yet("store_delivery_receipt")
     }
 
-    pub(crate) async fn store_stream_dek(
-        &self,
-        record: &crate::federation::StreamDekRecord,
-        epoch_i64: i64,
-    ) -> Result<crate::federation::StreamDekRecord, crate::federation::BlobError> {
-        not_yet("store_stream_dek")
-    }
-
-    pub(crate) async fn store_stream_dek_grants(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-        sealer_key_id: &str,
-        cohort_scope: &str,
-        wraps: &[crate::federation::GrantWrap],
-    ) -> Result<usize, crate::federation::BlobError> {
-        not_yet("store_stream_dek_grants")
-    }
-
     // BlobWriteStore
 
     pub(crate) async fn delete_blob_unless_claimed(
@@ -516,15 +523,5 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
         not_yet("tree_cache_delete_blob")
-    }
-}
-
-// What the engine asks and no trait has.
-impl CegBackend {
-    pub(crate) async fn pinned_blob_bytes(
-        &self,
-        media_types: &[String],
-    ) -> Result<u64, crate::federation::BlobError> {
-        not_yet("pinned_blob_bytes")
     }
 }

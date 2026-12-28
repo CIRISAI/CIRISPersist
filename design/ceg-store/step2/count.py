@@ -79,7 +79,7 @@ def main() -> int:
         reach.update(fs)
         first.update([next(f for f in notes[t] if f != OPENED)] if fs else [])
     print("\n| group | functions in it | reached | tests that reach it |\n|---|---|---|---|")
-    order = [g for g in ("rows", "fold", "keys", "erase", "blobs", "rest", "audit") if size[g]]
+    order = [g for g in ("rows", "keys", "fold", "erase", "sealed", "blobs", "rest", "audit") if size[g]]
     for g in [*order, *sorted({where(f) for f in reach} - set(order))]:
         mine = {f for f in reach if where(f) == g}
         print(f"| {g} | {size[g] or '-'} | {len(mine)} | {sum(1 for fs in needs.values() if mine & fs)} |")
@@ -93,6 +93,18 @@ def main() -> int:
     print("\n| when all groups are written but this one | tests that have all they reach |\n|---|---|")
     for g in order:
         print(f"| {g} | {sum(1 for t in through if all(where(f) != g for f in needs[t]))} |")
+
+    print("\n| written next | functions so far | tests that have all they reach |\n|---|---|---|")
+    left, have = {t: set(needs[t]) for t in through}, set()
+    while any(left.values()):
+        missing = collections.Counter(frozenset(fs) for fs in left.values() if fs)
+        # the step that lets the most tests through for each function in it
+        gain = lambda step: sum(n for fs, n in missing.items() if fs <= step) / len(step)
+        step = max(sorted(missing, key=sorted), key=gain)
+        have |= step
+        left = {t: fs - have for t, fs in left.items()}
+        names = ", ".join(f"`{f}`" for f in sorted(step))
+        print(f"| {names} | {len(have)} | {sum(1 for fs in left.values() if not fs)} |")
 
     print("\n| function | group | trait | reached by | first for |\n|---|---|---|---|---|")
     for f in sorted(reach, key=lambda f: (-reach[f], f)):
