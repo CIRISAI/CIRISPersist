@@ -20,11 +20,11 @@ use super::{
 use ceg_store::{
     check::{Anew, Answer, How},
     index::{Index, MemoryIndex},
-    log::{Damage, LOOSE, PIECES},
+    log::{Damage, PIECES},
     types::{Id, Number},
     Error,
 };
-use std::{collections::HashSet, fs, io::Write};
+use std::{fs, io::Write};
 
 /// So many differences of the index are told one by one.
 const TOLD: usize = 20;
@@ -386,15 +386,21 @@ fn pieces(view: &View, model: &MemoryIndex, faults: &mut Faults, out: &mut dyn W
     }
     writeln!(out, "large pieces of bytes: {}, {read} bytes of them read and sound", known.len())?;
 
-    let known: HashSet<Vec<u8>> = known.into_iter().chain(all(model, LOOSE)?).map(|(key, _)| key).collect();
-    let strays = strays(&view.look, &known).map_err(Error::Io)?;
+    let unrecorded = view.unrecorded(model)?;
+    if !unrecorded.is_empty() {
+        let bytes = unrecorded.iter().fold(0u64, |n, f| n.saturating_add(f.1));
+        let n = unrecorded.len();
+        writeln!(out, "note: {n} files of bytes, together {bytes} bytes, that no record names. See list --pieces")?;
+    }
+    let strays = strays(&view.look).map_err(Error::Io)?;
     if strays > 0 {
-        writeln!(out, "note: {strays} files with something in them under bytes/ that the log does not know")?;
+        writeln!(out, "note: {strays} files with something in them under bytes/ whose names are none of a store's")?;
     }
     Ok(())
 }
 
-fn strays(look: &super::look::Look, known: &HashSet<Vec<u8>>) -> std::io::Result<usize> {
+/// Files that are not named as that of a piece is.
+fn strays(look: &super::look::Look) -> std::io::Result<usize> {
     let mut n = 0;
     let bytes = look.root().join("bytes");
     if !bytes.is_dir() {
@@ -407,9 +413,10 @@ fn strays(look: &super::look::Look, known: &HashSet<Vec<u8>>) -> std::io::Result
         }
         for file in fs::read_dir(folder)? {
             let file = file?;
-            let hash = super::say::unhex(&file.file_name().to_string_lossy());
-            // a deletion that a power cut undid leaves an empty file
-            n += usize::from(file.metadata()?.len() > 0 && hash.is_none_or(|h| !known.contains(&h)));
+            let hash = super::say::unhex(&file.file_name().to_string_lossy()).and_then(|h| Id::try_from(&h[..]).ok());
+            let is_a_piece = hash.is_some_and(|h| file.path() == look.root().join(piece_file(&h)));
+            let what = file.metadata()?;
+            n += usize::from(!is_a_piece && what.is_file() && what.len() > 0);
         }
     }
     Ok(n)
