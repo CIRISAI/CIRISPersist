@@ -5,7 +5,8 @@
     count.py NOTES SQLITE_LOG MIRROR_LOG SHELL_LOG --tests DIR  # and in DIR the names of the tests of each kind
 
 NOTES is the file that CIRIS_CEG_NOT_YET named in the run on the mirror (`shell.py mirror`), where a test goes its whole
-way. The logs are of `cargo nextest run --no-fail-fast --status-level all`: on SQLite, on the mirror, and on the backend as
+way. Logs and notes of several runs can be put one after the other in one file.
+The logs are of `cargo nextest run --no-fail-fast --status-level all`: on SQLite, on the mirror, and on the backend as
 it is. STEP2.md has the commands.
 """
 import collections
@@ -109,11 +110,24 @@ def main() -> int:
     print("\n| function | group | trait | reached by | first for |\n|---|---|---|---|---|")
     for f in sorted(reach, key=lambda f: (-reach[f], f)):
         print(f"| `{f}` | {where(f)} | {', '.join(sorted(traits[f])) or 'none'} | {reach[f]} | {first[f] or ''} |")
+    print("\n| groups a test asks | tests | functions a test asks: least, middle, most |\n|---|---|---|")
+    asks = collections.defaultdict(list)
+    for t in opened:
+        asks[len({where(f) for f in needs[t]})].append(len(needs[t]))
+    for n, counts in sorted(asks.items()):
+        counts.sort()
+        print(f"| {n} | {len(counts)} | {counts[0]}, {counts[len(counts) // 2]}, {counts[-1]} |")
     if "--tests" in sys.argv:
         out = Path(args[4])
         out.mkdir(parents=True, exist_ok=True)
         for name, tests in kinds.items():
             (out / f"{re.sub(r'[^a-z]+', '-', name.lower())}.txt").write_text("".join(t + "\n" for t in sorted(tests)))
+        # how many functions of each group each test asks for
+        table = "test\tall\t" + "\t".join(order) + "\ton the mirror\n"
+        for t in sorted(opened):
+            each = collections.Counter(where(f) for f in needs[t])
+            table += f"{t}\t{len(needs[t])}\t" + "\t".join(str(each[g]) for g in order) + f"\t{mirror[t]}\n"
+        (out / "asks.tsv").write_text(table)
     return 0
 
 
