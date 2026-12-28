@@ -3,11 +3,14 @@
 mod store_common;
 use ceg_store::{
     log::Change as Fact,
-    sim::{Rng, SimFiles},
-    store::{Settings, Store, Text},
+    sim::SimFiles,
+    store::{Store, Text},
     types::{Put, Reading, Rule},
     Error,
 };
+// only the test with the index in redb uses these
+#[cfg(feature = "redb")]
+use ceg_store::{sim::Rng, store::Settings};
 use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{
