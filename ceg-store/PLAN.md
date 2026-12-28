@@ -2112,15 +2112,21 @@ Merged from part D (a6149c77, 771d0849) and checked by the lead on Linux: **363 
 failed, 20 ignored**; the library with `mistakes` 26 passed; the planted mistakes found; clippy in four
 feature sets; the macOS target; fmt; docs. **Box 6: 945,496 bytes, 103,080 left.**
 - `readers_do_not_keep_a_writer_out` failed on Windows in 2 of the last 5 runs (78c16078 and 5b612680),
-  each time with 0 rounds of reads. **Two readings, neither proved.** (a) The writer was done before the
-  readers' threads got going (part D: its longest tidying took 94.7 ms in both red runs and 0.74 to 1.6
-  s in the green ones). (b) On Windows a writer that comes straight back keeps the readers out (the fork
-  session: the longest changes alone add up to more than 115 ms, a round of reads takes about 15 ms, and
-  none of four readers finished one; all four would have had to start more than 100 ms late, twice). The
-  test now starts the changes when each reader has finished a round and asserts times only, so it no
-  longer shows (b). **The new test below is the one that decides, in the fork's run of c1e4f9e5.** If (b)
-  holds, a burst of writes on Windows stops every read for as long as it lasts, which SQLite with its
-  write-ahead log does not do; then part D says what handing over to waiting readers costs.
+  each time with 0 rounds of reads. **It is the test's fault, not the store's** (part D, by the test's
+  own code and by a run of both cases): a reader counts a round when its reads are done, so four readers
+  that the lock kept out would still print 4 when the writer stops. A 0 is only possible if no reader
+  had begun when the 60 changes were over. Readers held back in the lock gave "4 rounds" here; reader
+  threads that begin 400 ms late gave "0 rounds". Why four threads begin that late on the Windows runner
+  is not known. The test in c1e4f9e5 starts the changes when each reader has finished a round. A new
+  test prints for each reader when it ran and when its first reads came back, so the next Windows run
+  shows it directly.
+- **Whether a writer that never stops keeps readers out on Windows is still not measured**; the new test
+  below gives the number in the fork's run of c1e4f9e5. By the code: the first waiting reader holds the
+  gate's turn, so the writer's next change comes after it, on every system; a reader that still waits
+  for the turn itself has no order. **Handing over to every waiting reader was tried and is not built:**
+  it costs 10 % of the puts a second with one reader, 36 % with four, and 68 % with four readers on a
+  loaded machine (20,000 rows, real folder, release build). If Windows shows long waits, the form to try
+  is a hand-over only to a reader that has waited longer than about 50 ms.
 - New, `a_writer_that_never_stops_does_not_keep_readers_out`: one writer without a pause, four readers;
   in one second about 4,000 changes and 50,000 to 74,000 reads for each reader. It fails when readers
   really are kept out; it stays green with the standard library's lock in place of our gate, and its
@@ -2186,8 +2192,16 @@ log's tidying. Confirmed by the lead: E's three new tests, run on the code of c1
 - Why the arm is there: the walk tells a record without a sound head as damage and writes zeros over it,
   so that no erasure misses it; a later tidying may drop what was told. Zeros from lost blocks look the
   same, and nobody was told of them, since an open with a kept index does not read old segments.
-- How likely: it needs zeros from border to border. One zeroed sector of 512 bytes amid small records
-  was told as damage at all 6 places part E tried.
+- How likely: it needs zeros from a record border to a record border. **One single record that became
+  zeros is enough** (part E corrected its first "mostly a whole segment"). One zeroed sector of 512
+  bytes amid small records was told as damage at all 6 places part E tried.
+- **Only a tidying loses zeros without a word** (part E, zeros over whole records in each segment but
+  the last of both logs, 255 disks for each history). An open with the index kept says nothing, for it
+  does not read there, and each thing reads "damaged". The index made again tells always. An erasure's
+  search works and leaves no text. Tidied and then the index made again: never told, and something was
+  missing on 133 of 165 disks for statements and on 36 of 90 for facts.
+- Statements are told only by the first open that makes the index again; a later one says nothing. For
+  facts `facts_lost` tells always. Whether once is enough for statements is part B's and part D's to say.
 - What holds (part E, 97 cuts, each opened with and without the index): segments that are gone or have
   no header are given up as designed, with `facts-indexed`, `given_up` counted exactly, and `facts_lost`
   once the index is made again.
@@ -2196,8 +2210,35 @@ The repair is part B's, the store's side part D's. The lead's conditions: no tid
 cannot be read without either stopping with "damaged" or telling the caller before the drop, and for
 facts the durable mark comes first; which zeros are not damage is said exactly; one rule in every reader
 of a segment; a wipe that the walk made on purpose neither blocks tidying for ever nor is told twice as
-new; how a host hears which statements are lost. The three tests are in the tree, ignored with the
-reason, until the repair; then part E takes the ignores off and starts the full run.
+new; how a host hears which statements are lost. Four tests are in the tree, ignored with the
+reason, until the repair (run by the lead: each fails); then part E takes the ignores off and starts the full run.
+
+### Edge's suite on the new store, a first time (the Edge session; 2026-12-28, 23:42 UTC)
+
+Run once by the Edge session, on `ceg-store/step2` at 4ff2008d with `ceg-under-test`, debug build, its
+branch `store-doors` in a trial checkout: **228 passed, 6 failed, 11 ignored** (the 11 are ignored on
+SQLite too), 259 s.
+- **5 of the 6 stop at one function that is not written: `put_dial_hints`**, behind
+  `Engine::record_dial_hints`. No test of Persist with an address reaches it, so the count of 1,069 did
+  not show it. With it `dial_hints_for`, `list_dial_hints` and `remove_dial_hints` answer "not yet".
+- The sixth is Edge's to change: it reads the size of the SQLite file, which is not where the new store
+  is. Edge asks for a door that says what a store takes on disk. `Engine::store_space` is that door and
+  answers "not yet" on the new store.
+- No test was refused for a second open of one store. None of the graph, traces or audit functions is
+  reached by this suite.
+- Edge runs the same commit on SQLite now, to tell what `v63.8.0` itself changes from the new store.
+
+**358 functions of the new backend still answer "not yet".** The rule so far was "written when a test
+reaches it"; Edge's run shows what that misses. Part S sorts the 358: no caller at all; called only by
+what step 5 takes out; behind a door of `Engine` that a host can call. The last group is step 2's.
+
+For the tags, from Edge's build on `v63.8.0`:
+- Edge pins CIRISVerify v27.0.0 and Persist v27.4.0; with both there are two copies of two crates. Edge
+  moves its pin with tag A.
+- **A host that builds Persist with `ceg` in a debug or test build gets the index's library with its
+  debug checks, and slow**, unless it repeats the two `[profile.dev.package...]` entries in its own
+  `Cargo.toml`: such entries count only in the top crate. To be said at the feature in `Cargo.toml` and
+  in the notes of tag B.
 
 ## The way to a tag
 
@@ -2217,7 +2258,8 @@ for, and both start the organisation's CI.
   (Windows and the Intel Mac are green at 731774b2; the arm64 Mac has had no runner since f127b14d).
 - Step 2: 1,069 of the 1,095 tests that take an address pass, and the 26 others are SQLite's own, in
   `src/ask`, or tables of step 5. Left: **1,000,000 steps SQLite beside the new store with nothing left
-  out (not begun)**; **Edge's `StorePort` suite with `ceg-under-test` (not begun)**; a power cut and the
+  out (not begun)**; Edge's `StorePort` suite passes but for the dial hints and one test of Edge's own (228 of 234;
+  above); a power cut and the
   writer's lock on the new backend (never tried); the functions that still answer "not yet".
 - The owner's word: what a node does after it lost records (today every read stops, and a node whose
   genesis is seeded does not open); whether one process for each store is enough.
