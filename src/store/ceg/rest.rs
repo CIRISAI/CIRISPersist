@@ -1293,6 +1293,36 @@ mod tests {
         assert!(why.contains("removal_acks_among: records lost"), "{why}");
     }
 
+    #[tokio::test]
+    async fn a_damaged_answer_is_no_missing_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let (row, at) = (ROWS[0], 1_234_567_890_123);
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        ceg.removal_ack_put(&row, at).await.unwrap();
+        drop(ceg);
+        let (mut found, at_text) = (0, at.to_string());
+        for file in std::fs::read_dir(folder.path()).unwrap() {
+            let file = file.unwrap();
+            if !file.file_name().to_string_lossy().starts_with("own-") {
+                continue;
+            }
+            let mut bytes = std::fs::read(file.path()).unwrap();
+            let place = bytes.windows(13).position(|w| w == at_text.as_bytes());
+            if let Some(place) = place {
+                bytes[place] ^= 1;
+                std::fs::write(file.path(), bytes).unwrap();
+                found += 1;
+            }
+        }
+        assert_eq!(found, 1);
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let why = ceg.removal_acks_among(&[row]).await.unwrap_err();
+        assert!(why.to_string().contains("damaged"), "{why}");
+        // the person can answer again
+        ceg.removal_ack_put(&row, at).await.unwrap();
+        assert_eq!(ceg.removal_acks_among(&[row]).await.unwrap().len(), 1);
+    }
+
     /// The reads of `fold.rs`, `keys.rs` and this file that must not say "none" lightly.
     #[cfg(feature = "ceg-under-test")]
     const READS: [&str; 8] = [

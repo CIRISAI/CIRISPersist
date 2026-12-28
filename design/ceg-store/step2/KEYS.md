@@ -174,6 +174,15 @@ of this code. Until the owner answers, every read stops.
 | `get_halt_latch` | nothing was found | not counted | no row of the accord is taken in, and nobody can ask for a halt | every held halt is applied anew: one that lapsed stands again, and a fuse begins anew. It errs towards the halt |
 | `removal_acks_among` | one of them was not found | reached by 4 tests | the device stays silent, with an error | the device stays silent though its person has answered. The person can answer again |
 
+**A fact that is damaged is never read as "none".** With the index kept, a hole in the facts' log is told only by `Error::Damaged`, key by
+key, and the state "records lost" is not entered. Each read of this part hands that on as an error. A write that replaces the fact mends it,
+and `fold::before` says for each write what it then does not know and why that is safe. But two facts are not mended by the door
+that would write them, because it reads them first (read, not run): a damaged **latch** stops every row of its accord, and a damaged **fold record** of a
+genesis bundle stops the reading of the genesis. That refuses where it cannot know, and it lasts until a repair.
+
+**A panic in the middle leaves nothing half done.** Each write of this part is one `change`, so there is no second step for the next writer to
+finish.
+
 What writes does not ask: a fold record, a key, a halt and an answer can be written in that state. That is how the knowledge comes back,
 one fact at a time.
 
