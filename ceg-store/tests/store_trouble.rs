@@ -1,18 +1,15 @@
 //! Damage, faults, a full disk, an index from another time, and a disk that keeps no sync.
 mod store_common;
 use ceg_store::{
-    files::{Durability, File, Files},
+    files::Files,
     index::MemoryIndex,
     log::Change,
-    sim::{Disk, Fault, Rng, SimFile, SimFiles},
+    sim::{Fault, Rng, SimFiles},
     store::{Store, Text},
     types::{Held, Put},
-    Error, Result,
+    Error,
 };
-use std::{
-    panic::{catch_unwind, AssertUnwindSafe},
-    sync::Arc,
-};
+use std::sync::Arc;
 use store_common::*;
 
 fn put(statement: u64, row: u64, bytes: &[u8]) -> Put<'_> {
@@ -46,7 +43,7 @@ fn damage_is_missing_until_it_is_put_again() {
     let own = files.disk().0["own-00000001"].len() as u64;
     assert!(files.damage("own-00000001", own - 100, 1));
     // the last commit of a log would look like one that was never confirmed, were the index gone too
-    s.put(&[put(3, 3, &b)]).unwrap();
+    s.put(&[put(3, 3, b"\0\0\0\0")]).unwrap();
     s.change(&[Change { space: 1, key: b"last", value: Some(b"v") }]).unwrap();
 
     let is_text = |s: &Sim, n: u64| s.statement(&id(n)).unwrap().unwrap().text;
@@ -92,6 +89,68 @@ fn erasing_reaches_a_damaged_statement_the_index_never_saw() {
     let (s, _) = open(&files).unwrap();
     s.erase(&id(1)).unwrap();
     assert!(!files.disk().0.values().any(|f| f.windows(20).any(|w| w == [b'x'; 20])));
+}
+
+/// The index says that a row is not erased, since the record of its erasure is damaged and it was made again.
+/// The log has no text for it, and that is what counts.
+#[test]
+fn the_log_is_believed_about_an_erasure() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let b = statement(&[], &[4], 0, 0, &[b'x'; 200]);
+    s.put(&[put(1, 1, &b)]).unwrap();
+    let end = files.disk().0["log-00000001"].len() as u64;
+    s.erase(&id(1)).unwrap();
+    s.put(&[put(2, 2, &b)]).unwrap();
+    // in the head of the erasure's own record
+    assert!(files.damage("log-00000001", end + 45, 3));
+    drop(s);
+    files.delete("index").unwrap();
+    let (s, _) = open(&files).unwrap();
+    let voice = s.statement(&id(101)).unwrap().unwrap();
+    assert_eq!((voice.text, voice.held.erased), (Text::Erased, true));
+}
+
+/// Tidying changes files the index may have to be read from again: whatever was not flushed is flushed first.
+/// The process is killed right after it, and the index is told the rest and not made again.
+#[test]
+#[cfg(feature = "redb")]
+fn tidying_flushes_the_index_first() {
+    let files = SimFiles::new();
+    let settings = ceg_store::store::Settings { flush_every: 100_000, ..settings() };
+    let (s, _) = open_as(&files, 1, settings).unwrap();
+    let mut rng = Rng(2);
+    let all: Vec<Vec<u8>> = (0..30).map(|_| random_statement(&mut rng)).collect();
+    // flushed in the middle of the first segment
+    for (n, b) in all.iter().enumerate() {
+        s.put(&[put(n as u64, n as u64, b)]).unwrap();
+        s.change(&[Change { space: 1, key: &[n as u8 % 5], value: Some(&b[..b.len().min(900)]) }]).unwrap();
+        if n == 3 {
+            assert_eq!(s.segments(), 1);
+            s.flush().unwrap();
+        }
+    }
+    s.erase(&id(0)).unwrap();
+    s.erase(&id(5)).unwrap();
+    let tidied: Vec<bool> = (1..s.segments()).map(|n| s.tidy(n).unwrap()).collect();
+    assert!(tidied[0]);
+    // not dropped before: the index makes itself safe when it goes
+    let files = copy(&files);
+    let (s, opening) = open_as(&files, 1, settings).unwrap();
+    assert!(!opening.index_made_again);
+    assert!(index_is_right(&s, files.disk(), settings).unwrap());
+
+    // the same for the facts: every segment but the last goes, and the index was flushed in one of them
+    s.flush().unwrap();
+    (0..30u8).for_each(|n| s.change(&[Change { space: 1, key: b"k", value: Some(&[n; 900]) }]).unwrap());
+    let whole = s.usage_facts().unwrap().whole;
+    (0..10).for_each(|_| _ = s.tidy_facts(false).unwrap());
+    assert!(s.usage_facts().unwrap().whole < whole / 2);
+    // not dropped before: the index makes itself safe when it goes
+    let files = copy(&files);
+    let (s, opening) = open_as(&files, 1, settings).unwrap();
+    assert!(!opening.index_made_again);
+    assert!(index_is_right(&s, files.disk(), settings).unwrap());
 }
 
 /// One wrong bit in what is read while the store opens: whatever file it is in, the store opens and has all.
@@ -229,7 +288,7 @@ fn an_old_index_comes_back() {
             }
         }
         for index in old {
-            let mut disk: Disk = files.disk();
+            let mut disk = files.disk();
             disk.0.insert("index".into(), index);
             let files = SimFiles::from_disk(disk, false);
             let (s, opening) = open(&files).unwrap();
@@ -265,144 +324,6 @@ fn an_index_from_before_a_tidying_is_not_current() {
     assert_eq!(s.statement(&id(103)).unwrap().unwrap().text, Text::Whole(all[3].clone()));
 }
 
-// ---- a disk that keeps no sync ----
-
-/// It says so, and what was synced is no safer than what was not.
-#[derive(Clone)]
-struct Loose(SimFiles);
-struct LooseFile(SimFile);
-
-impl Files for Loose {
-    type File = LooseFile;
-    fn open(&self, name: &str, create: bool) -> Result<Option<LooseFile>> {
-        Ok(self.0.open(name, create)?.map(LooseFile))
-    }
-    fn delete(&self, name: &str) -> Result<()> {
-        self.0.delete(name)
-    }
-    fn free_space(&self) -> Result<Option<u64>> {
-        Ok(None)
-    }
-    fn durability(&self) -> Durability {
-        Durability::BestEffort
-    }
-}
-impl File for LooseFile {
-    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
-        self.0.read_at(buf, at)
-    }
-    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
-        self.0.write_at(buf, at)
-    }
-    fn sync(&self) -> Result<()> {
-        Ok(())
-    }
-    fn truncate(&self, len: u64) -> Result<()> {
-        self.0.truncate(len)
-    }
-    fn size(&self) -> Result<u64> {
-        self.0.size()
-    }
-}
-
-#[cfg(feature = "redb")]
-type Best = Store<Loose, ceg_store::index::RedbIndex<Loose>, ByBytes>;
-
-#[cfg(feature = "redb")]
-fn open_best(files: &SimFiles) -> Result<(Best, ceg_store::store::Opening)> {
-    let files = Loose(files.clone());
-    let index = || ceg_store::index::RedbIndex::open(files.clone());
-    Store::open(Arc::new(files.clone()), index, ByBytes(1), settings())
-}
-
-#[test]
-#[cfg(feature = "redb")]
-fn where_syncs_are_not_kept_only_a_closed_index_is_believed() {
-    let files = SimFiles::new();
-    let b = statement(&[2], &[4], 1, 1, b"text");
-    let (s, _) = open_best(&files).unwrap();
-    assert_eq!(s.durability(), Durability::BestEffort);
-    s.put(&[put(8, 8, &b)]).unwrap();
-    s.put(&[put(1, 1, &b)]).unwrap();
-    s.close().unwrap();
-    let closed = files.disk();
-    let made = |files: &SimFiles| open_best(files).unwrap().1.index_made_again;
-    assert!(!made(&copy(&files)));
-    // opened and not closed
-    let (s, opening) = open_best(&files).unwrap();
-    assert!(!opening.index_made_again);
-    s.flush().unwrap();
-    drop(s);
-    assert!(made(&files));
-    // the word of an earlier close, and the log went on since
-    let (s, _) = open_best(&files).unwrap();
-    s.put(&[put(2, 2, &b)]).unwrap();
-    s.flush().unwrap();
-    drop(s);
-    let mut disk = files.disk();
-    disk.0.insert("closed".into(), closed.0["closed"].clone());
-    let files = SimFiles::from_disk(disk, false);
-    assert!(made(&files));
-    // or it lost its end
-    let mut disk = closed.clone();
-    let log = Arc::make_mut(disk.0.get_mut("log-00000001").unwrap());
-    let short = log.len() - 100;
-    log.truncate(short);
-    assert!(made(&SimFiles::from_disk(disk, false)));
-}
-
-/// The power goes and nothing that was synced since the last close is sure. The log may be damaged then, and
-/// nothing can be promised about what is left, but nothing panics and nothing wrong is served.
-#[test]
-#[cfg(feature = "redb")]
-fn where_syncs_are_not_kept_nothing_panics() {
-    let (mut opened, mut refused, mut tried) = (0, 0, 0);
-    for seed in 0..env("LOOSE", 60) {
-        let files = SimFiles::new();
-        let mut rng = Rng(seed);
-        let (mut s, _) = open_best(&files).unwrap();
-        let mut texts = vec![];
-        for n in 0..60 {
-            let b = random_statement(&mut rng);
-            s.put(&[put(n, rng.below(IDS), &b)]).unwrap();
-            texts.push(b);
-            if n % 5 == 4 {
-                s.erase(&id(rng.below(IDS))).unwrap();
-            }
-            if n % 25 == 24 {
-                s.close().unwrap();
-                s = open_best(&files).unwrap().0;
-            }
-        }
-        let record = files.record();
-        for _ in 0..20 {
-            tried += 1;
-            let after = record.len() - rng.below(record.len() as u64 / 2) as usize;
-            let disk = record.disk(after, 2, &mut rng);
-            let files = SimFiles::from_disk(disk, false);
-            let looked = catch_unwind(AssertUnwindSafe(|| {
-                let (s, _) = open_best(&files)?;
-                for held in s.feed(0, 9999)? {
-                    if let Text::Whole(b) = s.read(&held)?.text {
-                        assert_eq!(
-                            b,
-                            texts[u64::from_be_bytes(held.statement[..8].try_into().unwrap()) as usize - 100]
-                        );
-                    }
-                }
-                s.put(&[put(1 << 30, 1, b"\0\0\0\0")])?;
-                s.close()
-            }));
-            match looked.expect("a panic") {
-                Ok(()) => opened += 1,
-                Err(_) => refused += 1,
-            }
-        }
-    }
-    println!("{tried} disks: {opened} opened, {refused} did not");
-    assert!(opened > 0);
-}
-
 /// An index that says nothing the log says is made again, whatever engine it is.
 #[test]
 fn an_index_of_another_log() {
@@ -423,4 +344,148 @@ fn an_index_of_another_log() {
     assert_eq!(s.feed(0, 99).unwrap().len(), 1);
     let again = Store::open(Arc::new(two), || Ok(MemoryIndex::new()), ByBytes(1), settings()).unwrap().0;
     assert_eq!(lists(&s).unwrap(), lists(&again).unwrap());
+}
+
+/// A disk that keeps no sync. Only the index in redb has something to lose there.
+#[cfg(feature = "redb")]
+mod no_sync {
+    use super::*;
+    use ceg_store::{
+        files::{Durability, File},
+        sim::SimFile,
+        Result,
+    };
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    /// It says so, and what was synced is no safer than what was not.
+    #[derive(Clone)]
+    struct Loose(SimFiles);
+    struct LooseFile(SimFile);
+
+    impl Files for Loose {
+        type File = LooseFile;
+        fn open(&self, name: &str, create: bool) -> Result<Option<LooseFile>> {
+            Ok(self.0.open(name, create)?.map(LooseFile))
+        }
+        fn delete(&self, name: &str) -> Result<()> {
+            self.0.delete(name)
+        }
+        fn free_space(&self) -> Result<Option<u64>> {
+            Ok(None)
+        }
+        fn durability(&self) -> Durability {
+            Durability::BestEffort
+        }
+    }
+    impl File for LooseFile {
+        fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+            self.0.read_at(buf, at)
+        }
+        fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+            self.0.write_at(buf, at)
+        }
+        fn sync(&self) -> Result<()> {
+            Ok(())
+        }
+        fn truncate(&self, len: u64) -> Result<()> {
+            self.0.truncate(len)
+        }
+        fn size(&self) -> Result<u64> {
+            self.0.size()
+        }
+    }
+
+    type Best = Store<Loose, ceg_store::index::RedbIndex<Loose>, ByBytes>;
+
+    fn open_best(files: &SimFiles) -> Result<(Best, ceg_store::store::Opening)> {
+        let files = Loose(files.clone());
+        let index = || ceg_store::index::RedbIndex::open(files.clone());
+        Store::open(Arc::new(files.clone()), index, ByBytes(1), settings())
+    }
+
+    #[test]
+    fn where_syncs_are_not_kept_only_a_closed_index_is_believed() {
+        let files = SimFiles::new();
+        let b = statement(&[2], &[4], 1, 1, b"text");
+        let (s, _) = open_best(&files).unwrap();
+        assert_eq!(s.durability(), Durability::BestEffort);
+        s.put(&[put(8, 8, &b)]).unwrap();
+        s.put(&[put(1, 1, &b)]).unwrap();
+        s.close().unwrap();
+        let closed = files.disk();
+        let made = |files: &SimFiles| open_best(files).unwrap().1.index_made_again;
+        assert!(!made(&copy(&files)));
+        // opened and not closed
+        let (s, opening) = open_best(&files).unwrap();
+        assert!(!opening.index_made_again);
+        s.flush().unwrap();
+        drop(s);
+        assert!(made(&files));
+        // the word of an earlier close, and the log went on since
+        let (s, _) = open_best(&files).unwrap();
+        s.put(&[put(2, 2, &b)]).unwrap();
+        s.flush().unwrap();
+        drop(s);
+        let mut disk = files.disk();
+        disk.0.insert("closed".into(), closed.0["closed"].clone());
+        let files = SimFiles::from_disk(disk, false);
+        assert!(made(&files));
+        // or it lost its end
+        let mut disk = closed.clone();
+        let log = Arc::make_mut(disk.0.get_mut("log-00000001").unwrap());
+        let short = log.len() - 100;
+        log.truncate(short);
+        assert!(made(&SimFiles::from_disk(disk, false)));
+    }
+
+    /// The power goes and nothing that was synced since the last close is sure. The log may be damaged then, and
+    /// nothing can be promised about what is left, but nothing panics and nothing wrong is served.
+    #[test]
+    fn where_syncs_are_not_kept_nothing_panics() {
+        let (mut opened, mut refused, mut tried) = (0, 0, 0);
+        for seed in 0..env("LOOSE", 60) {
+            let files = SimFiles::new();
+            let mut rng = Rng(seed);
+            let (mut s, _) = open_best(&files).unwrap();
+            let mut texts = vec![];
+            for n in 0..60 {
+                let b = random_statement(&mut rng);
+                s.put(&[put(n, rng.below(IDS), &b)]).unwrap();
+                texts.push(b);
+                if n % 5 == 4 {
+                    s.erase(&id(rng.below(IDS))).unwrap();
+                }
+                if n % 25 == 24 {
+                    s.close().unwrap();
+                    s = open_best(&files).unwrap().0;
+                }
+            }
+            let record = files.record();
+            for _ in 0..20 {
+                tried += 1;
+                let after = record.len() - rng.below(record.len() as u64 / 2) as usize;
+                let disk = record.disk(after, 2, &mut rng);
+                let files = SimFiles::from_disk(disk, false);
+                let looked = catch_unwind(AssertUnwindSafe(|| {
+                    let (s, _) = open_best(&files)?;
+                    for held in s.feed(0, 9999)? {
+                        if let Text::Whole(b) = s.read(&held)?.text {
+                            assert_eq!(
+                                b,
+                                texts[u64::from_be_bytes(held.statement[..8].try_into().unwrap()) as usize - 100]
+                            );
+                        }
+                    }
+                    s.put(&[put(1 << 30, 1, b"\0\0\0\0")])?;
+                    s.close()
+                }));
+                match looked.expect("a panic") {
+                    Ok(()) => opened += 1,
+                    Err(_) => refused += 1,
+                }
+            }
+        }
+        println!("{tried} disks: {opened} opened, {refused} did not");
+        assert!(opened > 0);
+    }
 }

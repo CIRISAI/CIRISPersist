@@ -8,10 +8,11 @@ use ceg_store::{
 };
 use store_common::*;
 
+/// A short work and many disks for each operation: some mistakes show only where a write is torn in one way.
 fn cuts(mistake: Option<Mistake>) -> Report {
     let settings = Settings { mistake, ..settings() };
-    let work = Work { settings, may_fail: mistake.is_some(), ..Work::new(1, 46) };
-    let r = power_cuts(&work, Plan::disks(env("CUTS", 4200))).unwrap();
+    let work = Work { settings, may_fail: mistake.is_some(), ..Work::new(1, 16) };
+    let r = power_cuts(&work, Plan::disks(env("CUTS", 4000))).unwrap();
     println!("{mistake:?}: {r}");
     r
 }

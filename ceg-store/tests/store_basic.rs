@@ -5,7 +5,7 @@ use ceg_store::{
     index::MemoryIndex,
     log::{Change, LOOSE, PIECES},
     sim::{harness::Found, Rng, SimFile, SimFiles},
-    store::{Settings, Store, Text},
+    store::{Store, Text},
     types::{Id, Put},
     Error, Result,
 };
@@ -396,7 +396,7 @@ fn several_write_at_once() {
 #[cfg(all(feature = "redb", any(unix, windows)))]
 fn in_a_folder_of_the_system() {
     let folder = std::env::temp_dir().join(format!("ceg-store-{}", std::process::id()));
-    let open = || Store::open_folder(&folder, ByBytes(1), Settings { flush_every: 7, ..settings() });
+    let open = || Store::open_folder(&folder, ByBytes(1), settings());
     let (s, _) = open().unwrap();
     assert!(matches!(open(), Err(Error::Locked)));
     let mut rng = Rng(3);

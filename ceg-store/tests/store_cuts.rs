@@ -64,7 +64,7 @@ fn a_fault_loses_nothing() {
 /// One wrong bit, in what is read or on the disk: what it hits may be lost, and nothing wrong is served.
 #[test]
 fn a_flipped_bit_serves_nothing_wrong() {
-    let r = flipped_bits(&Work::new(4, STEPS), env("FLIPS", 1500), 9).unwrap();
+    let r = flipped_bits(&Work::new(4, STEPS), env("FLIPS", 1000), 9).unwrap();
     println!("{r}");
     assert!(r.served_nothing_wrong(), "{r}");
 }

@@ -75,7 +75,9 @@ impl Rule for ByBytes {
 pub fn settings() -> Settings {
     // small segments, so that a workload has several
     let log = log::Settings { statements: 6 << 10, facts: 4 << 10, salt: Some(7) };
-    Settings { log, flush_every: 5, ..Settings::default() }
+    let mut settings = Settings::default();
+    (settings.log, settings.flush_every) = (log, 5);
+    settings
 }
 
 pub fn open_as(files: &SimFiles, version: u64, settings: Settings) -> Result<(Sim, Opening)> {
@@ -197,7 +199,7 @@ pub enum Kind {
     TidyFacts,
     PieceRemoved,
     Tidy,
-    /// The process ends without closing, and another one opens the store.
+    /// The store is dropped, not closed, and opened again. A killed process is what the harness's cuts leave.
     End,
     PieceGivenUp,
     Proof,
@@ -361,7 +363,7 @@ impl<'a> Run<'a> {
     pub fn step(&mut self) -> Result<()> {
         let n = self.steps;
         self.steps += 1;
-        if n % 2 == 0 {
+        if n.is_multiple_of(2) {
             let how_many = [1, 1, 3, 4][n / 2 % 4];
             return self.put(how_many);
         }
