@@ -179,7 +179,7 @@ For who writes a test: `for_tests::say_facts_were_lost(folder)` puts a closed st
 | what | from | what the backend does about it |
 |---|---|---|
 | `records_lost`: the store lost facts for good, and how many answers said "none" all the same | `Opening::facts_lost`, `lost.rs` | the table above |
-| `served_without_merged_receipts`: how many statements are served around a damaged fact | `held.rs` | **the one exception from "damaged is never none"**: the statement is whole and signed, so it is served with the receipts it came with, at its first place (ROWS.md, section 13). An error for its key would fail every page of the feed for ever |
+| `served_without_merged_receipts`: how many statements are served around a damaged fact | `held.rs` | **the one exception from "damaged is never none"**: the statement is whole and signed, so it is served with the receipts it came with, at its first place (or, if the damage is met while the store is open, at the place the merge gave it, until the next open. ROWS.md, section 13). An error for its key would fail every page of the feed for ever |
 | `bytes_without_record`: files of bytes that nothing names, with hash and length; `None` if it cannot be found out | `Opening::unrecorded`. There are none unless facts were lost | nothing. It removes none and takes none back in |
 
 **A node may not open at all in the state "records lost"**: the engine reads the genesis at its start, and `fold_held` stops
