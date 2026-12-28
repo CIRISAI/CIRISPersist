@@ -98,3 +98,47 @@ async fn a_function_that_is_not_written_says_so_by_its_name() {
     let said = engine.store_space().await.unwrap_err().to_string();
     assert!(said.contains("ceg: not yet: store_space"), "{said}");
 }
+
+/// Edge's doors for a file's bytes in steps (`src/engine/piece_doors.rs`) reach this backend too.
+#[tokio::test]
+async fn the_doors_for_edge_say_which_function_is_not_written() {
+    let engine = open("ceg::memory:").await.unwrap();
+    let row = statements(1).remove(0).row_id;
+    let id = [7; 32];
+    let answers = [
+        (
+            "begin_blob",
+            engine
+                .begin_blob(&row, &id, 9)
+                .await
+                .map(|_| ())
+                .unwrap_err()
+                .to_string(),
+        ),
+        (
+            "blob_range",
+            engine
+                .blob_range(&id, 0, 9)
+                .await
+                .map(|_| ())
+                .unwrap_err()
+                .to_string(),
+        ),
+        ("blob", engine.blob(&id).await.unwrap_err().to_string()),
+        (
+            "has_blobs",
+            engine.has_blobs(&[id]).await.unwrap_err().to_string(),
+        ),
+        (
+            "cut_withdrawn_file_blob",
+            engine
+                .cut_withdrawn_file_blob(&row, "node")
+                .await
+                .unwrap_err()
+                .to_string(),
+        ),
+    ];
+    for (door, said) in answers {
+        assert!(said.contains("ceg: not yet: "), "{door}: {said}");
+    }
+}

@@ -830,6 +830,8 @@ async fn cut(l: &Listed, id: &RowId) -> Cut {
     let at = chrono::Utc::now();
     match l.reader.backend() {
         BackendDispatch::Sqlite(b) => cut_if_withdrawn(b.as_ref(), id, "node", at).await,
+        #[cfg(feature = "ceg")]
+        BackendDispatch::Ceg(b) => cut_if_withdrawn(b.as_ref(), id, "node", at).await,
         #[cfg(feature = "postgres")]
         BackendDispatch::Postgres(b) => cut_if_withdrawn(b.as_ref(), id, "node", at).await,
     }

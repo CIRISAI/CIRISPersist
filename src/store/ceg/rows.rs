@@ -208,22 +208,19 @@ impl CegBackend {
         row: &crate::federation::edition2::door::AdmittedRow,
     ) -> Result<bool, crate::federation::Error> {
         // FOR THE PART "ROWS", which takes this over. Missing beside SQLite's `put_row_sqlite`: the bound on
-        // `asserted_at`, the position in the order of admission, a later copy's receipts (they change the bytes
-        // of a held statement, and the store has no way to do that), and the names (the rule reads nothing yet).
+        // `asserted_at`, the generation, a later copy's receipts (a fact beside the statement), and the names and
+        // keys (the rule reads nothing yet).
         let bytes = crate::federation::edition2::receipts::held_bytes(&row.bytes);
         let (statement, row) = (row.statement_id, row.row_id.0);
         self.store("put_edition2_statement", move |store| {
-            let first_held = crate::host::clock::now().timestamp_millis();
+            let first_held = crate::host::clock::now().timestamp_micros();
             let put = ceg_store::types::Put {
                 statement,
                 row,
                 first_held: u64::try_from(first_held).unwrap_or_default(),
                 bytes: &bytes,
             };
-            // two calls at the same time can both answer "new": the store's `put` does not say which was
-            let new = store.held(&statement)?.is_none_or(|held| held.erased);
-            store.put(&[put])?;
-            Ok(new)
+            Ok(store.put(&[put])?.iter().any(|kept| kept.new))
         })
         .await
     }
