@@ -158,12 +158,11 @@ fn and_again(s: Sim, files: &SimFiles, small: bool, truth: &Truth) -> std::resul
     Ok(())
 }
 
-/// Is something of these texts in a file of the log? All of the rows are erased by now.
+/// Is something of these texts in any file, that of the index among them? All of the rows are erased by now.
 fn left(disk: &Disk, truth: &Truth) -> bool {
     let texts = truth.voices.values().filter_map(|v| v.1.as_deref());
     let pieces: std::collections::HashSet<&[u8]> = texts.flat_map(|t| t.windows(16).step_by(16)).collect();
-    let mut logs = disk.0.iter().filter(|f| f.0.starts_with("log-"));
-    logs.any(|(_, b)| b.windows(16).any(|w| pieces.contains(w)))
+    disk.0.values().any(|b| b.windows(16).any(|w| pieces.contains(w)))
 }
 
 #[derive(Default)]
@@ -458,7 +457,7 @@ fn after_the_loss(whole: &Disk, truth: &Truth, statements: bool, from: u32, many
     }
     let new = Put { statement: id(3 << 55), row: id(3 << 55), first_held: 1, bytes: &statement(&[], &[], 0, 0, b"n") };
     match s.put(&[new]) {
-        Ok(n) if n[0] <= last => wrong.push("a number is given twice".to_owned()),
+        Ok(n) if n[0].number <= last => wrong.push("a number is given twice".to_owned()),
         Ok(_) => {}
         Err(e) => wrong.push(format!("a put: {e}")),
     }
@@ -544,4 +543,20 @@ fn a_log_begun_anew_leaves_no_text_of_the_old_one() {
     assert!(!opening.damage.is_empty());
     assert!(!left(&files.disk(), &store.truth), "a text of the lost log is in a file");
     drop(s);
+}
+
+/// The search for what an erasure left looks into the index's file too: a text that is put there is found.
+#[test]
+fn a_text_in_the_index_would_be_found() {
+    let (_, store) = stores().into_iter().nth(1).unwrap();
+    let (s, _, files) = open_any(&store.disk, true).unwrap();
+    every_call(&s, &store.truth).unwrap();
+    drop(s);
+    let mut disk = files.disk();
+    assert!(!left(&disk, &store.truth));
+    let text = store.truth.voices.values().find_map(|v| v.1.as_deref().filter(|t| t.len() > 99)).unwrap();
+    let index = Arc::make_mut(disk.0.get_mut("index").unwrap());
+    let middle = index.len() / 2;
+    index[middle..middle + 48].copy_from_slice(&text[..48]);
+    assert!(left(&disk, &store.truth));
 }
