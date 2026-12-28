@@ -12,7 +12,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::rule::Keys;
 use super::spaces::{PURGE_NOTICES, PURGE_ORDER, ROW_STUBS, TOMBSTONED, TOMBSTONES};
 use super::{not_yet, BackendError, CegBackend, CegStore, Failed};
 use crate::federation::edition2::names::RowId;
@@ -303,8 +302,7 @@ impl CegBackend {
         self.statements("drop_erased_row", move |s| {
             let mut lock = s.lock();
             // the door's own gate: another held row names this one as its target
-            let namers = s.store.under(&Keys::target(&row.0), usize::MAX)?;
-            if !namers.iter().any(|h| !h.erased && h.row != row.0) {
+            if s.naming_as(&row, "target")?.is_empty() {
                 return Ok(0);
             }
             // What cannot be read from the statements goes first: after a cut the row is still held, and the same

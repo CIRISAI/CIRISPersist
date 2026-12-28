@@ -695,7 +695,7 @@ async fn a_delete_and_one_that_was_cut() {
         put_piece(&ceg, MARK).await;
         put_fact(&ceg, spaces::BLOB_GOING, id.to_vec(), vec![]).await;
         if kept {
-            put_fact(&ceg, spaces::LOOSE_KEPT, ONLY.to_vec(), vec![]).await;
+            put_fact(&ceg, spaces::RECORDS_LOST, ONLY.to_vec(), vec![]).await;
         }
         let other = put_piece(&ceg, b"another piece, without a note").await;
         drop(ceg);

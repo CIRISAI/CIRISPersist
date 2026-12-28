@@ -26,7 +26,7 @@
 //! A function that is not written yet answers the error `ceg: not yet: <its name>`. If the environment variable
 //! `CIRIS_CEG_NOT_YET` names a file, one line is added to it for each such call ([`not_yet`]).
 //!
-//! The locks and the one order they are taken in are in `STEP2.md`, "The locks of the backend and their order".
+//! There is one lock for every writer of the backend ([`held::Statements::lock`]).
 //!
 //! The script and the count are in `design/ceg-store/step2/` and `design/ceg-store/STEP2.md`.
 
@@ -69,9 +69,6 @@ pub struct CegBackend {
     /// Shared, so that a blocking piece of work can take it along ([`CegBackend::store`]). It outlives this
     /// backend where such a piece of work is still under way.
     open: Arc<OpenStore>,
-    /// The lock for bytes. Shared, so that a blocking piece of work can take it along.
-    #[allow(dead_code)] // until the part "blobs" takes it
-    bytes: Arc<blobs::Bytes>,
     settings: settings::Settings,
 }
 
@@ -150,7 +147,6 @@ impl CegBackend {
                 #[cfg(feature = "ceg-under-test")]
                 path: path.to_owned(),
             }),
-            bytes: Arc::default(),
             settings: settings::Settings::default(),
         })
     }

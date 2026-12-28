@@ -11,35 +11,35 @@
 //! It does not have the Kernel's rule. It knows what a statement names and its keys only from the index as it is.
 #![forbid(unsafe_code)]
 
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod check;
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod export;
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod list;
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod look;
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod raw;
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod say;
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod show;
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod view;
 
-#[cfg(not(all(feature = "redb", any(unix, windows))))]
+#[cfg(not(all(feature = "redb", feature = "check", any(unix, windows))))]
 fn main() {
-    eprintln!("ceg-store: this build has no index in redb, or no files of a system");
+    eprintln!("ceg-store: this build has no tool in it. Build it with --features check, on a system that has files");
     std::process::exit(2);
 }
 
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 fn main() {
     std::process::exit(run::run());
 }
 
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod run {
     use super::{
         check, export, list,

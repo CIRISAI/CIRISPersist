@@ -335,9 +335,6 @@ pub fn note(look: &Look, (name, magic): (&str, &[u8; 8])) -> io::Result<Option<N
     Ok(Some(Note { sound: [0, COPY].into_iter().filter_map(read).collect(), len: b.len() }))
 }
 
-/// The format of an index this tool can read: the last byte of what its heads begin with.
-pub const FORMAT: u8 = 3;
-
 /// The format of the index by its newest sound head. There are two, at 0 and at 4096, as `src/index/blocks.rs` has
 /// it: "cegidx", 0, the format · sequence u64 · length u64 · crc u32 of the 512 bytes without it · 0 u32 · the rest.
 /// `None`: there is no sound head.

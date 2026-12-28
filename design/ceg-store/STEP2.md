@@ -74,22 +74,19 @@ clippy pass was run over all targets.
   thing in one transaction". No power cut was tried on this backend. Nothing was built for macOS, Windows, a phone or
   `wasm32`; for `wasm32` only the list of crates was compared.
 
-## The locks of the backend and their order
+## The one lock of the backend
 
-Kept by the shell. One order, for every function that takes more than one:
+There is **one** writer's lock, `held::Statements::lock` in `held.rs`, and so there is no order to keep. SQLite has one
+writer too.
 
-1. **The lock for bytes** (`blobs::Bytes`, in `CegBackend::bytes`). Whoever changes a fact about bytes, or a piece, holds it
-   from the first look to the last step. So does whoever writes a tombstone for bytes: `put_erasure_execution` and
-   `store_purge_execution` hold it around their `change`, or a takedown can miss a blob that is being written.
-2. **The lock of held statements** (`held.rs`, reached by `CegBackend::statements`). Whoever puts, merges or erases a
-   statement, or writes the note of `drop_held_row`, holds it.
-3. The store's own locks, inside each of its calls. Nobody sees them.
+- **Every write that looks before it writes takes it**, before it looks, and holds it until its last step has returned: a
+  put of statements, a fold record, a tombstone, a blob. Pieces are written and removed under it.
+- **A read never takes it.**
+- While it is held: never take it again (that waits for ever), never wait for a signer or the network, never keep it over an
+  `.await`. The words at `lock` say the same with an example.
 
-**Whoever holds the second never asks for the first.** `discard_trace_blob` takes both, in this order. A lock is taken
-inside the blocking work and never held over an `.await`. The settings (`settings.rs`) have small locks of their own; none
-is held while another is asked for.
-
-This is what the parts "blobs" and "erase" wrote; "rows" has been asked. Nothing tests the order yet.
+The cost: a put waits while a blob of up to 1 MiB is written and synced. That is accepted for step 2. **To be measured** when
+blobs are in.
 
 ## The script
 
@@ -228,8 +225,8 @@ tier, author; what is in `federation_blobs` beside the bytes), and never because
 - **A delete:** **one** `change` that takes the facts away **and writes the note "this piece must go"** (`BLOB_GOING`). Then
   the piece, then the note. A delete removes the piece also when the fact is missing.
 - **An open** always removes the pieces that have a note. A piece with neither a row nor a note it removes only if the fact
-  "loose pieces are kept" (`LOOSE_KEPT`) is not there.
-- **An open that tells of damage or loss in the facts**, or begins a lost log anew, writes `LOOSE_KEPT` first. Nothing clears
+  "records lost" (`RECORDS_LOST`) is not there.
+- **An open that tells of damage or loss in the facts**, or begins a lost log anew, writes `RECORDS_LOST` first. Nothing clears
   it in step 2.
 
 The note and the last two points came from the part "blobs" and are decided by the lead. My first version said that an open
@@ -239,8 +236,8 @@ After a cut in a write a piece without a row is left. Nobody is served it, becau
 that is tried again finds the piece (`put_piece` answers "held already") and writes the facts. The other order would leave
 a row without its piece, which says "held" and serves nothing.
 
-The rule needs one lock around "look at the facts, then change them", as `held.rs` has for statements. SQLite's write
-transaction does that today.
+The rule needs the one lock of the backend around "look at the facts, then change them". SQLite's write transaction does
+that today.
 
 | function | the order | after a cut | what an open has to finish |
 |---|---|---|---|
@@ -252,7 +249,7 @@ transaction does that today.
 | `delete_blob`, `delete_blob_unless_claimed`, `discard_trace_blob`, `tree_cache_delete_blob` | one `change`: the row, the rooms, the epoch, and the rows of children that no other root has. Then the pieces | the blob is not held any more, but its text is still in a file. **The caller was not told that it is gone.** Called again, SQLite's answer would be "was not held" | **the pieces. For an erasure this is not tidying but the promise itself** |
 | `abandon_stream_floor` | one `change`: "abandoned", the places, the counts, and for each sealed chunk its row, grants and epoch. Then the pieces | called again it answers "already", with an empty list of what was evicted. That can happen in SQLite too, if the cut comes after its commit | the pieces |
 | `evict_selected_room_epochs` | one `change`: the rows of the chunks, "evicted" on the keys. Then the pieces | the next pass does not select these epochs again | the pieces |
-| `discard_trace_blob` (bytes and a statement) | the look for a statement and the `change` under **the lock of the statements** | as for `delete_blob` | the piece |
+| `discard_trace_blob` (bytes and a statement) | the look for a statement and the `change` under the one lock | as for `delete_blob` | the piece |
 | `has_blob`, `get_blob`, `get_blob_range` | no bytes are written | a counter can be lost, and nothing else | nothing |
 
 **What I cannot tell from reading:**

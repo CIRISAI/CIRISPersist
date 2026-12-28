@@ -270,8 +270,8 @@ pub(super) fn delete(store: &CegStore, _alone: &Lock, bytes: &Bytes, sha: &Sha) 
 /// cut.
 ///
 /// A piece is loose if it has neither a row nor a note. **After damage in the facts nobody can tell a loose piece from one
-/// whose row was lost.** So an open that is told of damage there writes down that loose pieces are kept (`LOOSE_KEPT`),
-/// and from then on no open removes one.
+/// whose row was lost.** So an open that is told of damage there writes that down for good (`RECORDS_LOST`), and from
+/// then on no open removes one.
 ///
 /// # Errors
 /// Those of the store. Not that the disk is full: the store is open then, and the next open does the rest.
@@ -286,11 +286,15 @@ pub(in crate::store::ceg) fn at_open(store: &CegStore, damage: &[Damage]) -> Res
 }
 
 fn clear(store: &CegStore, damage: &[Damage]) -> Result<()> {
-    let mut kept = is_there(store, spaces::LOOSE_KEPT, ONLY)?;
+    let mut kept = is_there(store, spaces::RECORDS_LOST, ONLY)?;
     // the files of the facts are `own-...`, and the note about them is `newest-own`
     if !kept && damage.iter().any(|d| d.file.contains("own")) {
         let mut batch = Batch::default();
-        batch.put(spaces::LOOSE_KEPT, ONLY.to_vec(), vec![]);
+        batch.put(
+            spaces::RECORDS_LOST,
+            ONLY.to_vec(),
+            format!("{damage:?}").into_bytes(),
+        );
         batch.write(store)?;
         kept = true;
     }

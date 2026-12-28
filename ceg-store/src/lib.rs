@@ -12,11 +12,15 @@
 //!   +----- sim --------+      (tests: every file operation recorded, cut, torn, failed)
 //! ```
 //!
+//! `check` (behind the feature of its name) reads the log and an index, and compares them.
+//!
 //! `types` and `error` are shared by all and are the contract between the parts. Change them only
 //! through the lead (see PLAN.md, "The contract").
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+#[cfg(feature = "check")]
+pub mod check;
 pub mod error;
 pub mod files;
 pub mod index;

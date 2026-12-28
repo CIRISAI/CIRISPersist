@@ -1,6 +1,8 @@
 //! The index in ordinary maps: the model the other is compared with, and what tests of the other parts use.
 //! It is written to be plainly right, not to be fast.
 use super::{rising, Commit, Fact, Index, Walk};
+#[cfg(feature = "check")]
+use super::{Line, Table};
 use crate::{
     types::{At, Entry, Held, Id, Key, Number, Position, Space},
     Error, Result,
@@ -206,6 +208,38 @@ impl Index for MemoryIndex {
     fn facts(&self, space: Space, from: &[u8], f: &mut dyn FnMut(&[u8], At) -> Walk) -> Result<()> {
         for ((s, key), at) in self.facts.range((space, from.to_vec())..) {
             if *s != space || f(key, *at) == Walk::Stop {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "check")]
+    fn lines(&self, table: Table, f: &mut dyn FnMut(Line) -> Walk) -> Result<()> {
+        fn each<K: Clone>(k: &K, numbers: &Numbers, line: impl Fn(K, Number) -> Line) -> Vec<Line> {
+            numbers.iter().map(|n| line(k.clone(), *n)).collect()
+        }
+        let mut all: Vec<Line> = match table {
+            Table::Voices => self.voices.iter().flat_map(|(k, n)| each(k, n, Line::Voice)).collect(),
+            Table::Statements => self.statements.iter().map(|(k, n)| Line::Statement(*k, *n)).collect(),
+            Table::Names => self.named.iter().flat_map(|(k, n)| each(k, n, Line::Name)).collect(),
+            Table::Keys => self.keys.iter().flat_map(|(k, n)| each(k, n, Line::Key)).collect(),
+            Table::ByRow => {
+                let begins = |row: &Id| row[..8].iter().fold(0, |n, b| n << 8 | u64::from(*b));
+                let line = |(key, row): (Key, Id), n| Line::ByRow(key, begins(&row), n);
+                self.by_row.iter().flat_map(|(k, n)| each(k, n, line)).collect()
+            }
+            Table::Rooms => {
+                let line = |(room, family), n| Line::Room(room, family, n);
+                self.rooms.iter().flat_map(|(k, n)| each(k, n, line)).collect()
+            }
+            Table::Waiting => self.waiting.iter().flat_map(|(k, n)| each(k, n, Line::Waiting)).collect(),
+            Table::Proofs => self.proofs.iter().map(|(n, p)| Line::Proof(*n, p.0, p.1.clone())).collect(),
+            Table::Facts => self.facts.iter().map(|((s, k), at)| Line::Fact(*s, k.clone(), *at)).collect(),
+        };
+        all.sort_unstable();
+        for line in all {
+            if f(line) == Walk::Stop {
                 break;
             }
         }

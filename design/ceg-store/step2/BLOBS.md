@@ -49,7 +49,7 @@ One blob is one row, and its bytes are one piece. The row is the truth: a blob i
 | `SEAL` | digest | sealed address, row, made at | `disclosure_seals` |
 | `SEAL_AT` | sealed address, digest | row | its index by address |
 | `TREE_CACHE` | sha | row, own, size, last served | `file_tree_cache` |
-| `LOOSE_KEPT` | one zero byte | nothing. "No open removes a piece without a note" (section 4) | none |
+| `RECORDS_LOST` | one zero byte | what an open told of loss in the facts. No open removes a piece without a note then (section 4). Other parts read it too | none |
 
 - **No key of these 20 holds anything but hashes, numbers, or one zero byte.** What a producer or a person typed is hashed.
 - `STREAM_HEAD` counts down, so the newest head is the first key and one step finds it. The store reads keys upward only.
@@ -126,8 +126,8 @@ away.
 **What the open does:**
 
 1. For each note: if the blob has no row, remove the piece. If it has one again, it stays. Then delete the note.
-2. For each piece without a row and without a note: remove it, **unless the fact "loose pieces are kept" is there**
-   (space `LOOSE_KEPT`, key one zero byte). An open that tells of any damage or loss in the facts writes that fact before it
+2. For each piece without a row and without a note: remove it, **unless the fact "records lost" is there**
+   (space `RECORDS_LOST`, key one zero byte, value what the open told). An open that tells of any damage or loss in the facts writes that fact before it
    does anything else. Nothing clears it in step 2. A later repair does.
 
 Its log line says how many loose pieces it removed, how many noted ones, and how many it kept because of that fact.
@@ -195,6 +195,25 @@ withdrawal itself is a statement and stays held. So a repair that makes the fact
 
 **A lost log whole** does not make every piece look loose: the store then knows no piece at all. An open removes nothing, and no
 file is found by anybody. It is the loss of a part of the log that makes good pieces look loose.
+
+## 4b. Where "there is none" would harm
+
+In the state "records lost" a read that finds no fact cannot tell "never there" from "lost". For this part (all read):
+
+| place | what a lost fact says | the harm | what it is to do |
+|---|---|---|---|
+| the look for a takedown before a write | not taken down | **bytes that were taken down are kept and served** | the error that names the loss |
+| `has_blob` for want of a row | not held | **a withdrawal or a takedown leaves the bytes** (section 4a). To a puller it only means that it fetches again | the error; but see below |
+| loose pieces at an open | nobody's | **the owner's files are deleted** | nothing is removed |
+| `blob_received_under` (part "rows") | read over every row | the blob is offered wider than it came | the part "rows" calls the helper |
+| `load_or_init_content_master_row` | no key yet | **a new key is made over the lost one, and all that was sealed under the old one is lost for good** | the error, and never a new key |
+| `stream_positions_of_chunk`, `dag_manifests_of_chunk` before a cut | no other file has this chunk | bytes of a second file are deleted | the error |
+| the children of a root in `delete_blob` | no other root has the child | the same | the error |
+| `get_at_rest_grant`, `disclosure_seal_of` | not sealed for you | the words are sealed a second time; nothing leaks | "none" is right |
+| links and heads of streams, the file-tree cache | not here | it is fetched again | "none" is right |
+
+**Open, for the lead:** if `has_blob` gives an error for every blob that is not held, a node in this state can fetch no blob any
+more. That is safe and it is hard. The other way is that only the deletes ask in that manner, but they are in `src/ask`.
 
 ## 5. Bytes and a statement
 
