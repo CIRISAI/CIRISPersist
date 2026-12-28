@@ -5,6 +5,64 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.9.0] - Unreleased
+
+**Back the store up before the first open: the upgrade is one-way.** Migration V320
+runs at the first open.
+
+What a host acts on:
+- **A takedown counts for the rows of its own room** (CC 4.5.3). A notice takes down
+  a message as well as a file: it names the row and any digest the row commits to
+  (the digest of a file, or of a message's words; for a large file the digest of its
+  name). From the moment the notice is held and in force, the row gives nobody
+  anything it commits to, the node's own screen included, and nothing is taken in for
+  it (`purge_tombstoned`). `TakedownReport::kept_for` and
+  `TakedownFinalized::kept_for` name the rows of other rooms this node still keeps the
+  same bytes for: tell the owner of the node.
+- **`ask::moderation::members_action_tombstone` takes no digest any more**: what an
+  undefended report takes down is read off the reported row. The answer names the
+  `item` and the `records` marked.
+- **The gates for a file's bytes have two more answers**: `taken_down`, and `wait_row`
+  while the takedown can still be reversed.
+- **End an owner binding kept at `self` with `claim_withdraw`.**
+  `revoke_owner_binding` refuses `GrantPlacement::SelfScope`: a key revocation goes to
+  everybody who holds the key's record, so it told them whose node it was.
+- `ask::takedown::execute`, `finalize` and `sweep` are called through `Engine`
+  (`takedown_tombstone`, `purge_finalize`, `takedown_sweep`).
+
+### Fixed
+
+- **A takedown misses nothing of its row and reaches no other room** (CC 4.5.3, CC
+  4.5.13; #1393). A notice on a chat message did not count at all. A file's name
+  stayed on disk after its bytes were destroyed. And the mark was kept by the file's
+  digest alone, so somebody could post another room's file in a room of their own,
+  take it down there, and have it destroyed in both. All of this holds for an
+  undefended report and for the root's purge of a row as well. The bytes go once no
+  row this node keeps has them. No released app offered takedowns.
+- **A person goes on when their first device is taken off** (CC 3.3.6.4, CC 5.2;
+  #1396). A person is named by their first key, and a private room's voice by its
+  first room key, also when that key is off the list. Until now a node in a private
+  room received for that name alone: once the first key was off, the nodes of the
+  person's other devices were given nothing more that others wrote there. A vote or an
+  objection of theirs reached nobody, in any room. And a node that presented the
+  removed key as its own was still given the rows that name the person; it could open
+  none of them.
+- **An owner binding that only its author signed, and that the author then ended,
+  makes no reading wait** (CC 3.2; #1303). The node has no owner by it, and the
+  author's other nodes are theirs.
+- **The same large public file can be posted twice** (#1394): its list of pieces is
+  kept for each posting.
+- **A node's own screen shows a row with that row's own words**
+  (`Engine::row_payload_opened`), as a peer is given them since 63.8.0. A row that
+  states the digest of somebody else's was shown with theirs.
+
+### Corrected
+
+- 63.8.0's notes say that the others in a private room are not told when a device takes
+  back its request to remove a key. They are. Only once that key was taken off by a
+  later request is the old withdrawal no longer passed on to somebody who did not have
+  it.
+
 ## [63.8.0] - 2026-12-28
 
 **Back the store up before the first open: the upgrade is one-way.** Migrations

@@ -294,7 +294,7 @@ async fn flags_body(dsn: &str) {
     let gid = group_id32(&group).expect("group id");
 
     // b's message.
-    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: &group,
@@ -523,31 +523,16 @@ async fn tombstone_waits_body(dsn: &str) {
         members_vote(dir.as_ref(), &gid, &proposal).await,
         Err(AskError::Waiting { .. })
     ));
-    let sha = hex::encode(fresh());
     assert!(matches!(
         members_action_tombstone(
             dir.as_ref(),
             &gid,
             &proposal,
-            &sha,
             &a.pen.iss,
             chrono::Utc::now()
         )
         .await,
         Err(AskError::Waiting { .. })
-    ));
-    // A malformed digest is refused before anything is asked.
-    assert!(matches!(
-        members_action_tombstone(
-            dir.as_ref(),
-            &gid,
-            &proposal,
-            "XY",
-            &a.pen.iss,
-            chrono::Utc::now()
-        )
-        .await,
-        Err(AskError::Directory(_))
     ));
 }
 
@@ -580,7 +565,7 @@ async fn tombstone_written_body(dsn: &str) {
     let (group, head) = room(a, b).await;
     let gid = group_id32(&group).expect("group id");
     let dir = a.engine.federation_directory();
-    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: &group,
@@ -622,18 +607,18 @@ async fn tombstone_written_body(dsn: &str) {
 
     // The window is open: nothing is written.
     assert!(matches!(
-        members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, now).await,
+        members_action_tombstone(dir.as_ref(), &gid, &proposal, &a.pen.iss, now).await,
         Err(AskError::Undecided { .. })
     ));
     // Undefended, the window closed: removed, and the tombstone is written.
-    let t = members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
+    let t = members_action_tombstone(dir.as_ref(), &gid, &proposal, &a.pen.iss, later)
         .await
         .expect("removed");
     assert_eq!(t.notice_id, hex::encode(proposal.0));
     assert!(t.tombstoned);
     assert_eq!(t.settles_at, later + chrono::Duration::days(30));
     assert_eq!(MEMBERS_ACTION_BASIS, "community_standards");
-    let again = members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
+    let again = members_action_tombstone(dir.as_ref(), &gid, &proposal, &a.pen.iss, later)
         .await
         .expect("removed");
     assert!(!again.tombstoned);
@@ -663,7 +648,7 @@ async fn tombstone_written_body(dsn: &str) {
     .await;
     put(&a.engine, &v).await;
     assert!(matches!(
-        members_action_tombstone(dir.as_ref(), &gid, &kept, &sha, &a.pen.iss, later).await,
+        members_action_tombstone(dir.as_ref(), &gid, &kept, &a.pen.iss, later).await,
         Err(AskError::Undecided { .. })
     ));
 
@@ -824,10 +809,9 @@ async fn members_action_cuts_a_small_file_body(dsn: &str) {
     )
     .await;
     let proposal = put(&a.engine, &flag).await;
-    let sha = hex::encode(sha2::Sha256::digest(&bytes));
     let later = chrono::Utc::now() + chrono::Duration::days(3);
     let gid = group_id32(&group).expect("group id");
-    members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
+    members_action_tombstone(dir.as_ref(), &gid, &proposal, &a.pen.iss, later)
         .await
         .expect("step 1: the undefended report is removed and the tombstone written");
     assert!(
@@ -872,20 +856,13 @@ async fn postgres_a_removed_report_cuts_the_small_file_it_names() {
     members_action_cuts_a_small_file_body(&dsn).await;
 }
 
-/// `takedown::finalize` on whichever backend the engine runs.
+/// The delete of `notice` at the instant `now`.
 async fn members_finalize(
     e: &Engine,
     notice: &RowId,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<ciris_persist::ask::takedown::TakedownFinalized, ciris_persist::federation::Error> {
-    if let Some(b) = e.sqlite_backend() {
-        return ciris_persist::ask::takedown::finalize(b.as_ref(), notice, now).await;
-    }
-    #[cfg(feature = "postgres")]
-    if let Some(b) = e.postgres_backend() {
-        return ciris_persist::ask::takedown::finalize(b.as_ref(), notice, now).await;
-    }
-    panic!("no backend")
+    e.purge_finalize_at(&hex::encode(notice.0), now).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1241,7 +1218,7 @@ async fn vote_body(dsn: &str) {
         let dir = a.engine.federation_directory();
         let (group, head) = room_n(&ps, &holders).await;
         let gid = group_id32(&group).expect("group id");
-        let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+        let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
         let facts = ContentFacts {
             kind: GroupKind::Community,
             group: &group,
@@ -1347,7 +1324,7 @@ async fn gated_body(dsn: &str) {
     let (group, head) = room_n(&ps, &[0]).await;
     let gid = group_id32(&group).expect("group id");
     let d = &ps[3];
-    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: &group,
@@ -1894,7 +1871,7 @@ async fn window_body(dsn: &str) {
         let dir = a.engine.federation_directory();
         let (group, head) = room_n(&ps, &[0]).await;
         let gid = group_id32(&group).expect("group id");
-        let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+        let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
         let facts = ContentFacts {
             kind: GroupKind::Community,
             group: &group,
@@ -2039,11 +2016,9 @@ async fn window_body(dsn: &str) {
         // Before the Kernel's landing: ballots held, nothing concluded, no
         // tombstone even past the window.
         let later = chrono::Utc::now() + chrono::Duration::days(4);
-        let sha = hex::encode(fresh());
         assert!(
             matches!(
-                members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
-                    .await,
+                members_action_tombstone(dir.as_ref(), &gid, &proposal, &a.pen.iss, later).await,
                 Err(AskError::Undecided { .. })
             ),
             "{name}: no tombstone before a landing concludes"
@@ -2060,8 +2035,7 @@ async fn window_body(dsn: &str) {
         );
         // After it: a carried vote (to keep) writes none; a `window:refused`
         // (the count carried nothing) lets the undefended tombstone be written.
-        let t =
-            members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later).await;
+        let t = members_action_tombstone(dir.as_ref(), &gid, &proposal, &a.pen.iss, later).await;
         if want == Landing::Landed {
             assert!(matches!(t, Err(AskError::Undecided { .. })), "{name}");
         } else {
@@ -2133,7 +2107,7 @@ async fn scenario(dsn: &str, steps: &[Step<'_>]) -> Read {
     let dir = a.engine.federation_directory();
     let (group, head) = room_n(&ps[..5], &[0]).await;
     let gid = group_id32(&group).expect("group id");
-    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: &group,
@@ -2274,11 +2248,9 @@ async fn scenario(dsn: &str, steps: &[Step<'_>]) -> Read {
     let reporter_sees = sees(c.pen.iss.clone()).await;
     let consenter_sees = sees(d.pen.iss.clone()).await;
     assert_eq!(reporter_sees.state, state, "item_view reads report_state");
-    let sha = hex::encode(fresh());
-    let tombstone =
-        members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
-            .await
-            .map(|t| t.tombstoned);
+    let tombstone = members_action_tombstone(dir.as_ref(), &gid, &proposal, &a.pen.iss, later)
+        .await
+        .map(|t| t.tombstoned);
     Read {
         state,
         vote: count.vote,
@@ -2675,7 +2647,7 @@ async fn stranger_body(dsn: &str) {
     let (group, head) = room_n(&ps[..3], &[0]).await;
     let gid = group_id32(&group).expect("group id");
     let unheld = RowId([0x72; 32]);
-    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: &group,
@@ -2869,7 +2841,7 @@ async fn former_member_body(dsn: &str) {
     let rm_c = sign(c, &further_voice(&rm, &c.pen).unwrap()).await;
     let after_rm = put(e, &rm).await;
     put(e, &rm_c).await;
-    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: &group,
@@ -2976,7 +2948,7 @@ async fn consent_signer_body(dsn: &str) {
     let dir = a.engine.federation_directory();
     let (group, head) = room_n(&ps[..4], &[0]).await;
     let gid = group_id32(&group).expect("group id");
-    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: &group,
@@ -3096,7 +3068,7 @@ async fn second_device_body(dsn: &str) {
     let (group, head) = room_n(&ps[..3], &[0]).await;
     let gid = group_id32(&group).expect("group id");
     let unheld = RowId([0x79; 32]);
-    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: &group,
@@ -3223,7 +3195,7 @@ async fn counts_body(dsn: &str) {
     let (group, head) = room_n(&ps[..3], &[0]).await;
     let gid = group_id32(&group).expect("group id");
     let unheld = RowId([0x78; 32]);
-    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: &group,
@@ -3321,7 +3293,7 @@ async fn tombstone_ballot_body(dsn: &str) {
     let dir = e.federation_directory();
     let (group, head) = room_n(&ps, &[0]).await;
     let gid = group_id32(&group).expect("group id");
-    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: &group,
@@ -3356,7 +3328,6 @@ async fn tombstone_ballot_body(dsn: &str) {
     )
     .await;
     let proposal = put(e, &flag).await;
-    let sha = hex::encode(fresh());
     let later = chrono::Utc::now() + chrono::Duration::days(3);
     let vote = sign(
         b,
@@ -3384,7 +3355,7 @@ async fn tombstone_ballot_body(dsn: &str) {
     .await;
     put(e, &rm).await;
     put(e, &sign(c, &further_voice(&rm, &c.pen).unwrap()).await).await;
-    let r = members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later).await;
+    let r = members_action_tombstone(dir.as_ref(), &gid, &proposal, &a.pen.iss, later).await;
     assert!(
         matches!(r, Err(AskError::Undecided { .. })),
         "a ballot of a key seated at the head holds the removal back: {r:?}"
@@ -3402,7 +3373,7 @@ async fn removed_body(dsn: &str) {
     let (group, head) = room_n(&ps[..3], &[0]).await;
     let gid = group_id32(&group).expect("group id");
     let unheld = RowId([0x79; 32]);
-    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: &group,
@@ -3582,7 +3553,7 @@ async fn ballot_counts_body(dsn: &str) {
     let (a, b, s) = (&ps[0], &ps[1], &ps[2]);
     let (group, head) = room(a, b).await;
     let dir = a.engine.federation_directory();
-    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: &group,
@@ -3602,7 +3573,6 @@ async fn ballot_counts_body(dsn: &str) {
     .await;
     let item = put(&a.engine, &msg).await;
     let gid = group_id32(&group).expect("group id");
-    let sha = hex::encode(fresh());
     let later = chrono::Utc::now() + chrono::Duration::days(3);
     for (voter, at, removed) in [(s, 1600u64, true), (b, 1650, false)] {
         let flag = sign(
@@ -3637,8 +3607,7 @@ async fn ballot_counts_body(dsn: &str) {
             voice_reading(dir.as_ref(), &v).await.expect("reading"),
             VoiceReading::Proven
         );
-        let r =
-            members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later).await;
+        let r = members_action_tombstone(dir.as_ref(), &gid, &proposal, &a.pen.iss, later).await;
         assert_eq!(r.is_ok(), removed, "{r:?}");
     }
 }
@@ -3805,7 +3774,7 @@ async fn gap_behind_stranger_body(dsn: &str) {
         prev: Option<&RowId>,
         answers: Option<&RowId>,
     ) -> Vec<u8> {
-        let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+        let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
         let facts = ContentFacts {
             kind: GroupKind::Community,
             group,
@@ -4246,12 +4215,11 @@ async fn acted_on_body(dsn: &str) {
     // Still to be answered: the one no duty holder acted on.
     assert_eq!(listed(now).await, BTreeSet::from([reports[0]]));
     // Nothing is deleted on the report of an item a moderator holds back.
-    let sha = hex::encode(fresh());
     let when = chrono::DateTime::from_timestamp_millis(later).unwrap();
     for (i, report) in reports.iter().enumerate().skip(1) {
         assert!(
             matches!(
-                members_action_tombstone(dir, &gid, report, &sha, &a.pen.iss, when).await,
+                members_action_tombstone(dir, &gid, report, &a.pen.iss, when).await,
                 Err(AskError::Undecided { .. })
             ),
             "report {i} writes no tombstone"
@@ -4290,7 +4258,7 @@ async fn acted_on_body(dsn: &str) {
         assert_eq!(page(a, &gid, &items[1], b, t).await, PageItem::Shown);
     }
     assert!(matches!(
-        members_action_tombstone(dir, &gid, &reports[1], &sha, &a.pen.iss, when).await,
+        members_action_tombstone(dir, &gid, &reports[1], &a.pen.iss, when).await,
         Err(AskError::Undecided { .. })
     ));
     assert_eq!(listed(now).await, BTreeSet::from([reports[0]]));
@@ -4772,7 +4740,7 @@ async fn read_once_body(dsn: &str) {
     // Asked again for others, and after a message has landed.
     for landed in [false, true] {
         if landed {
-            let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+            let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("a".into()))]);
             let facts = ContentFacts {
                 kind: GroupKind::Community,
                 group: &group,

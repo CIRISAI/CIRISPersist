@@ -189,11 +189,12 @@ type KeptOf = ([u8; 16], KeptContext);
 /// One peer's standing in a context: read once, by whoever asks first.
 type KeptStanding = Arc<tokio::sync::OnceCell<Arc<PeerStanding>>>;
 
-/// A room's founding row, its concluded wrap set, and what the room's own
-/// records come to ([`crate::ask::seats::Presented::fingerprint`]): another one
-/// as soon as a record or a voice of the room's membership lands, the same after
-/// a message or a grant.
-type RoomOf = (Id, BTreeSet<Key>, Option<[u8; 32]>);
+/// A room's founding row, its concluded wrap set, the names of its seated voices
+/// (a voice is named by its first key, which may be off the voice's list and then is
+/// in no wrap set), and what the room's own records come to
+/// ([`crate::ask::seats::Presented::fingerprint`]): another one as soon as a record
+/// or a voice of the room's membership lands, the same after a message or a grant.
+type RoomOf = (Id, BTreeSet<Key>, BTreeSet<Key>, Option<[u8; 32]>);
 
 /// A room in a context: read once, by whoever asks first.
 ///
@@ -235,7 +236,12 @@ where
             let cr = crate::ask::seats::concluded_room(dir, gid)
                 .await
                 .map_err(NotKept::Failed)?;
-            let of = (cr.room(), cr.wrap_keys(), cr.presented().fingerprint());
+            let of = (
+                cr.room(),
+                cr.wrap_keys(),
+                cr.keys_of().keys().cloned().collect(),
+                cr.presented().fingerprint(),
+            );
             if cr.is_whole() {
                 Ok(of)
             } else {
@@ -1048,7 +1054,6 @@ where
     // since. Read only where the members of today do not do, for it concludes the
     // room with the row in it.
     let mut at_head: Option<BTreeSet<Key>> = None;
-    let none = BTreeSet::new();
     let placed = loop {
         let attempt = {
             let rog = |g: &str| -> Option<Id> { rooms.get(g).map(|(f, ..)| *f) };
@@ -1056,11 +1061,14 @@ where
                 rooms
                     .values()
                     .find(|(x, ..)| x == f)
-                    .map(|(_, k, _)| k.clone())
+                    .map(|(_, k, ..)| k.clone())
                     .unwrap_or_default()
             };
-            let seated = at_head.as_ref().unwrap_or(&none);
-            placement_at(dir, ctx, row, &rog, &roster, seated).await
+            // v63.9.0 — and a member by their name, whatever became of the key it
+            // is (CIRISPersist#1396).
+            let mut may_name: BTreeSet<Key> = at_head.clone().unwrap_or_default();
+            may_name.extend(rooms.values().flat_map(|(_, _, names, _)| names.clone()));
+            placement_at(dir, ctx, row, &rog, &roster, &may_name).await
         };
         match attempt {
             Ok(Placed::Refused(kaudience::Refusal::NamedOutsideAudience)) if at_head.is_none() => {
@@ -1115,7 +1123,12 @@ where
             // bound NODE, and a node's self is its owner's: the person's
             // other nodes hold the row too.
             let selfs = matches!(at, Placement::SelfCollective | Placement::Addressed);
-            if !(ks.contains(peer) || ctx.standing(dir, peer).await?.within(&ks, selfs)) {
+            let standing = ctx.standing(dir, peer).await?;
+            if !standing.within(&ks, selfs)
+                && !(standing.off_its_own_list
+                    && ks.contains(peer)
+                    && is_about_the_key(dir, row, peer).await?)
+            {
                 return Ok(MayReceive::No);
             }
             // v63.8.0 (CC 6.1.5.3) — what an agent kept under a former owner is
@@ -1226,6 +1239,28 @@ fn changed_key(cr: &crate::ask::seats::ConcludedRoom, row: &RowId) -> Option<Key
     seated.then(|| of(r, "occurrence_key_id")).flatten()
 }
 
+/// v63.9.0 — is the held row `row` about `key` as a key, and not merely about the
+/// person who is named by it: the row that puts it on a list or takes it off, its
+/// record, its end, a grant made to it, one it signed itself? A key that is off its
+/// list is owed that much (CC 5.2: a removed key is served its removal).
+async fn is_about_the_key<D>(dir: &D, row: &RowId, key: &Key) -> Result<bool, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Loaded::Row(r) = rows::load_row_as_stored(dir, row).await? else {
+        return Ok(false);
+    };
+    let names = |member: &str| {
+        let v = r.payload.as_ref().and_then(|p| p.get_text(member));
+        v.and_then(|v| v.as_text()) == Some(key.as_str())
+    };
+    let of_a_key = r.family == family_id("key:record") || r.family == family_id("key:revocation");
+    Ok(r.signer == *key
+        || names("occurrence_key_id")
+        || names("recipient_key")
+        || (of_a_key && r.sub == *key))
+}
+
 /// The owner a held owner binding names, as an audience.
 async fn own_owner_of<D>(dir: &D, row: &RowId) -> Result<BTreeSet<Key>, AudienceError>
 where
@@ -1245,10 +1280,13 @@ const MAX_ROOMS_PER_ROW: usize = 4;
 /// asked about, so `may_receive_in` reads none of it per row.
 #[derive(Debug, Default)]
 pub(crate) struct PeerStanding {
-    /// The keys whose audiences the peer is within: the node key itself; the
-    /// room keys that own it IN-ROOM by a concluded binding (a private room's
-    /// wrap set holds ROOM keys, and a room key maps to its voice, never to
-    /// the person behind it, CC 3.1.3.2); and, where it has one live owner,
+    /// The keys whose audiences the peer is within: the node key itself, unless it
+    /// was taken off its own list
+    /// ([`crate::ask::seats::is_off_its_own_list`]: a person's rows name them by
+    /// their first key, and a device that is off the list is none of theirs); the
+    /// voices that own it IN-ROOM by a concluded binding, each with its live room keys
+    /// (a private room's wrap set holds ROOM keys, and a room key maps to its voice,
+    /// never to the person behind it, CC 3.1.3.2); and, where it has one live owner,
     /// that owner, the owner's person and the person's live keys. A node with
     /// no owner, or two, receives only as itself and its in-room owners.
     keys: BTreeSet<Key>,
@@ -1262,6 +1300,9 @@ pub(crate) struct PeerStanding {
     /// answers a wait where it would answer a no; every other asker takes the
     /// standing as read.
     lacks: BTreeSet<RowId>,
+    /// The peer is a key that was taken off its own list: it stands for nobody, and
+    /// is owed what is about the key itself alone ([`is_about_the_key`]).
+    off_its_own_list: bool,
 }
 
 impl PeerStanding {
@@ -1307,8 +1348,12 @@ async fn peer_standing<D>(dir: &D, peer: &Key) -> Result<PeerStanding, AudienceE
 where
     D: FederationDirectory + ?Sized,
 {
-    let mut keys: BTreeSet<Key> = BTreeSet::from([peer.clone()]);
-    // The room keys that own the node in-room: each room's bindings are read
+    let mut keys: BTreeSet<Key> = BTreeSet::new();
+    let off_its_own_list = crate::ask::seats::is_off_its_own_list(dir, peer).await?;
+    if !off_its_own_list {
+        keys.insert(peer.clone());
+    }
+    // The voices that own the node in-room: each room's bindings are read
     // once, by the one reading `in_room_bindings` makes, so a binding that
     // has ended names no one.
     let mut rooms: BTreeSet<String> = BTreeSet::new();
@@ -1324,8 +1369,10 @@ where
         }
     }
     for g in &rooms {
-        let owners = in_room_bindings(dir, peer, g).await?;
-        keys.extend(owners.into_iter().map(|(author, _)| author));
+        for (voice, _) in in_room_bindings(dir, peer, g).await? {
+            keys.extend(crate::ask::seats::person_keys(dir, &voice).await?);
+            keys.insert(voice);
+        }
     }
     let owner = match live_owner_read(dir, peer).await? {
         OwnerRead::Owner(o) => o,
@@ -1334,6 +1381,7 @@ where
                 keys,
                 self_nodes: BTreeSet::new(),
                 lacks: BTreeSet::new(),
+                off_its_own_list,
             })
         }
         OwnerRead::Waiting(lacks) => {
@@ -1341,6 +1389,7 @@ where
                 keys,
                 self_nodes: BTreeSet::new(),
                 lacks: lacks.into_iter().collect(),
+                off_its_own_list,
             })
         }
     };
@@ -1354,6 +1403,7 @@ where
         keys,
         self_nodes,
         lacks,
+        off_its_own_list,
     })
 }
 

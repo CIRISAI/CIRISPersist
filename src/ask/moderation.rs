@@ -453,6 +453,12 @@ impl VoteState {
 /// Nothing is counted and nothing is presented to the seat quorum (Kernel
 /// 0.6.12).
 ///
+/// **It changes the list for the person's own nodes alone**: nobody else ever holds a
+/// row at `self`. A device that joins by such a yes is given no key in any room, and
+/// one that leaves by it stays on the list for the others. Where others are to see the
+/// change, the yes is a further voice on the change itself
+/// ([`crate::ask::produce::further_voice`]).
+///
 /// One answer per key per proposal: a key that answers a proposal both ways
 /// says nothing (CC 3.3.6.4), so before drafting, the held answers of the
 /// signer in the family (`edition2_rows_authored_in_family`, the indexed read)
@@ -1643,53 +1649,51 @@ where
 /// What [`members_action_tombstone`] wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MembersTombstone {
-    /// The tombstone's notice id: the proposal's row id (hex).
+    /// The tombstone's notice id: the report's row id (hex).
     pub notice_id: String,
-    /// The bytes-plane record: the content digest (hex).
-    pub content_sha256: String,
-    /// `true` when this call wrote the tombstone (`false`: already held).
+    /// The reported item, which it takes down.
+    pub item: RowId,
+    /// The bytes-plane records marked (hex): every address the item's bytes and
+    /// words are kept at. Empty for an item that commits to none: there is nothing
+    /// to withhold, and nothing was written.
+    pub records: Vec<String>,
+    /// `true` when this call wrote the tombstones (`false`: already held).
     pub tombstoned: bool,
     /// When the 30-day window ends and `purge_finalize` may delete the bytes.
     pub settles_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// **TOMBSTONE AN UNDEFENDED REPORT** (CC 4.5.13, "report undefended"): when the
-/// report on `proposal` is removed ([`report_state`]: the window closed with
-/// no keep-decision and no vote carried), the CC 2.3
-/// tombstone on the bytes plane for `content_sha256` (the flagged item's
-/// bytes), naming the proposal's row id where a notice id stands, basis
-/// [`MEMBERS_ACTION_BASIS`] (withheld at once, settling after 30 days). Every
-/// node computing the count writes the same tombstone (the header is keyed
-/// by the proposal id, so a re-run writes nothing). No claimant and no
+/// report `proposal` is removed ([`report_state`]: the window closed with
+/// no keep-decision and no vote carried), the CC 2.3 tombstones on the bytes plane
+/// for the item it reports, naming the report's row id where a notice id stands,
+/// basis [`MEMBERS_ACTION_BASIS`] (withheld at once, settling after 30 days).
+///
+/// v63.9.0 (CC 4.5.13, CC 4.5.3): they are read off the item, which used to be the
+/// caller's to state. A reported FILE's bytes are taken down in every row of `room`
+/// that commits to them, and in no other room's; its name, and a message's words, are
+/// the item's alone ([`crate::ask::takedown::content_marks`]).
+///
+/// Every node computing the count writes the same tombstones (the header is keyed
+/// by the report's id, so a re-run writes nothing). No claimant and no
 /// notice JCS: the removal is read from the closed window, not authored; the
-/// claimant column holds the reporter (the proposal's signer).
+/// claimant column holds the reporter (the report's signer).
 ///
 /// # Errors
-/// [`AskError::Waiting`] while the count has no reading;
-/// [`AskError::Undecided`] when the vote did not carry; `InvalidArgument`
-/// (as a directory error) for a digest that is not 64 lowercase hex; the
-/// store door's errors.
+/// [`AskError::Waiting`] while the count has no reading, or the item is not held;
+/// [`AskError::Undecided`] when the vote did not carry, or the report does not say
+/// which row it is about; the store door's errors.
 pub async fn members_action_tombstone<D>(
     dir: &D,
     room: &GroupId32,
     proposal: &RowId,
-    content_sha256: &str,
     executed_by: &str,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<MembersTombstone, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
-    use crate::federation::steward_purge::{
-        origin, selection_digest, PurgeExecution, PurgePlane, PurgeTombstone,
-    };
-    if content_sha256.len() != 64
-        || !content_sha256
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(bad("members_action_tombstone: the digest is 64 lowercase hex").into());
-    }
+    use crate::federation::steward_purge::{origin, selection_digest, PurgeExecution};
     let reading = vote_of(dir, room, proposal).await?;
     if members_report_removed(dir, room, proposal, now.timestamp_millis()).await?
         != ReportState::Removed
@@ -1698,20 +1702,51 @@ where
             what: "members' action: the report is not removed (a keep-decision or a vote carried, its window is open, or ballots are held with no concluded landing)",
         });
     }
+    let missing = |row: RowId| AskError::Waiting {
+        lacks: vec![row],
+        not_presentable: Vec::new(),
+    };
+    let rows::Loaded::Row(report) = rows::load_row(dir, proposal).await? else {
+        return Err(missing(*proposal));
+    };
+    let item = item_of(dir, &report).await?.ok_or(AskError::Undecided {
+        what: "members' action: the report does not say which row it is about",
+    })?;
     let days = crate::federation::takedown_tombstone::COUNTER_NOTICE_BASES
         .iter()
         .find(|(b, _)| *b == MEMBERS_ACTION_BASIS)
         .map_or(30, |(_, d)| *d);
     let notice_id = hex::encode(proposal.0);
-    let record_id = format!("{}:{content_sha256}", PurgePlane::Blob.as_str());
+    let mut out = MembersTombstone {
+        notice_id: notice_id.clone(),
+        item,
+        records: Vec::new(),
+        tombstoned: false,
+        settles_at: now + chrono::Duration::days(days),
+    };
+    let marks = match rows::load_row(dir, &item).await? {
+        rows::Loaded::Row(r) => {
+            let file = seats::file_digest_of(&r);
+            crate::ask::takedown::content_marks(dir, &notice_id, &r, file.as_ref()).await?
+        }
+        // The item itself is gone, and what it committed to with it.
+        _ if crate::ask::takedown::stub_row(dir, &item).await?.is_some() => Vec::new(),
+        _ => return Err(missing(item)),
+    };
+    if marks.is_empty() {
+        return Ok(out);
+    }
+    out.records = marks.iter().map(|t| t.record_ref.clone()).collect();
+    let ids: Vec<String> = marks.iter().map(|t| t.record_id()).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     let put = dir
         .purge_put_execution(
             &PurgeExecution {
-                notice_id: notice_id.clone(),
-                selection_digest: selection_digest(&[record_id.as_str()]),
+                notice_id,
+                selection_digest: selection_digest(&ids),
                 claimant_key_id: reading.reporter.clone(),
                 legal_basis: MEMBERS_ACTION_BASIS.to_owned(),
-                record_count: 1,
+                record_count: ids.len() as u64,
                 notice_jcs: String::new(),
                 cosignatures_json: "[]".to_owned(),
                 executed_by: executed_by.to_owned(),
@@ -1720,21 +1755,11 @@ where
                 admitted_at: now,
                 finalized_at: None,
             },
-            &[PurgeTombstone {
-                notice_id: notice_id.clone(),
-                ordinal: 0,
-                plane: PurgePlane::Blob,
-                record_ref: content_sha256.to_owned(),
-                derived_from: None,
-            }],
+            &marks,
         )
         .await?;
-    Ok(MembersTombstone {
-        notice_id,
-        content_sha256: content_sha256.to_owned(),
-        tombstoned: put.tombstones_inserted.first().copied().unwrap_or(false),
-        settles_at: now + chrono::Duration::days(days),
-    })
+    out.tombstoned = put.header_inserted;
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------

@@ -728,9 +728,12 @@ where
     // v63.1.0 -- a row the reading leaves out is never waited on, at any depth
     // of the past: a row that names it (T over E, E erased) reads as if it
     // named nothing there.
+    // v63.9.0 (CIRISPersist#1303) -- nor is one that is held and cannot be read: a
+    // binding in one voice that its author has ended is named by the row that ends it.
     for id in &left_out {
         set.lacks.remove(id);
     }
+    set.not_presentable.retain(|(id, _)| !left_out.contains(id));
     // CC 3.3.6 — the build an occurrence names never gates its seat: it is read
     // as if it cited no build row, and never waits on that row.
     strip_build_cites(&mut set, &roots);
@@ -2127,28 +2130,45 @@ fn hash_digest_of(v: &Value) -> Option<[u8; 32]> {
 
 /// The bytes digest a held file row names (`body.digest`, `sha256:` and hex).
 pub(crate) fn file_digest_of(row: &PRow) -> Option<[u8; 32]> {
-    let d = member(row, "body")?.get_text("digest")?.as_text()?;
+    file_digest_in(row.payload.as_ref()?)
+}
+
+/// [`file_digest_of`], of a payload.
+fn file_digest_in(payload: &Value) -> Option<[u8; 32]> {
+    let d = payload.get_text("body")?.get_text("digest")?.as_text()?;
     let mut out = [0u8; 32];
     hex::decode_to_slice(d.strip_prefix("sha256:")?, &mut out).ok()?;
     Some(out)
 }
 
+/// v63.9.0 (CC 4.5.3, CC C18; CIRISPersist#1393) — **the digests a row commits
+/// to**: the bytes its `digest` addresses, and each blind member's (a message's
+/// words, a file's name). What a takedown notice may name of it, whatever its
+/// family.
+pub(crate) fn committed_digests(row: &PRow) -> BTreeSet<[u8; 32]> {
+    row.payload.as_ref().map(committed_in).unwrap_or_default()
+}
+
+/// [`committed_digests`], of a payload.
+pub(crate) fn committed_in(payload: &Value) -> BTreeSet<[u8; 32]> {
+    crate::federation::erasable::digests(payload)
+        .into_iter()
+        .chain(file_digest_in(payload))
+        .collect()
+}
+
 /// v62.0.3 (WIRE_MAP G22) — a takedown notice's `of()`: the ONE row it names
-/// under `refs.target`, when that row is held and presented and the bytes its
-/// `digest` names are the notice's `content_sha256`. A lookup, no rule:
+/// under `refs.target`, when that row is held and presented and commits to the
+/// notice's `content_sha256` ([`committed_digests`]). A lookup, no rule:
 /// otherwise `None`, and the crate concludes nothing for the notice.
 fn takedown_of(notice: &PRow, done: &BTreeMap<RowId, PRow>) -> Option<RowId> {
     let [target] = names_of(notice, &[ROLE_TARGET])[..] else {
         return None;
     };
     let want = member(notice, "content_sha256").and_then(hash_digest_of)?;
-    let content = done.get(&target)?;
-    // The row names the digest as the Kernel's `FileRow::names_digest` reads
-    // it: the bytes its `digest` addresses, or one of its blind members'
-    // digests (CC C18).
-    (file_digest_of(content) == Some(want)
-        || crate::present::audience::blind_digests(content).contains(&want))
-    .then_some(target)
+    committed_digests(done.get(&target)?)
+        .contains(&want)
+        .then_some(target)
 }
 
 /// v63.7.0 — the item of a content flag that cites several rows: the one that is
@@ -4418,6 +4438,24 @@ where
     let p = present_for(dir, &seed).await?;
     let law = p.law;
     Ok(p.read(|sc, spec| seat::person_keys(sc, law, spec, person)))
+}
+
+/// v63.9.0 (CC 3.3.6.4) — **has `key` been taken off its own list?** A person is
+/// named by their first key, and a private room's voice by its first room key. That
+/// key can be taken off the list like any other. The name is the person's still, and
+/// stands for the keys that are left; the key itself then stands for nobody.
+///
+/// # Errors
+/// Storage failures. A list that cannot be read yet has taken nothing off.
+pub(crate) async fn is_off_its_own_list<D>(dir: &D, key: &Key) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match person_keys(dir, key).await {
+        Ok(live) => Ok(!live.is_empty() && !live.contains(key)),
+        Err(e) if super::key_grants::is_storage_failure(&e) => Err(e),
+        Err(_) => Ok(false),
+    }
 }
 
 /// A row of a person's list the reading left out because its past is not all

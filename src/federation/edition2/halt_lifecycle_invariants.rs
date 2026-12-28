@@ -45,6 +45,8 @@
 //!   confirms. (Before HL-fix1 the old head's roster counted H: the first
 //!   assertion below would read `Ok(Pending)`.)
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Duration, Utc};
 use ciris_crypto::composite::{CompositeSigningKey, MLDSA65_SIG_LEN};
 use ciris_verify_core::cde::{self, Value};
@@ -1312,6 +1314,84 @@ pub(crate) async fn no_row_takes_a_halt_out(d: &dyn FederationDirectory) {
     assert!(out.unwrap().latched, "I3952: a drill silences no halt");
 }
 
+/// **I3953** (CC 4.2.1.1) — what a row shares with a halt changes nothing for
+/// the halt. A drill, a notice or another halt states its id, its nonce or
+/// both, asserted before it: held before the halt it keeps it from nothing, and
+/// arriving after it, it takes nothing out of the latch.
+pub(crate) async fn a_shared_id_or_nonce_changes_no_halt(d: &dyn FederationDirectory) {
+    use super::halt::{invocation_draft, InvocationTerms, InvokeKind};
+    install_v2(d).await.unwrap();
+    let r = roster(d).await;
+    let at = now_ms();
+    let now = crate::host::clock::now();
+    let s = bundle_v2();
+    // A row of holder `i`, as a host drafts it.
+    let row = |i: usize, kind: InvokeKind, id: &str, nonce: u8, at: u64| {
+        let terms = InvocationTerms {
+            kind,
+            holder: s.holder_identity_ref(i).to_owned(),
+            accord_root: ACCORD.to_owned(),
+            invocation_id: id.to_owned(),
+            nonce: [nonce; 32],
+            asserted_at_ms: at,
+            valid_until_ms: at + 48 * HOUR_MS,
+            payload_digest: (kind == InvokeKind::Notify).then_some([0x42; 32]),
+        };
+        let key = s.holder_key(i);
+        let kid = ciris_verify_core::edition2::thumbprint(key.public_key());
+        let draft = invocation_draft(&terms, &kid).expect("I3953: a draft");
+        draft.assemble(key.sign(&draft.sig_structure).unwrap())
+    };
+    let mut standing: BTreeSet<RowId> = BTreeSet::new();
+    let (mut n, mut ms) = (0u8, 0u64);
+    for kind in [
+        InvokeKind::Drill,
+        InvokeKind::Notify,
+        InvokeKind::Constitutional,
+    ] {
+        for (same_id, same_nonce) in [(true, true), (true, false), (false, true)] {
+            for held_first in [true, false] {
+                n += 2;
+                let case = format!("I3953 {kind:?} id={same_id} nonce={same_nonce} {held_first}");
+                let id = format!("i3953-{n}");
+                let its_id = if same_id {
+                    id.clone()
+                } else {
+                    format!("i3953-{n}-b")
+                };
+                let its_nonce = if same_nonce { n } else { n + 1 };
+                let halt = row(0, InvokeKind::Constitutional, &id, n, at);
+                let other = row(1, kind, &its_id, its_nonce, at - 10);
+                let order = if held_first {
+                    [&other, &halt]
+                } else {
+                    [&halt, &other]
+                };
+                for st in order {
+                    ms += 10;
+                    let out = put_invocation_with(d, st, Some(&r), now, reading(0xc1, ms)).await;
+                    let out = out.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    let is_halt = st == &halt || kind == InvokeKind::Constitutional;
+                    assert_eq!(out.latched, is_halt, "{case}: {out:?}");
+                    assert!(!out.held, "{case}: {out:?}");
+                    if is_halt {
+                        standing.insert(row_of(st));
+                    }
+                    let f = halt_in_force_with(d, ACCORD, now, reading(0xc1, ms)).await;
+                    let f = f.unwrap().map(|f| f.standing).unwrap_or_default();
+                    let f: BTreeSet<RowId> = f.into_iter().collect();
+                    assert_eq!(f, standing, "{case}: every halt so far stands");
+                }
+            }
+        }
+    }
+    assert_eq!(
+        standing.len(),
+        24,
+        "I3953: 18 halts, and 6 that share with one"
+    );
+}
+
 /// **I2484** — the accord-root rescan path is unreachable, and the waiting
 /// row is re-concluded by `ask::admit::recheck`. With no bundle held, a halt
 /// offered at a feed position is KEPT HELD (`Pending`, never
@@ -1447,6 +1527,11 @@ mod sqlite {
     }
 
     #[tokio::test]
+    async fn i3953_a_shared_id_or_nonce_sqlite() {
+        Box::pin(super::a_shared_id_or_nonce_changes_no_halt(&store().await)).await;
+    }
+
+    #[tokio::test]
     async fn i2484_waiting_halt_reconcluded_sqlite() {
         Box::pin(super::a_waiting_halt_is_reconcluded_by_recheck(
             &store().await,
@@ -1567,6 +1652,12 @@ mod postgres {
     async fn i3952_no_row_takes_a_halt_out_postgres() {
         let Some(b) = store().await else { return };
         Box::pin(super::no_row_takes_a_halt_out(&b)).await;
+    }
+
+    #[tokio::test]
+    async fn i3953_a_shared_id_or_nonce_postgres() {
+        let Some(b) = store().await else { return };
+        Box::pin(super::a_shared_id_or_nonce_changes_no_halt(&b)).await;
     }
 
     #[tokio::test]

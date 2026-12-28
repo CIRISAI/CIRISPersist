@@ -1019,6 +1019,238 @@ async fn asked_taken_back_and_asked_again(dsn: &str, list: List) {
     w.is_out(&st).await;
 }
 
+/// The first device is off the list, and the person goes on with the others. They are
+/// named by that first key still: what another device of theirs writes in the room
+/// reaches every member, what the others write reaches the devices that are left and
+/// their nodes, files with it, and so does what is the person's own. The device that is
+/// out and its node get none of it.
+async fn the_person_goes_on(dsn: &str, list: List) {
+    use ciris_persist::ask::blobs::{may_offer_blob, may_serve, MayServe};
+    use ciris_persist::ask::moderation::{
+        content_class_flag, moderation_ballot, objection_raised, Flag, RoomAct,
+    };
+    use ciris_persist::ask::produce::{
+        content_row, file_row, owner_binding, ContentFacts, FileAddress, FileBody,
+    };
+    use ciris_persist::present::k5::copy::{LinkFacts, Want};
+    use ciris_persist::present::k5::planes::LinkShaping;
+    use sha2::Digest as _;
+    let w = world(dsn, list, Goes::TheFirst, true).await;
+    // Each device's node: the voice's in a private room, else the person's.
+    let (of_first, of_phone) = (
+        person_at("sqlite::memory:", "node").await,
+        person_at("sqlite::memory:", "node").await,
+    );
+    for (node, by) in [(&of_first, &w.a), (&of_phone, &w.phone)] {
+        keep(&w.store, &node.record).await;
+        let at = match list {
+            List::Devices => BindingScope::SelfScope,
+            List::RoomKeys => BindingScope::Community(&w.group),
+        };
+        let what = ["infra:serve".to_owned()];
+        let d = owner_binding(&w.as_a(by), &node.pen.iss, &what, &at, 3_000).expect("binding");
+        let st = by.engine.sign_draft(&d).await.expect("sign");
+        keep(&w.store, &st).await;
+        put(
+            &w.store,
+            node,
+            &further_voice(&st, &node.pen).expect("voice"),
+        )
+        .await;
+    }
+    let request = w.asked(10_000).await;
+    let yes = further_voice(&request, &w.as_a(&w.tablet)).expect("voice");
+    put(&w.store, &w.tablet, &yes).await;
+    assert!(!w.keys().await.contains(&w.a.pen.iss), "the first is off");
+
+    let dir = w.store.federation_directory();
+    // The phone writes after the newest change of the list.
+    let (head, pen) = (row(&request), w.as_a(&w.phone));
+    let voiced = |by: &Pen| {
+        voice(
+            list,
+            if by.iss == w.b.pen.iss {
+                &w.head_b
+            } else {
+                &head
+            },
+        )
+    };
+    let act = |by: &Pen, at: u64| RoomAct {
+        kind: KIND,
+        group: &w.group,
+        head: &w.seated.0,
+        voice: voiced(by),
+        asserted_at_ms: at,
+    };
+    let facts = |by: &Pen, at: u64| ContentFacts {
+        kind: KIND,
+        group: &w.group,
+        head: &w.seated.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: voiced(by),
+        asserted_at_ms: at,
+    };
+    let says = |by: &Pen, at: u64| {
+        let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("b".into()))]);
+        let d = content_row(by, "chat:message:v1", &body, &facts(by, at));
+        d.expect("a message").draft
+    };
+    let flag = |by: &Pen, item: &RowId, author: &str, at: u64| {
+        let f = Flag {
+            after: &[],
+            item: &item.0,
+            author,
+            class: "reported",
+        };
+        content_class_flag(by, &act(by, at), &f).expect("a report")
+    };
+    let theirs = put(&w.store, &w.b, &says(&w.b.pen, 20_000)).await;
+    let own = put(&w.store, &w.phone, &says(&pen, 20_010)).await;
+    let by_b = put(
+        &w.store,
+        &w.b,
+        &flag(&w.b.pen, &theirs, &w.b.pen.iss, 20_020),
+    )
+    .await;
+    let about = put(&w.store, &w.b, &flag(&w.b.pen, &own, &w.a.pen.iss, 20_030)).await;
+    let mut rows = vec![
+        ("the other's message", theirs),
+        ("the person's message", own),
+        ("a report", by_b),
+        ("a report about the person", about),
+    ];
+    for (what, d) in [
+        ("their report", flag(&pen, &theirs, &w.b.pen.iss, 20_040)),
+        (
+            "their vote",
+            moderation_ballot(&pen, &act(&pen, 20_050), &by_b.0, "against").expect("a vote"),
+        ),
+        (
+            "their objection",
+            objection_raised(&pen, &act(&pen, 20_060), &by_b.0, None).expect("a no"),
+        ),
+    ] {
+        rows.push((what, put(&w.store, &w.phone, &d).await));
+    }
+    // The other's file, its bytes a blob.
+    let bytes = vec![7u8; 20_000];
+    let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+    let address = format!("sha256:{}", hex::encode(sha));
+    let body = match list {
+        List::Devices => FileBody::Public {
+            format: "text/plain",
+            name: "f",
+            codec: None,
+        },
+        List::RoomKeys => FileBody::Private {
+            epoch: 1,
+            minter: &w.b.pen.iss,
+            sealed: b"sealed",
+        },
+    };
+    let d = file_row(
+        &w.b.pen,
+        FileAddress::Digest(&address),
+        bytes.len() as u64,
+        None,
+        &body,
+        &facts(&w.b.pen, 20_070),
+    );
+    let file = put(&w.store, &w.b, &d.expect("a file").draft).await;
+    w.store.put_file_bytes(&file, &bytes).await.expect("kept");
+    rows.push(("the other's file", file));
+
+    let of_theirs = [
+        ("the phone", &w.phone, true),
+        ("its node", &of_phone, true),
+        ("the person's third", &w.tablet, true),
+        ("the device that is out", &w.a, false),
+        ("the node of that one", &of_first, false),
+    ];
+    for (what, id) in &rows {
+        for (who, p, gets) in of_theirs.iter().chain([&("the other member", &w.b, true)]) {
+            let read = may_receive(dir.as_ref(), id, &p.pen.iss).await;
+            let read = read.unwrap_or_else(|e| panic!("{list:?}, {what}: {e:?}"));
+            assert_eq!(
+                read == MayReceive::Yes,
+                *gets,
+                "{list:?}, {what}, {who}: {read:?}"
+            );
+        }
+    }
+    let link = |to: &str| LinkFacts {
+        attributed: Some(to.to_owned()),
+        key_matches_row: true,
+        announced: false,
+        shaping: LinkShaping::None,
+        wants: Want::Bytes,
+        whole_size: 20_000,
+    };
+    for (who, p, gets) in &of_theirs {
+        let to = &p.pen.iss;
+        let serve = may_serve(dir.as_ref(), to, &file, &sha).await;
+        assert_eq!(
+            serve.expect("may_serve") == MayServe::Yes,
+            *gets,
+            "{list:?}, the bytes, {who}"
+        );
+        // The node that offers has no receipt of its own yet: all that is left to say
+        // to somebody the file is for.
+        let me = &w.b.pen.iss;
+        let word = may_offer_blob(dir.as_ref(), me, to, &sha, &link(to), true).await;
+        let word = word.expect("may_offer").word();
+        assert_eq!(
+            word == "own_receipt_pending",
+            *gets,
+            "{list:?}, the offer of the bytes, {who}: {word}"
+        );
+    }
+
+    // What is the person's own, at `self`: a note, and a device that asks to join.
+    if list == List::Devices {
+        let note = draft_row(
+            &pen.kid,
+            &pen.iss,
+            &pen.iss,
+            "scores",
+            "chat:.",
+            &ciris_persist::federation::edition2::emit::sorted_map(
+                [
+                    ("author", Value::Text(pen.iss.clone())),
+                    ("dimension", Value::Text("chat:message:v1".into())),
+                    ("asserted_at", Value::Uint(21_000)),
+                    ("cohort_scope", Value::Text("self".into())),
+                    ("body", Value::Map(vec![])),
+                ]
+                .into_iter()
+                .map(|(k, v)| (Value::Text(k.into()), v))
+                .collect(),
+            ),
+        );
+        let note = put(&w.store, &w.phone, &note.expect("a note")).await;
+        let joins = row(&w.ask_for(&w.phone, &key().await, 21_100).await);
+        for (what, id) in [("a note", &note), ("a request", &joins)] {
+            for (who, p, gets) in [
+                ("the phone's node", &of_phone, true),
+                ("the device that is out", &w.a, false),
+                ("the node of that one", &of_first, false),
+                ("the other member", &w.b, false),
+            ] {
+                let read = may_receive(dir.as_ref(), id, &p.pen.iss).await;
+                let read = read.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_eq!(
+                    read == MayReceive::Yes,
+                    gets,
+                    "at self, {what}, {who}: {read:?}"
+                );
+            }
+        }
+    }
+}
+
 /// `first`'s own list of devices, `others` on it.
 async fn own_list(w: &World, first: &Person, others: &[&Person], at: u64) {
     let store = &w.store;
@@ -1356,6 +1588,12 @@ both! {
     asked_taken_back_and_asked_again(List::RoomKeys):
         a_room_keys_removal_is_taken_back_and_asked_again_sqlite,
         a_room_keys_removal_is_taken_back_and_asked_again_postgres;
+    the_person_goes_on(List::Devices):
+        a_person_goes_on_without_their_first_device_sqlite,
+        a_person_goes_on_without_their_first_device_postgres;
+    the_person_goes_on(List::RoomKeys):
+        a_voice_goes_on_without_its_first_key_sqlite,
+        a_voice_goes_on_without_its_first_key_postgres;
     a_strangers_rows_name_the_person(List::Devices):
         a_strangers_rows_close_nothing_sqlite, a_strangers_rows_close_nothing_postgres;
     a_strangers_rows_name_the_person(List::RoomKeys):

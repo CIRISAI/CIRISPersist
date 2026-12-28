@@ -2829,8 +2829,13 @@ pub fn revoke_key(pen: &Pen, r: &KeyRevocation<'_>) -> Result<Draft, Error> {
 /// that holds the record receives it. To end a binding addressed to one
 /// contact and tell nobody else, withdraw the binding ([`claim_withdraw`]).
 ///
+/// v63.9.0 -- refused at `self`: a binding kept there is known to the person
+/// alone, and this row would name them to everybody who holds the node key's
+/// record. Such a binding is withdrawn ([`claim_withdraw`]).
+///
 /// # Errors
-/// As [`revoke_key`]; `InvalidArgument` for a `revoked_after_ms`.
+/// As [`revoke_key`]; `InvalidArgument` for a `revoked_after_ms`, and for
+/// [`GrantPlacement::SelfScope`].
 pub fn revoke_owner_binding(
     pen: &Pen,
     r: &KeyRevocation<'_>,
@@ -2839,6 +2844,13 @@ pub fn revoke_owner_binding(
     if r.revoked_after_ms.is_some() {
         return Err(Error::InvalidArgument(
             "revoke_owner_binding: an owner's revocation carries no `revoked_after` (CC 2.4.1.1)"
+                .into(),
+        ));
+    }
+    if matches!(r.placement, GrantPlacement::SelfScope) {
+        return Err(Error::InvalidArgument(
+            "revoke_owner_binding: a binding kept at `self` is ended by its withdrawal \
+             (claim_withdraw); a key revocation goes to everybody who holds the key's record"
                 .into(),
         ));
     }

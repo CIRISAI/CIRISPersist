@@ -467,10 +467,11 @@ async fn keep<D>(
 where
     D: crate::federation::blob_admit::BlobWriteStore,
 {
-    // v62.0.3 (CC 4.5.3) — bytes a standing takedown tombstone names are
-    // refused (`purge_tombstoned`); a takedown the rule crate reads as no
-    // longer in force is passed over by the write's in-transaction look.
-    if let Some(notice_id) = crate::ask::takedown::withheld(dir, want).await? {
+    // v62.0.3 (CC 4.5.3) — bytes of a row that is taken down are refused
+    // (`purge_tombstoned`). What does not bind the row (a takedown no longer in
+    // force, or one of another room) is passed over by the write's
+    // in-transaction look.
+    if let Some(notice_id) = crate::ask::takedown::withheld_from(dir, row, want).await? {
         return Err(BlobPlaneError::Directory(
             crate::federation::Error::PurgeRefused {
                 token: crate::ask::takedown::token::TOMBSTONED,
@@ -481,7 +482,7 @@ where
             },
         ));
     }
-    let lifted = crate::ask::takedown::passed_over(dir, None, want).await?;
+    let lifted = crate::ask::takedown::passed_over(dir, Some(row), want).await?;
     if dir.has_blob(want).await? {
         note_received_again(dir, row, want).await?;
         return Ok(PutOutcome::AlreadyHeld(*want));
@@ -672,7 +673,8 @@ where
 /// node keeps them: the blob at `sha256`, else the `bytes` a held `file:v1`
 /// row addressed by that digest carries in its row (a file of at most 16,384
 /// bytes has no blob; asked AS a blob through [`may_offer_blob`] it answers
-/// the Kernel's `bytes_in_row`).
+/// the Kernel's `bytes_in_row`). v63.9.0: `None` where every row that gives them
+/// is taken down ([`crate::ask::takedown::withheld`], CC 4.5.3).
 ///
 /// # Errors
 /// [`BlobPlaneError`].
@@ -680,6 +682,9 @@ pub async fn bytes_of<D>(dir: &D, sha256: &[u8; 32]) -> Result<Option<Vec<u8>>, 
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
+    if crate::ask::takedown::withheld(dir, sha256).await?.is_some() {
+        return Ok(None);
+    }
     if let Some(b) = get(dir, sha256).await? {
         return Ok(Some(b));
     }
@@ -808,9 +813,13 @@ where
             Ok(None) => {}
         }
     }
-    // v62.0.3 (CC 4.5.3) — bytes a standing takedown tombstone names are
-    // never served (`purge_withheld`, read now).
-    if crate::ask::takedown::withheld(dir, sha256).await?.is_some() {
+    // v62.0.3 (CC 4.5.3) — nothing is given under a row that is taken down;
+    // v63.9.0: asked of the row, so the same bytes under a row of another room
+    // are given as before.
+    if crate::ask::takedown::withheld_from(dir, row, sha256)
+        .await?
+        .is_some()
+    {
         return Ok(MayServe::No);
     }
     // v63.5.0 (CC 3.1.3.3) — bytes that are here for no file are no file's.
@@ -856,7 +865,8 @@ where
 {
     // Boxed: the gates' reading is not laid out in every caller's future. The
     // receipts for the digest are not among what this question reads.
-    let g = Box::pin(gather_rows(dir, sha256, &[peer], &[], false)).await?;
+    let mut g = Box::pin(gather_rows(dir, sha256, &[peer], &[], false)).await?;
+    with_takedowns(dir, &mut g, sha256).await?;
     let received = received_under(dir, sha256).await?;
     let files: Vec<&PRow> = g.files.iter().collect();
     let entries = entries_of(&files, &received);
@@ -1017,11 +1027,71 @@ where
             Some(stub) => dir.drop_erased_row(row, &w, &stub).await? > 0,
             None => false,
         };
-        let bytes = cut_blob_unless_kept(dir, row, &sha, node).await?;
+        let bytes = cut_blob_unless_kept(dir, row, &sha, &Cutting::alone(node)).await?;
         return Ok(dropped || bytes);
     }
     // `true` only when bytes were held and are now gone.
-    cut_blob_unless_kept(dir, row, &sha, node).await
+    cut_blob_unless_kept(dir, row, &sha, &Cutting::alone(node)).await
+}
+
+/// v63.9.0 — who a cut is made for: this node's key, and the rows that go with the
+/// one being cut. A takedown reaches every row of its room that commits to the
+/// bytes, and none of those holds them against the others' cut.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Cutting<'a> {
+    pub(crate) node: &'a str,
+    pub(crate) going: &'a BTreeSet<RowId>,
+}
+
+impl<'a> Cutting<'a> {
+    /// The cut of one row by itself.
+    pub(crate) fn alone(node: &'a str) -> Self {
+        static NONE: BTreeSet<RowId> = BTreeSet::new();
+        Self { node, going: &NONE }
+    }
+}
+
+/// v63.9.0 — **does this node keep nothing for the held row `row`?** It goes with
+/// the cut being made, a withdrawal cuts it here, or a takedown of it was carried
+/// out (CC 4.5.3: bytes go "once no row it keeps commits to them").
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub(crate) async fn lets_go<D>(
+    dir: &D,
+    row: &RowId,
+    by: &Cutting<'_>,
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(by.going.contains(row)
+        || cutting_withdrawal(dir, row, by.node).await?.is_some()
+        || crate::ask::takedown::carried_out(dir, row).await?)
+}
+
+/// v63.9.0 — **cut the bytes a taken-down file row addresses by their digest**, as
+/// its withdrawal would ([`cut_if_withdrawn`]), less the row itself: the blob, or
+/// a copy of in-row bytes held at their digest. `true` only when bytes were held
+/// and are now gone.
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub(crate) async fn cut_file<D>(
+    dir: &D,
+    row: &RowId,
+    by: &Cutting<'_>,
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    match file_row_of(dir, row).await? {
+        Some(FileRow {
+            address: FileAddress::Digest(sha),
+            ..
+        }) => cut_blob_unless_kept(dir, row, &sha, by).await,
+        _ => Ok(false),
+    }
 }
 
 /// v62.2.0 (CIRISPersist#1302) — delete the blob at `sha` for the withdrawn
@@ -1039,7 +1109,7 @@ async fn cut_blob_unless_kept<D>(
     dir: &D,
     row: &RowId,
     sha: &[u8; 32],
-    node: &str,
+    by: &Cutting<'_>,
 ) -> Result<bool, BlobPlaneError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
@@ -1058,8 +1128,8 @@ where
             .await?
             .is_some_and(|h| h.storage_kind == "chunk_dag");
     if chunk_plane
-        || named_by_a_kept_row(dir, row, sha, node).await?
-        || kept_as_content(dir, row, sha, node).await?
+        || named_by_a_kept_row(dir, row, sha, by).await?
+        || kept_as_content(dir, row, sha, by).await?
     {
         return Ok(false);
     }
@@ -1067,17 +1137,17 @@ where
 }
 
 /// v63.8.0 — **are the bytes at `sha` a hidden member's of a row other than
-/// `row` that `node` keeps?** v63.5.0: what may be OFFERED and what is KEPT are
-/// two questions. The words of a message are offered under no file row, and the
-/// end of a file does not take them either: the row they came under keeps them
-/// until it is withdrawn itself. Of words from before the record it is not known
+/// `row` that this node keeps ([`lets_go`])?** v63.5.0: what may be OFFERED and
+/// what is KEPT are two questions. The words of a message are offered under no file
+/// row, and the end of a file does not take them either: the row they came under
+/// keeps them until it is withdrawn or taken down itself. Of words from before the record it is not known
 /// here whose they are, only that they are words: those of the row they came
 /// with, whose own end takes them ([`own_content`]).
 pub(crate) async fn kept_as_content<D>(
     dir: &D,
     row: &RowId,
     sha: &[u8; 32],
-    node: &str,
+    by: &Cutting<'_>,
 ) -> Result<bool, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
@@ -1090,7 +1160,7 @@ where
         if other != *row
             && !came_for_a_file(dir, &other).await?
             && !dir.edition2_voices(&other).await?.is_empty()
-            && cutting_withdrawal(dir, &other, node).await?.is_none()
+            && !lets_go(dir, &other, by).await?
         {
             return Ok(true);
         }
@@ -1103,7 +1173,8 @@ where
 ///
 /// - another held file row addressed by the digest that this node does not
 ///   cut (not withdrawn, or withdrawn where the Kernel's erasure reading does
-///   not answer `Erase` for `node`);
+///   not answer `Erase` for this node; v63.9.0: nor taken down here,
+///   [`lets_go`]);
 /// - v63.4.0: a held build manifest row or file-tree manifest row whose
 ///   `manifest_hash` is the digest, presented as a file ([`file_row_of`]),
 ///   whose manifest the bytes held at the digest are
@@ -1118,19 +1189,19 @@ pub(crate) async fn named_by_a_kept_row<D>(
     dir: &D,
     except: &RowId,
     sha: &[u8; 32],
-    node: &str,
+    by: &Cutting<'_>,
 ) -> Result<bool, BlobPlaneError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    if named_by_a_kept_file_or_trace_row(dir, Some(except), sha, node).await? {
+    if named_by_a_kept_file_or_trace_row(dir, Some(except), sha, by).await? {
         return Ok(true);
     }
     // Boxed: this is awaited inside every cut (a withdrawal's, a takedown's,
     // a purge's), and Verify's manifest readers must not be laid out inline
     // in each of those futures (`tests/takedown_v62.rs` runs the purge on a
     // 2 MiB thread).
-    Box::pin(named_by_a_kept_manifest_row(dir, except, sha, node)).await
+    Box::pin(named_by_a_kept_manifest_row(dir, except, sha, by)).await
 }
 
 /// v63.4.0 -- the middle line of [`named_by_a_kept_row`]: **a held manifest
@@ -1143,7 +1214,7 @@ async fn named_by_a_kept_manifest_row<D>(
     dir: &D,
     except: &RowId,
     sha: &[u8; 32],
-    node: &str,
+    by: &Cutting<'_>,
 ) -> Result<bool, BlobPlaneError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
@@ -1168,9 +1239,7 @@ where
             }
         }
         let bytes = held.as_deref().unwrap_or_default();
-        if bytes_are_the_manifest(dir, &id, bytes).await?
-            && cutting_withdrawal(dir, &id, node).await?.is_none()
-        {
+        if bytes_are_the_manifest(dir, &id, bytes).await? && !lets_go(dir, &id, by).await? {
             return Ok(true);
         }
     }
@@ -1190,7 +1259,7 @@ pub(crate) async fn named_by_a_kept_file_or_trace_row<D>(
     dir: &D,
     except: Option<&RowId>,
     sha: &[u8; 32],
-    node: &str,
+    by: &Cutting<'_>,
 ) -> Result<bool, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
@@ -1228,7 +1297,7 @@ where
                 address: FileAddress::Digest(d),
                 ..
             }) => {
-                if d == *sha && cutting_withdrawal(dir, &id, node).await?.is_none() {
+                if d == *sha && !lets_go(dir, &id, by).await? {
                     return Ok(true);
                 }
             }
@@ -1254,8 +1323,14 @@ struct BlobRows {
     custody: Vec<PCustody>,
     /// Each room the rows name (its founding row) and its concluded wrap set.
     rooms: BTreeMap<Id, BTreeSet<Key>>,
+    /// Per room, the names of its seated voices: a voice is named by its first key,
+    /// also when that key is off the voice's list.
+    names: BTreeMap<Id, BTreeSet<Key>>,
     /// The Kernel's withdrawal answer per file row.
     withdrawn: BTreeMap<Id, Withdrawn>,
+    /// The acts that take a file row down, each settled or not
+    /// ([`with_takedowns`]).
+    taken_down: BTreeMap<Id, BTreeMap<Id, bool>>,
     /// The first named row a file row lacks.
     lacks: BTreeMap<Id, Id>,
     /// The live owner of each party.
@@ -1578,10 +1653,17 @@ where
     }
     let mut voices = BTreeMap::new();
     let mut keys = BTreeMap::new();
+    let named: BTreeSet<Key> = owners.values().flatten().cloned().collect();
     for k in &read {
-        let v = crate::ask::seats::person_of_key(dir, k, crate::ask::seats::Reader::Everyone)
-            .await
-            .map_err(AudienceError::from)?;
+        // v63.9.0 — an owner is named by the person's first key, whether or not that
+        // key is on their list still.
+        let v = if named.contains(k) {
+            Some(crate::ask::audience::person_of_owner(dir, k).await?)
+        } else {
+            crate::ask::seats::person_of_key(dir, k, crate::ask::seats::Reader::Everyone)
+                .await
+                .map_err(AudienceError::from)?
+        };
         if let Some(p) = &v {
             if !keys.contains_key(p) {
                 let ks = crate::ask::seats::person_keys(dir, p)
@@ -1595,16 +1677,50 @@ where
     Ok(BlobRows {
         files,
         custody,
+        names: rooms
+            .values()
+            .map(|(id, _, keys_of)| (*id, keys_of.keys().cloned().collect()))
+            .collect(),
         rooms: rooms
             .into_values()
             .map(|(id, wrap, _)| (id, wrap))
             .collect(),
         withdrawn,
+        taken_down: BTreeMap::new(),
         lacks,
         owners,
         voices,
         keys,
     })
+}
+
+/// v63.9.0 — the key the gates are asked for: `peer`, or `nobody` where it was taken
+/// off its own list ([`crate::ask::seats::is_off_its_own_list`]).
+async fn party<'a, D>(dir: &D, peer: &'a Key, nobody: &'a Key) -> Result<&'a Key, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let off = crate::ask::seats::is_off_its_own_list(dir, peer)
+        .await
+        .map_err(AudienceError::from)?;
+    Ok(if off { nobody } else { peer })
+}
+
+/// v63.9.0 (CC 4.5.3) — put to each file row of `g` the acts that keep the bytes
+/// `sha` back from it now, and whether each is settled
+/// ([`crate::ask::takedown::acts_against`]): what the Kernel's gates ask of a
+/// takedown. Another row that names the bytes serves them as before.
+async fn with_takedowns<D>(dir: &D, g: &mut BlobRows, sha: &[u8; 32]) -> Result<(), BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    for f in &g.files {
+        let acts = crate::ask::takedown::acts_against(dir, &f.id, f.payload.as_ref(), sha).await?;
+        if !acts.is_empty() {
+            g.taken_down.insert(f.id, acts);
+        }
+    }
+    Ok(())
 }
 
 /// The keys a blob of one file row is held under, by the receipts in force.
@@ -1822,10 +1938,10 @@ impl BlobRows {
     /// Presented: the room rosters (the seat lane's concluded wrap set, also
     /// standing for the members at a row's head, as `ask::audience` does), the
     /// persons reading, the live owner, the withdrawals (the Kernel's
-    /// `withdrawn_by`), the first row a file row lacks. NOT presented at
-    /// 62.0.3, for want of a v62 read: takedown notices (none in force),
-    /// retention (nothing lapsed), the trust set, the required set, the
-    /// stranger set, and consent grants (`Sending::NotReplicated`).
+    /// `withdrawn_by`), the takedowns (v63.9.0; a windowed one is settled once it was
+    /// carried out here), the first row a file row lacks. NOT presented at
+    /// 62.0.3, for want of a v62 read: retention (nothing lapsed), the trust set, the
+    /// required set, the stranger set, and consent grants (`Sending::NotReplicated`).
     fn readings<T>(&self, me: &Key, f: impl FnOnce(&Readings<'_, PRow>) -> T) -> T {
         let roster = |r: &Id| self.rooms.get(r).cloned().unwrap_or_default();
         let voice = |k: &Key| self.voices.get(k).cloned().flatten();
@@ -1836,7 +1952,9 @@ impl BlobRows {
         };
         let history = |_: &Id| None;
         let at_head = |r: &Id, _: &Id| -> Result<BTreeSet<Key>, Wait<Id>> {
-            Ok(self.rooms.get(r).cloned().unwrap_or_default())
+            let mut may_name = self.rooms.get(r).cloned().unwrap_or_default();
+            may_name.extend(self.names.get(r).cloned().unwrap_or_default());
+            Ok(may_name)
         };
         let joins = Joins {
             history: &history,
@@ -1844,8 +1962,19 @@ impl BlobRows {
         };
         let owner_of = |k: &Key| self.owners.get(k).cloned().flatten();
         let withdrawn = |i: &Id| self.withdrawn.get(i).cloned().unwrap_or(Ok(None));
-        let taken_down = |_: &Id| Vec::new();
-        let settled = |_: &Id| -> Result<bool, Wait<Id>> { Ok(true) };
+        let taken_down = |i: &Id| -> Vec<Id> {
+            self.taken_down
+                .get(i)
+                .map(|a| a.keys().copied().collect())
+                .unwrap_or_default()
+        };
+        let settled = |n: &Id| -> Result<bool, Wait<Id>> {
+            Ok(self
+                .taken_down
+                .values()
+                .filter_map(|a| a.get(n))
+                .all(|s| *s))
+        };
         let lapsed = |_: &Id| false;
         let lacks = |r: &PRow| self.lacks.get(&r.id).map(|x| Wait(*x));
         let trusted = |_: &Key| false;
@@ -2051,7 +2180,7 @@ where
 }
 
 /// v63.8.0 — whether the bytes at `address` also came under a row other than
-/// `row` that `node` keeps (held, and no withdrawal cuts it): the cut of `row`
+/// `row` that this node keeps (held, and not one it [`lets_go`]): the cut of `row`
 /// leaves them to it.
 ///
 /// # Errors
@@ -2060,7 +2189,7 @@ pub(crate) async fn also_anothers<D>(
     dir: &D,
     row: &RowId,
     address: &[u8; 32],
-    node: &str,
+    by: &Cutting<'_>,
 ) -> Result<bool, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
@@ -2068,12 +2197,74 @@ where
     for other in received_under(dir, address).await? {
         if other != *row
             && !dir.edition2_voices(&other).await?.is_empty()
-            && cutting_withdrawal(dir, &other, node).await?.is_none()
+            && !lets_go(dir, &other, by).await?
         {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// v63.9.0 — **the held rows that give the bytes at `sha`**: those they came under,
+/// and the file rows of each stream whose manifest names them. Of bytes with no
+/// record and no stream, every row that states the digest.
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub(crate) async fn rows_at<D>(dir: &D, sha: &[u8; 32]) -> Result<Vec<PRow>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut ids: BTreeSet<RowId> = received_under(dir, sha).await?.into_iter().collect();
+    for s in dir.dag_streams_naming(sha).await?.unwrap_or_default() {
+        ids.extend(rows::rows_at_address(dir, FILE_FAMILY, &s).await?);
+    }
+    if ids.is_empty() {
+        ids.extend(rows::rows_at_address(dir, FILE_FAMILY, &rows::digest_address(sha)).await?);
+        ids.extend(manifest_rows_naming(dir, sha).await?);
+        ids.extend(match dir.first_row_stating(sha).await {
+            Ok(r) => r,
+            Err(crate::federation::Error::Unsupported { .. }) => None,
+            Err(e) => return Err(e.into()),
+        });
+    }
+    let mut out = Vec::new();
+    for id in ids {
+        if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            out.push(*r);
+        }
+    }
+    Ok(out)
+}
+
+/// v63.9.0 (CC 4.5.3) — **the held rows for which this node goes on keeping the
+/// bytes at `sha`** once the cut `by` is made: those they came under ([`rows_at`]),
+/// and the file rows that address them, less the ones it [`lets_go`].
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub(crate) async fn keepers_of<D>(
+    dir: &D,
+    sha: &[u8; 32],
+    by: &Cutting<'_>,
+) -> Result<Vec<RowId>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut ids: BTreeSet<RowId> = rows_at(dir, sha).await?.iter().map(|r| r.id).collect();
+    for id in rows::rows_at_address(dir, FILE_FAMILY, &rows::digest_address(sha)).await? {
+        let states = file_row_of(dir, &id).await?;
+        if states.is_some_and(|f| f.address == FileAddress::Digest(*sha)) {
+            ids.insert(id);
+        }
+    }
+    let mut out = Vec::new();
+    for id in ids {
+        if !lets_go(dir, &id, by).await? {
+            out.push(id);
+        }
+    }
+    Ok(out)
 }
 
 /// v63.5.0 (CC 3.1.5, "Who erases a trace") — **drop the bodies of an agent's
@@ -2277,7 +2468,10 @@ pub(crate) async fn may_offer_named<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let g = gather(dir, sha256, &[me, peer], named).await?;
+    let nobody = Key::new();
+    let peer = party(dir, peer, &nobody).await?;
+    let mut g = gather(dir, sha256, &[me, peer], named).await?;
+    with_takedowns(dir, &mut g, sha256).await?;
     let holding = holding_keys(dir, me, &g.files).await?;
     let files: Vec<&PRow> = g.files.iter().collect();
     let custody: Vec<&PCustody> = g.custody.iter().collect();
@@ -2362,7 +2556,8 @@ pub(crate) async fn may_receive_named<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let g = gather(dir, sha256, &[me, from], named).await?;
+    let mut g = gather(dir, sha256, &[me, from], named).await?;
+    with_takedowns(dir, &mut g, sha256).await?;
     let holding = holding_keys(dir, from, &g.files).await?;
     let files: Vec<&PRow> = g.files.iter().collect();
     let custody: Vec<&PCustody> = g.custody.iter().collect();

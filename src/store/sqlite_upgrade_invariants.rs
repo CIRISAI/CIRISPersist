@@ -76,6 +76,7 @@ async fn old_store(path: &Path, rows: i64) {
     .expect("copies");
     c.execute_batch(
         "UPDATE ceg_statements SET address = NULL; \
+         DROP INDEX federation_dag_chunks_by_stream; \
          DROP TABLE local_agent_records; DROP TABLE local_agent_record_views; \
          DROP TABLE local_agent_record_origins; DROP TABLE local_agent_record_feed; \
          DROP INDEX ceg_statements_typ; DROP TABLE local_voice_proofs; DROP TABLE ceg_room_rows; \
@@ -86,7 +87,7 @@ async fn old_store(path: &Path, rows: i64) {
     assert_eq!(
         one(&c, VERSION),
         315,
-        "a migration after V319 undoes itself here"
+        "a migration after V320 undoes itself here"
     );
 }
 
@@ -136,7 +137,7 @@ async fn body() {
     eprintln!("the open took {:?} for {rows} rows", t.elapsed());
     drop(b);
     let c = Connection::open(&path).expect("open");
-    assert!(one(&c, VERSION) >= 319);
+    assert!(one(&c, VERSION) >= 320);
     assert_eq!(
         one(&c, NO_ADDRESS),
         0,
