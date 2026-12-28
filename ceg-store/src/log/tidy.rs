@@ -779,7 +779,8 @@ impl<F: Files> Log<F> {
         Ok(places)
     }
 
-    /// How much of the own facts is needed. This reads all of them.
+    /// How much of the own facts is needed. This reads all of them. `Error::Damaged`: a segment is gone, and so there
+    /// is no answer; see [`Log::tidy_facts`].
     pub fn usage_facts(&self) -> Result<Usage> {
         let mut u = Usage::default();
         for n in self.own.first..=self.own.last {
@@ -808,6 +809,13 @@ impl<F: Files> Log<F> {
     ///
     /// A damaged record stops this with `Error::Damaged`, for it may have been a fact that is needed. With
     /// `give_up_damaged` it is deleted with its segment.
+    ///
+    /// **A segment that is gone stops this for good**, also with `give_up_damaged`: `Error::Damaged` with its name and
+    /// `at` 0, each time, once nothing before it is needed. [`Log::usage_facts`] gives the same error wherever it is. All
+    /// else goes on: facts are read and changed, and a value that is replaced or deleted is in no file. But the log of
+    /// facts only grows from then on, and the keys of deleted facts stay in it. So a host that gets this error twice
+    /// for one name asks no more, and says that this store cannot be made smaller. The one way out today is a
+    /// new store in another folder, into which it puts what can still be read of this one.
     pub fn tidy_facts(&mut self, safe: Position, current: Current, give_up_damaged: bool) -> Result<Option<Commit>> {
         self.ready()?;
         let mut first = self.own.first;

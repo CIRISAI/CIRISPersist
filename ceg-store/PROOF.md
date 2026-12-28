@@ -19,7 +19,7 @@ beside it, for an operation with little to lose has few.
 | 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, for a log without damage, and but for proofs, which are in the index alone. Where a statement is damaged a kept index still lists it under its keys, and one made again cannot (from part D) | `proof_index` | short: clean |
 | 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms | `proof_million` | below |
-| 6. Under 1 MB in a binary built for size | yes by both readings: 67 KB under 1,000,000 bytes, the stricter one, and 115 KB under 1,048,576 (1 MiB), which is what the test asks | `proof_size`, which also fails when `with.rs` does not call a function of the store | 932,856 bytes on 3ece190f (measured by the lead) |
+| 6. Under 1 MB in a binary built for size | yes by both readings: 64 KB under 1,000,000 bytes, the stricter one, and 113 KB under 1,048,576 (1 MiB), which is what the test asks | `proof_size`, which also fails when `with.rs` does not call a function of the store | 935,336 bytes on 87792a99 |
 
 ### Box 1: each kind by itself
 
@@ -236,8 +236,9 @@ hurt above every fact and piece that was there is there, or reads as damaged, or
   there; the open says how many bytes it cut off. With the index kept: none.
 - a note found lost, with the power gone in that same open, is not told. Read, not tested (B17).
 
-It is also true where nothing is missing, as its description says: after a hurt to a record or a note whose loss could have
-hidden something. Disks that were only cut never say it: asked at every one that keeps syncs.
+It is false while a kept index still names the keys of a lost segment, for those facts read as damaged, one by one; and true
+once that index is made again, when the facts are begun anew, and when the note of how far they go is lost, also if nothing
+is missing. Never for a power cut's torn end: asked at every disk that keeps syncs.
 
 **Thousands of facts in one call** (4,000, half of them replaced) are there after a cut all or none, and no replaced value is
 in a file (`proof_rest::a_change_of_thousands_of_facts_is_whole_after_a_cut`).
@@ -271,9 +272,11 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
 - **What the store does not tell of**, by part B's own list: whole commits or files gone at the end of the log when the
   index is gone too or lags behind; both logs and the index gone, which looks like a new store; loss before the place that
   an index covers, until it is read; a piece whose file is gone, until it is read; one of a header's two copies damaged.
-- **How long a change waits for readers is a time, not an order.** A change that waits is let in within a time that the thread
-  tests bound (5 s, far above what is seen); how many reads pass it meanwhile is not promised: on the Intel Mac 71 did once.
-  Before the repair of the locks (D3) a put waited 0.43 to 0.71 s there and a tidying 1.8 s beside four readers.
+- **What is promised where readers and a change meet**, in part D's words: once a change has its turn each reader goes first
+  once at most; before that nothing is bounded by design, neither in reads nor in time. The thread tests ask that no change
+  waits 5 s and that 80 changes together do not take 20 s; the second fails with the gate taken out, the first alone does
+  not. On the Intel Mac 71 reads once passed one waiting change.
+- **`Files::names`**, which lists a folder, is there and nothing in the store calls it yet (from part A).
 - **Half of the index's file is free pages** (573 of 1,142 MB in use at 1,000,000 entries, from part C). redb's
   `compact()` was not tried.
 

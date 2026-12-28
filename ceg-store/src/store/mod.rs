@@ -148,8 +148,9 @@ pub struct Settings {
     /// opens the index goes by it only if it does so with [`Settings::open_index`], as [`Store::open_folder`] does.
     ///
     /// It changes no answer and nothing that is safe. With a small one more pages are read from the index's file again
-    /// for each question and each change, and a change may write pages before the flush: a host gives up speed, most of
-    /// it where the system does not have the file in memory either.
+    /// for each question and each change, and a change may write pages before the flush. With 100,000 rows and 64 KB instead of
+    /// the 8 MB that are taken by itself, looking up a statement takes about 8 reads of the file instead of 2, and a put of one
+    /// row writes about 280 KB instead of 57. More sizes are in the words of `RedbIndex::open_with_cache`.
     pub index_cache: Option<usize>,
     /// The mistake a test plants.
     #[cfg(feature = "mistakes")]
@@ -536,20 +537,19 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     }
 }
 
-/// Open the log. If the facts are to be begun anew, that they are lost is written down first: afterwards nothing says it.
+/// Open the log. What it found lost in the facts and is about to write over is written down first: afterwards nothing
+/// says it.
 fn open_log<F: Files>(
     files: &Arc<F>,
     settings: log::Settings,
     covers: (Position, Position),
 ) -> Result<(Log<F>, log::Opening)> {
-    if settings.begin_lost_anew {
-        match Log::open(files.clone(), log::Settings { begin_lost_anew: false, ..settings }, covers) {
-            Err(Error::Damaged { file, .. }) if file.starts_with("own-") => lost::say(&**files, lost::LOST)?,
-            Err(Error::Damaged { .. }) => {}
-            opened => return opened,
+    Log::open_saying(files.clone(), settings, covers, &mut |damage| {
+        for d in damage.iter().filter(|d| lost::is_of_facts(d)) {
+            lost::say(&**files, lost::what_to_say(d))?;
         }
-    }
-    Log::open(files.clone(), settings, covers)
+        Ok(())
+    })
 }
 
 /// On a disk that does not keep syncs: delete an index the store was not closed with, before anybody reads it.

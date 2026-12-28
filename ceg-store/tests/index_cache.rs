@@ -218,6 +218,69 @@ mod in_a_process_of_its_own {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// What the index alone writes for a put of one row, how much of it at the flush, and for what.
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_a_put_writes_to_the_index() {
+        let rows = env("ROWS", 100_000);
+        type Change = fn(&mut Reading);
+        let readings: [(&str, Change); 5] = [
+            ("all", |_| ()),
+            ("without the names", |r| r.names.clear()),
+            ("without the four keys", |r| r.keys.clear()),
+            ("without the key by row", |r| r.by_row.clear()),
+            ("with nothing read of it", |r| *r = Reading::default()),
+        ];
+        let sizes = [(8 << 20, 1), (8 << 20, 64), (8 << 20, 1024), (32 << 20, 1024), (64 << 10, 64)];
+        let runs = sizes.iter().map(|&(cache, every)| (cache, every, 0));
+        for (cache, every, change) in runs.chain((1..5).map(|c| (8 << 20, 64, c))) {
+            let files = StdFiles::new("put");
+            let mut index = RedbIndex::open_with_cache(files.clone(), 1 << 30).unwrap();
+            let commit = |from: u64, many: u64, change: Change| Commit {
+                entries: (from..from + many)
+                    .map(|n| {
+                        let mut reading = Measured.read(&n.to_be_bytes());
+                        change(&mut reading);
+                        let at = At { segment: 1, offset: n as u32, len: 100 };
+                        Entry { number: n + 1, statement: id(2 * n + 1), row: id(2 * n), first_held: n, at, reading }
+                    })
+                    .collect(),
+                covers: Position { segment: 1, offset: (from + many) as u32 },
+                ..Commit::default()
+            };
+            for n in (0..rows).step_by(100) {
+                index.add(&commit(n, 100, readings[0].1)).unwrap();
+                if n % 6400 == 0 {
+                    index.flush().unwrap();
+                }
+            }
+            index.flush().unwrap();
+            drop(index);
+            let mut index = RedbIndex::open_with_cache(files.clone(), cache).unwrap();
+            let (puts, mut in_add, mut in_flush) = (every.max(64) * 4, 0, 0);
+            for n in 0..puts {
+                let before = files.io()[1];
+                index.add(&commit(rows + n, 1, readings[change].1)).unwrap();
+                let added = files.io()[1];
+                if (n + 1) % every == 0 {
+                    index.flush().unwrap();
+                }
+                in_add += added - before;
+                in_flush += files.io()[1] - added;
+            }
+            let kb = |b: u64| b as f64 / 1024.0 / puts as f64;
+            println!(
+                "cache {} KB, a flush every {every} puts, {}: {:.1} KB for a put, {:.1} of them at the flush",
+                cache >> 10,
+                readings[change].0,
+                kb(in_add + in_flush),
+                kb(in_flush)
+            );
+            drop(index);
+            std::fs::remove_dir_all(&files.dir).unwrap();
+        }
+    }
+
     const PUTS: u64 = 1000;
 
     #[test]

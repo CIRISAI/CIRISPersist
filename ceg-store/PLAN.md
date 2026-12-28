@@ -1604,6 +1604,15 @@ nothing ends the state in step 2. Decided again:
    of records of a steward's purge; a person's word "keep" or "delete"; the stub of a dropped row; and
    **"this halt was judged"** (lost, the same invocation put again counts as fresh, and can latch the
    halt again and begin its fuse anew). The fold records are few: 48 written in 275 tests.
+   *Corrected on the tag by "keys and fold" (read on `v63.8.0`, not run):* "this halt was judged" cannot
+   be made again, but since `v63.8.0` little hangs on it, because the latch itself says which halts there
+   were; it is asked only for a halt that the latch does not have and whose signer has no seat any more.
+   A new line takes its place: **the latch: partly.** The held halts are applied again, but how much of
+   each fuse has run and which halts have lapsed is lost; a lapsed halt stands again until its fuse has
+   run once more. That errs towards the halt. **So the latch and the fold records are the first for a
+   second copy.** And for the repair: a damaged latch stops every row of its accord, and a damaged fold
+   record of a genesis bundle stops the reading of the genesis; neither is mended by the door that would
+   write it, because that door reads first.
 
 ### "keys and fold" is written; `Store::check` and a lock test merged
 
@@ -1947,6 +1956,78 @@ of its row for ever, and a damaged newest place in the order of takedowns would 
 takedown. A panic planted between the two calls of both drops: the same call from another task finishes
 the drop. Open with part S: nobody outside one file can read whether the store is in the state "records
 lost", or its count; a host must be able to ask.
+
+### Evening: what the parts found by testing the two rules, and what was decided (2026-12-28, 22:10 UTC)
+
+**The two rules of the backend found five faults in the parts' own code before any node met them:**
+- "erase": a damaged stub would have stopped the drop of its row for ever; a damaged newest place in the
+  order of takedowns would have stopped every new takedown.
+- "rows": a panic between the commit and the move of the generation left every kept answer valid; the
+  generation now moves when a guard is dropped. And one damaged receipt refused the whole store at open.
+- "keys and fold": two damaged facts are not mended by the door that would write them (above).
+
+**Decided:**
+- **A statement whose merged receipts are damaged is served** with the receipts it came with, at its first
+  place, with a warning ("rows"). It is the one named exception to "damaged is never none", for serving:
+  an error for that key would fail every page of the feed for ever though the signed statement is whole,
+  and the same receipts from a peer mend it. Conditions: "rows" says exactly what is lost with that fact
+  and lists every read that decides by it (a read where fewer voices would let something stand that had
+  been ended must be an error); and the host can count such statements.
+- **`has_blob` keeps one meaning** ("blobs"). Where it finds no row, and a tombstone names the blob or a
+  delete of it was cut, it takes the lock, looks again, removes whatever file has that name and says a
+  true "no". It is the one read that takes the lock. The lead's first idea (free the file where the
+  takedown's record is written) was wrong: that moment is before the 72 hours, when the purge may still
+  be reversed. The price, accepted: in the state "records lost" the file goes at the first question, also
+  inside the window; bytes that a takedown names and no record reaches cannot be kept right by this
+  store, and of the two mistakes keeping them is the worse.
+- **One difference from SQLite stays by decision** ("rows"): if the newest statement is dropped and the
+  clock stands still, SQLite gives its time a second time, so that a peer that has paged past would miss
+  the new statement. The new store does not copy that; the side-by-side test allows exactly this one by
+  name and counts it. The place in the feed is mended (47a3632e); "rows" ran SQLite first and found that
+  in a mixed write the order of the feed differed too.
+- **The engine's own retention** calls four prunes. Announced peers and transport destinations are
+  written ("keys and fold"). Traces and the audit's entries get NO storage on the new backend, since step
+  5 takes those tables out: a prune answers "0 removed", an insert says by name that this store keeps
+  none; first "keys and fold" looks whether a door that step 2 serves writes an audit entry on its way.
+- **A tidying may give up a segment of facts that is gone** (part B builds it; 208 bytes), with a power
+  cut at every operation and the order with part D's file `facts-indexed` shown by a test. Without it the
+  facts' log of such a store only grows and keeps the keys of deleted facts for ever.
+- The mirror is no longer kept up; the backend itself and the side-by-side test are the comparison.
+- The host can ask: `Engine::records_lost() -> Option<u64>` (part S).
+
+**Part S: 1,023 of 1,090** at af1dd054; the run with everything newer is on. Of the 25 tests that open
+two engines on one folder, 2 mean two processes, 13 say "opened again" or "a restart" while the first
+engine still lives (so on the new store nothing is opened), and 11 put two nodes on one store to save a
+second. `key_walk_needed` passes as it is written, in 16 minutes.
+
+**For step 4, what a put writes** (part C, 100,000 rows of 4.5 KB, 8 MB of cache): of 57 KB written for
+each put, **49 KB are the index** and 8 KB the log. A page is 4 KB and is written whole, and no page is
+written in place, so a changed page goes to a new place with the pages above it. A put of the test's row
+adds about 11 entries in 7 tables. Flushed after every put it is 184 KB; every 64 puts (today) 49 KB;
+every 1,024 puts 36 KB, or 23 KB with 32 MB of cache. Without the four keys of a row 33 KB; with nothing
+read of a row at all 16 KB, which is the floor. In order of effect on a phone: do not flush after each
+put; keep the cache at 1 MB or more; a higher `flush_every` only with a cache that can hold the changed
+pages; fewer keys for a row, which is the rule's choice. The number of keys and names is the test's, not
+that of real rows.
+
+**The side-by-side test:** the control (SQLite on both sides) ended at 118,000 steps in 112 worlds with
+no difference. A long run can now go on after a stop. Against the new store with nothing left out the
+first difference was the place in the feed again (seed 1 step 51, seed 2 step 8), now mended by "rows".
+
+**Merged and checked by the lead on Linux** (parts B, C, G, E and D's newest together): **359 tests passed,
+0 failed, 20 ignored**; the library with `mistakes` 26 passed; the planted mistakes found; clippy; the
+macOS target; fmt; docs. **Box 6: 945,464 bytes, 103,112 left.** In it: **the store's two opens use the
+log's telling** (part D), so a loss of facts is written down before the log mends what says it, which
+closes B17's gap; two tests in a real folder for a log begun anew and for files without a record (part
+B, for the fork's Windows); the size check reads what is behind a feature (part E), and the size program
+opens the index by the store's setting, so the lead's exception by name is out again.
+
+**The fork, 731774b2** (the fork session's run): **Windows green, 337 passed.** The test that was red there
+on 78c16078 passed with 616 rounds of reads. A deleted file that is still open leaves the folder's list
+at once on that Windows (Server 2025). **Neither Mac got a runner this time**, the Intel one too.
+
+**The tool** (part G) ends with one sentence for a log written by a newer program, lists the files of
+bytes that no record names, and will say when the store itself has written down that facts were lost.
 
 ## The way to a tag
 

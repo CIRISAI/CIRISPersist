@@ -99,6 +99,18 @@ pub fn list(view: &View, ask: &Ask, out: &mut dyn Write) -> Result<i32, Stop> {
                     None => writeln!(out, "       damaged        {}", hex(&key))?,
                 }
             }
+            let unrecorded = view.unrecorded(&facts)?;
+            if !unrecorded.is_empty() {
+                writeln!(out, "files of bytes that no record names: {}", unrecorded.len())?;
+                for (hash, n) in unrecorded {
+                    writeln!(out, "  {n:>12} bytes  {}", hex(&hash))?;
+                }
+                writeln!(
+                    out,
+                    "note: such a file may be whole, half written, or one that had to go. Its bytes tell only"
+                )?;
+                writeln!(out, "  whether it is whole, by their hash. Nothing here says whether it may be used")?;
+            }
         }
     }
     Ok(0)
