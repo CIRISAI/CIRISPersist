@@ -15,8 +15,8 @@ killed() { # put rows until it is killed, somewhere in the first two seconds of 
     sleep "$((RANDOM % 2)).$((RANDOM % 9))1"
     kill -9 $writer; wait $writer 2> /dev/null
 }
-# whatever was left is settled first
-one close "not counted"
+# whatever was left is settled first, and what the first open after the fill does is seen
+one close "not counted: the first open"
 for n in 1 2 3 4 5; do drop; one close "$how, closed, cache dropped"; done
 for n in 1 2 3 4 5; do one close "$how, closed, cache kept"; done
 # dies without a close; what it leaves is found by the next
