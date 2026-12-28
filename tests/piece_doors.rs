@@ -26,7 +26,6 @@ use ciris_persist::federation::blobs::{ChunkManifest, ChunkRef, CHUNK_MANIFEST_V
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::types::cohort_scope::CryptoTier;
 use ciris_persist::federation::{BlobRange, BlobStorage as _};
-use ciris_persist::store::SqliteBackend;
 use ciris_persist::Engine;
 use erase_scene::*;
 use sha2::Digest as _;
@@ -207,31 +206,58 @@ fn stream(n: u8) -> String {
     format!("file-{}", hex::encode([n; 32]))
 }
 
-#[allow(irrefutable_let_patterns)]
-fn store(e: &Engine) -> &SqliteBackend {
-    let BackendDispatch::Sqlite(b) = e.backend() else {
-        panic!("SQLite")
+/// `$x` with `$b` the backend of the engine `$e`, on SQLite or on the CEG store.
+macro_rules! on_store {
+    ($e:expr, $b:ident => $x:expr) => {
+        match $e.backend() {
+            BackendDispatch::Sqlite(b) => {
+                let $b = b.as_ref();
+                $x
+            }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                let $b = b.as_ref();
+                $x
+            }
+            #[allow(unreachable_patterns)]
+            _ => panic!("neither SQLite nor the CEG store"),
+        }
     };
-    b
 }
 
-/// How many rows each table has that a byte door writes.
-async fn counts(e: &Engine) -> Vec<i64> {
-    store(e)
-        .read(|c| {
-            [
-                "federation_blobs",
-                "federation_streams",
-                "federation_stream_chunks",
-                "federation_stream_epoch_counts",
-                "local_blob_received",
-            ]
-            .iter()
-            .map(|t| c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0)))
-            .collect::<Result<Vec<i64>, _>>()
-        })
-        .await
-        .expect("count")
+/// How much a store keeps for bytes. On SQLite: how many rows each table has that a byte door writes. On the CEG store the
+/// same question is: how many pieces there are, and how many facts in each space that is about bytes. What it is to show
+/// is that a door leaves nothing, or as much as the old way does; the numbers mean nothing by themselves.
+async fn counts(e: &Engine) -> String {
+    match e.backend() {
+        BackendDispatch::Sqlite(b) => {
+            let rows = b.read(|c| {
+                [
+                    "federation_blobs",
+                    "federation_streams",
+                    "federation_stream_chunks",
+                    "federation_stream_epoch_counts",
+                    "local_blob_received",
+                ]
+                .iter()
+                .map(|t| c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0)))
+                .collect::<Result<Vec<i64>, _>>()
+            });
+            format!("{:?}", rows.await.expect("count"))
+        }
+        #[cfg(feature = "ceg-under-test")]
+        BackendDispatch::Ceg(b) => {
+            let mut held = b.for_tests().counts().await.expect("count");
+            held.facts.retain(|space, _| {
+                ["BLOB", "DAG_", "STREAM", "ROOT_CHILD", "CHILD_ROOT"]
+                    .iter()
+                    .any(|of_bytes| space.starts_with(of_bytes))
+            });
+            format!("{} pieces, {:?}", held.pieces, held.facts)
+        }
+        #[allow(unreachable_patterns)]
+        _ => panic!("neither SQLite nor the CEG store"),
+    }
 }
 
 async fn begin(e: &Engine, row: &RowId, blob: &[u8]) -> BlobReceiver {
@@ -270,7 +296,7 @@ async fn refused(e: &Engine, row: &RowId, id: &[u8; 32], len: usize) -> NotKept 
 /// How a caller keeps a whole blob without these doors.
 async fn old_way(e: &Engine, row: &RowId, bytes: &[u8]) -> Result<Received, ChunkError> {
     let id = sha(bytes);
-    let Some(f) = blobs::file_row_of(store(e), row).await? else {
+    let Some(f) = on_store!(e, b => blobs::file_row_of(b, row).await)? else {
         return Ok(Received::NotKept(NotKept::NoFileRow));
     };
     if let blobs::FileAddress::Digest(_) = f.address {
@@ -542,7 +568,7 @@ async fn begin_refuses_alike(dsn: String) {
     // Over the cap: the store's error, word for word.
     for (row, blob) in [(row, &blob[..]), (&small.row, &bytes[..30_000])] {
         let (id, n) = (sha(blob), blob.len());
-        store(e).set_inline_bytes_cap(n - 1);
+        on_store!(e, b => b.set_inline_bytes_cap(n - 1));
         let early = e.begin_blob(row, &id, n as u64).await.unwrap_err();
         let whole = old_way(e, row, blob).await.unwrap_err();
         assert!(early.to_string().contains("exceeds deployment cap"));
@@ -553,18 +579,18 @@ async fn begin_refuses_alike(dsn: String) {
             "{early} / {whole}"
         );
         // At the cap it is taken.
-        store(e).set_inline_bytes_cap(n);
+        on_store!(e, b => b.set_inline_bytes_cap(n));
         let mut r = begin(e, row, blob).await;
         send(&mut r, &[blob.to_vec()]).await;
         assert!(r.finish().await.unwrap().held());
         // Held, and the cap lowered: here, whatever the cap.
-        store(e).set_inline_bytes_cap(n - 1);
+        on_store!(e, b => b.set_inline_bytes_cap(n - 1));
         let got = here(e, row, blob).await;
         assert!(got.held());
         assert_eq!(got, old_way(e, row, blob).await.unwrap());
         // Another length than the blob that is here.
         assert_eq!(refused(e, row, &id, n - 1).await, NotKept::OtherLength);
-        store(e).set_inline_bytes_cap(1024 * 1024);
+        on_store!(e, b => b.set_inline_bytes_cap(1024 * 1024));
     }
 
     // Withdrawn: the manifest is cut with it, and the old way would wait for
@@ -821,7 +847,9 @@ async fn ranges(dsn: String) {
     e.put_file_bytes(&small.row, &bytes).await.unwrap();
     ids.push(sha(&bytes));
     for id in &ids {
-        let whole = blobs::get(store(e), id).await.unwrap().expect("held");
+        let whole = on_store!(e, b => blobs::get(b, id).await)
+            .unwrap()
+            .expect("held");
         let n = whole.len() as u64;
         let mut asks = vec![
             (0, n),
@@ -849,7 +877,10 @@ async fn ranges(dsn: String) {
     }
     // Withdrawn and cut: neither has it.
     sc.withdraw(&clear.file).await;
-    assert_eq!(blobs::get(store(e), &ids[0]).await.unwrap(), None);
+    assert_eq!(
+        on_store!(e, b => blobs::get(b, &ids[0]).await).unwrap(),
+        None
+    );
     for (from, len) in [(0, 9), (0, 0), (u64::MAX, 1)] {
         assert_eq!(e.blob_range(&ids[0], from, len).await.unwrap(), None);
     }
@@ -872,14 +903,17 @@ async fn a_clear_manifest(dsn: String) {
     }
     let m = &one.plan.manifest;
     let nothing = || async {
-        assert_eq!(blobs::get(store(e), &sha(m)).await.unwrap(), None);
+        assert_eq!(
+            on_store!(e, b => blobs::get(b, &sha(m)).await).unwrap(),
+            None
+        );
         for (from, len) in [(0, 10), (0, 0), (u64::MAX, 1)] {
             assert_eq!(e.blob_range(&sha(m), from, len).await.unwrap(), None);
         }
     };
     nothing().await;
     assert_eq!(
-        store(e).get_blob_range(&sha(m), 0, 9).await.unwrap(),
+        on_store!(e, b => b.get_blob_range(&sha(m), 0, 9).await).unwrap(),
         Some(BlobRange::Inline(bytes[..10].to_vec())),
         "what this test is about"
     );
@@ -899,11 +933,10 @@ async fn a_clear_manifest(dsn: String) {
 async fn small_doors(dsn: String) {
     let sc = scene(&dsn).await;
     let e = &sc.node.engine;
-    let b = store(e);
     for cap in [1024 * 1024, 77_777] {
-        b.set_inline_bytes_cap(cap);
+        on_store!(e, b => b.set_inline_bytes_cap(cap));
         assert_eq!(e.inline_bytes_cap(), cap);
-        assert_eq!(b.inline_bytes_cap(), cap);
+        assert_eq!(on_store!(e, b => b.inline_bytes_cap()), cap);
     }
     let bytes = Rng(12).bytes(50_000);
     let c = sc.chunked(1, &bytes, 20_000, true).await;
@@ -922,14 +955,14 @@ async fn small_doors(dsn: String) {
         [9; 32],
     ];
     let has = e.has_blobs(&ids).await.unwrap();
-    assert_eq!(has, blobs::has(b, &ids).await.unwrap());
+    assert_eq!(has, on_store!(e, b => blobs::has(b, &ids).await).unwrap());
     assert_eq!(has, [false, true, true, true, false, false]);
     assert!(e.has_blobs(&[]).await.unwrap().is_empty());
     let mut some = 0;
     for id in &ids {
         let got = e.blob(id).await.unwrap();
         some += usize::from(got.is_some());
-        assert_eq!(got, blobs::get(b, id).await.unwrap());
+        assert_eq!(got, on_store!(e, b => blobs::get(b, id).await).unwrap());
     }
     assert_eq!(some, 2);
 
@@ -951,7 +984,7 @@ async fn small_doors(dsn: String) {
             let nn = n.local_derived_key_id().await.unwrap();
             let mm = m.local_derived_key_id().await.unwrap();
             let door = with_device_keys(keys.clone(), n.cut_withdrawn_file_blob(row, &nn)).await;
-            let func = with_device_keys(keys, blobs::cut_if_withdrawn(store(m), row, &mm)).await;
+            let func = on_store!(m, b => with_device_keys(keys, blobs::cut_if_withdrawn(b, row, &mm)).await);
             assert_eq!(format!("{door:?}"), format!("{func:?}"));
             let id = [sha(&Rng(12).bytes(50_000))];
             let held = n.has_blobs(&id).await.unwrap();
@@ -969,7 +1002,7 @@ async fn small_doors(dsn: String) {
         m.engine.local_derived_key_id().await.unwrap(),
     );
     let door = n.engine.cut_withdrawn_file_blob(&small.row, &nn).await;
-    let func = blobs::cut_if_withdrawn(store(&m.engine), &small.row, &mm).await;
+    let func = on_store!(m.engine, b => blobs::cut_if_withdrawn(b, &small.row, &mm).await);
     assert_eq!(format!("{door:?}"), format!("{func:?}"));
     assert_ne!(door.ok(), Some(true), "in no scope nothing is cut");
     let untold = both(None).await;

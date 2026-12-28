@@ -417,10 +417,10 @@ def write_mirror(copy: Path, stay: list[str]) -> int:
         ("        crate::host::rt::dispatch_blocking(move || { Self::open_now(&folder, Durability::Synced, None) })\n"
          "            .await",
          '        let file = folder.to_string_lossy().trim_end_matches(".ceg").to_owned();\n'
-         "        let mut it = Self::open_in_memory().await?;\n"
-         "        it.mirror = Arc::new(crate::store::SqliteBackend::open(file).await?);\n"
-         "        crate::store::Backend::run_migrations(&*it.mirror).await?;\n"
-         "        Ok(it)"),
+         # the folder is opened too, for its lock: two engines on one address are refused here as on the real backend
+         "        let mirror = Arc::new(crate::store::SqliteBackend::open(file).await?);\n"
+         "        crate::store::Backend::run_migrations(&*mirror).await?;\n"
+         "        crate::host::rt::dispatch_blocking(move || Self::open_now(&folder, Durability::Synced, None, mirror)).await"),
         ("        crate::host::rt::dispatch_blocking(|| {\n            let folder = TemporaryFolder::new();",
          "        let mirror = Arc::new(crate::store::SqliteBackend::open_in_memory().await?);\n"
          "        crate::store::Backend::run_migrations(&*mirror).await?;\n"

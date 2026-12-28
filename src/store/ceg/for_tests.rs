@@ -153,6 +153,23 @@ impl ForTests<'_> {
             .await
     }
 
+    /// Damage every voice of a held row. How many there were.
+    ///
+    /// # Errors
+    /// As [`ForTests::damage_statement`].
+    pub async fn damage_row(&self, row_id: &[u8; 32]) -> Result<usize, Error> {
+        let row = *row_id;
+        let voices: Result<_, Error> = self
+            .0
+            .store("for_tests", move |store| Ok(store.voices(&row)?))
+            .await;
+        let voices = voices?;
+        for voice in &voices {
+            self.damage_statement(&voice.statement).await?;
+        }
+        Ok(voices.len())
+    }
+
     /// Count what the store holds. It is counted from the index and not from the files.
     ///
     /// # Errors
