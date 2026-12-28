@@ -421,6 +421,8 @@ impl Maker {
     pub fn commit(&mut self) -> Commit {
         let entries = if self.rng.one_in(4) { vec![] } else { self.many(4, Self::entry) };
         let erased = if self.rng.one_in(5) { self.many(2, Self::id) } else { vec![] };
+        // some of the newest too, whose row has others, and numbers that are missing or were never given
+        let erased_voices = if self.rng.one_in(6) { self.many(3, |m| m.rng.to(m.last + 4)) } else { vec![] };
         // numbers that are missing or were never given too, and the place a record has already
         let moved = if self.rng.one_in(6) {
             self.many(4, |m| {
@@ -447,7 +449,15 @@ impl Maker {
         // each commit has a position of its own: it is how a test knows which one an index is at
         self.at += 1;
         let covers = Position { segment: 1 + (self.at >> 8), offset: self.at };
-        Commit { entries, erased, facts, moved, covers, covers_facts: Position { segment: self.at, offset: 9 } }
+        Commit {
+            entries,
+            erased,
+            erased_voices,
+            facts,
+            moved,
+            covers,
+            covers_facts: Position { segment: self.at, offset: 9 },
+        }
     }
 }
 

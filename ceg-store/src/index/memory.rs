@@ -72,7 +72,8 @@ impl Index for MemoryIndex {
                 self.rooms.entry(room).or_default().insert(number);
             }
         }
-        for n in commit.erased.iter().filter_map(|row| self.voices.get(row)).flatten() {
+        let of_rows = commit.erased.iter().filter_map(|row| self.voices.get(row)).flatten();
+        for n in of_rows.chain(&commit.erased_voices) {
             self.rows.entry(*n).and_modify(|held| held.erased = true);
             self.proofs.remove(n);
         }
