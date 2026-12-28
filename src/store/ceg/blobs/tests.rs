@@ -943,7 +943,7 @@ async fn links_without_their_last_part() {
         &ceg,
         spaces::DAG_CHUNK,
         at.clone(),
-        named_chunk(&chunk, STREAMS[0]),
+        link_value(&chunk, STREAMS[0]),
     )
     .await;
     put_fact(&ceg, spaces::DAG_OF_CHUNK, key(&[&chunk, &at]), vec![]).await;

@@ -145,7 +145,7 @@ pub(super) struct Cached {
 }
 
 /// The value of a link: the chunk, then the stream's id.
-pub(super) fn named_chunk(chunk: &Sha, stream: &str) -> Vec<u8> {
+pub(super) fn link_value(chunk: &Sha, stream: &str) -> Vec<u8> {
     [chunk, stream.as_bytes()].concat()
 }
 
