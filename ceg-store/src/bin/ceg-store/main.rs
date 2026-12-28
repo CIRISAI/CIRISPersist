@@ -69,7 +69,8 @@ STORE is the store's folder. Ids and keys are in hex; the key of a fact may be t
 A store that another process holds is refused: stop that process first.
 
 exit status: 0 done, and for check: all is sound
-             1 check: something is damaged. show: not held, or damaged. export: something could not be exported
+             1 check: something is damaged. show: not held, or damaged. export: something could not be exported.
+               list, show, export: one of the two logs is lost whole, and what is left was given
              2 the tool could not look: the store is held, is not there, or cannot be read
 ";
 
@@ -134,6 +135,15 @@ exit status: 0 done, and for check: all is sound
         }
     }
 
+    /// Show what is left of a store. If one of its logs is lost whole that is said, and in the exit status too.
+    fn left(view: &View, show: impl FnOnce(&View) -> Result<i32, Stop>) -> Result<i32, Stop> {
+        for (kind, file) in &view.lost {
+            let log = kind.words();
+            writeln!(io::stderr(), "ceg-store: {log} is lost ({file} cannot be read). This is what is left")?;
+        }
+        Ok(show(view)?.max(i32::from(!view.lost.is_empty())))
+    }
+
     fn command(out: &mut dyn Write) -> Result<i32, Stop> {
         let mut args = std::env::args_os().skip(1);
         let command = args.next().unwrap_or_default();
@@ -153,16 +163,16 @@ exit status: 0 done, and for check: all is sound
         match &*command {
             "list" => {
                 let ask = list::Ask::read(&mut words)?;
-                list::list(&open()?, &ask, out)
+                left(&open()?, |view| list::list(view, &ask, out))
             }
             "show" => {
                 let ask = show::Ask::read(&mut words)?;
-                show::show(&open()?, &ask, out)
+                left(&open()?, |view| show::show(view, &ask, out))
             }
             "export" => {
                 let range = list::Range::read(&mut words)?;
                 words.done()?;
-                export::export(&open()?, range, out)
+                left(&open()?, |view| export::export(view, range, out))
             }
             _ => {
                 words.done()?;

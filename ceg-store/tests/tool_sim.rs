@@ -12,7 +12,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
     thread,
 };
-use store_common::{env, open_as, settings, Run, KINDS};
+use store_common::{env, open_as, settings, Run, Sim, KINDS};
 use tool_common::*;
 
 /// All cores, for each number below `n`.
@@ -47,6 +47,10 @@ fn worked(files: &SimFiles, seed: u64) {
 fn served(disk: &Disk) -> Vec<Line> {
     let (store, opening) = open_as(&SimFiles::from_disk(disk.clone(), false), 1, settings()).unwrap();
     assert!(opening.damage.is_empty());
+    lines(&store)
+}
+
+fn lines(store: &Sim) -> Vec<Line> {
     let all = store.feed(0, usize::MAX).unwrap().into_iter().map(|held| Line {
         number: held.number,
         row: held.row.to_vec(),
@@ -135,6 +139,93 @@ fn a_wrong_bit_is_found() {
     });
     println!("{n} wrong bits, {found:?} found by check");
     assert!(found.into_inner() > n / 2);
+}
+
+/// Hurt a file that is not the index: gone, cut, a sector, its first 4 KB or all of it zeros, or one bit.
+fn hurt(disk: &mut Disk, rng: &mut Rng) -> String {
+    let names: Vec<_> = disk.0.iter().filter(|(n, b)| *n != "index" && !b.is_empty()).map(|(n, _)| n.clone()).collect();
+    let name = names[rng.below(names.len() as u64) as usize].clone();
+    let b = std::sync::Arc::make_mut(disk.0.get_mut(&name).unwrap());
+    let at = rng.below(b.len() as u64) as usize;
+    let len = b.len();
+    let what = ["gone", "cut", "a sector", "4 KB", "zeros", "a bit"][rng.below(6) as usize];
+    match what {
+        "cut" => b.truncate(at),
+        "a sector" => b[at / 512 * 512..len.min(at / 512 * 512 + 512)].fill(0),
+        "4 KB" => b[..len.min(4096)].fill(0),
+        "zeros" => b.fill(0),
+        "a bit" => b[at] ^= 1 << rng.below(8),
+        _ => _ = disk.0.remove(&name),
+    }
+    format!("{name} at {at}: {what}")
+}
+
+/// Disks with one, two or three hurts, with the index and without. Told to go on without what is lost, the store
+/// opens: the tool then exports what the store serves, tells of damage where the store does, and says that a log is lost
+/// where the store refuses to open without that word.
+#[test]
+fn a_hurt_store_is_shown_as_the_store_shows_it() {
+    let mut one_file = settings();
+    (one_file.log.statements, one_file.log.facts) = (1 << 20, 1 << 20);
+    // a small node has one file for each log, so that one hurt can be the whole log's
+    let stores = [settings(), one_file].map(|settings| {
+        let files = SimFiles::new();
+        let mut run = Run::new(&files, 14, settings, None).unwrap();
+        (0..2 * KINDS.len()).for_each(|_| run.step().unwrap());
+        drop(run);
+        (files.disk(), settings)
+    });
+    let n = env("TOOL_HURTS", 400) as usize;
+    let [refused, damaged, only_tool, unopened] = [(); 4].map(|()| AtomicUsize::new(0));
+    each(n, |i| {
+        let mut rng = Rng(i as u64 * 13 + 3);
+        let (mut disk, settings) = stores[i / 2 % 2].clone();
+        let hurts: Vec<_> = (0..1 + rng.below(3)).map(|_| hurt(&mut disk, &mut rng)).collect();
+        if i % 2 == 0 {
+            disk.0.remove("index");
+        }
+        let why = format!("{i}, index {}: {hurts:?}", i % 2 == 1);
+        let mut word = settings;
+        // a log that is begun anew has a salt of its own, as if it was drawn
+        (word.log.begin_lost_anew, word.log.salt) = (true, Some(99));
+        let open = |s| open_as(&SimFiles::from_disk(disk.clone(), false), 1, s);
+        let refuses = open(settings).is_err();
+        let folder = folder(&disk);
+        // nothing is left but pieces, and for the store that is a new one
+        if disk.0.keys().all(|name| name.starts_with("bytes/")) {
+            assert!(!refuses && folder.run("check", &[]).code == 2, "{why}");
+            return;
+        }
+        let (check, export) = (folder.run("check", &[]), folder.run("export", &[]));
+        let Ok((store, opening)) = open(word) else {
+            unopened.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(check.code, 1, "{why}: {check:?}");
+            return;
+        };
+        let lost = export.err.contains(" is lost (");
+        assert_eq!(lost, refuses, "{why}: {export:?}");
+        assert_eq!(check.out.contains("is lost whole"), refuses, "{why}: {check:?}");
+        let expected = lines(&store);
+        let got = read_export(&export.out).unwrap_or_else(|| panic!("{why}: {export:?}"));
+        if i % 2 == 0 {
+            assert!(got.lines == expected, "{why}: {} lines and {}", got.lines.len(), expected.len());
+        } else {
+            // the index may know of a statement whose record cannot be found any more; it has no text
+            let missing: Vec<_> = expected.iter().filter(|l| !got.lines.contains(l)).collect();
+            assert!(!missing.iter().any(|l| matches!(l.state, State::Held(_))), "{why}: {missing:?}");
+            let more: Vec<_> = got.lines.iter().filter(|l| !expected.contains(l)).collect();
+            assert!(more.is_empty(), "{why}: {more:?}");
+        }
+        if !opening.damage.is_empty() {
+            damaged.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(check.code, 1, "{why}: {:?} {check:?}", opening.damage);
+        } else if check.code == 1 {
+            only_tool.fetch_add(1, Ordering::Relaxed);
+        }
+        refused.fetch_add(usize::from(refuses), Ordering::Relaxed);
+    });
+    println!("{n} hurt disks: {refused:?} refused, {damaged:?} damaged by the store's word, {only_tool:?} by the tool's alone, {unopened:?} do not open at all");
+    assert!(refused.into_inner() > n / 20 && damaged.into_inner() > n / 4);
 }
 
 fn sum(block: u64, bytes: &[u8]) -> u32 {
