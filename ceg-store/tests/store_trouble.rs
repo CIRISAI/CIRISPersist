@@ -78,7 +78,6 @@ fn damage_is_missing_until_it_is_put_again() {
 /// The gap that is left, for the lead: an index made again does not know a statement whose text is damaged,
 /// so erasing its row does not reach what is left of that text. The log knows whose it is: its head is sound.
 #[test]
-#[ignore = "needs a change in src/log/walk.rs: a damaged statement must be told of, as a damaged fact is"]
 fn erasing_reaches_a_damaged_statement_the_index_never_saw() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
