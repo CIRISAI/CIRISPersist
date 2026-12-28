@@ -19,7 +19,7 @@ beside it, for an operation with little to lose has few.
 | 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, for a log without damage, and but for proofs, which are in the index alone. Where a statement is damaged a kept index still lists it under its keys, and one made again cannot (from part D) | `proof_index` | short: clean |
 | 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms | `proof_million` | below |
-| 6. Under 1 MB in a binary built for size | yes by both readings: 75 KB under 1,000,000 bytes, the stricter one, and 124 KB under 1,048,576 (1 MiB), which is what the test asks | `proof_size`, which also fails when `with.rs` does not call a function of the store | 924,416 bytes |
+| 6. Under 1 MB in a binary built for size | yes by both readings: 67 KB under 1,000,000 bytes, the stricter one, and 115 KB under 1,048,576 (1 MiB), which is what the test asks | `proof_size`, which also fails when `with.rs` does not call a function of the store | 932,856 bytes on 3ece190f (measured by the lead) |
 
 ### Box 1: each kind by itself
 
@@ -72,6 +72,8 @@ Asked of each disk too (in a plain run of one of sixteen, in a longer one of all
 - **Proofs**, which are in the index alone, may be lost, but never a part of those that were set together; each is that of its
   own statement, an erased one has none, and the list by rules agrees. That a flush keeps them is shown after every
   operation of a small store (`proof_rest::proofs_after_a_cut_are_whole_and_kept_by_a_flush`).
+- **The index says what the rule gives from the log**, entry by entry in every table (`Store::check`), and the same as an
+  index made again from the disk.
 - **An open is the same the second time**, with the index kept and with it gone: the same rows, facts, pieces and lists,
   nothing cut off, the same damage told. On disks that keep syncs nothing was found, nor with one wrong bit (900 bits in
   a plain run). On disks that keep nothing 35 of 11,903 were not so on 1770b2d0, and none
@@ -194,7 +196,8 @@ of 40 segments of statements and 59 of facts, the index kept and gone) 26 were w
 not shown, numbers given twice. Repaired (B8, B13): all 32 are right. The end of the last segment cut off with the index gone
 is told of by nobody, and stays so.
 
-**8. The bytes of a large piece whose note was lost.** Open (B15): see "What is not shown".
+**8. The bytes of a large piece whose note was lost** stayed in their file and could not be removed. Repaired (B15):
+`proof_hurt::a_piece_whose_note_is_lost_can_be_removed`. That the open tells of such bytes is still to come.
 
 ### What one hurt does (`proof_hurt`)
 
@@ -225,6 +228,20 @@ The same holds with the index gone, since B10.
 On 11,903 disks that keep no syncs every store opens on 78c16078, and no later call fails. Before B7 262 did not open and 58
 failed later. After cuts alone on a disk that keeps syncs every store opened, always.
 
+**Facts that are gone, and whether the store says so** (`Opening::facts_lost`, written down for every later open). After each
+hurt above every fact and piece that was there is there, or reads as damaged, or `facts_lost` is true. Two limits:
+
+- the last commits of the last segment, if they are damaged and the index has not seen them, **go without a word**, for they
+  look like a commit that was never confirmed. Tested: 38 of about 1,900 hurts to the facts with the index gone, all of them
+  there; the open says how many bytes it cut off. With the index kept: none.
+- a note found lost, with the power gone in that same open, is not told. Read, not tested (B17).
+
+It is also true where nothing is missing, as its description says: after a hurt to a record or a note whose loss could have
+hidden something. Disks that were only cut never say it: asked at every one that keeps syncs.
+
+**Thousands of facts in one call** (4,000, half of them replaced) are there after a cut all or none, and no replaced value is
+in a file (`proof_rest::a_change_of_thousands_of_facts_is_whole_after_a_cut`).
+
 **After every look at a disk** the store must take a put, a new fact, a fact replaced, a piece, a proof for each statement, an erasure in every
 segment, and open again with all of them there. That is the column "takes no new row".
 
@@ -254,8 +271,9 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
 - **What the store does not tell of**, by part B's own list: whole commits or files gone at the end of the log when the
   index is gone too or lags behind; both logs and the index gone, which looks like a new store; loss before the place that
   an index covers, until it is read; a piece whose file is gone, until it is read; one of a header's two copies damaged.
-- **Readers can keep a writer waiting**, for std's `RwLock` lets a reader in again before a writer that waits (from part C).
-  On the Intel Mac a put waited 0.43 to 0.71 s and a tidying 1.8 s beside four readers. To be repaired (D3).
+- **How long a change waits for readers is a time, not an order.** A change that waits is let in within a time that the thread
+  tests bound (5 s, far above what is seen); how many reads pass it meanwhile is not promised: on the Intel Mac 71 did once.
+  Before the repair of the locks (D3) a put waited 0.43 to 0.71 s there and a tidying 1.8 s beside four readers.
 - **Half of the index's file is free pages** (573 of 1,142 MB in use at 1,000,000 entries, from part C). redb's
   `compact()` was not tried.
 
@@ -264,8 +282,6 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
   **killed** while it starts a child leaves the lock held until the child's own program begins. The next try works. The
   processes that the tests kill start no children, so they do not meet it.
 
-- **The bytes of a large piece whose note is lost with the log of facts** stay in their file, and `remove_piece` says that
-  there is no such piece. Open (B15): `proof_hurt::a_piece_whose_note_is_lost_can_be_removed`, ignored.
 - **One break of the log's code is seen only by a long run**: "garbage in a commit does not make it not whole", by
   `log_twice` with `CUTS=40000` and not at its normal size (part B, one of 25 breaks).
 - **What the check of the index by a rule sees** (part G's count, not this page's). Of 1,500 blocks of an index altered under
@@ -321,6 +337,7 @@ KILLS=500 cargo test --release --test proof_system -- --nocapture a_process
 FULL_DIR=<a volume of 8 to 24 MB> cargo test --test proof_system -- --ignored --nocapture
 DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ignored --nocapture --test-threads 1
 cargo test --test proof_size -- --ignored --nocapture
+STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
 ```
 

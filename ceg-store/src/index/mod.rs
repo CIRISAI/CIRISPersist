@@ -47,7 +47,7 @@ pub mod memory;
 #[cfg(feature = "redb")]
 pub use blocks::FORMAT;
 #[cfg(feature = "redb")]
-pub use in_redb::RedbIndex;
+pub use in_redb::{RedbIndex, CACHE};
 pub use memory::MemoryIndex;
 
 /// What walking a list should do next.

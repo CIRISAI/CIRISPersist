@@ -200,6 +200,37 @@ mod below_every_door {
         assert!(looked.is_err(), "a search that looked into no file passed");
     }
 
+    /// A folder that a newer Persist wrote is refused, in words for a person, and is left as it is.
+    #[tokio::test]
+    async fn a_folder_of_a_newer_persist_is_refused_in_words() {
+        fn crc32(bytes: &[u8]) -> u32 {
+            !bytes.iter().fold(!0, |crc, b| {
+                (0..8).fold(crc ^ u32::from(*b), |c, _| {
+                    (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg())
+                })
+            })
+        }
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("store");
+        let address = format!("ceg://{}", folder.display());
+        drop(open(&address).await.unwrap());
+        // the number of the format, in both copies of a segment's header (`ceg-store/src/log/chain.rs`)
+        let log = folder.join("log-00000001");
+        let mut bytes = std::fs::read(&log).unwrap();
+        for header in [0, 512] {
+            let header = &mut bytes[header..header + 48];
+            assert!(header.starts_with(b"cegstor1"));
+            header[7] = b'2';
+            let crc = crc32(&header[..44]).to_le_bytes();
+            header[44..].copy_from_slice(&crc);
+        }
+        std::fs::write(&log, &bytes).unwrap();
+        let said = open(&address).await.err().expect("refused").to_string();
+        assert!(said.contains("written by a newer Persist"), "{said}");
+        assert!(!said.contains("record in"), "it is no damage: {said}");
+        assert_eq!(std::fs::read(&log).unwrap(), bytes);
+    }
+
     /// Facts that are lost make "there is none" unsure, and it stays so.
     #[tokio::test]
     async fn a_store_that_lost_facts_says_so_and_goes_on_saying_so() {
@@ -212,9 +243,15 @@ mod below_every_door {
             let engine = open(&address).await.unwrap();
             let t = ceg(&engine).for_tests();
             assert!(t.absence_is_sure(), "nothing is lost");
-            assert_eq!(engine.records_lost(), None, "and the host is told so");
+            let well = ciris_persist::store::ceg::News {
+                records_lost: None,
+                served_without_merged_receipts: 0,
+                bytes_without_record: Some(vec![]),
+            };
+            assert_eq!(engine.store_news(), Some(well), "and the host is told so");
             t.put_fact("DEVICE", &kept, b"1").await.unwrap();
             t.put_fact("DEVICE", &lost, b"2").await.unwrap();
+            t.put_piece(b"bytes whose record gets lost").await.unwrap();
             let directory = engine.federation_directory();
             directory.put_edition2_statement(&row).await.unwrap();
         }
@@ -225,8 +262,14 @@ mod below_every_door {
             assert_eq!(t.fact("DEVICE", &lost).await.unwrap(), None, "{again}");
             assert!(t.fact("DEVICE", &kept).await.unwrap().is_some(), "{again}");
             assert!(!t.absence_is_sure(), "{again}: a fact was lost");
-            let said = engine.records_lost().expect("the host is told");
-            assert_eq!(said, 0, "{again}: no read went on");
+            let news = engine.store_news().expect("this backend has news");
+            assert_eq!(news.records_lost, Some(0), "{again}: no read went on");
+            let files = news.bytes_without_record.expect("this host can list");
+            assert_eq!(
+                files,
+                vec![],
+                "{again}: a piece that is recorded is no news"
+            );
             let directory = engine.federation_directory();
             let held = directory.edition2_statement(&row.statement_id).await;
             assert!(held.unwrap().is_some(), "{again}: the statements stay");

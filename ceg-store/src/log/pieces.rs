@@ -15,10 +15,23 @@ use std::{
 /// The smallest block with a checksum of its own. There are at most 2048 of them.
 const BLOCK: u64 = 64 << 10;
 
+/// Where the pieces' files are.
+const FOLDER: &str = "bytes";
+
+/// The hash that this name says, if it is that of a piece's file.
+fn hash_of(path: &str) -> Option<Id> {
+    let hex = path.rsplit('/').next()?;
+    let mut hash = [0; 32];
+    for (i, b) in hash.iter_mut().enumerate() {
+        *b = u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    (name(&hash) == path).then_some(hash)
+}
+
 /// The name of a piece's file: `bytes/`, a folder by the first byte of its hash, and the hash in hex.
 pub(super) fn name(hash: &Id) -> String {
     let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-    format!("bytes/{:02x}/{hex}", hash[0])
+    format!("{FOLDER}/{:02x}/{hex}", hash[0])
 }
 
 /// What the log knows of a piece.
@@ -295,6 +308,33 @@ impl<F: Files> Log<F> {
         let freed = self.overwrite(hash).and_then(|()| chain::remove(&*self.files, &name(hash)));
         going(None);
         self.or_stop(freed)
+    }
+
+    /// The files of bytes that no fact names, by hash, each with its length and in no order. `None`: this host cannot list its files.
+    ///
+    /// There are none unless facts were lost: see [`Settings::begin_lost_anew`](super::Settings). Such a file may be a
+    /// whole piece or one that was never finished: the bytes alone tell, by their hash.
+    pub fn unrecorded_pieces(&self, current: Current) -> Result<Option<Vec<(Id, u64)>>> {
+        let mut found = vec![];
+        let Some(folders) = self.files.names(FOLDER)? else { return Ok(None) };
+        for folder in folders.iter().filter(|f| f.len() == 2) {
+            let folder = format!("{FOLDER}/{folder}");
+            let Some(names) = self.files.names(&folder)? else { return Ok(None) };
+            for hash in names.iter().filter_map(|n| hash_of(&format!("{folder}/{n}"))) {
+                if current(PIECES, &hash)?.is_some() || current(LOOSE, &hash)?.is_some() {
+                    continue;
+                }
+                // a name says nothing: a file that was removed may be back after a power cut, and is empty then
+                let len = match self.files.open(&name(&hash), false)? {
+                    Some(file) => file.size()?,
+                    None => 0,
+                };
+                if len > 0 {
+                    found.push((hash, len));
+                }
+            }
+        }
+        Ok(Some(found))
     }
 
     /// Whether there is a file for this hash, of a piece or of nothing the log knows.
