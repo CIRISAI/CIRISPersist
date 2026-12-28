@@ -1,4 +1,4 @@
-//! A lock for many readers and one writer, in which nobody is overtaken for long.
+//! A lock for many readers and one writer, in which nobody is kept out for long.
 //!
 //! std's `RwLock` promises nothing about whose turn it is. When a writer waits alone and the last reader
 //! leaves, the lock is free until the writer has woken, and a reader that comes straight back is in again before
@@ -7,8 +7,13 @@
 //! Here whoever has to wait does so one behind the other, at a `Mutex` in front: the first of them has it and
 //! waits at the `RwLock` alone. A writer always goes that way, and says first that it is coming. A reader looks
 //! whether one is, and tries the `RwLock` at once if not: that is one load more than without all this, and
-//! nothing that readers meet at. So a writer lets in the readers that are there already, and of each other one
-//! at most the read it was just beginning.
+//! nothing that readers meet at.
+//!
+//! Once a writer has its turn, each reader gets in before it once at most, with the read it was just beginning.
+//! **Until it has its turn there is no such number:** a `Mutex` keeps no order, so readers that hardly hold the
+//! lock pass it again and again until the writer has woken. That took 19 ms at the longest where it was measured,
+//! with more busy threads than processors. Two ways to close this were tried (branch `ceg-store/d-turns`): both
+//! cost many of the puts on such a machine, and the longest put was no shorter for it.
 //!
 //! What is protected is protected by the `RwLock`, whatever happens here: a count that is seen too late costs
 //! somebody a turn, never more.
