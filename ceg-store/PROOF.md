@@ -178,22 +178,23 @@ The sequence "a failed sync, an open, a cut, an open" was also tried on a small 
 **2. A second open cut off what the first one had shown**, sound statements too, and nobody was told: where the last segment
 had lost its header and its commits. Repaired (B6, 0ec7d200); `a_second_open_finds_what_the_first_one_found` passes.
 
-**3. An open acted on `own-first` before it was safe**, and after a power cut the store told of damage where there was none.
-Repaired for a process that was **killed** (B7). **Open where the sync of `own-first` failed**: the next open syncs the file,
-and on Linux a later sync does not bring back what a failed one has left; the file has to be written again. Nothing is
-lost by it. The ignored test `proof_faults::a_failed_sync_while_facts_are_tidied`: 19 of 14,074 disks.
+**3. An open acted on `own-first` before it was safe**, and after a power cut the store told of damage where there was none:
+where a process was killed before the sync of it (repaired, B7), and where that sync had failed (repaired, B11).
 
 **4. A store that never opened again**, after one lost block and one put. Repaired (B7).
 
 **5. With the index kept, a row or a fact in a wrong sector could not be erased or changed.** Repaired (B7).
 
-**6. No way to get rid of a text whose record nobody can name.** Open: see below.
+**6. A text whose record nobody can name stayed in the file for good**, after one wrong bit at 9 of 110 places and one wrong
+sector at 29 of 65 with the index gone, and no erasure and no tidying reached it. Repaired (B10): what is reached by no
+record is written over when a walk finds it, and a log begun anew leaves nothing of the old one. Now 0 at the same places.
 
-**7. Whole files that are lost.** Repaired (B8, 69611f7f) but for one case. `proof_hurt` takes 1, 2 or 12 files from the end
-and 1 to 20 in a row from the middle of a store of 40 segments of statements and 59 of facts. Before, 26 of 32 cases were
-wrong: nothing told, sound things behind a gap not shown, numbers given twice. Now the 22 with the index gone, or with files
-lost at the end, are right. **Open (B13): the 10 with files lost in the middle and the index kept**, where the open tells of
-nothing and all else is right. The end of the last segment cut off with the index gone is told of by nobody, and stays so.
+**7. Whole files that are lost.** Of 32 cases (1, 2 or 12 files from the end and 1 to 20 in a row from the middle of a store
+of 40 segments of statements and 59 of facts, the index kept and gone) 26 were wrong: nothing told, sound things behind a gap
+not shown, numbers given twice. Repaired (B8, B13): all 32 are right. The end of the last segment cut off with the index gone
+is told of by nobody, and stays so.
+
+**8. The bytes of a large piece whose note was lost.** Open (B15): see "What is not shown".
 
 ### What one hurt does (`proof_hurt`)
 
@@ -219,17 +220,12 @@ What a removal **does** leave in the files:
   is read;
 - **of a proof** its bytes, in the index's file, also after its row was erased. Tested (the same test).
 
-**With the index gone something of a text stayed** after a wrong bit for 9 of 110 places and after a wrong sector for 29 of 65: a record whose
-head is damaged is nobody's when no index knows it. The open tells of the damage; no erasure reaches it.
-And no tidying removes it: `Store::tidy` leaves a segment with damage as it is (`Error::Damaged`), and the last segment,
-which is the only one of a small node, cannot be tidied at all. The ignored test
-`a_tidying_removes_what_no_erasure_reaches`: 60 of 60 such texts stay.
+The same holds with the index gone, since B10.
 
-On 11,903 disks that keep no syncs 15 do not open, the same ones with the index and without, and no later call fails. Before
-B7 it was 262, and 58 failed at a later call. All 15 open with `begin_lost_anew`. After cuts alone on a disk that keeps
-syncs every store opened.
+On 11,903 disks that keep no syncs every store opens on 78c16078, and no later call fails. Before B7 262 did not open and 58
+failed later. After cuts alone on a disk that keeps syncs every store opened, always.
 
-**After every look at a disk** the store must take a put, a new fact, a fact replaced, a piece and an erasure in every
+**After every look at a disk** the store must take a put, a new fact, a fact replaced, a piece, a proof for each statement, an erasure in every
 segment, and open again with all of them there. That is the column "takes no new row".
 
 **A process killed at any moment, an open, then a cut.** 114,720 disks from the kills at every operation of ten workloads,
@@ -316,7 +312,7 @@ test says "NOT SEEN" when it saw none.
 ## To run it again
 
 ```text
-CUTS=100000 cargo test --release --test proof_cuts -- --nocapture             # about 2 hours on 4 cores
+CUTS=100000 cargo test --release --test proof_cuts -- --nocapture             # about 5 hours on 4 cores
 CUTS=100000 FAULTS=10 cargo test --release --test proof_beside -- --nocapture
 CUTS=100000 cargo test --release --test proof_best_effort -- --nocapture
 FULL=1 cargo test --release --test proof_faults -- --nocapture
@@ -328,5 +324,5 @@ cargo test --test proof_size -- --ignored --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
 ```
 
-A plain `cargo test` runs all of these small, in about two and a half minutes together; `proof_mistakes` needs its feature, and what is
+A plain `cargo test` runs all of these small, in about four minutes together; `proof_mistakes` needs its feature, and what is
 ignored needs the lines above.
