@@ -1042,6 +1042,153 @@ mod ceg {
         assert_eq!(served, [bytes]);
     }
 
+    /// Change one byte of every place where these bytes are in the store's files, `at` bytes from their beginning.
+    fn damage(folder: &std::path::Path, bytes: &[u8], at: usize) -> usize {
+        let mut places = 0;
+        for entry in std::fs::read_dir(folder).expect("folder") {
+            let path = entry.expect("entry").path();
+            let mut all = std::fs::read(&path).expect("read");
+            let there = all.windows(bytes.len()).enumerate();
+            let found: Vec<usize> = there.filter(|(_, w)| *w == bytes).map(|(i, _)| i).collect();
+            for i in &found {
+                all[i + at] ^= 1;
+            }
+            if !found.is_empty() {
+                std::fs::write(&path, all).expect("write");
+            }
+            places += found.len();
+        }
+        places
+    }
+
+    /// A fact that is damaged is not "none": who reads it hears of the damage.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_damaged_fact_is_never_none() {
+        use super::*;
+        fn says_damaged<T: std::fmt::Debug>(answer: Result<T, Error>, read: &str) {
+            let said = format!("{answer:?}");
+            assert!(matches!(answer, Err(Error::Backend(_))), "{read}: {said}");
+            assert!(said.contains("damaged"), "{read}: {said}");
+        }
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = home.path().join("store");
+        let d = CegBackend::open(&path).await.expect("open");
+        let (notice, record, words) = ("a notice's text", "a record's name", "a stub's text");
+        for (n, h) in [(1, notice), (2, "sound")] {
+            let h = PurgeExecution {
+                notice_jcs: h.into(),
+                ..header(n, 1)
+            };
+            let t = [tomb(
+                n,
+                0,
+                PurgePlane::Trace,
+                if n == 2 { record } else { "sound" },
+            )];
+            d.purge_put_execution(&h, &t).await.expect("put");
+        }
+        d.put_erasure_execution(&header(3, 1), &[tomb(3, 0, PurgePlane::Blob, "b")])
+            .await
+            .expect("put");
+        let row = put(&d, &statement(1, 1, &[])).await;
+        let by = hx(3);
+        let drop = |stub| d.purge_drop_tombstoned_row(&row.0, "blob", "b", &by, Some(stub));
+        assert_eq!(drop(words).await.expect("drop"), 1);
+        for text in [notice, record, words] {
+            assert_eq!(damage(&path, text.as_bytes(), 2), 1, "{text}");
+        }
+        says_damaged(d.purge_execution(&hx(1)).await, "a header");
+        says_damaged(
+            d.purge_mark_finalized(&hx(1), Utc::now()).await,
+            "a header to close",
+        );
+        says_damaged(
+            d.purge_tombstones_of(&hx(1)).await,
+            "the tombstones of a damaged header",
+        );
+        says_damaged(d.purge_tombstones_of(&hx(2)).await, "a tombstone");
+        says_damaged(d.purge_row_stub(&row.hex()).await, "a stub");
+        // the others are as they were, and that something is tombstoned stands in a key
+        assert!(header_of(&d, 2).await.is_some());
+        assert_eq!(records_of(&d, 3).await.len(), 1);
+        assert_eq!(notices(&d, "trace", record).await, [hx(2)]);
+
+        // A damaged stub does not keep its row alive: the row is held again and dropped again, with a stub made anew.
+        assert_eq!(put(&d, &statement(1, 1, &[])).await, row);
+        assert_eq!(drop("anew").await.expect("drop"), 1);
+        assert_eq!(
+            (voices(&d, &row).await, stub(&d, &row).await),
+            (0, Some("anew".into()))
+        );
+
+        // Nor does the damaged word of the newest place stop every later header.
+        let newest = header_of(&d, 3).await.expect("held").admitted_at;
+        let instant = serde_json::to_vec(&newest).expect("json");
+        assert_eq!(
+            damage(&path, &instant, 3),
+            2,
+            "in the header, and the one that is meant"
+        );
+        d.put_erasure_execution(&header(4, 0), &[])
+            .await
+            .expect("a header after it");
+        assert!(header_of(&d, 4).await.expect("held").admitted_at > newest);
+        d.put_erasure_execution(&header(5, 0), &[])
+            .await
+            .expect("and one more");
+    }
+
+    /// A panic between the two calls of a drop, in a process that goes on: no open mends it, but the same call does.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_drop_that_panicked_is_finished_by_the_same_call() {
+        use super::*;
+        for purge in [false, true] {
+            let shared = std::sync::Arc::new(CegBackend::open_in_memory().await.expect("open"));
+            let d = shared.as_ref();
+            let row = put(d, &statement(1, 1, &[])).await;
+            put(d, &statement(2, 1, &[])).await;
+            put(d, &statement(1, 2, &[("target", row)])).await;
+            let t = [tomb(1, 0, PurgePlane::Blob, "b")];
+            d.put_erasure_execution(&header(1, 1), &t)
+                .await
+                .expect("put");
+            record(d, row, true).await;
+            // each in a task of its own, so on another thread
+            let drop = |stub: &'static str| {
+                let d = shared.clone();
+                tokio::spawn(async move {
+                    match purge {
+                        false => d.drop_erased_row(&row, &RowId([1; 32]), stub).await,
+                        true => {
+                            d.purge_drop_tombstoned_row(&row.0, "blob", "b", &hx(1), Some(stub))
+                                .await
+                        }
+                    }
+                })
+            };
+            d.between_the_calls_of_a_drop(&row, || panic!("planted between the two calls"));
+            assert!(drop("first").await.expect_err("it panics").is_panic());
+            assert_eq!(
+                (voices(d, &row).await, stub(d, &row).await),
+                (2, Some("first".into()))
+            );
+            assert_eq!(has_record(d, &row).await, purge);
+            let from = moves(d).await;
+            assert_eq!(drop("second").await.expect("no panic").expect("drop"), 2);
+            assert_eq!(
+                (voices(d, &row).await, stub(d, &row).await),
+                (0, Some("first".into()))
+            );
+            assert_eq!(
+                (moves(d).await, has_record(d, &row).await),
+                (from + 2, purge)
+            );
+            // and others go on writing
+            put(d, &statement(1, 3, &[])).await;
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn they_are_there_after_a_close_and_an_open() {
         use super::*;

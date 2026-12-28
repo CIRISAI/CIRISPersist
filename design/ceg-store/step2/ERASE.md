@@ -350,3 +350,17 @@ record along, and an erasure that leaves it. Each was found by its case.
 
 The two later tests, `receipts_that_outlive_their_row_go_at_the_next_open` and `a_read_that_may_go_on_says_none`, were seen to fail with an open
 that leaves such receipts, and with a read that asks under another's name.
+
+**A fact that is damaged is never "none"** (`a_damaged_fact_is_never_none`). With one byte of its value changed, a header, a tombstone and a stub each
+give the store's "damaged" to whoever reads them. That something is tombstoned stands in a key, so `purge_tombstoned` still finds it. Two
+writes go on over a damaged value, on purpose:
+
+- A drop writes the stub anew if the one that is there is damaged. Else the damage would keep the text of a withdrawn row in the store for ever.
+- A header is written also if the word of the newest place (`last`) is damaged: the place is then read from `PURGE_ORDER`. Else no takedown could be
+  carried out any more.
+
+**A panic between the two calls of a drop** (`a_drop_that_panicked_is_finished_by_the_same_call`): the process goes on and no open comes. The same
+call from another task finishes the drop, for both drops, and other writes go on.
+
+Both were seen to fail: with "damaged" read as "none", with a damaged stub that stops the drop, with a damaged `last` that stops a header, and
+with a second call that does nothing once there is a stub.
