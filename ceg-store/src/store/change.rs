@@ -33,6 +33,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// What became of each, in the order given. A statement that is held already and can be read is not written
     /// again and keeps its number. One that was erased or is damaged is written anew and gets a new number:
     /// whether an erased one may be is the caller's to decide.
+    /// The lists then have two copies of a damaged one: see [`Text::Damaged`].
     pub fn put(&self, puts: &[Put]) -> Result<Vec<Kept>> {
         let mut w = self.writer()?;
         let mut numbers: HashMap<Id, Number> = HashMap::with_capacity(puts.len());
