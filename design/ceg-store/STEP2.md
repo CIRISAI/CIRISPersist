@@ -74,6 +74,23 @@ clippy pass was run over all targets.
   thing in one transaction". No power cut was tried on this backend. Nothing was built for macOS, Windows, a phone or
   `wasm32`; for `wasm32` only the list of crates was compared.
 
+## The locks of the backend and their order
+
+Kept by the shell. One order, for every function that takes more than one:
+
+1. **The lock for bytes** (`blobs::Bytes`, in `CegBackend::bytes`). Whoever changes a fact about bytes, or a piece, holds it
+   from the first look to the last step. So does whoever writes a tombstone for bytes: `put_erasure_execution` and
+   `store_purge_execution` hold it around their `change`, or a takedown can miss a blob that is being written.
+2. **The lock of held statements** (`held.rs`, reached by `CegBackend::statements`). Whoever puts, merges or erases a
+   statement, or writes the note of `drop_held_row`, holds it.
+3. The store's own locks, inside each of its calls. Nobody sees them.
+
+**Whoever holds the second never asks for the first.** `discard_trace_blob` takes both, in this order. A lock is taken
+inside the blocking work and never held over an `.await`. The settings (`settings.rs`) have small locks of their own; none
+is held while another is asked for.
+
+This is what the parts "blobs" and "erase" wrote; "rows" has been asked. Nothing tests the order yet.
+
 ## The script
 
 `design/ceg-store/step2/shell.py` makes the frame from the text of SQLite's versions.
@@ -202,18 +219,25 @@ which SQLite looks for among the attestations.
 
 ### Which order is safe for bytes
 
-All of this is read, not run. It is a proposal to the part "blobs".
+All of this is read, not run. The lead has made it the rule for the part "blobs".
 
 **One rule covers every row of the two tables:** a blob is held if the **fact** of its row is there (its kind, size, scope,
 tier, author; what is in `federation_blobs` beside the bytes), and never because the piece is there.
 
 - **A write:** the pieces first, then **one** `change` with the blob's row and every other fact.
-- **A delete:** **one** `change` that takes the facts away, then the pieces.
-- **An open** removes every piece that has no row. That is one walk over `pieces()` and one over the keys of the space.
+- **A delete:** **one** `change` that takes the facts away **and writes the note "this piece must go"** (`BLOB_GOING`). Then
+  the piece, then the note. A delete removes the piece also when the fact is missing.
+- **An open** always removes the pieces that have a note. A piece with neither a row nor a note it removes only if the fact
+  "loose pieces are kept" (`LOOSE_KEPT`) is not there.
+- **An open that tells of damage or loss in the facts**, or begins a lost log anew, writes `LOOSE_KEPT` first. Nothing clears
+  it in step 2.
 
-So a cut leaves only one kind of half: a piece without a row. Nobody is served it, because each read asks for the row
-first. A write that is tried again finds the piece (`put_piece` answers "held already") and writes the facts. The other
-order would leave a row without its piece, which says "held" and serves nothing.
+The note and the last two points came from the part "blobs" and are decided by the lead. My first version said that an open
+removes every piece without a row. That deletes good bytes: if the log of facts is damaged or lost, every piece looks loose.
+
+After a cut in a write a piece without a row is left. Nobody is served it, because each read asks for the row first. A write
+that is tried again finds the piece (`put_piece` answers "held already") and writes the facts. The other order would leave
+a row without its piece, which says "held" and serves nothing.
 
 The rule needs one lock around "look at the facts, then change them", as `held.rs` has for statements. SQLite's write
 transaction does that today.
@@ -233,9 +257,10 @@ transaction does that today.
 
 **What I cannot tell from reading:**
 
-- Whether the counter of reads has to outlive a restart. It orders what is evicted. As a fact it costs a sync for each read,
-  and the reads are many: `has_blob` and `get_blob` are among the most reached functions of the group. Kept in memory and
-  written now and then it costs nothing. That is another answer than SQLite's after a cut, so the lead decides.
+- Whether the counter of reads has to outlive a restart. As a fact it costs a sync for each read. **Decided by the lead:** it
+  is kept in memory and written with the next change of that blob's fact, at a close, and now and then. Within one open it
+  gives SQLite's numbers. The part "blobs" first finds everyone who reads it; if one decides an eviction or a limit by an
+  exact count, it goes back to the lead.
 - How long the walk at an open takes for a store with many files. It reads names only, but it is in the time of an open.
 - Whether anything asks for a blob's bytes in the moment between the `change` and the removal of the piece. By this rule it
   is told "not held", which is the answer it gets a moment later.
@@ -278,15 +303,15 @@ these runs, because its one test takes about 20 minutes. It passes on SQLite, an
 
 ### The tests that reach into SQLite, in three kinds
 
-All of this is read, and no test was changed. There are **80** such tests, and not only the 69 that fail on the mirror. **11 more pass
+The sorting is by reading. There are **80** such tests, and not only the 69 that fail on the mirror. **11 more pass
 there because the mirror still has an SQLite file**: they open that file themselves. On the real backend there is none, so
 they will fail. So of the 961 tests that take an address **881 can pass on the new store as they are written.**
 
 | kind | tests |
 |---|---|
 | (i) it tests SQLite itself, and has no meaning on the new store | 10 |
-| (ii) it tests what Persist does, and asks for the SQLite backend by habit | 36 |
-| (iii) it needs a twin written for the new store | 34 |
+| (ii) it tests what Persist does, and asks for the SQLite backend by habit | 37 |
+| (iii) it needs a twin written for the new store | 33 |
 
 **(i) SQLite itself**
 
@@ -303,11 +328,15 @@ they will fail. So of the 961 tests that take an address **881 can pass on the n
 | `tests/person_reads.rs`: `the_page_read_uses_both_key_indexes_on_sqlite` | which SQL index a query uses |
 | `tests/relay_candidates.rs`: `the_page_read_is_an_index_search_on_sqlite` | which SQL index a query uses |
 
-**(ii) By habit.** Each calls a function of a trait, or one that takes any backend, and only gets the backend by the name
-`sqlite_backend()`. A match on the engine's backend with a third arm is enough.
+**(ii) By habit.** Each calls a function of a trait, or one that takes any backend, and got the backend by the name
+`sqlite_backend()`. **27 of the 37 have their arm now.** They pass on SQLite and on the mirror, and on the backend as it is
+they fail with the name of the function that is missing. **The other 10 wait for step 3**: they are in `src/ask`
+(`content_grants_invariants.rs`, `disclosures_invariants.rs`), and that folder is left alone until then, also its tests,
+because 63.9.0 changes it at the same time. So **908 of the 961 can pass on the new store now**: the 881 and these 27.
 
 | where | tests |
 |---|---|
+| `tests/takedown_v62.rs` | 1: `takedown_on_sqlite`. Its search for erased text goes into the store's folder now |
 | `tests/ask_moderation.rs` | 2: `sqlite_a_removed_report_cuts_the_small_file_it_names`, `sqlite_an_undefended_report_writes_the_tombstone` |
 | `tests/content_grant_unprojected.rs` | 1: `an_unprojected_content_grant_is_counted_once` |
 | `tests/directory_reader_node.rs` | 1: `sqlite_engine_reads_a_node_key_over_several_bundles` |
@@ -339,7 +368,6 @@ they will fail. So of the 961 tests that take an address **881 can pass on the n
 | `src`: `retention::tests::observation_prunes_are_bounded_and_age_ordered_767` | writes peers with SQL |
 | `src`: `retention::tests::transport_prune_spares_assertions_and_takes_stale_observations_776` | writes destinations with SQL |
 | `tests/erasure_floor_v62.rs`: `a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk` | asks whether the WAL still has to be cut. Its search through the files goes into folders, so that half can stay |
-| `tests/takedown_v62.rs`: `takedown_on_sqlite` | searches the files whose names begin with `node-..db`, and **not the folder `node-..db.ceg`: it would find nothing there and pass** |
 | `tests/root_edge_gate.rs`: `sqlite_an_edge_off_the_anchors_line_concludes_nothing_unless_carried` | runs a migration's `INSERT` for edges held before it |
 | `tests/scan_advance.rs`: `an_advanced_scan_is_the_whole_read` | deletes a row with SQL |
 | `tests/scan_index_review.rs`: `the_reviewed_reads` | writes a cycle of names, deletes a row and damages one, with SQL |
@@ -347,8 +375,8 @@ they will fail. So of the 961 tests that take an address **881 can pass on the n
 | `tests/first_start_cost.rs`: `proofs_run_again_once_after_the_rules_moved` | writes other rules beside the kept proofs with SQL |
 | `tests/piece_doors.rs`: 18 of its 20 tests | they count the rows in five tables of SQLite, to see that nothing is left. Their search through the files goes into the folder of the store and finds a text that is there, so that half can stay |
 
-Most twins need the same three things: a way for a test to put a fact below every door, to damage a held statement, and to
-count what a store holds. One module for tests beside the backend could give all three.
+What the twins need below every door is in `src/store/ceg/for_tests.rs` (`backend.for_tests()`): put, read and delete a fact,
+erase a row, put a loose piece, damage a held statement, count what the store holds.
 
 ### How far a count by tests goes
 
@@ -560,19 +588,23 @@ a caller cannot miss it. Many of them are among the 177 that step 5 takes out.
 
 1. Your files are the ones of your group in `src/store/ceg/` (table above) and new files beside them. You may read all else.
 2. Never touch `src/ask`, `src/ffi`, `ceg-store/`, `scripts/`, `.github/` or `src/store/ceg/traits.rs`. A test file is not
-   yours to change either.
+   yours to change either. If you need something from the store, write to the lead which call you want and why. The
+   store's sessions build it.
 3. Replace the body `not_yet("...")` and leave the name and the arguments as they are. Reach the store only by
    `self.store("<name>", move |store| ...)`. When no `not_yet` is left in the file, take its first `allow` line away.
 4. Give SQLite's answer, also where it looks wrong, and write the case down. No rule about who may do what goes in here.
 5. Facts that are worked out from statements are written after them, all others before. The first line of a read is that
-   what is erased is left out.
-6. You need a space for a new kind of fact: ask the lead for a line in `spaces.rs`, with its name and one sentence. You need
-   a statement found by one key more: ask the lead for it in `rule.rs`. Do not add either yourself.
+   what is erased is left out. `backend.for_tests()` goes past the backend: what you keep in memory is not told of it.
+6. You need a space for a new kind of fact: ask the shell (session_01RmimP6jeuBFiQU32mE2FxR) for a line in `spaces.rs`,
+   with its name and one sentence. You need a statement found by one key more: ask the part "rows"
+   (session_01RmimP3PsvJsU5xrPyiptaP) for it in `rule.rs`. Say in your next report what you asked. The lead is asked only
+   if the owner says no, or if two parts want the same thing differently.
 7. Build with `CARGO_PROFILE_DEV_DEBUG=0` and one `target/`. While you write: `cargo check --features "sqlite ceg"`.
 8. Your tests: `CIRIS_CEG_NOT_YET=/tmp/notes cargo nextest run --no-fail-fast --features "sqlite test-anchor ceg
    ceg-under-test" --test <file> ...`. In `step2/tests/asks.tsv` you find the tests that ask for functions of your group.
 9. In the notes each line is: function, process, test, thread, program. `@address` is no function: a store was opened. So
    `grep -v '^@' /tmp/notes | cut -f1 | sort | uniq -c | sort -rn` says what still stands in the way, and whose it is.
+   To search a store's files for a text a test uses `tests/common/on_disk.rs` (`found_on_disk(folder, &marks)`).
 10. Before you report: `shell.py check` says "0 new, 0 twice"; clippy with `-D warnings`; the whole suite once with
     `-E 'not binary(key_walk_needed)'`, and no fewer tests pass than before. Break your code once for each test you add.
 

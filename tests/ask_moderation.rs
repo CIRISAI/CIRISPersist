@@ -877,6 +877,10 @@ async fn members_finalize(
     if let Some(b) = e.sqlite_backend() {
         return ciris_persist::ask::takedown::finalize(b.as_ref(), notice, now).await;
     }
+    #[cfg(feature = "ceg")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
+        return ciris_persist::ask::takedown::finalize(b.as_ref(), notice, now).await;
+    }
     #[cfg(feature = "postgres")]
     if let Some(b) = e.postgres_backend() {
         return ciris_persist::ask::takedown::finalize(b.as_ref(), notice, now).await;

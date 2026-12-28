@@ -248,6 +248,7 @@ purge never reaches a key (`src/federation/steward_purge.rs`, head, "Reach"). I 
 
 - the same answers after a close and an open, and a tie that goes on behind the older ones;
 - what is there already is not written again (the files of the facts' log stay the same);
+- each place in the order of serving is later than all before it, also when the clock goes back (with `ceg-under-test`);
 - a fact with a damaged value is said to be damaged by each of the five reads, and the next write mends it.
 
 **20 breaks of the code, each caught.** Without a break the same copy passes.
@@ -264,5 +265,5 @@ purge never reaches a key (`src/federation/steward_purge.rs`, head, "Reach"). I 
 | an unreadable instant as 1970; an uppercase digest taken; `null` as evidence | the answers |
 | the keys of a refused call kept | the answers |
 
-**Not tested:** the places in the order of serving, for nothing reads them; the lock, for its other side, `drop_held_row`, is not written;
+**Not tested:** the lock, for its other side, `drop_held_row`, is not written;
 a power cut on this backend; "records lost". On SQLite itself nothing was broken: its version of the questions was only seen to pass.

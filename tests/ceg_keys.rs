@@ -65,7 +65,7 @@ fn revocation(n: u8, subject: u8, by: u8, effective: DateTime<Utc>) -> Revocatio
         revocation_id: hex::encode([n; 32]),
         revoked_key_id: id(subject),
         revoking_key_id: id(by),
-        reason: (n % 2 == 0).then(|| format!("reason {n}")),
+        reason: n.is_multiple_of(2).then(|| format!("reason {n}")),
         revoked_at: at(2),
         effective_at: effective,
         revoked_after: None,
@@ -182,6 +182,7 @@ async fn a_signer_has_to_be_held(d: &Dir) {
 
 /// The one known difference (`KEYS.md`, section 2): for SQLite a revocation's id counts once in the whole table. A real
 /// one names its key, so it cannot come under two.
+#[cfg(not(feature = "ceg-under-test"))]
 async fn a_held_id_under_another_subject(d: &Dir) {
     write(d, vec![], vec![revocation(31, 97, 22, at(6))])
         .await
@@ -512,4 +513,58 @@ async fn a_damaged_fact_is_said_to_be_damaged_and_is_mended_by_the_next_write() 
     let key = d.lookup_public_key(&id(1)).await.unwrap().unwrap();
     assert_eq!(key.identity_type, "a type found once");
     assert_eq!(revoked(d.as_ref(), 1).await, [2]);
+}
+
+/// The places in the order of serving. No read gives them yet, so this looks at the facts below every door.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn each_place_in_the_order_of_serving_is_later_than_all_before() {
+    use sha2::Digest as _;
+    let engine = open("ceg::memory:").await;
+    let d = engine.federation_directory();
+    let ciris_persist::BackendDispatch::Ceg(backend) = engine.backend() else {
+        panic!("another backend")
+    };
+    let places = |space: &'static str, key: Vec<u8>| async move {
+        let fact = backend.for_tests().fact(space, &key).await.unwrap();
+        let fact: serde_json::Value = serde_json::from_slice(&fact.unwrap()).unwrap();
+        let place = |name: &str| {
+            fact[name]
+                .as_str()
+                .map(|t| t.parse::<DateTime<Utc>>().unwrap())
+        };
+        (place("admitted_at").unwrap(), place("mutated_at"))
+    };
+    let of_key = |n: u8| places("KEYS", sha2::Sha256::digest(id(n)).to_vec());
+    let of_revocation = |n: u8| {
+        let id = sha2::Sha256::digest(hex::encode([n; 32]));
+        places("REVOCATIONS", [[1; 32], id.into()].concat())
+    };
+    // a clock that went back: the last place given is in the year 2200
+    let last = Utc.with_ymd_and_hms(2200, 1, 1, 0, 0, 0).unwrap();
+    for space in ["KEYS", "REVOCATIONS"] {
+        let value = serde_json::to_vec(&last.to_rfc3339()).unwrap();
+        backend
+            .for_tests()
+            .put_fact(space, &[0], &value)
+            .await
+            .unwrap();
+    }
+    let ended = [2, 3].map(|n| revocation(n, 1, 1, at(5)));
+    write(d.as_ref(), vec![key(1, 1), key(2, 2)], ended.into())
+        .await
+        .unwrap();
+    let ((one, none), (two, _)) = (of_key(1).await, of_key(2).await);
+    assert!(last < one && one < two && none.is_none(), "{one} {two}");
+    let (first, second) = (of_revocation(2).await.0, of_revocation(3).await.0);
+    assert!(last < first && first < second, "{first} {second}");
+    // the same again keeps its place, a change gives a new one beside it
+    write(d.as_ref(), vec![key(1, 1)], vec![]).await.unwrap();
+    assert_eq!(of_key(1).await, (one, None));
+    let mut other = key(1, 1);
+    other.identity_type = "node".into();
+    write(d.as_ref(), vec![other], vec![]).await.unwrap();
+    let (admitted, changed) = of_key(1).await;
+    assert_eq!(admitted, one);
+    assert!(changed.unwrap() > two);
 }
