@@ -299,6 +299,13 @@ on 4 cores), not a lock, and no change of the locks is planned. About 0.9 ms of 
 explained. `THREADS=4 RATE=1000 cargo test --release --test store_measure how_long_a_read_waits -- --ignored
 --nocapture`. **The fork's run of 677c262b:** `store_threads` 4 of 4 on macOS and Windows, nothing hung.
 
+**The fork's run of e97d5898** (2026-12-28): **green on both, and for the first time everything ran on
+Windows**: 155 of 155 tests, the six mistakes, clippy, on macOS and on Windows; the tool's tests among them.
+A sync of a file took about 1 ms on the macOS runner and 5 to 6 ms on the Windows one (0.1 ms on the
+sessions' Linux machines), and syncs were 91 to 98 % of the real-file tests' time on Windows; so the slowness
+there was the disk, which differs much from runner to runner. The Windows job took 19 of its 30 minutes, so
+the limit is 45 now. On Windows the many-threads test on real files tidied only 6 segments (53 on macOS).
+
 **Three things part D found in the log, for part B (B4), not repaired yet:**
 1. A rare race: a segment of own facts is open while it is deleted (`own-… is open 1 times`), in about 1 of
    25 runs of `a_segment_removed_while_it_is_read`. **So that test of step 1 can fail now and then.**
