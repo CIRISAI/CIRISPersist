@@ -67,8 +67,16 @@ const WHAT: [&str; 5] =
     ["puts, a sync each", "erasures", "tidying: its rows", "flushes of the index", "tidying: other rows"];
 const NOTHING: usize = 9;
 
+/// How long this thread has run, and how long it was ready and waited for a processor. Linux alone says so.
+fn processor() -> Option<(Duration, Duration)> {
+    let s = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let mut n = s.split_whitespace().map(|n| n.parse().map(Duration::from_nanos));
+    Some((n.next()?.ok()?, n.next()?.ok()?))
+}
+
 /// Four threads read rows by id, with their text, while one changes the store in four ways. How many they read
-/// and how long the longest wait was. `ROWS` is how many there are to read: 20,000 fill a segment.
+/// and how long the longest wait was. `ROWS` is how many there are to read: 20,000 fill a segment. `THREADS` is
+/// how many read, and `RATE` how many reads a second each of them makes; 0 is as many as it can.
 #[test]
 #[ignore = "a measurement"]
 fn how_long_a_read_waits() {
@@ -90,12 +98,18 @@ fn how_long_a_read_waits() {
     let all: Mutex<[Vec<u32>; 5]> = Mutex::default();
     let mut took = [Duration::ZERO; 5];
     let mut times = [0; 5];
+    // what the one who changes the store waited for a put, an erasure and a flush
+    let mut changes: [Vec<Duration>; 3] = Default::default();
     std::thread::scope(|scope| {
         for t in 0..env("THREADS", 4) {
             let (s, now, last, all) = (&s, &now, &last, &all);
             scope.spawn(move || {
                 let (mut rng, mut mine) = (Rng(100 + t), <[Vec<u32>; 5]>::default());
+                let pause = Duration::from_secs(1).checked_div(env("RATE", 0) as u32);
                 loop {
+                    if let Some(pause) = pause {
+                        std::thread::sleep(pause);
+                    }
                     let what = now.load(Ordering::Acquire);
                     if what > NOTHING {
                         break;
@@ -132,23 +146,45 @@ fn how_long_a_read_waits() {
         let mut next = rows + 64;
         let begun = Instant::now();
         let first = next;
+        let before = processor();
         during(0, &mut || {
             while begun.elapsed() < Duration::from_secs(3) {
+                let t = Instant::now();
                 s.put(&[put(next)]).unwrap();
+                changes[0].push(t.elapsed());
                 next += 1;
             }
         });
-        println!("{:.0} puts/s", (next - first) as f64 / 3.0);
-        during(1, &mut || (0..500).for_each(|n| assert_eq!(s.erase(&id(n * 7)).unwrap(), 1)));
+        let puts = (next - first) as u32;
+        println!("{:.0} puts/s", f64::from(puts) / 3.0);
+        if let (Some(a), Some(b)) = (before, processor()) {
+            println!("of a put: {:?} running, {:?} waiting for a processor", (b.0 - a.0) / puts, (b.1 - a.1) / puts);
+        }
+        during(1, &mut || {
+            for n in 0..500 {
+                let t = Instant::now();
+                assert_eq!(s.erase(&id(n * 7)).unwrap(), 1);
+                changes[1].push(t.elapsed());
+            }
+        });
         s.flush().unwrap();
         during(2, &mut || assert!(s.tidy(1).unwrap()));
         for _ in 0..20 {
             s.put(&(next..next + 256).map(put).collect::<Vec<_>>()).unwrap();
             next += 256;
-            during(3, &mut || s.flush().unwrap());
+            during(3, &mut || {
+                let t = Instant::now();
+                s.flush().unwrap();
+                changes[2].push(t.elapsed());
+            });
         }
         now.store(NOTHING + 1, Ordering::Release);
     });
+    for (what, mut waits) in ["a put", "an erasure", "a flush"].iter().zip(changes) {
+        waits.sort_unstable();
+        let at = |part: usize| waits[(waits.len() * part / 1000).min(waits.len() - 1)];
+        println!("{what:12} took {:?}, 99.9% within {:?}, the longest {:?}", at(500), at(999), at(1000));
+    }
     (took[4], times[4]) = (took[2], times[2]);
     for (what, mut waits) in all.into_inner().unwrap().into_iter().enumerate() {
         waits.sort_unstable();
