@@ -1,0 +1,1655 @@
+//! A world that grows by random steps, from one seed.
+//!
+//! [`World::next`] gives the next [`Step`]: a value with everything in it that
+//! the step needs (the bytes of a statement, the door, the clock). The world
+//! keeps its own small book of who is who. It never looks at a store, so the
+//! same seed always gives the same steps, and a step can be kept in a file
+//! and given again ([`Step::to_json`]).
+//!
+//! Every key, name, nonce and salt comes from the seed. The producers of
+//! `ask::produce` draw a random salt for a member that is blind (the words of
+//! a message), so [`blind`] mints that member here, with a salt of the seed.
+
+use super::rng::Rng;
+use ciris_crypto::composite::CompositeSigningKey;
+use ciris_persist::ask::moderation::{content_class_flag, window_held, Flag, RoomAct, WindowAt};
+use ciris_persist::ask::produce::{
+    accept_invitation, content_edit, content_recant, content_row, content_withdraw,
+    counted_removal, counted_widening, decline_invitation, device_grant, dissolve_room,
+    duty_conferral, evict_device, file_row, found_room, further_voice, key_record, occurrence,
+    owner_binding_for, propose_member, resign, revoke_key, takedown_notice, Addressed,
+    BindingScope, Change, ContentFacts, DeviceGrant, DutyConferral, Eviction, FileAddress,
+    FileBody, Founder, Founding, GrantPlacement, GroupKind, KeyRecord, KeyRevocation, Occurrence,
+    OccurrenceKind, Pen, Proposal, ResignRefs, Retraction, RoomVoice, TakedownNotice, VoiceEntries,
+};
+use ciris_persist::ask::produce::{claim_withdraw, consent_grant, counted_withdraw, ClaimScope};
+use ciris_persist::ask::produce::{consent_row, ConsentStatement, ReplicationGrant};
+use ciris_persist::federation::edition2::emit::{draft_row, Draft};
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::receipts::with_receipts;
+use ciris_persist::federation::erasable::{digest_of, with_disclosures};
+use ciris_verify_core::cde::{self, Value};
+use ciris_verify_core::edition2::{identity_ref, thumbprint};
+use serde_json::{json, Value as Json};
+use sha2::{Digest as _, Sha256};
+use std::collections::VecDeque;
+
+/// The world's first instant, POSIX ms. No wall clock is read.
+pub const T0: i64 = 1_800_000_000_000;
+
+/// The door a statement goes through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Door {
+    /// `ask::admit::admit`: the door that takes the clock as an argument.
+    Ask,
+    /// `ingest::put_statement`: that door and the checks and key tables
+    /// around it. It reads `host::clock`.
+    Put,
+    /// `Engine::put_edition2_statement`: all of it, with what an admission
+    /// does after it (a withdrawn row is erased here). It reads `host::clock`.
+    Engine,
+}
+
+/// What a step does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Op {
+    /// Offer a statement.
+    Admit {
+        bytes: Vec<u8>,
+        /// The id the sender names the row by, if any.
+        offered: Option<[u8; 32]>,
+        door: Door,
+    },
+    /// `Engine::withdrawal_sweep`.
+    WithdrawalSweep,
+    /// `Engine::takedown_tombstone` for a notice.
+    Takedown(RowId),
+    /// `Engine::takedown_sweep`.
+    TakedownSweep,
+    /// `Engine::purge_finalize` for a notice.
+    Finalize(RowId),
+    /// Keep the generation and the place in the feed, for later reads.
+    Mark,
+    /// Close the store and open it again (a store in memory stays open).
+    Reopen,
+}
+
+/// One step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    /// Its number in the world, from 0.
+    pub n: u64,
+    /// The clock both stores read during the step, POSIX ms.
+    pub now_ms: i64,
+    /// What it is, in words, for a person who reads a failure.
+    pub what: String,
+    pub op: Op,
+}
+
+fn hex32(s: &str) -> Option<[u8; 32]> {
+    let mut b = [0u8; 32];
+    hex::decode_to_slice(s, &mut b).ok()?;
+    Some(b)
+}
+
+impl Step {
+    pub fn to_json(&self) -> Json {
+        let op = match &self.op {
+            Op::Admit {
+                bytes,
+                offered,
+                door,
+            } => json!({
+                "admit": hex::encode(bytes),
+                "offered": offered.map(hex::encode),
+                "door": format!("{door:?}"),
+            }),
+            Op::WithdrawalSweep => json!("withdrawal_sweep"),
+            Op::TakedownSweep => json!("takedown_sweep"),
+            Op::Mark => json!("mark"),
+            Op::Reopen => json!("reopen"),
+            Op::Takedown(r) => json!({ "takedown": r.hex() }),
+            Op::Finalize(r) => json!({ "finalize": r.hex() }),
+        };
+        json!({ "n": self.n, "now_ms": self.now_ms, "what": self.what, "op": op })
+    }
+
+    pub fn from_json(v: &Json) -> Option<Step> {
+        let o = &v["op"];
+        let row = |k: &str| o[k].as_str().and_then(hex32).map(RowId);
+        let op = if let Some(b) = o["admit"].as_str() {
+            Op::Admit {
+                bytes: hex::decode(b).ok()?,
+                offered: o["offered"].as_str().and_then(hex32),
+                door: match o["door"].as_str()? {
+                    "Ask" => Door::Ask,
+                    "Put" => Door::Put,
+                    "Engine" => Door::Engine,
+                    _ => return None,
+                },
+            }
+        } else if let Some(r) = row("takedown") {
+            Op::Takedown(r)
+        } else if let Some(r) = row("finalize") {
+            Op::Finalize(r)
+        } else {
+            match o.as_str()? {
+                "withdrawal_sweep" => Op::WithdrawalSweep,
+                "takedown_sweep" => Op::TakedownSweep,
+                "mark" => Op::Mark,
+                "reopen" => Op::Reopen,
+                _ => return None,
+            }
+        };
+        Some(Step {
+            n: v["n"].as_u64()?,
+            now_ms: v["now_ms"].as_i64()?,
+            what: v["what"].as_str()?.to_owned(),
+            op,
+        })
+    }
+}
+
+/// A key of the world: a person, a device of a person, or a machine.
+struct Actor {
+    key: CompositeSigningKey,
+    /// The key under its own name.
+    pen: Pen,
+    /// Its `key:record`.
+    record: RowId,
+    /// For a device, the person it is added under (an index).
+    of: Option<usize>,
+    /// The newest row of the person's device list, as this book knows it.
+    list_head: RowId,
+    /// Rows that seat the person's devices, for an eviction to cite.
+    cites: Vec<[u8; 32]>,
+    /// Is it a node (an owner binding binds it).
+    node: bool,
+    /// Its devices (indexes).
+    devices: Vec<usize>,
+}
+
+struct Room {
+    kind: GroupKind,
+    group: String,
+    /// The newest counted roster change, as this book knows it.
+    head: RowId,
+    founding: Vec<u8>,
+    members: Vec<usize>,
+    /// Content rows (indexes into `rows`).
+    content: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Content,
+    File,
+    Claim,
+    Counted,
+    Notice,
+    Other,
+}
+
+/// A row the world has made.
+struct Row {
+    id: RowId,
+    statement: Vec<u8>,
+    dimension: &'static str,
+    kind: Kind,
+    author: usize,
+    room: Option<usize>,
+    sha: Option<[u8; 32]>,
+}
+
+struct Made {
+    what: String,
+    bytes: Vec<u8>,
+}
+
+pub struct World {
+    rng: Rng,
+    n: u64,
+    now_ms: i64,
+    actors: Vec<Actor>,
+    persons: Vec<usize>,
+    nodes: Vec<usize>,
+    rooms: Vec<Room>,
+    rows: Vec<Row>,
+    /// Statements made and not yet offered, in order.
+    ready: VecDeque<Made>,
+    /// Statements kept back: (the step they are due at, the statement).
+    later: Vec<(u64, Made)>,
+    /// Statements offered so far, to offer again.
+    given: Vec<Vec<u8>>,
+    notices: Vec<RowId>,
+}
+
+fn t(s: &str) -> Value {
+    Value::Text(s.to_owned())
+}
+
+fn ref32(id: &RowId) -> &[u8; 32] {
+    &id.0
+}
+
+fn group_kind(name: u64) -> GroupKind {
+    if name == 0 {
+        GroupKind::Family
+    } else {
+        GroupKind::Community
+    }
+}
+
+/// `body` with its member `key` blind: the member leaves it, its digest stands
+/// in the map's `simple(59)` array, and its disclosure `[salt, value, key]` is
+/// returned to be presented with the statement.
+fn blind(
+    rng: &mut Rng,
+    mut body: Vec<(Value, Value)>,
+    key: &str,
+    value: Value,
+) -> (Value, Vec<u8>) {
+    let salt = rng.bytes(16);
+    let d = cde::encode(&Value::Array(vec![Value::Bytes(salt), value, t(key)]));
+    body.push((
+        Value::Simple(59),
+        Value::Array(vec![Value::Bytes(digest_of(&d).to_vec())]),
+    ));
+    body.sort_by_key(|(k, _)| cde::encode(k));
+    (Value::Map(body), d)
+}
+
+const WORDS: [&str; 12] = [
+    "blue", "heron", "lamp", "river", "seven", "plum", "north", "kite", "amber", "stone", "quiet",
+    "door",
+];
+
+impl World {
+    pub fn new(seed: u64) -> World {
+        World {
+            rng: Rng::new(seed),
+            n: 0,
+            now_ms: T0,
+            actors: Vec::new(),
+            persons: Vec::new(),
+            nodes: Vec::new(),
+            rooms: Vec::new(),
+            rows: Vec::new(),
+            ready: VecDeque::new(),
+            later: Vec::new(),
+            given: Vec::new(),
+            notices: Vec::new(),
+        }
+    }
+
+    fn now(&self) -> u64 {
+        u64::try_from(self.now_ms).expect("after 1970")
+    }
+
+    /// An instant a little before now.
+    fn lately(&mut self) -> u64 {
+        self.now() - self.rng.below(60_000)
+    }
+
+    /// The next step.
+    pub fn next(&mut self) -> Step {
+        self.tick();
+        let (what, op) = self.pick();
+        let s = Step {
+            n: self.n,
+            now_ms: self.now_ms,
+            what,
+            op,
+        };
+        self.n += 1;
+        s
+    }
+
+    /// The clock moves on; sometimes it stands, jumps days or goes back.
+    fn tick(&mut self) {
+        self.now_ms += match self.rng.below(100) {
+            0..=9 => 0,
+            10 => -i64::try_from(self.rng.below(60_000)).expect("small"),
+            11 => 86_400_000 * i64::try_from(1 + self.rng.below(12)).expect("small"),
+            _ => i64::try_from(self.rng.below(20_000)).expect("small"),
+        };
+    }
+
+    fn pick(&mut self) -> (String, Op) {
+        let due = self.n;
+        if let Some(i) = self.later.iter().position(|(d, _)| *d <= due) {
+            let (_, m) = self.later.remove(i);
+            return self.offer(m, "late: ");
+        }
+        match self.rng.below(1000) {
+            0..=39 if !self.given.is_empty() => return self.again(),
+            40..=99 if !self.persons.is_empty() => return self.refused(),
+            100..=104 => return ("the withdrawal sweep".into(), Op::WithdrawalSweep),
+            105..=106 => return ("the takedown sweep".into(), Op::TakedownSweep),
+            107..=116 if !self.notices.is_empty() => {
+                let id = *self.rng.of(&self.notices);
+                return if self.rng.chance(50) {
+                    ("carry out a takedown".into(), Op::Takedown(id))
+                } else {
+                    ("finalize a takedown".into(), Op::Finalize(id))
+                };
+            }
+            117..=126 => return ("mark".into(), Op::Mark),
+            127 => return ("close and open".into(), Op::Reopen),
+            _ => {}
+        }
+        loop {
+            if let Some(m) = self.ready.pop_front() {
+                // One in seven is kept back, so a row that names it comes first.
+                if self.rng.chance(14) {
+                    let d = self.n + 1 + self.rng.below(150);
+                    self.later.push((d, m));
+                    continue;
+                }
+                return self.offer(m, "");
+            }
+            self.make();
+        }
+    }
+
+    fn offer(&mut self, m: Made, how: &str) -> (String, Op) {
+        let offered = self
+            .rng
+            .chance(10)
+            .then(|| RowId::of_statement(&m.bytes).map(|r| r.0))
+            .flatten();
+        let door = self.door();
+        self.given.push(m.bytes.clone());
+        (
+            format!("{how}{}", m.what),
+            Op::Admit {
+                bytes: m.bytes,
+                offered,
+                door,
+            },
+        )
+    }
+
+    fn door(&mut self) -> Door {
+        match self.rng.below(10) {
+            0..=4 => Door::Ask,
+            5 | 6 => Door::Put,
+            _ => Door::Engine,
+        }
+    }
+
+    // ------------------------------------------------ again, and refusals
+
+    fn again(&mut self) -> (String, Op) {
+        // Half of the time one of the last ones.
+        let len = self.given.len() as u64;
+        let i = if self.rng.chance(50) {
+            len - 1 - self.rng.below(len.min(20))
+        } else {
+            self.rng.below(len)
+        };
+        let bytes = self.given[usize::try_from(i).expect("index")].clone();
+        let door = self.door();
+        // A later copy with receipts in its unsigned header: the store merges
+        // them into the bytes it holds.
+        if self.rng.chance(30) {
+            let receipts: Vec<Vec<u8>> =
+                (0..1 + self.rng.below(2)).map(|_| self.receipt()).collect();
+            if let Some(b) = with_receipts(&bytes, &receipts) {
+                return (
+                    "again, with receipts".into(),
+                    Op::Admit {
+                        bytes: b,
+                        offered: None,
+                        door,
+                    },
+                );
+            }
+        }
+        (
+            "again".into(),
+            Op::Admit {
+                bytes,
+                offered: None,
+                door,
+            },
+        )
+    }
+
+    /// Bytes in the form of a receipt. No service signed it: the store keeps
+    /// receipts without judging them.
+    fn receipt(&mut self) -> Vec<u8> {
+        let proof = self.rng.bytes(8);
+        let sig = self.rng.bytes(16);
+        cde::encode(&Value::Tag(
+            18,
+            Box::new(Value::Array(vec![
+                Value::Bytes(vec![0xa0]),
+                Value::Map(vec![(
+                    Value::int(396),
+                    Value::Map(vec![(
+                        Value::int(-1),
+                        Value::Array(vec![Value::Bytes(proof)]),
+                    )]),
+                )]),
+                Value::Null,
+                Value::Bytes(sig),
+            ])),
+        ))
+    }
+
+    fn refused(&mut self) -> (String, Op) {
+        let door = self.door();
+        let who = *self.rng.of(&self.persons);
+        let pen = self.actors[who].pen.clone();
+        let mut offered = None;
+        let (what, bytes): (&str, Vec<u8>) = match self.rng.below(9) {
+            0 => {
+                let mut b = self.plain(who, "chat:general", 0);
+                let i = b.len() - 1 - usize::try_from(self.rng.below(60)).expect("small");
+                b[i] ^= 1 << self.rng.below(8);
+                ("a broken Ed25519 signature", b)
+            }
+            1 => {
+                let mut b = self.plain(who, "chat:general", 0);
+                let i = b.len() - 200 - usize::try_from(self.rng.below(2_000)).expect("small");
+                b[i] ^= 1 << self.rng.below(8);
+                ("a broken ML-DSA signature", b)
+            }
+            2 => {
+                let d = draft_row(&pen.kid, &pen.iss, &pen.iss, "scores", "nosuch:family", &{
+                    Value::Map(vec![(t("asserted_at"), Value::Uint(self.now()))])
+                })
+                .expect("draft");
+                ("an unregistered family", self.sign(who, &d))
+            }
+            3 => (
+                "a payload of another family",
+                self.plain(who, "key:record", 0),
+            ),
+            4 => {
+                // Around the edge of the 300 s a clock may be ahead.
+                let ahead = *self
+                    .rng
+                    .of(&[300_000, 300_001, 299_999, 301_000, 86_400_000]);
+                ("a time ahead", self.plain(who, "chat:general", ahead))
+            }
+            5 => {
+                offered = Some(self.rng.array());
+                ("a wrong offered id", self.plain(who, "chat:general", 0))
+            }
+            6 => {
+                let k = usize::try_from(1 + self.rng.below(400)).expect("small");
+                let b = self.rng.bytes(k);
+                ("bytes in no form", b)
+            }
+            7 => {
+                let mut b = self.plain(who, "chat:general", 0);
+                let k = usize::try_from(self.rng.below(b.len() as u64)).expect("small");
+                b.truncate(k);
+                ("a cut statement", b)
+            }
+            _ => {
+                let other = *self.rng.of(&self.persons);
+                let d = self.plain_draft(who, "chat:general", 0);
+                ("signed with a key that is not the named one", {
+                    let a = usize::from(other == who && self.persons.len() > 1);
+                    let other = self.persons[(self
+                        .persons
+                        .iter()
+                        .position(|p| *p == other)
+                        .expect("held")
+                        + a)
+                        % self.persons.len()];
+                    self.sign(other, &d)
+                })
+            }
+        };
+        (
+            format!("to refuse: {what}"),
+            Op::Admit {
+                bytes,
+                offered,
+                door,
+            },
+        )
+    }
+
+    fn plain_draft(&mut self, who: usize, family: &str, ahead_ms: u64) -> Draft {
+        let pen = self.actors[who].pen.clone();
+        let n = self.rng.below(1 << 40);
+        draft_row(
+            &pen.kid,
+            &pen.iss,
+            &pen.iss,
+            "scores",
+            family,
+            &Value::Map(vec![
+                (t("a"), Value::Uint(n)),
+                (t("asserted_at"), Value::Uint(self.now() + ahead_ms)),
+            ]),
+        )
+        .expect("draft")
+    }
+
+    fn plain(&mut self, who: usize, family: &str, ahead_ms: u64) -> Vec<u8> {
+        let d = self.plain_draft(who, family, ahead_ms);
+        self.sign(who, &d)
+    }
+
+    // --------------------------------------------------- making statements
+
+    fn sign(&self, who: usize, d: &Draft) -> Vec<u8> {
+        d.assemble(self.actors[who].key.sign(&d.sig_structure).expect("sign"))
+    }
+
+    fn push(&mut self, what: impl Into<String>, bytes: &[u8]) {
+        self.ready.push_back(Made {
+            what: what.into(),
+            bytes: bytes.to_vec(),
+        });
+    }
+
+    /// Give `who`'s further voice on a row's statement.
+    fn voice(&mut self, what: &str, statement: &[u8], signer: usize, pen: &Pen) {
+        let d = further_voice(statement, pen).expect("further voice");
+        let b = self.sign(signer, &d);
+        self.push(what, &b);
+    }
+
+    fn row(
+        &mut self,
+        statement: &[u8],
+        dimension: &'static str,
+        kind: Kind,
+        author: usize,
+        room: Option<usize>,
+    ) -> usize {
+        self.rows.push(Row {
+            id: RowId::of_statement(statement).expect("row id"),
+            statement: statement.to_vec(),
+            dimension,
+            kind,
+            author,
+            room,
+            sha: None,
+        });
+        self.rows.len() - 1
+    }
+
+    /// Who signs for a person now and then: the person, or a device of theirs.
+    fn hand(&mut self, person: usize) -> (usize, Pen) {
+        let a = &self.actors[person];
+        if !a.devices.is_empty() && self.rng.chance(35) {
+            let d = *self.rng.of(&a.devices);
+            let pen = Pen {
+                kid: self.actors[d].pen.kid,
+                iss: a.pen.iss.clone(),
+            };
+            return (d, pen);
+        }
+        (person, a.pen.clone())
+    }
+
+    fn actor(&mut self, types: &[&str], of: Option<usize>) -> (usize, Vec<u8>) {
+        let key = CompositeSigningKey::from_seeds(&self.rng.array(), &self.rng.array());
+        let kid = thumbprint(key.public_key());
+        let pen = Pen {
+            kid,
+            iss: identity_ref(&kid),
+        };
+        let issuer = of.map(|p| self.actors[p].pen.iss.clone());
+        let at = self.lately();
+        let d = key_record(&KeyRecord {
+            key: key.public_key(),
+            identity_types: types,
+            asserted_at_ms: at,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: issuer.as_deref(),
+        })
+        .expect("key record");
+        let st = d.assemble(key.sign(&d.sig_structure).expect("sign"));
+        let record = RowId::of_statement(&st).expect("row id");
+        self.actors.push(Actor {
+            key,
+            pen,
+            record,
+            of,
+            list_head: record,
+            cites: vec![record.0],
+            node: types == ["node"],
+            devices: Vec::new(),
+        });
+        (self.actors.len() - 1, st)
+    }
+
+    fn make(&mut self) {
+        if self.persons.len() < 3 {
+            return self.make_person();
+        }
+        if self.rooms.is_empty() {
+            return self.make_room();
+        }
+        match self.rng.below(100) {
+            0..=2 => self.make_person(),
+            3..=5 => self.make_device(),
+            6 | 7 => self.make_node(),
+            8..=10 => self.make_room(),
+            11..=16 => self.make_invitation(),
+            17..=19 => self.make_leaving(),
+            20..=51 => self.make_content(),
+            52..=59 => self.make_file(),
+            60..=63 => self.make_edit(),
+            64..=74 => self.make_withdrawal(),
+            75..=79 => self.make_grant(),
+            80..=83 => self.make_consent(),
+            84..=86 => self.make_duty(),
+            87..=89 => self.make_takedown(),
+            90..=92 => self.make_flag(),
+            93 | 94 => self.make_window(),
+            95 | 96 => self.make_eviction(),
+            97 => self.make_revocation(),
+            98 => self.make_dissolution(),
+            _ => self.make_stray(),
+        }
+    }
+
+    fn make_person(&mut self) {
+        let types: &[&str] = if self.rng.chance(85) {
+            &["user"]
+        } else {
+            &["agent"]
+        };
+        let (i, st) = self.actor(types, None);
+        self.persons.push(i);
+        self.row(&st, "key:record:v1", Kind::Other, i, None);
+        self.push(format!("a new person ({})", types[0]), &st);
+    }
+
+    fn make_device(&mut self) {
+        let p = *self.rng.of(&self.persons);
+        let (d, record) = self.actor(&["user"], Some(p));
+        self.row(&record, "key:record:v1", Kind::Other, d, None);
+        self.push("a device's key record", &record);
+        let (hand, pen) = (p, self.actors[p].pen.clone());
+        let (dev, dev_rec) = (self.actors[d].pen.clone(), self.actors[d].record);
+        let head = self.actors[p].list_head;
+        let at = self.lately();
+        let dr = occurrence(
+            &pen,
+            &Occurrence {
+                kind: OccurrenceKind::DeviceUnderPerson {
+                    bound_key_types: &["user"],
+                },
+                identity_key_id: &pen.iss,
+                occurrence_key_id: &dev.iss,
+                device_class: "phone",
+                asserted_at_ms: at,
+                valid_until_ms: None,
+                hardware_attestation: None,
+                encryption_pubkeys: None,
+                transport: None,
+                dial_hints: &[],
+                head: ref32(&head),
+                further_heads: &[],
+                cites: &[dev_rec.0],
+                room_binding_xwing_pubkey: None,
+                for_key_id: None,
+                at: BindingScope::SelfScope,
+            },
+        )
+        .expect("occurrence");
+        let st = self.sign(hand, &dr);
+        self.row(&st, "identity:occurrence:v1", Kind::Counted, p, None);
+        self.push("a person adds a device", &st);
+        self.voice("the device's voice on its add", &st, d, &dev);
+        // A list of two keys or more wants a second voice.
+        if let Some(o) = self.actors[p].devices.first().copied() {
+            let as_person = Pen {
+                kid: self.actors[o].pen.kid,
+                iss: pen.iss.clone(),
+            };
+            self.voice("another device's voice on an add", &st, o, &as_person);
+        }
+        let id = RowId::of_statement(&st).expect("row id");
+        let a = &mut self.actors[p];
+        a.devices.push(d);
+        a.list_head = id;
+        a.cites.push(id.0);
+        a.cites.push(dev_rec.0);
+    }
+
+    fn make_node(&mut self) {
+        let (n, record) = self.actor(&["node"], None);
+        self.nodes.push(n);
+        self.row(&record, "key:record:v1", Kind::Other, n, None);
+        self.push("a node's key record", &record);
+        let owner = *self.rng.of(&self.persons);
+        let pen = self.actors[owner].pen.clone();
+        let node = self.actors[n].pen.clone();
+        let contact = self.actors[*self.rng.of(&self.persons)].pen.iss.clone();
+        let to = Addressed {
+            contact: &contact,
+            contact_code: None,
+        };
+        let addressed = self.rng.chance(40) && contact != pen.iss;
+        let at = if !addressed && self.rng.chance(50) {
+            BindingScope::Federation
+        } else {
+            BindingScope::SelfScope
+        };
+        let when = self.lately();
+        let d = owner_binding_for(
+            &pen,
+            &node.iss,
+            &["infra:serve".to_owned(), "infra:relay".to_owned()],
+            &at,
+            addressed.then_some(&to),
+            when,
+        )
+        .expect("owner binding");
+        let st = self.sign(owner, &d);
+        self.row(&st, "ownership:v1", Kind::Claim, owner, None);
+        self.push("an owner binds a node", &st);
+        self.voice("the node's voice on its binding", &st, n, &node);
+        // The node's own route.
+        let head = self.actors[n].list_head;
+        let d = occurrence(
+            &node,
+            &Occurrence {
+                kind: OccurrenceKind::SelfRoute,
+                identity_key_id: &node.iss,
+                occurrence_key_id: &node.iss,
+                device_class: "server",
+                asserted_at_ms: when,
+                valid_until_ms: None,
+                hardware_attestation: None,
+                encryption_pubkeys: None,
+                transport: None,
+                dial_hints: &[],
+                head: ref32(&head),
+                further_heads: &[],
+                cites: &[],
+                room_binding_xwing_pubkey: None,
+                for_key_id: addressed.then_some(contact.as_str()),
+                at,
+            },
+        );
+        if let Ok(d) = d {
+            let st = self.sign(n, &d);
+            self.push("a node's own route", &st);
+        }
+    }
+
+    fn some_persons(&mut self, most: u64) -> Vec<usize> {
+        let mut all = self.persons.clone();
+        self.rng.shuffle(&mut all);
+        all.truncate(usize::try_from(1 + self.rng.below(most)).expect("small"));
+        all
+    }
+
+    fn make_room(&mut self) {
+        let kind = group_kind(self.rng.below(4));
+        let who = self.some_persons(4);
+        let founders: Vec<Founder> = who
+            .iter()
+            .map(|i| Founder {
+                key: self.actors[*i].pen.iss.clone(),
+                role: None,
+            })
+            .collect();
+        let first = founders[0].key.clone();
+        let holder = [first.as_str()];
+        let duties: Vec<(&str, &[&str])> = vec![
+            ("moderate", &holder),
+            ("review", &holder),
+            ("takedown", &holder),
+        ];
+        let pen = self.actors[who[0]].pen.clone();
+        let name = format!("{}-{}", self.rng.of(&WORDS), self.rng.below(1000));
+        let at = self.lately();
+        let nonce = self.rng.array();
+        let protocol = *self.rng.of(&["majority", "unanimous"]);
+        let f = found_room(
+            &pen,
+            &Founding {
+                kind,
+                name: &name,
+                founders: &founders,
+                duty_holders: if kind == GroupKind::Community {
+                    &duties
+                } else {
+                    &[]
+                },
+                consensus_protocol: protocol,
+                founded_at_ms: at,
+                nonce: &nonce,
+                membership: None,
+                cites: &[],
+                voice: None,
+            },
+        )
+        .expect("a room is founded");
+        let st = self.sign(who[0], &f.draft);
+        let id = RowId::of_statement(&st).expect("row id");
+        self.push(format!("a {kind:?} is founded by {}", who.len()), &st);
+        for i in &who[1..] {
+            let pen = self.actors[*i].pen.clone();
+            self.voice("a founder's voice", &st, *i, &pen);
+        }
+        self.rooms.push(Room {
+            kind,
+            group: f.group,
+            head: id,
+            founding: st.clone(),
+            members: who.clone(),
+            content: Vec::new(),
+        });
+        let r = self.rooms.len() - 1;
+        self.row(&st, "group:roster:v1", Kind::Other, who[0], Some(r));
+    }
+
+    /// A room: half of the time one of the newest three.
+    fn a_room(&mut self) -> usize {
+        let len = self.rooms.len() as u64;
+        let i = if self.rng.chance(50) {
+            len - 1 - self.rng.below(len.min(3))
+        } else {
+            self.rng.below(len)
+        };
+        usize::try_from(i).expect("index")
+    }
+
+    fn a_member(&mut self, room: usize) -> usize {
+        // Now and then somebody who is not in the room.
+        if self.rng.chance(6) || self.rooms[room].members.is_empty() {
+            return *self.rng.of(&self.persons);
+        }
+        *self.rng.of(&self.rooms[room].members)
+    }
+
+    /// The other voices a counted row of the room wants (some may be missing).
+    fn count(&mut self, room: usize, st: &[u8], first: usize, but: Option<usize>) {
+        for m in self.rooms[room].members.clone() {
+            if m == first || Some(m) == but || self.rng.chance(12) {
+                continue;
+            }
+            let (hand, pen) = self.hand(m);
+            self.voice("a member's voice on a counted row", st, hand, &pen);
+        }
+    }
+
+    fn make_invitation(&mut self) {
+        let r = self.a_room();
+        let by = self.a_member(r);
+        let who = *self.rng.of(&self.persons);
+        if who == by {
+            return;
+        }
+        let (kind, group, head) = (
+            self.rooms[r].kind,
+            self.rooms[r].group.clone(),
+            self.rooms[r].head,
+        );
+        let at = self.lately();
+        let (hand, pen) = self.hand(by);
+        let invitee = self.actors[who].pen.iss.clone();
+        let d = propose_member(
+            &pen,
+            &invitee,
+            &Proposal {
+                kind,
+                group: &group,
+                head: ref32(&head),
+                role: None,
+                asserted_at_ms: at,
+                expires_at_ms: at + 86_400_000 * (1 + self.rng.below(20)),
+                voice: RoomVoice::Public,
+                voice_entries: VoiceEntries::NoneCited,
+            },
+        )
+        .expect("proposal");
+        let prop = self.sign(hand, &d);
+        self.row(&prop, "membership:proposal:v1", Kind::Claim, by, Some(r));
+        self.push("a member is proposed", &prop);
+        let prop_id = RowId::of_statement(&prop).expect("row id");
+        let (hand, pen) = self.hand(who);
+        let at = self.now();
+        if self.rng.chance(15) {
+            let d = decline_invitation(&pen, kind, &group, &prop_id.0, &RoomVoice::Public, at)
+                .expect("decline");
+            let st = self.sign(hand, &d);
+            return self.push("an invitation is declined", &st);
+        }
+        let d = accept_invitation(&pen, kind, &group, &prop_id.0, None, &RoomVoice::Public, at)
+            .expect("acceptance");
+        let acc = self.sign(hand, &d);
+        self.row(&acc, "membership:acceptance:v1", Kind::Claim, who, Some(r));
+        self.push("an invitation is accepted", &acc);
+        let acc_id = RowId::of_statement(&acc).expect("row id");
+        let (hand, pen) = self.hand(by);
+        let d = counted_widening(
+            &pen,
+            &Change {
+                kind,
+                group: &group,
+                member: &invitee,
+                head: ref32(&head),
+                effective_at_ms: at,
+                asserted_at_ms: at,
+                voice: RoomVoice::Public,
+                voice_entries: VoiceEntries::NoneCited,
+            },
+            &acc_id.0,
+            None,
+            at,
+        )
+        .expect("widening");
+        let st = self.sign(hand, &d);
+        self.row(&st, "membership:widening:v1", Kind::Counted, by, Some(r));
+        self.push("a member is seated", &st);
+        self.count(r, &st, by, None);
+        let room = &mut self.rooms[r];
+        room.head = RowId::of_statement(&st).expect("row id");
+        if !room.members.contains(&who) && room.members.len() < 8 {
+            room.members.push(who);
+        }
+    }
+
+    fn make_leaving(&mut self) {
+        let r = self.a_room();
+        if self.rooms[r].members.len() < 2 {
+            return;
+        }
+        let who = *self.rng.of(&self.rooms[r].members);
+        let (kind, group, head) = (
+            self.rooms[r].kind,
+            self.rooms[r].group.clone(),
+            self.rooms[r].head,
+        );
+        let at = self.now();
+        let st = if self.rng.chance(50) {
+            let pen = self.actors[who].pen.clone();
+            let voice = self.actors[who].list_head;
+            let d = resign(
+                &pen,
+                kind,
+                &group,
+                &ResignRefs::PublicRoom {
+                    head: ref32(&head),
+                    voice: ref32(&voice),
+                    voice_cites: &[],
+                    trusted_through: &[],
+                },
+                None,
+                at,
+            )
+            .expect("resignation");
+            let st = self.sign(who, &d);
+            self.push("a member leaves", &st);
+            st
+        } else {
+            let others: Vec<usize> = self.rooms[r]
+                .members
+                .iter()
+                .copied()
+                .filter(|m| *m != who)
+                .collect();
+            let by = *self.rng.of(&others);
+            let (hand, pen) = self.hand(by);
+            let member = self.actors[who].pen.iss.clone();
+            let d = counted_removal(
+                &pen,
+                &Change {
+                    kind,
+                    group: &group,
+                    member: &member,
+                    head: ref32(&head),
+                    effective_at_ms: at,
+                    asserted_at_ms: at,
+                    voice: RoomVoice::Public,
+                    voice_entries: VoiceEntries::NoneCited,
+                },
+                at,
+                &[],
+                None,
+            )
+            .expect("removal");
+            let st = self.sign(hand, &d);
+            self.row(&st, "membership:removal:v1", Kind::Counted, by, Some(r));
+            self.push("a member is removed", &st);
+            self.count(r, &st, by, Some(who));
+            st
+        };
+        let room = &mut self.rooms[r];
+        room.members.retain(|m| *m != who);
+        room.head = RowId::of_statement(&st).expect("row id");
+    }
+
+    /// The rows a content row names: (previous, answered).
+    fn threads(&mut self, r: usize, by: usize) -> (Option<RowId>, Option<RowId>) {
+        let prev = self.rooms[r]
+            .content
+            .iter()
+            .rev()
+            .find(|i| self.rows[**i].author == by)
+            .map(|i| self.rows[*i].id)
+            .filter(|_| self.rng.chance(60));
+        let answers = if self.rng.chance(40) && !self.rooms[r].content.is_empty() {
+            let c = &self.rooms[r].content;
+            let back = self.rng.below((c.len() as u64).min(12));
+            Some(self.rows[c[c.len() - 1 - usize::try_from(back).expect("small")]].id)
+        } else {
+            None
+        };
+        (prev, answers)
+    }
+
+    fn words(&mut self) -> String {
+        let k = 1 + self.rng.below(8);
+        (0..k)
+            .map(|_| *self.rng.of(&WORDS))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn make_content(&mut self) {
+        let r = self.a_room();
+        let by = self.a_member(r);
+        let (hand, pen) = self.hand(by);
+        let (prev, answers) = self.threads(r, by);
+        let at = self.lately();
+        let words = self.words();
+        let n = self.rng.below(1 << 30);
+        let clear = vec![(t("n"), Value::Uint(n))];
+        let dimension = *self
+            .rng
+            .of(&["chat:message:v1", "chat:message:v1", "chat:call:v1"]);
+        let (body, disclosure) = if self.rng.chance(70) {
+            let (b, d) = blind(&mut self.rng, clear, "text", t(&words));
+            (b, Some(d))
+        } else {
+            (Value::Map(clear), None)
+        };
+        let (kind, group, head) = (
+            self.rooms[r].kind,
+            self.rooms[r].group.clone(),
+            self.rooms[r].head,
+        );
+        let d = content_row(
+            &pen,
+            dimension,
+            &body,
+            &ContentFacts {
+                kind,
+                group: &group,
+                head: ref32(&head),
+                prev: prev.as_ref().map(ref32),
+                further_prev: &[],
+                answers: answers.as_ref().map(ref32),
+                voice: RoomVoice::Public,
+                asserted_at_ms: at,
+            },
+        )
+        .expect("content");
+        let bare = self.sign(hand, &d.draft);
+        let i = self.row(&bare, dimension, Kind::Content, by, Some(r));
+        self.rooms[r].content.push(i);
+        let st = match disclosure {
+            // Presented with its words or bare: the row id is the same.
+            Some(d) if self.rng.chance(80) => {
+                with_disclosures(&bare, &[d]).expect("with its words")
+            }
+            _ => bare,
+        };
+        self.push(format!("a content row ({dimension})"), &st);
+    }
+
+    fn make_file(&mut self) {
+        let r = self.a_room();
+        let by = self.a_member(r);
+        let (hand, pen) = self.hand(by);
+        let k = usize::try_from(1 + self.rng.below(600)).expect("small");
+        // Some files have the same bytes, so the same address.
+        let bytes = if self.rng.chance(20) {
+            vec![b'x'; 1 + k % 4]
+        } else {
+            self.rng.bytes(k)
+        };
+        let sha: [u8; 32] = Sha256::digest(&bytes).into();
+        let (kind, group, head) = (
+            self.rooms[r].kind,
+            self.rooms[r].group.clone(),
+            self.rooms[r].head,
+        );
+        let at = self.lately();
+        // `name` is a blind member: the producer would draw its salt from the
+        // system. So the row is drafted with it, and its body made here.
+        let salt_name = format!("{}.txt", self.rng.of(&WORDS));
+        let d = file_row(
+            &pen,
+            FileAddress::Digest(&format!("sha256:{}", hex::encode(sha))),
+            bytes.len() as u64,
+            Some(&bytes),
+            &FileBody::Public {
+                format: "text/plain",
+                name: &salt_name,
+                codec: None,
+            },
+            &ContentFacts {
+                kind,
+                group: &group,
+                head: ref32(&head),
+                prev: None,
+                further_prev: &[],
+                answers: None,
+                voice: RoomVoice::Public,
+                asserted_at_ms: at,
+            },
+        )
+        .expect("file row");
+        let (d, disclosure) = self.reblind(&d.draft, &pen, "name", t(&salt_name));
+        let bare = self.sign(hand, &d);
+        let i = self.row(&bare, "file:v1", Kind::File, by, Some(r));
+        self.rows[i].sha = Some(sha);
+        self.rooms[r].content.push(i);
+        let st = with_disclosures(&bare, &[disclosure]).expect("with its name");
+        self.push("a small file", &st);
+    }
+
+    /// `d` with the blind member `key` of its body minted again, with a salt
+    /// of the seed.
+    fn reblind(&mut self, d: &Draft, pen: &Pen, key: &str, value: Value) -> (Draft, Vec<u8>) {
+        let Ok(Value::Map(mut m)) = cde::decode(&d.payload) else {
+            panic!("a payload is a map");
+        };
+        let mut disclosure = Vec::new();
+        for (k, v) in &mut m {
+            if k.as_text() == Some("body") {
+                let Value::Map(body) = v else {
+                    panic!("a body is a map");
+                };
+                let clear: Vec<_> = body
+                    .iter()
+                    .filter(|(k, _)| *k != Value::Simple(59) && k.as_text() != Some(key))
+                    .cloned()
+                    .collect();
+                let (b, dis) = blind(&mut self.rng, clear, key, value.clone());
+                *v = b;
+                disclosure = dis;
+            }
+        }
+        let protected = cde::decode(&d.protected).expect("protected");
+        let text = |v: Option<&Value>| v.and_then(Value::as_text).expect("text").to_owned();
+        let claims = protected.get_int(15).expect("claims");
+        let d = draft_row(
+            &pen.kid,
+            &pen.iss,
+            &text(claims.get_int(2)),
+            &text(protected.get_int(-70001)),
+            &text(protected.get_int(-70002)),
+            &Value::Map(m),
+        )
+        .expect("draft");
+        (d, disclosure)
+    }
+
+    /// A row of one of `kinds`, more often a new one.
+    fn a_row(&mut self, kinds: &[Kind]) -> Option<usize> {
+        let len = self.rows.len() as u64;
+        for _ in 0..24 {
+            let i = if self.rng.chance(60) {
+                len - 1 - self.rng.below(len.min(60))
+            } else {
+                self.rng.below(len)
+            };
+            let i = usize::try_from(i).expect("index");
+            if kinds.contains(&self.rows[i].kind) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn make_edit(&mut self) {
+        let Some(i) = self.a_row(&[Kind::Content]) else {
+            return;
+        };
+        let (by, r) = (self.rows[i].author, self.rows[i].room.expect("in a room"));
+        let (hand, pen) = self.hand(by);
+        let n = self.rng.below(1 << 30);
+        let words = self.words();
+        let (body, _) = blind(
+            &mut self.rng,
+            vec![(t("n"), Value::Uint(n))],
+            "text",
+            t(&words),
+        );
+        let at = self.now();
+        let (kind, group, head) = (
+            self.rooms[r].kind,
+            self.rooms[r].group.clone(),
+            self.rooms[r].head,
+        );
+        let d = content_edit(
+            &pen,
+            self.rows[i].dimension,
+            &self.rows[i].statement,
+            &body,
+            &ContentFacts {
+                kind,
+                group: &group,
+                head: ref32(&head),
+                prev: None,
+                further_prev: &[],
+                answers: None,
+                voice: RoomVoice::Public,
+                asserted_at_ms: at,
+            },
+        );
+        // A row that edits a row that edits is refused by the producer.
+        if let Ok(d) = d {
+            let st = self.sign(hand, &d.draft);
+            self.push("a row is edited", &st);
+        }
+    }
+
+    fn make_withdrawal(&mut self) {
+        let Some(i) = self.a_row(&[Kind::Content, Kind::File, Kind::Claim, Kind::Counted]) else {
+            return;
+        };
+        let by = self.rows[i].author;
+        let (hand, pen) = self.hand(by);
+        let at = self.now();
+        let st = self.rows[i].statement.clone();
+        match self.rows[i].kind {
+            Kind::Content | Kind::File => {
+                let head = self.rooms[self.rows[i].room.expect("in a room")].head;
+                let r = Retraction {
+                    target_statement: &st,
+                    head: ref32(&head),
+                    voice: RoomVoice::Public,
+                    asserted_at_ms: at,
+                };
+                let recant = self.rng.chance(15);
+                let d = if recant {
+                    content_recant(&pen, &r)
+                } else {
+                    content_withdraw(&pen, &r)
+                }
+                .expect("withdrawal");
+                let w = self.sign(hand, &d);
+                self.push(
+                    if recant {
+                        "a row is recanted"
+                    } else {
+                        "a content row is withdrawn"
+                    },
+                    &w,
+                );
+                // Sometimes the row is offered again after it.
+                if self.rng.chance(40) {
+                    self.push("a withdrawn row comes again", &st);
+                }
+            }
+            Kind::Claim => {
+                let d = claim_withdraw(&pen, &st, None, at).expect("withdrawal");
+                let w = self.sign(hand, &d);
+                self.push("a claim is withdrawn", &w);
+            }
+            _ => {
+                let d = counted_withdraw(&pen, &st, None, at, &VoiceEntries::NoneCited)
+                    .expect("withdrawal");
+                let w = self.sign(hand, &d);
+                self.push("a counted row is withdrawn", &w);
+                if let Some(r) = self.rows[i].room {
+                    self.count(r, &w, by, None);
+                }
+            }
+        }
+    }
+
+    fn make_grant(&mut self) {
+        let owner = *self.rng.of(&self.persons);
+        let who = self.rng.usize(self.actors.len());
+        if self.actors[who].pen.iss == self.actors[owner].pen.iss {
+            return;
+        }
+        let client = self.actors[who].pen.clone();
+        let (hand, pen) = self.hand(owner);
+        let at = self.lately();
+        let scope: &[&str] = if self.rng.chance(50) {
+            &["read"]
+        } else {
+            &["read", "send"]
+        };
+        let until = at + 60_000 + self.rng.below(86_400_000 * 9);
+        let d = device_grant(
+            &pen,
+            &DeviceGrant {
+                delegate: &client.iss,
+                scope,
+                purpose: Some("reader"),
+                valid_from_ms: None,
+                valid_until_ms: until,
+                at: BindingScope::SelfScope,
+                head: None,
+                asserted_at_ms: at,
+            },
+        )
+        .expect("grant");
+        let st = self.sign(hand, &d);
+        self.row(&st, "self:delegates_to:v1", Kind::Claim, owner, None);
+        self.push("a device grant", &st);
+        if self.rng.chance(80) {
+            self.voice("the client's voice on its grant", &st, who, &client);
+        }
+    }
+
+    fn make_consent(&mut self) {
+        let who = *self.rng.of(&self.persons);
+        let pen = self.actors[who].pen.clone();
+        let at = self.lately();
+        let d = if self.nodes.is_empty() || self.rng.chance(50) {
+            consent_row(
+                &pen,
+                &ConsentStatement {
+                    dimension: "consent:state:granted:v1",
+                    subject: &pen.iss,
+                    consent_scope: Some("capacity"),
+                    for_key: None,
+                    body: None,
+                    scope: ClaimScope::SelfCollective,
+                    valid_until_ms: None,
+                    replaces: None,
+                    head: None,
+                    voice: None,
+                    prev: None,
+                    cites: &[],
+                    asserted_at_ms: at,
+                },
+            )
+        } else {
+            let peer = self.actors[*self.rng.of(&self.nodes)].pen.iss.clone();
+            consent_grant(
+                &pen,
+                &ReplicationGrant {
+                    peer: &peer,
+                    classes: &["chat:", "file:"],
+                    for_key: None,
+                    valid_until_ms: None,
+                    scope: ClaimScope::SelfCollective,
+                    cites: &[],
+                    cohorts: None,
+                    asserted_at_ms: at,
+                    replaces: None,
+                },
+            )
+        }
+        .expect("consent");
+        let st = self.sign(who, &d);
+        self.row(&st, "consent:v1", Kind::Claim, who, None);
+        self.push("a consent", &st);
+    }
+
+    fn make_duty(&mut self) {
+        let r = self.a_room();
+        if self.rooms[r].kind != GroupKind::Community || self.rooms[r].members.is_empty() {
+            return;
+        }
+        let holder = self.rooms[r].members[0];
+        let to = self.a_member(r);
+        let (group, head) = (self.rooms[r].group.clone(), self.rooms[r].head);
+        let pen = self.actors[holder].pen.clone();
+        let delegate = self.actors[to].pen.clone();
+        let duty = *self.rng.of(&["moderate", "review", "takedown"]);
+        let at = self.lately();
+        let d = duty_conferral(
+            &pen,
+            &DutyConferral {
+                delegate: &delegate.iss,
+                duty,
+                valid_until_ms: None,
+                room: &group,
+                head: ref32(&head),
+                asserted_at_ms: at,
+                voice_entries: VoiceEntries::NoneCited,
+            },
+        )
+        .expect("conferral");
+        let st = self.sign(holder, &d);
+        self.row(&st, "self:delegates_to:v1", Kind::Counted, holder, Some(r));
+        self.push("a duty is conferred", &st);
+        self.voice("the new holder's voice", &st, to, &delegate);
+    }
+
+    fn make_takedown(&mut self) {
+        let Some(i) = self.a_row(&[Kind::File]) else {
+            return;
+        };
+        let r = self.rows[i].room.expect("in a room");
+        let Some(by) = self.rooms[r].members.first().copied() else {
+            return;
+        };
+        let pen = self.actors[by].pen.clone();
+        let (kind, group, head) = (
+            self.rooms[r].kind,
+            self.rooms[r].group.clone(),
+            self.rooms[r].head,
+        );
+        let at = self.now();
+        let basis = *self
+            .rng
+            .of(&["community_standards", "dmca512", "ncmec_csam"]);
+        let sha = self.rows[i].sha.expect("a file has an address");
+        let row = self.rows[i].id;
+        let d = takedown_notice(
+            &pen,
+            &TakedownNotice {
+                legal_basis: basis,
+                kind,
+                group: &group,
+                head: ref32(&head),
+                content_row: ref32(&row),
+                content_sha256: &sha,
+                content_holders: &[],
+                claimant: &pen.iss,
+                jurisdiction: "US",
+                good_faith_statement: "made by a test",
+                claim_text: "made by a test",
+                counter_notice_channel: None,
+                expires_at_ms: None,
+                voice: RoomVoice::Public,
+                asserted_at_ms: at,
+            },
+        );
+        let Ok(d) = d else { return };
+        let st = self.sign(by, &d);
+        self.row(&st, "takedown_notice:v1", Kind::Notice, by, Some(r));
+        let id = RowId::of_statement(&st).expect("row id");
+        self.notices.push(id);
+        self.push(format!("a takedown notice ({basis})"), &st);
+    }
+
+    fn make_flag(&mut self) {
+        let Some(i) = self.a_row(&[Kind::Content, Kind::File]) else {
+            return;
+        };
+        let r = self.rows[i].room.expect("in a room");
+        let by = self.a_member(r);
+        let (hand, pen) = self.hand(by);
+        let (kind, group, head) = (
+            self.rooms[r].kind,
+            self.rooms[r].group.clone(),
+            self.rooms[r].head,
+        );
+        let at = self.now();
+        let author = self.actors[self.rows[i].author].pen.iss.clone();
+        let item = self.rows[i].id;
+        let class = *self.rng.of(&["reported", "infohazard"]);
+        let d = content_class_flag(
+            &pen,
+            &RoomAct {
+                kind,
+                group: &group,
+                head: ref32(&head),
+                voice: RoomVoice::Public,
+                asserted_at_ms: at,
+            },
+            &Flag {
+                item: ref32(&item),
+                author: &author,
+                class,
+            },
+        );
+        let Ok(d) = d else { return };
+        let st = self.sign(hand, &d);
+        self.row(&st, "content_class:v1", Kind::Other, by, Some(r));
+        self.push("a row is flagged", &st);
+    }
+
+    fn make_window(&mut self) {
+        let Some(i) = self.a_row(&[Kind::Counted]) else {
+            return;
+        };
+        let by = *self.rng.of(&self.persons);
+        let pen = self.actors[by].pen.clone();
+        let at = self.now();
+        let target = self.rows[i].id;
+        let d = window_held(
+            &pen,
+            &WindowAt {
+                cohort_scope: "self",
+                group: None,
+            },
+            ref32(&target),
+            at,
+        );
+        let Ok(d) = d else { return };
+        let st = self.sign(by, &d);
+        self.push("a window row", &st);
+    }
+
+    fn make_eviction(&mut self) {
+        let with: Vec<usize> = self
+            .persons
+            .iter()
+            .copied()
+            .filter(|p| !self.actors[*p].devices.is_empty())
+            .collect();
+        if with.is_empty() {
+            return;
+        }
+        let p = *self.rng.of(&with);
+        let k = self.rng.usize(self.actors[p].devices.len());
+        let dev = self.actors[p].devices[k];
+        let (pen, head) = (self.actors[p].pen.clone(), self.actors[p].list_head);
+        let gone = self.actors[dev].pen.iss.clone();
+        let at = self.now();
+        let mut cites = self.actors[p].cites.clone();
+        cites.truncate(8);
+        let d = evict_device(
+            &pen,
+            &Eviction {
+                placement: GrantPlacement::SelfScope,
+                identity_key_id: &pen.iss,
+                occurrence_key_id: &gone,
+                author: None,
+                for_key_id: None,
+                revoked_at_ms: at,
+                effective_at_ms: at,
+                head: ref32(&head),
+                further_heads: &[],
+                cites: &cites,
+                trusted_through: &[],
+                asserted_at_ms: at,
+            },
+        )
+        .expect("eviction");
+        let st = self.sign(p, &d);
+        self.row(
+            &st,
+            "identity:occurrence_revocation:v1",
+            Kind::Counted,
+            p,
+            None,
+        );
+        self.push("a device is evicted", &st);
+        for o in self.actors[p].devices.clone() {
+            if o != dev && self.rng.chance(80) {
+                let as_person = Pen {
+                    kid: self.actors[o].pen.kid,
+                    iss: pen.iss.clone(),
+                };
+                self.voice("a device's voice on an eviction", &st, o, &as_person);
+            }
+        }
+        self.actors[p].devices.remove(k);
+        self.actors[p].list_head = RowId::of_statement(&st).expect("row id");
+    }
+
+    fn make_revocation(&mut self) {
+        // A device's own key, a node's, or (rarely) a person's.
+        let who = self.rng.usize(self.actors.len());
+        let person = self.actors[who].of.is_none() && !self.actors[who].node;
+        if person && self.rng.chance(80) {
+            return;
+        }
+        let pen = self.actors[who].pen.clone();
+        let after = self.rng.chance(50).then(|| self.now());
+        let at = self.now();
+        let record = self.actors[who].record.0;
+        let d = revoke_key(
+            &pen,
+            &KeyRevocation {
+                revoked_key: &pen.iss,
+                revoked_after_ms: after,
+                placement: GrantPlacement::Federation,
+                cites: &[record],
+                trusted_through: &[],
+                asserted_at_ms: at,
+            },
+        )
+        .expect("revocation");
+        let st = self.sign(who, &d);
+        self.row(&st, "key:revocation:v1", Kind::Other, who, None);
+        self.push("a key revokes itself", &st);
+    }
+
+    fn make_dissolution(&mut self) {
+        let r = self.a_room();
+        if self.rooms.len() < 4 || self.rooms[r].members.is_empty() {
+            return;
+        }
+        let by = self.rooms[r].members[0];
+        let pen = self.actors[by].pen.clone();
+        let at = self.now();
+        let d = dissolve_room(
+            &pen,
+            &self.rooms[r].founding,
+            at,
+            at,
+            &RoomVoice::Public,
+            &VoiceEntries::NoneCited,
+        );
+        let Ok(d) = d else { return };
+        let st = self.sign(by, &d);
+        self.row(&st, "group:roster:v1", Kind::Counted, by, Some(r));
+        self.push("a room is dissolved", &st);
+        self.count(r, &st, by, None);
+    }
+
+    /// A row of a person nobody has heard of: it waits for its key for good,
+    /// or its record comes later.
+    fn make_stray(&mut self) {
+        let (i, record) = self.actor(&["user"], None);
+        let st = self.plain(i, "chat:general", 0);
+        self.push("a row of a stranger", &st);
+        if self.rng.chance(60) {
+            self.persons.push(i);
+            self.push("the stranger's key record", &record);
+        }
+    }
+}

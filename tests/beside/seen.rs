@@ -1,0 +1,514 @@
+//! What the world has shown so far, and which reads to make about it.
+
+use super::reads::{read, Read};
+use super::rng::Rng;
+use super::world::{Op, Step};
+use ciris_persist::ask::rows::decode_statement;
+use ciris_persist::federation::edition2::door::AdmittedRow;
+use ciris_persist::federation::edition2::index_reads::ATTACHED_ROLE;
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::store::{address_of, placement_of};
+use ciris_verify_core::cde::Value;
+use ciris_verify_core::edition2::{identity_ref, IDENTITY_REF_PREFIX};
+use std::collections::BTreeSet;
+
+/// A list that keeps the order things came in and holds each once.
+pub struct Once<T> {
+    pub all: Vec<T>,
+    known: BTreeSet<T>,
+}
+
+impl<T> Default for Once<T> {
+    fn default() -> Self {
+        Once {
+            all: Vec::new(),
+            known: BTreeSet::new(),
+        }
+    }
+}
+
+impl<T: Ord + Clone> Once<T> {
+    fn add(&mut self, v: T) {
+        if self.known.insert(v.clone()) {
+            self.all.push(v);
+        }
+    }
+
+    /// One of them, more often a late one.
+    fn some(&self, rng: &mut Rng) -> Option<&T> {
+        if self.all.is_empty() {
+            return None;
+        }
+        let len = self.all.len();
+        let i = if rng.chance(50) {
+            len - 1 - rng.usize(len.min(40))
+        } else {
+            rng.usize(len)
+        };
+        Some(&self.all[i])
+    }
+}
+
+/// What one statement touches: the things its admission can change reads of.
+pub struct Touch {
+    pub a: AdmittedRow,
+    pub signer: String,
+    pub keys: Vec<String>,
+    pub groups: Vec<String>,
+    pub address: Option<String>,
+    pub recipient: Option<String>,
+}
+
+fn texts_in(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Text(s) if s.starts_with(IDENTITY_REF_PREFIX) || s.starts_with("group-") => {
+            if !out.contains(s) {
+                out.push(s.clone());
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| texts_in(x, out)),
+        Value::Map(m) => m.iter().for_each(|(_, x)| texts_in(x, out)),
+        _ => {}
+    }
+}
+
+impl Touch {
+    pub fn of(bytes: &[u8]) -> Option<Touch> {
+        let a = decode_statement(bytes).ok()?;
+        let signer = identity_ref(&a.kid);
+        let mut named = vec![signer.clone()];
+        for k in [&a.iss, &a.sub] {
+            texts_in(&Value::Text(k.clone()), &mut named);
+        }
+        texts_in(&a.payload, &mut named);
+        let (groups, keys) = named.into_iter().partition(|s| s.starts_with("group-"));
+        Some(Touch {
+            signer,
+            keys,
+            groups,
+            address: address_of(&a),
+            recipient: placement_of(&a).1,
+            a,
+        })
+    }
+
+    /// Does the statement have to do with one of these?
+    pub fn concerns(&self, rows: &BTreeSet<RowId>, texts: &BTreeSet<String>) -> bool {
+        rows.contains(&self.a.row_id)
+            || rows.contains(&RowId(self.a.statement_id))
+            || texts.contains(&self.a.family)
+            || texts.contains(&self.a.sub)
+            || self
+                .keys
+                .iter()
+                .chain(&self.groups)
+                .any(|k| texts.contains(k))
+    }
+}
+
+#[derive(Default)]
+pub struct Seen {
+    rows: Once<RowId>,
+    /// Ids that a row names, held or not.
+    named: Once<RowId>,
+    statements: Once<[u8; 32]>,
+    families: Once<String>,
+    keys: Once<String>,
+    groups: Once<String>,
+    /// `(family, address)`.
+    addresses: Once<(String, String)>,
+    /// `(family, author)` and `(family, sub)`.
+    authored: Once<(String, String)>,
+    about: Once<(String, String)>,
+    /// `(named, role)`.
+    roles: Once<(RowId, String)>,
+    recipients: Once<String>,
+    notices: Once<RowId>,
+    shas: Once<RowId>,
+    marks: Vec<u64>,
+}
+
+fn rows_of_sha(address: &str) -> Option<RowId> {
+    let mut b = [0u8; 32];
+    hex::decode_to_slice(address.strip_prefix("sha256:")?, &mut b).ok()?;
+    Some(RowId(b))
+}
+
+impl Seen {
+    pub fn note(&mut self, s: &Step, t: Option<&Touch>) {
+        match &s.op {
+            Op::Mark => self.marks.push(s.n),
+            Op::Takedown(n) => self.notices.add(*n),
+            _ => {}
+        }
+        let Some(t) = t else { return };
+        let a = &t.a;
+        self.rows.add(a.row_id);
+        self.statements.add(a.statement_id);
+        self.families.add(a.family.clone());
+        t.keys.iter().for_each(|k| self.keys.add(k.clone()));
+        t.groups.iter().for_each(|k| self.groups.add(k.clone()));
+        if let Some(at) = &t.address {
+            self.addresses.add((a.family.clone(), at.clone()));
+            if let Some(r) = rows_of_sha(at) {
+                self.shas.add(r);
+            }
+        }
+        if let Some(r) = &t.recipient {
+            self.recipients.add(r.clone());
+        }
+        if let Some(w) = &a.author {
+            self.authored.add((a.family.clone(), w.clone()));
+        }
+        self.about.add((a.family.clone(), a.sub.clone()));
+        for n in &a.names {
+            self.named.add(n.row);
+            self.roles.add((n.row, n.role.clone()));
+        }
+    }
+
+    fn mark(&self, rng: &mut Rng) -> u64 {
+        // The last one, or one long ago (the change log ends somewhere).
+        match self.marks.len() {
+            0 => 0,
+            k if rng.chance(80) => self.marks[k - 1 - rng.usize(k.min(4))],
+            k => self.marks[rng.usize(k)],
+        }
+    }
+
+    /// The reads a step can have changed.
+    pub fn touched(&self, rng: &mut Rng, t: Option<&Touch>) -> Vec<Read> {
+        let last = self.marks.last().copied().unwrap_or(0);
+        let mut out = vec![
+            read("generation", &[], &[], &[last]),
+            read("changed_since", &[], &[], &[last]),
+        ];
+        let Some(t) = t else { return out };
+        let a = &t.a;
+        let id = a.row_id;
+        let (fam, sub) = (a.family.as_str(), a.sub.as_str());
+        let mut heads = vec![id];
+        heads.extend(a.names.iter().map(|n| n.row));
+        out.extend([
+            read("statement", &[RowId(a.statement_id)], &[], &[]),
+            read("voices", &[id], &[], &[]),
+            read("first_held", &[id], &[], &[]),
+            read("first_held_each", &[id], &[], &[]),
+            read("heads", &heads, &[], &[]),
+            read("where_sub", &[], &[sub], &[]),
+            read("where_signer", &[], &[&t.signer], &[]),
+            read("family", &[], &[fam], &[]),
+            read("about", &[], &[fam, sub], &[]),
+            read("of_key", &[], &[sub], &[1000]),
+            read("open_of_key", &[], &[sub], &[1000]),
+            read("held_reason", &[id], &[], &[]),
+            read("load_row", &[id], &[], &[]),
+            read("waiting_on", &[id], &[], &[]),
+            read("tombstoned", &[id], &[], &[]),
+        ]);
+        for n in a.names.iter().take(4) {
+            out.push(read("naming", &[n.row], &[&n.role], &[]));
+            out.push(read("where_naming", &[n.row], &[], &[]));
+        }
+        if let Some(w) = &a.author {
+            out.push(read("authored_in_family", &[], &[fam, w], &[]));
+            out.push(read("of_key", &[], &[w], &[1000]));
+        }
+        if let Some(at) = &t.address {
+            out.push(read("at_address", &[], &[fam, at], &[]));
+        }
+        if let Some(r) = &t.recipient {
+            out.push(read("addressed_to", &[], &[r], &[1000]));
+        }
+        // A row withdrawn: what is left of the row it names.
+        if matches!(a.row_type.as_str(), "withdraws" | "recants") {
+            for n in a.names.iter().filter(|n| n.role == "target") {
+                for name in ["voices", "load_row", "row_stub", "erased_row", "tombstoned"] {
+                    out.push(read(name, &[n.row], &[], &[]));
+                }
+            }
+        }
+        // Of the costly ones, some.
+        let mut costly = vec![
+            read("where_lane", &[], &[sub], &[]),
+            read("where_occurrence_key", &[], &[&t.signer], &[]),
+            read("where_past", &[id], &[], &[]),
+            read("where_over", &[id], &[], &[]),
+            read("row_reading", &[id], &[], &[]),
+            read("voice_status", &[id], &[], &[]),
+            read("voice_readings", &[id], &[], &[]),
+            read("placement", &[id], &[], &[]),
+            read("person_keys", &[], &[&a.iss], &[]),
+            read("person_of_key", &[], &[&t.signer], &[]),
+            read("devices", &[], &[&a.iss], &[]),
+            read("list_waiting", &[], &[&a.iss], &[]),
+            read("lacks", &[id], &[], &[]),
+        ];
+        for g in &t.groups {
+            costly.push(read("room", &[], &[g], &[]));
+            costly.push(read("roster_heads", &[], &[g], &[]));
+        }
+        if let Some(k) = self.keys.some(rng) {
+            costly.push(read("may_receive", &[id], &[k], &[]));
+            costly.push(read("statement_for_peer", &[id], &[k], &[]));
+        }
+        rng.shuffle(&mut costly);
+        costly.truncate(4);
+        out.extend(costly);
+        out
+    }
+
+    /// A place to begin a page after: a row that was, or no row at all.
+    fn place(&self, rng: &mut Rng) -> Vec<RowId> {
+        match rng.below(10) {
+            0 => vec![],
+            1 | 2 => vec![RowId(rng.array())],
+            _ => self.rows.some(rng).copied().into_iter().collect(),
+        }
+    }
+
+    /// One read of any kind, about anything seen so far.
+    pub fn any(&self, rng: &mut Rng) -> Option<Read> {
+        let row = |rng: &mut Rng| -> Option<RowId> {
+            if rng.chance(70) {
+                self.rows.some(rng).copied()
+            } else {
+                self.named.some(rng).copied()
+            }
+        };
+        let key = |rng: &mut Rng| self.keys.some(rng);
+        let of = |name, r: RowId| read(name, &[r], &[], &[]);
+        let by = |name, k: &str| read(name, &[], &[k], &[]);
+        Some(match rng.below(64) {
+            0 => read("statement", &[RowId(*self.statements.some(rng)?)], &[], &[]),
+            1 => of("voices", row(rng)?),
+            2 => of("first_held_each", row(rng)?),
+            3 | 4 => {
+                let k = 1 + rng.below(12);
+                let r: Vec<RowId> = (0..k).filter_map(|_| row(rng)).collect();
+                read("heads", &r, &[], &[])
+            }
+            5 => by("where_sub", &self.about.some(rng)?.1),
+            6 => by("where_signer", key(rng)?),
+            7 => by("where_occurrence_key", key(rng)?),
+            8 => by("where_lane", key(rng)?),
+            9 => of("where_naming", row(rng)?),
+            10 => of("where_targeted_by_record", row(rng)?),
+            11 if rng.chance(25) => read("where_targeting", &[], &[], &[]),
+            12 | 13 => {
+                let r: Vec<RowId> = (0..1 + rng.below(4)).filter_map(|_| row(rng)).collect();
+                read("where_past", &r, &[], &[])
+            }
+            14 | 15 => {
+                let r: Vec<RowId> = (0..1 + rng.below(3)).filter_map(|_| row(rng)).collect();
+                read("where_over", &r, &[], &[])
+            }
+            16 => {
+                let f = self.families.some(rng)?.clone();
+                read("where_over_in", &[row(rng)?], &[&f], &[])
+            }
+            17 => by("family", self.families.some(rng)?),
+            18 | 19 => {
+                let (f, s) = self.about.some(rng)?;
+                let k: &[&str] = if rng.chance(70) { &[f, s] } else { &[f] };
+                read("subs_of_family", &[], k, &[1 + rng.below(8)])
+            }
+            20 => {
+                let (r, role) = self.roles.some(rng)?;
+                read("naming", &[*r], &[role], &[])
+            }
+            21 => read("naming", &[row(rng)?], &[ATTACHED_ROLE], &[]),
+            22..=24 => {
+                let k = key(rng)?;
+                read("of_key", &self.place(rng), &[k], &[1 + rng.below(9)])
+            }
+            25 | 26 => {
+                let k = key(rng)?;
+                read("open_of_key", &self.place(rng), &[k], &[1 + rng.below(9)])
+            }
+            27 | 28 => {
+                let k = self.recipients.some(rng)?;
+                read("addressed_to", &self.place(rng), &[k], &[1 + rng.below(9)])
+            }
+            29 => {
+                let (f, at) = self.addresses.some(rng)?;
+                read("at_address", &[], &[f, at], &[])
+            }
+            30 => {
+                let (f, w) = self.authored.some(rng)?;
+                read("authored_in_family", &[], &[f, w], &[])
+            }
+            31 => {
+                let (f, s) = self.about.some(rng)?;
+                read("about", &[], &[f, s], &[])
+            }
+            32 | 33 => {
+                let m = self.mark(rng);
+                read("statements_since", &[], &[], &[m, 1 + rng.below(40)])
+            }
+            34 => {
+                let after = if rng.chance(50) {
+                    self.statements.some(rng).map(|s| RowId(*s))
+                } else {
+                    None
+                };
+                let r: Vec<RowId> = after.into_iter().collect();
+                read("statement_ids_since", &r, &[], &[1 + rng.below(40)])
+            }
+            35 => by("objects", "ceg-genesis-bundle/2"),
+            36 => read("changed_since", &[], &[], &[self.mark(rng)]),
+            37 => read("changed_since_foreign", &[], &[], &[self.mark(rng)]),
+            38 => {
+                let r = row(rng)?;
+                read("tombstone_notices", &[], &["attestation", &r.hex()], &[])
+            }
+            39 => by("tombstones_of", &self.notices.some(rng)?.hex()),
+            40 => by("purge_execution", &self.notices.some(rng)?.hex()),
+            41 => read("purge_executions_since", &[], &[], &[1 + rng.below(200)]),
+            42 => of("row_stub", row(rng)?),
+            43 => by("public_key", key(rng)?),
+            44 => by("revocations_for", key(rng)?),
+            45 if rng.chance(20) => read("held_rows", &self.place(rng), &[], &[1 + rng.below(20)]),
+            46 => of("held_reason", row(rng)?),
+            47 => of("load_row", row(rng)?),
+            48 => {
+                let (f, s) = self.about.some(rng)?;
+                read("rows_about_in_family", &[], &[f, s], &[])
+            }
+            49 => by("key_lane", key(rng)?),
+            50 => by("over_key", key(rng)?),
+            51 => of("occurrence_concluded", row(rng)?),
+            52 => read("may_receive", &[row(rng)?], &[key(rng)?], &[]),
+            53 => of("withdrawals", row(rng)?),
+            54 => of("erased_row", row(rng)?),
+            55 => of("withheld_row", row(rng)?),
+            56 => {
+                let name = *rng.of(&["person_keys", "devices", "key_ends", "linked_keys"]);
+                by(name, key(rng)?)
+            }
+            57 => {
+                let name = *rng.of(&["rooms_of", "contacts", "person_directory", "list_waiting"]);
+                by(name, key(rng)?)
+            }
+            58 => {
+                let (a, b) = (key(rng)?.clone(), key(rng)?.clone());
+                read(
+                    "person_rows",
+                    &self.place(rng),
+                    &[&a, &b],
+                    &[1 + rng.below(20)],
+                )
+            }
+            59 => {
+                let name = *rng.of(&["device_grants_to", "device_grants_by", "refused_peers"]);
+                by(name, key(rng)?)
+            }
+            60 | 61 => {
+                let name = *rng.of(&["room", "roster_heads", "pending_of", "duty_holders"]);
+                by(name, self.groups.some(rng)?)
+            }
+            62 => of("withheld_bytes", *self.shas.some(rng)?),
+            63 => read("statement_for_peer", &[row(rng)?], &[key(rng)?], &[]),
+            _ => return None,
+        })
+    }
+
+    /// Every read about everything seen so far.
+    pub fn everything(&self) -> Vec<Read> {
+        let mut out = Vec::new();
+        let of = |name, r: &RowId| read(name, &[*r], &[], &[]);
+        for r in &self.rows.all {
+            for name in [
+                "voices",
+                "first_held",
+                "first_held_each",
+                "where_naming",
+                "where_targeted_by_record",
+                "held_reason",
+                "load_row",
+                "lacks",
+                "waiting_on",
+                "tombstoned",
+                "row_stub",
+                "withdrawals",
+                "erased_row",
+                "withheld_row",
+                "placement",
+            ] {
+                out.push(of(name, r));
+            }
+        }
+        for s in &self.statements.all {
+            out.push(of("statement", &RowId(*s)));
+        }
+        for ids in self.rows.all.chunks(100).chain(self.named.all.chunks(100)) {
+            for name in ["heads", "where_past", "where_over"] {
+                out.push(read(name, ids, &[], &[]));
+            }
+        }
+        for (r, role) in &self.roles.all {
+            out.push(read("naming", &[*r], &[role], &[]));
+        }
+        for f in &self.families.all {
+            out.push(read("family", &[], &[f], &[]));
+            out.push(read("subs_of_family", &[], &[f], &[100_000]));
+        }
+        for k in &self.keys.all {
+            for name in [
+                "where_sub",
+                "where_signer",
+                "where_occurrence_key",
+                "where_lane",
+                "public_key",
+                "revocations_for",
+                "key_lane",
+                "person_keys",
+                "person_of_key",
+                "devices",
+                "key_ends",
+                "linked_keys",
+                "rooms_of",
+                "contacts",
+                "person_directory",
+                "list_waiting",
+                "device_grants_to",
+                "device_grants_by",
+            ] {
+                out.push(read(name, &[], &[k], &[]));
+            }
+            for name in ["of_key", "open_of_key", "addressed_to"] {
+                out.push(read(name, &[], &[k], &[100_000]));
+            }
+        }
+        for g in &self.groups.all {
+            for name in ["room", "roster_heads", "pending_of", "duty_holders"] {
+                out.push(read(name, &[], &[g], &[]));
+            }
+        }
+        for (f, at) in &self.addresses.all {
+            out.push(read("at_address", &[], &[f, at], &[]));
+        }
+        for (f, w) in &self.authored.all {
+            out.push(read("authored_in_family", &[], &[f, w], &[]));
+        }
+        for (f, s) in &self.about.all {
+            out.push(read("about", &[], &[f, s], &[]));
+        }
+        for n in &self.notices.all {
+            out.push(read("purge_execution", &[], &[&n.hex()], &[]));
+            out.push(read("tombstones_of", &[], &[&n.hex()], &[]));
+        }
+        for s in &self.shas.all {
+            out.push(of("withheld_bytes", s));
+        }
+        for m in &self.marks {
+            out.push(read("changed_since", &[], &[], &[*m]));
+        }
+        out.push(read("where_targeting", &[], &[], &[]));
+        out.push(read("held_rows", &[], &[], &[1000]));
+        out.push(read("statement_ids_since", &[], &[], &[100_000]));
+        out.push(read("purge_executions_since", &[], &[], &[100_000]));
+        out.push(read("objects", &[], &["ceg-genesis-bundle/2"], &[]));
+        out
+    }
+}
