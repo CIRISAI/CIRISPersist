@@ -235,6 +235,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         #[cfg(feature = "mistakes")]
         let log_files = Arc::new(LogFiles::new(files.clone(), settings.mistake));
 
+        // before the index or the word of a close is touched
+        log::refuse_newer(&*log_files)?;
         let mended = distrust(&*files, &log_files, settings.log, &rule)?;
         let mut index = index()?;
         let (a, b, version) = index.covers();

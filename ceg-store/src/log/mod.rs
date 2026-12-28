@@ -64,6 +64,23 @@
 //! The salt is drawn when a log is made. With it and the place in every checksum, a statement that has the
 //! bytes of a record in it is never taken for a record, wherever the reading begins.
 //!
+//! # A newer program
+//!
+//! The last byte of `cegstor1` is the format's number. A program refuses a log with a higher one
+//! ([`Error::Newer`]) before it writes anything, for it would do harm where it does not understand. So these stay for
+//! ever: the first 8 bytes of a header, its length of 48 bytes, twice, and the checksum in its last 4.
+//!
+//! **What raises the number:** whatever an older program would answer wrongly or destroy. Above all a new kind of
+//! record that asks for work beside itself. To an older program such a record is one it does not know: it keeps it and
+//! says that something is damaged, but if a cut came before that work was done it never does it. Kind 5 would
+//! have raised it, had there been a release before it: a program without it cuts a last one off as a torn end, finds
+//! the overwritten voice, and says of the whole row that it is erased. Kind 4 and, for the old values, 2, 3 and 6
+//! are of that sort too. Kinds 1 and 7 no program can do without. A new kind that only says something does not raise it.
+//!
+//! **Whoever raises it** also begins a new segment at the first open of a log whose newest one has a lower number, so
+//! that nothing of the new format is behind an old header, and the newest segment always has the highest number of all.
+//! That is not built, for there is no lower number yet.
+//!
 //! # What makes it safe
 //!
 //! - **A commit is one write and one sync**, and is confirmed after the sync. The next one is written only
@@ -179,6 +196,7 @@ use crate::{
     types::{At, Entry, Id, Number, Position, Put, Rule, Space},
     Error, Result,
 };
+pub(crate) use chain::refuse_newer;
 use chain::{Chain, Found, Kind, New, Place};
 pub use pieces::PieceWriter;
 pub use reader::Reader;
@@ -321,6 +339,7 @@ impl<F: Files> Log<F> {
     /// What was never confirmed is cut off, and what the last commit asked for is finished. Then
     /// [`Log::walk`] from `covers` brings the index up to date.
     pub fn open(files: Arc<F>, settings: Settings, covers: (Position, Position)) -> Result<(Self, Opening)> {
+        refuse_newer(&*files)?;
         let salt = settings.salt.unwrap_or_else(draw_salt);
         let newest = chain::read_newest(&*files, Kind::Statements)?.0.unwrap_or(0);
         let mut last = tidy::read_last(&*files, covers.0.segment.max(newest))?;
