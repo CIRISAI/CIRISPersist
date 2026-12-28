@@ -24,8 +24,8 @@ use std::{
 
 /// The file's name.
 const FILE: &str = "index";
-/// redb's cache, in bytes.
-const CACHE: usize = 8 << 20;
+/// The index's cache where nothing else is said, in bytes: see [`RedbIndex::open_with_cache`].
+pub const CACHE: usize = 8 << 20;
 type List = TableDefinition<'static, &'static [u8], ()>;
 type Map = TableDefinition<'static, &'static [u8], &'static [u8]>;
 
@@ -186,7 +186,22 @@ impl<F: Files> RedbIndex<F> {
         Self::open_with_cache(files, CACHE)
     }
 
-    /// The same with another size of redb's cache, in bytes.
+    /// The same with another size of redb's cache of the index's pages, in bytes. It is a bound on what the open
+    /// index keeps in memory, not taken at once; [`CACHE`] is what [`RedbIndex::open`] takes.
+    ///
+    /// No size is too small, so none is an error: with 0 every page comes from the file each time, and all
+    /// answers are the same. What a small one costs, with 100,000 rows (`tests/index_cache.rs` measures it):
+    ///
+    /// | cache | reads of the file for `held` | for a put of one row | KB written for that put | memory |
+    /// |---|---|---|---|---|
+    /// | 0 | 15 | 116 | 309 | 0.5 MB |
+    /// | 64 KB | 7.6 | 78 | 278 | 0.6 MB |
+    /// | 1 MB | 3.7 | 23 | 110 | 1.6 MB |
+    /// | 8 MB | 2.0 | 6 | 57 | 9 MB |
+    /// | 32 MB | 0.01 | 2 | 57 | 34 MB |
+    ///
+    /// The reads cost little while the system has the file in its own memory, and a read of the disk each when
+    /// it has not. The bytes written wear a phone's memory: below 1 MB they are the reason to take more.
     pub fn open_with_cache(files: F, cache: usize) -> Result<Self> {
         let (db, meta) = match Self::existing(&files, cache) {
             Ok(Some(it)) => it,
