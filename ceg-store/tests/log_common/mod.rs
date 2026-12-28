@@ -476,6 +476,8 @@ pub struct Mark {
 
 /// The kind of a step that tidies a segment of statements.
 pub const TIDY: usize = 17;
+/// The kind of a step that removes a piece.
+pub const REMOVE: usize = 16;
 
 /// A disk the workload can run on.
 pub trait TestDisk: Files + Clone {
@@ -657,7 +659,7 @@ impl<F: TestDisk> Work<'_, F> {
                 tell(now);
                 ("put piece", log.put_piece(&hash, bytes.len() as u64, &mut &bytes[..], &current)?)
             }
-            16 => {
+            REMOVE => {
                 let Some(hash) = now.pieces.keys().next().copied() else { return Ok("nothing") };
                 now.pieces.remove(&hash);
                 tell(now);

@@ -296,17 +296,41 @@ impl<F: Files> Log<F> {
         file.sync()
     }
 
+    /// Overwrite a piece's file and delete it.
+    fn free(&mut self, hash: &Id) -> Result<()> {
+        let freed = self.overwrite(hash).and_then(|()| chain::remove(&*self.files, &name(hash)));
+        self.or_stop(freed)
+    }
+
     /// Remove a piece, or a file left over from one ([`LOOSE`]). It is in no file when this returns. Not
     /// for one somebody is still writing: that is [`Log::give_up_piece`].
+    ///
+    /// A file left over is freed first and the record is written after that, so there is room for the record
+    /// on a disk which that file has filled. For a piece the record comes first: after a power cut the piece
+    /// is there whole or it is gone. Only if there is no room for that record is the piece freed before it.
+    /// If the power goes just then, nothing of the piece is left but the word that it is there, and reading
+    /// it says `Error::Damaged` until it is removed again.
     pub fn remove_piece(&mut self, hash: &Id, current: Current) -> Result<Commit> {
         self.ready()?;
-        let gone =
-            [Change { space: PIECES, key: hash, value: None }, Change { space: LOOSE, key: hash, value: Some(&[]) }];
-        let begun = self.change_any(&gone, current)?;
+        let gone = |space| Change { space, key: hash, value: None };
+        if current(PIECES, hash)?.is_none() {
+            self.free(hash)?;
+            return match current(LOOSE, hash)? {
+                Some(_) => self.change_any(&[gone(LOOSE)], current),
+                None => Ok(self.commit()),
+            };
+        }
+        let loose = Change { space: LOOSE, key: hash, value: Some(&[]) };
+        let begun = match self.change_or_make_room(&[gone(PIECES), loose], current, true) {
+            Err(Error::Full) if !self.is_stopped() => {
+                self.free(hash)?;
+                return self.change_any(&[gone(PIECES)], current);
+            }
+            begun => begun?,
+        };
         let loose = loose_at(&begun);
-        let removed = self.overwrite(hash).and_then(|()| chain::remove(&*self.files, &name(hash)));
-        self.or_stop(removed)?;
-        let done = self.change_any(&[Change { space: LOOSE, key: hash, value: None }], &|_, _| Ok(loose));
+        self.free(hash)?;
+        let done = self.change_any(&[gone(LOOSE)], &|_, _| Ok(loose));
         let done = self.or_stop(done)?;
         Ok(Commit { facts: begun.facts.into_iter().chain(done.facts).collect(), ..done })
     }
