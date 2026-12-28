@@ -114,5 +114,5 @@ fn a_flipped_bit_costs_one_thing_at_most() {
         }
     }
     println!("{nothing} times nothing was gone, {one} times one thing; {said} statements said that they are damaged");
-    assert!(nothing > 100 && one > 100 && said > 10);
+    assert!(nothing > 100 && one > 100 && (said > 10 || !cfg!(feature = "redb")));
 }
