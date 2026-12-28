@@ -779,12 +779,15 @@ impl<F: Files> Log<F> {
         Ok(places)
     }
 
-    /// How much of the own facts is needed. This reads all of them. `Error::Damaged`: a segment is gone, and so there
-    /// is no answer; see [`Log::tidy_facts`].
+    /// How much of the own facts is needed. This reads all of them. A segment that is gone takes no
+    /// room and has nothing.
     pub fn usage_facts(&self) -> Result<Usage> {
         let mut u = Usage::default();
         for n in self.own.first..=self.own.last {
-            let s = self.own.segment(n)?;
+            let s = match self.own.segment(n) {
+                Err(Error::Damaged { .. }) => continue,
+                s => s?,
+            };
             u.whole += u64::from(self.own.end_of(&s)?);
             let mut scan = self.own.scan(&s, HEADER)?;
             while let Some(item) = scan.next()? {
@@ -810,12 +813,10 @@ impl<F: Files> Log<F> {
     /// A damaged record stops this with `Error::Damaged`, for it may have been a fact that is needed. With
     /// `give_up_damaged` it is deleted with its segment.
     ///
-    /// **A segment that is gone stops this for good**, also with `give_up_damaged`: `Error::Damaged` with its name and
-    /// `at` 0, each time, once nothing before it is needed. [`Log::usage_facts`] gives the same error wherever it is. All
-    /// else goes on: facts are read and changed, and a value that is replaced or deleted is in no file. But the log of
-    /// facts only grows from then on, and the keys of deleted facts stay in it. So a host that gets this error twice
-    /// for one name asks no more, and says that this store cannot be made smaller. The one way out today is a
-    /// new store in another folder, into which it puts what can still be read of this one.
+    /// A segment that is gone is damage too. With `give_up_damaged` it is given up like the rest, and from then on the
+    /// log has no trace that it was ever there: whoever makes an index from the log is not told that facts are missing.
+    /// So whoever calls this writes that down before. An index that is kept still names those facts, and reading
+    /// them says "damaged" until they are written anew or deleted.
     pub fn tidy_facts(&mut self, safe: Position, current: Current, give_up_damaged: bool) -> Result<Option<Commit>> {
         self.ready()?;
         let mut first = self.own.first;
@@ -859,7 +860,10 @@ impl<F: Files> Log<F> {
 
     /// The facts of a segment that are needed.
     fn live(&self, segment: u32, current: Current, give_up_damaged: bool) -> Result<Vec<(What, At, Vec<u8>)>> {
-        let s = self.own.segment(segment)?;
+        let s = match self.own.segment(segment) {
+            Err(Error::Damaged { .. }) if give_up_damaged => return Ok(vec![]),
+            s => s?,
+        };
         let mut scan = self.own.scan(&s, HEADER)?;
         let mut live = vec![];
         while let Some(item) = scan.next()? {

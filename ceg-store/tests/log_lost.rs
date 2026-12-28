@@ -566,9 +566,10 @@ fn a_loss_is_told_before_it_is_written_over() {
     }
 }
 
-/// A segment of facts is gone. The facts are tidied up to it and no further, whatever is given up; and all else goes on.
+/// A segment of facts is gone. The facts are tidied up to it, and past it only if it is given up. What was in it still
+/// reads "damaged" by an index that knows it, until it is written anew, and the next open has nothing to tell.
 #[test]
-fn facts_are_not_tidied_past_a_lost_segment() {
+fn facts_are_tidied_past_a_lost_segment_if_it_is_given_up() {
     let files = Mem::default();
     let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
     let set = |log: &mut Log<Mem>, m: &mut Model, key: u8, value: u8| {
@@ -579,24 +580,45 @@ fn facts_are_not_tidied_past_a_lost_segment() {
     (0..10).for_each(|key| set(&mut log, &mut m, key, 100 + key));
     assert!(m.covers.1.segment >= 5);
     drop(log);
-    let mut image = files.image();
-    image.remove("own-00000003").unwrap();
-    let files = Mem::from(image);
-    let (mut log, mut m) = open(&files, SETTINGS, m).unwrap().0;
-    let is_it = |e: Option<Error>| matches!(e, Some(Error::Damaged { file, at: 0 }) if file == "own-00000003");
-    assert!(is_it(log.usage_facts().err()));
-    let mut stops = 0;
-    for _ in 0..20 {
-        match log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), true) {
-            Ok(c) => m.add(&c.unwrap()),
-            e => stops += usize::from(is_it(e.err())),
+    let whole = files.image();
+    // without the first one the open takes `own-first` for lost, and the facts begin behind it already
+    for gap in 2..m.covers.1.segment {
+        let (mut image, mut m, name) = (whole.clone(), m.clone(), format!("own-{gap:08}"));
+        image.remove(&name).unwrap();
+        let files = Mem::from(image);
+        let mut log = open(&files, SETTINGS, m.clone()).unwrap().0 .0;
+        assert!(log.usage_facts().unwrap().live > 0);
+        let lost: Vec<u8> = m.facts.iter().filter(|f| f.1.segment == gap).map(|f| f.0 .1[0]).collect();
+        let reads = |log: &Log<Mem>, m: &Model| {
+            for ((space, key), at) in &m.facts {
+                match log.fact(*at, *space, key) {
+                    Ok(v) => assert!(v == [100 + key[0]; 1500] && !lost.contains(&key[0])),
+                    Err(e) => assert!(matches!(e, Error::Damaged { .. }) && lost.contains(&key[0]), "{key:?}: {e}"),
+                }
+            }
+        };
+        let mut stopped = 0;
+        for _ in 0..12 {
+            match log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), false) {
+                Ok(c) => m.add(&c.unwrap()),
+                Err(Error::Damaged { file, at: 0 }) if file == name => stopped += 1,
+                Err(e) => panic!("{e}"),
+            }
         }
-        assert!(!log.is_stopped());
+        assert!(stopped > 2 && !log.is_stopped(), "{stopped}");
+        reads(&log, &m);
+        for _ in 0..12 {
+            if let Some(c) = log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), true).unwrap() {
+                m.add(&c);
+            }
+        }
+        assert!(files.image().keys().filter(|n| n.starts_with("own-0")).all(|n| *n > name), "it is behind the gap");
+        reads(&log, &m);
+        drop(log);
+        let ((mut log, mut m), damage) = open(&files, SETTINGS, m).unwrap();
+        assert_eq!(damage, []);
+        lost.iter().for_each(|key| set(&mut log, &mut m, *key, 100 + key));
+        assert!(!lost.is_empty() && m.facts.len() == 10);
+        assert_eq!(content(&(log, m)).unwrap().facts.len(), 10);
     }
-    assert!(stops >= 17, "{stops}");
-    // the one before the gap has nothing that is needed any more, and stays
-    assert!(!files.image().contains_key("own-00000001") && files.image().contains_key("own-00000002"));
-    set(&mut log, &mut m, 1, 201);
-    assert_eq!(log.fact(m.facts[&(1, vec![1])], 1, &[1]).unwrap(), [201; 1500]);
-    assert!(!files.image().values().any(|f| f.windows(64).any(|w| w == [101; 64])), "the old value is gone");
 }
