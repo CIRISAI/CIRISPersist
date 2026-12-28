@@ -316,6 +316,8 @@ impl Truth {
     }
 }
 
+pub type Told<'a> = Box<dyn FnMut(&Truth) + 'a>;
+
 /// The store at work: one step after another.
 pub struct Run<'a, P: Place = SimFiles> {
     pub files: P,
@@ -324,7 +326,7 @@ pub struct Run<'a, P: Place = SimFiles> {
     store: Option<On<P>>,
     pub truth: Truth,
     /// Called with what the store must have after each commit that was confirmed.
-    pub confirmed: Option<Box<dyn FnMut(&Truth) + 'a>>,
+    pub confirmed: Option<Told<'a>>,
     ledger: Option<&'a Ledger>,
     rng: Rng,
     pub long: bool,

@@ -166,7 +166,7 @@ fn a_process_that_is_killed() {
     );
 }
 
-/// `FULL_DIR=<a volume of 8 to 64 MB> cargo test --test proof_system -- --ignored --nocapture really_full`
+/// `FULL_DIR=<a volume of 8 to 24 MB> cargo test --test proof_system -- --ignored --nocapture really_full`
 ///
 /// The store fills it up: `Error::Full`, everything confirmed is there, and with room again it goes on.
 #[test]
@@ -214,8 +214,8 @@ fn a_volume_that_is_really_full() {
         println!("rows of {size} bytes: {n} were kept, then Error::Full; opened on the full disk: {still}");
         let b = bytes(n);
         s.put(&[Put { statement: id(base + n), row: id(base + n), first_held: 1, bytes: &b }]).unwrap();
-        // room for the next round
-        (0..=n).for_each(|i| _ = s.erase(&id(base + i)).unwrap_or(0));
+        // an erasure needs a little room for its record, and there is some now
+        assert_eq!(s.erase(&id(base)).unwrap(), 1);
         s.close().unwrap();
         fs::remove_dir_all(&folder).unwrap();
     }
