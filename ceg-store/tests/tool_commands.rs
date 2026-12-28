@@ -450,21 +450,27 @@ fn lost_files() {
     assert!(folder.run("list", &[]).out.contains("log-00000002    missing"));
 }
 
+/// A copy of a store in which segment 3 is being tidied, so many steps far, or done. True: there are more steps.
+fn tidying(sound: &Folder, steps: usize, finish: bool) -> (Folder, bool) {
+    let folder = Folder::of(&sound.files());
+    let files = std::sync::Arc::new(SystemFiles::new(&folder.0).unwrap());
+    let mut log = Log::open(files, log::Settings::default(), <(Position, Position)>::default()).unwrap().0;
+    let covers = log.covers().0;
+    let mut tidying = log.begin_tidy(3, covers).unwrap();
+    let more = (0..steps).fold(true, |_, _| tidying.step().unwrap());
+    if finish {
+        log.finish_tidy(&mut tidying).unwrap().unwrap();
+    }
+    (Folder::of(&folder.files()), more)
+}
+
 /// The process is killed after each step of a tidying, before the log says that it is done.
 #[test]
 fn an_unfinished_tidying() {
     let sound = closed();
     let export = sound.run("export", &[]).out;
     let (old, new) = ("log-00000003", "log-00000003-b");
-    let after = |steps: usize| {
-        let folder = Folder::of(&sound.files());
-        let files = std::sync::Arc::new(SystemFiles::new(&folder.0).unwrap());
-        let mut log = Log::open(files, log::Settings::default(), <(Position, Position)>::default()).unwrap().0;
-        let covers = log.covers().0;
-        let mut tidying = log.begin_tidy(3, covers).unwrap();
-        let more = (0..steps).fold(true, |_, _| tidying.step().unwrap());
-        (Folder::of(&folder.files()), more)
-    };
+    let after = |steps| tidying(&sound, steps, false);
     let (mut steps, mut begun, mut more) = (0, 0, true);
     while more {
         let folder;
@@ -483,22 +489,74 @@ fn an_unfinished_tidying() {
         steps += 1;
     }
     assert!(begun > 2, "{begun} of {steps} steps have the new file");
+}
 
-    // the new file is finished, and the note that it does not count yet is damaged
-    let mut files = after(steps - 1).0.files();
-    files.get_mut("tidying").unwrap()[9] ^= 1;
-    let check = Folder::of(&files).run("check", &[]);
-    assert!(check.code == 0 && check.out.contains("tidying has not two sound copies"), "{check:?}");
-    files.get_mut("tidying").unwrap()[512 + 9] ^= 1;
-    let check = Folder::of(&files).run("check", &[]);
-    // the open settles it (the word "tidied" is not in the log, so the old file counts) and tells of the damage
-    assert!(check.code == 1 && check.out.contains("DAMAGED tidying at 0"), "{check:?}");
-    assert!(check.out.contains(&format!("  remove {new}: a tidying was interrupted")), "{check:?}");
-    // the same damage when nothing is left of the old file is harmless
+/// Two files for a segment or one, a note or none: which file counts, what the next open does, and whether it is
+/// damage. The export is the same in all of them.
+#[test]
+fn which_file_of_a_segment_counts() {
+    let sound = closed();
+    let export = sound.run("export", &[]).out;
+    let (old, new) = ("log-00000003", "log-00000003-b");
+    let mut last = 0;
+    while tidying(&sound, last, false).1 {
+        last += 1;
+    }
+    let finished = tidying(&sound, last, false).0.files();
+    let no_header = tidying(&sound, last - 1, false).0.files();
+    assert!(finished[new][..1024] != [0; 1024] && no_header[new][..1024] == [0; 1024]);
+    // the log has said that it is done, and the old file is not removed yet
+    let mut done = tidying(&sound, last, true).0.files();
+    assert!(!done.contains_key(old));
+    done.insert(old.into(), sound.read(old));
+
+    for (state, files, counts, goes) in [
+        ("finished", &finished, old, Some(new)),
+        ("no header", &no_header, old, Some(new)),
+        ("done", &done, new, Some(old)),
+        ("one file", &sound.files(), old, None),
+    ] {
+        for (note, damaged) in [("sound", 0), ("one copy", 1), ("no copy", 2), ("zeros", 2), ("gone", 2)] {
+            let mut files = files.clone();
+            let b = files.get_mut("tidying").unwrap();
+            match note {
+                "one copy" => b[9] ^= 1,
+                "no copy" => [9, 512 + 9].iter().for_each(|i| b[*i] ^= 1),
+                "zeros" => b.fill(0),
+                "gone" => _ = files.remove("tidying"),
+                _ => {}
+            }
+            let folder = Folder::of(&files);
+            let is_damage = damaged == 2 && goes.is_some();
+            for command in ["list", "check"] {
+                let said = folder.run(command, &[]);
+                let why = format!("{state}, note {note}: {said:?}");
+                assert_eq!(said.code, i32::from(is_damage && command == "check"), "{why}");
+                let removes: Vec<_> = said.out.lines().filter(|l| l.starts_with("  remove ")).collect();
+                let expected = goes
+                    .map(|f| format!("  remove {f}: a tidying was interrupted, and the segment's other file counts"));
+                assert_eq!(removes, expected.iter().collect::<Vec<_>>(), "{why}");
+                let noted = said.out.contains("note: tidying has not two sound copies");
+                assert_eq!(noted, damaged > 0 && note != "gone", "{why}");
+                // it is written again
+                let mended = said.out.contains("  write in tidying") || said.out.contains("  make tidying");
+                assert_eq!(mended, damaged > 0, "{why}");
+                let told = said.out.contains("no sound note of the last tidying, and a segment with two files\n");
+                assert_eq!(told, is_damage && command == "check", "{why}");
+            }
+            let list = folder.run("list", &[]).out;
+            let shown = |name: &str| list.contains(&format!("\n  {name}  "));
+            assert!(shown(counts) && !goes.is_some_and(shown), "{state}, note {note}: {list}");
+            assert_eq!(folder.run("export", &[]).out, export, "{state}, note {note}");
+        }
+    }
+
+    // the note is sound and of another segment: the open does not look at this one
     let mut files = sound.files();
-    files.get_mut("tidying").unwrap().fill(0);
+    files.insert("log-00000002-b".into(), files["log-00000002"].clone());
     let check = Folder::of(&files).run("check", &[]);
-    assert!(check.code == 0 && check.out.contains("tidying has not two sound copies"), "{check:?}");
+    let told = "DAMAGED log-00000002-b: log-00000002 is there too, and an open leaves both\n";
+    assert!(check.code == 1 && check.out.contains(told), "{check:?}");
 }
 
 #[test]
