@@ -1,7 +1,7 @@
 //! Reading the log for the index.
 use super::{
     chain::{Chain, Kind, HEADER},
-    record::{self, Body, What},
+    record::{self, Body, Head, Mark, What},
     scan::Item,
     Damage, Log,
 };
@@ -11,7 +11,7 @@ use crate::{
     types::{At, Entry, Id, Number, Position, Reading, Rule},
     Error, Result,
 };
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 impl<F: Files> Log<F> {
     /// Give `tell` every commit after the positions `from`, statements first, then own facts, and say
@@ -67,11 +67,11 @@ impl<F: Files> Log<F> {
         let (mut damage, mut told_again) = (false, false);
         // Or that a row was erased. Then its statements say so and nothing after them does. After the first
         // damage: the rows of which that is so up to here.
-        let mut unsaid: Option<BTreeSet<Id>> = None;
+        let mut unsaid: Option<HashSet<Id>> = None;
         for n in from.segment..=chain.last {
             let s = match chain.segment(n) {
                 Err(Error::Damaged { file, at }) => {
-                    damaged.push(Damage { file, at, len: 0, statement: None });
+                    damaged.push(Damage::of(file, at, 0));
                     (before, damage) = (None, true);
                     continue;
                 }
@@ -81,13 +81,13 @@ impl<F: Files> Log<F> {
                 if size < h.previous_end {
                     let len = u64::from(h.previous_end - size);
                     damage = true;
-                    damaged.push(Damage { file, at: size.into(), len, statement: None });
+                    damaged.push(Damage::of(file, size.into(), len));
                 }
             }
-            let end = chain.end_of(&s)?;
-            before = s.header.filter(|h| h.generation == 0).map(|_| (s.name.clone(), end));
+            let size = chain.end_of(&s)?;
+            before = s.header.filter(|h| h.generation == 0).map(|_| (s.name.clone(), size));
             if s.header.is_none() {
-                damaged.push(Damage { file: s.name.clone(), at: 0, len: HEADER.into(), statement: None });
+                damaged.push(Damage::of(s.name.clone(), 0, HEADER.into()));
             }
             let start = if n == from.segment { from.offset } else { HEADER };
             let mut scan = chain.scan(&s, start)?;
@@ -110,7 +110,7 @@ impl<F: Files> Log<F> {
                         c.moved.extend(self.tidied_before(chain, from.segment)?);
                     }
                     let here = Position { segment: n, offset: h.at.offset };
-                    let rows = match unsaid.replace(BTreeSet::new()) {
+                    let rows = match unsaid.replace(HashSet::new()) {
                         Some(rows) => rows,
                         None => self.unsaid(here)?,
                     };
@@ -122,7 +122,7 @@ impl<F: Files> Log<F> {
                     }
                 }
                 if let Some(rows) = &mut unsaid {
-                    note_erased(rows, &h.what, &body);
+                    note_erased(rows, &h, &body);
                 }
                 let (at, to) = (h.at, h.at.offset + h.at.len);
                 // Each of these is alone in its commit. If the end record before or after it is damaged, it
@@ -174,6 +174,11 @@ impl<F: Files> Log<F> {
             if some {
                 tell(c, Position { segment: n, offset: end })?;
             }
+            if let Some(h) = s.header.filter(|h| h.generation > 0 && h.end > size) {
+                damage = true;
+                let len = u64::from(h.end - size);
+                damaged.push(Damage::of(s.name.clone(), size.into(), len));
+            }
         }
         Ok(())
     }
@@ -194,10 +199,10 @@ impl<F: Files> Log<F> {
     /// The rows that are erased, as their statements before `to` say, without a record of that before `to`.
     /// This reads all of the log up to there.
     ///
-    /// A voice that is whole came after the erasure of its row, if there was one: the index has long been
+    /// A voice that was not overwritten came after the erasure of its row, if there was one: the index has long been
     /// told of that, and must not be told again.
-    pub(super) fn unsaid(&self, to: Position) -> Result<BTreeSet<Id>> {
-        let mut rows = BTreeSet::new();
+    pub(super) fn unsaid(&self, to: Position) -> Result<HashSet<Id>> {
+        let mut rows = HashSet::new();
         for n in self.statements.first..=to.segment {
             let s = match self.statements.segment(n) {
                 Err(Error::Damaged { .. }) => continue,
@@ -207,7 +212,7 @@ impl<F: Files> Log<F> {
             while let Some(item) = scan.next()? {
                 match item {
                     Item::Record(h, _) if n == to.segment && h.at.offset >= to.offset => break,
-                    Item::Record(h, body) => note_erased(&mut rows, &h.what, &body),
+                    Item::Record(h, body) => note_erased(&mut rows, &h, &body),
                     Item::Garbage { .. } => {}
                 }
             }
@@ -216,10 +221,14 @@ impl<F: Files> Log<F> {
     }
 }
 
-fn note_erased(rows: &mut BTreeSet<Id>, what: &What, body: &Body) {
-    match (what, body) {
-        (What::Statement { row, .. }, Body::Erased(_)) => _ = rows.insert(*row),
-        (What::Statement { row, .. }, Body::Whole(_)) | (What::Erase { row }, _) => _ = rows.remove(row),
+/// A voice that is there after the erasure of its row came after it. Whole or damaged, its mark says whether it was
+/// ever overwritten; if the mark is damaged too nobody knows, and then "erased" holds.
+fn note_erased(rows: &mut HashSet<Id>, h: &Head, body: &Body) {
+    match (&h.what, body, h.mark) {
+        (What::Statement { row, .. }, Body::Erased(_), _) => _ = rows.insert(*row),
+        (What::Statement { row, .. }, Body::Whole(_), _)
+        | (What::Statement { row, .. }, _, Mark::Live)
+        | (What::Erase { row }, ..) => _ = rows.remove(row),
         _ => {}
     }
 }

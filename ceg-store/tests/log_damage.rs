@@ -152,7 +152,8 @@ fn the_first_segment_is_found_again() {
         image.get_mut("own-first").unwrap()[at] ^= 1;
         for index in [m.clone(), Model::default()] {
             let ((log, again), damage) = open(&Mem::from(image.clone()), SETTINGS, index).unwrap();
-            assert_eq!(damage, []);
+            // one copy is enough; without both it is found by what is there, and that is told
+            assert_eq!(damage.len(), usize::from(at == 514));
             same(&again, &m);
             assert_eq!(content(&(log, again)).unwrap().facts[&(1, vec![2])], [59; 500]);
         }

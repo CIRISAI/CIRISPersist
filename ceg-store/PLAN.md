@@ -343,10 +343,20 @@ round, short (about 5,000 disks for each of 23 kinds of work, on step1 at 027278
 4 hours and is not run yet.
 
 **What part E found, open:**
-- **A fault in the log, with part B (B5):** a tidied segment that lost its end is told of by nobody; with the
-  index gone too, statements are missing and the opening's damage list is empty. Only on a disk that keeps
-  no syncs, or with damage from outside. The ignored test
-  `proof_best_effort::a_tidied_segment_that_lost_its_end_is_told_of`.
+- **A fault in the log, repaired by part B (B5, merged 2026-12-28, 197 tests together; `tests/log_lost.rs`):**
+  a tidied segment that lost its end was told of by nobody. A segment's header now says where a tidied
+  segment ends (the field was always 0 before), and the walk tells of the missing part. Part B looked through
+  the log for more of the kind "lost and nobody tells" and repaired three: **`own-first` lost with the index
+  gone began a new, empty log of facts beside the old one, so all keys of a device were gone without a
+  word**; all files of one of the two logs gone with the index; a log that ends before the place the index
+  has seen. Also: a newer voice that is damaged reads as damaged and not as erased when its mark says that
+  it was never overwritten. The sync of a new segment's header is needed (a cut in the first commit of a
+  segment), and has a test of its own now. **Still not told, and not repaired:** whole commits or files gone
+  at the end of the log when the index is gone too or lags behind that place; both logs and the index gone
+  (it looks like a new store); loss before the place an index covers (a read says `Damaged`); a piece whose
+  file is gone (told when it is read, or by the tool's `check`); one of a header's two copies damaged
+  (harmless, neither told nor mended). And if one of the two logs is wholly gone while the index has seen
+  it, the open gives `Error::Damaged`: such a store opens only after its index is deleted.
 - **Box 5, an open after a kill.** Part E's numbers on 5a73ea60, 1,000,000 rows of 4,500 bytes, the middle
   of five opens. After a close: 18 ms with the system's cache dropped. After a kill, with the cache as the
   killed program left it: 12 ms for 16 rows that are not in the index, 22 ms for 64, 79 ms for 255. With the
@@ -363,7 +373,7 @@ round, short (about 5,000 disks for each of 23 kinds of work, on step1 at 027278
   All of it is on a virtual disk; a phone's storage is not measured.
 - **Box 6, the size.** With `--profile small` the store adds 1,002,824 bytes (979 KiB) to an empty program
   and 954,280 to one that already uses files, maps and locks. So it is under 1 MiB by 45 KB, and over
-  1,000,000 bytes by 3 KB. redb is about 502 KB of it. Cuts part E tried in a copy: the unwinding tables
+  1,000,000 bytes by 3 KB (with B5 merged: 999,608 bytes, 392 under 1,000,000). redb is about 502 KB of it. Cuts part E tried in a copy: the unwinding tables
   cannot be left out by a flag (0 bytes); crc32fast without its hardware versions gives 800 bytes; **fewer
   types of tables in redb gives 75 KB** (keys and rooms padded to the 40-byte key of the other tables, 52 KB;
   statements and facts as bytes to bytes, 23 KB), for longer keys and another format of the index. **Part C
