@@ -3,10 +3,10 @@
 use super::{not_yet, CegBackend, CegStore};
 
 /// What an open does about bytes before anybody has the store: it removes the pieces that a delete or a write left
-/// behind when it was cut. Nothing yet, since nothing here writes a piece yet. `damage` is what the open told of.
+/// behind when it was cut. Nothing yet, since nothing here writes a piece yet.
 pub(super) fn at_open(
     store: &CegStore,
-    damage: &[ceg_store::log::Damage],
+    absence: super::lost::Absence,
 ) -> Result<(), ceg_store::Error> {
     Ok(())
 }
