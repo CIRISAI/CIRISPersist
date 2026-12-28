@@ -49,7 +49,7 @@ One blob is one row, and its bytes are one piece. The row is the truth: a blob i
 | `SEAL` | digest | sealed address, row, made at | `disclosure_seals` |
 | `SEAL_AT` | sealed address, digest | row | its index by address |
 | `TREE_CACHE` | sha | row, own, size, last served | `file_tree_cache` |
-| `LOOSE_KEPT` | one zero byte | nothing. "No open removes a piece without a note" (section 4) | none |
+| `RECORDS_LOST` | one zero byte | what an open told of loss in the facts. No open removes a piece without a note then (section 4). Other parts read it too | none |
 
 - **No key of these 20 holds anything but hashes, numbers, or one zero byte.** What a producer or a person typed is hashed.
 - `STREAM_HEAD` counts down, so the newest head is the first key and one step finds it. The store reads keys upward only.
@@ -126,8 +126,8 @@ away.
 **What the open does:**
 
 1. For each note: if the blob has no row, remove the piece. If it has one again, it stays. Then delete the note.
-2. For each piece without a row and without a note: remove it, **unless the fact "loose pieces are kept" is there**
-   (space `LOOSE_KEPT`, key one zero byte). An open that tells of any damage or loss in the facts writes that fact before it
+2. For each piece without a row and without a note: remove it, **unless the fact "records lost" is there**
+   (space `RECORDS_LOST`, key one zero byte, value what the open told). An open that tells of any damage or loss in the facts writes that fact before it
    does anything else. Nothing clears it in step 2. A later repair does.
 
 Its log line says how many loose pieces it removed, how many noted ones, and how many it kept because of that fact.
@@ -169,11 +169,12 @@ called. So "a delete always removes the piece" does not help alone.
 And for a chunked file, more:
 
 - **No takedown takes away any byte of a chunked file, also with every fact there, and also on SQLite today** (ran:
-  `tests/takedown_chunked.rs`). A notice cites one digest, and the row has to name it. A chunked file's row names a stream and
-  its hidden name. So a notice that cites the manifest or a chunk is refused as `takedown_unauthorised`: no tombstone, nothing
-  deleted, nothing withheld (`takedown_of`, `src/ask/seats.rs:2106`). One that cites the hidden name is carried out and
-  reaches the name only. All bytes stay until a withdrawal of the row is held; that one takes them all. I give the same
-  answer. An earlier form of this text said that the manifest goes. That was read, and it was wrong.
+  `tests/takedown_chunked.rs`, in a public and in a private room). A notice cites one digest, and the row has to name it. A
+  chunked file's row names a stream and one hidden member. So a notice that cites the manifest or a chunk is refused as
+  `takedown_unauthorised`: no tombstone, nothing deleted, nothing withheld (`takedown_of`, `src/ask/seats.rs:2106`). One
+  that cites the hidden member is carried out and reaches that only. A steward's purge names blobs by their digests, and it
+  takes away exactly those, after its 72 hours. A withdrawal of the row takes them all. I give the same answers. An earlier
+  form of this text said that a takedown takes the manifest. That was read, and it was wrong.
 - **The links are lost and the rows are there.** A chunk's digest is in two facts, `STREAM_CHUNK` and `DAG_CHUNK`, so both must
   be lost before a withdrawal misses it. The manifest's own digest is in `DAG_OF_STREAM` alone. If that is lost, the
   manifest stays, and with it every chunk that has no `STREAM_CHUNK`.
@@ -185,15 +186,40 @@ the piece **and** a tombstone for bytes names it. Then the takedown's own steps 
 again and calls `delete_blob`, which removes the piece. Nobody is served such a blob, for `get_blob` still gives nothing and the
 tombstone withholds it. It costs one look more, and only where the row is missing. This closes L2 for the second line.
 
-**L3 needs the store.** Ran: a store with one piece, its log of facts deleted, opened with `begin_lost_anew`. `has_piece`
-says no, `remove_piece` says "it was not held", and **the bytes are still in the file**. The log below it would free the
-file (`log/pieces.rs:308`); the store returns before that (`store/pieces.rs`, `remove_piece`).
+**L3 needed the store.** Ran, before the repair: a store with one piece, its log of facts deleted, opened with
+`begin_lost_anew`. `has_piece` said no, `remove_piece` said "it was not held", and **the bytes were still in the file**. The
+store's part B has repaired `remove_piece` (B15): it frees the file of that hash also without a record. My delete asks it
+only for a piece that the store knows, and changes when that commit is here.
 
 **The two lines of withdrawals stay open in step 2.** No tombstone is written there, so `has_blob` has nothing to go by. The
 withdrawal itself is a statement and stays held. So a repair that makes the facts again can ask for the cut again.
 
 **A lost log whole** does not make every piece look loose: the store then knows no piece at all. An open removes nothing, and no
 file is found by anybody. It is the loss of a part of the log that makes good pieces look loose.
+
+## 4b. Where "there is none" would harm
+
+In the state "records lost" a read that finds no fact cannot tell "never there" from "lost". For this part (all read):
+
+| place | what a lost fact says | the harm | what it is to do |
+|---|---|---|---|
+| the look for a takedown before a write | not taken down | **bytes that were taken down are kept and served** | the error that names the loss |
+| `has_blob` for want of a row | not held | **a withdrawal or a takedown leaves the bytes** (section 4a). To a puller it only means that it fetches again | the error |
+| loose pieces at an open | nobody's | **the owner's files are deleted** | nothing is removed |
+| `blob_received_under` (part "rows") | read over every row | the blob is offered wider than it came | the part "rows" calls the helper |
+| `load_or_init_content_master_row` | no key yet | **a new key is made over the lost one, and all that was sealed under the old one is lost for good** | the error, and never a new key |
+| `stream_positions_of_chunk`, `dag_manifests_of_chunk` before a cut | no other file has this chunk | bytes of a second file are deleted | the error |
+| the children of a root in `delete_blob` | no other root has the child | the same | the error |
+| `get_at_rest_grant`, `disclosure_seal_of` | not sealed for you | the words are sealed a second time; nothing leaks | "none" is right |
+| links and heads of streams, the file-tree cache | not here | it is fetched again | "none" is right |
+
+**Built** with part S's helper, `Stop` everywhere, each call seen to fail when it is taken out: the look before the three writes,
+`has_blob`, `dag_manifests_of_chunk`, `stream_positions_of_chunk`, and the content key. The children of a root have no call yet:
+nothing writes a child, so a delete finds none. Whoever writes `store_planned_seal` adds it.
+
+What `Stop` costs here: **a store in this state takes no new bytes and fetches none**, and a blob that it has just deleted answers
+with the error and not with "no". What `GoOn` would risk: at the look before a write, that bytes come back that were taken
+down; at `has_blob`, that a withdrawal leaves bytes; at the content key, that all sealed content is lost for good.
 
 ## 5. Bytes and a statement
 
@@ -260,7 +286,8 @@ None of them writes here (section 2).
 - `size_bytes` of a manifest is the size of the **file**. The length of its own bytes is `piece_len`.
 - `get_blob_range` is not in the count, but `blob_range` of the doors for Edge needs it. I write it. For a clear manifest it
   gives bytes of the **file**, as SQLite does; the door asks the kind first.
-- **A piece that is damaged or gone while its row is there** has no like in SQLite. The read gives an error and `has_blob`
+- **A piece that is damaged or gone while its row is there** has no like in SQLite. (In the store such a piece is held:
+  `put_piece` answers "held already" and mends nothing. `remove_piece` and then `put_piece` mends it.) The read gives an error and `has_blob`
   says "yes". **So such a blob cannot be taken again, because the node says it has it.** See "For the lead", no. 3.
 
 ### Streams and links
@@ -398,7 +425,25 @@ order "tombstone, then `delete_blob`" is already in `src/ask`.
 
 ## 11. What is run and what is read
 
-Ran: the 20 tests of `piece_doors` on SQLite; the time of the walk at an open; the times of `change`; the time of reading a
-fact; a piece of 512 KiB put in 1.0 ms and its row in 0.12 ms, on this machine's disk. The measuring program is a
-throwaway and is not in the repository. **All else here is read.** No line of this part's code exists yet, and no power cut
-was tried.
+**Written:** the 30 functions of section 6 and the six beside them. The others say "not yet". `store_planned_chunk_batch` says it for
+a stream key and for an epoch that must be the present one.
+
+**Ran** (Linux, one machine, on Persist 63.6.2):
+
+- 1,000 random steps beside SQLite in four runs, the store closed and opened every 40 steps. After each step every read of
+  section 6 and the rows of nine tables are compared, but for the times. It found two mistakes: entries of
+  `local_blob_received` that stayed after a delete, and one of the part "rows".
+- What a cut leaves of a write and of a delete, made by hand: the piece alone, and the note with the piece. **No power
+  cut was simulated**: the backend's files are the system's, and the store's own tests cut the store.
+- Damage in the key and in the value of a row's record, with the index made again; a takedown of a lost row; writes beside
+  deletes from six threads; eight callers for the first content key; no text in any key.
+- 31 breaks of the code, each caught by the test that is for it. One line that no test missed was taken out.
+- On a mirror ("keys", "fold", "rest" and "audit" on SQLite, the others real): `piece_doors` 20 of 20, and 6 of them fail when a
+  receiver does not compare the hash; `own_copy`, `takedown_v62`, `takedown_chunked` whole. The 32 test files of this group were
+  run once on an earlier state. All that failed there was looked at: tests that ask for SQLite by name, places of the
+  mirror itself, and **six tests that open one address twice**, as two nodes over one file. The new store refuses the second.
+  With a mirror that shares the open store these six pass.
+- The library's own tests with `sqlite test-anchor ceg`: 1,164 pass, 4 are ignored. **The whole suite was not run.**
+
+**Only read:** the look of `discard_trace_blob` beside a put; the costs named "about"; that nobody outside this repository calls
+`sweep_candidates`.

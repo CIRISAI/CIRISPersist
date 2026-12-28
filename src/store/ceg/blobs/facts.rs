@@ -145,7 +145,11 @@ pub(super) struct Cached {
 }
 
 /// The value of a link: the chunk, then the stream's id.
+<<<<<<< HEAD
+pub(super) fn named_chunk(chunk: &Sha, stream: &str) -> Vec<u8> {
+=======
 pub(super) fn link_value(chunk: &Sha, stream: &str) -> Vec<u8> {
+>>>>>>> origin/ceg-store/s2-shell
     [chunk, stream.as_bytes()].concat()
 }
 
