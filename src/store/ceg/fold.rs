@@ -109,9 +109,8 @@ impl CegBackend {
     ) -> Result<(), crate::federation::Error> {
         let rec = rec.clone();
         self.statements("put_fold_record", move |s| {
-            // `drop_held_row` asks this record and then erases: nobody may conclude the row in between
-            let mut lock = s.lock();
-            super::erase::before_put(&s, &mut lock, &rec.row_id)?;
+            // it looks before it writes, and who drops a held row asks this record first
+            let _lock = s.lock();
             let there = before(fold_of(s.store, &rec.row_id))?;
             let old = there.as_ref().and_then(|f| f.held.as_ref());
             let held = rec.held.map(|(reason, detail)| Hold {

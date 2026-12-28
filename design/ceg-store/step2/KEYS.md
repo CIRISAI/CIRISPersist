@@ -177,7 +177,8 @@ writing in that state.
 
 **The lock.** `drop_held_row` asks the record and then erases, in one SQLite transaction. So `put_fold_record` must not
 write between the two, or a row that was just concluded is erased. It also reads the old record for `since_us`. So it takes the
-lock of `held.rs` around both, and first finishes a note of `drop_held_row` on its row (`erase::before_put`), as the part "erase" asks. The key projection looks and then writes too, and takes the same lock.
+lock of `held.rs` around both. `drop_held_row` itself stays "not yet" (decided),
+so nobody erases on the word of this record today. The key projection looks and then writes too, and takes the same lock.
 
 **Speed.** `fold_held` is by far the most asked function here: 57,824 calls in 236 tests (counted). The answer is nearly always
 `None`, and that is one look into the index and no read of the log.
