@@ -15,6 +15,7 @@ use facts::{encode, first_under, get, hash, is_there, key, number, sha_at, under
 pub(super) use work::{at_open, is_held, Bytes};
 use work::{NewBlob, Write};
 
+use super::held::Statements;
 use super::{spaces, CegStore, Failed};
 use crate::federation::blob_admit::{self, HeldStream, ItemAppended, StreamClaimWrite};
 use crate::federation::steward_purge::{refuse_tombstoned_at_write, TombstoneFloor};
@@ -26,11 +27,22 @@ type Done<T, E = BlobError> = Result<T, Failed<E>>;
 /// The takedowns that name this blob, in order, each once, as they are now.
 ///
 /// The part "erase" keeps them. **Until it does there are none**, and it connects its own look here.
-fn notices_of(_store: &CegStore, _sha: &Sha) -> ceg_store::Result<Vec<String>> {
+fn notices_of(store: &CegStore, sha: &Sha) -> ceg_store::Result<Vec<String>> {
+    #[cfg(test)]
+    if let Some(notice) = store.fact(spaces::DEVICE, &tests::a_takedown_of(sha))? {
+        return Ok(vec![String::from_utf8_lossy(&notice).into_owned()]);
+    }
     Ok(vec![])
 }
 
-/// Refuse bytes that a standing takedown names. Under the lock for bytes, which whoever writes a takedown holds too.
+/// The row of this blob is lost, its piece is there, and a takedown names it. **SQLite cannot be in this state.** Then
+/// `has_blob` says yes, though no read gives the blob: every caller that deletes asks `has_blob` first, and a "no"
+/// would leave the bytes in their file for good (`BLOBS.md`, section 4a).
+fn is_lost_and_taken_down(store: &CegStore, sha: &Sha) -> ceg_store::Result<bool> {
+    Ok(!is_held(store, sha)? && store.has_piece(sha)? && !notices_of(store, sha)?.is_empty())
+}
+
+/// Refuse bytes that a standing takedown names. Under the writer's lock, which whoever writes a takedown holds too.
 fn refuse_tombstoned(store: &CegStore, sha: &Sha, floor: &TombstoneFloor) -> Done<()> {
     if floor.plane() {
         refuse_tombstoned_at_write(sha, notices_of(store, sha)?, floor).map_err(BlobError::from)?;
@@ -139,11 +151,12 @@ fn link(
 /// Append chunks to a stream. Every item is decided first, each over those before it. A refused one leaves nothing, and
 /// if none is taken nothing is written, the stream's row neither.
 fn append_chunks(
-    store: &CegStore,
+    s: &Statements,
     bytes: &Bytes,
     batch: blob_admit::PlannedChunkBatch,
 ) -> Done<Vec<(usize, ItemAppended)>> {
-    let mut write = Write::new(store, bytes);
+    let store = s.store;
+    let mut write = Write::new(s, bytes);
     let id = hash(&batch.stream_id);
     let held: Option<facts::Stream> = get(store, spaces::STREAM, &id)?;
     let mut stream_changed = held.is_none();
@@ -375,8 +388,11 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
         let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
-        self.store("delete_blob", move |store| {
-            Ok(work::delete(store, &mut bytes.lock(), &sha)?)
+        self.statements("delete_blob", move |s| {
+            let alone = s.lock();
+            // so that a takedown counts what it deleted
+            let lost = is_lost_and_taken_down(s.store, &sha)?;
+            Ok(work::delete(s.store, &alone, &bytes, &sha)? || lost)
         })
         .await
     }
@@ -474,9 +490,9 @@ impl CegBackend {
         stream_id: &str,
     ) -> Result<crate::federation::StreamChunks, crate::federation::BlobError> {
         let (stream, bytes) = (stream_id.to_owned(), Arc::clone(&self.bytes));
-        self.store("stream_chunks", move |store| {
+        self.statements("stream_chunks", move |s| {
             // SQLite reads all of this in one view
-            let _no_changes = bytes.lock();
+            let (store, _no_changes) = (s.store, s.lock());
             let id = hash(&stream);
             let mut chunks = vec![];
             for k in under(store, spaces::STREAM_CHUNK, &id)? {
@@ -726,17 +742,17 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<crate::federation::BlobBody>, crate::federation::BlobError> {
-        let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
+        let sha = *sha256;
         // No counter of reads: only SQLite's `sweep_candidates` reads it, and nothing calls that (`BLOBS.md`,
         // section 2).
-        self.store("get_blob", move |store| {
-            let Some(row) = work::row_of(store, &sha)? else {
+        self.statements("get_blob", move |s| {
+            let Some(row) = work::row_of(s.store, &sha)? else {
                 return Ok(None);
             };
             let Some(len) = row.piece else {
                 return Ok(Some(BlobBody::External(row.kept_elsewhere())));
             };
-            let Some(body) = work::read(store, &bytes, &sha, 0, len)? else {
+            let Some(body) = work::read(&s, &sha, 0, len)? else {
                 return Ok(None);
             };
             // a sealed manifest is only bytes here
@@ -760,10 +776,10 @@ impl CegBackend {
         if range_start > range_end_inclusive {
             return Err(BlobError::InvalidArgument("range_start > range_end".into()));
         }
-        let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
+        let sha = *sha256;
         let part = self
-            .store("get_blob_range", move |store| {
-                let Some(row) = work::row_of(store, &sha)? else {
+            .statements("get_blob_range", move |s| {
+                let Some(row) = work::row_of(s.store, &sha)? else {
                     return Ok(None);
                 };
                 let size = row.size.max(0) as u64;
@@ -779,10 +795,10 @@ impl CegBackend {
                     })));
                 };
                 if row.is_clear_manifest() {
-                    let body = work::read(store, &bytes, &sha, 0, len)?;
+                    let body = work::read(&s, &sha, 0, len)?;
                     return Ok(body.map(|b| Part::OfTheFile(b, end)));
                 }
-                let part = work::read(store, &bytes, &sha, range_start, end - range_start + 1)?;
+                let part = work::read(&s, &sha, range_start, end - range_start + 1)?;
                 Ok(part.map(|b| Part::Range(BlobRange::Inline(b))))
             })
             .await?;
@@ -804,8 +820,10 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
         let sha = *sha256;
-        self.store("has_blob", move |store| Ok(is_held(store, &sha)?))
-            .await
+        self.store("has_blob", move |store| {
+            Ok(is_held(store, &sha)? || is_lost_and_taken_down(store, &sha)?)
+        })
+        .await
     }
 
     pub(crate) async fn evict_actor(
@@ -841,8 +859,8 @@ impl CegBackend {
             return not_yet("store_planned_chunk_batch");
         }
         let bytes = Arc::clone(&self.bytes);
-        self.store("store_planned_chunk_batch", move |store| {
-            append_chunks(store, &bytes, batch)
+        self.statements("store_planned_chunk_batch", move |s| {
+            append_chunks(&s, &bytes, batch)
         })
         .await
     }
@@ -883,8 +901,8 @@ impl CegBackend {
             witnesses: sth.witness_json,
         };
         let bytes = Arc::clone(&self.bytes);
-        self.store("store_stream_sth", move |store| {
-            let _alone = bytes.lock();
+        self.statements("store_stream_sth", move |s| {
+            let (store, _alone) = (s.store, s.lock());
             if let Some(held) = get::<facts::Head>(store, spaces::STREAM_HEAD, &at)? {
                 return Ok(Some(held.root));
             }
@@ -911,7 +929,7 @@ impl CegBackend {
     ) -> Result<bool, crate::federation::BlobError> {
         // SQLite looks for a custody receipt among the attestations, in the same transaction. No code writes one
         // there any more (receipts are statements, and it does not look at those), so it never finds one. Should
-        // attestations ever hold receipts again, the look belongs here, under the lock for bytes.
+        // attestations ever hold receipts again, the look belongs here, under the writer's lock.
         self.delete_blob(sha256).await
     }
 
@@ -920,8 +938,9 @@ impl CegBackend {
         planned: crate::federation::blob_admit::PlannedBlob,
     ) -> Result<(), crate::federation::BlobError> {
         let bytes = Arc::clone(&self.bytes);
-        self.store("store_planned_blob", move |store| {
-            let mut write = Write::new(store, &bytes);
+        self.statements("store_planned_blob", move |s| {
+            let store = s.store;
+            let mut write = Write::new(&s, &bytes);
             let r = planned.row;
             refuse_tombstoned(store, &r.sha256, &planned.tombstones)?;
             write.blob(NewBlob {
@@ -964,8 +983,9 @@ impl CegBackend {
         planned: crate::federation::blob_admit::PlannedDag,
     ) -> Result<(), crate::federation::BlobError> {
         let bytes = Arc::clone(&self.bytes);
-        self.store("store_planned_dag", move |store| {
-            let mut write = Write::new(store, &bytes);
+        self.statements("store_planned_dag", move |s| {
+            let store = s.store;
+            let mut write = Write::new(&s, &bytes);
             for row in &planned.rows {
                 refuse_tombstoned(store, &row.sha256, &planned.tombstones)?;
             }
@@ -1045,8 +1065,8 @@ impl CegBackend {
             size: i64::try_from(size_bytes).unwrap_or(i64::MAX),
             minute,
         };
-        self.store("tree_cache_note", move |store| {
-            let _alone = bytes.lock();
+        self.statements("tree_cache_note", move |s| {
+            let (store, _alone) = (s.store, s.lock());
             let mut batch = Batch::default();
             batch.put(spaces::TREE_CACHE, sha.to_vec(), encode(&line)?);
             Ok(batch.write(store)?)
@@ -1060,8 +1080,8 @@ impl CegBackend {
         minute: i64,
     ) -> Result<(), crate::federation::BlobError> {
         let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
-        self.store("tree_cache_touch", move |store| {
-            let _alone = bytes.lock();
+        self.statements("tree_cache_touch", move |s| {
+            let (store, _alone) = (s.store, s.lock());
             let line: Option<facts::Cached> = get(store, spaces::TREE_CACHE, &sha)?;
             let Some(line) = line.filter(|l| l.minute < minute) else {
                 return Ok(());
@@ -1104,8 +1124,8 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<(), crate::federation::BlobError> {
         let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
-        self.store("tree_cache_forget", move |store| {
-            let _alone = bytes.lock();
+        self.statements("tree_cache_forget", move |s| {
+            let (store, _alone) = (s.store, s.lock());
             if is_held(store, &sha)? || !is_there(store, spaces::TREE_CACHE, &sha)? {
                 return Ok(());
             }

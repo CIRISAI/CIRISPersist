@@ -5,7 +5,7 @@ use ceg_store::log::Change;
 use sha2::{Digest as _, Sha256};
 
 use super::facts::*;
-use super::{spaces, Bytes, CegBackend};
+use super::{spaces, CegBackend};
 use crate::ask::tree_cache::TreeCacheStore;
 use crate::federation::at_rest_cascade::WRAP_ALGORITHM_V2;
 use crate::federation::blob_admit::{
@@ -21,6 +21,11 @@ use crate::store::sqlite::SqliteBackend;
 
 fn sha(b: &[u8]) -> Sha {
     Sha256::digest(b).into()
+}
+
+/// Where a test puts a takedown, until the part "erase" keeps them.
+pub(super) fn a_takedown_of(sha: &Sha) -> Vec<u8> {
+    key(&[b"a takedown, for a test: ", sha])
 }
 
 struct Rng(u64);
@@ -514,7 +519,11 @@ async fn the_same_answers_as_sqlite() {
 
 /// Every key is of one of the lengths that hashes and numbers make, and holds no text of the test.
 async fn no_text_in_a_key(ceg: &CegBackend) {
-    let mine = |name: &str| name != "DEVICE";
+    let mine = |name: &str| {
+        spaces::ALL
+            .iter()
+            .any(|(n, s)| *n == name && *s >= spaces::BLOB)
+    };
     let keys: Vec<(&str, Vec<u8>)> = ceg
         .store("test", move |store| {
             let mut keys = vec![];
@@ -734,6 +743,54 @@ async fn damage_does_not_delete_bytes() {
     assert_eq!(files_with(folder.path(), MARK), 0);
 }
 
+/// The row is lost and a takedown names the blob: the steps of `ask::takedown` find it and delete it. Nobody is served it.
+#[tokio::test]
+async fn a_lost_row_under_a_takedown() {
+    let folder = tempfile::tempdir().unwrap();
+    let id = damaged_row(folder.path(), true).await;
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    assert!(!ceg.has_blob(&id).await.unwrap());
+    put_fact(&ceg, spaces::DEVICE, a_takedown_of(&id), b"n".to_vec()).await;
+    assert!(ceg.has_blob(&id).await.unwrap());
+    assert_eq!(ceg.get_blob(&id).await.unwrap(), None);
+    assert_eq!(ceg.blob_head(&id).await.unwrap(), None);
+    let again = ceg.store_planned_blob(plain(MARK)).await;
+    assert!(matches!(again, Err(BlobError::Purged { .. })), "{again:?}");
+    assert!(ceg.delete_blob(&id).await.unwrap());
+    assert!(!ceg.has_blob(&id).await.unwrap());
+    assert_eq!(files_with(folder.path(), MARK), 0);
+}
+
+/// A takedown refuses the bytes at every write: a blob, a manifest, and one chunk of a batch, whose others are kept.
+#[tokio::test]
+async fn a_takedown_refuses_a_write() {
+    let ceg = CegBackend::open_in_memory().await.unwrap();
+    let refused = |r| matches!(r, Err(BlobError::Purged { .. }));
+    for sha in [sha(MARK), manifest_sha(1), sha(&body(3))] {
+        put_fact(&ceg, spaces::DEVICE, a_takedown_of(&sha), b"n".to_vec()).await;
+    }
+    assert!(refused(ceg.store_planned_blob(plain(MARK)).await));
+    assert!(refused(
+        ceg.store_planned_dag(planned_dag(1, STREAMS[0])).await
+    ));
+    let mut batch = planned_chunks(&mut Rng(5));
+    let row = batch.rows[0].clone();
+    batch.binding = None;
+    batch.rows = (0..3usize)
+        .map(|n| ChunkFloorRow {
+            slot: n,
+            seq_i64: n as i64,
+            sha256: sha(&body(n as u64 + 2)),
+            bytes_inline: Some(body(n as u64 + 2)),
+            ..row.clone()
+        })
+        .collect();
+    let got = ceg.store_planned_chunk_batch(batch).await.unwrap();
+    use crate::federation::blob_admit::ItemAppended::{Ok as Taken, Purged};
+    assert_eq!(got, [(0, Taken), (1, Purged("n".into())), (2, Taken)]);
+    assert_eq!(below(&ceg, |s| Ok(s.pieces(&[0; 32], 9)?.len())).await, 2);
+}
+
 /// A row that cannot be read is there: the blob is held, a read is an error, and a delete deletes.
 #[tokio::test]
 async fn a_row_that_cannot_be_read() {
@@ -884,5 +941,4 @@ async fn a_batch_under_a_present_epoch_is_not_written_yet() {
     assert!(said
         .to_string()
         .contains("not yet: store_planned_chunk_batch"));
-    let _ = Bytes::default();
 }

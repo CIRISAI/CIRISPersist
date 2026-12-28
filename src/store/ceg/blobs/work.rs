@@ -7,19 +7,15 @@ use ceg_store::log::Damage;
 use ceg_store::{Error, Result};
 
 use super::facts::*;
+use crate::store::ceg::held::{Lock, Statements};
 use crate::store::ceg::{spaces, CegStore};
-
-/// **The lock for bytes**: whoever changes a fact about bytes, or a piece, holds it from the first look to the last
-/// step, as a write transaction of SQLite does. It is taken before the lock of statements, never after it.
-/// `design/ceg-store/step2/BLOBS.md`, section 3, says why.
-#[derive(Default)]
-pub(in crate::store::ceg) struct Bytes {
-    lock: Mutex<Notes>,
-}
 
 /// What became of the notes in `BLOB_GOING` that this process wrote. The next open would do all of it.
 #[derive(Default)]
-pub(in crate::store::ceg) struct Notes {
+pub(in crate::store::ceg) struct Bytes(Mutex<Notes>);
+
+#[derive(Default)]
+struct Notes {
     /// The piece has gone, and the note goes with the next change.
     done: Vec<Sha>,
     /// The piece could not be removed. It is tried again before the next change.
@@ -27,14 +23,15 @@ pub(in crate::store::ceg) struct Notes {
 }
 
 impl Bytes {
-    pub fn lock(&self) -> MutexGuard<'_, Notes> {
-        // what is under it is good after every step
-        self.lock.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Nobody waits here: whoever asks has the writer's lock.
+    fn notes(&self) -> MutexGuard<'_, Notes> {
+        // what is in it is good after every step
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     #[cfg(test)]
     pub fn owe_for_tests(&self, piece: Sha) {
-        self.lock().owed.push(piece);
+        self.notes().owed.push(piece);
     }
 }
 
@@ -83,18 +80,13 @@ pub(super) fn row_of(store: &CegStore, sha: &Sha) -> Result<Option<BlobRow>> {
 }
 
 /// `len` bytes from `from` on of a blob whose row was just read. `None`: it was deleted since.
-pub(super) fn read(
-    store: &CegStore,
-    bytes: &Bytes,
-    sha: &Sha,
-    from: u64,
-    len: u64,
-) -> Result<Option<Vec<u8>>> {
+pub(super) fn read(s: &Statements, sha: &Sha, from: u64, len: u64) -> Result<Option<Vec<u8>>> {
+    let store = s.store;
     let len = usize::try_from(len).map_err(|_| Error::Invalid("a blob longer than memory"))?;
     if let Some(it) = store.read_piece(sha, from, len)? {
         return Ok(Some(it));
     }
-    let _no_changes = bytes.lock();
+    let _no_changes = s.lock();
     if !is_held(store, sha)? {
         return Ok(None);
     }
@@ -107,6 +99,7 @@ pub(super) fn read(
 /// A write of blobs, under the lock: first every look, then [`Write::finish`].
 pub(super) struct Write<'a> {
     store: &'a CegStore,
+    _alone: Lock<'a>,
     notes: MutexGuard<'a, Notes>,
     /// The new blobs, with the bytes of those that are kept here.
     new: HashMap<Sha, Option<Vec<u8>>>,
@@ -131,10 +124,11 @@ pub(super) struct NewBlob<'a> {
 }
 
 impl<'a> Write<'a> {
-    pub fn new(store: &'a CegStore, bytes: &'a Bytes) -> Self {
+    pub fn new(s: &'a Statements, bytes: &'a Bytes) -> Self {
         Self {
-            store,
-            notes: bytes.lock(),
+            store: s.store,
+            _alone: s.lock(),
+            notes: bytes.notes(),
             new: HashMap::new(),
             bound: HashMap::new(),
             batch: Batch::default(),
@@ -160,9 +154,6 @@ impl<'a> Write<'a> {
             group: b.group.map(str::to_owned),
         };
         self.batch.put(spaces::BLOB, b.sha.to_vec(), encode(&row)?);
-        if is_there(self.store, spaces::BLOB_GOING, &b.sha)? {
-            self.batch.delete(spaces::BLOB_GOING, b.sha.to_vec());
-        }
         self.new.insert(b.sha, b.bytes);
         Ok(())
     }
@@ -229,7 +220,8 @@ impl<'a> Write<'a> {
 ///
 /// **When this returns its bytes are in no file**, also where no row was there and only a piece. Links, places, grants and
 /// seals stay, as in SQLite (`delete_blob_guarded`).
-pub(super) fn delete(store: &CegStore, notes: &mut Notes, sha: &Sha) -> Result<bool> {
+pub(super) fn delete(store: &CegStore, _alone: &Lock, bytes: &Bytes, sha: &Sha) -> Result<bool> {
+    let mut notes = bytes.notes();
     let held = is_held(store, sha)?;
     let mut going = BTreeSet::from([*sha]);
     for k in under(store, spaces::ROOT_CHILD, sha)? {

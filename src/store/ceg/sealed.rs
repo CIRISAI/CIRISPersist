@@ -1,8 +1,6 @@
 //! What is sealed, and the keys it is sealed under: the content master, the keys of rooms and streams, the grants of a
 //! key to a device, the seals of private words.
 #![allow(unused_variables)] // until the last "not yet" here has gone
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -113,9 +111,8 @@ impl CegBackend {
             row: row_id.to_owned(),
             made,
         };
-        let bytes = Arc::clone(&self.bytes);
-        self.store("put_disclosure_seal", move |store| {
-            let _alone = bytes.lock();
+        self.statements("put_disclosure_seal", move |s| {
+            let (store, _alone) = (s.store, s.lock());
             let mut batch = Batch::default();
             // what is there stays, each for itself
             let grant_key = grant_key(&at, PERSIST_SELF_RECIPIENT);
@@ -218,9 +215,8 @@ impl CegBackend {
             row: grant_row.map(str::to_owned),
             made: crate::host::clock::now().to_rfc3339(),
         };
-        let bytes = Arc::clone(&self.bytes);
-        self.store("replace_at_rest_grant", move |store| {
-            let _alone = bytes.lock();
+        self.statements("replace_at_rest_grant", move |s| {
+            let (store, _alone) = (s.store, s.lock());
             if let Some(held) = grant_of(store, &at, &grant.to)? {
                 grant.made = held.made;
             }
@@ -762,9 +758,8 @@ impl CegBackend {
                 }
             }
         };
-        let bytes = Arc::clone(&self.bytes);
-        self.store("load_or_init_content_master_row", move |store| {
-            let _alone = bytes.lock();
+        self.statements("load_or_init_content_master_row", move |s| {
+            let (store, _alone) = (s.store, s.lock());
             // another call may have made one meanwhile, and that one counts
             if master_of(store)?.is_none() {
                 let value = Zeroizing::new(encode(&row)?);
