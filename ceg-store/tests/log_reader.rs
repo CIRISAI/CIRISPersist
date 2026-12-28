@@ -12,9 +12,9 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc, Arc, Mutex, RwLock,
+        mpsc, Arc, Mutex, MutexGuard, PoisonError, RwLock,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 // ---- at every moment ----
@@ -276,6 +276,112 @@ fn plain(rng: &mut Rng, len: usize) -> Vec<u8> {
     [vec![0; 11], text(rng, len)].concat()
 }
 
+/// The tests with many threads take turns, so that each has the disk and the processors for itself and the time
+/// it says is its own.
+/// The usual numbers of rounds on real files: a sync can take 20 ms and more on a slow disk.
+/// These are about 1,000 syncs of files, and twice 390.
+const REAL: u32 = 600;
+const PIECE: u32 = 45;
+
+static TURN: Mutex<()> = Mutex::new(());
+
+fn my_turn() -> MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How many rounds a test on real files does: `ROUNDS=n` for another number.
+fn rounds(usual: u32) -> u32 {
+    std::env::var("ROUNDS").map_or(usual, |n| n.parse().unwrap())
+}
+
+/// Files that count what is written, synced and deleted. The syncs of folders are the system's own and are not
+/// in it: one for a new file and one for a deleted one, where the system has them.
+///
+/// `SLOW_SYNC=n` makes each sync take n milliseconds longer: whoever waits for a sync is seen by that.
+struct Counts {
+    done: [AtomicU64; 3],
+    syncing: Mutex<Duration>,
+    slower: Duration,
+    /// The longest that one read by a reader took, without the log.
+    longest: Mutex<Duration>,
+}
+
+impl Default for Counts {
+    fn default() -> Self {
+        let slower = std::env::var("SLOW_SYNC").map_or(0, |n| n.parse().unwrap());
+        let slower = Duration::from_millis(slower);
+        Counts { done: Default::default(), syncing: Mutex::default(), slower, longest: Mutex::default() }
+    }
+}
+
+impl Counts {
+    fn read<T>(&self, read: impl FnOnce() -> T) -> T {
+        let t = Instant::now();
+        let got = read();
+        let t = t.elapsed();
+        let mut longest = self.longest.lock().unwrap();
+        *longest = t.max(*longest);
+        got
+    }
+}
+
+struct Counted<F: Files>(F, Arc<Counts>);
+struct CountedFile<F: Files>(F::File, Arc<Counts>);
+
+impl std::fmt::Display for Counts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [writes, syncs, deletes] = [0, 1, 2].map(|i| self.done[i].load(Ordering::Relaxed));
+        let each = self.syncing.lock().unwrap().checked_div(syncs.max(1) as u32).unwrap_or_default();
+        let longest = *self.longest.lock().unwrap();
+        write!(
+            f,
+            "the longest read without the log {longest:?}; {writes} writes, {syncs} syncs of files ({each:?} each), \
+             {deletes} deletes"
+        )
+    }
+}
+
+impl<F: Files> Files for Counted<F> {
+    type File = CountedFile<F>;
+    fn open(&self, name: &str, create: bool) -> Result<Option<CountedFile<F>>> {
+        Ok(self.0.open(name, create)?.map(|f| CountedFile(f, self.1.clone())))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.1.done[2].fetch_add(1, Ordering::Relaxed);
+        self.0.delete(name)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.0.free_space()
+    }
+    fn durability(&self) -> Durability {
+        self.0.durability()
+    }
+}
+
+impl<F: Files> File for CountedFile<F> {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        self.0.read_at(buf, at)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        self.1.done[0].fetch_add(1, Ordering::Relaxed);
+        self.0.write_at(buf, at)
+    }
+    fn sync(&self) -> Result<()> {
+        self.1.done[1].fetch_add(1, Ordering::Relaxed);
+        let t = Instant::now();
+        std::thread::sleep(self.1.slower);
+        let done = self.0.sync();
+        *self.1.syncing.lock().unwrap() += t.elapsed();
+        done
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        self.0.truncate(len)
+    }
+    fn size(&self) -> Result<u64> {
+        self.0.size()
+    }
+}
+
 // ---- many threads ----
 
 /// What the threads share, as the store will: the log for one at a time, the index for all.
@@ -290,11 +396,12 @@ struct Both<F: Files> {
     /// The number in a fact's value only rises; this one is confirmed.
     value: [AtomicU64; 3],
     stop: AtomicBool,
+    tidied: AtomicU64,
 }
 
 const ROWS: u8 = 200;
 
-fn reading<F: Files>(b: &Both<F>, reader: &Reader<F>, seed: u64) -> (u64, u64) {
+fn reading<F: Files>(b: &Both<F>, reader: &Reader<F>, seed: u64, counts: &Counts) -> (u64, u64) {
     let (mut rng, mut reads, mut again) = (Rng(seed), 0, 0);
     while !b.stop.load(Ordering::Acquire) {
         reads += 1;
@@ -303,7 +410,7 @@ fn reading<F: Files>(b: &Both<F>, reader: &Reader<F>, seed: u64) -> (u64, u64) {
             let least = b.value[k].load(Ordering::Acquire);
             let at = b.index.read().unwrap().fact(1, &[k as u8]).unwrap();
             let Some(at) = at else { continue };
-            let v = reader.fact(at, 1, &[k as u8]).or_else(|_| {
+            let v = counts.read(|| reader.fact(at, 1, &[k as u8])).or_else(|_| {
                 again += 1;
                 let log = b.log.lock().unwrap();
                 let at = b.index.read().unwrap().fact(1, &[k as u8]).unwrap().unwrap();
@@ -324,7 +431,7 @@ fn reading<F: Files>(b: &Both<F>, reader: &Reader<F>, seed: u64) -> (u64, u64) {
             m.rows[&n].clone()
         };
         let gone = b.erased.read().unwrap().contains(&e.row);
-        let s = reader.statement(e.at, &e.statement).or_else(|_| {
+        let s = counts.read(|| reader.statement(e.at, &e.statement)).or_else(|_| {
             again += 1;
             let log = b.log.lock().unwrap();
             let at = b.index.read().unwrap().rows[&e.number].at;
@@ -364,13 +471,18 @@ fn tidying<F: Files>(b: &Both<F>) -> u64 {
         if let Some(c) = log.finish_tidy(&mut t).unwrap() {
             b.index.write().unwrap().add(&c);
             done += 1;
+            b.tidied.store(done, Ordering::Release);
         }
         segment += 1;
     }
     done
 }
 
-fn many_threads<F: Files>(files: Arc<F>, rounds: u64) {
+fn many_threads<F: Files>(what: &str, files: F, rounds: u64) {
+    let _turn = my_turn();
+    let (begun, counts) = (Instant::now(), Arc::new(Counts::default()));
+    let files = Arc::new(Counted(files, counts.clone()));
+    let [mut puts, mut changes, mut erasures, mut done] = [0; 4];
     let log = Log::open(files.clone(), SETTINGS, Default::default()).unwrap().0;
     let reader = log.reader();
     let b = Both {
@@ -381,13 +493,14 @@ fn many_threads<F: Files>(files: Arc<F>, rounds: u64) {
         erased: RwLock::default(),
         value: Default::default(),
         stop: AtomicBool::new(false),
+        tidied: AtomicU64::new(0),
     };
     let (mut reads, mut again, mut tidied) = (0, 0, 0);
     std::thread::scope(|s| {
         let readers: Vec<_> = (0..3)
             .map(|i| {
-                let (b, reader) = (&b, reader.clone());
-                s.spawn(move || reading(b, &reader, i))
+                let (b, reader, counts) = (&b, reader.clone(), &counts);
+                s.spawn(move || reading(b, &reader, i, counts))
             })
             .collect();
         let tidier = s.spawn(|| tidying(&b));
@@ -400,7 +513,9 @@ fn many_threads<F: Files>(files: Arc<F>, rounds: u64) {
             }
         }
         let stop = Stop(&b.stop);
-        for round in 1..=rounds {
+        // on a slow disk some more, until enough was tidied meanwhile
+        for round in (1..=rounds * 20).take_while(|n| *n <= rounds || b.tidied.load(Ordering::Acquire) < 3) {
+            done = round;
             let mut log = b.log.lock().unwrap();
             match rng.below(4) {
                 0 | 1 => {
@@ -411,6 +526,7 @@ fn many_threads<F: Files>(files: Arc<F>, rounds: u64) {
                     let len = 20 * (5 + rng.below(45));
                     let bytes = plain(&mut rng, len);
                     b.bytes.write().unwrap().insert(id, bytes.clone());
+                    puts += 1;
                     let put = Put { statement: id, row, first_held: round, bytes: &bytes };
                     let c = log.put(&[put], &TestRule).unwrap();
                     b.index.write().unwrap().add(&c);
@@ -420,6 +536,7 @@ fn many_threads<F: Files>(files: Arc<F>, rounds: u64) {
                     let value = round.to_le_bytes().repeat(60);
                     let change = Change { space: 1, key: &[k as u8], value: Some(&value) };
                     let current = |s: u16, key: &[u8]| b.index.read().unwrap().fact(s, key);
+                    changes += 1;
                     let c = log.change(&[change], &current).unwrap();
                     b.index.write().unwrap().add(&c);
                     b.value[k].store(round, Ordering::Release);
@@ -434,6 +551,7 @@ fn many_threads<F: Files>(files: Arc<F>, rounds: u64) {
                     if places.is_empty() || rng.below(3) > 0 {
                         continue;
                     }
+                    erasures += 1;
                     b.begun.write().unwrap().insert(row);
                     let c = log.erase(&row, &places, &TestRule).unwrap();
                     b.index.write().unwrap().add(&c);
@@ -450,7 +568,11 @@ fn many_threads<F: Files>(files: Arc<F>, rounds: u64) {
         }
         tidied = tidier.join().unwrap();
     });
-    println!("{reads} reads, {again} of them done again with the log held, {tidied} segments tidied");
+    println!(
+        "{what}: {:?} for {done} rounds: {puts} puts, {changes} facts changed, {erasures} erasures, {tidied} segments \
+         tidied; {reads} reads, {again} of them done again with the log held; {counts}",
+        begun.elapsed()
+    );
     assert!(reads > 1000 && tidied > 2);
     let (log, m) = (b.log.into_inner().unwrap(), b.index.into_inner().unwrap());
     same(&made_again(&log).unwrap(), &m);
@@ -475,13 +597,13 @@ fn many_threads<F: Files>(files: Arc<F>, rounds: u64) {
 
 #[test]
 fn many_threads_in_memory() {
-    many_threads(Arc::new(Mem::default()), 4000);
+    many_threads("in memory", Mem::default(), 4000);
 }
 
 #[test]
 fn many_threads_on_real_files() {
     let dir = std::env::temp_dir().join(format!("ceg-reader-{}", std::process::id()));
-    many_threads(Arc::new(SystemFiles::new(&dir).unwrap()), 2500);
+    many_threads("on real files", SystemFiles::new(&dir).unwrap(), rounds(REAL).into());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -704,7 +826,11 @@ impl<F: Files> Drop for StrictFile<F> {
 /// Three threads read one piece all the time while it is removed and put again, whole and in steps, and
 /// given up in between. `room` says how much the disk has left: with none, the file goes before the log can
 /// say so.
-fn one_piece<F: Files>(files: Arc<F>, rounds: u32, room: &dyn Fn(Option<u64>)) {
+fn one_piece<F: Files>(what: &str, files: F, rounds: u32, room: &dyn Fn(Option<u64>)) {
+    let _turn = my_turn();
+    let (begun, counts) = (Instant::now(), Arc::new(Counts::default()));
+    let files = Arc::new(Counted(files, counts.clone()));
+    let [mut puts, mut given_up] = [0; 2];
     let hash = [0xcd; 32];
     let bytes: Vec<u8> = (0..150_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
     let log = Log::open(files, SETTINGS, Default::default()).unwrap().0;
@@ -726,7 +852,7 @@ fn one_piece<F: Files>(files: Arc<F>, rounds: u32, room: &dyn Fn(Option<u64>)) {
                         none.fetch_add(1, Ordering::Relaxed);
                         continue;
                     };
-                    let b = reader.read_piece(place, &hash, 0, bytes.len()).ok().or_else(|| {
+                    let b = counts.read(|| reader.read_piece(place, &hash, 0, bytes.len())).ok().or_else(|| {
                         again.fetch_add(1, Ordering::Relaxed);
                         let log = log.lock().unwrap();
                         at().map(|place| log.read_piece(place, &hash, 0, bytes.len()).unwrap())
@@ -758,6 +884,7 @@ fn one_piece<F: Files>(files: Arc<F>, rounds: u32, room: &dyn Fn(Option<u64>)) {
                 w.write(&bytes[70_000..]).unwrap();
             }
             if round % 3 == 2 {
+                given_up += 1;
                 tell(log.lock().unwrap().give_up_piece(writer.unwrap(), &current).unwrap());
                 continue;
             }
@@ -765,6 +892,7 @@ fn one_piece<F: Files>(files: Arc<F>, rounds: u32, room: &dyn Fn(Option<u64>)) {
                 tell(log.lock().unwrap().finish_piece(w, &current).unwrap());
             }
             std::thread::sleep(Duration::from_micros(300));
+            puts += 1;
             // the writer is still there, and done
             let mut log = log.lock().unwrap();
             room(Some(0));
@@ -773,21 +901,30 @@ fn one_piece<F: Files>(files: Arc<F>, rounds: u32, room: &dyn Fn(Option<u64>)) {
         }
     });
     let [whole, again, none] = [whole, again, none].map(AtomicU64::into_inner);
-    println!("{whole} whole, {again} done again with the log held, {none} times there was none");
+    println!(
+        "{what}: {:?} for {rounds} rounds: {puts} puts and removes, {given_up} given up; {whole} reads, {again} of them \
+         done again with the log held, {none} times there was no piece; {counts}",
+        begun.elapsed()
+    );
     assert!(whole > 20);
 }
 
 #[test]
 fn a_piece_removed_while_it_is_read() {
-    one_piece(Arc::new(Strict::new(Mem::default())), 600, &|_| {});
+    one_piece("a piece in memory", Strict::new(Mem::default()), 600, &|_| {});
 }
 
 #[test]
 fn a_piece_removed_while_it_is_read_on_real_files() {
     let dir = std::env::temp_dir().join(format!("ceg-piece-{}", std::process::id()));
     // as the system does it, and then so that every file open at a delete is found
-    one_piece(Arc::new(SystemFiles::new(dir.join("a")).unwrap()), 300, &|_| {});
-    one_piece(Arc::new(Strict::new(SystemFiles::new(dir.join("b")).unwrap())), 300, &|_| {});
+    one_piece("a piece on real files", SystemFiles::new(dir.join("a")).unwrap(), rounds(PIECE), &|_| {});
+    one_piece(
+        "the same, files that must be closed",
+        Strict::new(SystemFiles::new(dir.join("b")).unwrap()),
+        rounds(PIECE),
+        &|_| {},
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -795,11 +932,11 @@ fn a_piece_removed_while_it_is_read_on_real_files() {
 #[test]
 fn a_piece_removed_from_a_full_disk_while_it_is_read() {
     let files = SimFiles::from_disk(Default::default(), false);
-    one_piece(Arc::new(Strict::new(files.clone())), 600, &|free| files.set_free(free));
+    one_piece("a piece on a full disk", Strict::new(files.clone()), 600, &|free| files.set_free(free));
 }
 
 /// Neither has a reader a segment's old file open when that goes.
 #[test]
 fn a_segment_removed_while_it_is_read() {
-    many_threads(Arc::new(Strict::new(Mem::default())), 8000);
+    many_threads("files that must be closed", Strict::new(Mem::default()), 8000);
 }

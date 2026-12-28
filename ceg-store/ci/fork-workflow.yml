@@ -40,7 +40,7 @@ jobs:
       # every test file runs, also after one has failed, and so do the steps after this one:
       # one run shows all that fails on a system
       - name: test
-        run: cargo test --no-fail-fast
+        run: cargo test --no-fail-fast -- --show-output
       # the six deliberate mistakes: each must be found, and a plain `cargo test` does not build them
       - name: the six mistakes
         if: ${{ !cancelled() }}
