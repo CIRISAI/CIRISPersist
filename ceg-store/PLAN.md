@@ -2172,6 +2172,33 @@ the store's locks.
   would do harm: the manifest deleted and every chunk left on the disk (read, not run). We found no
   text for the rule in the Kernel's wire map or in Persist's code; the Constitution was not searched.
 
+### A tidying drops a run of zeros without a word (found by part E; 2026-12-28, 23:40 UTC)
+
+**The full proof run is not started.** Part E's case for a segment that is gone found a fault in the
+log's tidying. Confirmed by the lead: E's three new tests, run on the code of c1e4f9e5, each fail.
+- A run of zeros that begins and ends at record borders, mostly a whole segment whose blocks were lost,
+  is dropped by a tidying. While the index is kept its content reads "damaged". Once the index is made
+  again nothing says it ever was there.
+- Facts: `tidy_facts(false)`, which promises to stop at damage, answers "done" and writes no
+  `facts-indexed`; with the index made again the fact reads "none", `facts_lost` is false and the damage
+  list is empty. Statements: three of 20 are gone after `tidy`, and nothing is said.
+- Where: `src/log/tidy.rs`, in `part` and in `live`, the arm for zeros. It is older than c1e4f9e5.
+- Why the arm is there: the walk tells a record without a sound head as damage and writes zeros over it,
+  so that no erasure misses it; a later tidying may drop what was told. Zeros from lost blocks look the
+  same, and nobody was told of them, since an open with a kept index does not read old segments.
+- How likely: it needs zeros from border to border. One zeroed sector of 512 bytes amid small records
+  was told as damage at all 6 places part E tried.
+- What holds (part E, 97 cuts, each opened with and without the index): segments that are gone or have
+  no header are given up as designed, with `facts-indexed`, `given_up` counted exactly, and `facts_lost`
+  once the index is made again.
+
+The repair is part B's, the store's side part D's. The lead's conditions: no tidying drops bytes that
+cannot be read without either stopping with "damaged" or telling the caller before the drop, and for
+facts the durable mark comes first; which zeros are not damage is said exactly; one rule in every reader
+of a segment; a wipe that the walk made on purpose neither blocks tidying for ever nor is told twice as
+new; how a host hears which statements are lost. The three tests are in the tree, ignored with the
+reason, until the repair; then part E takes the ignores off and starts the full run.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
@@ -2184,8 +2211,9 @@ for, and both start the organisation's CI.
 | **C. Persist without SQL** | steps 3 to 5: rooms kept ready, the mover, SQLite taken out | each step's own conditions, not yet written | the refactor as the issue names it |
 
 **What stands between today and B, counted (2026-12-28, 23:00 UTC):**
-- Step 1: the store's code is merged and checked on Linux (363 tests). Left: part E's full proof run,
-  about 9 hours, on the commit that is named as final; the fork's run of that commit on three systems
+- Step 1: the store's code is merged and checked on Linux. Left: **the repair of the tidying that drops
+  a run of zeros without a word** (above); then part E's full proof run, about 9 hours, on the commit
+  that is named as final; whether a writer keeps readers out on Windows; the fork's run of that commit on three systems
   (Windows and the Intel Mac are green at 731774b2; the arm64 Mac has had no runner since f127b14d).
 - Step 2: 1,069 of the 1,095 tests that take an address pass, and the 26 others are SQLite's own, in
   `src/ask`, or tables of step 5. Left: **1,000,000 steps SQLite beside the new store with nothing left
