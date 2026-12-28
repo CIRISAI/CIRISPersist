@@ -676,7 +676,7 @@ impl Subject for Work {
         let (store, opening) = open_as(files, 1, self.settings)?;
         // but for one that is known: `proof_faults::a_failed_sync_while_facts_are_tidied`
         let none = opening.damage.iter().all(|d| d.file == "own-first" && d.len == 0);
-        match self.strict && !none {
+        match self.strict && (!none || opening.facts_lost) {
             true => Err(Error::Invalid(FALSE_DAMAGE)),
             false => Ok(store),
         }
