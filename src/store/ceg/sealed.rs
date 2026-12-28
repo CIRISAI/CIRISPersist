@@ -145,7 +145,7 @@ impl CegBackend {
             row: None,
             made: made.clone(),
         };
-        let seal = Seal {
+        let mut seal = Seal {
             at: hex::encode(at),
             row: row_id.to_owned(),
             made,
@@ -158,7 +158,18 @@ impl CegBackend {
             if !is_there(store, spaces::BLOB_GRANT, &grant_key)? {
                 batch.put(spaces::BLOB_GRANT, grant_key, encode(&grant)?);
             }
-            if !is_there(store, spaces::SEAL, &digest)? {
+            // a seal gives way only where its sealed bytes are gone (v63.8.0)
+            let held: Option<Seal> = get(store, spaces::SEAL, &digest)?;
+            let old = held.as_ref().map(seal_at).transpose()?;
+            let stands = match &old {
+                Some(old) => super::blobs::is_held(store, old)?,
+                None => false,
+            };
+            if !stands {
+                if let Some((old, held)) = old.zip(held) {
+                    batch.delete(spaces::SEAL_AT, key(&[&old, &digest]));
+                    seal.made = held.made;
+                }
                 let back = key(&[&at, &digest]);
                 batch.put(spaces::SEAL_AT, back, seal.row.clone().into_bytes());
                 batch.put(spaces::SEAL, digest.to_vec(), encode(&seal)?);

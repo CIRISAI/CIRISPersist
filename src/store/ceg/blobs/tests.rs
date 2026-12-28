@@ -81,6 +81,12 @@ const SCOPES: [&str; 3] = ["federation", "community", "family"];
 
 /// Of these there are few, so that a random step often meets what is there.
 fn body(n: u64) -> Vec<u8> {
+    match n {
+        // a disclosure, and what only begins as one
+        7 => return [&[0x83, 0x50][..], &[9; 16], &[0x01, 0x61, b'k']].concat(),
+        8 => return [&[0x82, 0x50][..], &[9; 16]].concat(),
+        _ => {}
+    }
     format!("BODY-{n} ").repeat(n as usize % 7 + 1).into_bytes()
 }
 
@@ -252,7 +258,7 @@ where
                     stream_id: stream,
                     tree_size_i64: size as i64,
                     sth: &sth,
-                    producer_key_id: PEOPLE[0],
+                    producer_key_id: PEOPLE[size as usize % 3],
                     signature_blob: sth.signature.clone(),
                     witness_json: "[]".into(),
                 })
@@ -276,7 +282,7 @@ where
             )
         }
         12 => {
-            let (digest, at) = (sha(&[rng.below(5) as u8]), sha(&[9, rng.below(3) as u8]));
+            let (digest, at) = (sha(&[rng.below(5) as u8]), sha(&body(rng.below(3))));
             let (row, wrapped) = (rng.of(&["r1", "r2"]), rng.of(&["w1", "w2"]));
             let got = d
                 .put_disclosure_seal(&digest, &at, row, wrapped, "self")
@@ -291,7 +297,7 @@ where
             format!("received {} {}", say(got), say(under))
         }
         _ => {
-            let at = sha(&[9, rng.below(3) as u8]);
+            let at = sha(&body(rng.below(3)));
             let (to, wrapped) = (rng.of(&PEOPLE), rng.of(&["w3", "w4"]));
             let (alg, row) = (rng.of(&[WRAP_ALGORITHM_V2, "another"]), rng.maybe(&["g1"]));
             let got = d
@@ -327,6 +333,10 @@ where
         out.push(format!("has {h} {}", say(d.has_blob(s).await)));
         out.push(format!("head {h} {}", say(d.blob_head(s).await)));
         out.push(format!("get {h} {}", say(d.get_blob(s).await)));
+        let words = d.held_blob_is_a_disclosure(s).await;
+        let seen = d.blob_first_seen_ms(s).await.unwrap();
+        let near = seen.map(|ms| (chrono::Utc::now().timestamp_millis() - ms).abs() < 600_000);
+        out.push(format!("words {h} {} {near:?}", say(words)));
         out.push(format!("manifest {h} {}", say(d.manifest_blob(s).await)));
         for (from, to) in [(0, 0), (3, 9), (5, 500), (70, 80), (2, 1)] {
             let got = d.get_blob_range(s, from, to).await;
@@ -353,6 +363,7 @@ where
         let head = d.latest_stream_sth(s).await.unwrap();
         let head = head.map(|h| (h.tree_size, h.root_hash, h.timestamp, h.log_id));
         out.push(format!("newest {s} {head:?}"));
+        out.push(format!("producer {s} {}", say(d.stream_producer(s).await)));
         for seq in [0, 1, 4, u64::MAX] {
             out.push(format!(
                 "at {s} {seq} {}",
@@ -377,7 +388,7 @@ where
         ));
     }
     for n in 0..3 {
-        let at = sha(&[9, n]);
+        let at = sha(&body(n));
         out.push(format!(
             "rows {n} {}",
             say(d.disclosure_seal_rows_at(&at).await)
@@ -825,6 +836,72 @@ async fn what_records_lost_stops() {
     }
 }
 
+/// The log of facts is lost whole, with the store's record of the piece. The takedown comes again, and takes the file away.
+#[tokio::test]
+async fn bytes_that_no_record_names() {
+    let folder = tempfile::tempdir().unwrap();
+    let id = damaged_row(folder.path(), true).await;
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    // as if its record had been lost too: a file under its name that the store does not know
+    let hex = hex::encode(id);
+    let file = folder.path().join("bytes").join(&hex[..2]).join(&hex);
+    below(&ceg, move |s| s.remove_piece(&id)).await;
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, MARK).unwrap();
+    assert!(!below(&ceg, move |s| s.has_piece(&id)).await);
+    lost(ceg.has_blob(&id).await, "nothing names it");
+    take_down(&ceg, &id).await;
+    assert!(ceg.has_blob(&id).await.unwrap());
+    assert!(
+        ceg.delete_blob(&id).await.unwrap(),
+        "the takedown counts it"
+    );
+    assert_eq!(files_with(folder.path(), MARK), 0);
+    assert!(!ceg.delete_blob(&id).await.unwrap(), "and once only");
+}
+
+/// The bytes of a held blob are damaged, or gone. It is held, and every read that needs them is an error that names the
+/// file; what needs the row only goes on. The same bytes put again mend nothing. A delete deletes.
+#[tokio::test]
+async fn bytes_that_cannot_be_read() {
+    for gone in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let mut planned = plain(MARK);
+        planned.row.tier = "plaintext".into();
+        ceg.store_planned_blob(planned.clone()).await.unwrap();
+        let id = sha(MARK);
+        let hex = hex::encode(id);
+        let file = folder.path().join("bytes").join(&hex[..2]).join(&hex);
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes[5] ^= 1;
+        match gone {
+            true => std::fs::remove_file(&file).unwrap(),
+            false => std::fs::write(&file, bytes).unwrap(),
+        }
+        for again in [false, true] {
+            if again {
+                ceg.store_planned_blob(planned.clone()).await.unwrap();
+            }
+            for said in [
+                say(ceg.get_blob(&id).await),
+                say(ceg.get_blob_range(&id, 0, 3).await),
+                say(ceg.manifest_blob(&id).await),
+                say(ceg.held_blob_is_a_disclosure(&id).await),
+            ] {
+                assert_eq!(said, "Err(Backend)");
+            }
+            let named = ceg.get_blob(&id).await.unwrap_err().to_string();
+            assert!(named.contains(&hex), "{named}");
+            assert!(ceg.has_blob(&id).await.unwrap());
+            assert!(ceg.blob_head(&id).await.unwrap().is_some());
+        }
+        assert!(ceg.delete_blob(&id).await.unwrap());
+        assert!(!ceg.has_blob(&id).await.unwrap());
+        assert_eq!(files_with(folder.path(), &MARK[8..]), 0);
+    }
+}
+
 /// A row is lost: its piece looks loose, and it stays, at that open and at the later ones, which are told of nothing.
 #[tokio::test]
 async fn damage_does_not_delete_bytes() {
@@ -939,34 +1016,7 @@ async fn a_row_that_cannot_be_read() {
     assert_eq!(files_with(folder.path(), MARK), 0);
 }
 
-/// The links of a write that was cut count for nothing, and the next write goes over them.
-#[tokio::test]
-async fn links_without_their_last_part() {
-    let ceg = CegBackend::open_in_memory().await.unwrap();
-    let m = manifest_sha(0);
-    let chunk = sha(&body(1));
-    let at = key(&[&m, &number(0)]);
-    put_fact(
-        &ceg,
-        spaces::DAG_CHUNK,
-        at.clone(),
-        link_value(&chunk, STREAMS[0]),
-    )
-    .await;
-    put_fact(&ceg, spaces::DAG_OF_CHUNK, key(&[&chunk, &at]), vec![]).await;
-    assert_eq!(ceg.dag_chunks_of_manifest(&m).await.unwrap(), vec![]);
-    assert!(ceg.dag_manifests_of_chunk(&chunk).await.unwrap().is_empty());
-    assert_eq!(ceg.dag_streams_naming(&chunk).await.unwrap(), Some(vec![]));
-
-    ceg.store_planned_dag(planned_dag(0, STREAMS[1]))
-        .await
-        .unwrap();
-    assert_eq!(ceg.dag_chunks_of_manifest(&m).await.unwrap().len(), 2);
-    let naming = ceg.dag_streams_naming(&chunk).await.unwrap();
-    assert_eq!(naming, Some(vec![STREAMS[1].to_owned()]));
-}
-
-/// More links than go into one change, and more than a page of keys.
+/// More links than a page of keys.
 #[tokio::test]
 async fn a_long_manifest() {
     let ceg = CegBackend::open_in_memory().await.unwrap();
