@@ -71,6 +71,8 @@ pub struct CegBackend {
     /// Shared, so that a blocking piece of work can take it along ([`CegBackend::store`]). It outlives this
     /// backend where such a piece of work is still under way.
     open: Arc<OpenStore>,
+    /// What the part "blobs" keeps in memory for bytes. Shared, so that a blocking piece of work can take it along.
+    bytes: Arc<blobs::Bytes>,
     settings: settings::Settings,
 }
 
@@ -153,6 +155,7 @@ impl CegBackend {
                 #[cfg(feature = "ceg-under-test")]
                 path: path.to_owned(),
             }),
+            bytes: Arc::default(),
             settings: settings::Settings::default(),
         })
     }

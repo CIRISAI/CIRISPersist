@@ -185,8 +185,8 @@ fn planned_chunks(rng: &mut Rng) -> PlannedChunkBatch {
         bind_as_declared,
         claim: StreamClaim {
             community_key_id: None,
-            owner_key_id: Some(PEOPLE[usize::from(rng.below(6) == 0)].to_owned())
-                .filter(|_| rng.below(4) > 0),
+            owner_key_id: (rng.below(4) > 0)
+                .then_some(PEOPLE[usize::from(rng.below(6) == 0)].to_owned()),
             stream_key: None,
         },
         tombstones: floor(),
@@ -226,7 +226,7 @@ where
                 say(d.store_planned_dag(planned).await)
             )
         }
-        4 | 5 | 6 => {
+        4..=6 => {
             let planned = planned_chunks(rng);
             let what = format!("{planned:?}");
             format!(
@@ -541,7 +541,7 @@ async fn the_same_answers_as_sqlite() {
                 }
                 let (theirs_all, ours_all) = (all(&sqlite).await, all(&ceg).await);
                 for (ours, theirs) in ours_all.iter().zip(&theirs_all) {
-                    assert_eq!(ours, theirs, "after step {n}: {}", &theirs);
+                    assert_eq!(ours, theirs, "after step {n}: {}", theirs);
                 }
                 let (theirs, ours) = (tables(&sqlite).await, facts_like_tables(&ceg).await);
                 let differ = |a: &[String], b: &[String]| -> Vec<String> {
@@ -700,7 +700,7 @@ async fn a_delete_and_one_that_was_cut() {
         put_piece(&ceg, MARK).await;
         put_fact(&ceg, spaces::BLOB_GOING, id.to_vec(), vec![]).await;
         if kept {
-            put_fact(&ceg, spaces::LOOSE_KEPT, ONLY.to_vec(), vec![]).await;
+            put_fact(&ceg, spaces::RECORDS_LOST, ONLY.to_vec(), vec![]).await;
         }
         let other = put_piece(&ceg, b"another piece, without a note").await;
         drop(ceg);
