@@ -30,7 +30,7 @@ impl<F: Files> Log<F> {
         rule: &dyn Rule,
         tell: &mut dyn FnMut(Commit) -> Result<()>,
     ) -> Result<Vec<Damage>> {
-        let mut damaged = vec![];
+        let mut damaged = self.found.clone();
         let (covers_facts, mut told) = (from.1, from);
         self.walk_chain(&self.statements, from.0, rule, &mut damaged, &mut |c, covers| {
             told.0 = covers;

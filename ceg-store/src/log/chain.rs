@@ -21,7 +21,7 @@ const FIRST_MAGIC: [u8; 8] = *b"cegfirst";
 /// No commit is larger, and no segment much larger than two of these: an offset always fits 32 bits.
 pub(super) const MAX_COMMIT: u32 = 1 << 30;
 /// A missing segment is stepped over if one of so many after it is there.
-const GAP: u32 = 8;
+pub(super) const GAP: u32 = 8;
 
 /// What the two chains differ in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +119,8 @@ pub(super) struct Opened {
     pub cut: u64,
     /// What was cut off may have been the confirmed record of an erasure, with one place damaged.
     pub cut_erasure: bool,
+    /// The same for the word that a segment was tidied.
+    pub cut_tidying: bool,
     /// The last commit, unless the index has it: what it asks for beside itself may not be done.
     pub last: Vec<(Head, Body)>,
 }
@@ -203,7 +205,7 @@ impl<F: Files> Chain<F> {
                 return Err(Error::Damaged { file: name(kind, first, 0), at: 0 });
             }
             c.begin(first, 0)?;
-            return Ok((c, Opened { covers_ok: true, cut: 0, cut_erasure: false, last: vec![] }));
+            return Ok((c, Opened { covers_ok: true, cut: 0, cut_erasure: false, cut_tidying: false, last: vec![] }));
         }
         let s = c.segment(last)?;
         let covers_ok = covers_nothing || c.is_place(covers)?;
@@ -233,6 +235,7 @@ impl<F: Files> Chain<F> {
 
         let cut = s.size.saturating_sub(t.end);
         let cut_erasure = cut > 0 && kind == Kind::Statements && c.is_like_an_erasure(&s, t.end)?;
+        let cut_tidying = cut > 0 && kind == Kind::Statements && c.is_like_a_tidying(&s, t.end)?;
         if cut > 0 {
             s.file.truncate(t.end.into())?;
         }
@@ -281,7 +284,7 @@ impl<F: Files> Chain<F> {
             // the end record of a confirmed commit is damaged: a new one, so that the commit always counts
             c.append(&[])?;
         }
-        Ok((c, Opened { covers_ok, cut: cut.into(), cut_erasure, last: found }))
+        Ok((c, Opened { covers_ok, cut: cut.into(), cut_erasure, cut_tidying, last: found }))
     }
 
     /// Whether what begins here and does not count is a commit of one erasure in which something is damaged,
@@ -301,6 +304,17 @@ impl<F: Files> Chain<F> {
             }
             None => Ok(false),
         }
+    }
+
+    /// Whether the word that a segment was tidied begins here, or its end is where it would be: one wrong bit
+    /// leaves one of the two.
+    fn is_like_a_tidying(&self, s: &Segment<F::File>, at: u32) -> Result<bool> {
+        let word = What::TidyDone { segment: 0, generation: 0 };
+        if self.head_at(s, at, FIXED + 16)?.is_some_and(|h| matches!(h.what, What::TidyDone { .. })) {
+            return Ok(true);
+        }
+        let end = self.head_at(s, at.saturating_add(record::length(&word, 0, 0) as u32), END)?;
+        Ok(end.is_some_and(|h| matches!(h.what, What::End { start, records: 1, .. } if start == at)))
     }
 
     fn last_number(&self, n: u32) -> Result<Number> {

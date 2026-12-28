@@ -625,11 +625,12 @@ fn a_copy_nobody_knows_of() {
         for variant in 0..40 {
             let mut disk = record.disk(after, variant, &mut SimRng(after as u64 * 100 + variant));
             disk.0.remove("tidying");
-            both += usize::from(
-                ["", "-b"].iter().all(|b| disk.0.get(&format!("log-00000001{b}")).is_some_and(|f| !f.is_empty())),
-            );
+            let there = |b: &&str| disk.0.get(&format!("log-00000001{b}")).is_some_and(|f| !f.is_empty());
+            let two = ["", "-b"].iter().all(there);
+            both += usize::from(two);
             let (store, damage) = open(&SimFiles::from_disk(disk, false), SETTINGS, Model::default()).unwrap();
-            assert_eq!(damage, [], "after {after}, disk {variant}");
+            // the note cannot be missing by a power cut alone
+            assert_eq!(damage.len(), usize::from(two), "after {after}, disk {variant}: {damage:?}");
             assert_eq!(content(&store).unwrap(), before, "after {after}, disk {variant}");
         }
     }
