@@ -1,0 +1,271 @@
+//! The log's files as they lie, read by the format that is written down in the library's `src/log/mod.rs`.
+//!
+//! The log itself says where a statement is and gives its bytes. It does not say what a record's head is, it
+//! leaves out a damaged statement also where its head still says which one it was, and it does not say when the
+//! record of an erasure is damaged. So the tool reads the records once more by itself. It only reads: what to do
+//! about a record that is not sound is the log's to say.
+use super::look::{Look, LookFile};
+use ceg_store::{
+    files::{File, Files},
+    types::{At, Id, Number, Space},
+    Result,
+};
+use std::{io, io::Read};
+
+/// Where the first record of a segment begins.
+pub const HEADER: u32 = 1024;
+const COPY: usize = 512;
+const HEADER_LEN: usize = 48;
+const FIXED: usize = 40;
+const ALIGN: usize = 8;
+const MAX_HEAD: usize = FIXED + 16 + 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Statements,
+    Own,
+}
+
+/// Which bytes of a file to read.
+#[derive(Clone, Copy)]
+pub enum AsIt {
+    Lies,
+    /// After the next open of the store, which cuts off an unfinished end and finishes erasures.
+    WillBe,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Header {
+    pub generation: u32,
+    pub salt: u64,
+}
+
+/// What a record says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum What {
+    Statement { number: Number, first_held: u64, statement: Id, row: Id },
+    Put { space: Space },
+    Delete,
+    Erase { row: Id },
+    Tidying,
+    End { start: u32, records: u32 },
+}
+
+/// What is behind a record's head. Its bytes are not here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Body {
+    Whole,
+    /// Overwritten. So many bytes are kept of what the rule read; `sound`: they match their checksum.
+    Erased {
+        kept: u32,
+        sound: bool,
+    },
+    Damaged,
+}
+
+/// A record whose head is sound.
+#[derive(Clone, Debug)]
+pub struct Record {
+    pub what: What,
+    pub at: At,
+    pub head_len: u32,
+    pub body_len: u32,
+    pub body_crc: u32,
+    pub body: Body,
+    /// The mark is neither empty nor sound.
+    pub mark_damaged: bool,
+}
+
+pub enum Item {
+    Record(Record),
+    /// Bytes in which there is no sound head.
+    Garbage {
+        from: u32,
+        to: u32,
+    },
+}
+
+/// One segment, all of it in memory.
+pub struct Segment {
+    pub number: u32,
+    pub name: String,
+    /// The two copies of its header.
+    pub headers: [Option<Header>; 2],
+    pub bytes: Vec<u8>,
+}
+
+/// Reads numbers and never past the end.
+struct Bytes<'a>(&'a [u8]);
+
+impl Bytes<'_> {
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (a, b) = self.0.split_first_chunk()?;
+        self.0 = b;
+        Some(*a)
+    }
+    fn u16(&mut self) -> Option<u16> {
+        self.array().map(u16::from_le_bytes)
+    }
+    fn u32(&mut self) -> Option<u32> {
+        self.array().map(u32::from_le_bytes)
+    }
+    fn u64(&mut self) -> Option<u64> {
+        self.array().map(u64::from_le_bytes)
+    }
+}
+
+/// A checksum over parts.
+fn crc(parts: &[&[u8]]) -> u32 {
+    let mut c = crc32fast::Hasher::new();
+    parts.iter().for_each(|p| c.update(p));
+    c.finalize()
+}
+
+impl Header {
+    fn read(b: &[u8], of: Kind, number: u32) -> Option<Header> {
+        let b = b.get(..HEADER_LEN)?;
+        let mut r = Bytes(b);
+        let (magic, kind, segment, generation) = (r.array::<8>()?, r.u32()?, r.u32()?, r.u32()?);
+        let (_, salt, _, _) = (r.u32()?, r.u64()?, r.u64()?, r.u32()?);
+        let sound = magic == *b"cegstor1" && r.u32()? == crc(&[&b[..HEADER_LEN - 4]]);
+        (sound && kind == of as u32 && segment == number).then_some(Header { generation, salt })
+    }
+}
+
+impl Segment {
+    pub fn header(&self) -> Option<Header> {
+        self.headers[0].or(self.headers[1])
+    }
+
+    /// The names a segment can have.
+    pub fn names(kind: Kind, number: u32) -> Vec<String> {
+        match kind {
+            Kind::Statements => vec![format!("log-{number:08}"), format!("log-{number:08}-b")],
+            Kind::Own => vec![format!("own-{number:08}")],
+        }
+    }
+
+    /// The file of a segment that counts, as the log found it: `look` knows which of two it would remove.
+    /// `None`: there is none.
+    pub fn read(look: &Look, kind: Kind, number: u32, as_it: AsIt) -> Result<Option<Segment>> {
+        let mut best: Option<(String, LookFile, [Option<Header>; 2])> = None;
+        for name in Self::names(kind, number) {
+            if look.is_deleted(&name) {
+                continue;
+            }
+            let file = match as_it {
+                // a layer of its own, to which nothing was written
+                AsIt::Lies => Look::new(look.root()).open(&name, false)?,
+                AsIt::WillBe => look.open(&name, false)?,
+            };
+            let Some(file) = file else { continue };
+            let mut b = vec![0; HEADER as usize];
+            file.read_at(&mut b, 0)?;
+            let headers = [0, COPY].map(|at| Header::read(b.get(at..)?, kind, number));
+            let newest = |h: &[Option<Header>; 2]| h[0].or(h[1]).map(|h| h.generation);
+            let empty = newest(&headers).is_none() && file.size()? <= HEADER.into();
+            if !empty && best.as_ref().is_none_or(|b| newest(&b.2) < newest(&headers)) {
+                best = Some((name, file, headers));
+            }
+        }
+        let Some((name, file, headers)) = best else { return Ok(None) };
+        let mut bytes = vec![0; file.size()?.min(u32::MAX.into()) as usize];
+        file.read_at(&mut bytes, 0)?;
+        Ok(Some(Segment { number, name, headers, bytes }))
+    }
+
+    /// Everything in it from its header to its end, with the salt of its chain.
+    pub fn items(&self, salt: u64) -> impl Iterator<Item = Item> + '_ {
+        let mut at = HEADER as usize;
+        std::iter::from_fn(move || {
+            if at >= self.bytes.len() {
+                return None;
+            }
+            let from = at;
+            if let Some(r) = self.record(salt, at) {
+                at += r.at.len as usize;
+                return Some(Item::Record(r));
+            }
+            at += ALIGN;
+            while at < self.bytes.len() && self.head(salt, at).is_none() {
+                at += ALIGN;
+            }
+            at = at.min(self.bytes.len());
+            Some(Item::Garbage { from: from as u32, to: at as u32 })
+        })
+    }
+
+    /// The lengths of a sound head: the record, the head.
+    fn head(&self, salt: u64, at: usize) -> Option<(usize, usize)> {
+        let b = self.bytes.get(at..)?;
+        let fixed = b.get(..FIXED)?;
+        if fixed[0] != 0xCE {
+            return None;
+        }
+        let mut r = Bytes(&fixed[4..]);
+        let (len, head) = (r.u32()? as usize, r.u32()? as usize);
+        let sane = (FIXED..=MAX_HEAD).contains(&head) && head <= len && len <= b.len();
+        if !sane || len % ALIGN != 0 || head % ALIGN != 0 {
+            return None;
+        }
+        let h = &b[..head];
+        let place = self.place(salt, at);
+        (h[20..24] == crc(&[&place, &h[..20], &h[FIXED..]]).to_le_bytes()).then_some((len, head))
+    }
+
+    /// What every checksum of a head begins with.
+    fn place(&self, salt: u64, at: usize) -> [u8; 16] {
+        let mut place = [0; 16];
+        place[..8].copy_from_slice(&salt.to_le_bytes());
+        place[8..12].copy_from_slice(&self.number.to_le_bytes());
+        place[12..].copy_from_slice(&(at as u32).to_le_bytes());
+        place
+    }
+
+    fn record(&self, salt: u64, at: usize) -> Option<Record> {
+        let (len, head) = self.head(salt, at)?;
+        let (h, area) = self.bytes.get(at..at + len)?.split_at_checked(head)?;
+        let mut r = Bytes(&h[12..]);
+        let (body_len, body_crc, _) = (r.u32()?, r.u32()?, r.u32()?);
+        let mark = &h[24..FIXED];
+        let mut m = Bytes(mark);
+        let (state, kept, kept_crc, mark_crc) = (m.u32()?, m.u32()?, m.u32()?, m.u32()?);
+        let empty = mark.iter().all(|b| *b == 0);
+        let erased = state == 1 && mark_crc == crc(&[b"mark", &self.place(salt, at), &mark[..12]]);
+        let matches = |len: u32, sum: u32| area.get(..len as usize).is_some_and(|b| crc(&[b]) == sum);
+        let body = match erased {
+            true => Body::Erased { kept, sound: matches(kept, kept_crc) },
+            false if matches(body_len, body_crc) => Body::Whole,
+            false => Body::Damaged,
+        };
+        let at = At { segment: self.number, offset: at as u32, len: len as u32 };
+        let mark_damaged = !empty && !erased;
+        let what = Self::what(h[1], &h[FIXED..])?;
+        Some(Record { what, at, head_len: head as u32, body_len, body_crc, body, mark_damaged })
+    }
+
+    fn what(kind: u8, fields: &[u8]) -> Option<What> {
+        let mut f = Bytes(fields);
+        Some(match kind {
+            1 => What::Statement { number: f.u64()?, first_held: f.u64()?, statement: f.array()?, row: f.array()? },
+            2 => What::Put { space: f.u16()? },
+            3 => What::Delete,
+            4 => What::Erase { row: f.array()? },
+            5 | 6 => What::Tidying,
+            7 => What::End { start: f.u32()?, records: f.u32()? },
+            _ => return None,
+        })
+    }
+}
+
+/// How many of the two copies in `own-first` are sound, and how long the file is; `None`: it is not there.
+pub fn first_copies(look: &Look) -> io::Result<Option<(usize, usize)>> {
+    let Some(file) = look.on_disk("own-first")? else { return Ok(None) };
+    let mut b = vec![];
+    file.take(COPY as u64 + 20).read_to_end(&mut b)?;
+    let sound = |at: usize| {
+        let b = b.get(at..at + 20)?;
+        (b[..8] == *b"cegfirst" && b[16..] == crc(&[&b[..16]]).to_le_bytes()).then_some(())
+    };
+    Ok(Some(([0, COPY].into_iter().filter_map(sound).count(), b.len())))
+}
