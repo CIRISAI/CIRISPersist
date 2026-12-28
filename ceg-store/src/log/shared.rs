@@ -182,6 +182,12 @@ impl<F: Files> Shared<F> {
         Err(self.damaged(at))
     }
 
+    /// Whether more is there of a record that was overwritten than what is kept of it.
+    pub fn is_left(&self, h: &Head) -> Result<bool> {
+        let b = self.bytes(h.at)?;
+        Ok(b.is_none_or(|b| h.left(b.get(h.head_len as usize..).unwrap_or_default()).is_some()))
+    }
+
     /// The bytes at a place, all from before an overwriting or all from after it. `None`: no confirmed record
     /// can be there.
     fn bytes(&self, at: At) -> Result<Option<Vec<u8>>> {
@@ -260,30 +266,81 @@ mod tests {
         }
     }
 
-    /// A tidying is killed after each step, and a bit is wrong behind the segment, so nobody can say whether the log
-    /// has the word that it is done. The next open takes the new file, and the power goes. The segment is there.
+    /// A process is killed while it makes a segment, the next one confirms a row in it, and the power goes. The note
+    /// says which segment is the newest: when that one is lost it is told of.
     #[test]
-    fn a_tidying_that_was_killed_with_damage_behind_it() {
-        let files = SimFiles::new();
-        let settings = crate::log::Settings { statements: 4096, ..Default::default() };
+    fn a_new_segment_that_was_killed_is_noted() {
+        let settings = crate::log::Settings { statements: 2048, ..Default::default() };
         let open = |f: &SimFiles| crate::log::Log::open(Arc::new(f.clone()), settings, Default::default());
-        let mut log = open(&files).unwrap().0;
-        let mut at = vec![];
-        for i in 0..12u8 {
+        let put = |log: &mut crate::log::Log<SimFiles>, i: u8| {
             let put = crate::types::Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &[i; 700] };
-            at.push(log.put(&[put], &NoRule).unwrap().entries[0].at);
-        }
-        log.erase(&[0; 32], &at[..1], &NoRule).unwrap();
-        // so that the erasure is not the last commit, for which the open writes to the new file
-        log.put(&[crate::types::Put { statement: [99; 32], row: [99; 32], first_held: 1, bytes: b"x" }], &NoRule)
-            .unwrap();
-        let (from, behind) = (files.record().len(), at[6]);
-        assert!(behind.segment > 1 && behind.segment < log.covers().0.segment);
-        log.tidy(1, log.covers().0).unwrap().unwrap();
+            log.put(&[put], &NoRule).unwrap().entries[0].at.segment
+        };
+        let files = SimFiles::new();
+        let mut log = open(&files).unwrap().0;
+        assert_eq!(put(&mut log, 1), 1);
+        let from = files.record().len();
+        assert_eq!(put(&mut log, 2), 2);
         drop(log);
         let steps = files.record();
         for after in from..=steps.len() {
             let files = steps.killed(after);
+            let segment = put(&mut open(&files).unwrap().0, 3);
+            let record = files.record();
+            for variant in 0..12 {
+                let mut disk = record.disk(record.len(), variant, &mut crate::sim::Rng(variant));
+                let name = format!("log-{segment:08}");
+                disk.0.remove(&name).unwrap();
+                let log = open(&SimFiles::from_disk(disk, false)).unwrap().0;
+                let damage = log.walk(Default::default(), &NoRule, &mut |_| Ok(())).unwrap();
+                assert!(damage.iter().any(|d| d.file == name), "after {after}, disk {variant}: {damage:?}");
+            }
+        }
+    }
+
+    /// A tidying is killed after each step, or one of its syncs fails, and a bit is wrong behind the segment, so nobody
+    /// can say whether the log has the word that it is done. The next open takes the new file, and the power goes. The
+    /// segment is there.
+    #[test]
+    fn a_tidying_that_was_killed_with_damage_behind_it() {
+        let settings = crate::log::Settings { statements: 4096, ..Default::default() };
+        let open = |f: &SimFiles| crate::log::Log::open(Arc::new(f.clone()), settings, Default::default());
+        let made = || {
+            let files = SimFiles::new();
+            let mut log = open(&files).unwrap().0;
+            let mut at = vec![];
+            for i in 0..12u8 {
+                let put = crate::types::Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &[i; 700] };
+                at.push(log.put(&[put], &NoRule).unwrap().entries[0].at);
+            }
+            log.erase(&[0; 32], &at[..1], &NoRule).unwrap();
+            // so that the erasure is not the last commit, for which the open writes to the new file
+            log.put(&[crate::types::Put { statement: [99; 32], row: [99; 32], first_held: 1, bytes: b"x" }], &NoRule)
+                .unwrap();
+            let (from, behind) = (files.record().len(), at[6]);
+            assert!(behind.segment > 1 && behind.segment < log.covers().0.segment);
+            (files, log, from, behind)
+        };
+        let (files, mut log, from, behind) = made();
+        log.tidy(1, log.covers().0).unwrap().unwrap();
+        drop(log);
+        let steps = files.record();
+        let killed = (from..=steps.len()).map(|after| (steps.killed(after), after));
+        // where no sync comes any more nothing fails
+        let failed = (from..steps.len()).filter_map(|at| {
+            let (files, mut log, ..) = made();
+            files.fail_at(at as u64, crate::sim::Fault::Sync);
+            // the process ends at the error, and nothing is given up
+            let covers = log.covers().0;
+            let done = log.begin_tidy(1, covers).and_then(|mut t| {
+                while t.step()? {}
+                log.finish_tidy(&mut t).map(drop)
+            });
+            drop(log);
+            files.heal();
+            done.is_err().then_some((files, at))
+        });
+        for (files, after) in killed.chain(failed) {
             assert!(files.damage(&format!("log-{:08}", behind.segment), behind.offset.into(), 1));
             drop(open(&files).unwrap());
             let record = files.record();

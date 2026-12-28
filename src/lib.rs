@@ -60,6 +60,12 @@
 #[cfg(test)]
 extern crate self as ciris_persist;
 
+#[cfg(all(feature = "ceg", feature = "_pyffi"))]
+compile_error!(
+    "the feature `ceg` (the CEG store, CIRISPersist#1389) is not built together with the Python surface: \
+     take away `ceg`, or take away `pyo3`, `pyo3-sqlite` and `_pyffi`"
+);
+
 /// v62.0.0 — the statement door and the reads on `ciris-kernel`.
 pub mod ask;
 #[cfg(feature = "cirisaudit")]
@@ -213,6 +219,9 @@ pub use engine::{
     GoneBecause, LocalDeviceKeys, OwnCopyAnswered, OwnCopyReading, OwnCopyWaiting, RemovalAsk,
     Silence, WithdrawalSweep,
 };
+// v63.8.0 — what the verbs over an agent's graph and its records answer.
+#[cfg(all(any(feature = "postgres", feature = "sqlite"), feature = "cirisgraph"))]
+pub use engine::{agent_rows_written, AgentPut, AgentRecordsError, AgentSync, GraphNodeAt};
 // v11.9.0 (CIRISPersist#337) — CC 0.7 wire-vocabulary range-steward surface
 // at the crate root so consumers `use ciris_persist::{TRACE_BATCH_KIND,
 // WIRE_VOCABULARY_HASH}` alongside `Engine`. CIRISServer/lens-core repins its

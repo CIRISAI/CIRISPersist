@@ -9,6 +9,16 @@ use crate::{
 };
 use std::{collections::HashMap, sync::PoisonError};
 
+/// What became of a statement that was put.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// Its number in order of arrival.
+    pub number: Number,
+    /// This call wrote it. False: it was held and could be read, or it was given twice and this is not the
+    /// first time.
+    pub new: bool,
+}
+
 /// The index is told of so many moved statements at once.
 const MOVES: usize = 256;
 
@@ -20,31 +30,35 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Keep statements in one commit: all of them or none. They are safe when this returns.
     ///
-    /// The number of each, in the order given. A statement that is held already and can be read is not
-    /// written again and keeps its number. One that was erased is kept anew: whether it may be is the
-    /// caller's to decide.
-    pub fn put(&self, puts: &[Put]) -> Result<Vec<Number>> {
+    /// What became of each, in the order given. A statement that is held already and can be read is not written
+    /// again and keeps its number. One that was erased or is damaged is written anew and gets a new number:
+    /// whether an erased one may be is the caller's to decide.
+    /// The lists then have two copies of a damaged one: see [`Text::Damaged`].
+    pub fn put(&self, puts: &[Put]) -> Result<Vec<Kept>> {
         let mut w = self.writer()?;
         let mut numbers: HashMap<Id, Number> = HashMap::with_capacity(puts.len());
-        let mut new = Vec::with_capacity(puts.len());
+        let (mut kept, mut new) = (Vec::with_capacity(puts.len()), Vec::with_capacity(puts.len()));
         let mut next = w.log.next_number();
         for p in puts {
-            if numbers.contains_key(&p.statement) {
-                continue;
-            }
-            let there =
-                self.best(During::Nothing, &p.statement)?.flatten().filter(|v| matches!(v.text, Text::Whole(_)));
-            let number = there.map_or(next, |v| v.held.number);
-            if number == next {
+            let there = match numbers.get(&p.statement) {
+                Some(number) => Some(*number),
+                None => {
+                    let best = self.best(During::Nothing, &p.statement)?.flatten();
+                    best.filter(|v| matches!(v.text, Text::Whole(_))).map(|v| v.held.number)
+                }
+            };
+            let number = there.unwrap_or(next);
+            if there.is_none() {
                 new.push(*p);
                 next += 1;
             }
             numbers.insert(p.statement, number);
+            kept.push(Kept { number, new: there.is_none() });
         }
         if !new.is_empty() {
             self.keep(&mut w, &new)?;
         }
-        Ok(puts.iter().filter_map(|p| numbers.get(&p.statement).copied()).collect())
+        Ok(kept)
     }
 
     fn keep(&self, w: &mut Writer<F>, new: &[Put]) -> Result<()> {
@@ -59,6 +73,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Erase a row: the text of **all** its voices. When this returns it is in no file of the store, and a
     /// power cut in the middle does not bring it back. The row keeps its numbers and its place in every list.
+    /// What the rule read from the text stays, and so may a proof's bytes ([`Store::set_proof`]).
     ///
     /// How many voices were erased; 0 if none was left to erase. Why it was erased is a fact the caller may
     /// keep, and a piece of bytes that a statement stood for is removed by itself.
@@ -71,6 +86,28 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             self.overwrite(&mut w, row, &places)?;
         }
         Ok(left)
+    }
+
+    /// Erase one statement by its id, with the promise of [`Store::erase`], and leave the other voices of its row as
+    /// they are. It keeps its number and its place in the feed and in the lists that keep erased statements.
+    ///
+    /// True: something was erased. False: the statement is not held, or was erased already, and nothing was
+    /// written. If it was the last voice of its row, the row is as after [`Store::erase`]: no read tells the two
+    /// apart, and a voice that comes later is a new one after either.
+    ///
+    /// A statement that was put again after it was damaged is there twice, and all of its copies go, each in a
+    /// commit of its own. So a power cut before this returns can leave some of them. The oldest goes first: as long
+    /// as the statement can be read it is not erased, and asking again does the rest.
+    pub fn erase_voice(&self, statement: &Id) -> Result<bool> {
+        let mut w = self.writer()?;
+        let mut some = false;
+        for v in self.copies(statement)?.iter().filter(|v| !v.erased) {
+            let erased = w.log.erase_voice(&v.row, v.number, v.at, &self.rule);
+            let commit = self.done(&w, erased)?;
+            self.tell(&mut w, &commit)?;
+            some = true;
+        }
+        Ok(some)
     }
 
     fn overwrite(&self, w: &mut Writer<F>, row: &Id, places: &[At]) -> Result<()> {
@@ -86,6 +123,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// Change this device's own facts in one commit: all of them or none. They are safe when this returns,
     /// and a value that was replaced or deleted is in no file. If a key is there twice, the last one counts.
     ///
+    /// **That is said of values, not of keys.** A key lies in plain in the log and in the index, and stays in
+    /// both after its fact was deleted, for nobody can say how long. Put nothing into a key that has to be gone
+    /// some day: a hash with a secret of this device in it, or a number, in place of a name.
+    ///
     /// The statements are another log: a statement and a fact cannot be kept in one commit.
     pub fn change(&self, changes: &[Change]) -> Result<()> {
         if changes.is_empty() {
@@ -99,9 +140,23 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Keep the proof of a statement, made under this version of the rules. It is in the index alone: it may
     /// be lost, and is made once more then. An erased row takes none.
+    ///
+    /// An erasure takes the proof away too, but its bytes are not overwritten and may stay in the index's file.
+    /// So a proof must not quote its statement.
     pub fn set_proof(&self, number: Number, rules: u64, proof: &[u8]) -> Result<()> {
+        self.set_proofs(&[(number, rules, proof)])
+    }
+
+    /// The same for several, all of them or none: number, version of the rules, proof. `Error::Invalid`: there is no
+    /// statement with one of the numbers, and nothing was kept.
+    ///
+    /// Every read waits while the index takes them, so give some hundreds at once and not all there are.
+    pub fn set_proofs(&self, proofs: &[(Number, u64, &[u8])]) -> Result<()> {
+        if proofs.is_empty() {
+            return Ok(());
+        }
         let mut w = self.writer()?;
-        let set = self.index.write().unwrap_or_else(PoisonError::into_inner).set_proof(number, rules, proof);
+        let set = self.index.write().unwrap_or_else(PoisonError::into_inner).set_proofs(proofs);
         self.asked(set)?;
         self.count(&mut w)
     }
@@ -154,8 +209,12 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// to do. A step writes facts again also if all of them are needed, so ask [`Store::usage_facts`] first
     /// and go on until enough is gained.
     ///
+    /// This is also what removes the keys of facts that were deleted from the log: a key goes with the segment it
+    /// is in, once everything before and in it is needed no more. The index's file may have it still.
+    ///
     /// A damaged record stops this with `Error::Damaged`, for it may have been a fact that is needed. With
-    /// `give_up_damaged` it is deleted with its segment.
+    /// `give_up_damaged` it is deleted with its segment, and from the next open on [`Opening::facts_lost`](super::Opening)
+    /// is true: once the index is made again nobody knows the key.
     pub fn tidy_facts(&self, give_up_damaged: bool) -> Result<bool> {
         let mut w = self.writer()?;
         // what is needed no more goes only as far as the index is safe without it
@@ -163,7 +222,11 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             self.flush_index(&mut w)?;
         }
         let safe = w.flushed.1;
-        let tidied = w.log.tidy_facts(safe, &|space, key| self.at(space, key), give_up_damaged);
+        let mut tidied = w.log.tidy_facts(safe, &|space, key| self.at(space, key), false);
+        if give_up_damaged && matches!(tidied, Err(Error::Damaged { .. })) && !w.log.is_stopped() {
+            super::lost::say(&*self.files)?;
+            tidied = w.log.tidy_facts(safe, &|space, key| self.at(space, key), true);
+        }
         let Some(commit) = self.done(&w, tidied)? else { return Ok(false) };
         self.tell(&mut w, &commit)?;
         Ok(true)

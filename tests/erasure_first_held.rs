@@ -102,6 +102,7 @@ async fn body(dsn_a: &str, dsn_b: &str, dsn_d: &str, dsn_n: &str) {
             asserted_at_ms: 1600,
         },
         &Flag {
+            after: &[],
             item: &item.0,
             author: &b.pen.iss,
             class: "reported",

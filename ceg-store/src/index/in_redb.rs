@@ -8,6 +8,8 @@
 //! transaction of redb that redb does not sync; `flush` is one that it does. A synced one is in two phases and
 //! keeps redb's list of free pages, so an open after a power cut reads as little as any other.
 use super::{blocks::Blocks, rising, Commit, Fact, Index, Walk};
+#[cfg(feature = "check")]
+use super::{Line, Table};
 use crate::{
     files::Files,
     types::{At, Entry, Held, Id, Key, Number, Position, Space},
@@ -16,7 +18,7 @@ use crate::{
 use redb::{Builder, Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition};
 use std::{
     cmp::Reverse,
-    collections::BinaryHeap,
+    collections::{BTreeSet, BinaryHeap},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -37,6 +39,8 @@ const STATEMENTS: Map = TableDefinition::new("statements");
 const NAMED: List = TableDefinition::new("named");
 /// Key, number.
 const KEYS: List = TableDefinition::new("keys");
+/// Key, the first 8 bytes of the row id, number: `Reading::by_row`. The rest of the id is with the number.
+const BY_ROW: List = TableDefinition::new("by row");
 /// Room, family, number: beside the other keys, since the store does not know which of them is a room.
 const ROOMS: List = TableDefinition::new("rooms");
 /// Missing row id, number.
@@ -231,6 +235,7 @@ impl<F: Files> RedbIndex<F> {
             t.open_table(STATEMENTS)?;
             t.open_table(NAMED)?;
             t.open_table(KEYS)?;
+            t.open_table(BY_ROW)?;
             t.open_table(ROOMS)?;
             t.open_table(WAITING)?;
             t.open_table(PROOFS)?;
@@ -292,6 +297,7 @@ fn apply(db: &Database, commit: &Commit, mut meta: Meta) -> Done<Meta> {
             let mut statements = t.open_table(STATEMENTS)?;
             let mut named = t.open_table(NAMED)?;
             let mut keys = t.open_table(KEYS)?;
+            let mut by_row = t.open_table(BY_ROW)?;
             let mut rooms = t.open_table(ROOMS)?;
             let mut waiting = t.open_table(WAITING)?;
             for e in &commit.entries {
@@ -314,20 +320,28 @@ fn apply(db: &Database, commit: &Commit, mut meta: Meta) -> Done<Meta> {
                 for key in &e.reading.keys {
                     keys.insert(&numbered(key, number)[..], ())?;
                 }
+                for key in &e.reading.by_row {
+                    by_row.insert(&numbered(&key_row(key, row_begins(&row)), number)[..], ())?;
+                }
                 if let Some((room, family)) = &e.reading.room {
                     rooms.insert(&numbered(&room_family(room, *family), number)[..], ())?;
                 }
             }
         }
-        if !commit.erased.is_empty() {
+        if !(commit.erased.is_empty() && commit.erased_voices.is_empty()) {
             let mut proofs = t.open_table(PROOFS)?;
+            let mut erased = commit.erased_voices.clone();
             for row in &commit.erased {
                 for key in voices.range(&row[..]..&behind(row)[..])? {
-                    let mut held = held(&rows, number_at(key?.0.value(), row.len()))?;
-                    held.erased = true;
-                    rows.insert(&numbered(&[], held.number)[..], &row_bytes(&held)[..])?;
-                    proofs.remove(&numbered(&[], held.number)[..])?;
+                    erased.push(number_at(key?.0.value(), row.len()));
                 }
+            }
+            for number in erased {
+                // one it does not have is passed over
+                let Some(mut held) = find(&rows, number)? else { continue };
+                held.erased = true;
+                rows.insert(&numbered(&[], number)[..], &row_bytes(&held)[..])?;
+                proofs.remove(&numbered(&[], number)[..])?;
             }
         }
         if !commit.facts.is_empty() {
@@ -351,6 +365,18 @@ fn apply(db: &Database, commit: &Commit, mut meta: Meta) -> Done<Meta> {
     }
     t.commit()?;
     Ok(meta)
+}
+
+/// The length of what is before the number in `BY_ROW`.
+const KEY_ROW: usize = 24;
+
+fn key_row(key: &Key, begins: u64) -> [u8; KEY_ROW] {
+    join(&[key, &begins.to_be_bytes()])
+}
+
+/// The first 8 bytes of a row id: they sort as the id does, but two ids can have the same.
+fn row_begins(row: &Id) -> u64 {
+    be(&row[..8])
 }
 
 /// The length of what is before the number in `ROOMS`.
@@ -443,12 +469,76 @@ impl<F: Files> Index for RedbIndex<F> {
         })
     }
 
+    fn statements_from(&self, from: &Id, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()> {
+        self.read(|t| {
+            let (rows, voices) = (t.open_table(ROWS)?, t.open_table(VOICES)?);
+            for entry in t.open_table(STATEMENTS)?.range(&from[..]..)? {
+                let (id, number) = entry?;
+                let id: Id = join(&[id.value()]);
+                let first = held(&rows, number_at(number.value(), 0))?;
+                let mut live = !first.erased;
+                if !live {
+                    // the first of its numbers is erased: it may have been put again
+                    for key in voices.range(&first.row[..]..&behind(&first.row)[..])? {
+                        let held = held(&rows, number_at(key?.0.value(), first.row.len()))?;
+                        live |= held.statement == id && !held.erased;
+                    }
+                }
+                if live && f(&id) == Walk::Stop {
+                    break;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn newest(&self) -> Result<Option<Held>> {
+        self.read(|t| find(&t.open_table(ROWS)?, self.meta.last))
+    }
+
     fn namers(&self, named: &Id, f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
         self.listed(NAMED, named, true, f)
     }
 
     fn under(&self, key: &Key, f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
         self.listed(KEYS, key, true, f)
+    }
+
+    /// One walk for each key, side by side. Entries whose row ids begin alike are taken together, for only the
+    /// whole ids say their order.
+    fn rows_under(&self, keys: &[Key], after: Option<&Id>, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()> {
+        self.read(|t| {
+            let (rows, by_row) = (t.open_table(ROWS)?, t.open_table(BY_ROW)?);
+            let entry = |key: &[u8]| (be(key.get(16..KEY_ROW).unwrap_or_default()), number_at(key, KEY_ROW));
+            let mut walks = Vec::with_capacity(keys.len());
+            let mut next = BinaryHeap::with_capacity(keys.len());
+            for key in keys {
+                let from = key_row(key, after.map_or(0, row_begins));
+                let mut walk = by_row.range(&from[..]..&behind(&key_row(key, u64::MAX))[..])?;
+                if let Some(e) = walk.next() {
+                    next.push(Reverse((entry(e?.0.value()), walks.len())));
+                    walks.push(walk);
+                }
+            }
+            let mut alike = BTreeSet::new();
+            while let Some(Reverse(((begins, number), i))) = next.pop() {
+                if let Some(e) = walks[i].next() {
+                    next.push(Reverse((entry(e?.0.value()), i)));
+                }
+                let held = held(&rows, number)?;
+                if !held.erased && after.is_none_or(|a| held.row > *a) {
+                    alike.insert(held.row);
+                }
+                if next.peek().is_none_or(|n| n.0 .0 .0 != begins) {
+                    for row in std::mem::take(&mut alike) {
+                        if f(&row) == Walk::Stop {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 
     /// One walk for each family, side by side, always taking the smallest number next.
@@ -491,22 +581,43 @@ impl<F: Files> Index for RedbIndex<F> {
         })
     }
 
-    fn set_proof(&mut self, number: Number, rules: u64, proof: &[u8]) -> Result<()> {
-        let Some(row) = self.read(|t| find(&t.open_table(ROWS)?, number))? else {
+    fn set_proofs(&mut self, proofs: &[(Number, u64, &[u8])]) -> Result<()> {
+        let live = self.read(|t| {
+            let rows = t.open_table(ROWS)?;
+            proofs.iter().map(|p| Ok(find(&rows, p.0)?.map(|h| !h.erased))).collect::<Done<Option<Vec<bool>>>>()
+        })?;
+        let Some(live) = live else {
             return Err(Error::Invalid("a proof for a number the index does not have"));
         };
-        if row.erased {
-            return Ok(());
-        }
         self.with(|db| {
             let mut t = db.begin_write()?;
             t.set_durability(Durability::None)?;
-            t.open_table(PROOFS)?.insert(&numbered(&[], number)[..], &[&rules.to_be_bytes(), proof].concat()[..])?;
+            {
+                let mut table = t.open_table(PROOFS)?;
+                for ((number, rules, proof), _) in proofs.iter().zip(live).filter(|p| p.1) {
+                    table.insert(&numbered(&[], *number)[..], &[&rules.to_be_bytes(), *proof].concat()[..])?;
+                }
+            }
             t.commit()?;
             Ok(())
         })?;
         self.unsafe_yet.store(true, Ordering::Release);
         Ok(())
+    }
+
+    fn proofs_under(&self, rules: u64, after: Number, f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
+        let Some(from) = after.checked_add(1) else { return Ok(()) };
+        self.read(|t| {
+            let rows = t.open_table(ROWS)?;
+            for proof in t.open_table(PROOFS)?.range(&numbered(&[], from)[..]..)? {
+                let (number, proof) = proof?;
+                let under = proof.value().starts_with(&rules.to_be_bytes());
+                if under && f(held(&rows, number_at(number.value(), 0))?) == Walk::Stop {
+                    break;
+                }
+            }
+            Ok(())
+        })
     }
 
     fn fact(&self, space: Space, key: &[u8]) -> Result<Option<At>> {
@@ -520,6 +631,75 @@ impl<F: Files> Index for RedbIndex<F> {
                 match key.value().strip_prefix(&space.to_be_bytes()) {
                     Some(key) if f(key, at_from(at.value())) == Walk::On => {}
                     _ => break,
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[cfg(feature = "check")]
+    fn lines(&self, table: Table, f: &mut dyn FnMut(Line) -> Walk) -> Result<()> {
+        let map = match table {
+            Table::Statements => STATEMENTS,
+            Table::Proofs => PROOFS,
+            Table::Facts => FACTS,
+            Table::Voices => return self.list_lines(VOICES, f, |k| Some(Line::Voice(whole(k, 32)?, last(k, 32)?))),
+            Table::Names => return self.list_lines(NAMED, f, |k| Some(Line::Name(whole(k, 32)?, last(k, 32)?))),
+            Table::Keys => return self.list_lines(KEYS, f, |k| Some(Line::Key(whole(k, 16)?, last(k, 16)?))),
+            Table::ByRow => {
+                let line = |k: &[u8]| Some(Line::ByRow(whole(k, 16)?, be(k.get(16..24)?), last(k, KEY_ROW)?));
+                return self.list_lines(BY_ROW, f, line);
+            }
+            Table::Rooms => {
+                let line = |k: &[u8]| Some(Line::Room(whole(k, 16)?, be(k.get(16..18)?) as u16, last(k, ROOM_FAMILY)?));
+                return self.list_lines(ROOMS, f, line);
+            }
+            Table::Waiting => return self.list_lines(WAITING, f, |k| Some(Line::Waiting(whole(k, 32)?, last(k, 32)?))),
+        };
+        let line = |k: &[u8], v: &[u8]| {
+            Some(match table {
+                Table::Statements if k.len() == 32 => Line::Statement(whole(k, 32)?, last(v, 0)?),
+                Table::Proofs => Line::Proof(last(k, 0)?, be(v.get(..8)?), v.get(8..)?.to_vec()),
+                Table::Facts if v.len() == 12 => Line::Fact(be(k.get(..2)?) as Space, k.get(2..)?.to_vec(), at_from(v)),
+                _ => return None,
+            })
+        };
+        self.read(|t| {
+            for entry in t.open_table(map)?.iter()? {
+                let (k, v) = entry?;
+                if f(line(k.value(), v.value()).ok_or(Fault(damaged()))?) == Walk::Stop {
+                    break;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+/// The first bytes of a key, and the number behind them: `None` if they cannot be of any entry.
+#[cfg(feature = "check")]
+fn whole<const N: usize>(key: &[u8], len: usize) -> Option<[u8; N]> {
+    key.get(..len)?.try_into().ok()
+}
+
+#[cfg(feature = "check")]
+fn last(key: &[u8], prefix: usize) -> Option<Number> {
+    let number = number_at(key, prefix);
+    (key.get(prefix..)? == numbered(&[], number)).then_some(number)
+}
+
+#[cfg(feature = "check")]
+impl<F: Files> RedbIndex<F> {
+    fn list_lines(
+        &self,
+        table: List,
+        f: &mut dyn FnMut(Line) -> Walk,
+        line: impl Fn(&[u8]) -> Option<Line>,
+    ) -> Result<()> {
+        self.read(|t| {
+            for entry in t.open_table(table)?.iter()? {
+                if f(line(entry?.0.value()).ok_or(Fault(damaged()))?) == Walk::Stop {
+                    break;
                 }
             }
             Ok(())

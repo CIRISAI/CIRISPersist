@@ -71,6 +71,7 @@ impl Rule for Shape {
             names,
             keys: vec![key(1, family), key(2, signer), key(3, subject), key(4, room << 8 | family)],
             room: Some((key(5, room), family as u16)),
+            ..Reading::default()
         }
     }
 }
@@ -247,6 +248,10 @@ fn the_process_that_opens() {
     let opened = memory();
     let say = |what: &str, n: u128| println!("\nsaid {what} {n}");
     say("made_again", opening.index_made_again.into());
+    if std::env::var("CLOSE_IT").is_ok() {
+        s.close().unwrap();
+        std::process::exit(0);
+    }
     say("open_us", took.as_micros());
     say("before_kb", before[0].into());
     say("opened_kb", opened[0].into());
@@ -285,6 +290,17 @@ fn drop_the_cache() -> bool {
     fs::write("/proc/sys/vm/drop_caches", "1").is_ok()
 }
 
+/// A process that opens it and closes it, whatever the one before has left.
+fn close(folder: &Path) {
+    let done = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "the_process_that_opens", "--nocapture"])
+        .env("CEG_OPEN_THIS", folder)
+        .env("CLOSE_IT", "1")
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+}
+
 /// Open it in a process of its own; what that says.
 fn open(folder: &Path, rows: u64, size: u64, behind: u64, cold: bool) -> impl Fn(&str) -> u64 {
     let dropped = cold && drop_the_cache();
@@ -305,13 +321,21 @@ fn open(folder: &Path, rows: u64, size: u64, behind: u64, cold: bool) -> impl Fn
     move |name| said.iter().find(|s| s.0 == name).unwrap_or_else(|| panic!("nothing said of {name}")).1
 }
 
+/// Microseconds, for an open after a kill with nothing of the index in the system's memory: about 105 ms was measured
+/// and taken as good enough. More than this is a change for the worse.
+const AFTER_A_RESTART: u64 = 150_000;
+
 /// Under 50 ms, and under 16 MB also after 20,000 reads, each time a little differently: `leave` rows are put one by one by the process
 /// before, and are not in the index's file when it dies.
-fn opens(what: &str, folder: &Path, held: &mut u64, size: u64, leave: u64, cold: bool, asked: bool) {
+fn opens(what: &str, folder: &Path, held: &mut u64, size: u64, leave: u64, cold: bool) {
     // the first one only leaves them
     if leave > 0 {
         open(folder, *held, size, leave, cold)("open_us");
         *held += leave;
+    }
+    if leave == 0 {
+        // another test may have killed the last one
+        close(folder);
     }
     println!("{what}:");
     let mut all = vec![];
@@ -327,7 +351,8 @@ fn opens(what: &str, folder: &Path, held: &mut u64, size: u64, leave: u64, cold:
     let memory = most("opened_kb").max(most("reads_kb"));
     assert!(memory < 16 << 10, "{memory} KB");
     // the middle one: other work on this machine makes one of them slow
-    assert!(!asked || took[2] < 50_000, "{what}: {} us", took[2]);
+    let most = if cold && leave > 0 { AFTER_A_RESTART } else { 50_000 };
+    assert!(took[2] < most, "{what}: {} us", took[2]);
 }
 
 /// The store of `ROWS` rows, made once for all the tests that want it, and how many rows it has.
@@ -350,8 +375,8 @@ fn a_small_one_opens_quickly() {
     let _ = fs::remove_dir_all(&folder);
     make(&folder, 20_000, 300);
     let mut held = 20_000;
-    opens("after a close", &folder, &mut held, 300, 0, true, true);
-    opens("killed with 10 rows not in the index", &folder, &mut held, 300, 10, true, true);
+    opens("after a close", &folder, &mut held, 300, 0, true);
+    opens("killed with 10 rows not in the index", &folder, &mut held, 300, 10, true);
     fs::remove_dir_all(&folder).unwrap();
 }
 
@@ -359,21 +384,20 @@ fn a_small_one_opens_quickly() {
 #[ignore = "takes 7 GB and minutes: see the top"]
 fn a_million_rows() {
     let (folder, mut held, size) = big();
-    opens("after a close", &folder, &mut held, size, 0, true, true);
+    opens("after a close", &folder, &mut held, size, 0, true);
 }
 
 /// 63 is the most that `flush_every` lets the index be behind. A killed program on a machine that stays up has to be
-/// within the target. After a power cut or a restart nothing of the index is in memory, and that is only measured.
+/// within the target. After a power cut or a restart nothing of the index is in memory: see [`AFTER_A_RESTART`].
 #[test]
 #[ignore = "takes 7 GB and minutes"]
 fn a_million_rows_after_a_kill() {
     let (folder, mut held, size) = big();
     let most = u64::from(Settings::default().flush_every) - 1;
     for (cold, behind) in [true, false].into_iter().flat_map(|c| [16, most].map(|b| (c, b))) {
-        let machine =
-            if cold { "the machine started again (not asked to be under 50 ms)" } else { "the machine stayed up" };
+        let machine = if cold { "the machine started again (150 ms are allowed)" } else { "the machine stayed up" };
         let what = format!("killed with {behind} rows not in the index, {machine}");
-        opens(&what, &folder, &mut held, size, behind, cold, !cold);
+        opens(&what, &folder, &mut held, size, behind, cold);
         fs::write(folder.with_extension("made"), held.to_string()).unwrap();
     }
 }

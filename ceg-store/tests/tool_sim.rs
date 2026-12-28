@@ -1,6 +1,6 @@
 //! The tool on what a power cut or a wrong bit leaves of a store with everything in it. The store itself says
 //! what is right.
-#![cfg(all(feature = "redb", any(unix, windows)))]
+#![cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod store_common;
 mod tool_common;
 use ceg_store::{
@@ -89,7 +89,7 @@ fn a_power_cut_is_no_damage() {
         let begun = check.out.contains("power went when it was begun\nNOT SOUND: 1 faults");
         no_index.fetch_add(usize::from(begun), Ordering::Relaxed);
         assert_eq!(check.code, i32::from(begun), "after {after}: {}{}", check.out, check.err);
-        assert!(begun || check.out.ends_with("all is sound\n"));
+        assert!(begun || check.out.ends_with("what was checked is sound\n"));
         let export = folder.run_only("export", &[]);
         assert_eq!(export.code, 0, "after {after}: {}", export.err);
         assert!(read_export(&export.out).unwrap().lines == served(&disk), "after {after}");
@@ -213,7 +213,10 @@ fn a_hurt_store_is_shown_as_the_store_shows_it() {
             // the index may know of a statement whose record cannot be found any more; it has no text
             let missing: Vec<_> = expected.iter().filter(|l| !got.lines.contains(l)).collect();
             assert!(!missing.iter().any(|l| matches!(l.state, State::Held(_))), "{why}: {missing:?}");
-            let more: Vec<_> = got.lines.iter().filter(|l| !expected.contains(l)).collect();
+            // or that one was erased, where the log lost its word of that: here it is damaged, there erased
+            let erased =
+                |l: &Line| l.state == State::Damaged && expected.contains(&Line { state: State::Erased, ..l.clone() });
+            let more: Vec<_> = got.lines.iter().filter(|l| !expected.contains(l) && !erased(l)).collect();
             assert!(more.is_empty(), "{why}: {more:?}");
         }
         if !opening.damage.is_empty() {
@@ -266,6 +269,8 @@ fn an_index_with_wrong_blocks_stops_nothing() {
         let folder = folder(&disk);
         let check = folder.run("check", &[]);
         assert!(check.code < 2, "block {block}: {check:?}");
+        // what the engine says of a file can have the file's bytes in it
+        assert!(!check.out.contains(|c: char| c.is_control() && c != '\n'), "block {block}: {:?}", check.out);
         unsound.fetch_add(check.code as usize, Ordering::Relaxed);
         let export = folder.run_only("export", &[]);
         assert!((export.code, &export.out) == (0, &right), "block {block}: {}", export.err);

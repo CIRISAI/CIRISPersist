@@ -1,9 +1,9 @@
 //! What a store holds.
 use super::{
-    raw::{AsIt, Body, Item, Kind, Segment, What, HEADER},
+    raw::{first, AsIt, Body, Item, Kind, Segment, What, HEADER},
     run::Words,
-    say::{date, hex, short, Stop},
-    view::{Statement, View},
+    say::{hex, line, short, Stop},
+    view::{guarded, By, Statement, View},
 };
 use ceg_store::{
     index::{Index, Walk},
@@ -11,7 +11,10 @@ use ceg_store::{
     types::{At, Id, Space},
     Error,
 };
-use std::{collections::HashSet, io::Write};
+use std::{
+    collections::{BTreeMap, HashSet},
+    io::Write,
+};
 
 /// Numbers from one to another, both among them.
 #[derive(Clone, Copy)]
@@ -31,7 +34,12 @@ impl Range {
 }
 
 pub enum Ask {
-    Store(Range, u64),
+    /// Which statements, how many of them, and whether in order of their id and not of arrival.
+    Store {
+        range: Range,
+        limit: u64,
+        by_id: bool,
+    },
     Facts(Space),
     Pieces,
 }
@@ -43,7 +51,8 @@ impl Ask {
         } else if let Some(n) = words.number("--facts")? {
             Ask::Facts(space(n)?)
         } else {
-            Ask::Store(Range::read(words)?, words.number("--limit")?.unwrap_or(100))
+            let (range, by_id) = (Range::read(words)?, words.flag("--by-id"));
+            Ask::Store { range, limit: words.number("--limit")?.unwrap_or(100), by_id }
         };
         words.done()?;
         Ok(ask)
@@ -69,7 +78,7 @@ pub fn list(view: &View, ask: &Ask, out: &mut dyn Write) -> Result<i32, Stop> {
     let facts = view.facts()?;
     view.notes(Some(&facts), out)?;
     match ask {
-        Ask::Store(range, limit) => return store(view, &facts, *range, *limit, out),
+        Ask::Store { range, limit, by_id } => return store(view, &facts, *range, *limit, *by_id, out),
         Ask::Facts(space) => {
             let all = all(&facts, *space)?;
             writeln!(out, "own facts in space {space}: {}", all.len())?;
@@ -105,9 +114,41 @@ pub fn piece_len(view: &View, key: &[u8], at: At) -> Result<Option<u64>, Stop> {
     }
 }
 
-fn store(view: &View, facts: &dyn Index, range: Range, limit: u64, out: &mut dyn Write) -> Result<i32, Stop> {
-    writeln!(out, "segments of statements: {}", view.log.segments())?;
-    for n in 1..=view.log.segments() {
+/// How many proofs there are, by the version of the rules they were made under.
+fn proofs(view: &View, statements: &[Statement], out: &mut dyn Write) -> Result<(), Stop> {
+    let Some(index) = view.index() else {
+        return Ok(writeln!(out, "proofs: not known, for only an index has them")?);
+    };
+    let mut by_rules: BTreeMap<u64, usize> = BTreeMap::new();
+    let done = guarded(|| {
+        for s in statements {
+            if let Some((rules, _)) = index.proof(s.number)? {
+                *by_rules.entry(rules).or_default() += 1;
+            }
+        }
+        Ok(())
+    });
+    writeln!(out, "proofs: {}", by_rules.values().sum::<usize>())?;
+    for (rules, n) in by_rules {
+        writeln!(out, "  {n} under rules {rules}")?;
+    }
+    if let Err(e) = done {
+        writeln!(out, "  and the rest is not known: {}", line(&e))?;
+    }
+    Ok(())
+}
+
+fn store(
+    view: &View,
+    facts: &dyn Index,
+    range: Range,
+    limit: u64,
+    by_id: bool,
+    out: &mut dyn Write,
+) -> Result<i32, Stop> {
+    let first = first(&view.look, Kind::Statements)?;
+    writeln!(out, "segments of statements: {}", view.log.segments() + 1 - first)?;
+    for n in first..=view.log.segments() {
         let found = Segment::read(&view.look, Kind::Statements, n, AsIt::Lies)?;
         let Some(Segment { name, bytes, .. }) = found else {
             let what = if view.is_lost(Kind::Statements) {
@@ -161,22 +202,35 @@ fn store(view: &View, facts: &dyn Index, range: Range, limit: u64, out: &mut dyn
         bytes = bytes.saturating_add(piece_len(view, key, *at)?.unwrap_or(0));
     }
     writeln!(out, "large pieces of bytes: {}, together {bytes} bytes", pieces.len())?;
+    proofs(view, &statements.all, out)?;
 
     writeln!(out)?;
-    writeln!(out, "{:>8}  {:<24}  {:>9}  {:<7}  {:<64}  statement", "number", "first held", "length", "state", "row")?;
+    writeln!(out, "{:>8}  {:>20}  {:>9}  {:<7}  {:<64}  statement", "number", "first held", "length", "state", "row")?;
     let (mut left, mut shown) = (limit, 0);
-    let mut asked = statements.all.iter().filter(|s| range.has(s));
+    let mut asked: Vec<&Statement> = statements.all.iter().filter(|s| range.has(s)).collect();
+    if by_id {
+        // from the log, so it needs no index; two copies of one stay in order of arrival
+        asked.sort_by_key(|s| (s.statement, s.number));
+    }
+    let mut asked = asked.into_iter();
     while left > 0 {
         let Some(s) = asked.next() else { break };
         let len = if s.is_erased() { "-".into() } else { s.record.body_len.to_string() };
-        let (row, id, held) = (hex(&s.row), hex(&s.statement), date(s.first_held));
-        let more = if s.text_left() { "  its text is still in the file" } else { "" };
-        writeln!(out, "{:>8}  {held:<24}  {len:>9}  {:<7}  {row}  {id}{more}", s.number, s.state())?;
+        let (row, id, held) = (hex(&s.row), hex(&s.statement), s.first_held);
+        let more = match (s.text_left(), s.erased) {
+            (true, _) => "  its text is still in the file",
+            (_, Some(By::Itself)) => "  this voice by itself",
+            _ => "",
+        };
+        writeln!(out, "{:>8}  {held:>20}  {len:>9}  {:<7}  {row}  {id}{more}", s.number, s.state())?;
         (left, shown) = (left - 1, shown + 1);
     }
     if let Some(next) = asked.next() {
         let more = 1 + asked.count();
-        writeln!(out, "{shown} shown, {more} more: --from {}, or a larger --limit", next.number)?;
+        match by_id {
+            true => writeln!(out, "{shown} shown, {more} more: a larger --limit")?,
+            false => writeln!(out, "{shown} shown, {more} more: --from {}, or a larger --limit", next.number)?,
+        }
     }
     Ok(0)
 }

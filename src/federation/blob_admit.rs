@@ -150,6 +150,10 @@ pub(crate) trait BlobFloorStore: BlobStorage + FederationDirectory + Sized {
     /// a deleted manifest row, as V176's does.
     async fn stream_manifests(&self, stream_id: &str) -> Result<Vec<[u8; 32]>, BlobError>;
 
+    /// v63.8.0 — whose head seals the stream: the producer the newest held head was
+    /// admitted for ([`PlannedSth::producer_key_id`], its signature proven then).
+    async fn stream_producer(&self, stream_id: &str) -> Result<Option<String>, BlobError>;
+
     /// Insert the STH at `(stream_id, tree_size)` unless one is held;
     /// `Some(root)`: the held row's root, and nothing was written.
     async fn store_stream_sth(&self, sth: PlannedSth<'_>) -> Result<Option<Vec<u8>>, BlobError>;
@@ -368,10 +372,11 @@ async fn chunk_floor_planned<D: BlobFloorStore>(
             Err(e) => results.push(Some(Err(e))),
         }
     }
-    let tombstones = TombstoneFloor::new(
-        dir.tombstone_plane_present(),
-        super::steward_purge::ReversedTakedowns::default(),
-    );
+    let mut passed = super::steward_purge::ReversedTakedowns::default();
+    for r in &rows {
+        passed.absorb(passed_over(dir, &r.sha256).await?);
+    }
+    let tombstones = TombstoneFloor::new(dir.tombstone_plane_present(), passed);
     #[cfg(test)]
     dir.pause_after_tombstone_precheck().await;
     let meta: Vec<(usize, u64, [u8; 32])> =
@@ -451,6 +456,18 @@ pub(crate) async fn put_file_chunk_planned<D: BlobFloorStore>(
     )
 }
 
+/// v63.8.0 — the marks on a file's bytes that do not keep them back: a lifted
+/// takedown's, and the cut of a withdrawn row, which takes that row's own words
+/// and nothing that merely has a digest it stated.
+async fn passed_over<D: BlobFloorStore>(
+    dir: &D,
+    sha256: &[u8; 32],
+) -> Result<super::steward_purge::ReversedTakedowns, BlobError> {
+    crate::ask::takedown::passed_over(dir, None, sha256)
+        .await
+        .map_err(|e| BlobError::Backend(format!("the tombstones of a blob: {e}")))
+}
+
 /// v62.0.3 (CIRISPersist#1283) — **a chunked file's manifest**: its row
 /// (`chunk_dag`, JCS) and its chunk relation to the stream, in one
 /// transaction (v61 `put_blob_chunks_planned` with the manifest row alone;
@@ -463,15 +480,14 @@ pub(crate) async fn put_file_manifest_planned<D: BlobWriteStore>(
     let row = blobs::prepare_manifest_row(manifest, dir.inline_bytes_cap())?;
     let sha = row.sha256;
     let (links, _) = blobs::manifest_chunk_links(manifest);
+    let tombstones =
+        TombstoneFloor::new(dir.tombstone_plane_present(), passed_over(dir, &sha).await?);
     dir.store_planned_dag(PlannedDag {
         rows: vec![row],
         held_chunks: Vec::new(),
         links,
         link_stream: stream_id.to_owned(),
-        tombstones: TombstoneFloor::new(
-            dir.tombstone_plane_present(),
-            super::steward_purge::ReversedTakedowns::default(),
-        ),
+        tombstones,
     })
     .await?;
     Ok(sha)

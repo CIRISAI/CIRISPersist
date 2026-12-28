@@ -9,7 +9,6 @@ use ceg_store::{
     types::{At, Id, Number, Space},
     Result,
 };
-use std::{io, io::Read};
 
 /// Where the first record of a segment begins.
 pub const HEADER: u32 = 1024;
@@ -42,22 +41,43 @@ pub struct Header {
 /// What a record says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum What {
-    Statement { number: Number, first_held: u64, statement: Id, row: Id },
-    Put { space: Space },
+    Statement {
+        number: Number,
+        first_held: u64,
+        statement: Id,
+        row: Id,
+    },
+    Put {
+        space: Space,
+    },
     Delete,
-    Erase { row: Id },
+    Erase {
+        row: Id,
+    },
+    /// One voice of a row, and the others stay.
+    EraseVoice {
+        number: Number,
+        row: Id,
+    },
     Tidied,
-    End { start: u32, records: u32 },
+    End {
+        start: u32,
+        records: u32,
+    },
+    /// A sound record of a kind this tool does not know: a newer program wrote it.
+    Other(u8),
 }
 
 /// What is behind a record's head. Its bytes are not here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Body {
     Whole,
-    /// Overwritten. So many bytes are kept of what the rule read; `sound`: they match their checksum.
+    /// Overwritten. So many bytes are kept of what the rule read; `sound`: they match their checksum; `left`: there is
+    /// more behind them than zeros, so the overwriting was cut short.
     Erased {
         kept: u32,
         sound: bool,
+        left: bool,
     },
     Damaged,
 }
@@ -164,15 +184,31 @@ impl Segment {
     /// Whether a segment has two files also after the next open, which removes the one that does not count.
     pub fn has_two(look: &Look, number: u32) -> Result<bool> {
         for name in Self::names(Kind::Statements, number) {
-            let Some(file) = look.open(&name, false)? else { return Ok(false) };
-            let mut b = vec![0; HEADER as usize];
-            file.read_at(&mut b, 0)?;
-            let header = |at| Header::read(b.get(at..)?, Kind::Statements, number);
-            if file.size()? <= HEADER.into() && header(0).or(header(COPY)).is_none() {
+            if !Self::is_one(look, &name, Kind::Statements, number)? {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// Whether this file is a segment for the log, and not one that was never finished or is gone.
+    pub fn is_one(look: &Look, name: &str, kind: Kind, number: u32) -> Result<bool> {
+        let Some(file) = look.open(name, false)? else { return Ok(false) };
+        let mut b = vec![0; HEADER as usize];
+        file.read_at(&mut b, 0)?;
+        let header = |at| Header::read(b.get(at..)?, kind, number);
+        Ok(file.size()? > HEADER.into() || header(0).or(header(COPY)).is_some())
+    }
+
+    /// Which segment has a file of this name.
+    pub fn of_name(name: &str) -> Option<(Kind, u32)> {
+        let kind = match name.get(..4)? {
+            "log-" => Kind::Statements,
+            "own-" => Kind::Own,
+            _ => return None,
+        };
+        let number = name.get(4..12)?.parse().ok()?;
+        Self::names(kind, number).iter().any(|n| n == name).then_some((kind, number))
     }
 
     /// The file of a segment that counts, as the log found it: `look` knows which of two it would remove.
@@ -265,7 +301,11 @@ impl Segment {
         let erased = state == 1 && mark_crc == crc(&[b"mark", &self.place(salt, at), &mark[..12]]);
         let matches = |len: u32, sum: u32| area.get(..len as usize).is_some_and(|b| crc(&[b]) == sum);
         let body = match erased {
-            true => Body::Erased { kept, sound: matches(kept, kept_crc) },
+            true => {
+                let sound = matches(kept, kept_crc);
+                let rest = area.get(if sound { kept as usize } else { 0 }..).unwrap_or_default();
+                Body::Erased { kept, sound, left: rest.iter().any(|b| *b != 0) }
+            }
             false if matches(body_len, body_crc) => Body::Whole,
             false => Body::Damaged,
         };
@@ -282,25 +322,71 @@ impl Segment {
             2 => What::Put { space: f.u16()? },
             3 => What::Delete,
             4 => What::Erase { row: f.array()? },
+            5 => What::EraseVoice { number: f.u64()?, row: f.array()? },
             6 => What::Tidied,
             7 => What::End { start: f.u32()?, records: f.u32()? },
-            _ => return None,
+            0 => return None,
+            _ => What::Other(kind),
         })
     }
 }
 
-/// The two small files that are written twice, in two sectors, and what they begin with.
+/// The small files that are written twice, in two sectors, and what they begin with. Two numbers follow.
 pub const OWN_FIRST: (&str, &[u8; 8]) = ("own-first", b"cegfirst");
+/// There only if the log of statements was begun anew behind one that was lost.
+pub const LOG_FIRST: (&str, &[u8; 8]) = ("log-first", b"cegfirst");
 pub const TIDYING: (&str, &[u8; 8]) = ("tidying", b"cegtidy1");
+/// How far each log goes: which log, and the number of its newest segment.
+pub const NEWEST: [(&str, &[u8; 8]); 2] = [("newest-log", b"cegnewst"), ("newest-own", b"cegnewst")];
+pub const SMALL: [(&str, &[u8; 8]); 5] = [OWN_FIRST, LOG_FIRST, TIDYING, NEWEST[0], NEWEST[1]];
 
-/// How many of the two copies in such a file are sound, and how long it is; `None`: it is not there.
-pub fn copies(look: &Look, (name, magic): (&str, &[u8; 8])) -> io::Result<Option<(usize, usize)>> {
-    let Some(file) = look.on_disk(name)? else { return Ok(None) };
-    let mut b = vec![];
-    file.take(COPY as u64 + 20).read_to_end(&mut b)?;
-    let sound = |at: usize| {
+/// What such a file says.
+pub struct Note {
+    /// The two numbers of each sound copy.
+    pub sound: Vec<(u32, u32)>,
+    pub len: usize,
+}
+
+/// Read one as it lies on the disk; `None`: it is not there.
+pub fn note(look: &Look, file: (&str, &[u8; 8])) -> Result<Option<Note>> {
+    note_in(&Look::new(look.root()), file)
+}
+
+fn note_in(look: &Look, (name, magic): (&str, &[u8; 8])) -> Result<Option<Note>> {
+    let Some(file) = look.open(name, false)? else { return Ok(None) };
+    let mut b = vec![0; COPY + 20];
+    let len = file.read_at(&mut b, 0)?;
+    b.truncate(len);
+    let read = |at: usize| {
         let b = b.get(at..at + 20)?;
-        (b[..8] == *magic && b[16..] == crc(&[&b[..16]]).to_le_bytes()).then_some(())
+        let mut r = Bytes(&b[8..]);
+        let numbers = (r.u32()?, r.u32()?);
+        // the note of one log in the place of the other's says nothing
+        let is_its_own = NEWEST.iter().position(|n| n.0 == name).is_none_or(|kind| numbers.0 as usize == kind);
+        (b[..8] == *magic && b[16..] == crc(&[&b[..16]]).to_le_bytes() && is_its_own).then_some(numbers)
     };
-    Ok(Some(([0, COPY].into_iter().filter_map(sound).count(), b.len())))
+    Ok(Some(Note { sound: [0, COPY].into_iter().filter_map(read).collect(), len }))
+}
+
+/// The first segment of a log, as the log found it: those before it are given up.
+pub fn first(look: &Look, kind: Kind) -> Result<u32> {
+    let file = if kind == Kind::Own { OWN_FIRST } else { LOG_FIRST };
+    let note = note_in(look, file)?.map(|n| n.sound).unwrap_or_default();
+    Ok(note.into_iter().filter(|(lowest, first)| lowest < first).map(|n| n.1).max().unwrap_or(1))
+}
+
+/// The format of the index by its newest sound head. There are two, at 0 and at 4096, as `src/index/blocks.rs` has
+/// it: "cegidx", 0, the format · sequence u64 · length u64 · crc u32 of the 512 bytes without it · 0 u32 · the rest.
+/// `None`: there is no sound head.
+pub fn index_format(look: &Look) -> Result<Option<u8>> {
+    let Some(file) = look.on_disk("index")? else { return Ok(None) };
+    let mut newest = None;
+    for at in [0, 4096] {
+        let mut b = [0; 512];
+        super::look::read_file(&file, &mut b, at)?;
+        if b[..7] == *b"cegidx\0" && b[24..28] == crc(&[&b[..24], &b[28..]]).to_le_bytes() {
+            newest = newest.max(Bytes(&b[8..]).u64().map(|sequence| (sequence, b[7])));
+        }
+    }
+    Ok(newest.map(|n| n.1))
 }

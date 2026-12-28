@@ -62,8 +62,8 @@ fn a_killed_process_then_an_open_then_a_cut() {
 #[test]
 fn a_killed_process_then_a_change_then_a_cut() {
     let (mut disks, mut lost) = (0, BTreeMap::<String, (u64, String)>::new());
-    for seed in 1..=if full() { 5 } else { 1 } {
-        let files = SimFiles::new();
+    for seed in 1..=if full() { 6 } else { 2 } {
+        let files = any_disk(seed + 1);
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
         (0..if full() { 46 } else { 14 }).for_each(|_| run.step().unwrap());
         drop(run);
@@ -247,6 +247,16 @@ impl Subject for TidiedFacts {
 #[test]
 fn a_process_killed_while_facts_are_tidied() {
     let r = deaths_then_an_opening(&TidiedFacts, 30).unwrap();
+    println!("{r}");
+    assert!(r.clean(), "{r}");
+}
+
+/// The same where the sync of `own-first` **failed** and the process ended. The next open reads the file and syncs it,
+/// and that sync succeeds; but what a failed sync has left is not brought to the disk by a later one, as on Linux. It
+/// would have to be written once more, as the log does with its last commit.
+#[test]
+fn a_failed_sync_while_facts_are_tidied() {
+    let r = faults_then_an_opening(&TidiedFacts, 30).unwrap();
     println!("{r}");
     assert!(r.clean(), "{r}");
 }

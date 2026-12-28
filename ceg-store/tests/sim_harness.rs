@@ -509,3 +509,13 @@ fn a_flipped_bit_is_never_served() {
     println!("{r}");
     assert!(r.wrong_bytes > 0 && !r.served_nothing_wrong(), "{r}");
 }
+
+/// The right store is right too where no folder can be synced and a deleted file may always be back.
+#[test]
+fn a_host_that_cannot_sync_a_folder() {
+    let disk = || SimFiles::new().names_by_file();
+    let r = power_cuts_on(&Work(Right), Plan::disks(8_000), &disk).unwrap();
+    assert!(r.clean(), "{r}");
+    let r = power_cuts_on(&Work(NoSync), Plan::disks(8_000), &disk).unwrap();
+    assert!(r.confirmed_lost > 0, "{r}");
+}

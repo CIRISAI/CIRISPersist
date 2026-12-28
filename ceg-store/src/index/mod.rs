@@ -8,17 +8,21 @@
 //!
 //! # What both versions do alike
 //!
-//! - A commit is applied in this order: `entries`, `erased`, `facts`, `moved`.
+//! - A commit is applied in this order: `entries`, `erased`, `erased_voices`, `facts`, `moved`.
 //! - A row's number is the one its entry gives. Numbers rise within a commit and from one to the next, and one
 //!   may be missing: the log leaves out what is damaged. An entry whose number does not rise is
 //!   `Error::Invalid`, and nothing is applied.
 //! - A row in `erased` that is not held changes nothing. A voice that comes after the erasure is a new one,
 //!   and is not erased.
-//! - A statement that comes twice gets two numbers, and `statement` answers with the first.
+//! - A voice in `erased_voices` keeps its number and its places and is served as erased. The other voices of its
+//!   row stay as they are. A number the index does not have is passed over, and erasing twice is erasing once.
+//! - A statement that comes twice gets two numbers, and `statement` answers with the first. It is a voice of the
+//!   same row each time, for its bytes say of which.
 //! - A name, key or family given twice counts once.
 //! - A row waits for every row it names that is not held yet, itself not counted, and stops waiting when
 //!   that row comes. An erased row is held. `waiting` is in order of arrival.
-//! - An erased row's proofs go with it, and it takes no new one. A new statement's number has none.
+//! - The proof of an erased voice goes with it, and it takes no new one, whether it was erased alone or with
+//!   its row. A new statement's number has none.
 //! - A move to the place a record has already changes nothing, and one for a number the index does not have is
 //!   passed over: after damage the log tells once more where everything is.
 //! - A proof for a number the index does not have is `Error::Invalid`.
@@ -40,6 +44,8 @@ mod blocks;
 pub mod in_redb;
 pub mod memory;
 
+#[cfg(feature = "redb")]
+pub use blocks::FORMAT;
 #[cfg(feature = "redb")]
 pub use in_redb::RedbIndex;
 pub use memory::MemoryIndex;
@@ -69,6 +75,9 @@ pub struct Commit {
     pub entries: Vec<Entry>,
     /// Rows erased: they keep their number and their place in every list, and are served as erased.
     pub erased: Vec<Id>,
+    /// Single voices erased, by number, while the others of their row stay. A statement can be there twice, and
+    /// only the number says which one it is.
+    pub erased_voices: Vec<Number>,
     /// Changes to own facts.
     pub facts: Vec<Fact>,
     /// Records that moved when a segment was tidied: (number, new place).
@@ -77,6 +86,62 @@ pub struct Commit {
     pub covers: Position,
     /// The same for the log of own facts.
     pub covers_facts: Position,
+}
+
+/// The tables that [`Index::lines`] walks: all but the rows themselves, which are `feed`.
+#[cfg(feature = "check")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)] // each is the `Line` of its name
+pub enum Table {
+    Voices,
+    Statements,
+    Names,
+    Keys,
+    ByRow,
+    Rooms,
+    Waiting,
+    Proofs,
+    Facts,
+}
+
+#[cfg(feature = "check")]
+impl Table {
+    /// Every one of them.
+    pub const ALL: [Table; 9] = [
+        Table::Voices,
+        Table::Statements,
+        Table::Names,
+        Table::Keys,
+        Table::ByRow,
+        Table::Rooms,
+        Table::Waiting,
+        Table::Proofs,
+        Table::Facts,
+    ];
+}
+
+/// One entry of a table. In one table they sort as the table does.
+#[cfg(feature = "check")]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Line {
+    /// A row and the number of a voice.
+    Voice(Id, Number),
+    /// A statement and the first of its numbers.
+    Statement(Id, Number),
+    /// A row that is named, and who names it.
+    Name(Id, Number),
+    /// A key and what is under it.
+    Key(Key, Number),
+    /// `Reading::by_row`: a key, the first 8 bytes of the row id as a big-endian number, and the number.
+    ByRow(Key, u64, Number),
+    /// A room, a family and what is in it.
+    Room(Key, u16, Number),
+    /// A row that is missing, and who waits for it.
+    Waiting(Id, Number),
+    /// A number, the rules its proof was made under, and the proof.
+    Proof(Number, u64, Vec<u8>),
+    /// A space, a key, and where the fact is.
+    Fact(Space, Vec<u8>, crate::types::At),
 }
 
 /// Do the entries' numbers rise from `last` on?
@@ -113,10 +178,17 @@ pub trait Index: Send {
     fn rows_from(&self, from: &Id, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()>;
     /// Table 3, statement id → number: is it held already.
     fn statement(&self, statement: &Id) -> Result<Option<Held>>;
+    /// Table 3 again: statement ids in order of hash, from `from` on, each once, without the erased ones.
+    fn statements_from(&self, from: &Id, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()>;
+    /// The entry with the highest number, erased or not.
+    fn newest(&self) -> Result<Option<Held>>;
     /// Table 4: who names this row, newest first.
     fn namers(&self, named: &Id, f: &mut dyn FnMut(Held) -> Walk) -> Result<()>;
     /// Table 5: the rows under a key, newest first.
     fn under(&self, key: &Key, f: &mut dyn FnMut(Held) -> Walk) -> Result<()>;
+    /// Table 5 again, `Reading::by_row`: the rows under any of these keys in order of their id, those after `after`,
+    /// each once, without those that have no voice under the keys that is not erased.
+    fn rows_under(&self, keys: &[Key], after: Option<&Id>, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()>;
     /// Table 5 again: all rows of a room in the given families, in order of arrival, in one read.
     fn room(&self, room: &Key, families: &[u16], f: &mut dyn FnMut(Held) -> Walk) -> Result<()>;
     /// Table 6: who waits for a row that is not held: the rows that name it, while it is missing.
@@ -125,7 +197,19 @@ pub trait Index: Send {
     /// release makes each proof once more.
     fn proof(&self, number: Number) -> Result<Option<(u64, Vec<u8>)>>;
     /// Table 7 again: keep a proof. A proof is a cache too: losing it costs time, never a verdict.
-    fn set_proof(&mut self, number: Number, rules: u64, proof: &[u8]) -> Result<()>;
+    fn set_proof(&mut self, number: Number, rules: u64, proof: &[u8]) -> Result<()> {
+        self.set_proofs(&[(number, rules, proof)])
+    }
+    /// Table 7 again: keep several, all or none: number, rules, proof. An erased statement takes none, which is no
+    /// error.
+    fn set_proofs(&mut self, proofs: &[(Number, u64, &[u8])]) -> Result<()>;
+    /// Table 7 again: the statements whose proof was made under these rules, in order of arrival, those with a
+    /// number greater than `after`. It walks over the proofs made under other rules.
+    fn proofs_under(&self, rules: u64, after: Number, f: &mut dyn FnMut(Held) -> Walk) -> Result<()>;
+    /// Every entry of a table, in its order, also those of erased statements. It reads all of the table. An index
+    /// made again from the log has no `Line::ByRow` for a statement that was erased.
+    #[cfg(feature = "check")]
+    fn lines(&self, table: Table, f: &mut dyn FnMut(Line) -> Walk) -> Result<()>;
     /// Table 8, space, key → place in the log: this device's own facts.
     fn fact(&self, space: Space, key: &[u8]) -> Result<Option<crate::types::At>>;
     /// Table 8 again: the keys of a space from `from` on, in order.

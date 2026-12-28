@@ -10,7 +10,7 @@ use ceg_store::{
         Rng, SimFile, SimFiles,
     },
     store::{Settings, Store, Text},
-    types::{Id, Put},
+    types::{Id, Put, Rule},
     Result,
 };
 use std::{
@@ -133,6 +133,14 @@ enum Item {
     Piece(Id),
     /// How many statements there are.
     Count,
+    /// The rows under some keys, in order of their id.
+    Under(Vec<u64>),
+    /// The ids of the statements that are not erased.
+    Ids,
+    /// The statement that arrived last. Whoever is given it finds it by its id and in the feed: the index is told of
+    /// a whole commit at once, after the log has synced it. Proofs are not asked for here: they come and go under the
+    /// same lock, and are no part of the log.
+    Newest,
 }
 
 /// For each part of the answer its bytes, or `None` for what is erased.
@@ -152,17 +160,38 @@ fn ask<I: ceg_store::index::Index, F: Files>(s: &Store<F, I, ByBytes>, item: &It
         Item::Fact(key) => s.fact(SPACE, key).unwrap().map(Some).into_iter().collect(),
         Item::Piece(hash) => s.read_piece(hash, 0, usize::MAX).unwrap().map(Some).into_iter().collect(),
         Item::Count => s.feed(0, usize::MAX).unwrap().iter().map(|_| None).collect(),
+        Item::Under(keys) => {
+            let keys: Vec<_> = keys.iter().map(|k| key(*k)).collect();
+            s.rows_under(&keys, None, usize::MAX).unwrap().into_iter().map(|id| Some(id.to_vec())).collect()
+        }
+        Item::Newest => {
+            let newest = s.newest().unwrap();
+            if let Some(h) = &newest {
+                assert!(s.held(&h.statement).unwrap().is_some_and(|x| x.number == h.number));
+                assert!(s.feed(h.number - 1, 1).unwrap().iter().any(|x| x.number == h.number));
+            }
+            newest.map(|h| Some(h.statement.to_vec())).into_iter().collect()
+        }
+        Item::Ids => s.statements_from(&[0; 32], usize::MAX).unwrap().into_iter().map(|id| Some(id.to_vec())).collect(),
     }
 }
 
 /// What it should be. Statements are numbered as they come.
 fn wanted(t: &Truth, item: &Item) -> Answer {
+    let live = || t.voices.iter().filter_map(|(id, v)| Some((id, v.0, v.1.as_ref()?)));
     match item {
         Item::Statement(id) => t.voices.get(id).map(|v| v.1.clone()).into_iter().collect(),
         Item::Row(id) => t.voices.values().filter(|v| v.0 == *id).map(|v| v.1.clone()).collect(),
         Item::Fact(key) => t.facts.get(&(SPACE, key.clone())).cloned().map(Some).into_iter().collect(),
         Item::Piece(hash) => t.pieces.get(hash).cloned().map(Some).into_iter().collect(),
         Item::Count => t.voices.iter().map(|_| None).collect(),
+        Item::Under(keys) => {
+            let under = |b: &Vec<u8>| ByBytes(1).read(b).by_row.iter().any(|k| keys.iter().any(|x| key(*x) == *k));
+            let rows: BTreeSet<Id> = live().filter(|v| under(v.2)).map(|v| v.1).collect();
+            rows.into_iter().map(|id| Some(id.to_vec())).collect()
+        }
+        Item::Newest => t.voices.keys().next_back().map(|id| Some(id.to_vec())).into_iter().collect(),
+        Item::Ids => live().map(|v| Some(v.0.to_vec())).collect(),
     }
 }
 
@@ -172,6 +201,7 @@ fn wanted(t: &Truth, item: &Item) -> Answer {
 enum Kind {
     Put,
     Erase,
+    EraseVoice,
     Facts,
     Piece,
     PieceRemoved,
@@ -182,8 +212,9 @@ enum Kind {
 
 /// Puts, and between them each of the others in turn.
 fn kind(step: usize) -> Kind {
-    const ALL: [Kind; 10] = [
+    const ALL: [Kind; 12] = [
         Kind::Facts,
+        Kind::EraseVoice,
         Kind::Erase,
         Kind::Piece,
         Kind::Tidy,
@@ -192,6 +223,7 @@ fn kind(step: usize) -> Kind {
         Kind::Erase,
         Kind::TidyFacts,
         Kind::PieceRemoved,
+        Kind::EraseVoice,
         Kind::Tidy,
     ];
     if step.is_multiple_of(2) {
@@ -297,6 +329,21 @@ impl Work {
                 let row = live().find(|r| live().filter(|x| x == r).count() > 1).or(live().next());
                 row.map_or(Ok(()), |row| self.erase(s, row, begin))
             }
+            Kind::EraseVoice => {
+                let live = || self.truth.voices.iter().filter(|v| v.1 .1.is_some());
+                // one whose row has another, if there is one
+                let of_several = live().find(|v| live().filter(|x| x.1 .0 == v.1 .0).count() > 1);
+                let Some((statement, row)) = of_several.or(live().next()).map(|v| (*v.0, v.1 .0)) else {
+                    return Ok(());
+                };
+                let mut now = self.truth.clone();
+                now.voices.insert(statement, (row, None));
+                let doubt = Doubt { items: [Item::Row(row)].into(), ..Doubt::default() };
+                begin(&now, doubt, vec![Change::Erase(voice_name(&statement))]);
+                self.truth = now;
+                assert!(s.erase_voice(&statement)?);
+                Ok(())
+            }
             Kind::Facts => self.facts(s, begin),
             Kind::Piece => self.piece(s, begin),
             Kind::PieceRemoved => {
@@ -373,7 +420,9 @@ impl Look {
         }
         let kind = *self.kind.lock().unwrap();
         // the places where a read of the writer's says something: between the voices of a row
-        if doing == Doing::Read && !(log && kind == Kind::Erase) || self.failed.lock().unwrap().is_some() {
+        if doing == Doing::Read && !(log && matches!(kind, Kind::Erase | Kind::EraseVoice))
+            || self.failed.lock().unwrap().is_some()
+        {
             return;
         }
         let mut doubt = {
@@ -494,11 +543,13 @@ fn at_every_moment_of_a_change() {
             let _let_go = LetGo(&look);
             let watcher = look.clone();
             let hook: Hook = Arc::new(move |file, doing| watcher.moment(file, doing));
-            for step in 0..46 {
+            for step in 0..54 {
                 let before = work.truth.clone();
                 *look.kind.lock().unwrap() = kind(step);
                 let mut begin = |now: &Truth, doubt: Doubt, _: Changes| {
-                    let mut items: BTreeSet<Item> = [Item::Count].into();
+                    let mut items: BTreeSet<Item> =
+                        [Item::Count, Item::Ids, Item::Newest, Item::Under(vec![2]), Item::Under((0..6).collect())]
+                            .into();
                     for t in [&before, now] {
                         items.extend(t.voices.iter().flat_map(|(s, v)| [Item::Statement(*s), Item::Row(v.0)]));
                         items.extend(t.facts.keys().map(|f| Item::Fact(f.1.clone())));
@@ -553,6 +604,8 @@ fn at_every_moment_of_a_change() {
         (Kind::Put, Doing::Sync),
         (Kind::Erase, Doing::Read),
         (Kind::Erase, Doing::Sync),
+        (Kind::EraseVoice, Doing::Append),
+        (Kind::EraseVoice, Doing::Sync),
         (Kind::Facts, Doing::Sync),
         (Kind::Piece, Doing::Sync),
         (Kind::PieceRemoved, Doing::Sync),
@@ -739,7 +792,7 @@ fn readers_do_not_keep_a_writer_out() {
     });
     println!("{reads:?} rounds of reads, the longest change of each kind: {longest:?}");
     assert!(longest.values().all(|t| *t < TOO_LONG), "{longest:?}");
-    assert!(longest.len() == 8 && reads.load(Ordering::Relaxed) > 4);
+    assert!(longest.len() == 9 && reads.load(Ordering::Relaxed) > 4);
 }
 
 /// What a change had to wait for: how long it took, and how often a reader came in from its beginning to its end.
@@ -747,6 +800,9 @@ fn readers_do_not_keep_a_writer_out() {
 struct Overtaken {
     took: Duration,
     reads: usize,
+    /// Of the one that took longest: until it did something to a file, from then until the last thing it did to
+    /// one, and from then to its end. Each with the reads that came in.
+    stages: [(Duration, usize); 3],
 }
 
 /// What a reader keeps the changes out of.
@@ -761,7 +817,8 @@ enum Has {
 /// Every kind of change while `readers` have the one or the other for some time each and come back at once.
 fn overtaken(has: Has, readers: usize) -> BTreeMap<Kind, Overtaken> {
     const STEPS: usize = 80;
-    let s = open_watched(&Watched::new(&SimFiles::new())).unwrap();
+    let files = Watched::new(&SimFiles::new());
+    let s = open_watched(&files).unwrap();
     let mut work = Work::new(9);
     let quiet = &mut |_: &Truth, _: Doubt, _: Changes| {};
     // so many that a list of them takes about a millisecond, in which a change alone would be long done
@@ -773,11 +830,34 @@ fn overtaken(has: Has, readers: usize) -> BTreeMap<Kind, Overtaken> {
         s.change(&[Fact { space: 0, key: &[key], value: Some(&[key; 3000]) }]).unwrap();
     }
     let (begun, done) = (Instant::now(), AtomicBool::new(false));
-    let reads = AtomicUsize::new(0);
+    let reads = Arc::new(AtomicUsize::new(0));
     let mut worst = BTreeMap::<Kind, Overtaken>::new();
+    // when the change under way first and last did something to a file of the log, and the reads until then
+    type Ops = Option<[(Instant, usize); 2]>;
+    let ops: Arc<Mutex<Ops>> = Arc::default();
+    let (at, counted) = (ops.clone(), reads.clone());
+    files.watch(Some(Arc::new(move |file, doing| {
+        if doing != Doing::Read && file != "index" {
+            let now = (Instant::now(), counted.load(Ordering::Relaxed));
+            let mut at = at.lock().unwrap();
+            *at = Some([at.map_or(now, |o| o[0]), now]);
+        }
+    })));
+    let mut held_up = Duration::ZERO;
     std::thread::scope(|scope| {
+        // somebody who wants nothing but to run: how long the machine lets a thread wait
+        let bystander = scope.spawn(|| {
+            let mut most = Duration::ZERO;
+            while !done.load(Ordering::Acquire) && begun.elapsed() < Duration::from_secs(8) {
+                let t = Instant::now();
+                std::thread::sleep(Duration::from_millis(1));
+                most = most.max(t.elapsed() - Duration::from_millis(1));
+            }
+            most
+        });
         for _ in 0..readers {
             scope.spawn(|| {
+                LOOKS.set(true);
                 // they stop in the end, so that a writer that is kept out is told of
                 while !done.load(Ordering::Acquire) && begun.elapsed() < Duration::from_secs(8) {
                     match has {
@@ -791,12 +871,23 @@ fn overtaken(has: Has, readers: usize) -> BTreeMap<Kind, Overtaken> {
         for step in 0..STEPS {
             let (t, before) = (Instant::now(), reads.load(Ordering::Relaxed));
             work.step(&s, step, quiet).unwrap();
+            let (end, after) = (Instant::now(), reads.load(Ordering::Relaxed));
             let w = worst.entry(kind(step)).or_default();
-            w.took = w.took.max(t.elapsed());
-            w.reads = w.reads.max(reads.load(Ordering::Relaxed) - before);
+            w.reads = w.reads.max(after - before);
+            let [first, last] = ops.lock().unwrap().take().unwrap_or([(end, after); 2]);
+            if end - t > w.took {
+                w.took = end - t;
+                w.stages = [
+                    (first.0 - t, first.1 - before),
+                    (last.0 - first.0, last.1 - first.1),
+                    (end - last.0, after - last.1),
+                ];
+            }
         }
         done.store(true, Ordering::Release);
+        held_up = bystander.join().unwrap();
     });
+    println!("    (a thread that only slept 1 ms at a time was held up {held_up:?} at the longest)");
     worst
 }
 
@@ -811,7 +902,17 @@ fn a_reader_that_comes_back_at_once_waits_its_turn() {
         for readers in [1, 3] {
             println!("{readers} readers that have the {has:?}:");
             for (kind, o) in overtaken(has, readers) {
-                println!("    {kind:?}: the longest {:?}, the most reads meanwhile {}", o.took, o.reads);
+                let [turn, log, index] = o.stages.map(|(t, reads)| format!("{t:.1?} ({reads} reads)"));
+                println!(
+                    "    {kind:?}: the longest {:.1?} = {turn} until it had the log + {log} at the log + {index} until \
+                     the index was told; the most reads meanwhile {}",
+                    o.took, o.reads
+                );
+                // These three have the log from the first thing they do to a file until the last. Each reader may have
+                // been about to count the read before that. What comes after may be long after the lock was let go.
+                let has_the_log = matches!(kind, Kind::Put | Kind::Erase | Kind::Facts) && matches!(has, Has::Log);
+                let let_in = o.stages[1].1;
+                assert!(!has_the_log || let_in <= readers, "{let_in} reads of the log while {kind:?} had it");
                 if o.reads > readers * if kind == Kind::Tidy { 600 } else { 40 } {
                     too_many.push((has, readers, kind, o.reads));
                 }

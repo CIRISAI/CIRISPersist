@@ -11,37 +11,42 @@
 //! It does not have the Kernel's rule. It knows what a statement names and its keys only from the index as it is.
 #![forbid(unsafe_code)]
 
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod check;
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod export;
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod list;
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod look;
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod raw;
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod say;
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod show;
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod view;
 
-#[cfg(not(all(feature = "redb", any(unix, windows))))]
+#[cfg(not(all(feature = "redb", feature = "check", any(unix, windows))))]
 fn main() {
-    eprintln!("ceg-store: this build has no index in redb, or no files of a system");
+    eprintln!("ceg-store: this build has no tool in it. Build it with --features check, on a system that has files");
     std::process::exit(2);
 }
 
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 fn main() {
     std::process::exit(run::run());
 }
 
-#[cfg(all(feature = "redb", any(unix, windows)))]
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod run {
-    use super::{check, export, list, say::Stop, show, view::View};
+    use super::{
+        check, export, list,
+        say::{line, Stop},
+        show,
+        view::View,
+    };
     use ceg_store::Error;
     use std::{
         ffi::OsString,
@@ -53,6 +58,7 @@ mod run {
 ceg-store: look into a store, without changing it
 
   ceg-store list   STORE [--from N] [--to N] [--limit N]   what it holds, then its statements (100 of them)
+                        [--by-id]                        in order of their id, not of arrival
   ceg-store list   STORE --facts SPACE                     the keys of this device's own facts in a space
   ceg-store list   STORE --pieces                          the large pieces of bytes
   ceg-store show   STORE NUMBER                            one statement, by its number in order of arrival
@@ -118,7 +124,7 @@ exit status: 0 done, and for check: all is sound
             Err(stop) => {
                 _ = out.flush();
                 let (words, code) = match stop {
-                    Stop::Usage(e) => (format!("{e}\nceg-store help says what there is"), 2),
+                    Stop::Usage(e) => (format!("{e}. ceg-store help says what there is"), 2),
                     Stop::Out(e) => (format!("cannot write: {e}"), 2),
                     Stop::Store(Error::Locked) => (
                         "another process holds this store, and nothing was read. Stop it, or look at a copy \
@@ -129,7 +135,7 @@ exit status: 0 done, and for check: all is sound
                     Stop::Store(e @ Error::Damaged { .. }) => (e.to_string(), 1),
                     Stop::Store(e) => (e.to_string(), 2),
                 };
-                _ = writeln!(io::stderr(), "ceg-store: {words}");
+                _ = writeln!(io::stderr(), "ceg-store: {}", line(&words));
                 code
             }
         }

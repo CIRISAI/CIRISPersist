@@ -18,6 +18,9 @@ pub mod backend;
 /// per-backend `BackendStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod backend_plan;
+/// CIRISPersist#1389 — the backend on the CEG store (`ceg-store/`).
+#[cfg(feature = "ceg")]
+pub mod ceg;
 pub mod decompose;
 /// v8.0.0 (CIRISPersist#227) — the shared fountain read assembler.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]

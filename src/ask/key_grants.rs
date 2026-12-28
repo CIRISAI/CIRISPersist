@@ -649,6 +649,10 @@ where
 /// removal here too. Only rows of the mint that conclude are read, so nobody
 /// else's row closes or opens it.
 ///
+/// v63.8.0 -- and nobody has it who may not have the room's key now
+/// ([`went_outside`]): a mint is closed by where its key went too, whichever way
+/// that key lost its place.
+///
 /// # Errors
 /// As [`seats::concluded_room`]; [`AskError::Waiting`] naming a row the
 /// answer needs.
@@ -664,6 +668,7 @@ where
     let (Some(gid), Some(family)) = (seats::group_id32(community), grant_family()) else {
         return Ok(false);
     };
+    let mut later: BTreeSet<Key> = BTreeSet::new();
     for id in dir
         .edition2_rows_authored_in_family(family, minter)
         .await
@@ -674,12 +679,13 @@ where
         };
         if let Some((c, m, e)) = mint_named(&p) {
             if c == community && m == *minter && e > epoch {
-                return Ok(false);
+                later.extend(p.voices.iter().map(|v| v.key.clone()));
             }
         }
     }
     let address = crate::federation::edition2::store::mint_address(community, minter, epoch);
     let mut mint: Vec<MintRow> = Vec::new();
+    let mut given: Vec<PRow> = Vec::new();
     for id in rows::rows_at_address(dir, family, &address).await? {
         let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
             continue;
@@ -694,22 +700,27 @@ where
             Err(AskError::Waiting { .. }) if !p.voices.iter().any(|v| v.key == *minter) => continue,
             r => r?,
         };
-        if matches!(
-            reading,
-            GrantReading::Concludes {
-                by: ConcludedBy::Sealer,
-                ..
+        if let GrantReading::Concludes { by, .. } = &reading {
+            if *by == ConcludedBy::Sealer {
+                mint.push(MintRow {
+                    id,
+                    community: community.to_owned(),
+                    minter: minter.clone(),
+                    epoch,
+                });
             }
-        ) {
-            mint.push(MintRow {
-                id,
-                community: community.to_owned(),
-                minter: minter.clone(),
-                epoch,
-            });
+            given.push(*p);
+        } else if wrapped_by(&p, minter) {
+            given.push(*p);
         }
     }
     let cr = seats::concluded_room_with(dir, &gid, mint.iter().map(|m| m.id).collect()).await?;
+    let wrap = cr.wrap_to();
+    // A later mint is one a key that may have the room's key now has made: the
+    // rows of a key that was taken off make none.
+    if wrap.iter().any(|w| later.contains(&w.key)) || went_outside(given.iter(), &wrap) {
+        return Ok(false);
+    }
     let removals = cr.removals().to_vec();
     let mints = crate::present::k5::epoch::Mint {
         minter: minter.clone(),
@@ -727,6 +738,30 @@ where
     .map_err(|w| AskError::Waiting {
         lacks: vec![w],
         not_presentable: Vec::new(),
+    })
+}
+
+/// Whether the minter's own first key signed the grant row: it wrapped the
+/// mint's key to the recipient, whatever became of the row.
+fn wrapped_by(p: &PRow, minter: &Key) -> bool {
+    p.voices.iter().any(|v| v.key == *minter)
+}
+
+/// Whether one of `given`, the rows by which the mint's key went to somebody
+/// (those that conclude, and those the minter itself signed), names a key that
+/// `wrap`, the keys that may have the room's key now, does not list, or is signed
+/// by one: whoever gives the key has it. What is sealed under that mint is read
+/// by somebody who has left, or by a device that was taken off its person's
+/// list. A row whose recipient cannot be read is taken for one that went outside.
+/// A row of anybody else that names the mint is not among them, and closes
+/// nothing. The rule is CC 4.4.3.22's ("a mint reached a key exactly when a row of
+/// the mint names that key in `recipient_key`"), and goes to the Kernel with its
+/// next release.
+fn went_outside<'p>(mut given: impl Iterator<Item = &'p PRow>, wrap: &[seats::WrapTo]) -> bool {
+    let out = |k: &str| wrap.iter().all(|w| w.key != k);
+    given.any(|p| {
+        let to = p.payload.as_ref().and_then(|x| text_of(x, "recipient_key"));
+        to.is_none_or(out) || p.voices.iter().any(|v| out(&v.key))
     })
 }
 

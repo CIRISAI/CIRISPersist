@@ -4,6 +4,8 @@
 
 use ciris_persist::ask::admit::{self, ConcludedOccurrences, NothingConcluded};
 use ciris_persist::ask::concluded::SeatsConcluded;
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+use ciris_persist::ask::produce::GroupKind;
 use ciris_persist::ask::reads::{KeyState, RouteContext};
 use ciris_persist::ask::root::ReaderAcks;
 use ciris_persist::ask::rows::Object;
@@ -15,6 +17,22 @@ use ciris_persist::present::{Id, Key};
 use std::collections::BTreeSet;
 
 fn assert_send<T: Send>(_: T) {}
+
+/// One of a host's own functions.
+async fn host<F: std::future::Future>(f: F) -> F::Output {
+    f.await
+}
+
+/// v63.8.0 — the future is `Send` where a host awaits it, eight of its own
+/// functions deep. The compiler proves that in the host's crate, with the host's
+/// depth limit (128 by default): a reading that takes nearly all of it compiles
+/// here and not there. This file sets no limit, as most hosts do not. A macro: the
+/// whole nest has to be proven at one place.
+macro_rules! assert_send_in_a_host {
+    ($f:expr) => {
+        assert_send(host(host(host(host(host(host(host(host($f)))))))))
+    };
+}
 
 type Dir = &'static (dyn FederationDirectory + Sync);
 
@@ -189,4 +207,84 @@ fn engine_doors(
     assert_send(e.list_waiting(peer, rows));
     assert_send(e.lists_missing_here());
     assert_send(e.own_list_mark());
+}
+
+/// v63.8.0 — the readings of a room's encrypted groups, as a host's transport
+/// awaits them: over the backend itself, from inside its own functions.
+#[cfg(feature = "sqlite")]
+#[allow(dead_code)]
+fn group_reads(
+    e: &'static ciris_persist::Engine,
+    room: &'static seats::GroupId32,
+    me: &'static [Key],
+    row: &'static RowId,
+    ids: &'static [RowId],
+    vouches: &'static [ciris_persist::ask::mls::PresentedVouch],
+    leaf: &'static [u8],
+) {
+    use ciris_persist::ask::mls::{self, MlsGroup, Trees};
+    use ciris_persist::engine::BackendDispatch;
+    let (chat, none) = (MlsGroup::Chat { gen: 0 }, Trees::Unstated);
+    #[allow(irrefutable_let_patterns)]
+    let BackendDispatch::Sqlite(b) = e.backend() else {
+        return;
+    };
+    let dir = b.as_ref();
+    assert_send_in_a_host!(mls::commit_head(dir, room, me, chat, none));
+    assert_send_in_a_host!(mls::branch_standing(dir, room, me, row, none));
+    assert_send_in_a_host!(mls::commit_delta(dir, room, me, row, none));
+    assert_send_in_a_host!(mls::key_package_spent_by(dir, room, row, none));
+    assert_send_in_a_host!(mls::withheld_package(dir, row, none));
+    assert_send_in_a_host!(mls::key_package_served(dir, room, row, none));
+    assert_send_in_a_host!(mls::welcome_counts(dir, row, none));
+    assert_send_in_a_host!(mls::leaf_vouches_at(dir, room, leaf, row, vouches));
+    assert_send_in_a_host!(mls::mls_vouch_ends(dir, room, row, vouches));
+    assert_send_in_a_host!(mls::mls_vouch_ends_draft(dir, room, ids, 0, vouches));
+    assert_send_in_a_host!(mls::uncited_withdrawals(dir, room, me, chat, none));
+    assert_send_in_a_host!(mls::unanswered_withdrawals(dir, room, &me[0]));
+    assert_send_in_a_host!(mls::uncited_key_endings(dir, room, me, chat, none));
+    assert_send_in_a_host!(mls::welcome_starts(dir, room, me, none));
+    assert_send_in_a_host!(mls::is_welcome_start(dir, room, me, row, none));
+}
+
+/// v63.8.0 — what a host asks before it gives, keeps or deletes words and files,
+/// and for the keys of a room and the devices of a person.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+#[allow(dead_code, clippy::too_many_arguments)]
+fn content_doors(
+    e: &'static ciris_persist::Engine,
+    dir: Dir,
+    row: &'static RowId,
+    key: &'static Key,
+    sha: &'static [u8; 32],
+    link: &'static ciris_persist::present::k5::copy::LinkFacts<Key>,
+    room: (GroupKind, &'static str),
+    pen: &'static ciris_persist::ask::produce::Pen,
+) {
+    use ciris_persist::ask::blobs;
+    assert_send_in_a_host!(blobs::may_serve(dir, key, row, sha));
+    assert_send_in_a_host!(blobs::may_offer_blob(dir, key, key, sha, link, true));
+    assert_send_in_a_host!(e.may_offer_file_blob(key, key, "s", sha, link, true));
+    assert_send_in_a_host!(e.may_receive_file_blob(key, key, "s", sha, link));
+    assert_send_in_a_host!(e.fetch_disclosures(key, row));
+    assert_send_in_a_host!(e.statement_for_peer(key, row));
+    assert_send_in_a_host!(e.row_payload_opened(row));
+    assert_send_in_a_host!(e.disclosures_wanted_since(key, None, 1));
+    assert_send_in_a_host!(e.put_sealed_disclosures(key, row, &[]));
+    assert_send_in_a_host!(e.put_file_bytes(row, &[]));
+    assert_send_in_a_host!(e.put_file_chunk(row, 0, &[]));
+    assert_send_in_a_host!(e.file_holdings(row));
+    assert_send_in_a_host!(e.file_chunk(row, 0));
+    assert_send_in_a_host!(e.read_file(row, &[]));
+    assert_send_in_a_host!(seats::next_list_change(dir, key, key, &[]));
+    assert_send_in_a_host!(seats::device_removal_next(dir, key, key, pen, &[], 0));
+    assert_send_in_a_host!(seats::room_key_removal_next(
+        dir,
+        room,
+        key,
+        key,
+        pen,
+        &[],
+        0
+    ));
 }

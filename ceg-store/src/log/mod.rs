@@ -50,6 +50,7 @@
 //! | 2 put a fact | space u16, key's length u16, the old value's place, key | the value |
 //! | 3 delete a fact | the same | |
 //! | 4 erase | row id | for each statement of it: place, length u32, what is kept of it |
+//! | 5 erase one voice | number u64, row id | the same, for that one |
 //! | 6 a segment was tidied | segment u32, its new generation u32 | |
 //! | 7 end of a commit | where the commit begins u32, how many records u32, next number u64 | |
 //!
@@ -98,9 +99,10 @@
 //! # When the record of an erasure is damaged
 //!
 //! The statements it overwrote say by their marks that they are erased. In the middle of the log the walk
-//! tells the index of their rows at the place of the damage, before any voice that came later. At the end
-//! of the log, where such a commit looks like one never confirmed and is cut off, the open finds the marks
-//! and writes the record once more.
+//! tells the index of their numbers at the place of the damage. At the end of the log, where such a commit looks
+//! like one never confirmed and is cut off, the open finds the marks and writes a record for each. The other voices
+//! of the row are none of its business: whether it was the row or one voice that was erased, what was overwritten is
+//! erased, and nothing else.
 //!
 //! # Who reads while the log is written
 //!
@@ -117,22 +119,50 @@
 //! # What is told of when it is gone
 //!
 //! A segment that lost its end: the next one says how long it was, or it does itself once it was tidied. A
-//! segment that is gone between others. The end of the log, if the index has seen more. `own-first`, which is
-//! found again. **Not told of**, for nothing says that it was there:
-//! whole commits at the end of the log when the index is gone too, and both logs with all else. The file of a
-//! piece that is gone is told of by whoever reads the piece.
+//! segment that is gone, between others or at the end: `newest-log` and `newest-own` say which one is the newest.
+//! The end of the last one, if the index has seen more. `own-first`, which is found again, and the two notes, which
+//! are written again. **Not told of**, for nothing says that it was there: whole commits at the end of the last
+//! segment when the index is gone too, and both logs with all else. And if such a note is lost with segments: those at
+//! the end, and what is behind 8 in a row. The file of a piece that is gone is told of by whoever reads the piece.
 //!
 //! One of the two logs lost whole is more than that: the open refuses, until the caller says to go on without it
 //! ([`Settings::begin_lost_anew`]). That it was there is known from the index, from the other log, and from
-//! `own-first` and `tidying`, so the answer is the same without the index, but where both logs are gone and these
-//! two files with them. Files cannot be listed, so pieces that are there say nothing.
+//! `own-first`, `tidying` and the two notes, so the answer is the same without the index, but where both logs are gone
+//! and these files with them. Files cannot be listed, so pieces that are there say nothing. Where syncs are not kept a
+//! note that names the first segment says nothing either: the first open of all may leave it alone.
+//!
+//! # How far a log goes
+//!
+//! `newest-log` and `newest-own`: the number of the newest segment of each, twice, at 0 and at 512, as in `own-first`:
+//!
+//! ```text
+//! "cegnewst" · kind u32 (0 statements, 1 own facts) · segment u32 · crc u32 of the 16 bytes before
+//! ```
+//!
+//! Written once the header of that segment is safe and before anything is written behind it. So it is never ahead of
+//! what was there, and behind by one segment at most, which has no commit yet: an open looks at the next 8 numbers too.
+//!
+//! `own-first` says where the facts begin, once their first segments are given up: "cegfirst" · the lowest number that
+//! may still be there u32 · the first segment u32 · crc u32, twice too. `log-first` is the same for the statements, and
+//! is there only if their log was begun anew behind the files of one that was lost. What is before the first segment
+//! is removed, and again at each open if it comes back.
+//!
+//! # What no erasure would reach
+//!
+//! An erasure overwrites the places that the index has. So what no index can have is in no file: a walk writes zeros
+//! over bytes that are no record (it tells of them, each time), and over what a cut left of a text behind a mark that
+//! says "overwritten"; and it does once more what a commit asked for that is shown and is not whole. A text behind a
+//! head with one wrong bit is gone with that. Two things are left alone: a sound record of a kind that this program
+//! does not know, for a newer one wrote it, and a file whose own header says that it is of another log.
 //!
 //! # What erasing leaves
 //!
 //! The record's head (its ids, its number, when it was held) and what the rule read from the statement
 //! at that time, so that the row keeps its place in every list also when the index is made again. This is
-//! written where the body was. Overwriting and cutting say nothing about blocks the file system or the
-//! flash no longer uses: tidying frees the old file's blocks without overwriting them.
+//! written where the body was. Of a fact that is deleted or replaced the value goes at once; its key stays in the head
+//! of the record that put it and in that of the delete, until [`Log::tidy_facts`] gives up their segments.
+//! Overwriting and cutting say nothing about blocks the file system or the flash no longer uses: tidying frees the
+//! old file's blocks without overwriting them.
 mod chain;
 mod pieces;
 mod reader;
@@ -154,6 +184,7 @@ pub use pieces::PieceWriter;
 pub use reader::Reader;
 use record::{Body, Head, Target, What};
 use std::{
+    collections::{HashMap, HashSet},
     hash::{BuildHasher, Hasher},
     sync::{Arc, Weak},
 };
@@ -191,7 +222,10 @@ pub struct Settings {
     ///   sends again is taken as a new one. And numbers begin at 1 again;
     /// - with the facts (`own-...`) whatever was kept there reads as if it never was, and no piece is known.
     ///
-    /// Files that are there and cannot be read stay. No erasure reaches what may be in them.
+    /// **Nothing of the lost log stays.** Its files are removed, also what in them could still be read by hand or with
+    /// luck, for no erasure would reach it. Whatever is to be rescued is taken out before this is said: the tool's
+    /// `export` shows what is left. Only the files of large pieces stay when the facts are lost: nothing says their
+    /// names any more.
     ///
     /// With both logs and the index gone, and nothing else left, this is a new store, whatever is said here.
     pub begin_lost_anew: bool,
@@ -288,10 +322,11 @@ impl<F: Files> Log<F> {
     /// [`Log::walk`] from `covers` brings the index up to date.
     pub fn open(files: Arc<F>, settings: Settings, covers: (Position, Position)) -> Result<(Self, Opening)> {
         let salt = settings.salt.unwrap_or_else(draw_salt);
-        let mut last = tidy::read_last(&*files, covers.0.segment)?;
+        let newest = chain::read_newest(&*files, Kind::Statements)?.0.unwrap_or(0);
+        let mut last = tidy::read_last(&*files, covers.0.segment.max(newest))?;
         // All that says whether something is lost is asked before anything is written.
         let mut noted = false;
-        for note in [chain::FIRST, tidy::NOTE] {
+        for note in [chain::first_note(Kind::Own), chain::first_note(Kind::Statements), tidy::NOTE] {
             noted |= files.open(note, false)?.map_or(Ok(0), |f| f.size())? > 0;
         }
         let mut a = Place::find(&*files, Kind::Statements, covers.0.segment, last.copy, false)?;
@@ -302,19 +337,24 @@ impl<F: Files> Log<F> {
         let (salt_a, salt_b) = (a.salt, b.salt);
         a.salt_from(&*files, salt_b, last.copy)?;
         b.salt_from(&*files, salt_a, None)?;
-        let new = new && covers.0.max(covers.1) <= EMPTY;
+        let new = new && covers.0.max(covers.1) <= EMPTY && !chain::is_said(&*files, b.newest);
         // where syncs are not kept, the two files of the first open may arrive in any order
         let any_order = !b.has_some() && files.durability() == Durability::BestEffort;
-        let lost_a = a.salt.is_none() && !(new && !a.is_there() && (!b.is_there() || any_order));
-        let lost_b = b.salt.is_none() && !(new && !b.is_there());
-        for (lost, place) in [(lost_a, &a), (lost_b, &b)] {
-            if lost && !settings.begin_lost_anew {
-                return Err(place.lost());
+        let new_a = new && !a.is_there && (!b.is_there || any_order) && !chain::is_said(&*files, a.newest);
+        let (other, new_b) = (b.is_there, new && !b.is_there);
+        for (new, place) in [(new_a, &mut a), (new_b, &mut b)] {
+            if place.salt.is_some() {
+                continue;
             }
-            if place.salt.is_none() && !place.is_there() && (lost || b.is_there()) {
-                if let Error::Damaged { file, at } = place.lost() {
-                    last.damage.push(Damage::of(file, at, 0));
-                }
+            let lost = place.lost();
+            if !new && !settings.begin_lost_anew {
+                return Err(lost);
+            }
+            if !place.is_there {
+                place.is_new();
+            }
+            if let (true, Error::Damaged { file, at }) = (!new || other, lost) {
+                last.damage.push(Damage::of(file, at, 0));
             }
         }
         let (statements, a) = Chain::open(files.clone(), &a, settings.statements, salt, covers.0, last.copy)?;
@@ -353,33 +393,30 @@ impl<F: Files> Log<F> {
     /// The record of an erasure that was the last commit is damaged and cut off. If its statements are
     /// overwritten it was confirmed: write it once more.
     fn say_erased_again(&mut self) -> Result<()> {
-        let mut rows: Vec<Id> = self.unsaid(self.statements.end())?.into_iter().collect();
-        rows.sort_unstable();
         let body = record::encode_targets(&[]);
-        for row in rows {
-            self.statements.append(&[New { what: What::Erase { row }, body: &body, reserve: 0 }])?;
+        for (number, row) in self.unsaid(self.statements.end())?.take() {
+            self.statements.append(&[New { what: What::EraseVoice { number, row }, body: &body, reserve: 0 }])?;
         }
         Ok(())
     }
 
     /// Do once more what the last commit asked for beside itself.
     fn finish(&self, last: &[(Head, Body)]) -> Result<()> {
+        let mut facts = vec![];
         for (h, body) in last {
             match (&h.what, body) {
-                (What::Erase { row }, Body::Whole(b)) => {
-                    self.wipe_statements(
-                        row,
-                        &record::decode_targets(b).ok_or_else(|| self.statements.damaged(h.at))?,
-                    )?;
+                (by @ (What::Erase { .. } | What::EraseVoice { .. }), Body::Whole(b)) => {
+                    self.wipe_statements(by, &record::decode_targets(b).ok_or_else(|| self.statements.damaged(h.at))?)?;
                 }
                 (What::Put { space, key, old: Some(old) } | What::Delete { space, key, old: Some(old) }, _) => {
-                    self.wipe_facts(&[(*space, key, *old)])?;
+                    facts.push((*space, key, *old));
                 }
                 (What::TidyDone { segment, generation }, _) => self.settle_copy(*segment, *generation, true)?,
                 _ => {}
             }
         }
-        Ok(())
+        // together, for each of these calls is a sync
+        self.wipe_facts(&facts)
     }
 
     /// What the index covers once it has everything returned so far.
@@ -457,50 +494,77 @@ impl<F: Files> Log<F> {
     /// what is left of the row is looked for in that segment, and what there has no sound head goes with it:
     /// nobody can read it, and it may be this row's.
     pub fn erase(&mut self, row: &Id, places: &[At], rule: &dyn Rule) -> Result<Commit> {
+        self.overwrite_all(What::Erase { row: *row }, places, rule)?;
+        Ok(Commit { erased: vec![*row], ..self.commit() })
+    }
+
+    /// Erase one voice of a row: overwrite the statement with this number, which is at this place, and leave the
+    /// others of its row as they are. The promise is that of [`Log::erase`]. A statement that is there twice has two
+    /// numbers, and each is erased by itself.
+    pub fn erase_voice(&mut self, row: &Id, number: Number, at: At, rule: &dyn Rule) -> Result<Commit> {
+        self.overwrite_all(What::EraseVoice { number, row: *row }, &[at], rule)?;
+        Ok(Commit { erased_voices: vec![number], ..self.commit() })
+    }
+
+    fn overwrite_all(&mut self, by: What, places: &[At], rule: &dyn Rule) -> Result<()> {
         self.ready()?;
-        let mut targets: Vec<Target> = vec![];
+        let (mut targets, mut seen) = (vec![], HashSet::new());
         let mut places: Vec<_> = places.iter().map(|at| (*at, false)).collect();
         while let Some((at, strayed)) = places.pop() {
-            if targets.iter().any(|t| t.at == at) {
+            if seen.contains(&at) {
                 continue;
             }
-            let kept = match self.statements.look(at, &|w| is_voice(w, row))? {
+            let found = self.statements.look(at, &|w| by.erases(w))?;
+            if !strayed && matches!(found, Found::Unsound | Found::Other) {
+                // The segment may have been tidied since: then nothing says that this is still the place, also if there
+                // is damage where it was.
+                match (self.strayed(at.segment, &by)?, found) {
+                    (Some(found), _) => {
+                        places.extend(found.into_iter().map(|at| (at, true)));
+                        continue;
+                    }
+                    (None, Found::Unsound) => {}
+                    _ => return Err(Error::Invalid("an erasure of a place where the row is not")),
+                }
+                seen.insert(at);
+                targets.push(Target { at, kept: vec![] });
+                continue;
+            }
+            let kept = match found {
                 Found::It(h) => match self.statements.read(at) {
                     Ok((_, Body::Whole(b))) => record::encode_reading_in(&rule.read(&b), h.area()),
-                    Ok((_, Body::Erased(_))) => continue,
+                    Ok((h, Body::Erased(Some(_)))) if !self.statements.is_left(&h)? => continue,
+                    // once more: a cut may have left its mark and not all of the zeros
+                    Ok((_, Body::Erased(kept))) => kept.unwrap_or_default(),
                     Ok((_, Body::Damaged)) | Err(Error::Damaged { .. }) => vec![],
                     Err(e) => return Err(e),
                 },
                 Found::Unsound => vec![],
-                Found::Gone => continue,
-                Found::Other if strayed => continue,
-                Found::Other => {
-                    let found = self.strayed(at.segment, row)?;
-                    let found = found.ok_or(Error::Invalid("an erasure of a place where the row is not"))?;
-                    places.extend(found.into_iter().map(|at| (at, true)));
-                    continue;
-                }
+                Found::Gone | Found::Other => continue,
             };
+            seen.insert(at);
             targets.push(Target { at, kept });
         }
         let body = record::encode_targets(&targets);
-        let new = [New { what: What::Erase { row: *row }, body: &body, reserve: 0 }];
+        let new = [New { what: by, body: &body, reserve: 0 }];
         chain::commit_len(&new)?;
-        let done = self.statements.append(&new).and_then(|_| self.wipe_statements(row, &targets));
-        self.or_stop(done)?;
-        Ok(Commit { erased: vec![*row], ..self.commit() })
+        let done = self.statements.append(&new).and_then(|_| self.wipe_statements(&new[0].what, &targets));
+        self.or_stop(done)
     }
 
-    fn wipe_statements(&self, row: &Id, targets: &[Target]) -> Result<()> {
+    fn wipe_statements(&self, by: &What, targets: &[Target]) -> Result<()> {
         // nothing is copied from here to the end, so what is in the copy by then is overwritten there too,
         // and what is not is copied as it is after
         let copied = self.tidying.as_ref().map(|c| c.hold());
-        self.statements.wipe(targets.iter().map(|t| (t.at, &t.kept[..])), &|w| is_voice(w, row))?;
+        self.statements.wipe(targets.iter().map(|t| (t.at, &t.kept[..])), &|_, w| by.erases(w))?;
         copied.map_or(Ok(()), |c| c.wipe(&self.statements, targets))
     }
 
     /// Change this device's own facts, all of them or none. They are safe when this returns, and values
     /// that were replaced or deleted are in no file. If a key is there twice, the last one counts.
+    ///
+    /// All of it is one commit of at most 1 GiB: each value, its key and about 60 bytes. It is put together in memory
+    /// before it is written, so as much again is needed there.
     pub fn change(&mut self, changes: &[Change], current: Current) -> Result<Commit> {
         self.ready()?;
         if changes.iter().any(|c| c.space >= LOOSE) {
@@ -519,12 +583,14 @@ impl<F: Files> Log<F> {
         if changes.is_empty() {
             return Ok(self.commit());
         }
+        // where a key is for the last time
+        let last: HashMap<_, _> = changes.iter().enumerate().map(|(i, c)| ((c.space, c.key), i)).collect();
         let (mut new, mut old) = (vec![], vec![]);
         for (i, c) in changes.iter().enumerate() {
             if c.key.len() > record::MAX_KEY {
                 return Err(Error::Invalid("a key of more than 4096 bytes"));
             }
-            if changes.iter().skip(i + 1).any(|d| (d.space, d.key) == (c.space, c.key)) {
+            if last.get(&(c.space, c.key)) != Some(&i) {
                 continue;
             }
             let was = current(c.space, c.key)?;
@@ -563,13 +629,9 @@ impl<F: Files> Log<F> {
     }
 
     fn wipe_facts<K: AsRef<[u8]>>(&self, old: &[(Space, K, At)]) -> Result<()> {
-        let is = |w: &What| old.iter().any(|(s, k, _)| is_fact(w, *s, k.as_ref()));
+        let is = |i: usize, w: &What| old.get(i).is_some_and(|(s, k, _)| is_fact(w, *s, k.as_ref()));
         self.own.wipe(old.iter().map(|(_, _, at)| (*at, &[][..])), &is)
     }
-}
-
-fn is_voice(w: &What, row: &Id) -> bool {
-    matches!(w, What::Statement { row: r, .. } if r == row)
 }
 
 fn is_fact(w: &What, space: Space, key: &[u8]) -> bool {

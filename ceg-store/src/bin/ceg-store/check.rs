@@ -5,36 +5,38 @@
 //! What an unfinished erasure left half overwritten, and what follows the last whole commit, is no damage: the log
 //! is judged as the next open will have it, and what that would do is told.
 //!
-//! An index that ends before the log is brought up to date first, in memory, as the next open would do it. Then
-//! both must say the same: every number with its statement, row, time and place; the voices of each row; which
-//! statement is found under which id; every own fact. Of names, keys and rooms there is only what an erasure
-//! kept to compare, for the tool does not have the rule.
+//! An index that ends before the log is brought up to date first, in memory, as the next open would do it. How far
+//! it can be compared without the Kernel's rule is said by [`ceg_store::check`], which does it.
 use super::{
     list::all,
     look::Change,
-    raw::{copies, AsIt, Body, Header, Item, Kind, Record, Segment, What, HEADER, OWN_FIRST, TIDYING},
-    say::{hex, Stop},
+    raw::{
+        first, note, AsIt, Body, Header, Item, Kind, Record, Segment, What, HEADER, LOG_FIRST, NEWEST, OWN_FIRST,
+        TIDYING,
+    },
+    say::{hex, line, Stop},
     view::{guarded, Found, NoRule, View},
 };
 use ceg_store::{
-    index::{Index, MemoryIndex, Walk},
+    check::{Anew, Answer, How},
+    index::{Index, MemoryIndex},
     log::{Damage, LOOSE, PIECES},
-    types::{self, At, Held, Id, Number},
+    types::{Id, Number},
     Error,
 };
-use std::{
-    collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap, HashSet},
-    fs,
-    hash::Hash,
-    io::Write,
-};
+use std::{collections::HashSet, fs, io::Write};
 
 /// So many differences of the index are told one by one.
 const TOLD: usize = 20;
 
+/// Why a note can be lost without a fault of anybody.
+const NO_SYNCS: &str = "a power cut can do this on a disk that keeps no syncs";
+
 /// Something that is not sound.
 struct Fault {
     file: String,
+    /// It is not damaged, but nobody here knows what it says.
+    unknown: bool,
     /// Where, and how many bytes; 0: not known.
     at: Option<(u64, u64)>,
     what: String,
@@ -45,7 +47,13 @@ struct Faults(Vec<Fault>);
 
 impl Faults {
     fn add(&mut self, file: &str, at: Option<(u64, u64)>, what: impl Into<String>) {
-        self.0.push(Fault { file: file.into(), at, what: what.into() });
+        self.0.push(Fault { file: file.into(), unknown: false, at, what: line(&what.into()) });
+    }
+
+    /// A sound record of a kind that a newer program wrote. The log of this version tells of it as damage.
+    fn add_unknown(&mut self, file: &str, at: (u64, u64), kind: u8) {
+        let what = format!("a sound record of kind {kind}, which this tool does not know. A newer one may");
+        self.0.push(Fault { file: file.into(), unknown: true, at: Some(at), what });
     }
 
     /// Add what the log's own reader says, unless it is said already.
@@ -54,10 +62,13 @@ impl Faults {
             return;
         }
         let what = match (&d.statement, d.at) {
-            _ if d.file == OWN_FIRST.0 => {
-                "it does not say which file of own facts is the first: what is there says it".into()
+            _ if [OWN_FIRST.0, LOG_FIRST.0].contains(&&*d.file) => {
+                "it does not say which segment of its log is the first: what is there says it".into()
             }
             _ if d.file == TIDYING.0 => "no sound note of the last tidying, and a segment with two files".into(),
+            _ if NEWEST.iter().any(|n| n.0 == d.file) => {
+                format!("no sound note of the newest segment of this log ({NO_SYNCS})")
+            }
             (Some(id), _) => format!("statement {} does not match its checksum", hex(id)),
             (None, 0) if d.len == 0 => "the file is missing".into(),
             (None, _) => "bytes that are missing or do not match their checksum".into(),
@@ -92,7 +103,8 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
     for kind in [Kind::Statements, Kind::Own] {
         records(view, kind, &mut faults, out)?;
     }
-    own_first(view, &mut faults, out)?;
+    small(view, &mut faults, out)?;
+    ends(view, &mut faults, out)?;
     two_files(view, &mut faults)?;
     if let Some(e) = &view.trouble {
         let e = match e {
@@ -102,38 +114,42 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
         faults.add_error(e, "log")?;
     }
     // the log as it reads itself, into an index in memory
-    let mut model = MemoryIndex::new();
-    let mut kept: Vec<types::Entry> = vec![];
-    let walked = view.log.walk(Default::default(), &NoRule, &mut |commit| {
-        kept.extend(commit.entries.iter().filter(|e| e.reading != Default::default()).cloned());
-        model.add(&commit)
-    });
-    let damage = match walked {
-        Ok(damage) => damage,
-        Err(e) => {
-            faults.add_error(e, "log")?;
-            vec![]
+    let mut anew = Anew::of(&view.log, None);
+    match anew.broke_off.take() {
+        Some(Error::Damaged { file, at }) => {
+            faults.add_error(Error::Damaged { file, at }, "log")?;
+            anew.broke_off = Some(Error::Invalid("damaged"));
         }
-    };
-    damage.iter().for_each(|d| faults.add_new(d));
+        Some(Error::Invalid(what)) => {
+            faults.add("log", None, what);
+            anew.broke_off = Some(Error::Invalid(what));
+        }
+        Some(e) => return Err(e.into()),
+        None => {}
+    }
+    anew.damage.iter().for_each(|d| faults.add_new(d));
 
-    pieces(view, &model, &mut faults, out)?;
-    index(view, &model, &kept, &damage, &mut faults, out)?;
+    pieces(view, &anew.index, &mut faults, out)?;
+    index(view, &anew, &mut faults, out)?;
 
     writeln!(out, "not checked: signatures, and whether an id is the hash of its bytes")?;
-    view.notes(Some(&model), out)?;
+    view.notes(Some(&anew.index), out)?;
     if view.changes.iter().any(|(_, c)| matches!(c, Change::Cut { .. })) && view.index().is_none() {
         writeln!(out, "note: without an index damage to the last commit looks like one that was never confirmed")?;
     }
-    for Fault { file, at, what } in &faults.0 {
+    for Fault { file, unknown, at, what } in &faults.0 {
+        let word = if *unknown { "NOT KNOWN" } else { "DAMAGED" };
         match at {
-            Some((at, 0)) => writeln!(out, "DAMAGED {file} at {at}: {what}")?,
-            Some((at, len)) => writeln!(out, "DAMAGED {file} at {at}, {len} bytes: {what}")?,
-            None => writeln!(out, "DAMAGED {file}: {what}")?,
+            Some((at, 0)) => writeln!(out, "{word} {file} at {at}: {what}")?,
+            Some((at, len)) => writeln!(out, "{word} {file} at {at}, {len} bytes: {what}")?,
+            None => writeln!(out, "{word} {file}: {what}")?,
         }
     }
     match faults.0.len() {
-        0 => writeln!(out, "all is sound")?,
+        0 if matches!(view.index, Found::OtherFormat(_)) => {
+            writeln!(out, "what was checked is sound. The index was not checked")?;
+        }
+        0 => writeln!(out, "what was checked is sound")?,
         n => writeln!(out, "NOT SOUND: {n} faults")?,
     }
     Ok(i32::from(!faults.0.is_empty()))
@@ -146,6 +162,7 @@ struct Counts {
     statements: usize,
     overwritten: usize,
     erasures: usize,
+    voices: usize,
 }
 
 fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
@@ -177,7 +194,7 @@ fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) ->
                     // the log writes over what it cannot read, where that may be what is to go
                     fault(match zero {
                         true => "no record, only zeros: it was lost, or could not be read and was written over",
-                        false => "no record can be read here",
+                        false => "no record can be read here. A store that reads this writes zeros over it",
                     });
                     since = None;
                     continue;
@@ -188,9 +205,11 @@ fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) ->
             if r.mark_damaged {
                 fault("the mark that says whether the body is overwritten is damaged");
             }
-            if let Some(what) = body(&r) {
-                fault(&what);
+            body(&r).iter().for_each(|what| fault(what));
+            if let What::Other(k) = r.what {
+                faults.add_unknown(&segment.name, (at.into(), len.into()), k);
             }
+            let mut fault = |what: &str| faults.add(&segment.name, Some((at.into(), len.into())), what);
             match r.what {
                 What::Statement { number, .. } => {
                     n.statements += 1;
@@ -200,6 +219,7 @@ fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) ->
                     last = last.max(number);
                 }
                 What::Erase { .. } => n.erasures += 1,
+                What::EraseVoice { .. } => n.voices += 1,
                 What::End { records, .. } => {
                     if since.is_some_and(|n| n != records) {
                         fault("the end of a commit that had another number of records");
@@ -213,12 +233,13 @@ fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) ->
         }
         Ok(())
     })?;
-    let Counts { segments, records, statements, overwritten, erasures } = n;
+    let Counts { segments, records, statements, overwritten, erasures, voices } = n;
+    let voices = if voices > 0 { format!(", and {voices} erasures of one voice") } else { String::new() };
     match kind {
         Kind::Statements => writeln!(
             out,
             "log of statements: {segments} segments, {records} records, of them {statements} statements \
-             ({overwritten} overwritten) and {erasures} erasures"
+             ({overwritten} overwritten) and {erasures} erasures{voices}"
         )?,
         Kind::Own => {
             writeln!(out, "log of own facts: {segments} segments, {records} records, {overwritten} overwritten")?
@@ -228,27 +249,82 @@ fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) ->
 }
 
 /// What is wrong with a record's body.
-fn body(r: &Record) -> Option<String> {
-    match (&r.what, r.body) {
-        (_, Body::Whole | Body::Erased { sound: true, .. }) => None,
-        (What::Statement { number, statement, .. }, Body::Damaged) => {
-            Some(format!("the text of statement {number}, {}", hex(statement)))
-        }
-        (What::Statement { number, .. }, _) => Some(format!("what was kept of the erased statement {number}")),
-        // the key may tell too much to print it
-        (What::Put { space }, _) => Some(format!("the value of a fact in space {space}")),
-        (What::Erase { row }, _) => Some(format!("the list of places in the erasure of row {}", hex(row))),
-        _ => Some("a record's body".into()),
+fn body(r: &Record) -> Vec<String> {
+    let mut all = vec![];
+    if let Body::Whole | Body::Erased { sound: true, .. } = r.body {
+    } else {
+        all.push(match (&r.what, r.body) {
+            (What::Statement { number, statement, .. }, Body::Damaged) => {
+                format!("the text of statement {number}, {}", hex(statement))
+            }
+            (What::Statement { number, .. }, _) => format!("what was kept of the erased statement {number}"),
+            // the key may tell too much to print it
+            (What::Put { space }, _) => format!("the value of a fact in space {space}"),
+            (What::Erase { row }, _) => format!("the list of places in the erasure of row {}", hex(row)),
+            (What::EraseVoice { number, row }, _) => {
+                format!("the place in the erasure of number {number}, a voice of row {}", hex(row))
+            }
+            _ => "a record's body".into(),
+        });
     }
+    if let Body::Erased { left: true, .. } = r.body {
+        all.push(match r.what {
+            What::Statement { number, .. } => {
+                format!("statement {number} is erased, and a part of its text is still there")
+            }
+            _ => "this was overwritten, and a part of it is still there".into(),
+        });
+    }
+    all
 }
 
-/// The file that says which segment of own facts is the first.
-fn own_first(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
-    match copies(&view.look, OWN_FIRST).map_err(Error::Io)? {
-        // one is written after the other, so a cut leaves one of them, and the file as short as the first
-        Some((0, len)) if len > 512 => faults.add("own-first", Some((0, len as u64)), "both of its copies"),
-        Some((0 | 1, _)) => writeln!(out, "note: own-first has not two sound copies, as a power cut may leave it")?,
-        _ => {}
+/// The files that say which segment of a log is the first and which the newest.
+fn small(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
+    for file in [OWN_FIRST, LOG_FIRST, NEWEST[0], NEWEST[1]] {
+        let name = file.0;
+        let Some(note) = note(&view.look, file)? else { continue };
+        match note.sound.len() {
+            // one is written after the other, so a cut leaves one of them, and the file as short as the first
+            0 if note.len > 512 => faults.add(name, Some((0, note.len as u64)), "both of its copies"),
+            0 | 1 => writeln!(out, "note: {name} has not two sound copies, as a power cut may leave it")?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// How far each log goes: by its note, by its files, and as the log found it. The note is written once a segment has
+/// its header and before its first commit, so it can be one behind, but not if there is a record in that one.
+fn ends(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
+    for (kind, file) in [Kind::Statements, Kind::Own].into_iter().zip(NEWEST) {
+        let log = kind.words();
+        let noted = note(&view.look, file)?.and_then(|n| n.sound.into_iter().map(|n| n.1).max());
+        let files = view.files(kind)?;
+        let there = files.last().map(|f| f.0);
+        let words = match (noted, there) {
+            (None, None) => "no note of it, and no file".into(),
+            (None, Some(n)) => format!("not noted, and the files end at {n}"),
+            (Some(n), None) => format!("{n} is noted, and there is no file"),
+            (Some(n), Some(m)) if n == m => format!("{n}, as noted"),
+            // the walk tells of what is missing
+            (Some(n), Some(m)) if n > m => format!("{n} is noted, and the files end at {m}"),
+            (Some(n), Some(m)) => format!("{m}, and {n} is noted"),
+        };
+        writeln!(out, "newest segment of {log}: {words}")?;
+        for (n, name) in files.iter().filter(|f| noted.is_some_and(|n| f.0 > n)) {
+            let found = Segment::read(&view.look, kind, *n, AsIt::WillBe)?;
+            if found.is_some_and(|s| s.bytes.len() > HEADER as usize) {
+                faults.add(
+                    file.0,
+                    Some((8, 8)),
+                    format!("it does not know of {name}, in which there is more than a header ({NO_SYNCS})"),
+                );
+            }
+        }
+    }
+    for (kind, name) in view.beyond()? {
+        let what = format!("{} ends before this segment, so nobody sees what is in it", kind.words());
+        faults.add(&name, None, what);
     }
     Ok(())
 }
@@ -260,7 +336,7 @@ fn own_first(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<()
 /// at the others. No tidying leaves two files there, but whoever copies files into a store can, and what
 /// is in the file that does not count is reached by no erasure.
 fn two_files(view: &View, faults: &mut Faults) -> Result<(), Stop> {
-    for n in 1..=view.log.segments() {
+    for n in first(&view.look, Kind::Statements)?..=view.log.segments() {
         if Segment::has_two(&view.look, n)? {
             let [a, b] = [0, 1].map(|i| Segment::names(Kind::Statements, n)[i].clone());
             faults.add(&b, None, format!("{a} is there too, and an open leaves both"));
@@ -339,28 +415,23 @@ fn strays(look: &super::look::Look, known: &HashSet<Vec<u8>>) -> std::io::Result
     Ok(n)
 }
 
-/// Compare the index with the model.
-fn index(
-    view: &View,
-    model: &MemoryIndex,
-    kept: &[types::Entry],
-    damage: &[Damage],
-    faults: &mut Faults,
-    out: &mut dyn Write,
-) -> Result<(), Stop> {
+/// Compare the index with one made again from the log. The library does it, here without the rule.
+fn index(view: &View, anew: &Anew, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
     let index = match &view.index {
         // it is a cache, and one that is not there costs seconds
         Found::Missing => return Ok(writeln!(out, "index: there is none, so nothing was compared")?),
+        Found::OtherFormat(f) => {
+            return Ok(writeln!(
+                out,
+                "index: it has format {f}, which this tool does not know, so it was not checked"
+            )?);
+        }
         Found::Unusable => {
-            faults.add(
-                "index",
-                None,
-                "it does not open: damaged, of another format, or the power went when it was begun",
-            );
+            faults.add("index", None, "it does not open: damaged, or the power went when it was begun");
             return Ok(writeln!(out, "index: it does not open, so nothing was compared")?);
         }
         // it is not the index's fault, and the log tells of what is lost
-        Found::OfAnotherLog if !damage.is_empty() || !view.lost.is_empty() => {
+        Found::OfAnotherLog if !anew.damage.is_empty() || !view.lost.is_empty() => {
             return Ok(writeln!(out, "index: it covers more than is left of the log, so nothing was compared")?);
         }
         Found::OfAnotherLog => {
@@ -369,190 +440,46 @@ fn index(
         }
         Found::There(index) => index,
     };
+    if anew.broke_off.is_some() {
+        return Ok(writeln!(out, "index: the log could not be read to its end, so nothing was compared")?);
+    }
     let (a, b, version) = view.covers;
+    let mut answer = Answer::default();
     // it is written to in memory only
     let mut index = index.borrow_mut();
     let done = guarded(|| {
         view.log.walk((a, b), &NoRule, &mut |commit| index.add(&commit))?;
-        differences(&**index, model, kept, damage)
+        anew.compare(&**index, &mut answer);
+        Ok(())
     });
-    match done {
-        Ok(all) => {
-            let entries = count(model)?;
-            writeln!(
-                out,
-                "index: made under version {version} of the rule, compared with {entries} statements of the log"
-            )?;
-            writeln!(out, "  compared: numbers, places, rows, statements, own facts, and what erasures kept")?;
-            writeln!(out, "  not compared: names, keys and rooms, for this tool does not have the Kernel's rule")?;
-            all.iter().take(TOLD).for_each(|d| faults.add("index", None, d));
-            if all.len() > TOLD {
-                faults.add("index", None, format!("and {} more differences", all.len() - TOLD));
-            }
+    writeln!(out, "index: made under version {version} of the rule, compared with the log. This tool has no rule")?;
+    let names = |is: fn(&How) -> bool| {
+        answer.parts.iter().filter(move |p| is(&p.1)).map(|p| p.0.to_string()).collect::<Vec<_>>()
+    };
+    writeln!(out, "  in full: {}", names(|h| matches!(h, How::Full)).join("; "))?;
+    for (name, how) in &answer.parts {
+        match how {
+            How::Full => {}
+            How::Partly(so_far) => writeln!(out, "  {name}: {so_far}")?,
+            How::No(why) => writeln!(out, "  {name}: not compared, for {why}")?,
         }
-        Err(e) => {
-            writeln!(out, "index: it could not be read to its end")?;
-            match e {
-                Error::Damaged { file, at } => {
-                    faults.add(&file, Some((at, 0)), "a block that does not match its checksum")
-                }
-                e => faults.add("index", None, e.to_string()),
+    }
+    if answer.left_out > 0 {
+        let n = answer.left_out;
+        writeln!(out, "  {n} statements are damaged in the log: of what they say the index was not checked")?;
+    }
+    answer.differences.iter().take(TOLD).for_each(|d| faults.add("index", None, d.to_string()));
+    if answer.differences.len() > TOLD {
+        faults.add("index", None, format!("and {} more differences", answer.differences.len() - TOLD));
+    }
+    if let Some(e) = done.err().or(answer.broke_off) {
+        writeln!(out, "  and what is not named here was not compared, for the index could not be read to its end")?;
+        match e {
+            Error::Damaged { file, at } => {
+                faults.add(&file, Some((at, 0)), "a block that does not match its checksum, or an entry that is none");
             }
+            e => faults.add("index", None, e.to_string()),
         }
     }
     Ok(())
-}
-
-fn count(index: &dyn Index) -> Result<usize, Error> {
-    let mut n = 0;
-    index.feed(0, &mut |_| {
-        n += 1;
-        Walk::On
-    })?;
-    Ok(n)
-}
-
-/// The numbers of a walk.
-fn numbers(walk: impl FnOnce(&mut dyn FnMut(Held) -> Walk) -> Result<(), Error>) -> Result<BTreeSet<Number>, Error> {
-    let mut all = BTreeSet::new();
-    walk(&mut |held| {
-        all.insert(held.number);
-        Walk::On
-    })?;
-    Ok(all)
-}
-
-/// Whether a number is in a list of the index. Each list is read once.
-fn has_number<K: Eq + Hash>(
-    read: &mut HashMap<K, BTreeSet<Number>>,
-    list: K,
-    number: Number,
-    walk: impl FnOnce(&mut dyn FnMut(Held) -> Walk) -> Result<(), Error>,
-) -> Result<bool, Error> {
-    Ok(match read.entry(list) {
-        Entry::Occupied(numbers) => numbers.get().contains(&number),
-        Entry::Vacant(e) => e.insert(numbers(walk)?).contains(&number),
-    })
-}
-
-fn feed(index: &dyn Index) -> Result<BTreeMap<Number, Held>, Error> {
-    let mut all = BTreeMap::new();
-    index.feed(0, &mut |held| {
-        all.insert(held.number, held);
-        Walk::On
-    })?;
-    Ok(all)
-}
-
-/// Whether something is damaged where this record is: then an index made again does not have it.
-fn is_damaged(damage: &[Damage], kind: Kind, at: At) -> bool {
-    let names = Segment::names(kind, at.segment);
-    let from = u64::from(at.offset);
-    damage.iter().filter(|d| names.contains(&d.file)).any(|d| {
-        // no length: all of the segment is missing
-        d.len == 0 || d.at < from + u64::from(at.len) && from < d.at + d.len
-    })
-}
-
-fn differences(
-    index: &dyn Index,
-    model: &MemoryIndex,
-    kept: &[types::Entry],
-    damage: &[Damage],
-) -> Result<Vec<String>, Error> {
-    let mut all = vec![];
-    if (index.covers().0, index.covers().1) != (model.covers().0, model.covers().1) {
-        all.push("it does not end where the log does".to_owned());
-    }
-    let (has, should) = (feed(index)?, feed(model)?);
-    // what is damaged in the log is told already, and the index may still know of it
-    let known =
-        |n: &Number| has.get(n).is_some_and(|h| is_damaged(damage, Kind::Statements, h.at)) && !should.contains_key(n);
-    for (n, h) in &has {
-        match should.get(n) {
-            Some(s) if s == h => {}
-            Some(s) => {
-                let parts = [
-                    (h.at != s.at, "place"),
-                    (h.statement != s.statement, "statement"),
-                    (h.row != s.row, "row"),
-                    (h.first_held != s.first_held, "time"),
-                    (h.erased != s.erased, "word on whether it is erased"),
-                ];
-                let parts: Vec<_> = parts.iter().filter(|p| p.0).map(|p| p.1).collect();
-                all.push(format!("number {n} has another {} than in the log", parts.join(", ")));
-            }
-            None if known(n) => {}
-            None => all.push(format!("number {n} is not in the log: it was lost there, or the index is wrong")),
-        }
-    }
-    for n in should.keys().filter(|n| !has.contains_key(n)) {
-        all.push(format!("number {n} is missing"));
-    }
-
-    let mut rows = BTreeSet::new();
-    index.rows_from(&[0; 32], &mut |row| {
-        rows.insert(*row);
-        Walk::On
-    })?;
-    rows.extend(should.values().map(|h| h.row));
-    for row in &rows {
-        let mut voices = numbers(|f| index.voices(row, f))?;
-        voices.retain(|n| !known(n));
-        if voices != numbers(|f| model.voices(row, f))? {
-            all.push(format!("row {} has other voices than in the log", hex(row)));
-        }
-        // read for its checksums, too: who names it cannot be compared
-        numbers(|f| index.namers(row, f))?;
-        let waits = !numbers(|f| index.waiting(row, f))?.is_empty();
-        if waits && !voices.is_empty() {
-            all.push(format!("row {} is held, and somebody still waits for it", hex(row)));
-        }
-    }
-    let ids: BTreeSet<Id> = has.values().chain(should.values()).map(|h| h.statement).collect();
-    for id in &ids {
-        let (h, s) = (index.statement(id)?.map(|h| h.number), model.statement(id)?.map(|h| h.number));
-        if h != s && !h.is_some_and(|n| known(&n)) {
-            all.push(format!("statement {} is found under another number than in the log", hex(id)));
-        }
-    }
-    for (n, held) in &has {
-        if index.proof(*n)?.is_some() && held.erased {
-            all.push(format!("number {n} is erased and has a proof"));
-        }
-    }
-    for space in 0..=u16::MAX {
-        let mut has = BTreeMap::new();
-        index.facts(space, &[], &mut |key, at| {
-            has.insert(key.to_vec(), at);
-            Walk::On
-        })?;
-        let should: BTreeMap<Vec<u8>, At> = super::list::all(model, space)?.into_iter().collect();
-        // it may still know of a fact whose record is damaged, and that is told already
-        has.retain(|key, at| should.contains_key(key) || !is_damaged(damage, Kind::Own, *at));
-        if has != should {
-            let wrong = has.iter().filter(|(k, at)| should.get(*k) != Some(at)).count();
-            let missing = should.keys().filter(|k| !has.contains_key(*k)).count();
-            all.push(format!("own facts in space {space}: {wrong} are not as in the log, and {missing} are missing"));
-        }
-    }
-
-    // an erased statement's record keeps what the rule read from it
-    let (mut named, mut under, mut rooms) = (HashMap::new(), HashMap::new(), HashMap::new());
-    for e in kept {
-        let mut lacks = false;
-        for name in &e.reading.names {
-            lacks |= !has_number(&mut named, *name, e.number, |f| index.namers(name, f))?;
-        }
-        for key in &e.reading.keys {
-            lacks |= !has_number(&mut under, *key, e.number, |f| index.under(key, f))?;
-        }
-        if let Some((room, family)) = e.reading.room {
-            lacks |= !has_number(&mut rooms, (room, family), e.number, |f| index.room(&room, &[family], f))?;
-        }
-        if lacks {
-            all.push(format!("number {} is not under every name, key and room its record kept", e.number));
-        }
-    }
-    Ok(all)
 }

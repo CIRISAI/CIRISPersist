@@ -22,8 +22,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     cites_of, grant_family, is_storage_failure, keys_named, mint_is_open, mint_named,
-    reading_of_answer, reading_with, shape_of, text_of, unreached_of, waiting, with_grant_views,
-    ConcludedBy, GrantReading, MintRow, CITED_GRANTS_CAP, HOLDER_MAY_FORWARD,
+    reading_of_answer, reading_with, shape_of, text_of, unreached_of, waiting, went_outside,
+    with_grant_views, wrapped_by, ConcludedBy, GrantReading, MintRow, CITED_GRANTS_CAP,
+    HOLDER_MAY_FORWARD,
 };
 use crate::ask::rows::{self, Loaded};
 use crate::ask::seats::{self, AskError, WrapTo};
@@ -56,9 +57,15 @@ pub struct GrantRecipient {
     /// minter must be members AT that head (CC 4.4.3.16, as the Kernel reads
     /// it: a cite seats nobody), so where the room has several heads it
     /// depends on the recipient; of those that serve, the least row id.
-    /// `None`: the two are seated under different heads. No grant to this key
-    /// can conclude before a later change joins the heads: send none yet.
+    /// `None`: the heads held here do not seat both, not even together. No
+    /// grant to this key can conclude yet: send none.
     pub head: Option<RowId>,
+    /// v63.7.0 (CC 2.6.1.4; CIRISServer#1124) — the further heads the grant
+    /// names in `refs.further_heads`: empty where one head seats both; else all
+    /// the room's other heads, for a grant is read at the roster its heads give
+    /// together. Two people admitted at one moment, over one head, are seated
+    /// at no single one.
+    pub further_heads: Vec<RowId>,
     /// What the grant cites beside `head` (`refs.also.cites`, with
     /// `to.roster_heads` and the signer's): the room's other heads, and every
     /// removal no head has in its past. Without them the mint would not cover
@@ -153,9 +160,10 @@ where
     let mut seen: BTreeSet<&(Key, u64)> = BTreeSet::new();
     let held: Vec<&(Key, u64)> = held.iter().filter(|m| seen.insert(m)).collect();
 
-    // Each minter's newest epoch, read as `mint_is_open` reads it: from every
-    // row it signed, concluded or not.
+    // Each minter's epochs, read as `mint_is_open` reads them: from every row it
+    // signed, concluded or not; and per epoch the keys that signed for it.
     let mut newest: BTreeMap<&Key, u64> = BTreeMap::new();
+    let mut made_by: BTreeMap<&Key, BTreeMap<u64, BTreeSet<Key>>> = BTreeMap::new();
     let minters = held.iter().map(|m| &m.0).chain([signer.voice]);
     for minter in minters.collect::<BTreeSet<_>>() {
         for id in dir
@@ -168,6 +176,8 @@ where
                     if c == community && m == *minter {
                         let n = newest.entry(minter).or_insert(e);
                         *n = (*n).max(e);
+                        let by = made_by.entry(minter).or_default().entry(e).or_default();
+                        by.extend(p.voices.iter().map(|v| v.key.clone()));
                     }
                 }
             }
@@ -204,13 +214,23 @@ where
         Err(e) if is_storage_failure(&e) => return Err(e),
         Err(_) => (None, None),
     };
-    let question = format!("grantable_all {community:?} {held:?} {newest:?} {signer:?}");
+    let question = format!("grantable_all {community:?} {held:?} {made_by:?} {signer:?}");
     if let Some(kept) = seats::kept_answer::<RoomGrants>(over, &question) {
         return Ok((*kept).clone());
     }
 
     let cr = seats::concluded_room(dir, &gid).await?;
     let wrap = cr.wrap_to();
+    // v63.8.0 — whether one of the minter's keys now has made a later mint. Rows
+    // of a key that was taken off make none: a removed device could name the next
+    // number, and its person's other devices would go on under the key it holds,
+    // waiting for a mint that never comes.
+    let later = |minter: &Key, epoch: u64| {
+        made_by.get(minter).is_some_and(|m| {
+            m.range(epoch.saturating_add(1)..)
+                .any(|(e, by)| *e > epoch && by.iter().any(|k| wrap.iter().any(|w| w.key == *k)))
+        })
+    };
     let me = wrap
         .iter()
         .find(|w| w.voice == *signer.voice && w.key == *signer.key);
@@ -228,7 +248,7 @@ where
             heads: cr.heads_with_members(),
         };
         for ((minter, epoch), rows) in held.iter().map(|m| (&m.0, m.1)).zip(&grants) {
-            let latest = newest.get(minter).is_none_or(|n| *n <= epoch);
+            let latest = !later(minter, epoch);
             let own = minter == signer.voice;
             let m = one_mint(
                 dir, &judge, minter, epoch, latest, own, rows, &wrap, signer, &cr,
@@ -244,8 +264,8 @@ where
             .filter(|(m, _)| m.0 == *signer.voice)
             .max_by_key(|(m, _)| m.1);
         if let Some(((minter, epoch), rows)) = current.map(|(m, r)| (*m, r)) {
-            if newest.get(minter).is_none_or(|n| n <= epoch) {
-                out.mint_next = is_spent(dir, &judge, minter, *epoch, rows).await?;
+            if !later(minter, *epoch) {
+                out.mint_next = is_spent(dir, &judge, minter, *epoch, rows, &wrap).await?;
             }
         }
     }
@@ -315,7 +335,7 @@ where
     if !fresh && to.iter().any(|w| !holding.contains(&w.voice)) {
         let open = match latest {
             false => false,
-            true => match judge.is_open(dir, minter, epoch).await {
+            true => match judge.is_open(dir, minter, epoch, grants, wrap).await {
                 Ok(open) => open,
                 Err(AskError::Waiting {
                     lacks,
@@ -346,11 +366,12 @@ where
     out.to = to
         .into_iter()
         .map(|to| {
-            let (head, cite) = judge.head_for(&[minter, &to.voice]);
+            let (head, further_heads, cite) = judge.head_for(&[minter, &to.voice]);
             GrantRecipient {
                 kem_xwing_pubkey: cr.kem_xwing_pubkey(&to.key),
                 to,
                 head,
+                further_heads,
                 cite,
             }
         })
@@ -362,17 +383,22 @@ where
 }
 
 /// Whether `minter` has written grants of its newest mint and it is closed all
-/// the same, for good: nothing of it waits or is undecided.
+/// the same, for good: somebody has its key who may not have it, or nothing of
+/// it waits or is undecided.
 async fn is_spent<D>(
     dir: &D,
     judge: &Judge<'_>,
     minter: &Key,
     epoch: u64,
     grants: &[PRow],
+    wrap: &[WrapTo],
 ) -> Result<bool, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
+    if judge.went_outside(minter, grants, wrap) {
+        return Ok(true);
+    }
     let mut written = false;
     for g in grants.iter().filter(|g| g.author.as_ref() == Some(minter)) {
         written = true;
@@ -385,7 +411,7 @@ where
     if !written {
         return Ok(false);
     }
-    match judge.is_open(dir, minter, epoch).await {
+    match judge.is_open(dir, minter, epoch, grants, wrap).await {
         Ok(open) => Ok(!open),
         Err(e) if is_storage_failure(&e) => Err(e),
         Err(_) => Ok(false),
@@ -507,22 +533,32 @@ pub(super) struct Judge<'a> {
     all: Option<Answers>,
     community: &'a str,
     /// [`seats::ConcludedRoom::heads_with_members`].
-    heads: (Vec<(RowId, BTreeSet<Key>)>, Vec<RowId>),
+    heads: seats::HeadsWithMembers,
 }
 
 impl Judge<'_> {
-    /// The least head at which every one of `voices` is seated, and what a
-    /// grant naming it cites.
-    fn head_for(&self, voices: &[&Key]) -> (Option<RowId>, Vec<RowId>) {
-        let (heads, left) = &self.heads;
+    /// The least head at which every one of `voices` is seated; where there is
+    /// none, all the heads if they seat them together, the least first. And what
+    /// a grant naming them cites.
+    fn head_for(&self, voices: &[&Key]) -> (Option<RowId>, Vec<RowId>, Vec<RowId>) {
+        let seats::HeadsWithMembers {
+            heads,
+            together,
+            left,
+        } = &self.heads;
         let head = heads
             .iter()
             .find(|(_, at)| voices.iter().all(|v| at.contains(*v)))
             .map(|h| h.0);
+        if head.is_none() && voices.iter().all(|v| together.contains(*v)) {
+            let mut all = heads.iter().map(|h| h.0);
+            let least = all.next();
+            return (least, all.collect(), left.clone());
+        }
         let all = heads.iter().map(|h| h.0).chain(left.iter().copied());
         let mut cite: Vec<RowId> = all.filter(|r| Some(*r) != head).collect();
         cite.sort_unstable();
-        (head, cite)
+        (head, Vec::new(), cite)
     }
 
     /// The reading of the epoch grant `p`.
@@ -544,11 +580,38 @@ impl Judge<'_> {
         }
     }
 
-    /// Whether the minter's NEWEST mint is open: it covers every removal.
-    async fn is_open<D>(&self, dir: &D, minter: &Key, epoch: u64) -> Result<bool, AskError>
+    /// [`went_outside`] over `grants`, the held rows of the mint. A row that
+    /// still waits says nothing yet: the key it names may be on a list whose
+    /// change has not arrived. Where the grants could not be read together each
+    /// mint is asked by itself ([`mint_is_open`]), and this answers nothing.
+    fn went_outside(&self, minter: &Key, grants: &[PRow], wrap: &[WrapTo]) -> bool {
+        let counts = |g: &PRow| {
+            let answer = self.all.as_ref().and_then(|a| a.grants.get(&g.id));
+            match answer {
+                Some(KeyGrant::Concludes(_)) => true,
+                Some(KeyGrant::Waits(_)) | None => false,
+                Some(_) => wrapped_by(g, minter),
+            }
+        };
+        went_outside(grants.iter().filter(|g| counts(g)), wrap)
+    }
+
+    /// Whether the minter's NEWEST mint is open: it covers every removal, and
+    /// nobody has its key who may not have the room's key now.
+    async fn is_open<D>(
+        &self,
+        dir: &D,
+        minter: &Key,
+        epoch: u64,
+        grants: &[PRow],
+        wrap: &[WrapTo],
+    ) -> Result<bool, AskError>
     where
         D: FederationDirectory + ?Sized,
     {
+        if self.went_outside(minter, grants, wrap) {
+            return Ok(false);
+        }
         let of = (minter.clone(), epoch);
         match self.all.as_ref().and_then(|a| a.covers.get(&of)) {
             Some(Ok(open)) => Ok(*open),

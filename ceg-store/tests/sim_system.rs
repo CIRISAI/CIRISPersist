@@ -80,6 +80,21 @@ fn the_simulated_files_do_what_the_systems_do() {
         assert_eq!(a.size().unwrap(), b.size().unwrap(), "step {step}");
     }
     assert!(kinds.iter().all(|n| *n > 50), "{kinds:?}");
+    // what is listed is the same too, but for folders with nothing in them, which the simulated disk has not
+    for folder in ["", "log", "bytes", "bytes/ab", "bytes/none"] {
+        let list = |names: Option<Vec<String>>| {
+            let mut names = names.unwrap();
+            names.retain(|n| {
+                let at = format!("{folder}/{n}");
+                NAMES
+                    .iter()
+                    .any(|name| name.starts_with(at.trim_start_matches('/')) && sim.disk().0.contains_key(*name))
+            });
+            names.sort();
+            names
+        };
+        assert_eq!(list(system.names(folder).unwrap()), list(sim.names(folder).unwrap()), "{folder}");
+    }
     let disk = sim.disk();
     for name in NAMES {
         let real = fs::read(dir.0.join(name)).ok();
@@ -154,4 +169,37 @@ fn a_second_process_waits_and_a_dead_one_holds_nothing() {
 fn a_full_disk_has_an_error_of_its_own() {
     let f = SystemFiles::new("/dev").unwrap().open("full", false).unwrap().unwrap();
     assert!(matches!(f.write_at(b"x", 0), Err(Error::Full)));
+}
+
+#[test]
+fn the_names_in_a_folder() {
+    let dir = Dir::new("listed");
+    let files = SystemFiles::new(&dir.0).unwrap();
+    let list = |folder| {
+        let mut names = files.names(folder).unwrap().unwrap();
+        names.sort();
+        names
+    };
+    for name in ["index", "bytes/ab/one", "bytes/ab/two", "bytes/cd/one"] {
+        files.open(name, true).unwrap().unwrap();
+    }
+    assert_eq!(list(""), ["bytes", "index"]);
+    assert_eq!(list("bytes"), ["ab", "cd"]);
+    assert_eq!(list("bytes/ab"), ["one", "two"]);
+    assert!(list("bytes/ef").is_empty() && list("not/there").is_empty());
+    files.delete("bytes/ab/one").unwrap();
+    // names that the store cannot have made, and `open` would refuse
+    for name in ["Thumbs.db", "a file", &"x".repeat(100)] {
+        fs::write(dir.0.join("bytes/ab").join(name), "x").unwrap();
+    }
+    #[cfg(target_os = "linux")]
+    fs::write(dir.0.join("bytes/ab").join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"\xff")), "x")
+        .unwrap();
+    assert_eq!(list("bytes/ab"), ["two"]);
+    // everything listed can be asked for
+    files.open("bytes/ab/two", false).unwrap().unwrap();
+    for folder in ["..", "/", "bytes/", "Bytes"] {
+        assert!(matches!(files.names(folder), Err(Error::Invalid(_))), "{folder}");
+        assert!(matches!(SimFiles::new().names(folder), Err(Error::Invalid(_))), "{folder}");
+    }
 }

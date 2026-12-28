@@ -749,12 +749,15 @@ impl SecretsService for SqliteSecretsBackend {
         let uuid_str = parsed_uuid.to_string();
         let n = (move || -> Result<usize, SecretsError> {
             let guard = conn.lock();
-            guard
+            let n = guard
                 .execute(
                     "DELETE FROM cirislens_secrets_secrets WHERE secret_uuid = ?1",
                     params![uuid_str],
                 )
-                .map_err(|e| map_sqlite_error(e, "forget_secret"))
+                .map_err(|e| map_sqlite_error(e, "forget_secret"))?;
+            // The deleted secret leaves the -wal too.
+            crate::store::sqlite_erasure_floor::owe_for(&conn);
+            Ok(n)
         })()?;
 
         let _ = self

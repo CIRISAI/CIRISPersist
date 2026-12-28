@@ -48,6 +48,8 @@ async fn seed_row(engine: &Engine, kind: &str, b64: Option<String>) {
                 )
                 .unwrap();
         }
+        #[cfg(feature = "ceg")]
+        BackendDispatch::Ceg(_) => panic!("this reads and writes SQLite's own table"),
     }
 }
 
@@ -56,6 +58,8 @@ async fn content_master(engine: &Engine) -> [u8; 32] {
         #[cfg(feature = "postgres")]
         BackendDispatch::Postgres(b) => b.load_or_init_content_master().await.unwrap(),
         BackendDispatch::Sqlite(b) => b.load_or_init_content_master().await.unwrap(),
+        #[cfg(feature = "ceg")]
+        BackendDispatch::Ceg(b) => b.load_or_init_content_master().await.unwrap(),
     }
 }
 
@@ -87,6 +91,8 @@ async fn row_kind_if_present(engine: &Engine) -> Option<String> {
                 .optional()
                 .unwrap()
         }
+        #[cfg(feature = "ceg")]
+        BackendDispatch::Ceg(_) => panic!("this reads and writes SQLite's own table"),
     }
 }
 

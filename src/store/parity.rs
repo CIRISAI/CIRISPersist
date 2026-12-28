@@ -254,6 +254,7 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("store_planned_chunk_batch", Class::Plumbing),
     ("read_stream_chunk_hashes", Class::Plumbing),
     ("stream_manifests", Class::Plumbing),
+    ("stream_producer", Class::Plumbing),
     ("store_stream_sth", Class::Plumbing),
     // v61 (CIRISPersist#934, S4a) — the operator peer add, the known-hash sighting, the purge record write and the trust revocation.
     ("add_peer_record_planned", Class::Plan),
@@ -1427,6 +1428,7 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("put_statement", Class::Gate),
     // v62.0.0 (T2-fix11) — Plumbing: the put plan's held-before read and the
     // conditional reap of a refused claim's bytes.
+    ("blob_first_seen_ms", Class::Plumbing),
     ("blob_head", Class::Plumbing),
     ("delete_blob_unless_claimed", Class::Plumbing),
     // v55.0.0 (CIRISPersist#989) — the ONE `evict_actor` both blob backends

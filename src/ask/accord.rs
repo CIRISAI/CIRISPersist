@@ -661,7 +661,7 @@ where
         .into_iter()
         .map(|h| h.identity_ref)
         .collect();
-    let mut halts: BTreeMap<String, Option<RowId>> = BTreeMap::new();
+    let mut halts: BTreeMap<String, Vec<RowId>> = BTreeMap::new();
     let mut out = Vec::with_capacity(held.len());
     for (id, kind, at, r) in held {
         let accord_root = r
@@ -677,9 +677,9 @@ where
                         // The instant is unused: a halt's fuse is counted
                         // time, never the wall clock.
                         let h = halt_in_force(dir, root, chrono::DateTime::UNIX_EPOCH).await?;
-                        halts.insert(root.clone(), h.and_then(|h| h.halt_row));
+                        halts.insert(root.clone(), h.map(|h| h.standing).unwrap_or_default());
                     }
-                    halts[root] == Some(id)
+                    halts[root].contains(&id)
                 }
                 None => false,
             }

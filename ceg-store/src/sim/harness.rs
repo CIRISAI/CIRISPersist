@@ -494,6 +494,8 @@ impl Judge {
 struct Try<'a, S: Subject> {
     subject: &'a S,
     judge: &'a Judge,
+    /// The disk is one of [`SimFiles::names_by_file`].
+    by_file: bool,
 }
 
 impl<S: Subject> Try<'_, S> {
@@ -534,6 +536,7 @@ impl<S: Subject> Try<'_, S> {
     /// Open the store on this disk, cut the power in what that does, and look at one disk this leaves.
     fn cut_the_opening(&self, disk: Disk, commits: (usize, usize), rng: &mut Rng, report: &mut Report, place: &str) {
         let files = SimFiles::from_disk(disk, true);
+        let files = if self.by_file { files.names_by_file() } else { files };
         // one that does not open is counted where it was cut first
         let opened = catch_unwind(AssertUnwindSafe(|| self.subject.open(&files).map(drop)));
         let record = files.record();
@@ -679,7 +682,7 @@ fn cut<S: Subject>(
         return Err(Error::Invalid("the work has no such part"));
     }
     let variants = plan.disks.div_ceil(points.len() as u64).max(2);
-    let on = Try { subject, judge: &judge };
+    let on = Try { subject, judge: &judge, by_file: record.by_file };
     // each part is a stretch of the record, so that it is not replayed from the start for each point
     let stretches: Vec<&[u64]> = points.chunks(points.len().div_ceil(64)).collect();
     let mut report = on_all(stretches.len() as u64, |n, report| {
@@ -721,7 +724,7 @@ pub fn faults_then_an_opening<S: Subject>(subject: &S, cuts: u64) -> Result<Repo
 /// the power goes, and it is opened again: as in [`faults_then_an_opening`].
 pub fn deaths_then_an_opening<S: Subject>(subject: &S, cuts: u64) -> Result<Report> {
     let (record, judge) = once(subject, &SimFiles::new)?;
-    let on = Try { subject, judge: &judge };
+    let on = Try { subject, judge: &judge, by_file: record.by_file };
     let mut report = on_all(record.len() as u64 + 1, |point, report| {
         let place = format!("killed after operation {point}");
         let files = record.killed(point as usize);
@@ -748,7 +751,7 @@ fn fail<S: Subject>(subject: &S, cuts: u64, open_first: bool) -> Result<Report> 
         }
         files.heal();
         let judge = Judge::new(&ledger);
-        let on = Try { subject, judge: &judge };
+        let on = Try { subject, judge: &judge, by_file: record.by_file };
         let commits = judge.commits(files.operations());
         if open_first {
             return on.open_then_cut(&files, commits, cuts, part, On { report, place: &place });
@@ -774,7 +777,7 @@ fn fail<S: Subject>(subject: &S, cuts: u64, open_first: bool) -> Result<Report> 
 /// [`Report::served_nothing_wrong`] of this, not [`Report::clean`].
 pub fn flipped_bits<S: Subject>(subject: &S, times: u64, seed: u64) -> Result<Report> {
     let (record, judge) = once(subject, &SimFiles::new)?;
-    let on = Try { subject, judge: &judge };
+    let on = Try { subject, judge: &judge, by_file: record.by_file };
     let mut report = on_all(times, |part, report| {
         let mut rng = Rng(seed ^ Rng(part).next());
         // the end of the work half the time: that is where the most is on the disk

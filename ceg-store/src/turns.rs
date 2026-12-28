@@ -1,4 +1,4 @@
-//! A lock for many readers and one writer, in which nobody is overtaken for long.
+//! A lock for many readers and one writer, in which nobody is kept out for long.
 //!
 //! std's `RwLock` promises nothing about whose turn it is. When a writer waits alone and the last reader
 //! leaves, the lock is free until the writer has woken, and a reader that comes straight back is in again before
@@ -7,8 +7,13 @@
 //! Here whoever has to wait does so one behind the other, at a `Mutex` in front: the first of them has it and
 //! waits at the `RwLock` alone. A writer always goes that way, and says first that it is coming. A reader looks
 //! whether one is, and tries the `RwLock` at once if not: that is one load more than without all this, and
-//! nothing that readers meet at. So a writer lets in the readers that are there already, and of each other one
-//! at most the read it was just beginning.
+//! nothing that readers meet at.
+//!
+//! Once a writer has its turn, each reader gets in before it once at most, with the read it was just beginning.
+//! **Until it has its turn there is no such number:** a `Mutex` keeps no order, so readers that hardly hold the
+//! lock pass it again and again until the writer has woken. That took 19 ms at the longest where it was measured,
+//! with more busy threads than processors. Two ways to close this were tried (branch `ceg-store/d-turns`): both
+//! cost many of the puts on such a machine, and the longest put was no shorter for it.
 //!
 //! What is protected is protected by the `RwLock`, whatever happens here: a count that is seen too late costs
 //! somebody a turn, never more.
@@ -23,31 +28,52 @@ pub(crate) struct Turns<T> {
     /// Held by the one who waits at `lock`.
     turn: Mutex<()>,
     lock: RwLock<T>,
+    #[cfg(test)]
+    count: tests::Count,
 }
 
 impl<T> Turns<T> {
     pub fn new(it: T) -> Self {
-        Turns { coming: AtomicUsize::new(0), turn: Mutex::new(()), lock: RwLock::new(it) }
+        Turns {
+            coming: AtomicUsize::new(0),
+            turn: Mutex::new(()),
+            lock: RwLock::new(it),
+            #[cfg(test)]
+            count: Default::default(),
+        }
     }
 
     /// To read. A writer that panicked is none of a reader's business: the store has stopped then.
     pub fn read(&self) -> RwLockReadGuard<'_, T> {
         if self.coming.load(Ordering::Relaxed) == 0 {
             match self.lock.try_read() {
-                Ok(it) => return it,
+                Ok(it) => {
+                    #[cfg(test)]
+                    self.count.read();
+                    return it;
+                }
                 Err(TryLockError::Poisoned(e)) => return e.into_inner(),
                 Err(TryLockError::WouldBlock) => {}
             }
         }
         let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
-        self.lock.read().unwrap_or_else(PoisonError::into_inner)
+        let it = self.lock.read().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(test)]
+        self.count.read();
+        it
     }
 
     /// To change. An error: another writer panicked.
     pub fn write(&self) -> LockResult<RwLockWriteGuard<'_, T>> {
         self.coming.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        let comes = self.count.reads();
         let turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(test)]
+        let its_turn = self.count.reads();
         let it = self.lock.write();
+        #[cfg(test)]
+        self.count.wrote(comes, its_turn);
         self.coming.fetch_sub(1, Ordering::Relaxed);
         drop(turn);
         it
@@ -61,6 +87,77 @@ mod tests {
         sync::{atomic::AtomicBool, mpsc},
         time::{Duration, Instant},
     };
+
+    /// How many reads have begun, and how many of them a writer had to let go before it at most: from when it came
+    /// until its turn, and from then until it had the lock.
+    #[derive(Default)]
+    pub(super) struct Count {
+        reads: AtomicUsize,
+        before_its_turn: AtomicUsize,
+        in_its_turn: AtomicUsize,
+    }
+
+    impl Count {
+        pub fn read(&self) {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+        }
+        pub fn reads(&self) -> usize {
+            self.reads.load(Ordering::SeqCst)
+        }
+        pub fn wrote(&self, comes: usize, its_turn: usize) {
+            self.before_its_turn.fetch_max(its_turn - comes, Ordering::SeqCst);
+            self.in_its_turn.fetch_max(self.reads() - its_turn, Ordering::SeqCst);
+        }
+    }
+
+    /// The most reads a writer has to let go first while `readers` come back at once, by how long each has the
+    /// lock.
+    fn passed(readers: usize, has_it: Duration) -> (usize, usize) {
+        let (lock, done) = (Turns::new(()), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            for _ in 0..readers {
+                s.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        let (_it, t) = (lock.read(), Instant::now());
+                        while t.elapsed() < has_it {
+                            std::hint::spin_loop();
+                        }
+                    }
+                });
+            }
+            let begun = Instant::now();
+            while begun.elapsed() < Duration::from_millis(400) {
+                std::thread::sleep(Duration::from_micros(200));
+                drop(lock.write());
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        (lock.count.before_its_turn.into_inner(), lock.count.in_its_turn.into_inner())
+    }
+
+    /// Of each reader a writer whose turn it is lets one read in at most: one that had looked before it came.
+    #[test]
+    fn in_its_turn_a_writer_lets_each_reader_in_once() {
+        for readers in [1, 3] {
+            for us in [0, 20, 250] {
+                let (before, during) = passed(readers, Duration::from_micros(us));
+                println!("{readers} readers for {us} us: {before} reads before its turn, {during} in its turn");
+                assert!(during <= readers, "{during} of {readers}");
+            }
+        }
+    }
+
+    /// And until it has its turn: the read each has begun, and the one with which each may be ahead of it.
+    #[test]
+    #[ignore = "a Mutex does not keep an order: readers that hardly hold the lock pass a writer that waits for its turn"]
+    fn before_its_turn_a_writer_lets_each_reader_in_twice() {
+        for readers in [1, 3] {
+            for us in [0, 20, 250] {
+                let (before, _) = passed(readers, Duration::from_micros(us));
+                assert!(before <= 2 * readers, "{before} reads of {readers} readers for {us} us went first");
+            }
+        }
+    }
 
     const SOON: Duration = Duration::from_secs(20);
 
