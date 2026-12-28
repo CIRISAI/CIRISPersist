@@ -1,12 +1,15 @@
 //! Files, or parts of them, that are gone: whoever opens the log is told, whatever the index knows.
 mod log_common;
 use ceg_store::{
-    log::{Change, Damage},
+    files::{Durability, Files},
+    index::MemoryIndex,
+    log::{Change, Damage, Settings},
     sim::{Rng as SimRng, SimFiles},
     types::Put,
     Error,
 };
 use log_common::*;
+use std::sync::Arc;
 
 fn plain(i: u8, len: usize) -> Vec<u8> {
     [vec![0; 11], text(&mut Rng(i.into()), len)].concat()
@@ -99,12 +102,27 @@ fn the_index_knows_more_than_the_log_has() {
 #[test]
 fn one_of_the_two_logs_is_gone() {
     let (files, s) = full();
+    let m = s.1.clone();
     drop(s);
     for gone in ["log-", "own-"] {
         let mut image = files.image();
         image.retain(|n, _| !n.starts_with(gone));
-        let (_, damage) = told(image, Model::default(), gone);
-        assert!(damage.iter().any(|d| d.file == format!("{gone}00000001")), "{damage:?}");
+        // the facts begin where `own-first` says
+        let name = |file: &str| file.starts_with(gone) && file != "own-first";
+        for index in [m.clone(), Model::default()] {
+            let files = Mem::from(image.clone());
+            for _ in 0..2 {
+                let r = open(&files, SETTINGS, index.clone()).map(drop);
+                assert!(matches!(&r, Err(Error::Damaged { file, .. }) if name(file)), "{gone}: {r:?}");
+            }
+            // the caller's word: it is begun anew, and that is told
+            let word = Settings { begin_lost_anew: true, ..SETTINGS };
+            let ((_, now), damage) = open(&files, word, index).unwrap();
+            assert!(damage.iter().any(|d| name(&d.file)), "{damage:?}");
+            assert_eq!((now.rows.is_empty(), now.facts.is_empty()), (gone == "log-", gone == "own-"));
+            // and said once it is enough
+            open(&files, SETTINGS, now).unwrap();
+        }
     }
     // but where there was nothing yet, nothing is lost
     let files = SimFiles::new();
@@ -244,4 +262,121 @@ fn a_new_segment_cut_short() {
             }
         }
     }
+}
+
+/// A store that has rows and never had a fact, or the other way round: the one of the two that is lost is told of.
+#[test]
+fn a_log_with_nothing_in_it_is_lost() {
+    for (row, gone) in
+        [(true, "own-00000001"), (true, "log-00000001"), (false, "log-00000001"), (false, "own-00000001")]
+    {
+        let files = Mem::default();
+        let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+        if row {
+            put(&mut s, 1, 1);
+        } else {
+            let c = [Change { space: 1, key: b"a", value: Some(b"b") }];
+            let c = s.0.change(&c, &|_, _| Ok(None)).unwrap();
+            s.1.add(&c);
+        }
+        let m = s.1.clone();
+        drop(s);
+        let mut image = files.image();
+        image.remove(gone);
+        for index in [m, Model::default()] {
+            let r = open(&Mem::from(image.clone()), SETTINGS, index).map(drop);
+            assert!(matches!(&r, Err(Error::Damaged { file, .. }) if file == gone), "{row} {gone}: {r:?}");
+        }
+    }
+}
+
+/// Files that promise nothing of their syncs.
+#[derive(Clone)]
+struct Loose(Mem);
+
+impl Files for Loose {
+    type File = <Mem as Files>::File;
+    fn open(&self, name: &str, create: bool) -> ceg_store::Result<Option<Self::File>> {
+        self.0.open(name, create)
+    }
+    fn delete(&self, name: &str) -> ceg_store::Result<()> {
+        self.0.delete(name)
+    }
+    fn free_space(&self) -> ceg_store::Result<Option<u64>> {
+        Ok(None)
+    }
+    fn durability(&self) -> Durability {
+        Durability::BestEffort
+    }
+}
+
+/// The store says the same, and passes the caller's word on. Where syncs are not kept the index is deleted before
+/// it is asked, but what the store wrote at its close still says that there was a log.
+#[test]
+fn the_store_refuses_too() {
+    let open_store = |files: &Loose, word: bool| {
+        let log = Settings { begin_lost_anew: word, ..SETTINGS };
+        let settings = ceg_store::store::Settings { log, ..Default::default() };
+        ceg_store::store::Store::open(Arc::new(files.clone()), || Ok(MemoryIndex::new()), TestRule, settings)
+    };
+    let files = Loose(Mem::default());
+    let (s, _) = open_store(&files, false).unwrap();
+    // the index that is used is in memory: this stands for its file
+    files.open("index", true).unwrap();
+    let bytes = plain(1, 100);
+    s.put(&[Put { statement: [1; 32], row: [1; 32], first_held: 1, bytes: &bytes }]).unwrap();
+    s.close().unwrap();
+    for gone in [&["log-00000001"][..], &["own-00000001"], &["log-00000001", "own-00000001"]] {
+        let mut image = files.0.image();
+        gone.iter().for_each(|n| _ = image.remove(*n));
+        let files = Loose(Mem::from(image));
+        for _ in 0..3 {
+            let r = open_store(&files, false).map(drop);
+            assert!(matches!(&r, Err(Error::Damaged { file, .. }) if file == gone[0]), "{gone:?}: {r:?}");
+        }
+        let (s, opening) = open_store(&files, true).unwrap();
+        for name in gone {
+            assert!(opening.damage.iter().any(|d| d.file == *name), "{gone:?}: {:?}", opening.damage);
+        }
+        s.close().unwrap();
+        open_store(&files, false).unwrap();
+    }
+}
+
+/// Both logs and the index are gone. Where one of the two small files is left there was a store; else it is a new one.
+#[test]
+fn a_small_file_says_that_there_was_a_store() {
+    let (files, mut s) = full();
+    let c = s.0.tidy(1, s.1.covers.0).unwrap().unwrap();
+    s.1.add(&c);
+    drop(s);
+    for left in ["own-first", "tidying", ""] {
+        let mut image = files.image();
+        image.retain(|n, _| n == left);
+        assert_eq!(image.len(), usize::from(!left.is_empty()), "{left}");
+        let r = open(&Mem::from(image), SETTINGS, Model::default()).map(|s| s.1);
+        match left {
+            "" => assert_eq!(r.unwrap(), []),
+            _ => assert!(matches!(&r, Err(Error::Damaged { file, .. }) if file == "log-00000001"), "{left}: {r:?}"),
+        }
+    }
+}
+
+/// Where syncs are not kept, a cut in the first open of all may leave only its second file. Nothing was ever in that
+/// one, so the store opens and tells; where syncs are kept this is no cut.
+#[test]
+fn only_the_second_file_of_a_first_open() {
+    let files = Mem::default();
+    drop(open(&files, SETTINGS, Model::default()).unwrap());
+    let mut image = files.image();
+    image.remove("log-00000001").unwrap();
+    let r = open(&Mem::from(image.clone()), SETTINGS, Model::default()).map(drop);
+    assert!(matches!(&r, Err(Error::Damaged { file, .. }) if file == "log-00000001"), "{r:?}");
+    let files = Loose(Mem::from(image));
+    let ((mut s, mut m), damage) = open(&files, SETTINGS, Model::default()).unwrap();
+    assert!(damage.iter().any(|d| d.file == "log-00000001"), "{damage:?}");
+    let bytes = plain(1, 100);
+    m.add(&s.put(&[Put { statement: [1; 32], row: [1; 32], first_held: 1, bytes: &bytes }], &TestRule).unwrap());
+    drop(s);
+    assert_eq!(open(&files, SETTINGS, Model::default()).unwrap().1, []);
 }

@@ -3,7 +3,7 @@
 mod log_common;
 use ceg_store::{
     files::{Durability, Files},
-    log::{Damage, Log, LOOSE, PIECES},
+    log::{Damage, Log, Settings, LOOSE, PIECES},
     types::Id,
     Error,
 };
@@ -45,15 +45,30 @@ struct Shown {
     index: Model,
 }
 
-fn look(files: &Disk1, mut m: Model) -> Result<Shown, Error> {
-    let (mut log, found) = Log::open(Arc::new(files.clone()), SETTINGS, m.covers)?;
+fn look(files: &Disk1, m: Model) -> Result<Shown, Error> {
+    look_as(files, m, SETTINGS)
+}
+
+fn look_as(files: &Disk1, mut m: Model, settings: Settings) -> Result<Shown, Error> {
+    let (mut log, found) = Log::open(Arc::new(files.clone()), settings, m.covers)?;
     if !found.index_fits {
         m = Model::default();
     }
-    let mut damage = log.walk(m.covers, &TestRule, &mut |c| {
+    let walked = log.walk(m.covers, &TestRule, &mut |c| {
         m.add(&c);
         Ok(())
-    })?;
+    });
+    let mut damage = match walked {
+        // as the store does it: an index that cannot be brought up to date is made again
+        Err(_) if m.covers != Default::default() => {
+            m = Model::default();
+            log.walk(m.covers, &TestRule, &mut |c| {
+                m.add(&c);
+                Ok(())
+            })?
+        }
+        walked => walked?,
+    };
     let loose: Vec<Vec<u8>> = m.facts.keys().filter(|k| k.0 == LOOSE).map(|k| k.1.clone()).collect();
     let some = !loose.is_empty();
     for key in loose {
@@ -107,10 +122,50 @@ fn is_told_once(d: &Damage, before: &Image, bare: &Option<Shown>, now: &Image, t
 fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Option<bool> {
     let bare = look(&Disk1(Mem::from(image.clone()), durability), Model::default()).ok();
     let files = Disk1(Mem::from(image.clone()), durability);
-    // one that does not open does not open the second time either, and is not changed into another one
-    let Ok(first) = look(&files, index.clone()) else {
-        assert!(look(&files, index.clone()).is_err(), "{what}: it opens the second time");
-        return None;
+    let why = |s: Result<Shown, Error>| s.err().map(|e| format!("{e:?}"));
+    // with an index or with none, both open or both refuse, but where nothing but the index is left
+    let left = image.iter().any(|(n, f)| {
+        let log = n.starts_with("log-") || n.starts_with("own-0");
+        !n.starts_with("bytes") && f.len() > if log { 1024 } else { 0 }
+    });
+    let bare_why = bare.is_none().then(|| why(look(&Disk1(Mem::from(image.clone()), durability), Model::default())));
+    // a new log's salt is another one: what cannot be read stays so
+    let word = Settings { begin_lost_anew: true, salt: Some(0x77), ..SETTINGS };
+    let mut refused = false;
+    let first = match look(&files, index.clone()) {
+        Ok(first) => {
+            assert!(bare.is_some(), "{what}: with the index it opens, with none {bare_why:?}");
+            first
+        }
+        Err(e) => {
+            // a refusal says the same each time, until somebody says to go on
+            let e = Some(format!("{e:?}"));
+            assert_eq!(why(look(&files, index.clone())), e, "{what}: another answer the second time");
+            if left || std::env::var("STRICT").is_ok() {
+                assert_eq!(
+                    bare_why,
+                    Some(e.clone()),
+                    "{what}: with none ({bare_why:?}) another answer than with the index ({e:?})"
+                );
+            }
+            refused = true;
+            let first = look_as(&files, index.clone(), word);
+            let first = match first {
+                Ok(first) => first,
+                // the last segment has no header, and the one before it, which knows the next number, is gone: the
+                // log is not lost whole, and no word helps
+                Err(Error::Damaged { file, .. }) => {
+                    let next = file[4..].parse::<u32>().map(|n| format!("{}{:08}", &file[..4], n + 1));
+                    let there = |n: &str| image.get(n).is_some_and(|f| f.len() > 1024);
+                    let c = !there(&file) && next.is_ok_and(|n| there(&n));
+                    assert!(c, "{what}: does not open with the word: {file}");
+                    return None;
+                }
+                Err(e) => panic!("{what}: does not open with the word: {e}"),
+            };
+            assert!(!first.damage.is_empty(), "{what}: begun anew and not told of: {e:?}");
+            first
+        }
     };
     let now = files.0.image();
     let whole = |s: &Shown| -> BTreeMap<String, Is> {
@@ -157,7 +212,7 @@ fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Op
             assert!(missing.is_empty(), "{what}: told the first time only: {missing:?}; now {:?}", second.damage);
         }
     }
-    Some(!first.damage.is_empty())
+    (!refused).then_some(!first.damage.is_empty())
 }
 
 /// Something that can happen to a file from outside, or on a disk that keeps no syncs.

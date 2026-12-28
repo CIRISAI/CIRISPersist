@@ -402,7 +402,8 @@ pub fn content<F: Files>((log, m): &Store<F>) -> Result<Content> {
     Ok(c)
 }
 
-pub const SETTINGS: Settings = Settings { statements: 6 << 10, facts: 4 << 10, salt: Some(0x5a17) };
+pub const SETTINGS: Settings =
+    Settings { statements: 6 << 10, facts: 4 << 10, salt: Some(0x5a17), begin_lost_anew: false };
 
 /// Open as the store will: with the index as it was, then what it misses.
 pub fn open<F: Files + Clone>(files: &F, settings: Settings, mut m: Model) -> Result<(Store<F>, Vec<Damage>)> {

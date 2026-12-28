@@ -228,6 +228,46 @@ mod tests {
     use super::*;
     use crate::{log::Change, sim::SimFiles};
 
+    /// The first open of all is killed after each step, the next process confirms a fact, and the power goes. The
+    /// fact is there, so the file it is in had a safe name.
+    #[test]
+    fn a_first_open_that_was_killed() {
+        let files = SimFiles::new();
+        let open = |f: &SimFiles, m| {
+            let (log, _) = crate::log::Log::open(Arc::new(f.clone()), Default::default(), Default::default())?;
+            let mut at = m;
+            log.walk(Default::default(), &NoRule, &mut |c| {
+                at =
+                    c.facts.iter().fold(at, |at, f| if let crate::index::Fact::Put(.., p) = f { Some(*p) } else { at });
+                Ok(())
+            })?;
+            Ok::<_, Error>((log, at))
+        };
+        open(&files, None).unwrap();
+        let steps = files.record();
+        for after in 0..=steps.len() {
+            let files = steps.killed(after);
+            let (mut log, _) = open(&files, None).unwrap();
+            log.change(&[Change { space: 1, key: b"a", value: Some(b"b") }], &|_, _| Ok(None)).unwrap();
+            let record = files.record();
+            for variant in 0..8 {
+                let disk = record.disk(record.len(), variant, &mut crate::sim::Rng(variant));
+                let (log, at) = open(&SimFiles::from_disk(disk, false), None).unwrap();
+                assert_eq!(log.fact(at.unwrap(), 1, b"a").unwrap(), b"b", "after {after}, disk {variant}");
+            }
+        }
+    }
+
+    struct NoRule;
+    impl crate::types::Rule for NoRule {
+        fn version(&self) -> u64 {
+            1
+        }
+        fn read(&self, _: &[u8]) -> crate::types::Reading {
+            Default::default()
+        }
+    }
+
     /// A reader found a fact overwritten, and before it says so the fact's segment is given up.
     #[test]
     fn a_segment_that_was_given_up_stays_closed() {

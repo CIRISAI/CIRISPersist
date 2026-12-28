@@ -12,7 +12,7 @@ use index_common::{env, everything, id, key, same, Rng, FAMILIES};
 use std::{collections::BTreeMap, sync::Arc};
 
 const IDS: u64 = 24;
-const SETTINGS: Settings = Settings { statements: 6 << 10, facts: 4 << 10, salt: Some(7) };
+const SETTINGS: Settings = Settings { statements: 6 << 10, facts: 4 << 10, salt: Some(7), begin_lost_anew: false };
 
 /// A statement is: how many names, the names; how many keys, the keys; room; family; then text.
 struct ByBytes;

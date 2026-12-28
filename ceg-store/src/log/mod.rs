@@ -70,8 +70,10 @@
 //!   what follows the last whole commit was never confirmed, and is cut off.
 //! - **An open is the same the second time.** Two things would be lost to the next open, so the log itself is made
 //!   to say them. A last segment with more than a header, and without a sound one, is damaged and not half begun:
-//!   it stays as it is, and the log goes on in a new one. And if the last commit is damaged and only the index
-//!   says that it was confirmed, an empty commit goes behind it.
+//!   it stays as it is, and the log goes on in a new one.
+//!   Before the first commit of facts goes an empty one of statements, if that log has
+//!   none: so a header alone and no log of facts is a first open that was cut short. And if the last commit is
+//!   damaged and only the index says that it was confirmed, an empty commit goes behind it.
 //! - **What a commit asks for beside itself is done before the next commit**: overwriting an erased body
 //!   or a replaced value, removing a file. So at open it is enough to do it again for the last commit, and
 //!   only if the index has not seen that one, as it is told after all is done.
@@ -114,10 +116,15 @@
 //! # What is told of when it is gone
 //!
 //! A segment that lost its end: the next one says how long it was, or it does itself once it was tidied. A
-//! segment that is gone between others. The end of the log, if the index has seen more. One of the two logs, if
-//! the other is there. `own-first`, which is found again. **Not told of**, for nothing says that it was there:
+//! segment that is gone between others. The end of the log, if the index has seen more. `own-first`, which is
+//! found again. **Not told of**, for nothing says that it was there:
 //! whole commits at the end of the log when the index is gone too, and both logs with all else. The file of a
 //! piece that is gone is told of by whoever reads the piece.
+//!
+//! One of the two logs lost whole is more than that: the open refuses, until the caller says to go on without it
+//! ([`Settings::begin_lost_anew`]). That it was there is known from the index, from the other log, and from
+//! `own-first` and `tidying`, so the answer is the same without the index, but where both logs are gone and these
+//! two files with them. Files cannot be listed, so pieces that are there say nothing.
 //!
 //! # What erasing leaves
 //!
@@ -135,12 +142,12 @@ mod tidy;
 mod walk;
 
 use crate::{
-    files::Files,
+    files::{Durability, File, Files},
     index::{Commit, Fact},
     types::{At, Entry, Id, Number, Position, Put, Rule, Space},
     Error, Result,
 };
-use chain::{Chain, Found, Kind, New, Was};
+use chain::{Chain, Found, Kind, New, Place};
 pub use pieces::PieceWriter;
 pub use reader::Reader;
 use record::{Body, Head, Target, What};
@@ -157,6 +164,9 @@ pub const PIECES: Space = u16::MAX;
 /// open the store gives each key of this space to [`Log::remove_piece`].
 pub const LOOSE: Space = u16::MAX - 1;
 
+/// The end of a log in which nothing is yet.
+const EMPTY: Position = Position { segment: 1, offset: chain::HEADER };
+
 /// Where a fact is now, by the index: `|space, key| index.fact(space, key)`.
 pub type Current<'a> = &'a dyn Fn(Space, &[u8]) -> Result<Option<At>>;
 
@@ -169,11 +179,25 @@ pub struct Settings {
     pub facts: u32,
     /// What a new log's checksums are salted with; `None` draws it. For tests that must repeat.
     pub salt: Option<u64>,
+    /// Go on without a log that is lost. False, as it is if nobody says anything: an open refuses with
+    /// [`Error::Damaged`], which names the log, where one of the two logs is lost whole (no file is left of it, or
+    /// nothing in its files can be read) and the index or anything else that is left says that it was there.
+    ///
+    /// True: the lost log is begun anew, and the walk tells what is lost. That is the caller's to say, for
+    ///
+    /// - with the statements (`log-...`) every erasure is forgotten: a statement of an erased row that somebody
+    ///   sends again is taken as a new one. And numbers begin at 1 again;
+    /// - with the facts (`own-...`) whatever was kept there reads as if it never was, and no piece is known.
+    ///
+    /// Files that are there and cannot be read stay. No erasure reaches what may be in them.
+    ///
+    /// With both logs and the index gone, and nothing else left, this is a new store, whatever is said here.
+    pub begin_lost_anew: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { statements: 64 << 20, facts: 4 << 20, salt: None }
+        Settings { statements: 64 << 20, facts: 4 << 20, salt: None, begin_lost_anew: false }
     }
 }
 
@@ -263,21 +287,34 @@ impl<F: Files> Log<F> {
     pub fn open(files: Arc<F>, settings: Settings, covers: (Position, Position)) -> Result<(Self, Opening)> {
         let salt = settings.salt.unwrap_or_else(draw_salt);
         let mut last = tidy::read_last(&*files, covers.0.segment)?;
-        let (statements, a) =
-            Chain::open(files.clone(), Kind::Statements, settings.statements, salt, covers.0, last.copy, Was::New)?;
-        // Both logs are begun before anything is written to either, the statements' first. So where a statement is
-        // there was a log of facts, and where a log of facts is there was one of statements.
-        let was = match (a.begun, statements.end() == Position { segment: 1, offset: chain::HEADER }) {
-            (true, _) => Was::New,
-            (_, true) => Was::Maybe,
-            _ => Was::There,
-        };
-        let (own, b) =
-            Chain::open(files.clone(), Kind::Own, settings.facts, salt.rotate_left(32), covers.1, None, was)?;
-        last.damage.extend(a.lost.into_iter().chain(b.lost));
-        if a.begun && !b.begun {
-            last.damage.push(Damage::of("log-00000001".into(), 0, 0));
+        // All that says whether something is lost is asked before anything is written.
+        let mut noted = false;
+        for note in [chain::FIRST, tidy::NOTE] {
+            noted |= files.open(note, false)?.map_or(Ok(0), |f| f.size())? > 0;
         }
+        let a = Place::find(&*files, Kind::Statements, covers.0.segment, last.copy, false)?;
+        // Both logs are begun before anything is written to either, the statements' first, and that one has a commit
+        // before the first of the facts. So with its header alone and no other log, nothing was ever in that one.
+        let new = !noted && !a.has_some();
+        let b = Place::find(&*files, Kind::Own, covers.1.segment, None, new)?;
+        let new = new && covers.0.max(covers.1) <= EMPTY;
+        // where syncs are not kept, the two files of the first open may arrive in any order
+        let any_order = !b.has_some() && files.durability() == Durability::BestEffort;
+        let lost_a = a.salt.is_none() && !(new && !a.is_there() && (!b.is_there() || any_order));
+        let lost_b = b.salt.is_none() && !(new && !b.is_there());
+        for (lost, place) in [(lost_a, &a), (lost_b, &b)] {
+            if lost && !settings.begin_lost_anew {
+                return Err(place.lost());
+            }
+            if place.salt.is_none() && !place.is_there() && (lost || b.is_there()) {
+                if let Error::Damaged { file, at } = place.lost() {
+                    last.damage.push(Damage::of(file, at, 0));
+                }
+            }
+        }
+        let (statements, a) = Chain::open(files.clone(), &a, settings.statements, salt, covers.0, last.copy)?;
+        let (own, b) = Chain::open(files.clone(), &b, settings.facts, salt.rotate_left(32), covers.1, None)?;
+        last.damage.extend(a.lost.into_iter().chain(b.lost));
         let reader = Reader {
             files: files.clone(),
             statements: statements.shared.clone(),
@@ -499,8 +536,16 @@ impl<F: Files> Log<F> {
             });
         }
         chain::commit_len(&new)?;
-        let at = match self.own.append(&new) {
-            Err(Error::Full) if room_can_be_made && self.own.intact => return Err(Error::Full),
+        // so that a log of facts that is lost is known to be lost: see `Log::open`
+        let first = match self.statements.end() {
+            EMPTY => self.statements.append(&[]),
+            _ => Ok(vec![]),
+        };
+        let begun = first.is_ok();
+        let at = match first.and_then(|_| self.own.append(&new)) {
+            Err(Error::Full) if room_can_be_made && if begun { self.own.intact } else { self.statements.intact } => {
+                return Err(Error::Full)
+            }
             at => at.and_then(|at| self.wipe_facts(&old).map(|()| at)),
         };
         let at = self.or_stop(at)?;
