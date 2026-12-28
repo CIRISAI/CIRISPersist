@@ -6,7 +6,7 @@ use super::{
     shared::{find, name, Ends, Segment, Shared},
 };
 use crate::{
-    files::{File, Files},
+    files::{Durability, File, Files},
     log::Damage,
     types::{At, Number, Position},
     Error, Result,
@@ -19,6 +19,7 @@ const COPY: usize = 512;
 const HEADER_LEN: usize = 48;
 const HEADER_MAGIC: [u8; 8] = *b"cegstor1";
 const FIRST_MAGIC: [u8; 8] = *b"cegfirst";
+const NEWEST_MAGIC: [u8; 8] = *b"cegnewst";
 /// No commit is larger, and no segment much larger than two of these: an offset always fits 32 bits.
 pub(super) const MAX_COMMIT: u32 = 1 << 30;
 /// A missing segment is stepped over if one of so many after it is there.
@@ -35,10 +36,16 @@ pub(super) enum Kind {
 pub(super) struct Place {
     kind: Kind,
     first: u32,
-    /// Less than `first`: there is no segment.
-    last: u32,
-    /// How long the last one is.
+    /// The newest one, by what is there or by what is noted. Less than `first`: nothing says that there was one.
+    pub last: u32,
+    /// How long that one is.
     size: u32,
+    /// Whether any segment is there.
+    pub is_there: bool,
+    /// Which one is the newest, by the note.
+    pub newest: Option<u32>,
+    /// Both copies of the note say so.
+    both: bool,
     /// `None`: no segment has a sound header.
     pub salt: Option<u64>,
     /// Which segments are the first ones was not known and has to be written again.
@@ -48,12 +55,14 @@ pub(super) struct Place {
 impl Place {
     /// The place where a chain is, of which the index has seen `hint`. `new`: nothing else says that there was one.
     pub fn find<F: Files>(files: &F, kind: Kind, hint: u32, copy: Option<(u32, u32)>, new: bool) -> Result<Place> {
+        let (newest, both) = read_newest(files, kind)?;
         let (first, mend) = match kind {
-            Kind::Own => read_first(files, hint, new)?,
+            Kind::Own => read_first(files, hint, newest, new && !is_said(files, newest))?,
             Kind::Statements => (1, false),
         };
         let there = |n: u32| Ok::<_, Error>(find(files, kind, n, copy)?.is_some());
         let mut last = if hint >= first && there(hint)? { hint } else { first - 1 };
+        last = last.max(newest.unwrap_or(0));
         'up: loop {
             for n in last.saturating_add(1)..=last.saturating_add(GAP) {
                 if there(n)? {
@@ -63,12 +72,14 @@ impl Place {
             }
             break;
         }
-        let mut p = Place { kind, first, last, size: 0, salt: None, mend };
-        if p.is_there() {
-            p.size = find(files, kind, last, copy)?.map_or(0, |s| s.size);
-        }
+        let mut p = Place { kind, first, last, size: 0, is_there: false, newest, both, salt: None, mend };
         for n in (first..=last).rev() {
-            p.salt = find(files, kind, n, copy)?.and_then(|s| s.header).map(|h| h.salt);
+            let Some(s) = find(files, kind, n, copy)? else { continue };
+            p.is_there = true;
+            if n == last {
+                p.size = s.size;
+            }
+            p.salt = s.header.map(|h| h.salt);
             if p.salt.is_some() {
                 break;
             }
@@ -76,13 +87,14 @@ impl Place {
         Ok(p)
     }
 
-    pub fn is_there(&self) -> bool {
-        self.last >= self.first
-    }
-
     /// Whether anything was ever written behind the first header of all.
     pub fn has_some(&self) -> bool {
-        self.is_there() && (self.last > 1 || self.size > HEADER)
+        self.last > 1 || self.size > HEADER
+    }
+
+    /// Nothing is there: it is begun at its beginning.
+    pub fn is_new(&mut self) {
+        self.last = self.first - 1;
     }
 
     /// Without a sound header the salt is not known, and no checksum can be tested. Both chains are begun with one
@@ -107,7 +119,7 @@ impl Place {
 
     /// What to say of a chain of which nothing can be read.
     pub fn lost(&self) -> Error {
-        Error::Damaged { file: name(self.kind, self.last.max(self.first), 0), at: 0 }
+        Error::Damaged { file: name(self.kind, if self.is_there { self.last } else { self.first }, 0), at: 0 }
     }
 }
 
@@ -201,7 +213,7 @@ pub(super) struct Opened {
     /// Where the index may go on: false if there is no such place.
     pub covers_ok: bool,
     /// What is gone, as far as the index or the other files say.
-    pub lost: Option<Damage>,
+    pub lost: Vec<Damage>,
     /// Bytes after the last whole commit, now cut off.
     pub cut: u64,
     /// What was cut off may have been the confirmed record of an erasure, with one place damaged.
@@ -276,10 +288,14 @@ impl<F: Files> Chain<F> {
         copy: Option<(u32, u32)>,
     ) -> Result<(Self, Opened)> {
         let Place { kind, first, last, .. } = *place;
-        let mut lost = None;
+        let mut lost = vec![];
         if place.mend {
-            write_first(&*files, first - 1, first)?;
-            lost = Some(Damage::of(FIRST.into(), 0, 0));
+            write_two(&*files, FIRST, FIRST_MAGIC, first - 1, first)?;
+            lost.push(Damage::of(FIRST.into(), 0, 0));
+        }
+        if place.newest.is_none() && place.has_some() {
+            // it is written again below
+            lost.push(Damage::of(newest(kind).into(), 0, 0));
         }
         let covers_nothing = covers == Position::default();
         let shared = Shared::new(files, kind, place.salt.unwrap_or(salt), Ends { first, last, len: HEADER }, copy);
@@ -296,13 +312,23 @@ impl<F: Files> Chain<F> {
             };
             return Ok((c, opened));
         }
-        let s = c.segment(last)?;
         let covers_ok = covers_nothing || c.is_place(covers)?;
+        let s = match c.segment(last) {
+            // It is noted that there was one, and it is lost. The log goes on behind it, and the walk tells of it.
+            Err(Error::Damaged { .. }) => {
+                let n = last.checked_add(1).ok_or(Error::Full)?;
+                c.next = c.next_after(n)?;
+                c.begin(n, 0)?;
+                let (cut_erasure, cut_tidying) = (false, false);
+                return Ok((c, Opened { covers_ok, lost, cut: 0, cut_erasure, cut_tidying, last: vec![] }));
+            }
+            s => s?,
+        };
         if covers.segment > last {
-            lost = lost.or(Some(Damage::of(name(kind, covers.segment, 0), 0, 0)));
+            lost.push(Damage::of(name(kind, covers.segment, 0), 0, 0));
         } else if covers.segment == last && covers.offset > s.size {
             let (file, at, len) = (s.name.clone(), s.size.into(), (covers.offset - s.size).into());
-            lost = lost.or(Some(Damage::of(file, at, len)));
+            lost.push(Damage::of(file, at, len));
         }
 
         // where to read from, and what is confirmed whatever is read there
@@ -354,6 +380,11 @@ impl<F: Files> Chain<F> {
         }
         if cut > 0 || again.is_some() {
             s.file.sync()?;
+        }
+        // A cut may have come before the note was written, or a process was killed while it was. The second copy is
+        // written once the first is safe, so where both say it one is.
+        if place.newest != Some(last) || !place.both {
+            c.note(last)?;
         }
         // A segment may have been begun for the second commit of a tidying: then the last one is in the
         // segment before.
@@ -515,9 +546,14 @@ impl<F: Files> Chain<F> {
         file.sync()?;
         // it may have been looked at before it was one
         self.close(n);
+        self.note(n)?;
         (self.last, self.len) = (n, HEADER);
         self.publish();
         Ok(())
+    }
+
+    fn note(&self, newest_one: u32) -> Result<()> {
+        write_two(&*self.files, newest(self.kind), NEWEST_MAGIC, self.kind as u32, newest_one)
     }
 
     /// Write one commit and sync it. Where its records are.
@@ -541,6 +577,8 @@ impl<F: Files> Chain<F> {
     /// Take back a write that did not fit: a commit's, or the header of the segment it was to be in.
     fn back(&self) -> Result<()> {
         if let Some(next) = self.last.checked_add(1) {
+            // first, or it would be missed
+            self.note(self.last)?;
             remove(&*self.files, &name(self.kind, next, 0))?;
         }
         let s = self.segment(self.last)?;
@@ -666,7 +704,7 @@ impl<F: Files> Chain<F> {
     /// Delete every segment before `first`. Nothing in them is needed any more, and the index has all of
     /// what took their place.
     pub fn drop_before(&mut self, first: u32) -> Result<()> {
-        write_first(&*self.files, self.first, first)?;
+        write_two(&*self.files, FIRST, FIRST_MAGIC, self.first, first)?;
         self.set_first(first);
         for n in self.first..first {
             remove(&*self.files, &name(self.kind, n, 0))?;
@@ -679,41 +717,71 @@ impl<F: Files> Chain<F> {
 /// Which segment of the own facts is the first one. Once it is there, there was more than one.
 pub(super) const FIRST: &str = "own-first";
 
-fn write_first<F: Files>(files: &F, lowest: u32, first: u32) -> Result<()> {
-    let mut b = FIRST_MAGIC.to_vec();
-    b.extend(lowest.to_le_bytes());
-    b.extend(first.to_le_bytes());
-    b.extend(crc32fast::hash(&b).to_le_bytes());
-    let f = make(files, FIRST)?;
+/// The number of the newest segment, noted outside the segments: how far the log goes, whatever is lost of it. A
+/// file of its own for each log, so that one hurt costs one of them, and none of what the other notes say.
+///
+/// It is written after the header of that segment is safe and before anything is written behind it.
+fn newest(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Statements => "newest-log",
+        Kind::Own => "newest-own",
+    }
+}
+
+/// Whether this says that there was such a log. The note follows a synced header, but where syncs are not kept the
+/// note of a first open may arrive alone.
+pub(super) fn is_said<F: Files>(files: &F, newest: Option<u32>) -> bool {
+    newest.unwrap_or(0) > u32::from(files.durability() == Durability::BestEffort)
+}
+
+/// What is noted there, if there is a sound copy of it, and whether both copies say it.
+pub(super) fn read_newest<F: Files>(files: &F, kind: Kind) -> Result<(Option<u32>, bool)> {
+    let f = files.open(newest(kind), false)?;
+    let (found, both) = read_two(f.as_ref(), NEWEST_MAGIC, &|a, n| a == kind as u32 && n > 0)?;
+    Ok((found.map(|(n, _)| n), both))
+}
+
+/// Two numbers with a checksum, twice, in two sectors.
+fn write_two<F: Files>(files: &F, name: &str, magic: [u8; 8], a: u32, b: u32) -> Result<()> {
+    let mut out = magic.to_vec();
+    out.extend(a.to_le_bytes());
+    out.extend(b.to_le_bytes());
+    out.extend(crc32fast::hash(&out).to_le_bytes());
+    let f = make(files, name)?;
     // one after the other: one of them is whole at any time
     for at in [0, COPY as u64] {
-        f.write_at(&b, at)?;
+        f.write_at(&out, at)?;
         f.sync()?;
     }
     Ok(())
 }
 
-/// The first segment of the own facts; those before it are deleted (again: a deletion may not have
-/// outlived a power cut). `true`: that was not known, and what is there tells.
-fn read_first<F: Files>(files: &F, hint: u32, new: bool) -> Result<(u32, bool)> {
-    let f = files.open(FIRST, false)?;
-    let read = |at: usize| {
-        let Some(f) = &f else { return Ok(None) };
+/// The second number and the first, from the copy that says the most; and whether the other one says the same.
+fn read_two<F: File>(f: Option<&F>, magic: [u8; 8], sound: &dyn Fn(u32, u32) -> bool) -> Result<Two> {
+    let mut slots = [None; 2];
+    for i in [0, 1, 0, 1] {
+        let Some(f) = f else { break };
         let mut b = [0; 20];
-        let n = f.read_at(&mut b, at as u64)?;
+        let n = f.read_at(&mut b, (i * COPY) as u64)?;
         let mut r = Bytes(b.get(..n).unwrap_or_default());
         let mut slot = || {
-            let magic = r.array()?;
-            let (lowest, first, crc) = (r.u32()?, r.u32()?, r.u32()?);
-            let sound = magic == FIRST_MAGIC && crc == crc32fast::hash(&b[..16]) && lowest > 0 && lowest < first;
-            sound.then_some((first, lowest))
+            let is = r.array()? == magic;
+            let (x, y, crc) = (r.u32()?, r.u32()?, r.u32()?);
+            (is && crc == crc32fast::hash(&b[..16]) && sound(x, y)).then_some((y, x))
         };
-        Ok::<_, Error>(slot())
-    };
-    let mut found = None;
-    for at in [0, COPY, 0, COPY] {
-        found = found.max(read(at)?);
+        let found = slot();
+        slots.iter_mut().skip(i).take(1).for_each(|s| *s = (*s).max(found));
     }
+    let [a, b] = slots;
+    Ok((a.max(b), a == b))
+}
+type Two = (Option<(u32, u32)>, bool);
+
+/// The first segment of the own facts; those before it are deleted (again: a deletion may not have
+/// outlived a power cut). `true`: that was not known, and what is there tells.
+fn read_first<F: Files>(files: &F, hint: u32, newest: Option<u32>, new: bool) -> Result<(u32, bool)> {
+    let f = files.open(FIRST, false)?;
+    let (found, _) = read_two(f.as_ref(), FIRST_MAGIC, &|lowest, first| lowest > 0 && lowest < first)?;
     if let Some((first, lowest)) = found {
         let mut safe = false;
         for n in lowest..first {
@@ -744,7 +812,8 @@ fn read_first<F: Files>(files: &F, hint: u32, new: bool) -> Result<(u32, bool)> 
             first -= 1;
         }
     }
-    for n in 2..1 << 16 {
+    let most = newest.map_or(1 << 16, |n| n.max(hint).saturating_add(GAP));
+    for n in 2..=most {
         if first > 0 {
             break;
         }
