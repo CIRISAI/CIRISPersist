@@ -20,6 +20,7 @@
 pub mod error;
 pub mod files;
 pub mod index;
+pub mod log;
 pub mod types;
 
 pub use error::{Error, Result};

@@ -1,0 +1,234 @@
+//! The log without anything going wrong.
+mod log_common;
+use ceg_store::{
+    log::{Change, Log, Settings, PIECES},
+    types::{At, Position, Put, Rule},
+    Error,
+};
+use log_common::*;
+use std::{collections::BTreeMap, sync::Arc};
+
+/// Every step's answers, the text in the files and an index made again, compared after each step.
+#[test]
+fn random_steps() {
+    let mut seen = BTreeMap::new();
+    for seed in 0..60 {
+        let mut w = Work::new(Mem::default(), SETTINGS, seed);
+        for _ in 0..80 {
+            *seen.entry(w.step().unwrap()).or_insert(0) += 1;
+            w.check();
+        }
+    }
+    println!("{seen:?}");
+    for what in ["put", "erase", "change", "put piece", "remove piece", "tidy", "tidy facts", "open again"] {
+        assert!(seen.get(what).is_some_and(|n| *n > 20), "{what} was hardly tried: {seen:?}");
+    }
+}
+
+fn put(id: u8, bytes: &[u8]) -> Put<'_> {
+    Put { statement: [id; 32], row: [id; 32], first_held: 7, bytes }
+}
+
+fn fresh(settings: Settings) -> (Mem, Store) {
+    let files = Mem::default();
+    let s = open(&files, settings, Model::default()).unwrap().0;
+    (files, s)
+}
+
+#[test]
+fn a_commit_is_one_write_and_one_sync() {
+    let (files, (mut log, _)) = fresh(SETTINGS);
+    let before = files.ops();
+    log.put(&[put(1, b"one"), put(2, b"two"), put(3, b"three")], &TestRule).unwrap();
+    let ops = files.trace().split_off(before);
+    assert!(matches!(&ops[..], [Op::Write(..), Op::Sync(_)]), "{ops:?}");
+}
+
+#[test]
+fn a_commit_never_crosses_a_segment() {
+    let (files, (mut log, mut m)) = fresh(SETTINGS);
+    for i in 0..40 {
+        let from = log.covers().0;
+        let c = log.put(&[put(i, &vec![i; 900]), put(i, &vec![i; 400])], &TestRule).unwrap();
+        assert_eq!(c.entries[0].at.segment, c.entries[1].at.segment);
+        assert_eq!(c.entries[0].at.segment, c.covers.segment);
+        assert!(c.covers > from && c.covers.offset <= SETTINGS.statements);
+        m.add(&c);
+    }
+    // one larger than a segment gets its own
+    let big = vec![9; 20_000];
+    let c = log.put(&[put(99, &big)], &TestRule).unwrap();
+    assert_eq!(c.entries[0].at.offset, 1024);
+    m.add(&c);
+    m.add(&log.put(&[put(100, b"after")], &TestRule).unwrap());
+    assert_eq!(m.covers.0.segment, c.covers.segment + 1);
+    assert_eq!(log.statement(c.entries[0].at, &[99; 32]).unwrap().bytes.unwrap(), big);
+    drop(log);
+    let (store, damage) = open(&files, SETTINGS, Model::default()).unwrap();
+    assert_eq!((store.1, damage), (m, vec![]));
+}
+
+/// A statement can have a record's bytes in it. Where the reading must find its way again after damage,
+/// it must not take them for a record.
+#[test]
+fn a_record_inside_a_statement_is_not_one() {
+    let (files, (mut log, _)) = fresh(SETTINGS);
+    log.put(&[put(1, b"first")], &TestRule).unwrap();
+    let image = files.image();
+    let copy = &image["log-00000001"][1024..];
+    let mut body = vec![0; 16];
+    (0..8).for_each(|_| body.extend(copy));
+    let c = log.put(&[put(2, &body)], &TestRule).unwrap();
+    log.put(&[put(3, b"third")], &TestRule).unwrap();
+    drop(log);
+    let mut image = files.image();
+    image.get_mut("log-00000001").unwrap()[c.entries[0].at.offset as usize + 5] ^= 1;
+    let ((log, m), damage) = open(&Mem::from(image), SETTINGS, Model::default()).unwrap();
+    assert_eq!(m.rows.keys().copied().collect::<Vec<_>>(), [1, 3]);
+    assert_eq!(damage.len(), 1);
+    assert_eq!(log.next_number(), 4);
+}
+
+#[test]
+fn asking_for_what_cannot_be_does_not_stop_the_log() {
+    let (_, (mut log, mut m)) = fresh(SETTINGS);
+    let c = log.put(&[put(1, b"one"), put(2, b"two")], &TestRule).unwrap();
+    m.add(&c);
+    let none = |_: u16, _: &[u8]| Ok(None);
+    let invalid = |r: ceg_store::Result<_>| assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
+    invalid(log.erase(&[1; 32], &[c.entries[1].at], &TestRule).map(drop));
+    invalid(log.erase(&[1; 32], &[At { segment: 9, offset: 0, len: 9 }], &TestRule).map(drop));
+    invalid(log.change(&[Change { space: PIECES, key: b"k", value: None }], &none).map(drop));
+    invalid(log.change(&[Change { space: 1, key: &[0; 4097], value: None }], &none).map(drop));
+    let wrong = |_: u16, _: &[u8]| Ok(Some(c.entries[0].at));
+    invalid(log.change(&[Change { space: 1, key: b"k", value: None }], &wrong).map(drop));
+    invalid(log.tidy(1, Position { segment: 1, offset: 1024 }).map(drop));
+    invalid(log.tidy(0, Position { segment: 1, offset: 1024 }).map(drop));
+    assert!(!log.is_stopped());
+    let empty = log.put(&[], &TestRule).unwrap();
+    assert_eq!(empty.covers, m.covers.0);
+    // a place with another statement in it is not served as this one
+    assert!(matches!(log.statement(c.entries[1].at, &[1; 32]), Err(Error::Damaged { .. })));
+    m.add(&log.change(&[Change { space: 1, key: &[0; 4096], value: Some(b"v") }], &none).unwrap());
+    assert_eq!(content(&(log, m)).unwrap().rows.len(), 2);
+}
+
+#[test]
+fn a_later_voice_of_an_erased_row_is_kept() {
+    let (files, (mut log, mut m)) = fresh(SETTINGS);
+    let voice = |n: u8, bytes| Put { statement: [n; 32], row: [7; 32], first_held: 1, bytes };
+    m.add(&log.put(&[voice(1, b"one"), voice(2, b"two")], &TestRule).unwrap());
+    m.add(&log.erase(&[7; 32], &m.voices(&[7; 32]), &TestRule).unwrap());
+    m.add(&log.put(&[voice(3, b"three")], &TestRule).unwrap());
+    drop(log);
+    let (store, _) = open(&files, SETTINGS, Model::default()).unwrap();
+    assert_eq!(store.1, m);
+    let c = content(&store).unwrap();
+    assert_eq!(c.rows.values().map(|r| r.4.is_some()).collect::<Vec<_>>(), [false, false, true]);
+}
+
+#[test]
+fn pieces_are_read_in_parts_and_checked() {
+    let (files, (mut log, mut m)) = fresh(SETTINGS);
+    let mut rng = Rng(1);
+    let bytes: Vec<u8> = (0..300_000).map(|_| rng.next() as u8).collect();
+    let hash = [0xff; 32];
+    m.add(&log.put_piece(&hash, bytes.len() as u64, &mut &bytes[..], &|s, k| m.fact(s, k)).unwrap());
+    let at = m.fact(PIECES, &hash).unwrap().unwrap();
+    for _ in 0..200 {
+        let (from, len) = (rng.below(310_000), rng.below(150_000));
+        let want = &bytes[from.min(bytes.len())..(from + len).min(bytes.len())];
+        assert!(log.read_piece(at, &hash, from as u64, len).unwrap() == want, "{from} {len}");
+    }
+    let r = log.put_piece(&hash, 1, &mut &[1u8][..], &|s, k| m.fact(s, k));
+    assert!(matches!(r, Err(Error::Invalid(_))));
+    // bytes that do not come: nothing is left, and the log goes on
+    let r = log.put_piece(&[1; 32], 10, &mut &[1u8][..], &|s, k| m.fact(s, k));
+    assert!(matches!(r, Err(Error::Io(_))));
+    assert!(!log.is_stopped());
+    assert_eq!(files.image().keys().filter(|n| n.starts_with("bytes/")).count(), 1);
+    m.add(&log.change(&[Change { space: 1, key: b"k", value: Some(b"v") }], &|_, _| Ok(None)).unwrap());
+    drop(log);
+    // one wrong bit is found in the block it is in, and only there
+    let mut image = files.image();
+    image.iter_mut().find(|(n, _)| n.starts_with("bytes/")).unwrap().1[70_000] ^= 4;
+    let ((log, _), _) = open(&Mem::from(image), SETTINGS, m).unwrap();
+    assert!(log.read_piece(at, &hash, 0, 65_536).unwrap() == bytes[..65_536]);
+    let r = log.read_piece(at, &hash, 0, 65_537);
+    assert!(matches!(r, Err(Error::Damaged { at: 65_536, .. })), "{r:?}");
+}
+
+/// Own facts that change all the time do not fill the disk.
+#[test]
+fn facts_stay_small() {
+    let (files, (mut log, mut m)) = fresh(SETTINGS);
+    let latch = vec![7; 500];
+    m.add(&log.change(&[Change { space: 1, key: b"latch", value: Some(&latch) }], &|_, _| Ok(None)).unwrap());
+    for i in 0..2000u32 {
+        let v = i.to_le_bytes().repeat(100);
+        let key = [b'k', (i % 3) as u8];
+        let c = log.change(&[Change { space: 1, key: &key, value: Some(&v) }], &|s, k| m.fact(s, k)).unwrap();
+        m.add(&c);
+        let u = log.usage_facts().unwrap();
+        if u.whole > 4 * u.live.max(4096) {
+            if let Some(c) = log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), false).unwrap() {
+                m.add(&c);
+            }
+        }
+        let size: usize = files.image().iter().filter(|(n, _)| n.starts_with("own")).map(|f| f.1.len()).sum();
+        assert!(size < 30_000, "{size} after {i}");
+    }
+    assert!(!files.image().contains_key("own-00000001"));
+    drop(log);
+    let (store, damage) = open(&files, SETTINGS, Model::default()).unwrap();
+    assert_eq!((&store.1, damage), (&m, vec![]));
+    assert_eq!(content(&store).unwrap().facts[&(1, b"latch".to_vec())], latch);
+}
+
+/// Tidying gives back what erasing left, and every answer stays.
+#[test]
+fn tidying_gives_room_back() {
+    let (files, (mut log, mut m)) = fresh(Settings { statements: 100_000, ..SETTINGS });
+    for i in 0..100 {
+        m.add(&log.put(&[put(i, &Work::statement(&mut Rng(i.into())).repeat(3))], &TestRule).unwrap());
+        if i > 0 && i % 10 != 0 {
+            m.add(&log.erase(&[i; 32], &m.voices(&[i; 32]), &TestRule).unwrap());
+        }
+    }
+    assert!(log.segments() > 1);
+    let before = log.usage(1).unwrap();
+    m.add(&log.tidy(1, m.covers.0).unwrap().unwrap());
+    let after = log.usage(1).unwrap();
+    println!("{before:?} {after:?}");
+    assert_eq!((after.whole, after.live), (before.live, before.live));
+    assert!(after.whole * 3 < before.whole * 2);
+    assert!(log.tidy(1, m.covers.0).unwrap().is_none(), "there is nothing more to gain");
+    same(&made_again(&log).unwrap(), &m);
+    assert_eq!(files.image().keys().filter(|n| n.starts_with("log-00000001")).count(), 1);
+    content(&(log, m)).unwrap();
+}
+
+/// An index of another log, or one that says more than the log has, is not believed.
+#[test]
+fn an_index_that_does_not_fit() {
+    let (files, (mut log, _)) = fresh(SETTINGS);
+    let c = log.put(&[put(1, &[1; 500])], &TestRule).unwrap();
+    drop(log);
+    let fits =
+        |p: Position| Log::open(Arc::new(files.clone()), SETTINGS, (p, Position::default())).unwrap().1.index_fits;
+    assert!(fits(c.covers) && fits(Position::default()));
+    let at = |segment, offset| Position { segment, offset };
+    for p in [at(1, 1032), at(1, 1033), at(1, 8), at(1, c.covers.offset + 8), at(2, 1024), at(9, 0)] {
+        assert!(!fits(p), "{p:?}");
+    }
+    // the log is gone and the index says that there was one
+    let r = Log::open(Arc::new(Mem::default()), SETTINGS, (c.covers, Position::default()));
+    assert!(matches!(r.map(drop), Err(Error::Damaged { .. })));
+}
+
+/// The rule of the tests, so that a test of the tests is not needed: it reads something.
+#[test]
+fn the_rule_reads() {
+    let r = TestRule.read(&[2, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!((r.names.len(), r.keys.len(), r.room.map(|r| r.1)), (2, 3, Some(1)));
+}
