@@ -1743,6 +1743,38 @@ step that may fail**, so that the suite is not red now and then for a known reas
   purge that names blobs is carried out for exactly those; the author's withdrawal takes all.
 - The gate readings are slow: Edge's table above, and the world of seed 1006.
 
+### For step 3: Edge's timer, the base line of the gate readings
+
+Edge committed its timer (test code, off unless set): branch `store-doors` of emooreatx/CIRISEdge at
+7f5d4d2d, file `src/mesh/wire/blob/store_time_tests.rs`. With `CIRIS_EDGE_STORE_TIMES=1` any of the twelve
+`live_receipt_tests` prints one line for each store call the blob wire made: calls, shortest, mean and
+longest in ms. A time is the caller's, so it counts the wait beside other calls. Run it alone. The base
+line, one run of `a_chunked_file_reaches_both_devices_of_a_reader_after_its_receipts` on 4 cores, 12
+real stores on SQLite, in ms (calls / shortest / mean / longest):
+
+| call | calls | shortest | mean | longest |
+|---|---|---|---|---|
+| `may_receive_blob` | 480 | 243 | 1,271 | 2,320 |
+| `owed_blobs` | 202 | 128 | 1,026 | 2,088 |
+| `may_offer_blob` | 56 | 387 | 1,415 | 2,121 |
+| `may_serve_blob` | 460 | 51 | 391 | 923 |
+| `holders_of` | 212 | 2 | 269 | 1,658 |
+| `put` | 56 | 32 | 334 | 685 |
+| `receive_begin` + `receive_finish` | 48 each | 12 to 25 | 56 to 90 | 154 |
+| `receive_write` | 80,056 | 0 | 0 | 2.8 |
+
+Step 3 runs the same test before and after and compares these lines.
+
+### The names in a folder (part A, for B15 b)
+
+`Files::names(folder) -> Result<Option<Vec<String>>>`: the names of what is directly in a folder; `None`
+means the host cannot list. It promises one thing: a file that is there with a safe name is listed, if
+nobody changes the folder meanwhile. The list may have more, so nothing follows from a name before `open`
+gave the file, and nothing in the store may need it to work: it is for telling. 30,575 names in 256
+folders took 12 ms warm (part A). **Decided: no default body.** With one, a layer that wraps another and
+forgets `names` says "cannot list" without a word from the compiler; there are 25 implementations of
+`Files` in the crate. Part A takes the default out and writes the function in each.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
