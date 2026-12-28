@@ -802,6 +802,22 @@ calls; between them the row can be erased, and the text is then `Erased`, never 
 lead with the tool's work for format 3 and part E's tests: **268 passed, 0 failed, 19 ignored**; the
 planted mistakes found; clippy in three feature sets, the macOS target, fmt and docs clean.
 
+**B9 to B13 are pushed, not merged yet** (`ceg-store/b-log` at 0b6949ee; part B's full report and its
+run of the whole suite on that commit are still to come). `Log::erase_voice(row, number, at, rule)`
+gives a commit with `erased_voices`; the other voices of the row stay; twice is once. The record is
+kind 5. The statements may begin behind number 1 if a note `log-first` says so. A log written before is
+read as before; a program from before B9 takes a kind 5 for damage. Part D builds the door
+`Store::erase_voice` on it now, and part G the tool's reading of it.
+
+**C6, the walk for a check, is pushed** (`ceg-store/c-index` at ea269561): `Index::lines(table, f)` over
+nine tables, behind the feature `check`; `index::FORMAT` is public. With the feature off the machine
+code is the same; a program that calls the walk gains about 8.7 KB. A plain `cargo test` does not run
+it: the lead's checks and the fork's workflow need one run with `--features check`. Part G builds the
+comparison on it. From part C, for later and from reading only: the open after a kill on a cold disk
+could read ahead (a few threads look up the missed rows' keys, so the blocks come at once), which
+writes nothing and so risks no wrong answer; keeping the missed rows in memory until a flush it would
+not do, since every read would then join two indexes.
+
 **The fork may use side branches** (the owner's answer, 2026-12-28): test runs may be pushed to branches
 named `ci/...` of emooreatx/CIRISPersist, one branch for each commit, never a second push to a branch
 whose jobs have a runner. Still no pull request, no tag, no manual run, nothing in CIRISAI.
@@ -1285,7 +1301,39 @@ has not run the suite.
   features into the leg that has Python. Part S writes the smallest change as a patch in
   `design/ceg-store/step2/`, not applied: nothing under `.github/` or `scripts/` changes without the
   owner.
-- Six test files do not compile with `ceg` because their `match` has no third arm; they get 12 arms.
+- Six test files had no third arm in their `match`; they have 12 arms now (two of the files were in the
+  runs, the other four are built only with Postgres and were only compiled).
+- **Merged into `ceg-store/step2` at 13ada93c** (2026-12-28), with the store's doors on the new reads.
+  Checked by the lead after the merge: `cargo check` with `sqlite` alone; with `ceg` the shell's 4 tests
+  and the doors' 20 pass; clippy clean; `shell.py check` says 0 new, 0 twice. The whole suite was not run
+  by the lead. Part S: with `ceg-under-test` 1,890 pass and 943 fail, the 943 being the 961 tests that
+  take an address less the 18 that pass.
+- **The numbers for the owner, corrected by part S:** 961 tests take an address. **881 can pass on the
+  new store as they are written. 80 reach into SQLite:** 10 test SQLite itself (migrations, readers and
+  the WAL, which SQL index a query uses, the tables); 36 test what Persist does and only get the backend
+  by the name `sqlite_backend()`, so a third arm is enough; 34 need a twin, 18 of them in
+  `piece_doors.rs`, where they count rows in five tables. Until the owner says otherwise the first box
+  of step 2 is read so: the 881 pass, the 36 get their arm and pass, the 34 get twins that pass, and the
+  10 are listed by name with one line each. Part S builds a module for tests beside the backend (put a
+  fact below every door, damage a held statement, count what a store holds), the arms and the twins.
+- One of them would have been silently green in part: `takedown_v62` searches for erased text only in
+  files whose names begin with `node-..db`, and the new store is a folder it does not enter. So the
+  search becomes one helper for all such tests, which lists the files it looked into and fails if it
+  looked into none.
+- **The rule for bytes** (part S, from reading; decided): a blob is held if the FACT of its row is
+  there, never because the piece is there. A write puts the pieces first and then one `change`. A delete
+  is one `change` first and then the pieces. An open removes every piece that has no row; for an erasure
+  that last step is the promise itself.
+- **The counters of blob reads need not survive a power cut.** SQLite writes one at each `has_blob` and
+  `get_blob`; as a fact that would be a sync for each read. They are kept in memory and written with the
+  next change of that blob's fact, at a close, and now and then. Within one open they are SQLite's
+  numbers exactly; after a kill they may be behind, and the side-by-side test counts that under a name
+  of its own. The part "blobs" first finds every reader of the counters and comes back if one decides
+  an eviction or a limit by an exact count.
+- **Started on 2026-12-28, each from 13ada93c, each with its map first:** "keys and fold"
+  (`ceg-store/s2-keys`, `KEYS.md`), "erase" (`ceg-store/s2-erase`, `ERASE.md`), "blobs and sealed"
+  (`ceg-store/s2-blobs`, `BLOBS.md`). The part "rows" began its code the same hour. A part asks the
+  owner of `spaces.rs` (part S) and of `rule.rs` (the part "rows") directly, and tells the lead after.
 - Baseline on SQLite: `sqlite test-anchor` 2,407 of 2,407; all features without Postgres, Python and
   `scrub-ner` 2,807 of 2,807, without `key_walk_needed`.
 
