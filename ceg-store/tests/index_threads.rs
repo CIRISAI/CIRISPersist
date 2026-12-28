@@ -1,5 +1,6 @@
 //! Reads go on while the index is flushed, and say what they should.
-#![cfg(feature = "redb")]
+// there are no threads there, nor files of a system
+#![cfg(all(feature = "redb", not(target_family = "wasm")))]
 mod index_common;
 use ceg_store::{
     files::{Durability, File, Files, SystemFiles},

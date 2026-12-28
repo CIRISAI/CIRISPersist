@@ -18,7 +18,7 @@ impl Rule for Nothing {
 
 fn all(folder: &str) -> Result<usize> {
     let (s, opening) = Store::open_folder(folder, Nothing, Settings::default())?;
-    let mut n = opening.damage.len() + opening.loose + s.free_space()?.unwrap_or(0) as usize;
+    let mut n = opening.damage.len() + usize::from(opening.facts_lost) + opening.loose + s.free_space()?.unwrap_or(0) as usize;
     n += usize::from(s.is_stopped()) + s.durability() as usize;
     let (id, key) = ([n as u8; 32], [n as u8; 16]);
     s.put(&[Put { statement: id, row: id, first_held: 1, bytes: b"a statement" }])?;
