@@ -162,3 +162,43 @@ fn a_flipped_bit_in_a_read_and_one_on_the_disk() {
     assert_eq!([read(), read()], [[0, 0, 0, 1]; 2]);
     assert!(!files.damage("a", 4, 0) && !files.damage("b", 0, 0));
 }
+
+/// `Files::open` gives no file whose name is not safe, also one that a killed process made.
+#[test]
+fn a_file_of_a_killed_process_is_safe_once_it_is_opened() {
+    let first = SimFiles::new();
+    first.open("d/old", true).unwrap();
+    let before = first.operations() as usize;
+    first.open("d/a", true).unwrap();
+    for create in [true, false] {
+        // killed after the file was made and before its folder was synced
+        let files = first.record().killed(before + 1);
+        assert_eq!(now(&files, "d/a"), BTreeSet::from([None, Some(vec![])]));
+        let f = files.open("d/a", create).unwrap().unwrap();
+        assert_eq!(now(&files, "d/a"), only(b""), "create {create}");
+        f.write_at(b"x", 0).unwrap();
+        f.sync().unwrap();
+        assert_eq!(now(&files, "d/a"), only(b"x"), "create {create}");
+        // where that sync fails there is no file, and the next open tries again
+        let files = first.record().killed(before + 1);
+        files.fail_at(files.operations(), Fault::Sync);
+        assert!(files.open("d/a", create).is_err());
+        assert_eq!(now(&files, "d/a").len(), 2);
+        files.open("d/a", create).unwrap().unwrap();
+        assert_eq!(now(&files, "d/a"), only(b""));
+    }
+}
+
+/// What a killed process wrote can be read, and is safe only after a sync: anybody's sync of that file.
+#[test]
+fn a_sync_makes_safe_what_a_killed_process_wrote() {
+    let first = SimFiles::new();
+    first.open("a", true).unwrap().unwrap().write_at(b"x", 0).unwrap();
+    let files = first.record().killed(first.operations() as usize);
+    let f = files.open("a", false).unwrap().unwrap();
+    let mut b = [0];
+    assert_eq!((f.read_at(&mut b, 0).unwrap(), &b), (1, b"x"));
+    assert!(now(&files, "a").len() > 1);
+    f.sync().unwrap();
+    assert_eq!(now(&files, "a"), only(b"x"));
+}
