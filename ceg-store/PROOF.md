@@ -17,7 +17,7 @@ beside it, for an operation with little to lose has few.
 | 1. Power cuts, 100,000 for each kind of record, a new segment, tidying, a new index | yes, simulated | `proof_cuts` | short: clean, 23 kinds and work with three threads; older: clean, 20 kinds with 100,000 each |
 | 2. The six mistakes are found | yes | `proof_mistakes` (feature `mistakes`) | each from each of 6 workloads, on 20 or more of about 500 disks |
 | 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
-| 4. The index deleted at any moment: the same answers | yes, but for proofs, which are in the index alone | `proof_index` | short: clean |
+| 4. The index deleted at any moment: the same answers | yes, for a log without damage, and but for proofs, which are in the index alone. Where a statement is damaged a kept index still lists it under its keys, and one made again cannot (from part D) | `proof_index` | short: clean |
 | 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms | `proof_million` | below |
 | 6. Under 1 MB in a binary built for size | yes, with 97 KB to spare under 1,000,000 bytes | `proof_size` | 903,464 bytes on 1531e6d1 (measured by the lead) |
 
@@ -186,8 +186,9 @@ lost by it. The ignored test `proof_faults::a_failed_sync_while_facts_are_tidied
 
 **6. No way to get rid of a text whose record nobody can name.** Open: see below.
 
-**7. Whole files that are lost.** Open (B8). `lost_files_are_told_of_and_what_is_behind_them_is_shown` (`proof_hurt`,
-ignored) takes files from a store of 40 segments of statements and 59 of facts:
+**7. Whole files that are lost.** Open here; repaired on part B's branch (B8) but for the middle with the index kept, where
+the open tells of nothing (B13). `lost_files_are_told_of_and_what_is_behind_them_is_shown` and
+`files_lost_in_the_middle_are_told_of_with_the_index_kept` (`proof_hurt`, ignored) take files from a store of 40 segments of statements and 59 of facts:
 
 | lost | the index gone | the index kept |
 |---|---|---|

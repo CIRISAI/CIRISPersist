@@ -487,10 +487,9 @@ fn long_store() -> (Disk, Truth) {
     (files.disk(), truth)
 }
 
-/// Files gone at the end of a log, and many in a row gone in its middle, with the index kept and gone.
-#[test]
-#[ignore = "needs the note of the newest segment's number (B8)"]
-fn lost_files_are_told_of_and_what_is_behind_them_is_shown() {
+/// Files gone at the end of a log, and many in a row gone in its middle: with the index gone, and at the end also with
+/// the index kept. How many of the cases are not right.
+fn lost_files(in_question: impl Fn(bool, bool) -> bool) -> usize {
     let (disk, truth) = long_store();
     let mut failed = 0;
     for (log, statements) in [("log-", true), ("own-", false)] {
@@ -499,6 +498,10 @@ fn lost_files_are_told_of_and_what_is_behind_them_is_shown() {
         let middle = [1, 7, 8, 9, 20].map(|many| (4, many));
         for (from, many) in end.into_iter().chain(middle) {
             for gone in [false, true] {
+                let at_the_end = from + many > last;
+                if !in_question(at_the_end, gone) {
+                    continue;
+                }
                 let wrong = after_the_loss(&disk, &truth, statements, from, many, gone);
                 let how = if wrong.is_empty() { "right".to_owned() } else { wrong.join("; ") };
                 println!("{log}{from} and {many} in all, of {last}, the index gone: {gone}: {how}");
@@ -506,5 +509,39 @@ fn lost_files_are_told_of_and_what_is_behind_them_is_shown() {
             }
         }
     }
-    assert_eq!(failed, 0);
+    failed
+}
+
+#[test]
+#[ignore = "needs the note of the newest segment's number (B8)"]
+fn lost_files_are_told_of_and_what_is_behind_them_is_shown() {
+    assert_eq!(lost_files(|at_the_end, gone| at_the_end || gone), 0);
+}
+
+/// The index has seen what was in them, so the open has no need of them, and says nothing.
+#[test]
+#[ignore = "needs an open that asks for each file of a log (B13)"]
+fn files_lost_in_the_middle_are_told_of_with_the_index_kept() {
+    assert_eq!(lost_files(|at_the_end, gone| !at_the_end && !gone), 0);
+}
+
+/// A log begun anew leaves nothing of the lost one: here the header of its only file is there no more and the other log
+/// is gone, so nobody has the salt, and the records are sound for nobody.
+#[test]
+#[ignore = "needs a log begun anew that writes over the files of the old one (B10)"]
+fn a_log_begun_anew_leaves_no_text_of_the_old_one() {
+    let (_, store) = stores().into_iter().nth(1).unwrap();
+    let mut anew = settings();
+    (anew.log.statements, anew.log.facts, anew.log.begin_lost_anew) = (64 << 20, 4 << 20, true);
+    anew.log.salt = Some(8);
+    let mut disk = hurt(&store.disk, "log-00000001", Hurt::Header, 0, &mut Rng(1));
+    disk.0.retain(|n, _| !n.starts_with("own-") && n != "index");
+    assert!(left(&disk, &store.truth));
+    assert!(open_any(&disk, true).is_err(), "it opened by itself");
+    let files = SimFiles::from_disk(disk, false);
+    let (s, opening) = open_as(&files, 1, anew).unwrap();
+    println!("{opening:?}");
+    assert!(!opening.damage.is_empty());
+    assert!(!left(&files.disk(), &store.truth), "a text of the lost log is in a file");
+    drop(s);
 }
