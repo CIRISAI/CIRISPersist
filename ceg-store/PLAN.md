@@ -2029,6 +2029,127 @@ at once on that Windows (Server 2025). **Neither Mac got a runner this time**, t
 **The tool** (part G) ends with one sentence for a log written by a newer program, lists the files of
 bytes that no record names, and will say when the store itself has written down that facts were lost.
 
+Merged and checked by the lead on Linux after this (part B's tidying past a gone segment, part G's note
+about lost facts): **361 tests passed, 0 failed, 20 ignored**; the library with `mistakes` 26 passed; the
+planted mistakes found; clippy; the macOS target; fmt; docs. **Box 6: 945,496 bytes, 103,080 left.** A
+tidying with `true` now gives up a segment of facts that is gone; `facts-indexed` is written before the
+segment is given up, shown by a test with a cut between the two. The tool found and mended a fault of
+its own: on a store that had given a damaged fact up it called the index damaged, though that index is
+right and is the only trace of the key.
+
+### The Kernel problems: which are the Kernel's, and the one that is a DoS (2026-12-28, 22:15 UTC)
+
+The owner asked the lead to open issues for the Kernel's problems. Of the three findings that looked like
+they might be the Kernel's, only one is:
+- **The chunked-file takedown is PERSIST'S, not the Kernel's** (part "blobs", run and read). `takedown_of`
+  (`src/ask/seats.rs:2140`) matches the notice's hash only against `body.digest` and the row's blind
+  digests, so a chunked row (a `stream_id`, no `digest`) gives an empty `of()` and the Kernel concludes
+  nothing. Letting `takedown_of` give the target without the digest check made the Kernel hold the notice
+  in force in both rooms. 0.13 to 0.16.1 do not change it. A Persist bug, a Persist repair in `src/ask`.
+  No Kernel issue.
+- **The halt lost by a cut is Persist's and already mended in v63.8.0.** No Kernel issue.
+- **A Kernel performance problem IS the Kernel's** (found by part "beside" on the pinned ciris-kernel).
+  It is a denial-of-service risk, so its trigger, its scaling and its reproduction are deliberately kept
+  out of this file and every pushed file. **The owner asked for an accurate private report to fix it**;
+  that report is handed to the owner directly and pushed nowhere. The Kernel's own changelog shows an
+  active line of work on this class, so part of the fix may already be in a later Kernel version than the
+  one Persist pins; the report says what to check.
+
+### Step 2: 1,069 of 1,095, and nothing left that step 2 can reach with these tests (2026-12-28, 23:00 UTC)
+
+**`ceg-store/step2` has part S's 76eb4fbb** (merged at 3c444261). **By S's run 1,069 of the 1,095 tests
+that take an address pass on the new store, every test that takes none passes (3,098 ran, without
+`key_walk_needed`), and no test stops at a missing function any more.** Nothing in `src/ask` changes
+with it. The 26 others, each by name in `STEP2.md`:
+- 12 are SQLite itself (10) or a bare SQLite backend opened beside the engine (2);
+- 10 are in `src/ask` and get their arm in step 3;
+- 4 are the tables that step 5 takes out (traces and the audit).
+
+Run by the lead on the merge: it builds; the shell's check finds 482 functions, none new,
+none twice; `ceg_shell` 14 passed, `agent_records` 34, `ceg_agent_probe` 4, `ceg_traces` 1 and the gate
+`host_seams_gate` 5 (features `sqlite test-anchor ceg ceg-under-test cirisgraph cirisaudit scrub`). The
+whole suite was run by S, not by the lead.
+
+What came in with it:
+- **An agent's notes and graph** (part "agent"): 16 functions of the notes and 6 of the graph, all 35
+  tests of the group; 47 planted mistakes, each caught (the first run missed two, keys left behind by a
+  damaged note or edge; the test counts keys now). A replaced or deleted value is in no file when the
+  call returns, without a tidying; only keys stay until one. One difference from SQLite, by decision: of
+  two edges with the same time the lower id comes first (SQLite's words leave it open; no caller relies
+  on it).
+- **What a host is told of its store, by one door** (part S): `Engine::store_news()` gives whether facts
+  were lost and which answers were given under `GoOn`, how many statements are served around damaged
+  receipts, and the files of bytes that nothing names. A folder of a newer Persist is refused with words
+  for a person. **With every read on `Stop`, a node whose genesis is seeded does not open at all in the
+  state "records lost"**, for the engine reads the genesis at its start; the open's error names the loss,
+  and a host can open the folder by itself and ask.
+- **Traces and the audit, as decided** (part "keys and fold"): the batch door takes a trace with "0
+  inserted" and no error; `Engine::keep_trace_local` refuses by name before anything is done;
+  `Engine::keeps_tables()` lets a host ask. Announced peers, routes and their prunes are written.
+- **Damaged receipts** (part "rows"): the one named exception to "damaged is never none". A statement
+  whose merged receipts are damaged is served with the receipts it came with; no voice is lost (each is a
+  statement of its own); the host can count such statements. Nobody in this crate decides by receipts
+  (read, not run).
+- Purges page by page for a peer (part "erase", `Stop` in the table), and three more reads of blobs for
+  the side-by-side test (part "blobs").
+
+**Of the 25 tests that open one store twice, none means two processes** (part S's count, corrected): 13
+say "opened again" and pass when the first engine is dropped first (tried in a throwaway copy, 13 of 13);
+12 put two nodes or persons on one store to save a second. One other test,
+`two_agents_on_one_sqlite_file`, is named for two processes; it passes in one process and does not show
+what its name says.
+
+**Not tested on the new backend, by anyone:** a power cut; the writer's lock under threads; the functions
+that still answer "not yet", which only Edge's suite or the side-by-side test can ask for. Measured once,
+unoptimised, in memory: listing 5,000 routes takes 62 ms where SQLite takes 11 ms.
+
+### The store: the lock's tests assert times; a given-up fact is not damage (2026-12-28, 23:00 UTC)
+
+Merged from part D (a6149c77, 771d0849) and checked by the lead on Linux: **363 tests passed, 0
+failed, 20 ignored**; the library with `mistakes` 26 passed; the planted mistakes found; clippy in four
+feature sets; the macOS target; fmt; docs. **Box 6: 945,496 bytes, 103,080 left.**
+- `readers_do_not_keep_a_writer_out` failed once on Windows with 0 rounds of reads. The likely reading:
+  the writer was done before the readers' threads got going (its longest tidying took 94.8 ms in that
+  run and 737.9 ms in the run with 616 rounds). The test now starts the changes when each reader has
+  finished a round and asserts times only.
+- New, `a_writer_that_never_stops_does_not_keep_readers_out`: one writer without a pause, four readers;
+  in one second about 4,000 changes and 50,000 to 74,000 reads for each reader. It fails when readers
+  really are kept out; it stays green with the standard library's lock in place of our gate, and its
+  docs say so. The store's docs say that neither direction is bounded by design.
+- `Store::check` called an index wrong for a key that the log had given up by `tidy_facts(true)`, so a
+  caller might have thrown away the only index that still names it (found by part G in the tool, where
+  it had the same fault). It is counted in `Checked.given_up` now and is no difference.
+- `Unrecorded::Nothing` means "nobody looked", not "there is none": where the store itself cannot tell
+  of a loss, nobody looks for files without a record either.
+- `facts-indexed` is never taken back. So a store whose lost keys were all written anew still says that
+  facts were lost. Taking it back belongs to the decision about "this is repaired", which is not made.
+- The tool `ceg-store check` ends with 0 for a store that is sound today and has said that facts were
+  lost; the warning stands in its text. Decided by the lead.
+
+**The fork, 731774b2:** green on Windows (337 passed) and on the Intel Mac (340 passed; the planted
+mistakes 13 of 13; clippy clean). The arm64 Mac got no runner again; its last result is f127b14d. On the
+Intel Mac, with nothing beside it no put waits more than 9.3 ms; beside the file's other tests up to 238
+ms with 1 to 5 reads meanwhile. So the long puts there are four processors shared with other tests, not
+the store's locks.
+
+### More of today's Persist, for the owner (2026-12-28, 23:00 UTC)
+
+- **The check of code units was shut on purpose in v62** (found by part "rows"; commit 763fc718 of
+  2026-11-30; the notes in `FSD/archive/v62_release/` say "nothing beyond the attested build loads"). No
+  release from v61.0.0 to v63.8.0 has `admission_unit_receipt` or `admission_unit_runnable`. **No hole
+  is shown.** One question: does every host still refuse all code beyond its attested build? One
+  tidy-up: the comments in `edition2/receipts.rs`, `admission_unit.rs` and the table text at
+  `payloads.rs:559` describe the check as if it were there. Not tried: whether a whole `admission:unit`
+  row gets through the door and the Kernel today.
+- **The chunked-file takedown, sharper** (part "blobs"). Part 1, in `takedown_of`: match the notice's
+  hash against the file's checked manifest too; a node that lacks the manifest waits and does not say
+  no. **Open rule, before part 2:** a notice cites one hash. If it is the manifest's, does it reach the
+  whole file? If it is one chunk's, that chunk only or the whole file? A chunk that another file shares
+  needs a word too. Part 2, in `execute` (`src/ask/takedown.rs:327`): today one tombstone for the cited
+  hash; if a notice reaches the whole file it has to name the manifest and every chunk. Part 1 alone
+  would do harm: the manifest deleted and every chunk left on the disk (read, not run). We found no
+  text for the rule in the Kernel's wire map or in Persist's code; the Constitution was not searched.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
@@ -2040,19 +2161,32 @@ for, and both start the organisation's CI.
 | **B. The new store behind a feature** | the crate `ceg-store/`, `src/store/ceg/`, the features `ceg` and `ceg-under-test`, the third arms in tests, the patch to the CI | step 1's six boxes and step 2's four conditions | nothing changes unless the feature is on; with it a node can run on the new store |
 | **C. Persist without SQL** | steps 3 to 5: rooms kept ready, the mover, SQLite taken out | each step's own conditions, not yet written | the refactor as the issue names it |
 
-**What stands between today and B, counted:**
-- Step 1: B14 (`change` with the square), B15 (bytes nobody knows), D7; then part E's full proof runs on
-  the commit that is named as final, and the fork's run of it on three systems (the arm64 Mac has had no
-  runner since f127b14d).
-- Step 2: the four parts' code merged by S on the tag; **908 tests to pass, where the best run of a part
-  today has 136**; 33 twins; the table for lost records; 1,000,000 steps SQLite beside the NEW store
-  (the run of SQLite beside SQLite is going; the other has not begun); Edge's `StorePort` suite with
-  `ceg-under-test`.
+**What stands between today and B, counted (2026-12-28, 23:00 UTC):**
+- Step 1: the store's code is merged and checked on Linux (363 tests). Left: part E's full proof run,
+  about 9 hours, on the commit that is named as final; the fork's run of that commit on three systems
+  (Windows and the Intel Mac are green at 731774b2; the arm64 Mac has had no runner since f127b14d).
+- Step 2: 1,069 of the 1,095 tests that take an address pass, and the 26 others are SQLite's own, in
+  `src/ask`, or tables of step 5. Left: **1,000,000 steps SQLite beside the new store with nothing left
+  out (not begun)**; **Edge's `StorePort` suite with `ceg-under-test` (not begun)**; a power cut and the
+  writer's lock on the new backend (never tried); the functions that still answer "not yet".
+- The owner's word: what a node does after it lost records (today every read stops, and a node whose
+  genesis is seeded does not open); whether one process for each store is enough.
 - Before B goes to `main`: `design/ceg-store/step2/ci-before-main.patch`, so that the organisation's CI
   builds and tests the feature.
 
 No date: the comparison of 1,000,000 steps against the new store has not begun, and what it finds
 decides the rest.
+
+**The matched release, proposed with the Edge session** (nothing decided; numbers and tags are the
+owner's). Order both agree on: CIRISVerify; Persist tag A (the doors on SQLite); tag B (the new store
+behind a feature); both release candidates together; the two majors on one day. Persist's major is steps
+3 to 5; step 3 is in it, so Edge's gate for the eight slow receipt tests hangs on the major, and step 3
+alone may not meet it, since one cause of slow readings is the Kernel (above). A store moves by a
+conversion the host runs, not in place. Step 2 changes no signature; step 3 changes `src/ask` and the
+lead gives Edge the list first. Edge opens no store of its own and opens no second process on one store;
+the host is the only place a second opener could be. For tag A: the doors must be no slower than the
+tag's adopt for a chunked file, which needs the receiver to keep what `begin_blob` found so `finish` does
+not read the chunk list again (Edge measured ~14% when begin and finish are apart; level when in a row).
 
 ### The tests in `src/ask` wait for step 3
 

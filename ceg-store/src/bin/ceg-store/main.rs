@@ -75,6 +75,7 @@ ceg-store: look into a store, without changing it
 
 STORE is the store's folder. Ids and keys are in hex; the key of a fact may be text:abc as well.
 A store that another process holds is refused: stop that process first.
+A log of a newer program is refused too, and by this tool earlier than by the store: whichever segment says it.
 
 exit status: 0 done, and for check: all is sound
              1 check: something is damaged. show: not held, or damaged. export: something could not be exported.

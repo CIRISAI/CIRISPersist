@@ -49,6 +49,8 @@ enum Does {
     Omits(Key),
     /// A line that the log says nothing of.
     Adds(Line),
+    /// It has this fact, in place of what it has of that key, however it is asked.
+    HasFact(Space, Vec<u8>, At),
     Fails,
     /// The same at the very end, when the lists are asked for as a caller does.
     FailsLate,
@@ -62,6 +64,23 @@ type Waits = Arc<(Mutex<mpsc::Sender<()>>, Mutex<mpsc::Receiver<()>>)>;
 /// The model, with something wrong while it is compared.
 struct Odd(MemoryIndex, Arc<Mutex<Does>>, Waits);
 type Each<'a> = &'a mut dyn FnMut(Held) -> Walk;
+
+impl Odd {
+    /// A table and one line more.
+    fn with(&self, line: Line, table: Table, f: &mut dyn FnMut(Line) -> Walk) -> Result<()> {
+        let mut all = vec![line];
+        self.0.lines(table, &mut |l| {
+            match (&l, &all[0]) {
+                (Line::Fact(a, b, _), Line::Fact(x, y, _)) if (a, b) == (x, y) => {}
+                _ => all.push(l),
+            }
+            Walk::On
+        })?;
+        all.sort();
+        all.into_iter().for_each(|l| _ = f(l));
+        Ok(())
+    }
+}
 
 impl Index for Odd {
     fn covers(&self) -> (Position, Position, u64) {
@@ -131,25 +150,37 @@ impl Index for Odd {
                 self.2 .0.lock().unwrap().send(()).unwrap();
                 self.2 .1.lock().unwrap().recv().unwrap();
             }
-            Does::Adds(line) if table == Table::Rooms => {
-                let mut all = vec![line];
-                self.0.lines(table, &mut |l| {
-                    all.push(l);
-                    Walk::On
-                })?;
-                all.sort();
-                all.into_iter().for_each(|l| _ = f(l));
-                return Ok(());
+            Does::Adds(line) if table == Table::Rooms => return self.with(line, table, f),
+            Does::HasFact(space, key, at) if table == Table::Facts => {
+                return self.with(Line::Fact(space, key, at), table, f);
             }
             _ => {}
         }
         self.0.lines(table, f)
     }
     fn fact(&self, space: Space, key: &[u8]) -> Result<Option<At>> {
-        self.0.fact(space, key)
+        match &*self.1.lock().unwrap() {
+            Does::HasFact(s, k, at) if (*s, &k[..]) == (space, key) => Ok(Some(*at)),
+            _ => self.0.fact(space, key),
+        }
     }
     fn facts(&self, space: Space, from: &[u8], f: &mut dyn FnMut(&[u8], At) -> Walk) -> Result<()> {
-        self.0.facts(space, from, f)
+        let does = self.1.lock().unwrap().clone();
+        let Does::HasFact(s, k, at) = does else { return self.0.facts(space, from, f) };
+        let mut all = std::collections::BTreeMap::new();
+        self.0.facts(space, from, &mut |key, at| {
+            all.insert(key.to_vec(), at);
+            Walk::On
+        })?;
+        if s == space && k[..] >= *from {
+            all.insert(k, at);
+        }
+        for (key, at) in all {
+            if f(&key, at) == Walk::Stop {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -334,7 +365,31 @@ fn damage_in_the_log_is_no_difference() {
     s.put(&[put(2, 2, &b)]).unwrap();
     let at = s.held(&id(101)).unwrap().unwrap().at;
     assert!(files.damage("log-00000001", u64::from(at.offset) + 125, 3));
-    let Checked { answer, damage } = &s.check().unwrap();
+    let Checked { answer, damage, .. } = &s.check().unwrap();
     assert_eq!((answer.differences.len(), answer.left_out, damage.len()), (0, 1, 1), "{answer:?}");
     assert!(answer.parts.iter().all(|p| p.0 == Part::Table(Table::Proofs) || !matches!(p.1, How::No(_))));
+}
+
+/// A key that the index alone has is told of, also where a tidying has given something up: only what lies in a segment
+/// that is gone, and of which the log knows no other value, was given up.
+#[test]
+fn a_fact_too_many_is_told_of() {
+    let files = SimFiles::new();
+    let does = Arc::new(Mutex::new(Does::Right));
+    let ((say, _waits), (_go, wait)) = (mpsc::channel(), mpsc::channel());
+    let index = Odd(MemoryIndex::new(), does.clone(), Arc::new((Mutex::new(say), Mutex::new(wait))));
+    let s = Store::open(Arc::new(files.clone()), || Ok(index), ByBytes(1), settings()).unwrap().0;
+    s.change(&[Change { space: 1, key: b"b", value: Some(b"v") }]).unwrap();
+    files.open("facts-indexed", true).unwrap().unwrap();
+    let at = |segment| At { segment, offset: 1024, len: 64 };
+    for (key, segment, given_up) in [(b"a", 9, true), (b"a", 1, false), (b"b", 9, false)] {
+        *does.lock().unwrap() = Does::HasFact(1, key.to_vec(), at(segment));
+        let c = s.check().unwrap();
+        assert_eq!((c.found_nothing(), c.given_up), (given_up, usize::from(given_up)), "{key:?} {segment}: {c:?}");
+    }
+    // and not where the store has not said that there may be some
+    Files::delete(&files, "facts-indexed").unwrap();
+    *does.lock().unwrap() = Does::HasFact(1, b"a".to_vec(), at(9));
+    let c = s.check().unwrap();
+    assert!(!c.found_nothing() && c.given_up == 0);
 }

@@ -4,7 +4,7 @@ mod store_common;
 mod tool_common;
 use ceg_store::{
     files::SystemFiles,
-    index::RedbIndex,
+    index::{Commit, Fact, Index, RedbIndex},
     log::{self, Change, Log},
     store::{Opening, Settings, Store, Unrecorded},
     types::{At, Id, Position, Put, Reading, Rule, Space},
@@ -1297,4 +1297,87 @@ fn files_of_bytes_without_a_record() {
     });
     let list = folder.run("list", &["--pieces"]);
     assert!(folder.files().contains_key(&name(&[7; 32])) && listed(&list.out).len() == 1, "{list:?}");
+}
+
+/// A store that gave a damaged fact up says so for ever, in its words for an index that still names it and for none.
+#[test]
+fn the_store_has_said_that_facts_were_lost() {
+    const SAID: &str = "note: this store has said that ";
+    let sound = closed();
+    for (command, words) in [("check", &[][..]), ("list", &[]), ("list", &["--facts", "3"])] {
+        assert!(!sound.run(command, words).out.contains(SAID), "{command}");
+    }
+    let folder = damaged("own-00000001", |b| find(b, SECRET) - 20);
+    let store = open(&folder);
+    while folder.files().contains_key("own-00000001") {
+        assert!(store.tidy_facts(true).unwrap());
+    }
+    let indexed = close(&folder, store);
+    let names = |folder: &Folder| ["facts-indexed", "facts-lost"].map(|n| folder.files().contains_key(n));
+    assert_eq!(names(&indexed), [true, false]);
+    let says = |folder: &Folder, what: &str| {
+        for (command, words) in
+            [("check", &[][..]), ("list", &[]), ("list", &["--facts", "3"]), ("list", &["--pieces"])]
+        {
+            let said = folder.run(command, words);
+            let notes: Vec<_> = said.out.lines().filter(|l| l.starts_with(SAID)).collect();
+            assert!(notes.len() == 1 && notes[0].contains(what), "{command} {words:?}: {said:?}");
+        }
+        let show = folder.run("show", &["--fact", "3", "text:a"]);
+        assert!(show.code == 1 && show.out.contains(what) && show.out.ends_with("there is no such fact\n"), "{show:?}");
+    };
+    says(
+        &indexed,
+        "only its index still names. They are known as long as that index is kept, so do not remove it, nor",
+    );
+    // also without the note that says where the facts begin
+    let mut files = indexed.files();
+    assert!(files.remove("own-first").is_some());
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(
+        check.out.contains("  1 facts were damaged and given up") && !check.out.contains("DAMAGED index"),
+        "{check:?}"
+    );
+    let last = "what was checked is sound. But facts were lost before, see above\n";
+    let check = indexed.run("check", &[]);
+    assert!(check.code == 0 && check.out.ends_with(last), "the index is right: {check:?}");
+    assert!(check.out.contains("  1 facts were damaged and given up by the log, and only this index"), "{check:?}");
+    // if the store has not said it, nobody knows why the index has it, and it is told as before
+    let mut files = indexed.files();
+    files.remove("facts-indexed");
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(check.code == 1 && check.out.contains("DAMAGED index: own facts: a fact in space 3 at"), "{check:?}");
+
+    // nor is it that if the log has the key elsewhere, or the place is in a segment that is there
+    for (key, segment) in [(&[0, 1][..], 1), (b"none", 6)] {
+        let folder = Folder::of(&indexed.files());
+        let space = if key == b"none" { 3 } else { 4 };
+        let mut index = RedbIndex::open(SystemFiles::new(&folder.0).unwrap()).unwrap();
+        let (covers, covers_facts, _) = index.covers();
+        let at = At { segment, offset: 1024, len: 48 };
+        let facts = vec![Fact::Put(space, key.to_vec(), at)];
+        index.add(&Commit { facts, covers, covers_facts, ..Commit::default() }).unwrap();
+        index.flush().unwrap();
+        drop(index);
+        let check = Folder::of(&folder.files()).run("check", &[]);
+        let told =
+            format!("DAMAGED index: own facts: a fact in space {space} at 1024 of segment {segment}, and the log");
+        assert!(check.code == 1 && check.out.contains(&told), "{check:?}");
+        assert!(check.out.contains("  1 facts were damaged and given up"), "{check:?}");
+    }
+
+    let mut files = indexed.files();
+    files.remove("index");
+    let without = Folder::of(&files);
+    says(&without, "that index is not used here: what is not there may have been");
+    let check = without.run("check", &[]);
+    assert!(check.code == 0 && check.out.ends_with(last), "{check:?}");
+
+    // the store opens without that index: now it says it itself, whatever is in the file
+    let lost = close(&without, open(&without));
+    assert_eq!(names(&lost), [true, true]);
+    lost.write("facts-lost", b"");
+    says(&lost, "facts were lost: what is not there may have been");
+    let check = lost.run("check", &[]);
+    assert!(check.code == 0 && check.out.ends_with(last), "{check:?}");
 }
