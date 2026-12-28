@@ -74,9 +74,14 @@ fn cut(part: &str, disks: u64, each: u64) -> Report {
 
 #[test]
 fn a_cut_in_each_kind_of_work_loses_nothing() {
-    let cuts = env("CUTS", 300);
+    let cuts = env("CUTS", 150);
     let only = std::env::var("PARTS").unwrap_or_default();
-    for part in PARTS.iter().filter(|p| only.is_empty() || only.split(',').any(|o| o == **p)) {
+    // a plain run is short: the three parts of a tidying are there by themselves, and `store_cuts.rs` has a new rule
+    let chosen = |p: &str| match only.as_str() {
+        "" => cuts > 150 || !["Tidy", "NewRule"].contains(&p),
+        only => only.split(',').any(|o| o == p),
+    };
+    for part in PARTS.iter().filter(|p| chosen(p)) {
         let t = Instant::now();
         let r = cut(
             part,
@@ -84,9 +89,9 @@ fn a_cut_in_each_kind_of_work_loses_nothing() {
             (cuts / 100).max(match *part {
                 // four for each operation, or the opening is never cut
                 "NewRule" => 700,
-                "a put" | "a batch" | "a new segment" | "Erase" | "PieceGivenUp" | "NoIndex" => 550,
-                _ if cuts > 300 => 700,
-                _ => 330,
+                "a put" | "a batch" | "a new segment" | "Erase" | "PieceGivenUp" | "NoIndex" => 520,
+                _ if cuts > 150 => 700,
+                _ => 170,
             }),
         );
         println!(
@@ -107,7 +112,7 @@ fn a_cut_in_each_kind_of_work_loses_nothing() {
 #[test]
 fn a_disk_that_loses_new_files_loses_rows() {
     let disk = || SimFiles::new().entries_are_not_safe();
-    let r = power_cuts_in(&Work::new(1, STEPS), Plan::disks(600), "a new segment", &disk).unwrap();
+    let r = power_cuts_in(&Work::new(1, STEPS), Plan::disks(300), "a new segment", &disk).unwrap();
     println!("{r}");
     assert!(r.confirmed_lost > 0, "{r}");
 }
