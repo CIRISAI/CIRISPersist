@@ -560,7 +560,8 @@ a caller cannot miss it. Many of them are among the 177 that step 5 takes out.
 
 1. Your files are the ones of your group in `src/store/ceg/` (table above) and new files beside them. You may read all else.
 2. Never touch `src/ask`, `src/ffi`, `ceg-store/`, `scripts/`, `.github/` or `src/store/ceg/traits.rs`. A test file is not
-   yours to change either.
+   yours to change either. If you need something from the store, write to the lead which call you want and why. The
+   store's sessions build it.
 3. Replace the body `not_yet("...")` and leave the name and the arguments as they are. Reach the store only by
    `self.store("<name>", move |store| ...)`. When no `not_yet` is left in the file, take its first `allow` line away.
 4. Give SQLite's answer, also where it looks wrong, and write the case down. No rule about who may do what goes in here.
