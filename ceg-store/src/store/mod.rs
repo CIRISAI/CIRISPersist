@@ -201,7 +201,7 @@ pub enum Unrecorded {
     /// No facts are known to be lost, so there is none.
     #[default]
     Nothing,
-    /// Facts are lost, and these files were found, in order of their hash, each with its length. There may be none.
+    /// Facts are lost, and these files were found, in no order, each with its length. There may be none.
     Files(Vec<(Id, u64)>),
     /// Facts are lost, and this host cannot list its files, or that failed. There may be such files.
     NotKnown,

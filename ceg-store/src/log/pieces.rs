@@ -19,10 +19,13 @@ const BLOCK: u64 = 64 << 10;
 const FOLDER: &str = "bytes";
 
 /// The hash that this name says, if it is that of a piece's file.
-fn hash_of(name: &str) -> Option<Id> {
-    let digits: Option<Vec<u8>> = name.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect();
-    let bytes: Vec<u8> = digits?.chunks(2).map(|d| d.iter().fold(0, |n, d| n << 4 | d)).collect();
-    Id::try_from(bytes).ok().filter(|_| name.len() == 64)
+fn hash_of(path: &str) -> Option<Id> {
+    let hex = path.rsplit('/').next()?;
+    let mut hash = [0; 32];
+    for (i, b) in hash.iter_mut().enumerate() {
+        *b = u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    (name(&hash) == path).then_some(hash)
 }
 
 /// The name of a piece's file: `bytes/`, a folder by the first byte of its hash, and the hash in hex.
@@ -307,7 +310,7 @@ impl<F: Files> Log<F> {
         self.or_stop(freed)
     }
 
-    /// The files of bytes that no fact names, by hash, each with its length. `None`: this host cannot list its files.
+    /// The files of bytes that no fact names, by hash, each with its length and in no order. `None`: this host cannot list its files.
     ///
     /// There are none unless facts were lost: see [`Settings::begin_lost_anew`](super::Settings). Such a file may be a
     /// whole piece or one that was never finished: the bytes alone tell, by their hash.
@@ -315,8 +318,9 @@ impl<F: Files> Log<F> {
         let mut found = vec![];
         let Some(folders) = self.files.names(FOLDER)? else { return Ok(None) };
         for folder in folders.iter().filter(|f| f.len() == 2) {
-            let Some(names) = self.files.names(&format!("{FOLDER}/{folder}"))? else { return Ok(None) };
-            for hash in names.iter().filter_map(|n| hash_of(n)) {
+            let folder = format!("{FOLDER}/{folder}");
+            let Some(names) = self.files.names(&folder)? else { return Ok(None) };
+            for hash in names.iter().filter_map(|n| hash_of(&format!("{folder}/{n}"))) {
                 if current(PIECES, &hash)?.is_some() || current(LOOSE, &hash)?.is_some() {
                     continue;
                 }
@@ -330,9 +334,6 @@ impl<F: Files> Log<F> {
                 }
             }
         }
-        found.sort_unstable();
-        // two folders may have the same hash, and only one of them is the right one
-        found.dedup();
         Ok(Some(found))
     }
 
