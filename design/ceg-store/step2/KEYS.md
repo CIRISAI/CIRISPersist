@@ -241,7 +241,25 @@ purge never reaches a key (`src/federation/steward_purge.rs`, head, "Reach"). I 
 3. The empty list for roster proposals (section 5).
 4. The place in the order of serving is kept (section 1).
 
-## 9. Tests
+## 9. Could a lost fact be made again?
+
+The lead's question, for a repair after step 2. All of this is read, and nothing was tried. "Made again" means: from the held statements
+with Persist's rule. No function does it today for a fold record; for the keys the door's own function does.
+
+| fact | made from | can be made again | what is lost |
+|---|---|---|---|
+| fold record of a **genesis bundle** (`genesis.rs:1589`) | the held voices of the bundle, the bundles before it, the rows it names, and this node's anchor, which is its setting and no statement | **partly.** The verdict "short" or "valid" can be asked again with the same anchor. Tier, door, plane and slot are the same for every bundle | since when it is held. Also that it **was** concluded once: "a count once met is final", and I cannot say that the same question always gives the same answer later |
+| ... of a **halt that was judged** (`halt.rs:662`) | that this door has judged the row | **no** | everything it says. Without it the invocation, put again, counts as a fresh receipt. It can latch a halt again and begin its fuse anew |
+| ... of an **invocation held as a replay** (`halt.rs:701`) | all held invocations of the accord | **yes.** `replay_fold` runs over all of them at each arrival | since when |
+| ... of a **lifecycle row that is short** | its held voices and the roster | **yes** | since when |
+| ... of a **lifecycle row that counted** (`halt.rs:1379`) | its voices, the roster, and for a confirmation whether the halt it names was in force **then** | **partly.** A resumption: yes. A confirmation that did not apply has no record, and afterwards one cannot tell the two apart | whether a confirmation applied |
+| a **key** in `KEYS` | the held `key:record` rows of the key | **yes**, by `project_recorded_key` | the places in the order of serving, and through which door the record came: a key that came in a bundle only has no fact today and would get one |
+| a **revocation** in `REVOCATIONS` | the key's lane and the Kernel's `key_ends` | **partly.** The Kernel is asked about today's rows. SQLite never takes a revocation away again, so one that was honoured once and is not now would be missing | the places, the order among those with one instant, and which voice and receipts its copy of the statement had |
+
+**A second copy is worth most for the fold records**, above all "this halt was judged", which nothing else knows. They are few and small:
+48 were written in 275 tests. For the keys and revocations a repair is enough.
+
+## 10. Tests
 
 `tests/ceg_keys.rs` asks SQLite and the new store the same questions with the same expected answers: everything above that is marked
 "ran". Beside it, for the new store alone:
