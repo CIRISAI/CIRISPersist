@@ -194,8 +194,8 @@ fn sizes(folder: &Path) {
     }
 }
 
-/// `ROWS` rows of `SIZE` bytes through the store's own function for a row, 1,000 to a transaction. The door takes
-/// one statement at a time.
+/// `ROWS` rows of `SIZE` bytes through the store's own function for a row, `BATCH` to a transaction. The door takes
+/// one statement at a time. Nothing is synced meanwhile: only what follows is measured.
 fn fill(folder: &Path) {
     let (rows, size) = (env("ROWS", 1_000_000), env("SIZE", 4500) as usize);
     fs::create_dir_all(folder).unwrap();
@@ -209,13 +209,15 @@ fn fill(folder: &Path) {
         run.block_on(e.put_edition2_statement(&st, None)).unwrap();
     }
     let backend = e.sqlite_backend().unwrap().clone();
+    run.block_on(backend.write(|c| c.execute_batch("PRAGMA synchronous = OFF"))).unwrap();
+    let batch = env("BATCH", 50_000);
     let mut ids: Vec<[u8; 32]> = vec![];
     let t = Instant::now();
     let mut writing = Duration::ZERO;
     let mut bytes = 0;
-    for from in (0..rows).step_by(1000) {
+    for from in (0..rows).step_by(batch as usize) {
         let mut made = vec![];
-        for n in from..rows.min(from + 1000) {
+        for n in from..rows.min(from + batch) {
             let r = row(n, &shape(n), &signers, size, |m| ids[m as usize]);
             ids.push(r.id);
             made.push(r);
@@ -229,9 +231,7 @@ fn fill(folder: &Path) {
             tx.commit().unwrap();
         }));
         writing += w.elapsed();
-        if (from / 1000) % 50 == 49 {
-            println!("{} rows, {:.0?}, {:.0?} of it writing", ids.len(), t.elapsed(), writing);
-        }
+        println!("{} rows, {:.0?}, {:.0?} of it writing", ids.len(), t.elapsed(), writing);
     }
     fs::write(folder.join("ids"), ids.concat()).unwrap();
     say("rows", rows);
