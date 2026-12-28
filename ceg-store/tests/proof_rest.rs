@@ -313,3 +313,56 @@ fn a_statement_that_is_there_twice_is_erased_after_any_cut() {
     println!("{disks} disks, on {half} it had to be erased again");
     assert!(half > 0 && half < disks);
 }
+
+/// Thousands of facts in one call are one commit: after a cut all of them have the new value or none, and a value that
+/// was replaced is in no file once the call has come back.
+#[test]
+fn a_change_of_thousands_of_facts_is_whole_after_a_cut() {
+    const MANY: u32 = 4000;
+    let files = SimFiles::new();
+    let set = Settings { flush_every: 64, ..Settings::default() };
+    let (s, _) = open_as(&files, 1, set).unwrap();
+    let keys: Vec<_> = (0..MANY).map(|n| n.to_be_bytes()).collect();
+    let value = |n: u32, round: u8| text(&mut Rng(u64::from(n) << 8 | u64::from(round)), 24);
+    let change = |to: u32, round| {
+        let values: Vec<_> = (0..to).map(|n| value(n, round)).collect();
+        let all = values.iter().zip(&keys).map(|(v, key)| Fact { space: 1, key, value: Some(v) });
+        s.change(&all.collect::<Vec<_>>())
+    };
+    // half of them are there and are replaced
+    change(MANY / 2, 1).unwrap();
+    let begun = files.operations();
+    change(MANY, 2).unwrap();
+    let confirmed = files.operations();
+    drop(s);
+    let record = files.record();
+    let old: std::collections::HashSet<Vec<u8>> = (0..MANY / 2).map(|n| value(n, 1)[..16].to_vec()).collect();
+    let (mut rng, mut new, mut before) = (Rng(6), 0, 0);
+    for n in 0..env("CUTS", 45).min(3000) {
+        // the beginning, the end, and anywhere
+        let after = match n % 3 {
+            0 => begun + n % 12 / 3,
+            1 => confirmed - n % 9 / 3,
+            _ => begun + rng.below(confirmed - begun),
+        };
+        let cut = SimFiles::from_disk(record.disk(after as usize, n / 3, &mut rng), false);
+        let (s, opening) = open_as(&cut, 1, set).unwrap();
+        assert!(opening.damage.is_empty() && !opening.facts_lost, "after {after}, disk {n}: {opening:?}");
+        let has = |n: u32| s.fact(1, &keys[n as usize]).unwrap();
+        let is_new = has(MANY - 1).is_some();
+        let right = (0..MANY).all(|n| match (is_new, n < MANY / 2) {
+            (true, _) => has(n) == Some(value(n, 2)),
+            (false, true) => has(n) == Some(value(n, 1)),
+            (false, false) => has(n).is_none(),
+        });
+        assert!(right, "after {after}, disk {n}: a part of the change is there");
+        assert!(is_new || after < confirmed, "after {after}, disk {n}: a confirmed change is gone");
+        if is_new {
+            let left = cut.disk().0.values().any(|f| f.windows(16).any(|w| old.contains(w)));
+            assert!(!left, "after {after}, disk {n}: a replaced value is in a file");
+        }
+        (new, before) = (new + u32::from(is_new), before + u32::from(!is_new));
+    }
+    println!("{} operations; {new} times all of it was there, {before} times nothing", confirmed - begun);
+    assert!(new > 0 && before > 0);
+}
