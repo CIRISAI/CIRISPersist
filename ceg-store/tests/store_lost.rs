@@ -241,9 +241,28 @@ fn a_kept_index_names_what_a_lost_segment_had() {
             all += found.values().filter(|v| v.is_none()).count();
             // the piece's record, in the lists of pieces
             assert_eq!(s.pieces(&[0; 32], 9).unwrap(), [id(7)]);
+            let c = s.check().unwrap();
+            assert!(c.found_nothing() && c.given_up == 0 && !c.damage.is_empty(), "{c:?}");
         }
         assert_eq!(said(&files), [false; 2]);
         is_lost_for_good(&without(&files, "index"));
+
+        // the hole given up: the index has the same keys as before, and the comparison says how many it has alone
+        let given_up = SimFiles::from_disk(files.disk(), false);
+        let (s, _) = open(&given_up).unwrap();
+        let before = facts(&s);
+        for step in 0.. {
+            if s.check().unwrap().damage.is_empty() {
+                break;
+            }
+            assert!(step < 20, "{file} is not given up");
+            s.tidy_facts(true).unwrap();
+        }
+        let alone = before.values().filter(|v| v.is_none()).count() + usize::from(s.piece_len(&id(7)).is_err());
+        let c = s.check().unwrap();
+        assert!(c.found_nothing() && c.damage.is_empty() && c.given_up == alone, "{alone} {c:?}");
+        assert_eq!(facts(&s), before);
+        drop(s);
 
         let (s, _) = open(&files).unwrap();
         for key in facts(&s).into_iter().filter(|(_, v)| v.is_none()).map(|(k, _)| k) {
@@ -398,6 +417,9 @@ fn what_a_tidying_gives_up_is_said() {
         assert!(!opening.facts_lost && opening.damage.is_empty(), "{opening:?}");
         let found = facts(&s);
         assert!(found.len() == keys.len() && found.values().filter(|v| v.is_none()).count() == 1);
+        // and the comparison does not call that index wrong
+        let c = s.check().unwrap();
+        assert!(c.found_nothing() && c.given_up == 1, "{c:?}");
     }
     let files = without(&files, "index");
     let (s, opening) = open(&files).unwrap();
