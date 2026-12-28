@@ -747,6 +747,9 @@ fn readers_do_not_keep_a_writer_out() {
 struct Overtaken {
     took: Duration,
     reads: usize,
+    /// Of the one that took longest: until it did something to a file, from then until the last thing it did to
+    /// one, and from then to its end. Each with the reads that came in.
+    stages: [(Duration, usize); 3],
 }
 
 /// What a reader keeps the changes out of.
@@ -761,7 +764,8 @@ enum Has {
 /// Every kind of change while `readers` have the one or the other for some time each and come back at once.
 fn overtaken(has: Has, readers: usize) -> BTreeMap<Kind, Overtaken> {
     const STEPS: usize = 80;
-    let s = open_watched(&Watched::new(&SimFiles::new())).unwrap();
+    let files = Watched::new(&SimFiles::new());
+    let s = open_watched(&files).unwrap();
     let mut work = Work::new(9);
     let quiet = &mut |_: &Truth, _: Doubt, _: Changes| {};
     // so many that a list of them takes about a millisecond, in which a change alone would be long done
@@ -773,11 +777,34 @@ fn overtaken(has: Has, readers: usize) -> BTreeMap<Kind, Overtaken> {
         s.change(&[Fact { space: 0, key: &[key], value: Some(&[key; 3000]) }]).unwrap();
     }
     let (begun, done) = (Instant::now(), AtomicBool::new(false));
-    let reads = AtomicUsize::new(0);
+    let reads = Arc::new(AtomicUsize::new(0));
     let mut worst = BTreeMap::<Kind, Overtaken>::new();
+    // when the change under way first and last did something to a file of the log, and the reads until then
+    type Ops = Option<[(Instant, usize); 2]>;
+    let ops: Arc<Mutex<Ops>> = Arc::default();
+    let (at, counted) = (ops.clone(), reads.clone());
+    files.watch(Some(Arc::new(move |file, doing| {
+        if doing != Doing::Read && file != "index" {
+            let now = (Instant::now(), counted.load(Ordering::Relaxed));
+            let mut at = at.lock().unwrap();
+            *at = Some([at.map_or(now, |o| o[0]), now]);
+        }
+    })));
+    let mut held_up = Duration::ZERO;
     std::thread::scope(|scope| {
+        // somebody who wants nothing but to run: how long the machine lets a thread wait
+        let bystander = scope.spawn(|| {
+            let mut most = Duration::ZERO;
+            while !done.load(Ordering::Acquire) && begun.elapsed() < Duration::from_secs(8) {
+                let t = Instant::now();
+                std::thread::sleep(Duration::from_millis(1));
+                most = most.max(t.elapsed() - Duration::from_millis(1));
+            }
+            most
+        });
         for _ in 0..readers {
             scope.spawn(|| {
+                LOOKS.set(true);
                 // they stop in the end, so that a writer that is kept out is told of
                 while !done.load(Ordering::Acquire) && begun.elapsed() < Duration::from_secs(8) {
                     match has {
@@ -791,12 +818,23 @@ fn overtaken(has: Has, readers: usize) -> BTreeMap<Kind, Overtaken> {
         for step in 0..STEPS {
             let (t, before) = (Instant::now(), reads.load(Ordering::Relaxed));
             work.step(&s, step, quiet).unwrap();
+            let (end, after) = (Instant::now(), reads.load(Ordering::Relaxed));
             let w = worst.entry(kind(step)).or_default();
-            w.took = w.took.max(t.elapsed());
-            w.reads = w.reads.max(reads.load(Ordering::Relaxed) - before);
+            w.reads = w.reads.max(after - before);
+            let [first, last] = ops.lock().unwrap().take().unwrap_or([(end, after); 2]);
+            if end - t > w.took {
+                w.took = end - t;
+                w.stages = [
+                    (first.0 - t, first.1 - before),
+                    (last.0 - first.0, last.1 - first.1),
+                    (end - last.0, after - last.1),
+                ];
+            }
         }
         done.store(true, Ordering::Release);
+        held_up = bystander.join().unwrap();
     });
+    println!("    (a thread that only slept 1 ms at a time was held up {held_up:?} at the longest)");
     worst
 }
 
@@ -811,7 +849,17 @@ fn a_reader_that_comes_back_at_once_waits_its_turn() {
         for readers in [1, 3] {
             println!("{readers} readers that have the {has:?}:");
             for (kind, o) in overtaken(has, readers) {
-                println!("    {kind:?}: the longest {:?}, the most reads meanwhile {}", o.took, o.reads);
+                let [turn, log, index] = o.stages.map(|(t, reads)| format!("{t:.1?} ({reads} reads)"));
+                println!(
+                    "    {kind:?}: the longest {:.1?} = {turn} until it had the log + {log} at the log + {index} until \
+                     the index was told; the most reads meanwhile {}",
+                    o.took, o.reads
+                );
+                // These three have the log from the first thing they do to a file until the last. Each reader may have
+                // been about to count the read before that. What comes after may be long after the lock was let go.
+                let has_the_log = matches!(kind, Kind::Put | Kind::Erase | Kind::Facts) && matches!(has, Has::Log);
+                let let_in = o.stages[1].1;
+                assert!(!has_the_log || let_in <= readers, "{let_in} reads of the log while {kind:?} had it");
                 if o.reads > readers * if kind == Kind::Tidy { 600 } else { 40 } {
                     too_many.push((has, readers, kind, o.reads));
                 }
