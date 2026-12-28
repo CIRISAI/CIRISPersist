@@ -44,7 +44,7 @@ jobs:
       # the six deliberate mistakes: each must be found, and a plain `cargo test` does not build them
       - name: the six mistakes
         if: ${{ !cancelled() }}
-        run: cargo test --features mistakes --test store_mistakes
+        run: cargo test --features mistakes --test store_mistakes --test proof_mistakes
       - name: clippy
         if: ${{ !cancelled() }}
         run: cargo clippy --all-targets -- -D warnings
