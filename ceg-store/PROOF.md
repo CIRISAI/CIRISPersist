@@ -74,7 +74,7 @@ Asked of each disk since (in a plain run of one of sixteen, in a longer one of a
   is on a970b043.
 
 **A real process killed.** `a_process_that_is_killed_in_a_large_commit` kills one that puts 4 MB at a time, until the end
-of a commit was cut off at least once. 150 kills: 20 times half a commit was there and was cut off, and every batch was
+of a commit was cut off at least once. On Linux, 150 kills: 28 times half a commit was there and was cut off, and every batch was
 there whole or not at all.
 
 ### Box 5: 1,000,000 rows of 4,500 bytes (log 4,357 MB, index 1,089 MB)
@@ -238,6 +238,8 @@ of a file that a killed process has made. Without it 49 of those disks lose what
 - **What the store does not tell of**, by part B's own list: whole commits or files gone at the end of the log when the
   index is gone too or lags behind; both logs and the index gone, which looks like a new store; loss before the place that
   an index covers, until it is read; a piece whose file is gone, until it is read; one of a header's two copies damaged.
+- **Readers can keep a writer waiting**, for std's `RwLock` lets a reader in again before a writer that waits (from part C).
+  On the Intel Mac a put waited 0.43 to 0.71 s and a tidying 1.8 s beside four readers. To be repaired (D3).
 - **Half of the index's file is free pages** (573 of 1,142 MB in use at 1,000,000 entries, from part C). redb's
   `compact()` was not tried.
 
@@ -267,9 +269,12 @@ From the fork's session, not from here. 5a73ea60 passed on both, 167 of 167 test
 (run 52270340056). A sync of a file took 0.5 to 1 ms on the macOS runner and 3 to 6 ms on the Windows one. With four
 readers that never stop the longest change was a tidying, 0.73 s on macOS and 0.19 s on Windows (the test allows 5 s).
 
-With most of the tests of this page, 250590ab passed on Windows: 187 of 187, and 13 of 13 of the mistakes. There a process
-was killed 12 times: 569 commits confirmed, all there. Not once was half a commit cut off, so that says nothing of it; the
-new test with large commits has not run there. No result of 250590ab on macOS has come here.
+a037c241, with most of the tests of this page, passed on an Intel Mac and on Windows: 203 of 203 each, and 13 of 13 of the
+mistakes, in 50 and 23 minutes. The arm64 Mac had no runner.
+
+**Not seen there: a real kill in the middle of a commit.** 26 kills on the Mac and 11 on Windows, all batches whole, and
+never half of one was cut off. Only the simulator shows that case for them. The test aims better since, and says "NOT
+SEEN" when it saw none; it has not run there yet.
 
 ## To run it again
 
