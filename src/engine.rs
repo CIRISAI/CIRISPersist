@@ -1359,6 +1359,26 @@ impl Engine {
         }
     }
 
+    /// **Whether this store keeps the rows that are not statements of the CEG:** trace rows and the audit's entries. A
+    /// host that reads or writes them asks this once at its start. Where the answer is "no", [`Self::receive_and_persist`]
+    /// takes a trace's statement and its bytes and says that it inserted 0 rows, [`Self::keep_trace_local`] refuses, and
+    /// so does the audit service.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub fn keeps_tables(&self) -> KeptTables {
+        match &self.backend {
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(_) => KeptTables {
+                trace_rows: false,
+                audit: false,
+            },
+            #[allow(unreachable_patterns)] // which entries there are depends on the features
+            _ => KeptTables {
+                trace_rows: true,
+                audit: cfg!(feature = "cirisaudit"),
+            },
+        }
+    }
+
     /// Borrow the public [`BackendDispatch`] enum the Engine
     /// composes. Consumers `match` on the variant and call the
     /// concrete backend's trait methods (`FederationDirectory`,
@@ -3859,7 +3879,13 @@ impl Engine {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(arc) => crate::ingest::keep_trace_local(&**arc, trace).await,
             #[cfg(feature = "ceg")]
-            BackendDispatch::Ceg(arc) => crate::ingest::keep_trace_local(&**arc, trace).await,
+            BackendDispatch::Ceg(_) => {
+                // This door has the trace rows alone, and that store keeps none: said before anything is done.
+                let _ = trace;
+                Err(crate::ingest::IngestError::Store(
+                    crate::store::ceg::CegBackend::no_traces(),
+                ))
+            }
         }
     }
 
@@ -10039,6 +10065,15 @@ impl Engine {
             BackendDispatch::Ceg(b) => b.list_attestations(filter, cursor, limit, scope).await,
         }
     }
+}
+
+/// Which rows a store keeps that are not statements of the CEG ([`Engine::keeps_tables`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptTables {
+    /// The trace rows that the reads for a lens are made of (`trace_events`, `trace_llm_calls`).
+    pub trace_rows: bool,
+    /// The audit's entries.
+    pub audit: bool,
 }
 
 /// v2.0 (CIRISPersist#93) — per-backend
