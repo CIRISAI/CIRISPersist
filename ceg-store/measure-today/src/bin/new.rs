@@ -52,15 +52,28 @@ fn open(folder: &Path, rows: u64) {
     let first = id(2 * Rng(unused()).below(rows));
     forget_the_most();
     say("before_most_kb", memory()[0]);
+    let before = used();
     let t = Instant::now();
     let (s, _) = Store::open_folder(folder, TheShape, Settings::default()).unwrap();
     let opened = t.elapsed();
+    let after = used();
+    let gap = t.elapsed() - opened;
     let held = s.row(&first).unwrap();
-    let read = t.elapsed();
+    let read = t.elapsed() - gap;
     assert_eq!(held.len(), 1);
     say("open_us", opened.as_micros());
     say("open_and_first_row_us", read.as_micros());
     say_memory("opened");
+    say_used("open", &before, &after);
+    if env("LEAVE", 0) > 0 {
+        // rows that are not in the index's file when the process dies
+        s.flush().unwrap();
+        let from = unused() >> 1;
+        for n in from..from + env("LEAVE", 0) {
+            let (statement, row, bytes) = (id(2 * n + 1), id(2 * n), &statement(n, 4500));
+            s.put(&[Put { statement, row, first_held: 1_800_000_000_000, bytes }]).unwrap();
+        }
+    }
     std::process::exit(0);
 }
 

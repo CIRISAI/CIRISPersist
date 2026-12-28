@@ -130,3 +130,27 @@ pub fn threads(what: &str, threads: u64, each: u64, f: impl Fn(u64, u64) + Sync)
     });
     say_waits(what, threads, t.elapsed(), waits);
 }
+
+/// What this process has done until now: how long its threads ran, how many bytes it asked files for and in how many
+/// calls, and how many of the bytes came from the disk. The rest of the time it waited.
+pub struct Used([u64; 4]);
+
+pub fn used() -> Used {
+    let ran = fs::read_dir("/proc/self/task").unwrap().filter_map(|t| {
+        let s = fs::read_to_string(t.ok()?.path().join("schedstat")).ok()?;
+        s.split_whitespace().next()?.parse::<u64>().ok()
+    });
+    let ran = ran.sum();
+    let s = fs::read_to_string("/proc/self/io").unwrap();
+    let of = |name: &str| s.lines().find_map(|l| l.strip_prefix(name)).unwrap().trim().parse().unwrap();
+    Used([ran, of("rchar:"), of("syscr:"), of("read_bytes:")])
+}
+
+pub fn say_used(what: &str, a: &Used, b: &Used) {
+    let d = |n: usize| b.0[n] - a.0[n];
+    // what `used` reads itself is in it: a few small files
+    say(&format!("{what}_ran_us"), d(0) / 1000);
+    say(&format!("{what}_asked_bytes"), d(1));
+    say(&format!("{what}_reads"), d(2));
+    say(&format!("{what}_disk_bytes"), d(3));
+}

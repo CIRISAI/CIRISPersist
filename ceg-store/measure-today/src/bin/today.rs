@@ -257,6 +257,7 @@ fn open(folder: &Path) {
     let wal = fs::metadata(folder.join("store.db-wal")).map_or(0, |m| m.len());
     forget_the_most();
     say("before_most_kb", memory()[0]);
+    let before = used();
     let t = Instant::now();
     let (backend, e) = if how == "engine" {
         let e = engine(&run, folder, &node);
@@ -267,13 +268,16 @@ fn open(folder: &Path) {
         (Arc::new(b), None)
     };
     let opened = t.elapsed();
+    let after = used();
+    let gap = t.elapsed() - opened;
     let held = run.block_on(backend.edition2_voices(&first)).unwrap();
-    let read = t.elapsed();
+    let read = t.elapsed() - gap;
     assert_eq!(held.len(), 1);
     say("wal_bytes_found", wal);
     say("open_us", opened.as_micros());
     say("open_and_first_row_us", read.as_micros());
     say_memory("opened");
+    say_used("open", &before, &after);
     if then != "write" {
         let t = Instant::now();
         for _ in 0..20_000 {
@@ -363,6 +367,13 @@ fn speed(folder: &Path) {
     if on("puts") {
         say("synchronous (1 is NORMAL, 2 is FULL)", pragma("synchronous"));
         put("puts, as Persist sets SQLite: not on the disk when they return");
+    }
+    // each put is followed by a look at a file that is not there, which strace shows between the syncs
+    if what == "marked" {
+        for a in new_rows(&signers, &ids, rows, puts, 4500) {
+            assert!(run.block_on(b.put_edition2_statement(&a)).unwrap());
+            assert!(!Path::new("/a-put-has-returned").exists());
+        }
     }
     if on("full") {
         run.block_on(b.write(|c| c.execute_batch("PRAGMA synchronous = FULL"))).unwrap();
