@@ -35,7 +35,7 @@ const BLOCK: usize = 4096;
 const GROUP: u64 = 1024;
 /// Its last byte is the format of all that is in the file, the tables of `in_redb` too: raise it when any of it
 /// changes. A file of another format is not read. The log makes the index again.
-const MAGIC: &[u8; 8] = b"cegidx\x00\x02";
+const MAGIC: &[u8; 8] = b"cegidx\x00\x03";
 const HEAD: usize = 512;
 const OURS: usize = 32;
 const THEIRS: usize = HEAD - OURS;

@@ -16,7 +16,8 @@
 //!   and is not erased.
 //! - A voice in `erased_voices` keeps its number and its places and is served as erased. The other voices of its
 //!   row stay as they are. A number the index does not have is passed over, and erasing twice is erasing once.
-//! - A statement that comes twice gets two numbers, and `statement` answers with the first.
+//! - A statement that comes twice gets two numbers, and `statement` answers with the first. It is a voice of the
+//!   same row each time, for its bytes say of which.
 //! - A name, key or family given twice counts once.
 //! - A row waits for every row it names that is not held yet, itself not counted, and stops waiting when
 //!   that row comes. An erased row is held. `waiting` is in order of arrival.
@@ -119,10 +120,17 @@ pub trait Index: Send {
     fn rows_from(&self, from: &Id, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()>;
     /// Table 3, statement id → number: is it held already.
     fn statement(&self, statement: &Id) -> Result<Option<Held>>;
+    /// Table 3 again: statement ids in order of hash, from `from` on, each once, without the erased ones.
+    fn statements_from(&self, from: &Id, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()>;
+    /// The entry with the highest number, erased or not.
+    fn newest(&self) -> Result<Option<Held>>;
     /// Table 4: who names this row, newest first.
     fn namers(&self, named: &Id, f: &mut dyn FnMut(Held) -> Walk) -> Result<()>;
     /// Table 5: the rows under a key, newest first.
     fn under(&self, key: &Key, f: &mut dyn FnMut(Held) -> Walk) -> Result<()>;
+    /// Table 5 again, `Reading::by_row`: the rows under any of these keys in order of their id, those after `after`,
+    /// each once, without those that have no voice under the keys that is not erased.
+    fn rows_under(&self, keys: &[Key], after: Option<&Id>, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()>;
     /// Table 5 again: all rows of a room in the given families, in order of arrival, in one read.
     fn room(&self, room: &Key, families: &[u16], f: &mut dyn FnMut(Held) -> Walk) -> Result<()>;
     /// Table 6: who waits for a row that is not held: the rows that name it, while it is missing.
@@ -131,7 +139,15 @@ pub trait Index: Send {
     /// release makes each proof once more.
     fn proof(&self, number: Number) -> Result<Option<(u64, Vec<u8>)>>;
     /// Table 7 again: keep a proof. A proof is a cache too: losing it costs time, never a verdict.
-    fn set_proof(&mut self, number: Number, rules: u64, proof: &[u8]) -> Result<()>;
+    fn set_proof(&mut self, number: Number, rules: u64, proof: &[u8]) -> Result<()> {
+        self.set_proofs(&[(number, rules, proof)])
+    }
+    /// Table 7 again: keep several, all or none: number, rules, proof. An erased statement takes none, which is no
+    /// error.
+    fn set_proofs(&mut self, proofs: &[(Number, u64, &[u8])]) -> Result<()>;
+    /// Table 7 again: the statements whose proof was made under these rules, in order of arrival, those with a
+    /// number greater than `after`. It walks over the proofs made under other rules.
+    fn proofs_under(&self, rules: u64, after: Number, f: &mut dyn FnMut(Held) -> Walk) -> Result<()>;
     /// Table 8, space, key → place in the log: this device's own facts.
     fn fact(&self, space: Space, key: &[u8]) -> Result<Option<crate::types::At>>;
     /// Table 8 again: the keys of a space from `from` on, in order.

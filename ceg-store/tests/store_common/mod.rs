@@ -154,7 +154,12 @@ impl Rule for ByBytes {
         let names = (0..next()).map(|_| id(next())).collect();
         let keys = (0..next()).map(|_| key(next() + u64::from(self.0 == 2))).collect();
         let room = next();
-        Reading { names, keys, room: (room > 0).then(|| (key(room), FAMILIES[next() as usize % 4])) }
+        Reading {
+            names,
+            keys,
+            room: (room > 0).then(|| (key(room), FAMILIES[next() as usize % 4])),
+            ..Reading::default()
+        }
     }
 }
 

@@ -71,6 +71,7 @@ impl Rule for Shape {
             names,
             keys: vec![key(1, family), key(2, signer), key(3, subject), key(4, room << 8 | family)],
             room: Some((key(5, room), family as u16)),
+            ..Reading::default()
         }
     }
 }
