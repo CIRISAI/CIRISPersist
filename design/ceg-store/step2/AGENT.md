@@ -1,7 +1,7 @@
 # Part "agent": the notes about an agent's records, and its graph
 
-This is the map before the code. It says what SQLite does in Persist 63.8.0 with what an agent keeps, and what of it the new
-store should do in step 2. It covers `src/store/ceg/agent_records.rs` and `src/store/ceg/graph.rs`.
+This began as the map before the code. It says what SQLite does in Persist 63.8.0 with what an agent keeps, and what of it the new
+store does in step 2. Sections 1 to 4 and 8 to 10 are the map; 5 to 7 say what is built; 11 to 13 say what was decided and tested. It covers `src/store/ceg/agent_records.rs` and `src/store/ceg/graph.rs`.
 
 **How to read a claim.** "Ran" means that a test showed it on SQLite: `tests/ceg_agent_probe.rs` if no other is named.
 "Counted" means noted on the mirror (section 3). A claim without a mark is read in the code and not run. The code is that of
@@ -15,9 +15,9 @@ the tag `v63.8.0`, as it stands in `ceg-store/s2-shell` at 0139b02. `doors` is `
 - **The notes are not only a read model.** The versions can be worked out again from statements and one key. What this place
   *went by* (the views) and *since when it knows* (the origin) can not. The words "the records that the graph is shown from are
   statements" are true, but the graph also has nodes without a record.
-- **Two functions of another group stop these tests too**: `load_or_init_content_kem_identity` and
-  `load_content_kem_private_halves` (group `sealed`). Every door asks the first. Without them nothing here can be seen to work.
-- I propose to write the 16 functions of the notes and the 6 of the graph that the doors ask. The other 5 stay "not yet".
+- All 35 tests ask two functions of the group `sealed` too: `load_or_init_content_kem_identity` and
+  `load_content_kem_private_halves`. The part "blobs" has written them.
+- **Written: the 16 functions of the notes and the 6 of the graph that the doors ask.** The other 5 and the soft delete stay "not yet".
 - **Whether the graph is a table that step 5 takes out is not said anywhere I looked.** Section 8 has the line I would draw,
   and what is left if you draw it before the graph.
 - The key of a node must be a hash **with a secret of this device**, not a plain hash (section 5).
@@ -171,8 +171,27 @@ the scope and the id. Limit: with a master of the software kind, the secret lies
 - `AGENT_NOTES_GIVEN` and `AGENT_BESIDE` are there because every sync asks for them, "every few seconds". SQLite walks over all notes of the agent each time. Here that would be one read of
   the log for each note; with these keys it is a look into the index, for what is owed only.
 - All lists are sorted after the read, by what SQLite sorts by (row id; signer and store as text; time). **Two edges with the same time have no order in SQLite's
-  words.** I will ask SQLite what it gives and write it down.
-- `spaces.rs` is part S's. I have not asked yet: this waits for your word.
+  words**; here the lower id comes first. A caller that relied on SQLite's order there would see a difference. None that I read does, and the
+  test beside SQLite gives each edge a time of its own.
+- **Without the content master there is no key**, and every function of the graph is an error, never a plain hash in its place (tested).
+
+### When a text goes from the files
+
+**When the call has returned.** `Store::change` writes over a replaced or deleted value before it returns; no tidying is needed for that. Tested by a search through all files of the store, with
+the store open and nothing tidied, and again after a close and an open (`what_is_replaced_or_deleted_is_in_no_file_when_the_call_returns`):
+
+| the call | what is in no file afterwards |
+|---|---|
+| `upsert_node` over a node | the words it had before |
+| `drop_edge` | the edge's words |
+| `delete_node`, hard | the node's words and those of its edges |
+| `agent_record_gone` | the record's name |
+
+- After a cut between the commit and the writing over, the next open does the rest. That is the store's own proof (`log/mod.rs`, "What makes it safe"); here it is only read.
+- A value that was damaged goes too, by the same calls (tested).
+- **What stays is keys**, until `tidy_facts` takes their segment, and in the index perhaps longer. They are hashes: of rows, of agents, of writers and of sets of keys, and for nodes and edges the ones with the
+  master in them. A test looks at the files: the id of a node is in none after its delete, its key still is, and two devices have two keys for one id.
+- With a master of the software kind, whoever has the whole store can still ask "was there a node of this id", for the master is in the same files.
 
 ## 6. One step, and what a cut leaves
 
@@ -180,11 +199,12 @@ the scope and the id. Limit: with a master of the software kind, the secret lies
 
 | function | SQLite | here |
 |---|---|---|
-| `agent_record_gone` | one transaction: key and note | one `change`: `BLOB_GRANT`, and the three facts of the note. The key of that grant is part "blobs"' to make; I would ask for a helper |
+| `agent_record_gone` | one transaction: key and note | one `change`: `BLOB_GRANT`, and the three facts of the note. The key of that grant is made by the part "blobs" |
 | `delete_node`, hard | the edges, then the node, **two commits**. Ran: where the second fails the node is there without its edges | one `change`. A caller can see the difference only after a cut |
 | `upsert_node`, `agent_record_granted`, `set_agent_record_view` | a look and a write in one statement | the look and the `change` under the lock |
 
 No function of this group writes a statement, and none writes a piece. So there is no pair "statement and fact" inside one of them.
+**Nor is there a sequence of several changes under the lock**: a panic there leaves all or nothing, and the next writer finds nothing half done.
 
 **Between functions.** A door is many commits, in SQLite as here. One put of a node is, in this order:
 
@@ -194,7 +214,7 @@ No function of this group writes a statement, and none writes a piece. So there 
 | 2. the version, a statement | held, not noted | the next sync reads it, for the feed stands before it |
 | 3. its note | noted, not given, not shown | the next sync |
 | 4. the grants, then `granted_to` | some given twice looked at | the next sync |
-| 5. the graph's node | **the node is there and its view is not**: it counts as "changed here without a record", and follows its record no more | only the host, by putting it again. Ran: an edit of another place did not come through |
+| 5. the graph's node | **the node is there and its view is not**: it counts as "changed here without a record", and follows its record no more | **only the host, by putting it again.** The next sync finds a node without its view and leaves it (`unrecorded: 1`), also a full one. Ran on both stores |
 | 6. the view | whole | |
 
 The feed is noted last, after all changes are dealt with, so nothing before it can be missed. The order 5, 6 is `doors`' and I cannot change it. **The new store makes that window no
@@ -202,7 +222,8 @@ wider and no narrower**, but each step costs a sync, where SQLite in WAL may los
 
 ## 7. Records lost: where "there is none" would harm
 
-By the plan's table every read stops unless somebody says otherwise. This is what each "none" would do.
+**Decided: every read stops**, 13 of them (`READS` in `lost.rs`), as for the whole backend until the owner answers. Each was seen to stop, and each to be missed by the test when it did not.
+The last column is this part's proposal for that answer: three reads could go on without harm.
 
 | read | "none" would mean | harm | my proposal |
 |---|---|---|---|
@@ -235,7 +256,7 @@ What the tag says (`doors`, head): "The nodes and edges the agent keeps are reco
 | `query_nodes`, the counts, `traverse_k_hop`, the soft delete | the old way of asking: SQL over JSON | goes with the Python surface, its only caller |
 | telemetry's own SQL, `consolidation_level`, the old mover | the old kind | goes |
 
-**My line: before the last two rows.** The six functions are point reads and point writes. Without them `agent_graph_put_node`, `_put_edge`, `_forget_node` do not work at all, and these are the
+**Decided by the lead: this line, before the last two rows.** What becomes of the graph at step 5 the owner is asked. The six functions are point reads and point writes. Without them `agent_graph_put_node`, `_put_edge`, `_forget_node` do not work at all, and these are the
 doors that the tag tells a host to use. The query functions would mean a search language over JSON written a second time, for no caller that can be built with `ceg`.
 
 **What this leaves open, and it is for the owner:** an agent asks its graph by `query_nodes` (by type, by time). On the new store there would be nodes, and nobody could list them. Either the agent
@@ -255,7 +276,8 @@ I think that is too little for "every test that takes an address passes".
 | what one place sees of another's writes: nothing, until the rows cross and both sync. Then of two that did not know of each other both count | the statements | the same |
 | **"Two processes on one database" are two agents on one graph** (`doors`, head; the changelog) | SQLite lets two processes open one file | **not possible.** The folder's lock refuses the second process. In one process two engines work, since 0139b02 |
 
-The last row is a promise of the release that the new store does not keep. The test for it opens two engines in one process, so it can pass and would hide that. **For the owner.**
+The last row is a promise of the release that the new store does not keep. The test for it, `on_one_database::two_agents_on_one_sqlite_file` in `tests/agent_records.rs`, opens both engines in one process: **it
+passes, and does not show what its name says on the new store.** The lead takes this to the owner.
 
 ## 10. What an erasure has to take away, and what looks like a fault
 
@@ -265,14 +287,14 @@ The last row is a promise of the release that the new store does not keep. The t
 - `Store::change` takes a replaced or deleted value out of the files before it returns. So after a door has returned, no text is left that SQLite would not have either. A search through the files belongs into my tests.
 - The keys that stay are hashes: of rows, of the agent, and the keyed ones.
 
-**Tried on SQLite. Each is the same answer I would give, unless you say otherwise:**
+**Tried on SQLite. The new store gives the same answer to 1, 2, 3 and 5, and its tests say so (`tests/ceg_agent_probe.rs` runs those on both). They are not mended here:**
 
 1. **What was taken away stays readable in the graph where the place cannot sign for the agent.** The owner withdraws a record and ends the binding; `agent_graph_sync` answers `agent_without_owner` and does nothing. The words are
    still in `cirisgraph_nodes`. It ends when somebody owns the agent again. The same is read for `key_record_ended`.
 2. **An agent that never synced is not told what another agent on its store forgot.** Agent one puts a node, and has not called `agent_graph_sync` yet. Agent two forgets it. One's first sync brings it back. The list of agents is the feed's
    table, which only a sync writes. After one sync it works. The changelog promises: "what one forgets the other forgets with its next sync".
 3. **A node whose view was not noted follows its record no more** (section 6). The call says `failed: 1`, and later ones `unrecorded: 1`. The edit it had missed was there after the host had put the node again as it was.
-4. **A replaced attribute stays in SQLite's `-wal`** until something erases or the file is cut for another reason: `upsert_node` and `drop_edge` do not ask for that cut, and `delete_node` does. The new store has no such rest.
+4. **A replaced attribute stays in SQLite's `-wal`** until something erases or the file is cut for another reason: `upsert_node` and `drop_edge` do not ask for that cut, and `delete_node` does. The new store has no such rest (tested, section 5).
    So both a replaced word and the text of an edge that was deleted by itself were still there after the next write (ran), and gone after a node was forgotten (ran).
 5. **`upsert_node` writes a node that is not there whatever version is expected.** The words at the trait say "mismatch → `Conflict`". `doors` looks at the version first, but not where the place writes no records (`put_here`): there a put over a node that
    was forgotten meanwhile brings it back, and `agent_graph_put_node` answers version 2 (ran).
@@ -280,28 +302,28 @@ The last row is a promise of the release that the new store does not keep. The t
 **Only read:** `load_or_init_content_kem_identity` makes a new pair of keys and takes a write transaction at **every** call, and throws both away where there is one already (`sqlite.rs:10786`). `Hand::of` asks it at each verb: 903 calls in the 35 tests. It is
 no fault in the answer, only work. On the new store it should look first.
 
-## 11. What I need
+## 11. What was decided (the lead, 2026-12-28)
 
-| from | what |
-|---|---|
-| **you** | the line of section 8: the notes and six functions of the graph? |
-| | a node's key with the content master in it (section 5)? |
-| | the table of section 7 |
-| | what becomes of "two processes on one database" (section 9), and of listing nodes (section 8): for the owner |
-| part "blobs" | `load_or_init_content_kem_identity` and `load_content_kem_private_halves`. **Nothing of mine can pass a test before them.** Lost, the first would make this store another writer, so it has to stop as the content master does |
-| | the key of a grant in `BLOB_GRANT`, for `agent_record_gone` |
-| part S | ten spaces; an arm for `has(..)`; a change that fails on purpose; `mirror` told of the three traits here, and put right for `_digest` |
-| part "rows" | nothing |
-| the store | nothing |
+1. The line of section 8: the 16 and the 6.
+2. The key of a node has the content master in it.
+3. Every read stops in a store that lost facts.
+4. The faults of today's Persist are for the owner and are not mended in the backend.
 
-## 12. How I would test it
+**Open, for the owner:** two processes on one database (section 9); whether the graph stays at step 5, and who lists an agent's nodes then (section 8); the table of section 7.
 
-- The same questions with the same expected answers to SQLite and the new store, for each of the 22, and a run of random calls of the traits beside each other with a close and an open now and then.
-- The 35 tests with the arms, on both.
-- A search through the files after `agent_record_gone`, after a replaced node, after a forgotten one.
-- A copy of the folder between the steps of section 6, opened: the state the table says.
-- Each check seen to fail once.
+## 12. The tests
 
-**What the probe is and is not.** `tests/ceg_agent_probe.rs` has 11 tests of today's SQLite. They hold what is, faults too. Five of them do the same twice, with what they plant and without it, and get two different answers; the other six ask before
-and after. So none of them is true whatever happens. Nothing of the new store was written or run for this map. No power cut was tried: "a cut" above is a write that
-fails (a trigger) or a row that was deleted.
+| what | where | what it is |
+|---|---|---|
+| the same answers as SQLite | `src/store/ceg/agent_tests.rs` | 1,500 random calls of the 22 functions to both, every read compared at each 25th step and at five closes and opens; and the answers by name |
+| the files, the keys, the master | the same | section 5 |
+| a damaged fact is never "none" | the same | 13 calls that meet one are an error; others are not touched; a note, a cursor and an origin written anew are whole again; what is damaged can be deleted, with every key it is found by |
+| a store that lost facts | the same | section 7 |
+| four writers at once expect one version | the same | one is taken |
+| today's faults | `tests/ceg_agent_probe.rs` | four on both stores, eight on SQLite alone |
+| the doors | `tests/agent_records.rs`, `tests/agent_records_time.rs` | all 35 passed on the new store once, with a stand-in for the two functions of `sealed` in a throwaway copy. The run on the merged code is still going |
+
+**47 mistakes were planted in the new code, one at a time, and each was caught.** The first run missed two: a damaged note, and a damaged edge, that go and leave the keys they are found by. No read shows
+that, so the test counts the keys now. The random run found no mistake in the code; the one difference it showed was a mistake of the test.
+
+**Not tested:** a power cut on these functions; what the doors leave when they stop between two calls, but for the view; a master of the hardware kind; how long a sync takes with many records.
