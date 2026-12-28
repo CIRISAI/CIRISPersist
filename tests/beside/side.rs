@@ -1,27 +1,44 @@
-//! One of the two stores, behind its address.
+//! One of the two stores, behind its address, in a process of its own.
+//!
+//! Persist keeps readings in memory for the whole process, for the two newest
+//! generations it saw. Two stores in one process push each other's out at
+//! every step: each reading would begin from nothing, and what a side keeps
+//! would never be tested. A node has one store, so each side has a process
+//! ([`serve`]); the test talks to it ([`super::pair`]).
 
 use super::planted::{Plant, Planted};
-use super::reads::Ans;
+use super::reads::{ask, Ans, Read};
 use super::world::{Door, Op, Step};
-use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_keyring::{Ed25519SoftwareSigner, MlDsa65SoftwareSigner};
 use ciris_persist::ask::admit::admit;
 use ciris_persist::ask::concluded::SeatsConcluded;
 use ciris_persist::ask::rows::{decode_statement, forget_kept_for_tests};
+use ciris_persist::engine::BackendDispatch;
 use ciris_persist::federation::edition2::fixture_genesis::install_v2_engine;
 use ciris_persist::federation::edition2::ingest::{put_statement, INGEST_TIER};
 use ciris_persist::federation::edition2::store::{Generation, StatementCursor};
 use ciris_persist::federation::FederationDirectory;
-use ciris_persist::host::clock::{self, Clock};
+use ciris_persist::host::{Clock, HostSeams};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ed25519_dalek::SigningKey;
+use serde_json::{json, Value as Json};
 use std::collections::BTreeSet;
+use std::io::{Read as _, Write as _};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 /// The one clock of the process, set by the test before every step. All of
 /// Persist reads its time through `host::clock`, so both stores, the engine's
 /// doors included, read the same instant.
+///
+/// With it goes Persist's single-thread profile (`HostSeams`): a store does
+/// its work on the thread that asks, not on a pool. It is what a node of one
+/// thread runs, no answer depends on which thread was first, and it saves
+/// the handing over, which was a third of the time. `BESIDE_POOL=1` keeps the
+/// native pool.
 struct WorldClock {
     now_ms: AtomicI64,
     /// The latest instant ever set: the monotonic reading never goes back.
@@ -46,51 +63,16 @@ pub fn set_clock(now_ms: i64) {
             now_ms: AtomicI64::new(0),
             most: AtomicI64::new(0),
         });
-        clock::install(c.clone());
+        let seams = if std::env::var("BESIDE_POOL").is_ok() {
+            HostSeams::native()
+        } else {
+            HostSeams::single_thread()
+        };
+        seams.with_clock(c.clone()).install();
         c
     });
     c.now_ms.store(now_ms, Ordering::SeqCst);
     c.most.fetch_max(now_ms, Ordering::SeqCst);
-}
-
-/// An address that stands for a new, empty store at each [`fresh`].
-///
-/// `{}` in it stands for a new folder of the test's own, by its whole path. An
-/// address of a store in memory is used as it is. Any other address is taken
-/// as a place: each store gets a new name under it.
-#[derive(Clone, Debug)]
-pub struct Base(pub String);
-
-impl Base {
-    pub fn in_memory(&self) -> bool {
-        self.0.contains(":memory:")
-    }
-
-    /// The address of a new, empty store, and the folder to remove after it.
-    fn fresh(&self) -> (String, Option<tempfile::TempDir>) {
-        if self.in_memory() {
-            return (self.0.clone(), None);
-        }
-        let dir = tempfile::Builder::new()
-            .prefix("beside-")
-            .tempdir()
-            .expect("a folder for a store");
-        if self.0.contains("{}") {
-            let at = dir.path().display().to_string();
-            return (self.0.replace("{}", &at), Some(dir));
-        }
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let (scheme, place) = self.0.split_once("://").expect("an address with a scheme");
-        let name = format!(
-            "{}/{}-{}",
-            place.trim_end_matches('/'),
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::SeqCst)
-        );
-        let on_disk = std::path::Path::new("/").join(name.trim_start_matches('/'));
-        std::fs::create_dir_all(on_disk.parent().expect("a place")).expect("the place exists");
-        (format!("{scheme}://{name}"), None)
-    }
 }
 
 /// What a store said at a `Mark` step.
@@ -103,12 +85,37 @@ pub struct MarkAt {
     pub cursor: Option<StatementCursor>,
 }
 
+impl MarkAt {
+    fn to_json(&self) -> Json {
+        json!({
+            "n": self.n,
+            "generation": self.generation.map(|g| (hex::encode(g.token), g.seq)),
+            "cursor": self.cursor.map(|c| (c.admitted_us, hex::encode(c.statement_id))),
+        })
+    }
+
+    fn from_json(v: &Json) -> MarkAt {
+        fn array<const N: usize>(v: &Json) -> [u8; N] {
+            let mut b = [0u8; N];
+            hex::decode_to_slice(v.as_str().expect("hex"), &mut b).expect("hex");
+            b
+        }
+        MarkAt {
+            n: v["n"].as_u64().expect("a number"),
+            generation: v["generation"].as_array().map(|g| Generation {
+                token: array(&g[0]),
+                seq: g[1].as_u64().expect("a number"),
+            }),
+            cursor: v["cursor"].as_array().map(|c| StatementCursor {
+                admitted_us: c[0].as_i64().expect("a number"),
+                statement_id: array(&c[1]),
+            }),
+        }
+    }
+}
+
 pub struct Side {
-    pub name: &'static str,
-    base: Base,
     url: String,
-    /// Held so that the folder goes when the side does.
-    _folder: Option<tempfile::TempDir>,
     signer: Arc<LocalSigner>,
     plant: Option<Plant>,
     pub fired: Arc<AtomicU64>,
@@ -120,8 +127,10 @@ pub struct Side {
 
 /// The node's own key: the same on both sides. It is nobody in the world, so
 /// what a person withdraws is erased here.
+const NODE_SEED: [u8; 32] = [0xBE; 32];
+
 fn node_signer() -> Arc<LocalSigner> {
-    let seed = [0xBE; 32];
+    let seed = NODE_SEED;
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "beside").expect("signer");
     Arc::new(LocalSigner::from_parts(
         SigningKey::from_bytes(&seed),
@@ -132,18 +141,9 @@ fn node_signer() -> Arc<LocalSigner> {
 }
 
 impl Side {
-    pub async fn open(
-        name: &'static str,
-        base: &Base,
-        plant: Option<Plant>,
-        genesis: bool,
-    ) -> Side {
-        let (url, folder) = base.fresh();
+    pub async fn open(url: &str, plant: Option<Plant>, genesis: bool) -> Side {
         let mut s = Side {
-            name,
-            base: base.clone(),
-            url,
-            _folder: folder,
+            url: url.to_owned(),
             signer: node_signer(),
             plant,
             fired: Arc::default(),
@@ -152,25 +152,35 @@ impl Side {
             planted: None,
             marks: Vec::new(),
         };
-        s.connect().await;
+        s.connect(None).await;
         if genesis {
             install_v2_engine(s.engine())
                 .await
-                .unwrap_or_else(|e| panic!("side {name}: the test's genesis is not taken: {e}"));
+                .unwrap_or_else(|e| panic!("the test's genesis is not taken: {e}"));
         }
         s
     }
 
-    async fn connect(&mut self) {
-        let engine = Engine::with_signer_pre_genesis(self.signer.clone(), &self.url)
-            .await
-            .unwrap_or_else(|e| panic!("side {}: {} does not open: {e}", self.name, self.url));
+    /// Open the store at its address, or make a new engine over a backend that
+    /// stays open.
+    async fn connect(&mut self, over: Option<BackendDispatch>) {
+        let engine = match over {
+            None => Engine::with_signer_pre_genesis(self.signer.clone(), &self.url)
+                .await
+                .unwrap_or_else(|e| panic!("{} does not open: {e}", self.url)),
+            Some(b) => Engine::try_from_shared_with_local(
+                b,
+                Arc::new(Ed25519SoftwareSigner::from_bytes(&NODE_SEED, "beside").expect("signer")),
+                Some(self.signer.clone()),
+            )
+            .unwrap_or_else(|e| panic!("a new engine: {e}")),
+        };
         // Told that this device holds no key of its own: a withdrawal waits
         // for good on a node that was never told.
         engine
             .set_local_device_keys(BTreeSet::new())
             .await
-            .unwrap_or_else(|e| panic!("side {}: device keys: {e}", self.name));
+            .unwrap_or_else(|e| panic!("device keys: {e}"));
         let raw = engine.federation_directory();
         self.dir = Some(match &self.plant {
             Some(p) => {
@@ -241,14 +251,16 @@ impl Side {
                 self.engine().purge_finalize(&n.hex()).await
             )),
             Op::Mark => self.mark(s.n).await,
-            Op::Reopen => {
-                if !self.base.in_memory() {
-                    self.dir = None;
-                    self.engine = None;
-                    // A new process has none of the readings kept in memory.
-                    forget_kept_for_tests();
-                    self.connect().await;
-                }
+            Op::Reopen | Op::Kill => {
+                // What a store in memory holds would be gone with it, so there
+                // the engine alone is new: what an engine keeps in memory (the
+                // statements that wait for a proof) is lost on both sides alike.
+                let stays = in_memory(&self.url).then(|| self.engine().backend().clone());
+                self.dir = None;
+                self.engine = None;
+                // A new process has none of the readings kept in memory.
+                forget_kept_for_tests();
+                self.connect(stays).await;
                 Ans::Text(String::new())
             }
         }
@@ -290,4 +302,72 @@ impl Side {
         });
         Ans::Bytes(served)
     }
+}
+
+pub fn in_memory(url: &str) -> bool {
+    url.contains(":memory:")
+}
+
+/// Be a side: answer what comes over `line` until it ends.
+///
+/// The first message opens the store. Then each message is a step, or a list
+/// of reads. An answer is the time it took (µs), then the value.
+pub async fn serve(line: &mut TcpStream) {
+    let mut side: Option<Side> = None;
+    while let Some(m) = receive(line) {
+        let v: Json = serde_json::from_slice(&m).expect("a message is JSON");
+        let now_ms = v["now_ms"].as_i64().expect("a message says when it is");
+        set_clock(now_ms);
+        let mut out = Vec::new();
+        if let Some(url) = v["open"].as_str() {
+            let plant = v["plant"]
+                .as_str()
+                .map(|p| Plant::parse(p).expect("a plant"));
+            let genesis = v["genesis"].as_bool().expect("said");
+            let mut s = Side::open(url, plant, genesis).await;
+            if let Some(old) = v["marks"].as_array() {
+                s.marks = old.iter().map(MarkAt::from_json).collect();
+            }
+            side = Some(s);
+        } else {
+            let side = side.as_mut().expect("the store is open");
+            if v["marks_please"].as_bool() == Some(true) {
+                let marks: Vec<Json> = side.marks.iter().map(MarkAt::to_json).collect();
+                Ans::Text(Json::Array(marks).to_string()).put(Duration::ZERO, &mut out);
+            } else if let Some(step) = Step::from_json(&v["step"]) {
+                let t = Instant::now();
+                let a = side.act(&step).await;
+                a.put(t.elapsed(), &mut out);
+            } else {
+                for q in v["ask"].as_array().expect("reads") {
+                    let q = Read::from_json(q).expect("a read");
+                    let t = Instant::now();
+                    let a = ask(side, &q, now_ms).await;
+                    a.put(t.elapsed(), &mut out);
+                }
+            }
+        }
+        let fired = side.as_ref().map_or(0, |s| s.fired.load(Ordering::Relaxed));
+        let mut all = fired.to_be_bytes().to_vec();
+        all.extend_from_slice(&out);
+        send(line, &all).expect("the test listens");
+    }
+}
+
+/// One message: its length, then its bytes.
+pub fn send(line: &mut TcpStream, m: &[u8]) -> std::io::Result<()> {
+    let n = u32::try_from(m.len()).expect("a message under 4 GiB");
+    let mut all = Vec::with_capacity(m.len() + 4);
+    all.extend_from_slice(&n.to_be_bytes());
+    all.extend_from_slice(m);
+    line.write_all(&all)
+}
+
+/// The next message; `None` when the other end is gone.
+pub fn receive(line: &mut TcpStream) -> Option<Vec<u8>> {
+    let mut n = [0u8; 4];
+    line.read_exact(&mut n).ok()?;
+    let mut m = vec![0u8; u32::from_be_bytes(n) as usize];
+    line.read_exact(&mut m).ok()?;
+    Some(m)
 }

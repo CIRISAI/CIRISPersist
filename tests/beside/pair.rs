@@ -1,0 +1,253 @@
+//! The two sides from the test's end: a process for each, and a line to it.
+
+use super::reads::{Ans, Read};
+use super::run::{Setup, Stats};
+use super::side::{in_memory, receive, send};
+use super::world::{Op, Step};
+use serde_json::{json, Value as Json};
+use std::net::{TcpListener, TcpStream};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// How long a side may be silent. A side that hangs is a difference too.
+const PATIENCE: Duration = Duration::from_secs(600);
+
+/// An address that stands for a new, empty store at each [`Base::fresh`].
+///
+/// `{}` in it stands for a new folder of the test's own, by its whole path. An
+/// address of a store in memory is used as it is. Any other address is taken
+/// as a place: each store gets a new name under it.
+#[derive(Clone, Debug)]
+pub struct Base(pub String);
+
+impl Base {
+    /// The address of a new, empty store, and the folder to remove after it.
+    fn fresh(&self) -> (String, Option<tempfile::TempDir>) {
+        if in_memory(&self.0) {
+            return (self.0.clone(), None);
+        }
+        if self.0.contains("{}") {
+            let dir = tempfile::Builder::new()
+                .prefix("beside-")
+                .tempdir()
+                .expect("a folder for a store");
+            let at = dir.path().display().to_string();
+            return (self.0.replace("{}", &at), Some(dir));
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let (scheme, place) = self.0.split_once("://").expect("an address with a scheme");
+        let name = format!(
+            "{}/{}-{}",
+            place.trim_end_matches('/'),
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        );
+        let on_disk = std::path::Path::new("/").join(name.trim_start_matches('/'));
+        std::fs::create_dir_all(on_disk.parent().expect("a place")).expect("the place exists");
+        (format!("{scheme}://{name}"), None)
+    }
+}
+
+/// The name of the test that is a side, and where it calls.
+pub const SIDE_TEST: &str = "a_side";
+pub const LINE: &str = "BESIDE_LINE";
+
+struct Proc {
+    child: Child,
+    line: TcpStream,
+}
+
+impl Proc {
+    fn start() -> Proc {
+        let door = TcpListener::bind("127.0.0.1:0").expect("a port of this machine");
+        let at = door.local_addr().expect("its number").to_string();
+        let mut child = Command::new(std::env::current_exe().expect("this test"))
+            .args(["--exact", SIDE_TEST, "--ignored", "--nocapture"])
+            .env(LINE, at)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("a process for a side");
+        door.set_nonblocking(true).expect("a port");
+        let until = Instant::now() + Duration::from_secs(60);
+        let line = loop {
+            match door.accept() {
+                Ok((l, _)) => break l,
+                Err(_) if Instant::now() < until => {
+                    let ended = child.try_wait().expect("the process");
+                    assert!(ended.is_none(), "a side ended at once: {ended:?}");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(e) => panic!("a side does not call: {e}"),
+            }
+        };
+        line.set_nonblocking(false).expect("a line");
+        line.set_nodelay(true).expect("a line");
+        line.set_read_timeout(Some(PATIENCE)).expect("a line");
+        Proc { child, line }
+    }
+
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+struct Half {
+    proc: Proc,
+    url: String,
+    /// Held so that the folder goes when the side does.
+    _folder: Option<tempfile::TempDir>,
+    plant: Option<String>,
+    fired: u64,
+    /// The side ended without being asked: every later answer says so.
+    gone: bool,
+}
+
+impl Half {
+    fn new(base: &Base, plant: Option<String>) -> Half {
+        let (url, folder) = base.fresh();
+        Half {
+            proc: Proc::start(),
+            url,
+            _folder: folder,
+            plant,
+            fired: 0,
+            gone: false,
+        }
+    }
+
+    fn tell(&mut self, m: &Json) {
+        let m = serde_json::to_vec(m).expect("json");
+        self.gone |= send(&mut self.proc.line, &m).is_err();
+    }
+
+    /// The answers to the last message: `n` of them.
+    fn hear(&mut self, n: usize) -> Vec<(Duration, Ans)> {
+        let ended = || (Duration::ZERO, Ans::Text("THE SIDE ENDED OR HANGS".into()));
+        let m = if self.gone {
+            None
+        } else {
+            receive(&mut self.proc.line)
+        };
+        let Some(m) = m else {
+            self.gone = true;
+            return (0..n).map(|_| ended()).collect();
+        };
+        let (fired, mut rest) = m.split_at(8);
+        self.fired = u64::from_be_bytes(fired.try_into().expect("8 bytes"));
+        (0..n)
+            .map(|_| Ans::take(&mut rest).expect("an answer"))
+            .collect()
+    }
+
+    fn open(&mut self, now_ms: i64, genesis: bool, marks: &Json) {
+        let m = json!({
+            "open": self.url,
+            "plant": self.plant,
+            "genesis": genesis,
+            "marks": marks,
+            "now_ms": now_ms,
+        });
+        self.tell(&m);
+        self.hear(0);
+        assert!(!self.gone, "{} does not open", self.url);
+    }
+}
+
+/// Both sides.
+pub struct Pair {
+    a: Half,
+    b: Half,
+    now_ms: i64,
+}
+
+impl Pair {
+    pub fn open(s: &Setup, now_ms: i64) -> Pair {
+        let mut p = Pair {
+            a: Half::new(&s.a, None),
+            b: Half::new(&s.b, s.plant.as_ref().map(super::planted::Plant::name)),
+            now_ms,
+        };
+        for h in [&mut p.a, &mut p.b] {
+            h.open(now_ms, s.genesis(), &Json::Null);
+        }
+        p
+    }
+
+    /// How often the plant changed an answer.
+    pub fn fired(&self) -> u64 {
+        self.b.fired
+    }
+
+    fn both(
+        &mut self,
+        m: &Json,
+        n: usize,
+        stats: &mut Stats,
+    ) -> Vec<((Duration, Ans), (Duration, Ans))> {
+        let t = Instant::now();
+        self.a.tell(m);
+        self.b.tell(m);
+        let (a, b) = (self.a.hear(n), self.b.hear(n));
+        *stats.time.entry("waiting for the sides").or_default() += t.elapsed();
+        a.into_iter().zip(b).collect()
+    }
+
+    /// Give the step to both.
+    pub fn act(&mut self, s: &Step, stats: &mut Stats) -> (Ans, Ans) {
+        self.now_ms = s.now_ms;
+        if s.op == Op::Kill {
+            for h in [&mut self.a, &mut self.b] {
+                if in_memory(&h.url) {
+                    continue;
+                }
+                // The marks are the test's, not the store's: they go over.
+                h.tell(&json!({ "marks_please": true, "now_ms": s.now_ms }));
+                let marks = match h.hear(1).pop() {
+                    Some((_, Ans::Text(t))) => serde_json::from_str(&t).unwrap_or(Json::Null),
+                    _ => Json::Null,
+                };
+                h.proc.kill();
+                h.proc = Proc::start();
+                h.open(s.now_ms, false, &marks);
+            }
+        }
+        let m = json!({ "step": s.to_json(), "now_ms": s.now_ms });
+        let ((ta, a), (tb, b)) = self.both(&m, 1, stats).pop().expect("one answer");
+        *stats.time.entry("  A, steps").or_default() += ta;
+        *stats.time.entry("  B, steps").or_default() += tb;
+        (a, b)
+    }
+
+    /// Ask both every read; the first one they answer differently.
+    pub fn ask(&mut self, q: &[Read], stats: &mut Stats) -> Option<(usize, Ans, Ans)> {
+        // Not more at once than a message holds well.
+        for (k, part) in q.chunks(500).enumerate() {
+            let m = json!({
+                "ask": part.iter().map(Read::to_json).collect::<Vec<_>>(),
+                "now_ms": self.now_ms,
+            });
+            let all = self.both(&m, part.len(), stats);
+            for (i, ((ta, a), (tb, b))) in all.into_iter().enumerate() {
+                *stats.time.entry("  A, reads").or_default() += ta;
+                *stats.time.entry("  B, reads").or_default() += tb;
+                let e = stats.by_read.entry(part[i].name).or_default();
+                e.0 += 1;
+                e.1 += ta + tb;
+                stats.reads += 1;
+                if a != b {
+                    return Some((k * 500 + i, a, b));
+                }
+            }
+        }
+        None
+    }
+}

@@ -70,8 +70,12 @@ pub enum Op {
     Finalize(RowId),
     /// Keep the generation and the place in the feed, for later reads.
     Mark,
-    /// Close the store and open it again (a store in memory stays open).
+    /// Close the store and open it again (a store in memory stays, and gets a
+    /// new engine).
     Reopen,
+    /// Kill the process of the store and open the store in a new one (a store
+    /// in memory: as `Reopen`).
+    Kill,
 }
 
 /// One step.
@@ -108,6 +112,7 @@ impl Step {
             Op::TakedownSweep => json!("takedown_sweep"),
             Op::Mark => json!("mark"),
             Op::Reopen => json!("reopen"),
+            Op::Kill => json!("kill"),
             Op::Takedown(r) => json!({ "takedown": r.hex() }),
             Op::Finalize(r) => json!({ "finalize": r.hex() }),
         };
@@ -138,6 +143,7 @@ impl Step {
                 "takedown_sweep" => Op::TakedownSweep,
                 "mark" => Op::Mark,
                 "reopen" => Op::Reopen,
+                "kill" => Op::Kill,
                 _ => return None,
             }
         };
@@ -206,11 +212,32 @@ struct Made {
     bytes: Vec<u8>,
 }
 
+/// A neighbourhood: some people, their rooms and what they wrote. A room's
+/// reading looks at everything the room and its people reach, so one web of
+/// everybody would make each reading cost more with every step. The world
+/// grows by neighbourhoods instead: a new one shares a person or two with an
+/// old one, and an old one is visited again now and then.
+#[derive(Default)]
+struct Land {
+    persons: Vec<usize>,
+    nodes: Vec<usize>,
+    rooms: Vec<Room>,
+    rows: Vec<Row>,
+}
+
+/// About how many rows a neighbourhood has when the world moves on.
+const LAND_ROWS: usize = 60;
+
 pub struct World {
     rng: Rng,
     n: u64,
     now_ms: i64,
     actors: Vec<Actor>,
+    /// The neighbourhoods the world is not in now.
+    others: Vec<Land>,
+    /// In an old one: how many more things to make there.
+    visit: Option<u64>,
+    // The neighbourhood the world is in.
     persons: Vec<usize>,
     nodes: Vec<usize>,
     rooms: Vec<Room>,
@@ -271,6 +298,8 @@ impl World {
             n: 0,
             now_ms: T0,
             actors: Vec::new(),
+            others: Vec::new(),
+            visit: None,
             persons: Vec::new(),
             nodes: Vec::new(),
             rooms: Vec::new(),
@@ -335,14 +364,15 @@ impl World {
                 };
             }
             117..=126 => return ("mark".into(), Op::Mark),
-            127 => return ("close and open".into(), Op::Reopen),
+            127 if self.rng.chance(50) => return ("close and open".into(), Op::Reopen),
+            127 => return ("kill and open".into(), Op::Kill),
             _ => {}
         }
         loop {
             if let Some(m) = self.ready.pop_front() {
-                // One in seven is kept back, so a row that names it comes first.
-                if self.rng.chance(14) {
-                    let d = self.n + 1 + self.rng.below(150);
+                // One in ten is kept back, so a row that names it comes first.
+                if self.rng.chance(10) {
+                    let d = self.n + 1 + self.rng.below(80);
                     self.later.push((d, m));
                     continue;
                 }
@@ -441,42 +471,38 @@ impl World {
     fn refused(&mut self) -> (String, Op) {
         let door = self.door();
         let who = *self.rng.of(&self.persons);
-        let pen = self.actors[who].pen.clone();
         let mut offered = None;
         let (what, bytes): (&str, Vec<u8>) = match self.rng.below(9) {
             0 => {
-                let mut b = self.plain(who, "chat:general", 0);
+                let mut b = self.plain(who, None, 0);
                 let i = b.len() - 1 - usize::try_from(self.rng.below(60)).expect("small");
                 b[i] ^= 1 << self.rng.below(8);
                 ("a broken Ed25519 signature", b)
             }
             1 => {
-                let mut b = self.plain(who, "chat:general", 0);
+                let mut b = self.plain(who, None, 0);
                 let i = b.len() - 200 - usize::try_from(self.rng.below(2_000)).expect("small");
                 b[i] ^= 1 << self.rng.below(8);
                 ("a broken ML-DSA signature", b)
             }
             2 => {
-                let d = draft_row(&pen.kid, &pen.iss, &pen.iss, "scores", "nosuch:family", &{
-                    Value::Map(vec![(t("asserted_at"), Value::Uint(self.now()))])
-                })
-                .expect("draft");
+                let d = self.plain_draft(who, Some("nosuch:family"), 0);
                 ("an unregistered family", self.sign(who, &d))
             }
             3 => (
                 "a payload of another family",
-                self.plain(who, "key:record", 0),
+                self.plain(who, Some("key:record"), 0),
             ),
             4 => {
                 // Around the edge of the 300 s a clock may be ahead.
                 let ahead = *self
                     .rng
                     .of(&[300_000, 300_001, 299_999, 301_000, 86_400_000]);
-                ("a time ahead", self.plain(who, "chat:general", ahead))
+                ("a time ahead", self.plain(who, None, ahead))
             }
             5 => {
                 offered = Some(self.rng.array());
-                ("a wrong offered id", self.plain(who, "chat:general", 0))
+                ("a wrong offered id", self.plain(who, None, 0))
             }
             6 => {
                 let k = usize::try_from(1 + self.rng.below(400)).expect("small");
@@ -484,14 +510,14 @@ impl World {
                 ("bytes in no form", b)
             }
             7 => {
-                let mut b = self.plain(who, "chat:general", 0);
+                let mut b = self.plain(who, None, 0);
                 let k = usize::try_from(self.rng.below(b.len() as u64)).expect("small");
                 b.truncate(k);
                 ("a cut statement", b)
             }
             _ => {
                 let other = *self.rng.of(&self.persons);
-                let d = self.plain_draft(who, "chat:general", 0);
+                let d = self.plain_draft(who, None, 0);
                 ("signed with a key that is not the named one", {
                     let a = usize::from(other == who && self.persons.len() > 1);
                     let other = self.persons[(self
@@ -515,24 +541,42 @@ impl World {
         )
     }
 
-    fn plain_draft(&mut self, who: usize, family: &str, ahead_ms: u64) -> Draft {
+    /// A good row of `who` alone: a consent, or the same members under
+    /// another family.
+    fn plain_draft(&mut self, who: usize, family: Option<&str>, ahead_ms: u64) -> Draft {
         let pen = self.actors[who].pen.clone();
         let n = self.rng.below(1 << 40);
-        draft_row(
-            &pen.kid,
-            &pen.iss,
-            &pen.iss,
-            "scores",
-            family,
-            &Value::Map(vec![
+        let at = self.now() + ahead_ms;
+        if let Some(f) = family {
+            let m = Value::Map(vec![
                 (t("a"), Value::Uint(n)),
-                (t("asserted_at"), Value::Uint(self.now() + ahead_ms)),
-            ]),
+                (t("asserted_at"), Value::Uint(at)),
+            ]);
+            return draft_row(&pen.kid, &pen.iss, &pen.iss, "scores", f, &m).expect("draft");
+        }
+        let body = Value::Map(vec![(t("n"), Value::Uint(n))]);
+        consent_row(
+            &pen,
+            &ConsentStatement {
+                dimension: "consent:state:granted:v1",
+                subject: &pen.iss,
+                consent_scope: Some("capacity"),
+                for_key: None,
+                body: Some(&body),
+                scope: ClaimScope::SelfCollective,
+                valid_until_ms: None,
+                replaces: None,
+                head: None,
+                voice: None,
+                prev: None,
+                cites: &[],
+                asserted_at_ms: at,
+            },
         )
-        .expect("draft")
+        .expect("consent")
     }
 
-    fn plain(&mut self, who: usize, family: &str, ahead_ms: u64) -> Vec<u8> {
+    fn plain(&mut self, who: usize, family: Option<&str>, ahead_ms: u64) -> Vec<u8> {
         let d = self.plain_draft(who, family, ahead_ms);
         self.sign(who, &d)
     }
@@ -580,7 +624,7 @@ impl World {
     /// Who signs for a person now and then: the person, or a device of theirs.
     fn hand(&mut self, person: usize) -> (usize, Pen) {
         let a = &self.actors[person];
-        if !a.devices.is_empty() && self.rng.chance(35) {
+        if !a.devices.is_empty() && self.rng.chance(20) {
             let d = *self.rng.of(&a.devices);
             let pen = Pen {
                 kid: self.actors[d].pen.kid,
@@ -625,7 +669,47 @@ impl World {
         (self.actors.len() - 1, st)
     }
 
+    /// Change places with the neighbourhood at `i` of the others.
+    fn go(&mut self, i: usize) {
+        let l = &mut self.others[i];
+        std::mem::swap(&mut l.persons, &mut self.persons);
+        std::mem::swap(&mut l.nodes, &mut self.nodes);
+        std::mem::swap(&mut l.rooms, &mut self.rooms);
+        std::mem::swap(&mut l.rows, &mut self.rows);
+    }
+
+    fn wander(&mut self) {
+        match self.visit {
+            Some(0) => self.visit = None,
+            Some(k) => {
+                self.visit = Some(k - 1);
+                return;
+            }
+            None if self.rows.len() < LAND_ROWS => {
+                if !self.others.is_empty() && self.rng.chance(1) {
+                    let i = self.rng.usize(self.others.len());
+                    self.go(i);
+                    self.visit = Some(5 + self.rng.below(15));
+                }
+                return;
+            }
+            None => {}
+        }
+        // On to the newest one if it is not full, else to a new one.
+        let open = self.others.iter().position(|l| l.rows.len() < LAND_ROWS);
+        if let Some(i) = open {
+            return self.go(i);
+        }
+        let mut guests = self.persons.clone();
+        self.rng.shuffle(&mut guests);
+        guests.truncate(1);
+        self.others.push(Land::default());
+        self.go(self.others.len() - 1);
+        self.persons = guests;
+    }
+
     fn make(&mut self) {
+        self.wander();
         if self.persons.len() < 3 {
             return self.make_person();
         }
@@ -636,10 +720,12 @@ impl World {
             0..=2 => self.make_person(),
             3..=5 => self.make_device(),
             6 | 7 => self.make_node(),
-            8..=10 => self.make_room(),
-            11..=16 => self.make_invitation(),
-            17..=19 => self.make_leaving(),
-            20..=51 => self.make_content(),
+            // A reading of a room looks at the roster rows of EVERY room held
+            // (`find_room`), so rooms are few.
+            8 => self.make_room(),
+            9..=14 => self.make_invitation(),
+            15..=17 => self.make_leaving(),
+            18..=51 => self.make_content(),
             52..=59 => self.make_file(),
             60..=63 => self.make_edit(),
             64..=74 => self.make_withdrawal(),
@@ -1645,7 +1731,7 @@ impl World {
     /// or its record comes later.
     fn make_stray(&mut self) {
         let (i, record) = self.actor(&["user"], None);
-        let st = self.plain(i, "chat:general", 0);
+        let st = self.plain(i, None, 0);
         self.push("a row of a stranger", &st);
         if self.rng.chance(60) {
             self.persons.push(i);

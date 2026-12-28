@@ -201,7 +201,6 @@ impl Seen {
             read("about", &[], &[fam, sub], &[]),
             read("of_key", &[], &[sub], &[1000]),
             read("open_of_key", &[], &[sub], &[1000]),
-            read("held_reason", &[id], &[], &[]),
             read("load_row", &[id], &[], &[]),
             read("waiting_on", &[id], &[], &[]),
             read("tombstoned", &[id], &[], &[]),
@@ -230,6 +229,7 @@ impl Seen {
         }
         // Of the costly ones, some.
         let mut costly = vec![
+            read("held_reason", &[id], &[], &[]),
             read("where_lane", &[], &[sub], &[]),
             read("where_occurrence_key", &[], &[&t.signer], &[]),
             read("where_past", &[id], &[], &[]),
@@ -253,7 +253,7 @@ impl Seen {
             costly.push(read("statement_for_peer", &[id], &[k], &[]));
         }
         rng.shuffle(&mut costly);
-        costly.truncate(4);
+        costly.truncate(2);
         out.extend(costly);
         out
     }

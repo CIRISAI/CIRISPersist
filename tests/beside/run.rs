@@ -1,15 +1,14 @@
 //! Run a world into two stores, and make a difference short.
 
+use super::pair::{Base, Pair};
 use super::planted::Plant;
-use super::reads::{ask, Ans, Read};
+use super::reads::{Ans, Read};
 use super::rng::Rng;
 use super::seen::{Seen, Touch};
-use super::side::{set_clock, Base, Side};
-use super::world::{Op, Step, World};
+use super::world::{Op, Step, World, T0};
 use ciris_persist::federation::edition2::names::RowId;
 use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// What to run.
@@ -29,7 +28,7 @@ pub struct Setup {
 
 impl Setup {
     /// One world in four begins with the test's genesis in the store.
-    fn genesis(&self) -> bool {
+    pub fn genesis(&self) -> bool {
         self.seed % 4 == 0
     }
 }
@@ -55,22 +54,19 @@ pub struct Found {
 pub struct Stats {
     pub steps: u64,
     pub reads: u64,
-    /// The time by part: the world, side A's and B's steps, their reads.
+    /// The time by part. The two sides work at the same time.
     pub time: BTreeMap<&'static str, Duration>,
     /// By read: how many, and the time of both sides.
     pub by_read: BTreeMap<&'static str, (u64, Duration)>,
-    /// By the words of a step: how many, and by the start of its answer.
-    pub by_step: BTreeMap<String, u64>,
+    /// How many admissions, by the start of the answer and what was offered.
     pub answers: BTreeMap<String, u64>,
     /// How often a plant changed something.
     pub fired: u64,
 }
 
 impl Stats {
-    fn spent(&mut self, part: &'static str, t: Instant) -> Duration {
-        let d = t.elapsed();
-        *self.time.entry(part).or_default() += d;
-        d
+    fn spent(&mut self, part: &'static str, t: Instant) {
+        *self.time.entry(part).or_default() += t.elapsed();
     }
 }
 
@@ -94,79 +90,17 @@ fn outcome(a: &Ans) -> String {
     String::new()
 }
 
-struct Pair {
-    a: Side,
-    b: Side,
-}
-
-impl Pair {
-    async fn open(s: &Setup, now_ms: i64) -> Pair {
-        set_clock(now_ms);
-        Pair {
-            a: Side::open("A", &s.a, None, s.genesis()).await,
-            b: Side::open("B", &s.b, s.plant.clone(), s.genesis()).await,
-        }
-    }
-
-    /// Give the step to both, `b` first when `turn` says so.
-    async fn act(&mut self, s: &Step, turn: bool, stats: &mut Stats) -> (Ans, Ans) {
-        set_clock(s.now_ms);
-        let mut a = None;
-        for b_now in [turn, !turn] {
-            let t = Instant::now();
-            if b_now {
-                let b = self.b.act(s).await;
-                stats.spent("steps of B", t);
-                if let Some(a) = a {
-                    return (a, b);
-                }
-                let t = Instant::now();
-                let a = self.a.act(s).await;
-                stats.spent("steps of A", t);
-                return (a, b);
-            }
-            a = Some(self.a.act(s).await);
-            stats.spent("steps of A", t);
-        }
-        unreachable!("one of the two turns is B's")
-    }
-
-    async fn ask(&self, q: &Read, now_ms: i64, turn: bool, stats: &mut Stats) -> (Ans, Ans) {
-        let t = Instant::now();
-        let (a, b, mid) = if turn {
-            let b = ask(&self.b, q, now_ms).await;
-            let mid = t.elapsed();
-            (ask(&self.a, q, now_ms).await, b, mid)
-        } else {
-            let a = ask(&self.a, q, now_ms).await;
-            let mid = t.elapsed();
-            (a, ask(&self.b, q, now_ms).await, mid)
-        };
-        let all = t.elapsed();
-        let (ta, tb) = if turn {
-            (all - mid, mid)
-        } else {
-            (mid, all - mid)
-        };
-        *stats.time.entry("reads of A").or_default() += ta;
-        *stats.time.entry("reads of B").or_default() += tb;
-        let e = stats.by_read.entry(q.name).or_default();
-        e.0 += 1;
-        e.1 += all;
-        stats.reads += 1;
-        (a, b)
-    }
-}
-
 /// Run one world. The steps given so far come back too, for [`shorten`].
-pub async fn run(s: &Setup) -> (Stats, Result<(), Box<(Found, Vec<Step>)>>) {
+pub fn run(s: &Setup) -> (Stats, Result<(), Box<(Found, Vec<Step>)>>) {
     let mut stats = Stats::default();
     let mut world = World::new(s.seed);
     let mut rng = Rng::new(s.seed ^ 0x5EED_0F4E_AD50_0000);
     let mut seen = Seen::default();
     let mut given: Vec<Step> = Vec::new();
-    let mut pair = Pair::open(s, super::world::T0).await;
+    let mut pair = Pair::open(s, T0);
+    let since = Instant::now();
     for n in 0..s.steps {
+        so_far(&stats, since);
         let t = Instant::now();
         let step = world.next();
         let touch = match &step.op {
@@ -175,16 +109,16 @@ pub async fn run(s: &Setup) -> (Stats, Result<(), Box<(Found, Vec<Step>)>>) {
         };
         seen.note(&step, touch.as_ref());
         given.push(step.clone());
-        let kind = step.what.trim_start_matches("late: ");
-        *stats.by_step.entry(kind.to_owned()).or_default() += 1;
+        let kind = step.what.trim_start_matches("late: ").to_owned();
         stats.spent("making the world", t);
 
-        let (a, b) = pair.act(&step, rng.chance(50), &mut stats).await;
+        let (a, b) = pair.act(&step, &mut stats);
         stats.steps += 1;
         if matches!(step.op, Op::Admit { .. }) {
-            *stats.answers.entry(outcome(&a)).or_default() += 1;
+            let words = format!("{:<44} {kind}", outcome(&a));
+            *stats.answers.entry(words).or_default() += 1;
         }
-        stats.fired = pair.b.fired.load(Ordering::Relaxed);
+        stats.fired = pair.fired();
         if a != b {
             let f = Found {
                 at: step,
@@ -201,22 +135,31 @@ pub async fn run(s: &Setup) -> (Stats, Result<(), Box<(Found, Vec<Step>)>>) {
         if (n + 1) % s.all_every == 0 || n + 1 == s.steps {
             reads.extend(seen.everything());
         }
-        for q in reads {
-            let (a, b) = pair.ask(&q, step.now_ms, rng.chance(50), &mut stats).await;
-            if a != b {
-                stats.fired = pair.b.fired.load(Ordering::Relaxed);
-                let f = Found {
-                    at: step,
-                    place: Where::Read(q),
-                    a,
-                    b,
-                };
-                return (stats, Err(Box::new((f, given))));
-            }
+        if let Some((i, a, b)) = pair.ask(&reads, &mut stats) {
+            stats.fired = pair.fired();
+            let f = Found {
+                at: step,
+                place: Where::Read(reads.swap_remove(i)),
+                a,
+                b,
+            };
+            return (stats, Err(Box::new((f, given))));
         }
     }
-    stats.fired = pair.b.fired.load(Ordering::Relaxed);
+    stats.fired = pair.fired();
     (stats, Ok(()))
+}
+
+/// Say how far a world is, when `BESIDE_TELL` asks for it.
+fn so_far(stats: &Stats, since: Instant) {
+    if stats.steps % 250 == 0 && std::env::var("BESIDE_TELL").is_ok() {
+        println!(
+            "  after {} steps: {} reads, {:.1} s",
+            stats.steps,
+            stats.reads,
+            since.elapsed().as_secs_f64()
+        );
+    }
 }
 
 /// Some steps, and the read that shows the difference after them.
@@ -261,7 +204,7 @@ impl Case {
     }
 
     /// Give the steps to two new stores. The first difference, if any.
-    pub async fn replay(&self, a: &Base, b: &Base) -> Option<Found> {
+    pub fn replay(&self, a: &Base, b: &Base) -> Option<Found> {
         let setup = Setup {
             a: a.clone(),
             b: b.clone(),
@@ -275,9 +218,9 @@ impl Case {
             all_every: 1,
         };
         let mut stats = Stats::default();
-        let mut pair = Pair::open(&setup, super::world::T0).await;
+        let mut pair = Pair::open(&setup, T0);
         for (i, s) in self.steps.iter().enumerate() {
-            let (a, b) = pair.act(s, false, &mut stats).await;
+            let (a, b) = pair.act(s, &mut stats);
             if a != b {
                 return Some(Found {
                     at: s.clone(),
@@ -288,8 +231,7 @@ impl Case {
             }
             let Some(q) = &self.read else { continue };
             if self.every || i + 1 == self.steps.len() {
-                let (a, b) = pair.ask(q, s.now_ms, false, &mut stats).await;
-                if a != b {
+                if let Some((_, a, b)) = pair.ask(std::slice::from_ref(q), &mut stats) {
                     return Some(Found {
                         at: s.clone(),
                         place: Where::Read(q.clone()),
@@ -361,12 +303,7 @@ fn concerned(f: &Found, steps: &[Step], wide: bool) -> Vec<Step> {
 
 /// Make `f` short: the fewest steps found, within `budget`, that still show a
 /// difference. `None` when the steps alone do not show it again.
-pub async fn shorten(
-    s: &Setup,
-    f: &Found,
-    given: &[Step],
-    budget: Duration,
-) -> Option<(Case, Found)> {
+pub fn shorten(s: &Setup, f: &Found, given: &[Step], budget: Duration) -> Option<(Case, Found)> {
     let end = Instant::now() + budget;
     let read = match &f.place {
         Where::Read(q) => Some(q.clone()),
@@ -391,7 +328,7 @@ pub async fn shorten(
                 continue;
             }
             let c = case(steps.clone(), every);
-            if let Some(found) = c.replay(&s.a, &s.b).await {
+            if let Some(found) = c.replay(&s.a, &s.b) {
                 best = Some((c, found));
                 break 'tries;
             }
@@ -416,7 +353,7 @@ pub async fn shorten(
             let again = if c.steps.is_empty() {
                 None
             } else {
-                c.replay(&s.a, &s.b).await
+                c.replay(&s.a, &s.b)
             };
             if let Some(f) = again {
                 cut(&mut c, &f);

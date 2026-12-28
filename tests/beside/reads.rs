@@ -15,15 +15,30 @@ use ciris_persist::federation::edition2::index_reads::RowSelector;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::store::Generation;
 use ciris_persist::federation::edition2::verdict::row_state;
+use ciris_persist::federation::steward_purge::{
+    selection_digest, PurgeExecution, PurgePlane, PurgeTombstone,
+};
+use ciris_persist::federation::FederationDirectory;
 use serde_json::{json, Value as Json};
+use sha2::{Digest as _, Sha256};
+use std::time::Duration;
 
 /// The fields left out of a comparison, each with its reason. The lead of the
 /// work decides whether one stays here.
-pub const HIDDEN: [(&str, &str); 1] = [(
-    "Generation::token",
-    "16 random bytes of the store. Compared instead: whether it moved since a \
-     mark, whether it is the same when asked twice, and the store's count (`seq`).",
-)];
+pub const HIDDEN: [(&str, &str); 2] = [
+    (
+        "Generation::token",
+        "16 random bytes of the store. Compared instead: whether it moved since a \
+         mark, whether it is the same when asked twice, and the store's count (`seq`).",
+    ),
+    (
+        "PurgeTombstone::record_ref and PurgeExecution::selection_digest, where a record \
+         is the sealed envelope of a row's words",
+        "The words are sealed under a random key, so the envelope's address is random. \
+         Compared instead: the rows the envelope is of, and whether the digest is the \
+         one its tombstones give.",
+    ),
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ans {
@@ -32,40 +47,126 @@ pub enum Ans {
     Text(String),
 }
 
+/// The next `n` bytes of `m`, taken off it.
+fn take<'a>(m: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+    let (a, b) = m.split_at_checked(n)?;
+    *m = b;
+    Some(a)
+}
+
+fn take_len(m: &mut &[u8]) -> Option<usize> {
+    let b: [u8; 4] = take(m, 4)?.try_into().ok()?;
+    Some(u32::from_be_bytes(b) as usize)
+}
+
+fn put_len(n: usize, out: &mut Vec<u8>) {
+    out.extend_from_slice(&u32::try_from(n).expect("under 4 GiB").to_be_bytes());
+}
+
 impl Ans {
-    /// For a person: whole when short.
-    pub fn show(&self) -> String {
-        let cut = |s: String| {
-            if s.len() > 4000 {
-                let mut k = 4000;
-                while !s.is_char_boundary(k) {
-                    k -= 1;
-                }
-                format!("{}... ({} bytes)", &s[..k], s.len())
-            } else {
-                s
-            }
-        };
+    /// Write the answer, after the time it took.
+    pub fn put(&self, took: Duration, out: &mut Vec<u8>) {
+        put_len(usize::try_from(took.as_micros()).expect("fits"), out);
         match self {
-            Ans::Ids(v) => cut(format!(
+            Ans::Ids(v) => {
+                out.push(0);
+                put_len(v.len(), out);
+                v.iter().for_each(|r| out.extend_from_slice(&r.0));
+            }
+            Ans::Bytes(v) => {
+                out.push(1);
+                put_len(v.len(), out);
+                for b in v {
+                    put_len(b.len(), out);
+                    out.extend_from_slice(b);
+                }
+            }
+            Ans::Text(s) => {
+                out.push(2);
+                put_len(s.len(), out);
+                out.extend_from_slice(s.as_bytes());
+            }
+        }
+    }
+
+    /// Read what [`Ans::put`] wrote, and take it off `m`.
+    pub fn take(m: &mut &[u8]) -> Option<(Duration, Ans)> {
+        let us = take_len(m)?;
+        let kind = take(m, 1)?[0];
+        let n = take_len(m)?;
+        let a = match kind {
+            0 => Ans::Ids(
+                (0..n)
+                    .map(|_| Some(RowId(take(m, 32)?.try_into().ok()?)))
+                    .collect::<Option<_>>()?,
+            ),
+            1 => Ans::Bytes(
+                (0..n)
+                    .map(|_| {
+                        let k = take_len(m)?;
+                        Some(take(m, k)?.to_vec())
+                    })
+                    .collect::<Option<_>>()?,
+            ),
+            _ => Ans::Text(String::from_utf8(take(m, n)?.to_vec()).ok()?),
+        };
+        Some((Duration::from_micros(us as u64), a))
+    }
+
+    /// For a person: as one text.
+    fn text(&self) -> String {
+        match self {
+            Ans::Ids(v) => format!(
                 "{} ids: [{}]",
                 v.len(),
                 v.iter().map(RowId::hex).collect::<Vec<_>>().join(", ")
-            )),
-            Ans::Bytes(v) => cut(format!(
+            ),
+            Ans::Bytes(v) => format!(
                 "{} statements: [{}]",
                 v.len(),
                 v.iter()
                     .map(|b| {
-                        use sha2::Digest as _;
-                        let h = hex::encode(sha2::Sha256::digest(b));
+                        let h = hex::encode(Sha256::digest(b));
                         format!("{} bytes sha256:{}", b.len(), &h[..16])
                     })
                     .collect::<Vec<_>>()
                     .join(", ")
-            )),
-            Ans::Text(s) => cut(s.clone()),
+            ),
+            Ans::Text(s) => s.clone(),
         }
+    }
+
+    /// Two answers for a person: each around the place where they part.
+    pub fn show(a: &Ans, b: &Ans) -> (String, String) {
+        const BEFORE: usize = 300;
+        const AFTER: usize = 900;
+        let (a, b) = (a.text(), b.text());
+        let same = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+        let cut = |s: String| {
+            let edge = |mut k: usize| {
+                k = k.min(s.len());
+                while !s.is_char_boundary(k) {
+                    k -= 1;
+                }
+                k
+            };
+            let (from, to) = (edge(same.saturating_sub(BEFORE)), edge(same + AFTER));
+            format!(
+                "{}{}{}",
+                if from > 0 {
+                    format!("({from} bytes the same) ...")
+                } else {
+                    String::new()
+                },
+                &s[from..to],
+                if to < s.len() {
+                    format!("... ({} bytes in all)", s.len())
+                } else {
+                    String::new()
+                },
+            )
+        };
+        (cut(a), cut(b))
     }
 }
 
@@ -225,6 +326,54 @@ pub const NAMES: [&str; 74] = [
     "statement_for_peer",
 ];
 
+/// Is this blob the sealed envelope of a row's words? The rows it is of.
+async fn envelope_of(d: &dyn FederationDirectory, t: &PurgeTombstone) -> Option<Vec<String>> {
+    let mut sha = [0u8; 32];
+    if t.plane != PurgePlane::Blob || hex::decode_to_slice(&t.record_ref, &mut sha).is_err() {
+        return None;
+    }
+    let rows = d.disclosure_seal_rows_at(&sha).await.ok()?;
+    (!rows.is_empty()).then_some(rows)
+}
+
+/// The tombstones of a notice as a value: see [`HIDDEN`] for an envelope's
+/// address. The list is in the order of its ordinals either way.
+async fn tombstones(d: &dyn FederationDirectory, v: Vec<PurgeTombstone>) -> String {
+    let in_order = v.iter().zip(0..).all(|(t, i)| t.ordinal == i);
+    let (mut sealed, mut out) = (false, Vec::new());
+    for mut t in v {
+        if let Some(rows) = envelope_of(d, &t).await {
+            sealed = true;
+            t.record_ref = format!("the envelope of the words of {rows:?}");
+        }
+        out.push(t);
+    }
+    if sealed {
+        // The addresses are random, and the ordinals follow their order.
+        out.iter_mut().for_each(|t| t.ordinal = 0);
+        out.sort_by_key(|t| format!("{t:?}"));
+    }
+    format!("ordinals in order: {in_order}; {out:?}")
+}
+
+/// An execution header as a value: see [`HIDDEN`] for its digest.
+async fn execution(d: &dyn FederationDirectory, mut e: PurgeExecution) -> String {
+    let v = match d.purge_tombstones_of(&e.notice_id).await {
+        Ok(v) => v,
+        Err(why) => return format!("{why:?}"),
+    };
+    let mut sealed = false;
+    for t in &v {
+        sealed |= envelope_of(d, t).await.is_some();
+    }
+    if sealed {
+        let ids: Vec<String> = v.iter().map(PurgeTombstone::record_id).collect();
+        let derived = selection_digest(&ids) == e.selection_digest;
+        e.selection_digest = format!("the digest of its tombstones: {derived}");
+    }
+    format!("{e:?}")
+}
+
 /// Put `q` to `side`. `now_ms` is the world's clock.
 #[allow(clippy::too_many_lines)]
 pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
@@ -326,9 +475,24 @@ pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
         }
         "tombstoned" => text(d.purge_tombstoned("attestation", &r0().hex()).await),
         "tombstone_notices" => text(d.purge_tombstone_notices(&q.k[0], &q.k[1]).await),
-        "tombstones_of" => text(d.purge_tombstones_of(&q.k[0]).await),
-        "purge_execution" => text(d.purge_execution(&q.k[0]).await),
-        "purge_executions_since" => text(d.list_purge_executions_since(None, limit32()).await),
+        "tombstones_of" => match d.purge_tombstones_of(&q.k[0]).await {
+            Ok(v) => text(tombstones(d, v).await),
+            Err(e) => text(e),
+        },
+        "purge_execution" => match d.purge_execution(&q.k[0]).await {
+            Ok(Some(e)) => text(execution(d, e).await),
+            other => text(other),
+        },
+        "purge_executions_since" => match d.list_purge_executions_since(None, limit32()).await {
+            Ok(v) => {
+                let mut out = Vec::new();
+                for e in v {
+                    out.push(execution(d, e).await);
+                }
+                text(out)
+            }
+            Err(e) => text(e),
+        },
         "row_stub" => text(d.purge_row_stub(&r0().hex()).await),
         "public_key" => text(d.lookup_public_key(&q.k[0]).await),
         "revocations_for" => text(d.revocations_for(&q.k[0]).await),
