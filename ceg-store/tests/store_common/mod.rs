@@ -152,13 +152,14 @@ impl Rule for ByBytes {
         let mut b = b.iter().map(|x| u64::from(*x));
         let mut next = || b.next().unwrap_or(0);
         let names = (0..next()).map(|_| id(next())).collect();
-        let keys = (0..next()).map(|_| key(next() + u64::from(self.0 == 2))).collect();
+        let keys: Vec<Key> = (0..next()).map(|_| key(next() + u64::from(self.0 == 2))).collect();
         let room = next();
         Reading {
             names,
+            // the same keys for the lists in order of the row's id
+            by_row: keys.clone(),
             keys,
             room: (room > 0).then(|| (key(room), FAMILIES[next() as usize % 4])),
-            ..Reading::default()
         }
     }
 }
@@ -264,6 +265,10 @@ pub fn lists<F: Files, I: ceg_store::index::Index>(store: &Store<F, I, ByBytes>)
         _ = writeln!(s, "{n}: {:?}", numbers(store.room(&key(n), &FAMILIES)?));
         _ = writeln!(s, "{n}: {:?}", numbers(store.room(&key(n), &FAMILIES[1..3])?));
     }
+    for keys in [vec![key(1)], (0..6).map(key).collect()] {
+        _ = writeln!(s, "{:?}", store.rows_under(&keys, None, usize::MAX)?);
+    }
+    _ = writeln!(s, "{:?} {:?}", store.statements_from(&[0; 32], usize::MAX)?, store.newest()?);
     for space in SPACES {
         _ = writeln!(s, "{space}: {:?}", store.facts(space, &[], usize::MAX)?);
     }
