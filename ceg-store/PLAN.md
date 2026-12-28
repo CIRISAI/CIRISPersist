@@ -195,6 +195,11 @@ lock; `put`, the reads, own facts, pieces whole and in steps, `erase`, proofs, b
 | **G** a tool | `ceg-store/g-tool` | `src/bin/`, `tests/tool_*` | list, show, check, export |
 | **D2** the store again | `ceg-store/d-store` | `src/store/`, `tests/store_*` | after B2 and C2 are merged: the store's locks follow, and its table of who waits for whom gets shorter |
 
+C2 is merged (2026-12-28): `Index::flush` takes `&self`, and reads of the index go on while its file is
+synced. For D2: hold the index's lock shared for the flush, and do not let an `add` or `set_proof` queue on
+that `RwLock` during a flush, since std's lock may make new readers wait behind a waiting writer. `add` stays
+`&mut self`; ask again only if D2 measures the wait for one `add` as a problem.
+
 What part E proves, each by a test that was seen to fail (the boxes of the issue's step 1):
 
 - The power-cut simulator over the whole store, for every kind of record, a new segment, tidying and a new
