@@ -20,7 +20,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc, Mutex, PoisonError,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use store_common::*;
 
@@ -698,6 +698,48 @@ fn a_fault_while_a_segment_is_tidied_and_the_store_changed() {
     let r = faults(&Meanwhile { seed: 3, rounds: 2 }, 1).unwrap();
     println!("{r}");
     assert!(r.clean(), "{r}");
+}
+
+/// Readers that never stop do not keep a writer out. How long is too long is far above what it takes, on a slow
+/// system too: a lock that lets readers in for ever would keep it out until they stop.
+#[test]
+fn readers_do_not_keep_a_writer_out() {
+    const TOO_LONG: Duration = Duration::from_secs(5);
+    let files = Watched::new(&SimFiles::new());
+    let s = open_watched(&files).unwrap();
+    let mut work = Work::new(9);
+    let quiet = &mut |_: &Truth, _: Doubt, _: Changes| {};
+    (0..100).for_each(|_| work.put(&s, 10, quiet).unwrap());
+    let begun = Instant::now();
+    let done = AtomicBool::new(false);
+    let (mut longest, reads) = (BTreeMap::<Kind, Duration>::new(), AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for t in 0..4 {
+            let (s, done, reads) = (&s, &done, &reads);
+            scope.spawn(move || {
+                let mut rng = Rng(t);
+                // they stop in the end, so that a writer that is kept out is told of
+                while !done.load(Ordering::Acquire) && begun.elapsed() < 4 * TOO_LONG {
+                    let row = id(rng.below(IDS));
+                    _ = (s.row(&row).unwrap(), s.voices(&row).unwrap(), s.fact(SPACE, b"k\0").unwrap());
+                    s.pieces(&[0; 32], 2).unwrap().iter().for_each(|p| _ = s.read_piece(p, 0, 9).unwrap());
+                    // long ones, so that at almost every moment one of the four has the index
+                    (0..20).for_each(|_| _ = s.feed(0, usize::MAX).unwrap());
+                    reads.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
+        for step in 0..60 {
+            let t = Instant::now();
+            work.step(&s, step, quiet).unwrap();
+            let l = longest.entry(kind(step)).or_default();
+            *l = t.elapsed().max(*l);
+        }
+        done.store(true, Ordering::Release);
+    });
+    println!("{reads:?} rounds of reads, the longest change of each kind: {longest:?}");
+    assert!(longest.values().all(|t| *t < TOO_LONG), "{longest:?}");
+    assert!(longest.len() == 8 && reads.load(Ordering::Relaxed) > 4);
 }
 
 /// Two tidy, two change and two read, all at once and as fast as they can.

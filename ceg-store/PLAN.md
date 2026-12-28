@@ -283,6 +283,24 @@ refuses to delete an open file. Two real-file tests of `log_reader` were very sl
 is the tests, the log's new locks or the runner's disk. The workflow now runs every test file and every step
 also after a failure.
 
+**D2's second part is merged** (2026-12-28, 158 tests together). Damage that the first look on
+`Durability::BestEffort` mends is in the opening's damage list, and the index is made again then.
+`readers_do_not_keep_a_writer_out` (`tests/store_threads.rs`): with four readers that hold the index nearly
+all the time no change may take 5 s; here the longest is about 0.2 s, and an unfair lock put in on purpose
+made a put wait 7.5 s. How long a change takes (release, 4 cores, median / longest): a put 0.29 / 2.8 ms with
+no reader and 0.32 to 0.43 / 8.4 to 10.2 ms with 4 readers that never stop. So the median hardly moves and
+the longest are 3 to 4 times as long; where that time goes was not profiled.
+
+**Three things part D found in the log, for part B (B4), not repaired yet:**
+1. A rare race: a segment of own facts is open while it is deleted (`own-… is open 1 times`), in about 1 of
+   25 runs of `a_segment_removed_while_it_is_read`. **So that test of step 1 can fail now and then.**
+2. The slowness the fork saw is on Linux too, under load: that test takes 0.44 s alone and 19 to 24 s when
+   four copies run at once on 4 cores. The cause is not known.
+3. Only where syncs are not kept: after a tidying and a close, a power cut brings the old file back with the
+   note intact. The log keeps the old file, deletes the new one and tells of no damage; the index has the new
+   places, so statements read as damaged though their text is there. The ignored test
+   `an_old_file_that_comes_back` in `tests/store_trouble.rs` is the smallest case.
+
 **After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
 every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,
 and lists what an open would do); the records one by one with their state; `RedbIndex::look` with the reason
