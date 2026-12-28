@@ -144,6 +144,13 @@ pub struct Settings {
     /// more where it has not (a power cut). At 64 the index writes about a quarter more for each row than at
     /// 256. A host that calls [`Store::flush`] when it has nothing to do leaves few such rows.
     pub flush_every: u32,
+    /// How many bytes of the index's pages are kept in memory; `None` is what the index takes by itself. Whatever
+    /// opens the index goes by it only if it does so with [`Settings::open_index`], as [`Store::open_folder`] does.
+    ///
+    /// It changes no answer and nothing that is safe. With a small one more pages are read from the index's file again
+    /// for each question and each change, and a change may write pages before the flush: a host gives up speed, most of
+    /// it where the system does not have the file in memory either.
+    pub index_cache: Option<usize>,
     /// The mistake a test plants.
     #[cfg(feature = "mistakes")]
     pub mistake: Option<mistakes::Mistake>,
@@ -154,8 +161,20 @@ impl Default for Settings {
         Settings {
             log: log::Settings::default(),
             flush_every: 64,
+            index_cache: None,
             #[cfg(feature = "mistakes")]
             mistake: None,
+        }
+    }
+}
+
+#[cfg(feature = "redb")]
+impl Settings {
+    /// Open the index on these files as it is set here. For [`Store::open`]: `|| settings.open_index(files)`.
+    pub fn open_index<F: Files>(&self, files: F) -> Result<crate::index::RedbIndex<F>> {
+        match self.index_cache {
+            Some(bytes) => crate::index::RedbIndex::open_with_cache(files, bytes),
+            None => crate::index::RedbIndex::open(files),
         }
     }
 }
@@ -208,6 +227,22 @@ pub struct Opening {
     /// flushed since. A power cut does not do that where syncs are kept. Where they are not ([`Store::durability`])
     /// whatever was confirmed last may be gone without a word.
     pub facts_lost: bool,
+    /// Files of bytes that no fact names. There are none unless `facts_lost`, so only then an open looks for them.
+    pub unrecorded: Unrecorded,
+}
+
+/// What an open says of files of bytes whose record was lost. The store neither removes them nor reads them again,
+/// and the hash is not checked: it may be a whole piece, maybe the only copy of it, or one that was never finished.
+/// [`Store::remove_piece`] removes one, and putting the piece again writes it anew.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Unrecorded {
+    /// No facts are known to be lost, so there is none.
+    #[default]
+    Nothing,
+    /// Facts are lost, and these files were found, in no order, each with its length. There may be none.
+    Files(Vec<(Id, u64)>),
+    /// Facts are lost, and this host cannot list its files, or that failed. There may be such files.
+    NotKnown,
 }
 
 /// What only one at a time may change.
@@ -247,7 +282,7 @@ impl<R: Rule> Store<crate::files::SystemFiles, crate::index::RedbIndex<crate::fi
         let folder = folder.into();
         let files = crate::files::SystemFiles::new(&folder)?;
         let lock = files.lock()?;
-        let index = || crate::index::RedbIndex::open(crate::files::SystemFiles::new(&folder)?);
+        let index = || settings.open_index(crate::files::SystemFiles::new(&folder)?);
         let (mut store, opening) = Self::open(Arc::new(files), index, rule, settings)?;
         store.lock = Some(Box::new(lock));
         Ok((store, opening))
@@ -275,6 +310,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         #[cfg(feature = "mistakes")]
         let log_files = Arc::new(LogFiles::new(files.clone(), settings.mistake));
 
+        // before the index or the word of a close is touched
+        log::refuse_newer(&*log_files)?;
         let mended = distrust(&*files, &log_files, settings.log, &rule)?;
         let mut index = index()?;
         let (a, b, version) = index.covers();
@@ -341,7 +378,19 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             lock: None,
         };
         opening.loose = store.remove_loose(&walked.loose)?;
+        if opening.facts_lost {
+            opening.unrecorded = store.unrecorded();
+        }
         Ok((store, opening))
+    }
+
+    /// This is news and nothing depends on it, so an error here does not keep the store from being opened.
+    fn unrecorded(&self) -> Unrecorded {
+        let listed = self.log.read().log.unrecorded_pieces(&|space, key| self.at(space, key));
+        match listed {
+            Ok(Some(files)) => Unrecorded::Files(files),
+            _ => Unrecorded::NotKnown,
+        }
     }
 
     /// Remove the files of pieces that were not finished, or whose removal was not. On a full disk there may

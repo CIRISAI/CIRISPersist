@@ -744,9 +744,7 @@ impl Subject for Work {
 
     fn open(&self, files: &SimFiles) -> Result<Sim> {
         let (store, opening) = open_as(files, 1, self.settings)?;
-        // but for one that is known: `proof_faults::a_failed_sync_while_facts_are_tidied`
-        let none = opening.damage.iter().all(|d| d.file == "own-first" && d.len == 0);
-        match self.strict && (!none || opening.facts_lost) {
+        match self.strict && (!opening.damage.is_empty() || opening.facts_lost) {
             true => Err(Error::Invalid(FALSE_DAMAGE)),
             false => Ok(store),
         }
@@ -872,7 +870,9 @@ pub fn look_at<F: Files, I: ceg_store::index::Index>(
     again: impl Fn() -> Result<Store<F, I, ByBytes>>,
 ) -> Result<Seen> {
     let found = content(&store)?;
-    let index_right = index_is_right(&store, files.disk(), settings)?;
+    // every entry of every table by the rule; and what a store made from this disk without its index says
+    let checked = store.check()?;
+    let index_right = checked.found_nothing() && index_is_right(&store, files.disk(), settings)?;
     proofs_are_right(&store)?;
     let (new, bytes) = (id(u64::MAX), statement(&[1], &[2], 1, 1, b"a new row"));
     let old = store.facts(1, &[], 1)?;

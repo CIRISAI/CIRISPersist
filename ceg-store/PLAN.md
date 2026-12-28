@@ -1885,6 +1885,69 @@ record is written and `has_blob` keeps one meaning. Open until "blobs" answers.
 - On the new store nobody can list an agent's nodes while `query_nodes` is "not yet" and the keys are
   hashes: either the agent searches by itself or a listing has to come.
 
+### The log refuses a newer format, tells before it mends, and names files without a record (2026-12-28, 22:00 UTC)
+
+**Merged from part B** (efcc7f79; part B ran 353 tests on its own commit):
+- **B16.** `Error::Newer`, a new variant of the contract's error. The format's number is the last byte of
+  the header's word. A sound header with a higher number is refused before anything is written and
+  before the index is touched. A wrong bit in the number is damage and locks nobody out. One limit,
+  tested: with the newest header damaged twice and an older segment carrying the higher number, the open
+  learns it only in its walk; it still refuses, after it has begun one empty segment. What raises the
+  number and what whoever raises it must do is written in the log's docs and not built, for there is no
+  lower number yet.
+- **B17.** `Log::open_saying`: the caller is told of all lost notes and of a log to be begun anew, in one
+  call, before the first write that takes that damage away; if the telling fails the open ends and
+  nothing is mended. Seven kinds of loss, a cut at every operation. **The gap is closed only when the
+  store uses it at both opens** (part D, next).
+- **B15 b.** `Opening.unrecorded`: nothing, the files of bytes that no record names (hash and length), or
+  "not known" where the host cannot list. **It is asked at every open while facts are lost**, not only at
+  the one that finds the loss, so that a caller that dies with the news gets it again; a healthy store
+  pays nothing. Nothing is removed or read. A file may be one that was never finished: the caller checks
+  the hash.
+- A segment of the facts that is gone: `tidy_facts(true)` answers "damaged" for ever (read by B, run once
+  by D). So such a host cannot tidy its facts again. Whether a tidying may give up a gone segment as it
+  gives up a damaged one is open; part B says what it costs.
+
+**The index's cache is a setting** (parts C and D): `Settings::index_cache`, default 8 MB as before, no
+least value (0 works, with the same answers). Part C's table, for step 4; 100,000 rows of 4.5 KB, release
+build, Linux, warm, each size in a process of its own:
+
+| cache | puts a second | file reads for each put | KB written for each put | memory after puts |
+|---|---|---|---|---|
+| 0 | 640 | 116 | 309 | 0.5 MB |
+| 64 KB | 1,000 | 78 | 278 | 0.6 MB |
+| 256 KB | 1,120 | 44 | 188 | 0.8 MB |
+| 1 MB | 1,200 | 23 | 110 | 1.6 MB |
+| 8 MB | 1,210 | 6 | 57 | 9.0 MB |
+| 32 MB | 1,190 | 2 | 57 | 34 MB |
+
+Choose by the counts and not by the rates: Linux had the file in its own memory, a phone may not. The
+bytes written are the stronger reason against a very small cache. 1 MB is what to try first on a phone.
+Not measured: a cold file, a phone.
+
+**The fork, 78c16078** (the fork session's run): the Intel Mac is green, 308 passed. **Windows is red by one
+test**, `store_threads::readers_do_not_keep_a_writer_out`: no change waited long, but the four readers
+finished no round while the writer did its 60 steps, where other runs had 676 to 942. Either the writer
+was done before the readers' threads got going, or a writer that comes straight back keeps readers out;
+the log cannot tell which. Part D writes the test that tells. The condition is still in 731774b2, which
+runs now. **The arm64 Mac got no runner for three commits in a row**; its last result is f127b14d. Not yet
+run on real Windows files: a log begun anew (its tests use files in memory); part B writes one.
+
+Checked on Linux by the lead on the tree with all of the above and part E's newest proof tests (`Store::check`
+at every look, facts lost without a word, a change of thousands of facts): **354 tests passed, 0 failed,
+19 ignored**; the library with `mistakes` 26 passed; the planted mistakes found; clippy; the macOS
+target; fmt; docs. **Box 6: 944,680 bytes, 103,896 left**; the three repairs of the log cost 9 KB. Part
+E's test of the size program failed once more in the first run, on `Settings::open_index`, which the
+store's own open of a folder calls; the lead added that name to the one the test already let pass. The
+fork's workflow has a new step, the unit tests with the feature `mistakes`.
+
+**Step 2, "erase":** all four tests about erasing pass on the new backend. Writing the tests for "damaged
+is never none" it found two faults of its own and mended them: a damaged stub would have stopped the drop
+of its row for ever, and a damaged newest place in the order of takedowns would have stopped every new
+takedown. A panic planted between the two calls of both drops: the same call from another task finishes
+the drop. Open with part S: nobody outside one file can read whether the store is in the state "records
+lost", or its count; a host must be able to ask.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask

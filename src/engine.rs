@@ -1348,14 +1348,13 @@ impl Engine {
         Ok(engine)
     }
 
-    /// **Whether this store has lost records of which nobody knows the names.** `None`: it has not, or it is one file or
-    /// server (SQLite, Postgres), where a loss is a broken database and is told as an error. `Some(n)`: it has, for good;
-    /// most reads that find nothing give an error since then, and `n` of them since the open said "none" all the
-    /// same. A host asks this after an open, and shows that the store has to be restored.
+    /// **What a host should know of its store, and show**, after an open and from time to time: lost records, damage
+    /// that is served around, files that nothing names. `None` for SQLite and Postgres, where a store is one file or
+    /// one server, and what is lost or damaged there is told as an error.
     #[cfg(feature = "ceg")]
-    pub fn records_lost(&self) -> Option<u64> {
+    pub fn store_news(&self) -> Option<crate::store::ceg::News> {
         match &self.backend {
-            BackendDispatch::Ceg(b) => b.records_lost(),
+            BackendDispatch::Ceg(b) => Some(b.news()),
             _ => None,
         }
     }

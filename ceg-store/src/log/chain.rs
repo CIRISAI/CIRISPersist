@@ -17,6 +17,7 @@ use std::sync::Arc;
 pub(super) const HEADER: u32 = 1024;
 const COPY: usize = 512;
 const HEADER_LEN: usize = 48;
+/// The last byte is the format's number: see "A newer program" in the log's own words.
 const HEADER_MAGIC: [u8; 8] = *b"cegstor1";
 const FIRST_MAGIC: [u8; 8] = *b"cegfirst";
 const NEWEST_MAGIC: [u8; 8] = *b"cegnewst";
@@ -114,6 +115,14 @@ impl Place {
         Ok(())
     }
 
+    /// The notes of this chain that say nothing any more. An open writes them again.
+    pub fn lost_notes(&self) -> Vec<Damage> {
+        let newest_is_lost = self.newest.is_none() && self.has_some() && self.salt.is_some();
+        let first = self.mend.then(|| first_note(self.kind));
+        let notes = first.into_iter().chain(newest_is_lost.then(|| newest(self.kind)));
+        notes.map(|name| Damage::of(name.into(), 0, 0)).collect()
+    }
+
     /// What to say of a chain of which nothing can be read.
     pub fn lost(&self) -> Error {
         Error::Damaged { file: name(self.kind, if self.is_there { self.last } else { self.first }, 0), at: 0 }
@@ -154,12 +163,29 @@ impl Header {
         out
     }
 
-    fn decode(b: &[u8]) -> Option<Header> {
-        let body = b.get(..HEADER_LEN - 4)?;
-        let mut r = Bytes(b.get(..HEADER_LEN)?);
-        if r.array()? != HEADER_MAGIC {
-            return None;
+    /// `Error::Newer`: it is sound, and its format has a higher number. The rest of it is not read then.
+    fn decode(b: &[u8]) -> Result<Option<Header>> {
+        let (Some(body), Some(crc)) = (b.get(..HEADER_LEN - 4), b.get(HEADER_LEN - 4..HEADER_LEN)) else {
+            return Ok(None);
+        };
+        let magic = body.get(..HEADER_MAGIC.len()).unwrap_or_default();
+        if crc != crc32fast::hash(body).to_le_bytes() {
+            return Ok(None);
         }
+        if magic == HEADER_MAGIC {
+            return Ok(Header::fields(body));
+        }
+        // the same name with a higher number, as the numbers are one digit
+        let newer = magic.starts_with(b"cegstor") && magic > &HEADER_MAGIC[..];
+        if newer {
+            Err(Error::Newer)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn fields(body: &[u8]) -> Option<Header> {
+        let mut r = Bytes(body.get(HEADER_MAGIC.len()..)?);
         let kind = match r.u32()? {
             0 => Kind::Statements,
             1 => Kind::Own,
@@ -167,8 +193,7 @@ impl Header {
         };
         let (segment, generation, previous_end) = (r.u32()?, r.u32()?, r.u32()?);
         let (salt, next, end) = (r.u64()?, r.u64()?, r.u32()?);
-        let h = Header { kind, segment, generation, previous_end, salt, next, end };
-        (r.u32()? == crc32fast::hash(body)).then_some(h)
+        Some(Header { kind, segment, generation, previous_end, salt, next, end })
     }
 
     pub fn read<F: File>(file: &F) -> Result<Option<Header>> {
@@ -176,9 +201,11 @@ impl Header {
             let mut b = vec![0; HEADER as usize];
             let n = file.read_at(&mut b, 0)?;
             b.truncate(n);
-            let found = Header::decode(&b).or_else(|| Header::decode(b.get(COPY..)?));
-            if found.is_some() {
-                return Ok(found);
+            for at in [0, COPY] {
+                let found = Header::decode(b.get(at..).unwrap_or_default())?;
+                if found.is_some() {
+                    return Ok(found);
+                }
             }
         }
         Ok(None)
@@ -285,14 +312,10 @@ impl<F: Files> Chain<F> {
         copy: Option<(u32, u32)>,
     ) -> Result<(Self, Opened)> {
         let Place { kind, first, last, .. } = *place;
-        let mut lost = vec![];
+        // the notes that are lost are written again: this one here, and that of the newest segment below
+        let mut lost = place.lost_notes();
         if place.mend {
             write_two(&*files, first_note(kind), FIRST_MAGIC, first - 1, first)?;
-            lost.push(Damage::of(first_note(kind).into(), 0, 0));
-        }
-        if place.newest.is_none() && place.has_some() && place.salt.is_some() {
-            // it is written again below
-            lost.push(Damage::of(newest(kind).into(), 0, 0));
         }
         let covers_nothing = covers == Position::default();
         // Behind files that cannot be read the salt is another one, also if the same is given again: else what is in them
@@ -769,6 +792,30 @@ fn newest(kind: Kind) -> &'static str {
         Kind::Statements => "newest-log",
         Kind::Own => "newest-own",
     }
+}
+
+/// `Error::Newer` if the newest segment of one of the two logs is of a newer format. It has the highest number of
+/// all. This writes nothing, and is asked before anything is written.
+pub fn refuse_newer<F: Files>(files: &F) -> Result<()> {
+    for kind in [Kind::Statements, Kind::Own] {
+        // the note is written after the header, so it may be one behind
+        let (mut last, gap) = match read_newest(files, kind)?.0 {
+            Some(n) => (n.saturating_sub(1), 2),
+            None => {
+                let f = files.open(first_note(kind), false)?;
+                let found = read_two(f.as_ref(), FIRST_MAGIC, &|lowest, first| lowest < first)?.0;
+                (found.map_or(0, |(first, _)| first - 1), GAP)
+            }
+        };
+        let mut n = last;
+        while n < last.saturating_add(gap) {
+            n += 1;
+            if find(files, kind, n, None)?.is_some() {
+                last = n;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether this says that there was such a log. The note follows a synced header, but where syncs are not kept the

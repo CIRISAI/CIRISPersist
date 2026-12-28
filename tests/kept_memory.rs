@@ -177,6 +177,10 @@ async fn measure(n: u64) -> Measured {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_kept_state_does_not_grow_with_the_store() {
+    // The CEG store keeps pages of its index in Rust's memory, up to 8 MB, and SQLite keeps its pages in C, where this
+    // test does not look. With a small cache what is counted here is what Persist itself keeps, on both.
+    #[cfg(feature = "ceg-under-test")]
+    std::env::set_var("CIRIS_CEG_INDEX_CACHE", "65536");
     // One small store first, so that what the process allocates once (the
     // runtime's, sqlite's statement caches, the first generation) is not
     // charged to the 200-row store.
