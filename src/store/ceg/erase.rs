@@ -646,6 +646,17 @@ mod between_calls {
             let mut all = TODO.lock().unwrap_or_else(PoisonError::into_inner);
             all.push((place(&self.open.store), row.0, Box::new(todo)));
         }
+
+        /// The first of the two calls that erase a row, and no more: its text goes, the receipts that were merged into
+        /// it stay. A cut there leaves this. How many voices were erased.
+        ///
+        /// # Errors
+        /// The store's.
+        pub async fn erase_only_the_text(&self, row: &RowId) -> Result<usize, crate::store::Error> {
+            let row = row.0;
+            self.store("for_tests", move |store| Ok(store.erase(&row)?))
+                .await
+        }
     }
 
     pub(super) fn now(store: &CegStore, row: &RowId) {
