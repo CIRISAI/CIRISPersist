@@ -725,6 +725,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("get_edge_detection_events", ConnClass::Read),
     ("get_fountain_content", ConnClass::Read),
     ("get_goal", ConnClass::Read),
+    ("get_halt_latch", ConnClass::Read),
     ("get_installed_storage_budget", ConnClass::Read),
     ("get_repository_statistics", ConnClass::Read),
     ("get_scope_blob", ConnClass::Write),
