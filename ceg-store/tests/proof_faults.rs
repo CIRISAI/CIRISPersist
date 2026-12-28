@@ -250,3 +250,14 @@ fn a_process_killed_while_facts_are_tidied() {
     println!("{r}");
     assert!(r.clean(), "{r}");
 }
+
+/// The same where the sync of `own-first` **failed** and the process ended. The next open reads the file and syncs it,
+/// and that sync succeeds; but what a failed sync has left is not brought to the disk by a later one, as on Linux. It
+/// would have to be written once more, as the log does with its last commit.
+#[test]
+#[ignore = "needs a change in src/log: `own-first` has to be written again, not only synced"]
+fn a_failed_sync_while_facts_are_tidied() {
+    let r = faults_then_an_opening(&TidiedFacts, 30).unwrap();
+    println!("{r}");
+    assert!(r.clean(), "{r}");
+}

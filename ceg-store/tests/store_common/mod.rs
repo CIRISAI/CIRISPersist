@@ -634,7 +634,7 @@ impl Subject for Work {
 
     fn open(&self, files: &SimFiles) -> Result<Sim> {
         let (store, opening) = open_as(files, 1, self.settings)?;
-        // but for one that is known: `proof_faults::a_process_killed_while_facts_are_tidied`
+        // but for one that is known: `proof_faults::a_failed_sync_while_facts_are_tidied`
         let none = opening.damage.iter().all(|d| d.file == "own-first" && d.len == 0);
         match self.strict && !none {
             true => Err(Error::Invalid(FALSE_DAMAGE)),
