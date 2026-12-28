@@ -1,0 +1,222 @@
+//! The whole store on the files of this system, short enough for every one of them: the workload of the simulator
+//! in a real folder, and a real process killed in the middle of it.
+//!
+//! `KILLS=500 cargo test --release --test proof_system -- --nocapture` for more. A real full disk needs a small
+//! volume: see [`a_volume_that_is_really_full`].
+#![cfg(all(feature = "redb", any(unix, windows)))]
+mod store_common;
+use ceg_store::{
+    files::Durability,
+    sim::{Disk, Rng, SimFiles},
+    store::{Settings, Store, Text},
+    types::Put,
+    Error,
+};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use store_common::*;
+
+/// A new folder, gone at the end.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(what: &str) -> Self {
+        let d = std::env::temp_dir().join(format!("ceg-{what}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        Dir(d)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What is in a folder, as a simulated disk.
+fn copy(folder: &Path) -> SimFiles {
+    fn add(disk: &mut Disk, folder: &Path, prefix: &str) {
+        for e in fs::read_dir(folder).unwrap() {
+            let e = e.unwrap();
+            let name = format!("{prefix}{}", e.file_name().into_string().unwrap());
+            if e.file_type().unwrap().is_dir() {
+                add(disk, &e.path(), &format!("{name}/"));
+            } else if name != "lock" {
+                disk.0.insert(name, Arc::new(fs::read(e.path()).unwrap()));
+            }
+        }
+    }
+    let mut disk = Disk::default();
+    add(&mut disk, folder, "");
+    SimFiles::from_disk(disk, false)
+}
+
+/// Every kind of step, on real files: after each one the store has what the workload says.
+#[test]
+fn the_workload_in_a_folder_of_the_system() {
+    let dir = Dir::new("work");
+    for seed in 1..=2 {
+        let folder = Folder(dir.0.join(format!("{seed}")));
+        let mut run = Run::new(&folder, seed, settings(), None).unwrap();
+        for step in 0..2 * KINDS.len() {
+            run.step().unwrap_or_else(|e| panic!("seed {seed}, step {step}: {e}"));
+            assert_eq!(content(run.store()).unwrap(), run.truth.names(), "seed {seed}, step {step}");
+        }
+        assert_eq!(run.store().durability(), Durability::Synced);
+        assert!(run.store().free_space().unwrap().is_some());
+        // one process at a time
+        assert!(matches!(Store::open_folder(&folder.0, ByBytes(1), settings()), Err(Error::Locked)));
+        // the same work on the simulated disk gives the same answers
+        let sim = SimFiles::new();
+        let mut same = Run::new(&sim, seed, settings(), None).unwrap();
+        (0..2 * KINDS.len()).for_each(|_| same.step().unwrap());
+        let said = lists(run.store()).unwrap();
+        assert_eq!(said, lists(same.store()).unwrap());
+        drop(run);
+        // and an index made again from these files
+        fs::remove_file(folder.0.join("index")).unwrap();
+        let (s, opening) = Store::open_folder(&folder.0, ByBytes(1), settings()).unwrap();
+        assert!(opening.index_made_again);
+        assert_eq!(lists(&s).unwrap(), said);
+    }
+}
+
+/// How far the other process goes if nobody kills it.
+const STEPS: usize = 200;
+
+/// Not a test of its own: with the folder given it is the other process. It says each commit that is confirmed.
+#[test]
+fn the_other_process() {
+    let Ok(dir) = std::env::var("CEG_WORK_HERE") else { return };
+    let mut run = Run::new(&Folder(dir.into()), env("SEED", 1), settings(), None).unwrap();
+    let mut out = std::io::stdout();
+    run.confirmed = Some(Box::new(move |_| {
+        out.write_all(b"\nconfirmed\n").unwrap();
+        out.flush().unwrap();
+    }));
+    (0..STEPS).for_each(|_| run.step().unwrap());
+}
+
+/// What was confirmed is there when the process was killed, whole, and at most the one commit more that it had
+/// begun. The system goes on, so this is about the process alone; the power is the simulator's.
+#[test]
+fn a_process_that_is_killed() {
+    let (kills, t) = (env("KILLS", 12), Instant::now());
+    let (mut later, mut all, mut in_the_middle) = (0, 0, 0);
+    for n in 0..kills {
+        let (dir, mut rng) = (Dir::new("killed"), Rng(n));
+        let seed = 1 + n % 5;
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "the_other_process", "--nocapture"])
+            .env("CEG_WORK_HERE", &dir.0)
+            .env("SEED", seed.to_string())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
+        let wait_for = 1 + rng.below(70);
+        let mut confirmed = said.by_ref().filter(|l| l == "confirmed").take(wait_for as usize).count();
+        std::thread::sleep(Duration::from_micros(rng.below(3000)));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // what it had said before it died
+        confirmed += said.filter(|l| l == "confirmed").count();
+        assert!(confirmed >= wait_for as usize, "it ended by itself");
+
+        // what there is after each commit, by the same work elsewhere
+        let mut after: Vec<Names> = vec![Names::new()];
+        let elsewhere = SimFiles::new();
+        let mut same = Run::new(&elsewhere, seed, settings(), None).unwrap();
+        let mut truths = vec![];
+        let told = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+        let tell = told.clone();
+        same.confirmed = Some(Box::new(move |t: &Truth| tell.borrow_mut().push(t.names())));
+        while told.borrow().len() < confirmed + 1 {
+            same.step().unwrap();
+        }
+        truths.append(&mut told.borrow_mut());
+        after.extend(truths);
+
+        let files = copy(&dir.0);
+        in_the_middle += usize::from(open(&files).unwrap().1.cut > 0);
+        let (s, _) = Store::open_folder(&dir.0, ByBytes(1), settings()).unwrap();
+        let found = content(&s).unwrap();
+        let at = (confirmed..=confirmed + 1).find(|c| after[*c] == found);
+        let at = at.unwrap_or_else(|| panic!("kill {n}, seed {seed}: not as after commit {confirmed} or the next"));
+        later += at - confirmed;
+        all += confirmed;
+        // the index follows: compared with one made from nothing
+        assert!(index_is_right(&open(&files).unwrap().0, files.disk(), settings()).unwrap(), "kill {n}");
+        let new = Put { statement: id(u64::MAX), row: id(1), first_held: 1, bytes: b"\0\0\0\0new" };
+        s.put(&[new]).unwrap();
+        s.close().unwrap();
+        let (s, _) = Store::open_folder(&dir.0, ByBytes(1), settings()).unwrap();
+        assert_eq!(s.statement(&new.statement).unwrap().unwrap().text, Text::Whole(new.bytes.into()));
+    }
+    println!(
+        "{kills} kills, {all} commits confirmed: all there; {later} times the next one too, {in_the_middle} times \
+         half a commit was cut off ({:.0?})",
+        t.elapsed()
+    );
+}
+
+/// `FULL_DIR=<a volume of 8 to 24 MB> cargo test --test proof_system -- --ignored --nocapture really_full`
+///
+/// The store fills it up: `Error::Full`, everything confirmed is there, and with room again it goes on.
+#[test]
+#[ignore = "needs a small volume in FULL_DIR"]
+fn a_volume_that_is_really_full() {
+    let dir = PathBuf::from(std::env::var("FULL_DIR").expect("FULL_DIR"));
+    let (ballast, folder) = (dir.join("ballast"), dir.join("store"));
+    let _ = fs::remove_dir_all(&folder);
+    for (round, size) in [300usize, 4500, 60_000].into_iter().enumerate() {
+        fs::write(&ballast, vec![1; 2 << 20]).unwrap();
+        let settings = Settings { flush_every: 5, ..Settings::default() };
+        let bytes = |n: u64| statement(&[1], &[2], 1, 1, &text(&mut Rng(n), size as u64));
+        let (s, _) = Store::open_folder(&folder, ByBytes(1), settings).unwrap();
+        let base = 1 << 32 | (round as u64) << 20;
+        let mut n = 0;
+        let error = loop {
+            let b = bytes(n);
+            match s.put(&[Put { statement: id(base + n), row: id(base + n), first_held: 1, bytes: &b }]) {
+                Ok(_) => n += 1,
+                Err(e) => break e,
+            }
+            assert!(n < 1_000_000, "this volume does not get full");
+        };
+        assert!(matches!(error, Error::Full), "{error}");
+        assert!(s.is_stopped());
+        drop(s);
+        let all_there = |s: &On<Folder>| {
+            for i in 0..n {
+                let voice = s.statement(&id(base + i)).unwrap().unwrap();
+                assert_eq!(voice.text, Text::Whole(bytes(i)), "{i}");
+            }
+        };
+        // still full: it opens or says that it is full, and loses nothing
+        let still = match Store::open_folder(&folder, ByBytes(1), settings) {
+            Ok((s, _)) => {
+                all_there(&s);
+                "it opens"
+            }
+            Err(Error::Full) => "Error::Full",
+            Err(e) => panic!("{e}"),
+        };
+        fs::remove_file(&ballast).unwrap();
+        let (s, _) = Store::open_folder(&folder, ByBytes(1), settings).unwrap();
+        all_there(&s);
+        println!("rows of {size} bytes: {n} were kept, then Error::Full; opened on the full disk: {still}");
+        let b = bytes(n);
+        s.put(&[Put { statement: id(base + n), row: id(base + n), first_held: 1, bytes: &b }]).unwrap();
+        // an erasure needs a little room for its record, and there is some now
+        assert_eq!(s.erase(&id(base)).unwrap(), 1);
+        s.close().unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+    }
+}
