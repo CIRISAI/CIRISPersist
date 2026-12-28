@@ -563,3 +563,26 @@ lists are there and always empty (section 6); and the cell "no way" for the rece
   (1012), and the dropping of an agent's traces takes a body that also came for a file (1819).
 
 So `blob_received_under` asks the helper of part S when it finds nothing, and does what S's table says.
+
+## 12. What the tag `v63.8.0` changes for this part
+
+Read in the tag's code against 63.6.2; nothing of it is built or run here yet.
+
+| what | in SQLite | what the backend needs |
+|---|---|---|
+| a new selector, `RoomRoster(group)`: the `group:roster` and `membership:*` rows whose payload states this group id | a table of its own, `ceg_room_rows` (`V318`), an entry for each such statement, gone with it | one key more in the rule for these two families, from `index_reads::room_of`. A new `REVISION` |
+| **`Past` follows fewer names** (`is_past_name`): not `prev`, `further_prev` and `answers` of a room's content (files keep theirs), and not `trusted_through` of a membership row | in the SQL of the walk | `Past` has to know the role of each name. `Over` and `OverIn` still follow **every** name, so the two walks of this backend can no longer share one function, and "over" is no longer "in the past of" |
+| a new read, `first_row_stating(digest)`: of the held rows whose bytes contain these 32 bytes, the one held first | `instr` over every statement, by first-held time, then statement id | a read of statements, so it is of this group. It walks the feed until the first match and reads each text. Asked once for old words only (`src/ask/blobs.rs:1990` there) |
+| the rules of the voice proofs | `verify-27.4.0/1` | nothing: the rule's version and the proofs go by that text, so the index is made again once |
+
+The change of `Past` would have gone past the tests of this part: their world had no family that it concerns. It has now
+(`world`, every role in five families), so the comparison will fail on the tag until `Past` is changed. The new
+selector stops the build, since the list of selectors is closed.
+
+No other SQL of this group changed, and neither did the names, the address, the placement or the merge of receipts.
+Two new users of what is here:
+
+- `ask::seats::room_content` asks `edition2_changed_since` and takes the rows as a set. It takes a row without a head as
+  "changed", which is what an erased row gives here too.
+- An agent's records keep a **cursor of the feed on the disk** (`local_agent_record_feed`). So the feed's times have to
+  be the same after an open. They are: they are in the log and in the receipts' fact (tested for an open).

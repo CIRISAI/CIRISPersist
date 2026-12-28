@@ -403,6 +403,41 @@ async fn world(both: &mut Both) -> Vec<RowId> {
         both.put(&row(1, "chat:general", "S-att", next(), attached))
             .await,
     );
+    // every name a row can have, in the families whose names the past of a row reads in its own way (v63.7.0)
+    let roles = [
+        "prev",
+        "further_prev",
+        "answers",
+        "trusted_through",
+        "head",
+        "also:cites",
+    ];
+    for family in [
+        "chat:*",
+        "file:{version}",
+        "membership:{stage}",
+        "group:roster",
+        "votes:*",
+    ] {
+        let mut names = vec![];
+        for role in roles {
+            let named = row(1, "device:label", role, next(), vec![by(&me)]);
+            names.push((role, both.put(&named).await));
+        }
+        let members = vec![by(&me), ("group", t("g-1")), refs(&names)];
+        both.put(&row(1, family, &me, next(), members)).await;
+        // and one name alone, so that a selector which takes one role for another is seen
+        for (role, id) in names {
+            both.put(&row(
+                1,
+                family,
+                "S-one",
+                next(),
+                vec![by(&me), refs(&[(role, id)])],
+            ))
+            .await;
+        }
+    }
     // rows with an address, two of them at one
     for i in 0..3u8 {
         let digest = format!("sha256:{}", hex::encode([i / 2; 32]));
