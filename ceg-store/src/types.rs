@@ -71,6 +71,10 @@ pub trait Rule: Send + Sync {
 /// One live record of the log, as the index is told of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
+    /// Its number in order of arrival. The log keeps it with the record, so that an index made again
+    /// from the log gives every row the number it had, also where a damaged record is left out: numbers
+    /// always rise from entry to entry, but one may be missing.
+    pub number: Number,
     /// The statement's id.
     pub statement: Id,
     /// The row's id.

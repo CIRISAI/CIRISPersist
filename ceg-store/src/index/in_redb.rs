@@ -3,10 +3,10 @@
 //! Every key is a byte string that sorts as it should: numbers are big-endian. Every commit of the log is one
 //! transaction of redb that redb does not sync; `flush` is one that it does. A synced one is in two phases and
 //! keeps redb's list of free pages, so an open after a power cut reads as little as any other.
-use super::{blocks::Blocks, Commit, Fact, Index, Walk};
+use super::{blocks::Blocks, rising, Commit, Fact, Index, Walk};
 use crate::{
     files::Files,
-    types::{At, Held, Id, Key, Number, Position, Space},
+    types::{At, Entry, Held, Id, Key, Number, Position, Space},
     Error, Result,
 };
 use redb::{Builder, Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition};
@@ -102,7 +102,7 @@ struct Meta {
     covers: Position,
     covers_facts: Position,
     rule_version: u64,
-    /// The last number given.
+    /// The highest number it has.
     last: Number,
 }
 
@@ -280,7 +280,11 @@ fn last_number(key: &[u8]) -> Number {
 }
 
 fn held(rows: &impl ReadableTable<u64, &'static [u8]>, number: Number) -> Done<Held> {
-    Ok(row_from(number, rows.get(number)?.ok_or(Fault(damaged()))?.value()))
+    find(rows, number)?.ok_or(Fault(damaged()))
+}
+
+fn find(rows: &impl ReadableTable<u64, &'static [u8]>, number: Number) -> Done<Option<Held>> {
+    Ok(rows.get(number)?.map(|b| row_from(number, b.value())))
 }
 
 /// Apply a commit in one transaction. What the index then says of itself.
@@ -297,16 +301,9 @@ fn apply(db: &Database, commit: &Commit, mut meta: Meta) -> Done<Meta> {
             let mut rooms = t.open_table(ROOMS)?;
             let mut waiting = t.open_table(WAITING)?;
             for e in &commit.entries {
-                meta.last += 1;
-                let number = meta.last;
-                let held = Held {
-                    number,
-                    statement: e.statement,
-                    row: e.row,
-                    first_held: e.first_held,
-                    at: e.at,
-                    erased: false,
-                };
+                let Entry { number, statement, row, first_held, at, .. } = *e;
+                meta.last = number;
+                let held = Held { number, statement, row, first_held, at, erased: false };
                 rows.insert(number, &row_bytes(&held)[..])?;
                 voices.insert(&numbered(&e.row, number), ())?;
                 if statements.get(&e.statement)?.is_none() {
@@ -349,8 +346,11 @@ fn apply(db: &Database, commit: &Commit, mut meta: Meta) -> Done<Meta> {
             }
         }
         for (number, at) in &commit.moved {
-            let held = Held { at: *at, ..held(&rows, *number)? };
-            rows.insert(*number, &row_bytes(&held)[..])?;
+            // one it does not have is passed over
+            let Some(held) = find(&rows, *number)? else { continue };
+            if held.at != *at {
+                rows.insert(*number, &row_bytes(&Held { at: *at, ..held })[..])?;
+            }
         }
         (meta.covers, meta.covers_facts) = (commit.covers, commit.covers_facts);
         t.open_table(META)?.insert(0, &meta.bytes()[..])?;
@@ -369,10 +369,9 @@ impl<F: Files> Index for RedbIndex<F> {
     }
 
     fn add(&mut self, commit: &Commit) -> Result<()> {
-        let last = self.meta.last + commit.entries.len() as Number;
-        if commit.moved.iter().any(|(n, _)| *n == 0 || *n > last) {
-            return Err(Error::Invalid("a moved record with a number the index never gave"));
-        }
+        // a stopped index says so first, whatever it is asked
+        self.with(|_| Ok(()))?;
+        rising(self.meta.last, &commit.entries)?;
         self.meta = self.with(|db| apply(db, commit, self.meta))?;
         self.unsafe_yet = true;
         Ok(())
@@ -490,15 +489,16 @@ impl<F: Files> Index for RedbIndex<F> {
     }
 
     fn set_proof(&mut self, number: Number, rules: u64, proof: &[u8]) -> Result<()> {
-        if number == 0 || number > self.meta.last {
-            return Err(Error::Invalid("a proof for a number the index never gave"));
+        let Some(row) = self.read(|t| find(&t.open_table(ROWS)?, number))? else {
+            return Err(Error::Invalid("a proof for a number the index does not have"));
+        };
+        if row.erased {
+            return Ok(());
         }
         self.with(|db| {
             let mut t = db.begin_write()?;
             t.set_durability(Durability::None)?;
-            if !held(&t.open_table(ROWS)?, number)?.erased {
-                t.open_table(PROOFS)?.insert(number, &[&rules.to_be_bytes(), proof].concat()[..])?;
-            }
+            t.open_table(PROOFS)?.insert(number, &[&rules.to_be_bytes(), proof].concat()[..])?;
             t.commit()?;
             Ok(())
         })?;

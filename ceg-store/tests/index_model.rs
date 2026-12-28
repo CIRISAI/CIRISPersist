@@ -14,7 +14,7 @@ fn compare<F: ceg_store::files::Files + Clone>(files: F, seed: u64, steps: u64, 
     let mut count = [0; 6];
     for step in 0..steps {
         let kind = match m.rng.to(400) {
-            0 if m.held > 300 => 0,
+            0 if m.last > 300 => 0,
             1..=8 => 1,
             9..=60 => 2,
             61..=100 => 3,
@@ -27,7 +27,7 @@ fn compare<F: ceg_store::files::Files + Clone>(files: F, seed: u64, steps: u64, 
                 let version = m.rng.next();
                 real.reset(version).unwrap();
                 model.reset(version).unwrap();
-                m.held = 0;
+                m.empty();
             }
             1 => {
                 // closed and opened: nothing is lost by it, flushed or not
@@ -38,18 +38,19 @@ fn compare<F: ceg_store::files::Files + Clone>(files: F, seed: u64, steps: u64, 
             }
             2 => real.flush().unwrap(),
             3 => {
-                let (n, rules, len) = (m.rng.to(m.held + 2), m.rng.next(), m.rng.to(300) as usize);
+                let (n, rules, len) = (m.rng.to(m.last + 2), m.rng.next(), m.rng.to(300) as usize);
                 let proof = vec![n as u8; len];
                 let (a, b) = (real.set_proof(n, rules, &proof), model.set_proof(n, rules, &proof));
                 assert_eq!(format!("{a:?}"), format!("{b:?}"));
-                assert_eq!(a.is_ok(), n >= 1 && n <= m.held);
+                assert_eq!(a.is_ok(), m.has(n));
             }
             4 => {
                 // refused whole, and the index goes on
-                let held = m.held;
-                let mut bad = m.commit();
-                bad.moved.push((m.held + 1, m.at()));
-                m.held = held;
+                let before = m.clone();
+                let (mut bad, mut e) = (m.commit(), m.entry());
+                e.number = before.last.max(bad.entries.last().map_or(0, |e| e.number)) - m.rng.to(2).min(before.last);
+                bad.entries.push(e);
+                m = Maker::asking(m.rng.next(), &before);
                 assert!(matches!(real.add(&bad), Err(ceg_store::Error::Invalid(_))));
                 assert!(matches!(model.add(&bad), Err(ceg_store::Error::Invalid(_))));
             }
@@ -102,7 +103,8 @@ fn promises(i: &mut dyn Index) {
         types::{At, Entry, Position, Reading},
     };
     let at = |offset| At { segment: 1, offset, len: 10 };
-    let entry = |statement: u8, row: u8, names: &[u8], room| Entry {
+    let entry = |number, statement: u8, row: u8, names: &[u8], room| Entry {
+        number,
         statement: [statement; 32],
         row: [row; 32],
         first_held: 5,
@@ -126,22 +128,23 @@ fn promises(i: &mut dyn Index) {
     i.add(&Commit {
         // 1 names a row that is missing, one that comes later in the same commit, and itself
         entries: vec![
-            entry(1, 10, &[50, 11, 10, 50], 3),
-            entry(2, 11, &[10], 1),
-            entry(3, 10, &[], 3),
-            entry(1, 12, &[50], 2),
+            entry(1, 1, 10, &[50, 11, 10, 50], 3),
+            entry(2, 2, 11, &[10], 1),
+            // 3 is missing
+            entry(4, 3, 10, &[], 3),
+            entry(5, 1, 12, &[50], 2),
         ],
         covers: Position { segment: 1, offset: 40 },
         ..Commit::default()
     })
     .unwrap();
     assert_eq!(i.covers().0, Position { segment: 1, offset: 40 });
-    assert_eq!(numbers(|f| i.feed(1, f)), [2, 3, 4]);
-    assert_eq!(numbers(|f| i.voices(&[10; 32], f)), [1, 3]);
-    assert_eq!(numbers(|f| i.namers(&[50; 32], f)), [4, 1], "newest first, and once");
-    assert_eq!(numbers(|f| i.under(&[1; 16], f)), [4, 3, 2, 1]);
-    assert_eq!(numbers(|f| i.room(&[9; 16], &[3, 1, 3], f)), [1, 2, 3], "in order of arrival, and once");
-    assert_eq!(numbers(|f| i.waiting(&[50; 32], f)), [1, 4]);
+    assert_eq!(numbers(|f| i.feed(1, f)), [2, 4, 5]);
+    assert_eq!(numbers(|f| i.voices(&[10; 32], f)), [1, 4]);
+    assert_eq!(numbers(|f| i.namers(&[50; 32], f)), [5, 1], "newest first, and once");
+    assert_eq!(numbers(|f| i.under(&[1; 16], f)), [5, 4, 2, 1]);
+    assert_eq!(numbers(|f| i.room(&[9; 16], &[3, 1, 3], f)), [1, 2, 4], "in order of arrival, and once");
+    assert_eq!(numbers(|f| i.waiting(&[50; 32], f)), [1, 5]);
     assert_eq!(numbers(|f| i.waiting(&[11; 32], f)), [0; 0]);
     assert_eq!(numbers(|f| i.waiting(&[10; 32], f)), [0; 0]);
     assert_eq!(i.statement(&[1; 32]).unwrap().unwrap().number, 1, "the first of two");
@@ -149,18 +152,27 @@ fn promises(i: &mut dyn Index) {
     i.set_proof(1, 7, b"proof").unwrap();
     i.set_proof(2, 7, b"proof").unwrap();
     i.add(&Commit {
-        entries: vec![entry(5, 50, &[], 3)],
+        entries: vec![entry(8, 5, 50, &[], 3)],
         erased: vec![[10; 32], [99; 32]],
-        moved: vec![(3, at(77)), (5, at(78))],
+        // 2 is there already, and there is no 3, no 6 and no 99
+        moved: vec![(4, at(77)), (2, at(2)), (3, at(70)), (8, at(78)), (6, at(71)), (99, at(72))],
         ..Commit::default()
     })
     .unwrap();
-    i.set_proof(3, 7, b"proof").unwrap();
+    i.set_proof(4, 7, b"proof").unwrap();
+    for n in [0, 3, 9] {
+        assert!(matches!(i.set_proof(n, 7, b"proof"), Err(ceg_store::Error::Invalid(_))));
+    }
     assert_eq!(numbers(|f| i.waiting(&[50; 32], f)), [0; 0], "it came");
-    assert_eq!(numbers(|f| i.namers(&[50; 32], f)), [4, 1], "and is named still");
-    assert_eq!([1, 2, 3].map(|n| i.proof(n).unwrap().is_some()), [false, true, false], "erased rows have none");
+    assert_eq!(numbers(|f| i.namers(&[50; 32], f)), [5, 1], "and is named still");
+    assert_eq!([1, 2, 4].map(|n| i.proof(n).unwrap().is_some()), [false, true, false], "erased rows have none");
     assert_eq!(i.proof(2).unwrap().unwrap(), (7, b"proof".to_vec()));
-    i.add(&Commit { entries: vec![entry(6, 10, &[99], 3)], ..Commit::default() }).unwrap();
+    i.add(&Commit { entries: vec![entry(9, 6, 10, &[99], 3)], ..Commit::default() }).unwrap();
+    // a number that does not rise, from the last commit or in this one: nothing of it is applied
+    for bad in [vec![entry(9, 7, 60, &[], 3)], vec![entry(12, 7, 60, &[], 3), entry(11, 8, 60, &[], 3)]] {
+        assert!(matches!(i.add(&Commit { entries: bad, ..Commit::default() }), Err(ceg_store::Error::Invalid(_))));
+        assert_eq!(numbers(|f| i.voices(&[60; 32], f)), [0; 0]);
+    }
     let mut said = vec![];
     i.feed(0, &mut |h| {
         said.push((h.erased, h.at.offset));
@@ -168,6 +180,6 @@ fn promises(i: &mut dyn Index) {
     })
     .unwrap();
     assert_eq!(said, [(true, 1), (false, 2), (true, 77), (false, 1), (false, 78), (false, 6)]);
-    assert_eq!(numbers(|f| i.room(&[9; 16], &[3], f)), [1, 3, 5, 6], "erased rows keep their places");
-    assert_eq!(numbers(|f| i.waiting(&[99; 32], f)), [6], "erasing what is not held does not hold it");
+    assert_eq!(numbers(|f| i.room(&[9; 16], &[3], f)), [1, 4, 8, 9], "erased rows keep their places");
+    assert_eq!(numbers(|f| i.waiting(&[99; 32], f)), [9], "erasing what is not held does not hold it");
 }

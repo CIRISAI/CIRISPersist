@@ -39,6 +39,7 @@ fn entry(n: u64) -> Entry {
     let family = skewed(&mut r, 60.0);
     let (signer, subject, room) = (skewed(&mut r, 300.0), skewed(&mut r, 800.0), skewed(&mut r, 120.0));
     Entry {
+        number: n + 1,
         statement: id(2 * n + 1),
         row: id(2 * n),
         first_held: 1_800_000_000_000 + n,

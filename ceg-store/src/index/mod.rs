@@ -8,7 +8,10 @@
 //!
 //! # What both versions do alike
 //!
-//! - A commit is applied in this order: `entries`, `erased`, `facts`, `moved`. Numbers go up by one from 1.
+//! - A commit is applied in this order: `entries`, `erased`, `facts`, `moved`.
+//! - A row's number is the one its entry gives. Numbers rise within a commit and from one to the next, and one
+//!   may be missing: the log leaves out what is damaged. An entry whose number does not rise is
+//!   `Error::Invalid`, and nothing is applied.
 //! - A row in `erased` that is not held changes nothing. A voice that comes after the erasure is a new one,
 //!   and is not erased.
 //! - A statement that comes twice gets two numbers, and `statement` answers with the first.
@@ -16,7 +19,9 @@
 //! - A row waits for every row it names that is not held yet, itself not counted, and stops waiting when
 //!   that row comes. An erased row is held. `waiting` is in order of arrival.
 //! - An erased row's proofs go with it, and it takes no new one. A new statement's number has none.
-//! - A move or a proof for a number that was never given is `Error::Invalid`, and nothing is applied.
+//! - A move to the place a record has already changes nothing, and one for a number the index does not have is
+//!   passed over: after damage the log tells once more where everything is.
+//! - A proof for a number the index does not have is `Error::Invalid`.
 //!
 //! # After an error
 //!
@@ -26,7 +31,7 @@
 //! not match its checksum, or a sync failed, the file is emptied and the next open begins a new one.
 use crate::{
     types::{Entry, Held, Id, Key, Number, Position, Space},
-    Result,
+    Error, Result,
 };
 
 #[cfg(feature = "redb")]
@@ -72,6 +77,17 @@ pub struct Commit {
     pub covers: Position,
     /// The same for the log of own facts.
     pub covers_facts: Position,
+}
+
+/// Do the entries' numbers rise from `last` on?
+fn rising(mut last: Number, entries: &[Entry]) -> Result<()> {
+    for e in entries {
+        if e.number <= last {
+            return Err(Error::Invalid("an entry whose number is not after the one before it"));
+        }
+        last = e.number;
+    }
+    Ok(())
 }
 
 /// What an engine has to do to be the index.

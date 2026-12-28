@@ -1,0 +1,414 @@
+//! The log: signed statements and this device's own facts, in order of arrival. It is the truth; the
+//! index is made from it.
+//!
+//! The log does not know the index. Every change returns an [`index::Commit`](Commit) for it, and where
+//! the log needs an answer from it (where a fact is now), the caller passes a function.
+//!
+//! # Files
+//!
+//! ```text
+//! log-00000001 ...    segments of statements, numbered from 1 without a hole
+//! log-00000001-b      the same segment after it was tidied (then again without "-b", and so on)
+//! own-00000001 ...    segments of this device's own facts; the first ones go when they are tidied
+//! own-first           the number of the first one, once that is not 1
+//! bytes/ab/<hash>     one large piece of bytes, by its hash in hex, whose first byte is ab
+//! ```
+//!
+//! # A segment
+//!
+//! 1024 bytes of header, then records to the end of the file. The header is there twice, at 0 and at 512:
+//!
+//! ```text
+//! "cegstor1" · kind u32 (0 statements, 1 own facts) · segment u32 · generation u32 (how often tidied)
+//! · where the segment before it ended u32 · salt u64 · next number u64 · 0 u32 · crc u32
+//! ```
+//!
+//! A segment is begun when a commit no longer fits into the one before. Its header is written and synced
+//! by itself, so a file with more than a header has a whole one, or a damaged one, never half of one.
+//! A commit larger than a segment gets a segment of its own.
+//!
+//! # A record
+//!
+//! Numbers are little-endian. A record begins at a multiple of 8.
+//!
+//! ```text
+//!  0 magic u8 (0xCE) · kind u8 · 0 u16
+//!  4 length u32 of the whole record        8 length u32 of the head, with its fields
+//! 12 length u32 of the body               16 crc u32 of the body
+//! 20 crc u32 of the head: over the salt, the segment, the offset and the head without this and the mark
+//! 24 mark, 16 bytes: zeros, or once the body is overwritten
+//!       1 u32 · length u32 of what is kept of the body · crc u32 of that
+//!       · crc u32 over the salt, the segment, the offset and the 12 bytes before
+//! 40 fields by kind, zeros to a multiple of 8, then the body, zeros to the record's length
+//! ```
+//!
+//! | kind | fields | body |
+//! |---|---|---|
+//! | 1 statement | number u64, first held u64, statement id, row id | the statement |
+//! | 2 put a fact | space u16, key's length u16, the old value's place, key | the value |
+//! | 3 delete a fact | the same | |
+//! | 4 erase | row id | for each statement of it: place, length u32, what is kept of it |
+//! | 5 a tidying begins | segment u32, its new generation u32 | |
+//! | 6 it is done | the same | |
+//! | 7 end of a commit | where the commit begins u32, how many records u32, next number u64 | |
+//!
+//! A record that was tidied after its body was overwritten has a body of 0 bytes with the checksum
+//! 0xffffffff, which no such body has. Only its mark says what it is.
+//!
+//! A place is segment u32, offset u32, length u32. The mark is the only part that changes after it was
+//! written, and with it the body. A record of its own at the end, in place of a `last` byte in each, lets
+//! a position in the log be checked and the next number be known by reading 56 bytes.
+//!
+//! The salt is drawn when a log is made. With it and the place in every checksum, a statement that has the
+//! bytes of a record in it is never taken for a record, wherever the reading begins.
+//!
+//! # What makes it safe
+//!
+//! - **A commit is one write and one sync**, and is confirmed after the sync. The next one is written only
+//!   then. So at open: whatever is damaged before a whole commit was confirmed, is kept and is reported;
+//!   what follows the last whole commit was never confirmed, and is cut off.
+//! - **What a commit asks for beside itself is done before the next commit**: overwriting an erased body
+//!   or a replaced value, removing a file. So at open it is enough to do it again for the last commit, and
+//!   only if the index has not seen that one, as it is told after all is done.
+//! - **A sync that failed** may leave bytes that can be read and are not on the disk. The log stops
+//!   ([`Error::Stopped`]), and the next open writes the last commit once more before it is believed.
+//! - **Tidying** writes the segment under its other name between two commits, "begins" and "done". If
+//!   "begins" is the last commit, the new file goes; if "done" is, the old one.
+//! - **A file that goes is first cut to nothing and synced**, for a deletion may be undone by a power cut.
+//!   One that comes back is empty, and an empty file is not a segment. A piece of bytes that is removed is
+//!   overwritten before that.
+//!
+//! # What erasing leaves
+//!
+//! The record's head (its ids, its number, when it was held) and what the rule read from the statement
+//! at that time, so that the row keeps its place in every list also when the index is made again. This is
+//! written where the body was. Overwriting and cutting say nothing about blocks the file system or the
+//! flash no longer uses: tidying frees the old file's blocks without overwriting them.
+mod chain;
+mod pieces;
+mod record;
+mod scan;
+mod tidy;
+mod walk;
+
+use crate::{
+    files::Files,
+    index::{Commit, Fact},
+    types::{At, Entry, Id, Number, Position, Put, Rule, Space},
+    Error, Result,
+};
+use chain::{Chain, Found, Kind, New};
+use record::{Body, Head, Target, What};
+use std::{
+    hash::{BuildHasher, Hasher},
+    sync::Arc,
+};
+pub use tidy::Usage;
+
+/// The space in which the log keeps what it knows of each large piece of bytes, by hash.
+pub const PIECES: Space = u16::MAX;
+/// The space of the files that must go: a piece that was not finished, or whose removal was not. After an
+/// open the store gives each key of this space to [`Log::remove_piece`].
+pub const LOOSE: Space = u16::MAX - 1;
+
+/// Where a fact is now, by the index: `|space, key| index.fact(space, key)`.
+pub type Current<'a> = &'a dyn Fn(Space, &[u8]) -> Result<Option<At>>;
+
+/// How a log is laid out. Only new segments follow a change.
+#[derive(Clone, Copy, Debug)]
+pub struct Settings {
+    /// The size of a segment of statements.
+    pub statements: u32,
+    /// The size of a segment of own facts. They are tidied often, so it is smaller.
+    pub facts: u32,
+    /// What a new log's checksums are salted with; `None` draws it. For tests that must repeat.
+    pub salt: Option<u64>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { statements: 64 << 20, facts: 4 << 20, salt: None }
+    }
+}
+
+/// Something in the log that does not match its checksum, or is gone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Damage {
+    /// The file.
+    pub file: String,
+    /// Its first byte.
+    pub at: u64,
+    /// How many bytes.
+    pub len: u64,
+    /// The statement, if its head still says so.
+    pub statement: Option<Id>,
+}
+
+/// What opening a log found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Opening {
+    /// Whether the positions the index covers are places in this log. If not, the index is not of this
+    /// log, or the log has lost its end: reset the index and walk from the beginning.
+    pub index_fits: bool,
+    /// Bytes cut off after the last whole commit.
+    pub cut: u64,
+}
+
+/// One statement as the log has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Statement {
+    /// Its number in order of arrival.
+    pub number: Number,
+    /// The statement's id.
+    pub statement: Id,
+    /// The row it is a voice of.
+    pub row: Id,
+    /// When it was first held.
+    pub first_held: u64,
+    /// Its bytes, or `None` if it is erased.
+    pub bytes: Option<Vec<u8>>,
+}
+
+/// A change to one of this device's own facts.
+#[derive(Clone, Copy, Debug)]
+pub struct Change<'a> {
+    /// Its space.
+    pub space: Space,
+    /// Its key, at most 4096 bytes.
+    pub key: &'a [u8],
+    /// Its new value; `None` deletes it.
+    pub value: Option<&'a [u8]>,
+}
+
+/// The log. One at a time writes; the store holds the lock.
+pub struct Log<F: Files> {
+    files: Arc<F>,
+    statements: Chain<F>,
+    own: Chain<F>,
+    stopped: bool,
+}
+
+/// Bits nobody outside this process knows. On `wasm32-unknown-unknown` the standard library has none to
+/// give, and they can be guessed there.
+fn draw_salt() -> u64 {
+    std::collections::hash_map::RandomState::new().build_hasher().finish()
+}
+
+impl<F: Files> Log<F> {
+    /// Open the log, or begin one. `covers` is what the index covers: statements, own facts.
+    ///
+    /// What was never confirmed is cut off, and what the last commit asked for is finished. Then
+    /// [`Log::walk`] from `covers` brings the index up to date.
+    pub fn open(files: Arc<F>, settings: Settings, covers: (Position, Position)) -> Result<(Self, Opening)> {
+        let salt = settings.salt.unwrap_or_else(draw_salt);
+        let (statements, a) = Chain::open(files.clone(), Kind::Statements, settings.statements, salt, covers.0)?;
+        let (own, b) = Chain::open(files.clone(), Kind::Own, settings.facts, salt.rotate_left(32), covers.1)?;
+        let log = Log { files, statements, own, stopped: false };
+        log.finish(&a.last)?;
+        log.finish(&b.last)?;
+        Ok((log, Opening { index_fits: a.covers_ok && b.covers_ok, cut: a.cut + b.cut }))
+    }
+
+    /// Do once more what the last commit asked for beside itself.
+    fn finish(&self, last: &[(Head, Body)]) -> Result<()> {
+        for (h, body) in last {
+            match (&h.what, body) {
+                (What::Erase { row }, Body::Whole(b)) => {
+                    self.wipe_statements(
+                        row,
+                        &record::decode_targets(b).ok_or_else(|| self.statements.damaged(h.at))?,
+                    )?;
+                }
+                (What::Put { space, key, old: Some(old) } | What::Delete { space, key, old: Some(old) }, _) => {
+                    self.wipe_facts(&[(*space, key, *old)])?;
+                }
+                (What::TidyBegin { segment, generation }, _) => self.drop_generation(*segment, *generation)?,
+                (What::TidyDone { segment, generation }, _) => {
+                    self.drop_generation(*segment, generation.wrapping_sub(1))?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// What the index covers once it has everything returned so far.
+    pub fn covers(&self) -> (Position, Position) {
+        (self.statements.end(), self.own.end())
+    }
+
+    /// The number the next statement gets.
+    pub fn next_number(&self) -> Number {
+        self.statements.next
+    }
+
+    /// Whether an earlier error stopped it. It still answers reads, but not for what the step that failed
+    /// was to erase, replace or move.
+    pub fn is_stopped(&self) -> bool {
+        self.stopped
+    }
+
+    fn commit(&self) -> Commit {
+        let (covers, covers_facts) = self.covers();
+        Commit { covers, covers_facts, ..Commit::default() }
+    }
+
+    fn ready(&self) -> Result<()> {
+        if self.stopped {
+            return Err(Error::Stopped);
+        }
+        Ok(())
+    }
+
+    /// Any error after writing began stops the log: what the disk holds is not known.
+    fn or_stop<T>(&mut self, r: Result<T>) -> Result<T> {
+        self.stopped |= r.is_err();
+        r
+    }
+
+    /// Keep statements, all of them or none. They are safe when this returns.
+    pub fn put(&mut self, puts: &[Put], rule: &dyn Rule) -> Result<Commit> {
+        self.ready()?;
+        if puts.is_empty() {
+            return Ok(self.commit());
+        }
+        let readings: Vec<_> = puts.iter().map(|p| rule.read(p.bytes)).collect();
+        let new: Vec<_> = puts
+            .iter()
+            .zip(&readings)
+            .zip(self.statements.next..)
+            .map(|((p, r), number)| New {
+                what: What::Statement { number, first_held: p.first_held, statement: p.statement, row: p.row },
+                body: p.bytes,
+                reserve: record::encode_reading(r).len(),
+            })
+            .collect();
+        let first = self.statements.next;
+        chain::commit_len(&new)?;
+        let at = self.statements.append(&new);
+        let at = self.or_stop(at)?;
+        let entries = puts.iter().zip(readings).zip(at).zip(first..);
+        let entries = entries.map(|(((p, reading), at), number)| Entry {
+            number,
+            statement: p.statement,
+            row: p.row,
+            first_held: p.first_held,
+            at,
+            reading,
+        });
+        Ok(Commit { entries: entries.collect(), ..self.commit() })
+    }
+
+    /// Read a statement. `Error::Damaged` if it does not match its checksum or is another one.
+    pub fn statement(&self, at: At, id: &Id) -> Result<Statement> {
+        let (h, body) = self.statements.read(at)?;
+        match h.what {
+            What::Statement { number, first_held, statement, row } if statement == *id => {
+                let bytes = match body {
+                    Body::Whole(b) => Some(b),
+                    _ => None,
+                };
+                Ok(Statement { number, statement, row, first_held, bytes })
+            }
+            _ => Err(self.statements.damaged(at)),
+        }
+    }
+
+    /// Erase a row: overwrite every statement of it. `places` are those of **all** its voices, as the
+    /// index has them. When this returns their text is in no file, whatever happens then. The store
+    /// may keep why it was erased as a fact of its own.
+    pub fn erase(&mut self, row: &Id, places: &[At], rule: &dyn Rule) -> Result<Commit> {
+        self.ready()?;
+        let mut targets: Vec<Target> = vec![];
+        for at in places {
+            let kept = match self.statements.look(*at, &|w| is_voice(w, row))? {
+                Found::It(h) => match self.statements.read(*at) {
+                    Ok((_, Body::Whole(b))) => record::encode_reading_in(&rule.read(&b), h.area()),
+                    Ok((_, Body::Erased(_))) => continue,
+                    Ok((_, Body::Damaged)) | Err(Error::Damaged { .. }) => vec![],
+                    Err(e) => return Err(e),
+                },
+                Found::Unsound => vec![],
+                Found::Other => return Err(Error::Invalid("an erasure of a place where the row is not")),
+            };
+            targets.push(Target { at: *at, kept });
+        }
+        let body = record::encode_targets(&targets);
+        let new = [New { what: What::Erase { row: *row }, body: &body, reserve: 0 }];
+        chain::commit_len(&new)?;
+        let done = self.statements.append(&new).and_then(|_| self.wipe_statements(row, &targets));
+        self.or_stop(done)?;
+        Ok(Commit { erased: vec![*row], ..self.commit() })
+    }
+
+    fn wipe_statements(&self, row: &Id, targets: &[Target]) -> Result<()> {
+        self.statements.wipe(targets.iter().map(|t| (t.at, &t.kept[..])), &|w| is_voice(w, row))
+    }
+
+    /// Change this device's own facts, all of them or none. They are safe when this returns, and values
+    /// that were replaced or deleted are in no file. If a key is there twice, the last one counts.
+    pub fn change(&mut self, changes: &[Change], current: Current) -> Result<Commit> {
+        self.ready()?;
+        if changes.iter().any(|c| c.space >= LOOSE) {
+            return Err(Error::Invalid("a space the log keeps for itself"));
+        }
+        self.change_any(changes, current)
+    }
+
+    fn change_any(&mut self, changes: &[Change], current: Current) -> Result<Commit> {
+        if changes.is_empty() {
+            return Ok(self.commit());
+        }
+        let (mut new, mut old) = (vec![], vec![]);
+        for (i, c) in changes.iter().enumerate() {
+            if c.key.len() > record::MAX_KEY {
+                return Err(Error::Invalid("a key of more than 4096 bytes"));
+            }
+            if changes.iter().skip(i + 1).any(|d| (d.space, d.key) == (c.space, c.key)) {
+                continue;
+            }
+            let was = current(c.space, c.key)?;
+            if let Some(at) = was {
+                if matches!(self.own.look(at, &|w| is_fact(w, c.space, c.key))?, Found::Other) {
+                    return Err(Error::Invalid("a fact that is not where the index says"));
+                }
+                old.push((c.space, c.key, at));
+            }
+            let (space, key) = (c.space, c.key.to_vec());
+            new.push(match c.value {
+                Some(v) => New { what: What::Put { space, key, old: was }, body: v, reserve: 0 },
+                None => New { what: What::Delete { space, key, old: was }, body: &[], reserve: 0 },
+            });
+        }
+        chain::commit_len(&new)?;
+        let at = self.own.append(&new).and_then(|at| self.wipe_facts(&old).map(|()| at));
+        let at = self.or_stop(at)?;
+        let facts = new.into_iter().zip(at).filter_map(|(n, at)| match n.what {
+            What::Put { space, key, .. } => Some(Fact::Put(space, key, at)),
+            What::Delete { space, key, .. } => Some(Fact::Deleted(space, key)),
+            _ => None,
+        });
+        Ok(Commit { facts: facts.collect(), ..self.commit() })
+    }
+
+    fn wipe_facts<K: AsRef<[u8]>>(&self, old: &[(Space, K, At)]) -> Result<()> {
+        let is = |w: &What| old.iter().any(|(s, k, _)| is_fact(w, *s, k.as_ref()));
+        self.own.wipe(old.iter().map(|(_, _, at)| (*at, &[][..])), &is)
+    }
+
+    /// Read a fact's value. `Error::Damaged` if it does not match its checksum or is another one.
+    pub fn fact(&self, at: At, space: Space, key: &[u8]) -> Result<Vec<u8>> {
+        match self.own.read(at)? {
+            (h, Body::Whole(b)) if is_fact(&h.what, space, key) => Ok(b),
+            _ => Err(self.own.damaged(at)),
+        }
+    }
+}
+
+fn is_voice(w: &What, row: &Id) -> bool {
+    matches!(w, What::Statement { row: r, .. } if r == row)
+}
+
+fn is_fact(w: &What, space: Space, key: &[u8]) -> bool {
+    matches!(w, What::Put { space: s, key: k, .. } if *s == space && k == key)
+}
