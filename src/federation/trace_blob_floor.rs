@@ -132,6 +132,10 @@ where
     {
         return Ok(());
     }
+    // v63.8.0 — the cut of somebody's withdrawn row takes nothing from a trace.
+    let passed = crate::ask::takedown::passed_over(dir, None, sha256)
+        .await
+        .map_err(|e| StoreError::Backend(format!("trace blob tombstones: {e}")))?;
     crate::federation::blob_admit::store_blob_local_planned_capped(
         dir,
         sha256,
@@ -141,7 +145,7 @@ where
         floor,
         Some(author_key_id),
         group_key_id,
-        crate::federation::steward_purge::ReversedTakedowns::default(),
+        passed,
         max,
     )
     .await

@@ -195,6 +195,9 @@ pub struct FileManifest {
     pub bytes: Vec<u8>,
     /// The parsed form.
     pub manifest: ChunkManifest,
+    /// Whose head seals the stream: the only signer whose rows it is the manifest
+    /// of (CC 5.3.3.8: "nobody else writes a stream's head").
+    pub producer: crate::present::Key,
     /// The head it binds to: its `tree_size` (the chunk count; the final
     /// chunk is `tree_size - 1`).
     pub head_tree_size: u64,
@@ -214,6 +217,7 @@ impl FileManifest {
     pub fn named(&self, stream_id: &str) -> NamedDigests {
         NamedDigests {
             stream_id: stream_id.to_owned(),
+            producer: self.producer.clone(),
             manifest: self.sha256,
             chunks: self.manifest.chunks.iter().map(|c| c.sha).collect(),
         }
@@ -229,6 +233,9 @@ pub struct NamedDigests {
     /// The stream the file row names (how the row finds its manifest: the
     /// row carries `stream_id` and no `digest`).
     pub stream_id: String,
+    /// The stream's producer. A row of anybody else's that names the stream
+    /// names none of these: the id it states is text its author typed.
+    pub producer: crate::present::Key,
     /// The manifest's digest.
     pub manifest: [u8; 32],
     /// The chunk digests, in `seq` order.
@@ -586,13 +593,32 @@ where
     if binds_to_head(&m, &head, stream_id).is_err() {
         return Ok(None);
     }
+    let Some(producer) = dir.stream_producer(stream_id).await? else {
+        return Ok(None);
+    };
     Ok(Some(FileManifest {
         sha256: sha,
         bytes: m.to_jcs_bytes(),
+        producer,
         manifest: m,
         head_tree_size: head.tree_size,
         head_root: head.root_hash,
     }))
+}
+
+/// v63.8.0 — **the manifest of the chunked file `row`** of stream `sid`:
+/// [`manifest_of_stream`], where the row is its producer's. A row that names
+/// somebody else's stream has none: it shows nobody that file, and is never
+/// shown another's as its own.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn manifest_of<D>(dir: &D, row: &RowId, sid: &str) -> Result<Option<FileManifest>, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let Some(m) = manifest_of_stream(dir, sid).await? else {
+        return Ok(None);
+    };
+    Ok((signer_of(dir, row).await?.as_ref() == Some(&m.producer)).then_some(m))
 }
 
 /// **What the chunked file rows naming `stream_id` name** (Kernel K41): the
@@ -715,6 +741,18 @@ where
     if let Some(other) = held.iter().find(|h| **h != sha) {
         return Ok(ManifestOutcome::Conflict(*other));
     }
+    let Some(signer) = signer_of(dir, row).await? else {
+        return Ok(ManifestOutcome::NoFileRow);
+    };
+    if dir
+        .stream_producer(&sid)
+        .await?
+        .is_some_and(|p| p != signer)
+    {
+        return Ok(ManifestOutcome::NotTheHead(format!(
+            "{HEAD_NOT_THE_PRODUCERS}: another producer's head seals stream {sid}"
+        )));
+    }
     if let Some(sealing) = dir.latest_stream_sth(&sid).await? {
         if sealing.tree_size != head.tree_size || sealing.root_hash != head.root_hash {
             return Ok(ManifestOutcome::NotTheHead(format!(
@@ -723,9 +761,6 @@ where
             )));
         }
     }
-    let Some(signer) = signer_of(dir, row).await? else {
-        return Ok(ManifestOutcome::NoFileRow);
-    };
     match head_signed_by(dir, head, &signer).await {
         HeadSig::Signed => {}
         HeadSig::Waiting(why) => return Ok(ManifestOutcome::HeadSignerWaiting(why)),
@@ -901,7 +936,7 @@ where
     if withdrawn(dir, row).await? {
         return Ok(ChunkOutcome::Withdrawn);
     }
-    let Some(m) = manifest_of_stream(dir, &sid).await? else {
+    let Some(m) = manifest_of(dir, row, &sid).await? else {
         return Ok(ChunkOutcome::NoManifest);
     };
     let Some((_, entry)) = m.positions().into_iter().find(|(s, _)| *s == seq) else {
@@ -959,7 +994,7 @@ where
     D: crate::federation::blob_admit::BlobFloorStore,
 {
     match chunked(dir, row).await? {
-        Ok((_, sid)) => manifest_of_stream(dir, &sid).await,
+        Ok((_, sid)) => manifest_of(dir, row, &sid).await,
         Err(_) => Ok(None),
     }
 }
@@ -977,7 +1012,7 @@ where
     let Ok((_, sid)) = chunked(dir, row).await? else {
         return Ok(None);
     };
-    if manifest_of_stream(dir, &sid).await?.is_none() {
+    if manifest_of(dir, row, &sid).await?.is_none() {
         return Ok(None);
     }
     Ok(dir.latest_stream_sth(&sid).await?)
@@ -988,13 +1023,17 @@ where
 ///
 /// # Errors
 /// [`ChunkError`] for a read failure.
-pub async fn chunk<D>(dir: &D, row: &RowId, seq: u64) -> Result<Option<Vec<u8>>, ChunkError>
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn chunk<D>(dir: &D, row: &RowId, seq: u64) -> Result<Option<Vec<u8>>, ChunkError>
 where
-    D: FederationDirectory + BlobStorage + ?Sized,
+    D: crate::federation::blob_admit::BlobFloorStore,
 {
     let Ok((_, sid)) = chunked(dir, row).await? else {
         return Ok(None);
     };
+    if dir.stream_producer(&sid).await? != signer_of(dir, row).await? {
+        return Ok(None);
+    }
     let Some(at) = dir.stream_chunk_at(&sid, seq).await? else {
         return Ok(None);
     };
@@ -1018,7 +1057,7 @@ where
     let Ok((_, sid)) = chunked(dir, row).await? else {
         return Ok(None);
     };
-    let Some(m) = manifest_of_stream(dir, &sid).await? else {
+    let Some(m) = manifest_of(dir, row, &sid).await? else {
         return Ok(Some(Holdings {
             stream_id: sid,
             manifest: None,
@@ -1100,7 +1139,7 @@ where
     let Ok((f, sid)) = chunked(dir, row).await? else {
         return Ok(None);
     };
-    let Some(m) = manifest_of_stream(dir, &sid).await? else {
+    let Some(m) = manifest_of(dir, row, &sid).await? else {
         return Ok(None);
     };
     let mut stored_size = 0u64;
@@ -1141,7 +1180,7 @@ where
     let Ok((f, sid)) = chunked(dir, row).await? else {
         return Ok(None);
     };
-    let Some(m) = manifest_of_stream(dir, &sid).await? else {
+    let Some(m) = manifest_of(dir, row, &sid).await? else {
         return Ok(None);
     };
     let mut out = Vec::new();
@@ -1229,7 +1268,7 @@ where
             FileAddress::Digest(d) => (false, dir.has_blob(d).await?, Some(*d), Vec::new()),
             FileAddress::Stream(sid) => match holdings(dir, &id).await? {
                 Some(h) => {
-                    let named = match manifest_of_stream(dir, sid).await? {
+                    let named = match manifest_of(dir, &id, sid).await? {
                         Some(m) => vec![m.named(sid)],
                         None => Vec::new(),
                     };
@@ -1380,7 +1419,7 @@ where
     }
     let (sha, named) = match &f.address {
         FileAddress::Digest(d) => (*d, Vec::new()),
-        FileAddress::Stream(sid) => match manifest_of_stream(dir, sid).await? {
+        FileAddress::Stream(sid) => match manifest_of(dir, row, sid).await? {
             Some(m) => (m.sha256, vec![m.named(sid)]),
             None => return Ok(Holders::NoManifest),
         },
@@ -1438,7 +1477,7 @@ where
     }
     let (digests, named) = match &f.address {
         FileAddress::Digest(d) => (vec![*d], Vec::new()),
-        FileAddress::Stream(sid) => match manifest_of_stream(dir, sid).await? {
+        FileAddress::Stream(sid) => match manifest_of(dir, row, sid).await? {
             Some(m) => {
                 let mut all = vec![m.sha256];
                 all.extend(m.positions().into_iter().map(|(_, c)| c.sha));
@@ -1459,6 +1498,10 @@ where
 /// v62.2.0 (Edge's wiring) — **the held file rows that name the stream
 /// `stream_id`**, ascending by row id: the candidates at that address
 /// (V306), each decoded and kept only where its body names the stream.
+/// v63.8.0: once a head seals the stream, its producer's rows alone. The id is
+/// text a row's author types, and a row of anybody else's has nothing of the
+/// stream ([`manifest_of`]); listed here, one would hold the file up for a host
+/// that asks whether every row of a stream has it.
 ///
 /// # Errors
 /// [`ChunkError`] for a read failure.
@@ -1470,12 +1513,16 @@ pub(crate) async fn file_rows_of_stream<D>(
 where
     D: crate::federation::blob_admit::BlobFloorStore,
 {
+    let producer = dir.stream_producer(stream_id).await?;
     let mut out = Vec::new();
     for id in
         crate::ask::rows::rows_at_address(dir, crate::ask::blobs::FILE_FAMILY, stream_id).await?
     {
         if let Some(f) = file_row_of(dir, &id).await? {
-            if f.address == FileAddress::Stream(stream_id.to_owned()) {
+            if f.address != FileAddress::Stream(stream_id.to_owned()) {
+                continue;
+            }
+            if producer.is_none() || signer_of(dir, &id).await? == producer {
                 out.push(id);
             }
         }
@@ -1567,6 +1614,9 @@ where
         let Some(m) = verified.get(&sid).and_then(Option::as_ref) else {
             continue;
         };
+        if signer_of(dir, &id).await?.as_ref() != Some(&m.producer) {
+            continue;
+        }
         if m.sha256 == *sha256 {
             out.push(FileBlobAt {
                 row: id,
@@ -1610,7 +1660,7 @@ where
     let Ok((_, sid)) = chunked(dir, row).await? else {
         return Ok(None);
     };
-    let Some(m) = manifest_of_stream(dir, &sid).await? else {
+    let Some(m) = manifest_of(dir, row, &sid).await? else {
         return Ok(None);
     };
     let sealed = m.manifest.is_sealed();
@@ -1734,9 +1784,9 @@ where
     };
     let ours = match chunked(dir, row).await? {
         Ok((_, sid)) => {
-            named_digests(dir, &sid)
+            manifest_of(dir, row, &sid)
                 .await?
-                .is_some_and(|n| n.names_digest(sha256))
+                .is_some_and(|m| m.named(&sid).names_digest(sha256))
                 && size > 0
         }
         Err(_) => false,
@@ -1760,11 +1810,51 @@ where
     .map_err(BlobPlaneError::Directory)?)
 }
 
+/// v63.8.0 — **may the end of the file row `row` take the stream `sid`?** The
+/// stream a row names is text its author typed, and every member of a room reads
+/// it off the file's row. The bytes are the producer's, whose head seals the
+/// stream (proven when it was admitted; a key that ended since is the producer
+/// still): the end of anybody else's row that names it takes nothing. Nor does
+/// the end of one row of the producer's while another that names the stream is
+/// kept.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn takes_the_stream<D>(
+    dir: &D,
+    row: &RowId,
+    sid: &str,
+    node: &str,
+) -> Result<bool, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let Some(signer) = signer_of(dir, row).await? else {
+        return Ok(false);
+    };
+    if dir.stream_producer(sid).await?.is_some_and(|p| p != signer) {
+        tracing::warn!(row = %row.hex(), "a withdrawn file row names a stream of another producer: nothing is cut");
+        return Ok(false);
+    }
+    for other in file_rows_of_stream(dir, sid).await? {
+        if other != *row
+            && signer_of(dir, &other).await?.as_ref() == Some(&signer)
+            && !(withdrawn(dir, &other).await?
+                && crate::ask::blobs::may_cut_at(dir, &other, node).await?)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// **Cut the chunked file `row`'s bytes once a held withdrawal retracts it**
 /// (CC 3.1.3.4; the Kernel's answer, as [`crate::ask::blobs::cut_if_withdrawn`]
-/// reads it): its manifest and every chunk the stream holds are deleted. A
+/// reads it): its manifest and every chunk placed in the stream are deleted. A
 /// chunk another stream also holds at a position stays (its bytes are that
-/// stream's too). `false` when the row is not withdrawn or nothing was held.
+/// stream's too), and so do bytes that came as another row's content.
+/// v63.8.0: only where the stream is the row's own ([`takes_the_stream`]), and
+/// never what its manifest merely lists: that list is text its producer typed,
+/// and can name anybody's bytes. `false` when the row is not withdrawn or
+/// nothing was held.
 ///
 /// # Errors
 /// [`ChunkError`] for a read or store failure.
@@ -1783,22 +1873,17 @@ where
     if !withdrawn(dir, row).await? || !crate::ask::blobs::may_cut_at(dir, row, node).await? {
         return Ok(false);
     }
+    if !takes_the_stream(dir, row, &sid, node).await? {
+        return Ok(false);
+    }
     let manifests = dir.stream_manifests(&sid).await?;
-    let mut shas: std::collections::BTreeSet<[u8; 32]> = dir
+    let shas: std::collections::BTreeSet<[u8; 32]> = dir
         .stream_chunks(&sid)
         .await?
         .chunks
         .iter()
         .map(|c| c.chunk_sha)
         .collect();
-    for m in &manifests {
-        shas.extend(
-            dir.dag_chunks_of_manifest(m)
-                .await?
-                .into_iter()
-                .map(|(_, c)| c),
-        );
-    }
     let mut cut = false;
     for sha in &shas {
         let elsewhere = dir
@@ -1807,10 +1892,12 @@ where
             .iter()
             .any(|(s, _)| *s != sid);
         // v62.2.0 (#1302) — nor a chunk another kept row names at its
-        // digest (an inline file row, a trace body).
+        // digest (an inline file row, a trace body); v63.8.0 — nor one that is
+        // somebody's words too.
         if !elsewhere
             && dir.has_blob(sha).await?
             && !crate::ask::blobs::named_by_a_kept_row(dir, row, sha, node).await?
+            && !crate::ask::blobs::kept_as_content(dir, row, sha, node).await?
         {
             cut |= dir.delete_blob(sha).await?;
         }

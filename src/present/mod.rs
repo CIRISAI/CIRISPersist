@@ -34,6 +34,7 @@ pub mod kind;
 pub mod location;
 pub mod mls;
 pub mod moderation;
+pub mod refused;
 pub mod root;
 pub mod route;
 pub mod row;

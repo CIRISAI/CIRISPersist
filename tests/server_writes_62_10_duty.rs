@@ -87,6 +87,41 @@ async fn put(e: &Engine, st: &[u8], what: &str) {
 /// A community founded by every person in `ps` (all sign), the people at
 /// `holders` holding `moderate`. Returns the group id and the roster head.
 async fn room(ps: &[&Person], holders: &[usize]) -> (String, [u8; 32]) {
+    room_declaring(ps, holders, &[]).await
+}
+
+/// `draft`, a version of a room's record, with `policy.duties` stated.
+fn declaring(by: &Person, room: &str, draft: &Draft, duties: &[&str]) -> Draft {
+    use ciris_persist::federation::edition2::emit::{draft_row, sorted_map};
+    use ciris_verify_core::cde::{self, Value};
+    let t = |s: &str| Value::Text(s.to_owned());
+    let Value::Map(mut m) = cde::decode(&draft.payload).expect("payload") else {
+        panic!("a payload is a map");
+    };
+    let mut names: Vec<Value> = duties.iter().map(|d| t(d)).collect();
+    names.sort_by_key(cde::encode);
+    m.retain(|(k, _)| k.as_text() != Some("policy"));
+    m.push((
+        t("policy"),
+        sorted_map(vec![(t("duties"), Value::Array(names))]),
+    ));
+    draft_row(
+        &by.pen.kid,
+        &by.pen.iss,
+        room,
+        "scores",
+        "group:roster",
+        &sorted_map(m),
+    )
+    .expect("draft")
+}
+
+/// [`room`], its founding record declaring `declares` as `policy.duties`.
+async fn room_declaring(
+    ps: &[&Person],
+    holders: &[usize],
+    declares: &[&str],
+) -> (String, [u8; 32]) {
     let e = &ps[0].engine;
     for p in ps {
         put(e, &p.record, "a key record").await;
@@ -99,7 +134,9 @@ async fn room(ps: &[&Person], holders: &[usize]) -> (String, [u8; 32]) {
         })
         .collect();
     let hs: Vec<&str> = holders.iter().map(|&i| ps[i].pen.iss.as_str()).collect();
-    let duties: [(&str, &[&str]); 1] = [("moderate", &hs)];
+    // A declared duty is held from the founding (CC 4.5.4).
+    let mut duties: Vec<(&str, &[&str])> = vec![("moderate", &hs)];
+    duties.extend(declares.iter().map(|d| (*d, hs.as_slice())));
     let founded = found_room(
         &ps[0].pen,
         &Founding {
@@ -116,7 +153,12 @@ async fn room(ps: &[&Person], holders: &[usize]) -> (String, [u8; 32]) {
         },
     )
     .expect("found");
-    let first = sign(ps[0], &founded.draft).await;
+    let draft = if declares.is_empty() {
+        founded.draft
+    } else {
+        declaring(ps[0], &founded.group, &founded.draft, declares)
+    };
+    let first = sign(ps[0], &draft).await;
     put(e, &first, "the founding record").await;
     for p in &ps[1..] {
         let v = sign(p, &further_voice(&first, &p.pen).unwrap()).await;
@@ -573,4 +615,333 @@ async fn postgres_a_none_head_withdrawal_of_a_duty_seat_concludes() {
     };
     run_none_head(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
+}
+
+/// A delegation of `scope` over the room, authored by `by` alone, with or
+/// without the seat it stands under (`refs.also.under`).
+fn authored(
+    by: &Person,
+    to: &Person,
+    room: &str,
+    head: &[u8; 32],
+    under: Option<&[u8; 32]>,
+    scope: &str,
+    at: u64,
+) -> Draft {
+    use ciris_persist::federation::edition2::emit::{draft_row, sorted_map, DELEGATES_TO_FAMILY};
+    use ciris_verify_core::cde::Value;
+    use ciris_verify_core::edition2::row_ref;
+    let t = |s: &str| Value::Text(s.to_owned());
+    let mut refs = vec![(t("head"), row_ref(head))];
+    if let Some(u) = under {
+        let also = sorted_map(vec![(t("under"), Value::Array(vec![row_ref(u)]))]);
+        refs.push((t("also"), also));
+    }
+    let payload = sorted_map(vec![
+        (t("dimension"), t("self:delegates_to:v1")),
+        (t("asserted_at"), Value::Uint(at)),
+        (t("author"), t(&by.pen.iss)),
+        (t("scope"), Value::Array(vec![t(scope)])),
+        (t("cohort_scope"), t("community")),
+        (t("community_id"), t(room)),
+        (t("refs"), sorted_map(refs)),
+    ]);
+    draft_row(
+        &by.pen.kid,
+        &by.pen.iss,
+        &to.pen.iss,
+        "delegates_to",
+        DELEGATES_TO_FAMILY,
+        &payload,
+    )
+    .expect("draft")
+}
+
+/// CC 4.5.5: a deputy's edge, a duty delegated under a seat the row names,
+/// seats nobody, accepted or not. The same delegation that names no seat is a
+/// conferral, and the lone holder's counted conferral still seats.
+async fn run_deputy(dsn: &str) {
+    // The record's presenting signer is one of its founders, whichever: some
+    // rooms are founded by the duty holder's key and some are not.
+    for i in 0..4u64 {
+        let (a, k, l) = (person(dsn).await, person(dsn).await, person(dsn).await);
+        let e = &a.engine;
+        let (room_id, head) = room(&[&a, &k, &l], &[0]).await;
+        let at = now_ms();
+        let st = sign(
+            &a,
+            &authored(&a, &k, &room_id, &head, Some(&head), "moderate", at + i),
+        )
+        .await;
+        put(e, &st, "the deputy's edge").await;
+        must!(!holds(e, &room_id, &k).await, "a deputy holds no seat");
+        let v = sign(&k, &further_voice(&st, &k.pen).unwrap()).await;
+        put(e, &v, "the deputy's own statement").await;
+        must!(
+            !holds(e, &room_id, &k).await,
+            "a deputy who accepted holds no seat either"
+        );
+        must!(holds(e, &room_id, &a).await, "A holds as before");
+
+        // The way to a seat: the conferral, by the lone holder alone.
+        let d = conferral(&a, &k, &room_id, &head, "moderate", at + 10).expect("draft");
+        let st = sign(&a, &d).await;
+        put(e, &st, "the conferral").await;
+        let v = sign(&k, &further_voice(&st, &k.pen).unwrap()).await;
+        put(e, &v, "the acceptance").await;
+        must!(holds(e, &room_id, &k).await, "the conferral seats K");
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_deputys_edge_seats_nobody() {
+    run_deputy("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_deputys_edge_seats_nobody() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    run_deputy(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+/// CC 4.5.13: a room's duties are declared by its record's FIRST version
+/// alone. An edge for `greet`, which a later version declares, is presented the
+/// same with that version and without it, in both orders of arrival, and so is
+/// one signed over it. Where the founding declares `greet`, the edge is a
+/// deputy's and no seat act; an `infra:*` name there declares no duty.
+async fn run_declared_later(dsn: &str) {
+    use ciris_persist::ask::produce::{roster_version, RecordChange, RoomVoice, RosterMember};
+    use ciris_persist::ask::seats::presented_over;
+    use ciris_persist::federation::edition2::names::RowId;
+    use ciris_persist::present::k5::seat::{Conf, SeatKind};
+
+    let (a, k) = (person(dsn).await, person(dsn).await);
+    let (room_id, head) = room(&[&a, &k], &[0]).await;
+    let founding = a
+        .engine
+        .federation_directory()
+        .edition2_voices(&RowId(head))
+        .await
+        .expect("the founding record");
+    let at = now_ms();
+    let id = |st: &[u8]| RowId::of_statement(st).expect("row id");
+    let edge = |head: [u8; 32], n: u64| authored(&a, &k, &room_id, &head, Some(&head), "greet", n);
+    let before = sign(&a, &edge(head, at)).await;
+
+    // The next version, declaring `greet`.
+    let members: Vec<RosterMember> = [&a, &k]
+        .iter()
+        .map(|p| RosterMember {
+            key: p.pen.iss.clone(),
+            joined_at_ms: 1_000,
+            role: None,
+        })
+        .collect();
+    let v2 = roster_version(
+        &a.pen,
+        &RecordChange {
+            head_statement: &founding[0],
+            members: &members,
+            name: None,
+            consensus_protocol: None,
+            asserted_at_ms: at + 1,
+            voice: RoomVoice::Public,
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+            mls: None,
+            past: &[],
+        },
+    )
+    .expect("the next version");
+    let v2 = declaring(&a, &room_id, &v2, &["greet"]);
+    let v2 = sign(&a, &v2).await;
+    let after = sign(&a, &edge(id(&v2).0, at + 2)).await;
+
+    for later_first in [false, true] {
+        let store = person(dsn).await.engine;
+        for st in [&a.record, &k.record].into_iter().chain(&founding) {
+            put(&store, st, "the room").await;
+        }
+        let dir = store.federation_directory();
+        let shape = |rows: Vec<RowId>, of: RowId| {
+            let dir = dir.clone();
+            async move {
+                let p = presented_over(dir.as_ref(), rows, vec![])
+                    .await
+                    .expect("presented");
+                let r = p.rows().iter().find(|r| r.id == of).expect("the edge");
+                (r.seat.kind, r.seat.conf, r.seat.scope.clone())
+            }
+        };
+        let seat = (SeatKind::Offer, Some(Conf::Own), Some("greet".to_owned()));
+        if later_first {
+            put(&store, &v2, "the later version").await;
+            put(&store, &before, "the edge").await;
+        } else {
+            put(&store, &before, "the edge").await;
+            must!(
+                shape(vec![id(&before)], id(&before)).await == seat,
+                "the later version is not held"
+            );
+            put(&store, &v2, "the later version").await;
+        }
+        put(&store, &after, "the edge over the later version").await;
+        for rows in [
+            vec![id(&before)],
+            vec![id(&before), id(&v2)],
+            vec![id(&before), id(&v2), id(&after)],
+        ] {
+            let got = shape(rows.clone(), id(&before)).await;
+            must!(got == seat, "later first {later_first}, {rows:?}: {got:?}");
+        }
+        let got = shape(vec![id(&after)], id(&after)).await;
+        must!(got == seat, "a later version declares no duty: {got:?}");
+    }
+
+    // The founding declares it.
+    let e = &a.engine;
+    for (scope, want) in [
+        ("greet", (SeatKind::Other, None, None)),
+        (
+            "infra:serve",
+            (
+                SeatKind::Offer,
+                Some(Conf::Own),
+                Some("infra:serve".to_owned()),
+            ),
+        ),
+    ] {
+        let (room_id, head) = room_declaring(&[&a, &k], &[0], &["greet", "infra:serve"]).await;
+        let st = sign(
+            &a,
+            &authored(&a, &k, &room_id, &head, Some(&head), scope, at),
+        )
+        .await;
+        put(e, &st, "the edge").await;
+        let p = presented_over(e.federation_directory().as_ref(), vec![id(&st)], vec![])
+            .await
+            .expect("presented");
+        let r = p.rows().iter().find(|r| r.id == id(&st)).expect("the edge");
+        let got = (r.seat.kind, r.seat.conf, r.seat.scope.clone());
+        must!(got == want, "{scope}, declared by the founding: {got:?}");
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_rooms_first_record_alone_declares_its_duties() {
+    run_declared_later("sqlite::memory:").await;
+}
+
+/// The lone holder's own offer of the duty, with no seat named under it, is a
+/// conferral: once accepted it seats wherever the holder's and the delegate's
+/// own founding statements are held, whether the third founder's is or not, in
+/// whatever order they came. It rested on whose statement presented the record, the
+/// least id of those held.
+async fn run_statements_held() {
+    use ciris_persist::ask::rows::decode_statement;
+    use ciris_persist::ask::seats::presented_over;
+    use ciris_persist::federation::edition2::names::RowId;
+    use ciris_persist::present::k5::seat::Conf;
+    const DSN: &str = "sqlite::memory:";
+    // A room whose record the holder's statement does not present.
+    let (a, k, l, room_id, head, voices) = loop {
+        let (a, k, l) = (person(DSN).await, person(DSN).await, person(DSN).await);
+        let (room_id, head) = room(&[&a, &k, &l], &[0]).await;
+        let mut v = a
+            .engine
+            .federation_directory()
+            .edition2_voices(&RowId(head))
+            .await
+            .expect("the founding record");
+        must!(v.len() == 3, "three founders sign");
+        v.sort_by_key(|s| decode_statement(s).expect("a statement").statement_id);
+        if decode_statement(&v[0]).expect("a statement").kid != a.pen.kid {
+            break (a, k, l, room_id, head, v);
+        }
+    };
+    let at = now_ms();
+    let plain = sign(&a, &authored(&a, &l, &room_id, &head, None, "moderate", at)).await;
+    let plain_yes = sign(&l, &further_voice(&plain, &l.pen).unwrap()).await;
+    let edge = sign(
+        &a,
+        &authored(&a, &l, &room_id, &head, Some(&head), "moderate", at),
+    )
+    .await;
+    let edge_yes = sign(&l, &further_voice(&edge, &l.pen).unwrap()).await;
+    let shape = |e: &Engine, st: &[u8]| {
+        let (dir, id) = (
+            e.federation_directory(),
+            RowId::of_statement(st).expect("id"),
+        );
+        async move {
+            let p = presented_over(dir.as_ref(), vec![id], vec![])
+                .await
+                .expect("presented");
+            let conf = p.rows().iter().find(|r| r.id == id).expect("the row");
+            conf.seat.conf
+        }
+    };
+    let records = [&a.record, &k.record, &l.record];
+    for held in 1..8usize {
+        let some: Vec<&Vec<u8>> = (0..3)
+            .filter(|i| held & (1 << i) != 0)
+            .map(|i| &voices[i])
+            .collect();
+        // The holder's own statement, and the delegate's: L is a founder too,
+        // and a founder has a seat in the room by signing its record.
+        let signed = |p: &Person| {
+            some.iter()
+                .any(|s| decode_statement(s).expect("a statement").kid == p.pen.kid)
+        };
+        let both = signed(&a) && signed(&l);
+        for reversed in [false, true] {
+            for (offer, yes, seats) in [(&plain, &plain_yes, true), (&edge, &edge_yes, false)] {
+                let what = format!("held {held:03b}, reversed {reversed}, seats {seats}");
+                let store = person(DSN).await.engine;
+                let mut rows: Vec<&Vec<u8>> = records.to_vec();
+                if reversed {
+                    rows.extend([yes, offer]);
+                    rows.extend(some.iter().rev());
+                } else {
+                    rows.extend(some.iter());
+                    rows.extend([offer, yes]);
+                }
+                for st in rows {
+                    put(&store, st, "a row").await;
+                }
+                must!(
+                    holds(&store, &room_id, &l).await == (seats && both),
+                    "{what}"
+                );
+                must!(
+                    shape(&store, offer).await == seats.then_some(Conf::Own),
+                    "{what}: the shape is the row's own"
+                );
+                // The rest arrives: every store answers alike.
+                for st in &voices {
+                    put(&store, st, "a founder's statement").await;
+                }
+                must!(
+                    holds(&store, &room_id, &l).await == seats,
+                    "{what}, then all"
+                );
+                must!(
+                    shape(&store, offer).await == seats.then_some(Conf::Own),
+                    "{what}, then all: the shape is the same"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_conferral_does_not_rest_on_which_founders_statements_are_held() {
+    Box::pin(run_statements_held()).await;
 }

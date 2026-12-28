@@ -53,10 +53,7 @@ on 2026-12-18, and its corrections are applied here.
 **Undecided.** No case expects an undecided answer. Persist's `Undecided` and
 `UndecidedAt` are mostly its own lane's refusals (the `WHAT_*` reasons), not the
 Kernel's `Undecided(names)`. So an `Undecided` against a true/false or a set
-expectation counts as a failure. One known gap: `WHAT_OWN_KEY_END` in
-`ConcludedRoom::build` refuses `roster`, `stands`, `holders` and `dissolved` for a
-room with a seated node or agent whose key has a revocation, where the Kernel
-answers them. No case reaches it yet.
+expectation counts as a failure.
 
 **May receive.** `Placed::WaitBundle` should read as a wait, not `Undecided`.
 `Placed::Refused(reason)` and the Kernel's `Undecided` both land on

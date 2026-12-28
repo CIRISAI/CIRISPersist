@@ -106,6 +106,7 @@ RATCHET: dict[tuple[str, str, str], tuple[int, str]] = {
     ('bundle', 'src/federation/edition2/accord_rescan.rs', 'accord_root_not_held'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/federation/edition2/accord_rescan.rs', 'rescan_needed'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/federation/edition2/halt.rs', 'put_lifecycle_at'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
+    ('bundle', 'src/federation/edition2/halt.rs', 'read_latch'): (2, 'v63.8.0, reviewed: the held halts and lifecycle rows are read under the bundle each names, a superseded one among them, as put_lifecycle_at reads them; the holders in force are roster_in_force\'s'),
     ('bundle', 'src/federation/edition2/halt.rs', 'roster_in_force'): (2, 'the halt roster in force (a reader, kept as the halt seam)'),
     ('bundle', 'src/federation/edition2/recovery_signer.rs', 'recovery_keys_in_force'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/federation/edition2/standing.rs', 'holds_accord_standing'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),

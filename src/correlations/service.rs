@@ -1,6 +1,6 @@
 //! `CorrelationService` trait surface (v1.5.11, CIRISPersist#59 #3).
 //!
-//! 4 methods. Same `impl Future<...> + Send` GAT pattern as the
+//! 6 methods. Same `impl Future<...> + Send` GAT pattern as the
 //! rest of v0.8.x / v1.x substrate traits.
 
 use std::future::Future;
@@ -55,6 +55,39 @@ pub trait CorrelationService: Send + Sync {
         new_status: CorrelationStatus,
         response_data: Option<serde_json::Value>,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
+
+    /// v63.7.0 — Delete the correlations with these ids, all in one
+    /// transaction, and count those that were there. An id that names no
+    /// row is not counted and is no error, so a retry is safe; an empty
+    /// list deletes nothing.
+    ///
+    /// Only the rows named go: the caller picks them
+    /// ([`Self::query_correlations`]), and there is no delete by a filter
+    /// that could be wider than meant. What was derived from a row (a
+    /// telemetry rollup, a task or thought that quotes it) stays.
+    ///
+    /// On SQLite the deleted text leaves the write-ahead log as well as the
+    /// table; while a reader blocks that, it stays owed and is retried.
+    ///
+    /// # Errors
+    /// `InvalidArgument` where one of the ids is empty: nothing is deleted.
+    fn delete_correlations(
+        &self,
+        correlation_ids: &[String],
+    ) -> impl Future<Output = Result<u64, Error>> + Send;
+
+    /// v63.7.0 — Delete one correlation ([`Self::delete_correlations`]);
+    /// `false` where there was none.
+    fn delete_correlation(
+        &self,
+        correlation_id: &str,
+    ) -> impl Future<Output = Result<bool, Error>> + Send
+    where
+        Self: Sized,
+    {
+        let id = [correlation_id.to_owned()];
+        async move { Ok(self.delete_correlations(&id).await? > 0) }
+    }
 
     /// Hot-path read. Cursor-paged listing. Newest-first by
     /// `updated_at`. Filter by any combination of

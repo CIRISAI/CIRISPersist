@@ -76,7 +76,9 @@ async fn old_store(path: &Path, rows: i64) {
     .expect("copies");
     c.execute_batch(
         "UPDATE ceg_statements SET address = NULL; \
-         DROP INDEX ceg_statements_typ; DROP TABLE local_voice_proofs; \
+         DROP TABLE local_agent_records; DROP TABLE local_agent_record_views; \
+         DROP TABLE local_agent_record_origins; DROP TABLE local_agent_record_feed; \
+         DROP INDEX ceg_statements_typ; DROP TABLE local_voice_proofs; DROP TABLE ceg_room_rows; \
          DROP TABLE local_blob_received; \
          DELETE FROM refinery_schema_history WHERE version >= 316; COMMIT;",
     )
@@ -84,7 +86,7 @@ async fn old_store(path: &Path, rows: i64) {
     assert_eq!(
         one(&c, VERSION),
         315,
-        "a migration after V317 undoes itself here"
+        "a migration after V319 undoes itself here"
     );
 }
 
@@ -134,7 +136,7 @@ async fn body() {
     eprintln!("the open took {:?} for {rows} rows", t.elapsed());
     drop(b);
     let c = Connection::open(&path).expect("open");
-    assert!(one(&c, VERSION) >= 317);
+    assert!(one(&c, VERSION) >= 319);
     assert_eq!(
         one(&c, NO_ADDRESS),
         0,

@@ -446,6 +446,10 @@ pub fn trace_evidence_ref(trace_id: &str) -> String {
 /// tag-4 decimal fractions for non-integral body reals). The row id is node-computed; the
 /// earlier [`detection_attestation_id`] is not used.
 ///
+/// `placed` (v63.7.0, CC 2.1) is where the row is placed: every row states it and
+/// there is no default. The caller chooses; a detection placed wider than the
+/// trace it is about shows others that trace's id.
+///
 /// # Errors
 /// `edition2_payload_invalid` for a detector with no registered family, an
 /// instant before the epoch, or a body that does not encode; the V008
@@ -453,6 +457,7 @@ pub fn trace_evidence_ref(trace_id: &str) -> String {
 pub fn detection_statement_parts(
     event: &DetectionEvent,
     subject: Option<&str>,
+    placed: &crate::ask::produce::BindingScope<'_>,
 ) -> Result<(String, String, ciris_verify_core::cde::Value), crate::federation::Error> {
     use ciris_verify_core::cde::Value;
     let invalid = |m: String| {
@@ -485,6 +490,11 @@ pub fn detection_statement_parts(
         (text("dimension"), text(dimension.as_str())),
         (text(BODY_MEMBER), body_cbor(&body)?),
     ];
+    let (cohort, id) = placed.members();
+    m.push((text("cohort_scope"), text(cohort)));
+    if let Some((member, v)) = id {
+        m.push((text(member), text(v)));
+    }
     // The trace is the detection's EVIDENCE: kept, as a digest, so a purge of
     // the trace derives the detection row (`trace_evidence_ref`).
     let trace_digest = hex::decode(trace_evidence_ref(&event.trace_id))
@@ -521,8 +531,9 @@ pub fn detection_statement_parts(
 pub fn draft_detection(
     event: &DetectionEvent,
     subject: Option<&str>,
+    placed: &crate::ask::produce::BindingScope<'_>,
 ) -> Result<crate::federation::edition2::emit::Draft, crate::federation::Error> {
-    let (sub, family, payload) = detection_statement_parts(event, subject)?;
+    let (sub, family, payload) = detection_statement_parts(event, subject, placed)?;
     let kid = crate::federation::edition2::ingest::kid_of_identity_ref(&sub).ok_or_else(|| {
         crate::federation::Error::InvalidArgument(format!(
             "detection: the detector {sub} is not an identity-ref"

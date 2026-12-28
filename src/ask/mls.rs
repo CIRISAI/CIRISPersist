@@ -233,7 +233,7 @@ where
     let Some(payload) = row.payload.as_ref() else {
         return Ok(false);
     };
-    let set = held_disclosures(dir, payload).await?;
+    let set = held_disclosures(dir, &row.id, payload).await?;
     Ok(set.disclosures.iter().any(|d| {
         matches!(
             ciris_verify_core::cde::decode(d),

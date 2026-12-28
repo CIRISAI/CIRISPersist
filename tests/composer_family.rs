@@ -354,6 +354,7 @@ async fn target(e: &Engine, kind: Kind, a: &Person, b: &Person, c: &Person) -> T
                     group: &group,
                     member: &b.pen.iss,
                     head: &head,
+                    further_heads: &[],
                     effective_at_ms: 2_020,
                     asserted_at_ms: 2_020,
                     voice: RoomVoice::Public,

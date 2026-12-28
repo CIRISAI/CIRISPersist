@@ -331,6 +331,30 @@ impl CorrelationService for SqliteCorrelationBackend {
         })()
     }
 
+    async fn delete_correlations(&self, correlation_ids: &[String]) -> Result<u64, Error> {
+        if correlation_ids.iter().any(String::is_empty) {
+            return Err(Error::InvalidArgument("correlation_id required".into()));
+        }
+        if correlation_ids.is_empty() {
+            return Ok(0);
+        }
+        // One statement, so all or none, however many ids there are.
+        let ids = serde_json::to_string(correlation_ids)
+            .map_err(|e| Error::Internal(format!("correlation ids encode: {e}")))?;
+        let guard = self.conn.lock();
+        let n = guard
+            .execute(
+                "DELETE FROM cirislens_service_correlations \
+                 WHERE correlation_id IN (SELECT value FROM json_each(?1))",
+                params![ids],
+            )
+            .map_err(|e| map_sqlite_error(e, "delete_correlations"))?;
+        if n > 0 {
+            crate::store::sqlite_erasure_floor::erased_now(&self.conn, &guard);
+        }
+        Ok(n as u64)
+    }
+
     async fn query_correlations(
         &self,
         filter: CorrelationFilter,
@@ -944,5 +968,53 @@ mod tests {
             res.is_err(),
             "expected CHECK violation on bogus retention_policy"
         );
+    }
+
+    #[tokio::test]
+    async fn deleted_correlations_are_gone_and_no_other() {
+        let d = crate::store::sqlite_erasure_floor::OnDisk::new().await;
+        let svc = SqliteCorrelationBackend::new(d.store.conn_handle());
+        for id in ["a", "b", "c", "it's \"d\""] {
+            let mut c = mk_correlation(id, "occ-1");
+            c.request_data = Some(serde_json::json!({"content": format!("only-in-{id}-said")}));
+            svc.record_correlation(c).await.unwrap();
+        }
+        assert!(d.has("only-in-a-said") && d.has("only-in-b-said"));
+        // An empty id: nothing goes.
+        let bad = svc.delete_correlations(&["a".into(), String::new()]).await;
+        assert!(matches!(bad, Err(Error::InvalidArgument(_))));
+        assert_eq!(svc.delete_correlations(&[]).await.unwrap(), 0);
+        assert!(svc.get_correlation("a").await.unwrap().is_some());
+
+        let ids = ["a", "a", "not there", "it's \"d\""].map(String::from);
+        assert_eq!(svc.delete_correlations(&ids).await.unwrap(), 2);
+        // Out of every file at once, with no further write.
+        assert!(!d.has("only-in-a-said"));
+        assert!(d.has("only-in-b-said"));
+        assert!(svc.get_correlation("a").await.unwrap().is_none());
+        assert!(svc.get_correlation("b").await.unwrap().is_some());
+
+        assert!(svc.delete_correlation("b").await.unwrap());
+        assert!(!svc.delete_correlation("b").await.unwrap());
+        assert!(!d.has("only-in-b-said"));
+        assert!(svc.get_correlation("c").await.unwrap().is_some());
+    }
+
+    /// More ids than SQLite takes bound values in one statement.
+    #[tokio::test]
+    async fn a_long_history_goes_in_one_call() {
+        let (_b, svc) = fresh_backend().await;
+        let mut ids: Vec<String> = (0..40_000).map(|i| format!("none-{i}")).collect();
+        for i in [7usize, 39_999] {
+            svc.record_correlation(mk_correlation(&ids[i], "occ-1"))
+                .await
+                .unwrap();
+        }
+        svc.record_correlation(mk_correlation("stays", "occ-1"))
+            .await
+            .unwrap();
+        assert_eq!(svc.delete_correlations(&ids).await.unwrap(), 2);
+        ids.clear();
+        assert!(svc.get_correlation("stays").await.unwrap().is_some());
     }
 }
