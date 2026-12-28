@@ -14,7 +14,10 @@ use ceg_store::{
     types::Put,
     Error, Result,
 };
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 use store_common::*;
 
 /// It says that it promises nothing. `keeps`: and still keeps what is synced.
@@ -85,6 +88,8 @@ struct LooseWork {
     /// Disks on which a second open was not as the first, and the first such.
     other: Mutex<(u64, String)>,
     index: Mutex<Index>,
+    /// Why a store did not open; how often; how often it did when the caller said to begin a lost log anew.
+    refused: Mutex<BTreeMap<String, (u64, u64)>>,
 }
 
 /// What the index changes: the same disk opened with it and without.
@@ -101,7 +106,7 @@ struct Index {
 
 impl LooseWork {
     fn new(seed: u64, keeps: bool) -> Self {
-        LooseWork { seed, keeps, other: Mutex::default(), index: Mutex::default() }
+        LooseWork { seed, keeps, other: Mutex::default(), index: Mutex::default(), refused: Mutex::default() }
     }
     /// Without an index both times, as it is there after every end that was no close.
     fn open_twice(&self, disk: Disk) {
@@ -132,6 +137,26 @@ impl LooseWork {
             other.1 = e.to_string();
         }
     }
+    /// It did not open. Said to begin a lost log anew, it must: and tell what is lost, take every change, and open
+    /// again without that word.
+    fn with_the_word(&self, why: &Error, disk: Disk) {
+        let mut why = why.to_string();
+        why.truncate(why.find('-').unwrap_or(why.len()));
+        let files = SimFiles::from_disk(disk, false);
+        let mut anew = settings();
+        // A salt of its own, as a real log draws one. With the old one what is left of the lost log could be read
+        // again, and its numbers are given a second time.
+        (anew.log.begin_lost_anew, anew.log.salt) = (true, Some(8));
+        let opened = self.place(&files).open_store(1, anew);
+        if let Ok((_, opening)) = &opened {
+            assert!(!opening.damage.is_empty(), "a log was begun anew and nobody is told");
+        }
+        let done = opened.and_then(|(store, _)| look_at(store, &files, settings(), || self.open(&files)));
+        let right = done.is_ok_and(|seen| seen.takes_a_new_row && seen.index_right);
+        let mut refused = self.refused.lock().unwrap();
+        let count = refused.entry(why).or_default();
+        *count = (count.0 + 1, count.1 + u64::from(right));
+    }
     fn place(&self, files: &SimFiles) -> Loose {
         Loose { files: files.clone(), keeps: self.keeps }
     }
@@ -143,7 +168,12 @@ impl Subject for LooseWork {
         if !self.keeps {
             self.open_twice(files.disk());
         }
-        let (store, opening) = self.place(files).open_store(1, settings())?;
+        let before = (!self.keeps).then(|| files.disk());
+        let opened = self.place(files).open_store(1, settings());
+        if let (Err(e), Some(before)) = (&opened, before) {
+            self.with_the_word(e, before);
+        }
+        let (store, opening) = opened?;
         match self.keeps && !opening.damage.is_empty() {
             true => Err(Error::Invalid(FALSE_DAMAGE)),
             false => Ok(store),
@@ -209,6 +239,9 @@ fn without_syncs() -> (u64, u64) {
         let index = work.index.into_inner().unwrap();
         println!("  {index:?}");
         assert_eq!(index.differ, 0);
+        let refused = work.refused.into_inner().unwrap();
+        println!("  why it did not open: how often, and how often it did with the word: {refused:?}");
+        assert!(refused.values().all(|r| r.0 == r.1), "{refused:?}");
         let (others, first) = work.other.into_inner().unwrap();
         println!("  on {others} a second open was not as the first {first}");
         all = (all.0 + others, all.1 + r.disks);

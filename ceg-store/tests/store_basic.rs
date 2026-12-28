@@ -8,7 +8,7 @@ use ceg_store::{
     types::{Id, Put},
     Error,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use store_common::*;
 
 fn put(statement: u64, row: u64, bytes: &[u8]) -> Put<'_> {
@@ -17,6 +17,10 @@ fn put(statement: u64, row: u64, bytes: &[u8]) -> Put<'_> {
 
 fn texts(voices: Vec<ceg_store::store::Voice>) -> Vec<Text> {
     voices.into_iter().map(|v| v.text).collect()
+}
+
+fn kept(put: ceg_store::Result<Vec<ceg_store::store::Kept>>) -> Vec<(u64, bool)> {
+    put.unwrap().iter().map(|k| (k.number, k.new)).collect()
 }
 
 #[test]
@@ -30,8 +34,8 @@ fn every_read_of_the_design() {
         statement(&[1], &[4], 1, 1, b"the second"),
         statement(&[], &[], 2, 2, b"a second voice"),
     );
-    assert_eq!(s.put(&[put(1, 1, &a)]).unwrap(), [1]);
-    assert_eq!(s.put(&[put(2, 2, &b), put(3, 1, &c)]).unwrap(), [2, 3]);
+    assert_eq!(kept(s.put(&[put(1, 1, &a)])), [(1, true)]);
+    assert_eq!(kept(s.put(&[put(2, 2, &b), put(3, 1, &c)])), [(2, true), (3, true)]);
     let numbers = |held: Vec<ceg_store::types::Held>| held.iter().map(|h| h.number).collect::<Vec<_>>();
     for reopened in [false, true] {
         let again = reopened.then(|| open(&SimFiles::from_disk(files.disk(), false)).unwrap().0);
@@ -57,17 +61,123 @@ fn every_read_of_the_design() {
     }
 }
 
+/// The lists in order of an id, page by page, and the newest statement.
+#[test]
+fn pages_in_order_of_an_id() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    assert_eq!((s.newest().unwrap(), s.statements_from(&[0; 32], 9).unwrap()), (None, vec![]));
+    let under = |keys: &[u8]| statement(&[], keys, 0, 0, b"text");
+    let all =
+        [(1, 7, under(&[4])), (2, 3, under(&[4, 5])), (3, 5, under(&[5])), (4, 3, under(&[])), (5, 1, under(&[5]))];
+    all.iter().for_each(|(n, row, b)| _ = s.put(&[put(*n, *row, b)]).unwrap());
+    let rows = |s: &Sim, keys: &[u64], after: Option<u64>, limit| -> Vec<Id> {
+        let keys: Vec<_> = keys.iter().map(|k| key(*k)).collect();
+        s.rows_under(&keys, after.map(id).as_ref(), limit).unwrap()
+    };
+    for reopened in [false, true] {
+        let again = reopened.then(|| open(&SimFiles::from_disk(files.disk(), false)).unwrap().0);
+        let s = again.as_ref().unwrap_or(&s);
+        assert_eq!(rows(s, &[4], None, 9), [id(3), id(7)]);
+        // under several keys each row once, and a page goes on after the last id of the one before
+        assert_eq!(rows(s, &[4, 5, 4], None, 2), [id(1), id(3)]);
+        assert_eq!(rows(s, &[4, 5], Some(3), 2), [id(5), id(7)]);
+        assert!(rows(s, &[4, 5], Some(7), 2).is_empty());
+        // the id a page goes on after need not be a row's
+        assert_eq!(rows(s, &[4, 5], Some(4), 1), [id(5)]);
+        assert_eq!((rows(s, &[], None, 9), rows(s, &[6], None, 9), rows(s, &[4], None, 0)), (vec![], vec![], vec![]));
+        assert_eq!(s.statements_from(&id(102), 2).unwrap(), [id(102), id(103)]);
+        assert_eq!(s.newest().unwrap().unwrap().statement, id(105));
+    }
+    // row 3 has two voices, of which one is under the keys; erased, the row is in no such list
+    s.erase(&id(3)).unwrap();
+    s.erase(&id(1)).unwrap();
+    assert_eq!(rows(&s, &[4, 5], None, 9), [id(5), id(7)]);
+    assert_eq!(s.statements_from(&[0; 32], 9).unwrap(), [id(101), id(103)]);
+    let newest = s.newest().unwrap().unwrap();
+    assert_eq!((newest.number, newest.erased), (5, true));
+    // put again it is back in both
+    s.put(&[put(2, 3, &all[1].2)]).unwrap();
+    assert_eq!(rows(&s, &[4], None, 9), [id(3), id(7)]);
+    assert_eq!(s.statements_from(&[0; 32], 2).unwrap(), [id(101), id(102)]);
+}
+
+#[test]
+fn proofs_of_several() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let b = statement(&[], &[], 0, 0, b"text");
+    (1..6).for_each(|n| _ = s.put(&[put(n, n, &b)]).unwrap());
+    let numbers =
+        |rules, after, limit| -> Vec<u64> { s.proofs(rules, after, limit).unwrap().iter().map(|h| h.number).collect() };
+    s.set_proofs(&[]).unwrap();
+    s.set_proofs(&[(1, 7, b"a"), (2, 7, b"b"), (3, 8, b"c"), (5, 7, b"e")]).unwrap();
+    assert_eq!(
+        (numbers(7, 0, 9), numbers(7, 1, 1), numbers(8, 0, 9), numbers(9, 0, 9)),
+        (vec![1, 2, 5], vec![2], vec![3], vec![])
+    );
+    // one number that is not there, and none of them is kept
+    assert!(matches!(s.set_proofs(&[(4, 7, b"d"), (6, 7, b"x")]), Err(Error::Invalid(_))));
+    assert!(!s.is_stopped());
+    assert_eq!((s.proof(4).unwrap(), numbers(7, 0, 9)), (None, vec![1, 2, 5]));
+    // under new rules a proof is another one
+    s.set_proofs(&[(1, 8, b"A"), (2, 8, b"B")]).unwrap();
+    assert_eq!((numbers(7, 0, 9), numbers(8, 0, 9)), (vec![5], vec![1, 2, 3]));
+    assert_eq!(s.proof(1).unwrap(), Some((8, b"A".to_vec())));
+    // an erased statement has none and takes none
+    s.erase(&id(2)).unwrap();
+    s.set_proofs(&[(2, 8, b"B"), (4, 8, b"D")]).unwrap();
+    assert_eq!(numbers(8, 0, 9), [1, 3, 4]);
+}
+
+/// Whoever reads while several proofs are set has all of them or none.
+#[test]
+fn proofs_are_seen_together() {
+    const MANY: u64 = 60;
+    let (s, _) = open(&SimFiles::new()).unwrap();
+    let b = statement(&[], &[], 0, 0, b"text");
+    (0..MANY).for_each(|n| _ = s.put(&[put(n, n, &b)]).unwrap());
+    let (now, done) = (AtomicUsize::new(1), AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut seen = 0;
+                    while !done.load(Ordering::Acquire) {
+                        let n = s.proofs(now.load(Ordering::Acquire) as u64, 0, usize::MAX).unwrap().len();
+                        if n > 0 && n < MANY as usize {
+                            return Err(n);
+                        }
+                        seen += n;
+                    }
+                    Ok(seen)
+                })
+            })
+            .collect();
+        for rules in 1..300 {
+            now.store(rules, Ordering::Release);
+            let proofs: Vec<_> = (1..=MANY).map(|n| (n, rules as u64, &b"proof"[..])).collect();
+            s.set_proofs(&proofs).unwrap();
+        }
+        done.store(true, Ordering::Release);
+        for r in readers {
+            assert!(r.join().unwrap().expect("some of the proofs") > 0);
+        }
+    });
+}
+
 #[test]
 fn a_statement_is_written_once() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
     let (a, b) = (statement(&[], &[1], 0, 0, b"one text"), statement(&[], &[1], 0, 0, b"another"));
-    assert_eq!(s.put(&[put(1, 1, &a), put(1, 1, &a), put(2, 1, &b), put(1, 1, &a)]).unwrap(), [1, 1, 2, 1]);
+    let all = [put(1, 1, &a), put(1, 1, &a), put(2, 1, &b), put(1, 1, &a)];
+    assert_eq!(kept(s.put(&all)), [(1, true), (1, false), (2, true), (1, false)]);
     let before = files.operations();
-    assert_eq!(s.put(&[put(2, 1, &b), put(1, 1, &a)]).unwrap(), [2, 1]);
-    assert_eq!(s.put(&[]).unwrap(), []);
+    assert_eq!(kept(s.put(&[put(2, 1, &b), put(1, 1, &a)])), [(2, false), (1, false)]);
+    assert_eq!(kept(s.put(&[])), []);
     assert_eq!(files.operations(), before, "nothing is written for what is held");
-    assert_eq!(s.put(&[put(1, 1, &a), put(3, 1, &b)]).unwrap(), [1, 3]);
+    assert_eq!(kept(s.put(&[put(1, 1, &a), put(3, 1, &b)])), [(1, false), (3, true)]);
 
     // erased, and then put again: that is the caller's to decide, and it can be read
     assert_eq!(s.erase(&id(1)).unwrap(), 3);
@@ -75,10 +185,10 @@ fn a_statement_is_written_once() {
     assert_eq!(s.erase(&id(9)).unwrap(), 0);
     assert_eq!(s.statement(&id(101)).unwrap().unwrap().text, Text::Erased);
     assert!(s.held(&id(101)).unwrap().unwrap().erased);
-    assert_eq!(s.put(&[put(1, 1, &a)]).unwrap(), [4]);
+    assert_eq!(kept(s.put(&[put(1, 1, &a)])), [(4, true)]);
     assert_eq!(s.held(&id(101)).unwrap().unwrap().number, 4);
     assert_eq!(s.statement(&id(101)).unwrap().unwrap().text, Text::Whole(a.clone()));
-    assert_eq!(s.put(&[put(1, 1, &a)]).unwrap(), [4]);
+    assert_eq!(kept(s.put(&[put(1, 1, &a)])), [(4, false)]);
     assert_eq!(texts(s.row(&id(1)).unwrap()).iter().filter(|t| **t == Text::Erased).count(), 3);
 }
 
@@ -282,15 +392,18 @@ fn several_write_at_once() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
     let b = statement(&[1], &[1], 1, 1, b"text");
+    // whoever writes a statement that several give is told so, and nobody else
+    let first = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for t in 0..4u64 {
-            let (s, b) = (&s, &b);
+            let (s, b, first) = (&s, &b, &first);
             scope.spawn(move || {
                 for n in 0..50 {
                     let numbers = s.put(&[put(t << 8 | n << 1, t, b), put(t << 8 | n << 1 | 1, t, b)]).unwrap();
-                    assert_eq!(numbers[1], numbers[0] + 1);
+                    assert!(numbers.iter().all(|k| k.new) && numbers[1].number == numbers[0].number + 1);
                     // the same statement from all of them is kept once
-                    s.put(&[put(1 << 20 | n, 77, b)]).unwrap();
+                    let new = s.put(&[put(1 << 20 | n, 77, b)]).unwrap()[0].new;
+                    first.fetch_add(new.into(), Ordering::Relaxed);
                     let hash: Id = id(t << 8 | n);
                     s.put_piece(&hash, 40, &mut &[t as u8; 40][..]).unwrap();
                 }
@@ -298,6 +411,7 @@ fn several_write_at_once() {
         }
     });
     assert_eq!(s.feed(0, 9999).unwrap().len(), 4 * 100 + 50);
+    assert_eq!(first.into_inner(), 50);
     assert_eq!(s.pieces(&[0; 32], 9999).unwrap().len(), 200);
     assert!(index_is_right(&s, files.disk(), settings()).unwrap());
 }

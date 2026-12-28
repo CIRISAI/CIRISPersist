@@ -73,12 +73,11 @@ fn a_segment_that_is_gone_is_reported() {
         image.remove(&format!("log-{gone:08}")).unwrap();
         for with_index in [true, false] {
             let index = if with_index { m.clone() } else { Model::default() };
-            let last = gone == m.covers.0.segment;
             let ((log, again), damage) = open(&Mem::from(image.clone()), SETTINGS, index).unwrap();
             if !with_index {
                 let there: Vec<u64> = m.rows.values().filter(|e| e.at.segment != gone).map(|e| e.number).collect();
                 assert_eq!(numbers(&again), there);
-                assert_eq!(damage.len(), usize::from(!last), "{damage:?}");
+                assert!(damage.len() == 1 && damage[0].file == format!("log-{gone:08}"), "{damage:?}");
             }
             for e in again.rows.values() {
                 let r = log.statement(e.at, &e.statement);

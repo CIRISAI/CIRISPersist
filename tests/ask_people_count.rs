@@ -371,6 +371,8 @@ async fn seal(k: &Person, trace_id: &str, at: i64, requester: &str) -> SealedTra
     .expect("sealed");
     let held = match k.engine.backend() {
         BackendDispatch::Sqlite(b) => admit_trace_row(b.as_ref(), &sealed).await,
+        #[cfg(feature = "ceg")]
+        BackendDispatch::Ceg(b) => admit_trace_row(b.as_ref(), &sealed).await,
         BackendDispatch::Postgres(b) => admit_trace_row(b.as_ref(), &sealed).await,
     }
     .expect("the trace row is admitted");
@@ -386,6 +388,8 @@ async fn seal(k: &Person, trace_id: &str, at: i64, requester: &str) -> SealedTra
     }
     match k.engine.backend() {
         BackendDispatch::Sqlite(b) => b.insert_trace_events_batch(&d.events).await.map(|_| ()),
+        #[cfg(feature = "ceg")]
+        BackendDispatch::Ceg(b) => b.insert_trace_events_batch(&d.events).await.map(|_| ()),
         BackendDispatch::Postgres(b) => b.insert_trace_events_batch(&d.events).await.map(|_| ()),
     }
     .expect("trace events");

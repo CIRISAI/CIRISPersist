@@ -12,7 +12,7 @@ impl Rule for Nothing {
         1
     }
     fn read(&self, b: &[u8]) -> Reading {
-        Reading { names: vec![[b[0]; 32]], keys: vec![[b[0]; 16]], room: Some(([b[1]; 16], 1)) }
+        Reading { names: vec![[b[0]; 32]], keys: vec![[b[0]; 16]], room: Some(([b[1]; 16], 1)), by_row: vec![[b[2]; 16]] }
     }
 }
 
@@ -42,6 +42,9 @@ fn all(folder: &str) -> Result<usize> {
     n += s.usage(1)?.whole as usize + s.usage_facts()?.whole as usize;
     n += s.erase(&id)? + s.remove_piece(&id)? as usize;
     n += s.tidy(1)? as usize + s.tidy_facts(true)? as usize;
+    s.set_proofs(&[(1, 1, b"p"), (2, 1, b"p")])?;
+    n += s.rows_under(&[key], Some(&id), 9)?.len() + s.statements_from(&id, 9)?.len() + s.proofs(1, 0, 9)?.len();
+    n += s.newest()?.is_some() as usize;
     s.flush()?;
     s.close()?;
     Ok(n)

@@ -117,15 +117,28 @@
 //! # What is told of when it is gone
 //!
 //! A segment that lost its end: the next one says how long it was, or it does itself once it was tidied. A
-//! segment that is gone between others. The end of the log, if the index has seen more. `own-first`, which is
-//! found again. **Not told of**, for nothing says that it was there:
-//! whole commits at the end of the log when the index is gone too, and both logs with all else. The file of a
-//! piece that is gone is told of by whoever reads the piece.
+//! segment that is gone, between others or at the end: `newest-log` and `newest-own` say which one is the newest.
+//! The end of the last one, if the index has seen more. `own-first`, which is found again, and the two notes, which
+//! are written again. **Not told of**, for nothing says that it was there: whole commits at the end of the last
+//! segment when the index is gone too, and both logs with all else. And if such a note is lost with segments: those at
+//! the end, and what is behind 8 in a row. The file of a piece that is gone is told of by whoever reads the piece.
 //!
 //! One of the two logs lost whole is more than that: the open refuses, until the caller says to go on without it
 //! ([`Settings::begin_lost_anew`]). That it was there is known from the index, from the other log, and from
-//! `own-first` and `tidying`, so the answer is the same without the index, but where both logs are gone and these
-//! two files with them. Files cannot be listed, so pieces that are there say nothing.
+//! `own-first`, `tidying` and the two notes, so the answer is the same without the index, but where both logs are gone
+//! and these files with them. Files cannot be listed, so pieces that are there say nothing. Where syncs are not kept a
+//! note that names the first segment says nothing either: the first open of all may leave it alone.
+//!
+//! # How far a log goes
+//!
+//! `newest-log` and `newest-own`: the number of the newest segment of each, twice, at 0 and at 512, as in `own-first`:
+//!
+//! ```text
+//! "cegnewst" · kind u32 (0 statements, 1 own facts) · segment u32 · crc u32 of the 16 bytes before
+//! ```
+//!
+//! Written once the header of that segment is safe and before anything is written behind it. So it is never ahead of
+//! what was there, and behind by one segment at most, which has no commit yet: an open looks at the next 8 numbers too.
 //!
 //! # What erasing leaves
 //!
@@ -288,7 +301,8 @@ impl<F: Files> Log<F> {
     /// [`Log::walk`] from `covers` brings the index up to date.
     pub fn open(files: Arc<F>, settings: Settings, covers: (Position, Position)) -> Result<(Self, Opening)> {
         let salt = settings.salt.unwrap_or_else(draw_salt);
-        let mut last = tidy::read_last(&*files, covers.0.segment)?;
+        let newest = chain::read_newest(&*files, Kind::Statements)?.0.unwrap_or(0);
+        let mut last = tidy::read_last(&*files, covers.0.segment.max(newest))?;
         // All that says whether something is lost is asked before anything is written.
         let mut noted = false;
         for note in [chain::FIRST, tidy::NOTE] {
@@ -302,19 +316,26 @@ impl<F: Files> Log<F> {
         let (salt_a, salt_b) = (a.salt, b.salt);
         a.salt_from(&*files, salt_b, last.copy)?;
         b.salt_from(&*files, salt_a, None)?;
-        let new = new && covers.0.max(covers.1) <= EMPTY;
+        let new = new && covers.0.max(covers.1) <= EMPTY && !chain::is_said(&*files, b.newest);
         // where syncs are not kept, the two files of the first open may arrive in any order
         let any_order = !b.has_some() && files.durability() == Durability::BestEffort;
-        let lost_a = a.salt.is_none() && !(new && !a.is_there() && (!b.is_there() || any_order));
-        let lost_b = b.salt.is_none() && !(new && !b.is_there());
-        for (lost, place) in [(lost_a, &a), (lost_b, &b)] {
-            if lost && !settings.begin_lost_anew {
-                return Err(place.lost());
+        let new_a = new && !a.is_there && (!b.is_there || any_order) && !chain::is_said(&*files, a.newest);
+        let (other, new_b) = (b.is_there, new && !b.is_there);
+        for (new, place) in [(new_a, &mut a), (new_b, &mut b)] {
+            if place.salt.is_some() {
+                continue;
             }
-            if place.salt.is_none() && !place.is_there() && (lost || b.is_there()) {
-                if let Error::Damaged { file, at } = place.lost() {
-                    last.damage.push(Damage::of(file, at, 0));
-                }
+            let lost = place.lost();
+            if !new && !settings.begin_lost_anew {
+                return Err(lost);
+            }
+            if place.is_there {
+                // it goes on behind the files that cannot be read, and the walk tells of those
+                continue;
+            }
+            place.is_new();
+            if let (true, Error::Damaged { file, at }) = (!new || other, lost) {
+                last.damage.push(Damage::of(file, at, 0));
             }
         }
         let (statements, a) = Chain::open(files.clone(), &a, settings.statements, salt, covers.0, last.copy)?;

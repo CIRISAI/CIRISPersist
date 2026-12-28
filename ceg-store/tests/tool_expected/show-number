@@ -1,7 +1,7 @@
 statement 0000000000000067abababababababababababababababababababababababab
   row          0000000000000002abababababababababababababababababababababababab
   number       3
-  first held   1700000000103 (2023-11-14T22:13:20.103Z)
+  first held   1700000000103
   record       log-00000001-b at 1504, 216 bytes
   its head     120 bytes, then a body of 23, checksum d42c21ca
   state        held
@@ -10,6 +10,7 @@ statement 0000000000000067abababababababababababababababababababababababab
     and é\u{1b}[2J
   in hex
     02010300000061206c696e650a616e6420c3a91b5b324a
+proof of number 3: made under rules 8, 22 bytes
 voices of the row, by the log: 1
            3  statement 0000000000000067abababababababababababababababababababababababab  held
 the row is named by, as the index has it and newest first

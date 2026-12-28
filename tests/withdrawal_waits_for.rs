@@ -274,6 +274,8 @@ async fn an_agents_owner(dsn: &str) {
         let at = chrono::Utc::now();
         let cut = match w.store.backend() {
             BackendDispatch::Sqlite(b) => cut_if_withdrawn(b.as_ref(), &w.id, "n", at).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => cut_if_withdrawn(b.as_ref(), &w.id, "n", at).await,
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => cut_if_withdrawn(b.as_ref(), &w.id, "n", at).await,
         }

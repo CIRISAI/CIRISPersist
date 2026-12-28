@@ -25,9 +25,14 @@ impl Rule for ByBytes {
         let mut b = b.iter().map(|x| u64::from(*x));
         let mut next = || b.next().unwrap_or(0);
         let names = (0..next()).map(|_| id(next())).collect();
-        let keys = (0..next()).map(|_| key(next())).collect();
+        let keys: Vec<_> = (0..next()).map(|_| key(next())).collect();
         let room = next();
-        Reading { names, keys, room: (room > 0).then(|| (key(room), FAMILIES[next() as usize % 5])) }
+        Reading {
+            names,
+            by_row: Vec::clone(&keys),
+            keys,
+            room: (room > 0).then(|| (key(room), FAMILIES[next() as usize % 5])),
+        }
     }
 }
 

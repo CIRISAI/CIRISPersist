@@ -64,7 +64,8 @@ fn damage_is_missing_until_it_is_put_again() {
     assert_eq!(is_text(&s, 101), Text::Damaged);
 
     let (s, _) = open(&files).unwrap();
-    assert_eq!(s.put(&[put(1, 1, &b), put(2, 1, &b)]).unwrap(), [4, 2]);
+    let kept = s.put(&[put(1, 1, &b), put(2, 1, &b)]).unwrap();
+    assert_eq!([(kept[0].number, kept[0].new), (kept[1].number, kept[1].new)], [(4, true), (2, false)]);
     assert_eq!(is_text(&s, 101), Text::Whole(b.clone()));
     s.change(&[Change { space: 1, key: b"k", value: Some(b"again") }]).unwrap();
     assert_eq!(s.fact(1, b"k").unwrap().unwrap(), b"again");
@@ -73,6 +74,87 @@ fn damage_is_missing_until_it_is_put_again() {
     // erasing takes the damaged one too
     assert_eq!(s.erase(&id(1)).unwrap(), 3);
     assert!(!files.disk().0.values().any(|f| f.windows(20).any(|w| w == [b'x'; 20])));
+}
+
+/// What a delete and an erasure leave behind, as the docs of `change` and `set_proof` say it. Should this fail
+/// because less is left, the docs can promise more.
+#[test]
+#[cfg(feature = "redb")]
+fn a_deleted_value_is_gone_and_its_key_is_not() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let is_in = |what: &[u8]| -> Vec<String> {
+        let there = |f: &[u8]| f.windows(what.len()).any(|w| w == what);
+        files.disk().0.iter().filter(|(_, f)| there(f)).map(|(name, _)| name.clone()).collect()
+    };
+    let (key, value, proof) = (b"the key of a fact", b"the value of a fact", b"the proof of a statement");
+    let change = |value| s.change(&[Change { space: 1, key, value }]).unwrap();
+    change(Some(value));
+    s.put(&[put(1, 1, &statement(&[], &[4], 0, 0, b"the text"))]).unwrap();
+    s.set_proof(1, 1, proof).unwrap();
+    s.flush().unwrap();
+    assert_eq!((is_in(key), is_in(value)), (vec!["index".into(), "own-00000001".into()], vec!["own-00000001".into()]));
+    assert_eq!((is_in(proof), is_in(b"the text")), (vec!["index".into()], vec!["log-00000001".into()]));
+    change(None);
+    s.erase(&id(1)).unwrap();
+    s.flush().unwrap();
+    assert_eq!((is_in(value), is_in(b"the text")), (vec![], vec![]));
+    assert_eq!((is_in(key), is_in(proof)), (vec!["index".into(), "own-00000001".into()], vec!["index".into()]));
+    // no read gives them any more
+    assert_eq!((s.fact(1, key).unwrap(), s.proof(1).unwrap()), (None, None));
+}
+
+/// "Missing, put it again", step by step, as every read shows it: a statement with a name, a key and a room is
+/// damaged and then put again, and the same is asked of an index made again.
+#[test]
+fn what_is_seen_of_a_damaged_statement() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let b = statement(&[9], &[4], 1, 1, &[b'x'; 200]);
+    s.put(&[put(1, 1, &b)]).unwrap();
+    s.put(&[put(2, 2, b"\0\0\0\0")]).unwrap();
+    damage(&files, &s.held(&id(101)).unwrap().unwrap(), TEXT);
+
+    let numbers = |held: Vec<Held>| held.iter().map(|h| h.number).collect::<Vec<_>>();
+    // the statement, held(), the row's voices, the feed; then the lists that what it says puts it in
+    type Seen = (Text, u64, Vec<(u64, Text)>, Vec<u64>, [Vec<u64>; 4]);
+    let seen = |s: &Sim| -> Seen {
+        let lists = [
+            s.under(&key(4), 9).unwrap(),
+            s.namers(&id(9), 9).unwrap(),
+            s.waiting(&id(9)).unwrap(),
+            s.room(&key(1), &FAMILIES).unwrap(),
+        ];
+        (
+            s.statement(&id(101)).unwrap().unwrap().text,
+            s.held(&id(101)).unwrap().unwrap().number,
+            s.row(&id(1)).unwrap().into_iter().map(|v| (v.held.number, v.text)).collect(),
+            numbers(s.feed(0, 9).unwrap()),
+            lists.map(numbers),
+        )
+    };
+    let again = |files: &SimFiles| {
+        let files = copy(files);
+        files.delete("index").unwrap();
+        seen(&open(&files).unwrap().0)
+    };
+    let (whole, damaged) = (Text::Whole(b.clone()), Text::Damaged);
+    let old = |n: Vec<u64>| [n.clone(), n.clone(), n.clone(), n];
+
+    // before it is put again: every list has it, and no read gives its text
+    assert_eq!(seen(&s), (damaged.clone(), 1, vec![(1, damaged.clone())], vec![1, 2], old(vec![1])));
+    // made again, the index cannot know what it said
+    assert_eq!(again(&files), (damaged.clone(), 1, vec![(1, damaged.clone())], vec![1, 2], old(vec![])));
+
+    let kept = s.put(&[put(1, 1, &b)]).unwrap();
+    assert_eq!((kept[0].number, kept[0].new), (3, true));
+    // the old number stays, damaged, in every list, beside the new one
+    let row = vec![(1, damaged), (3, whole.clone())];
+    let twice = [vec![3, 1], vec![3, 1], vec![1, 3], vec![1, 3]];
+    assert_eq!(seen(&s), (whole.clone(), 1, row.clone(), vec![1, 2, 3], twice));
+    assert_eq!(again(&files), (whole, 1, row, vec![1, 2, 3], old(vec![3])));
+    // and it is not written a third time
+    assert!(!s.put(&[put(1, 1, &b)]).unwrap()[0].new);
 }
 
 /// An index made again knows a statement whose text is damaged, since the log's walk tells of it when its head

@@ -610,6 +610,8 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
         };
         let held = match en.backend() {
             BackendDispatch::Sqlite(b) => admit_trace_row(b.as_ref(), &sealed).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => admit_trace_row(b.as_ref(), &sealed).await,
             BackendDispatch::Postgres(b) => admit_trace_row(b.as_ref(), &sealed).await,
         }
         .expect("trace row admitted");
@@ -1308,6 +1310,8 @@ async fn run_purpose(dsn: &str, base: u64) {
     };
     match e.backend() {
         BackendDispatch::Sqlite(s) => admit_trace_row(s.as_ref(), &sealed).await,
+        #[cfg(feature = "ceg")]
+        BackendDispatch::Ceg(s) => admit_trace_row(s.as_ref(), &sealed).await,
         BackendDispatch::Postgres(s) => admit_trace_row(s.as_ref(), &sealed).await,
     }
     .expect("trace row admitted");
@@ -1330,6 +1334,11 @@ async fn run_purpose(dsn: &str, base: u64) {
     let old_sha: [u8; 32] = sha2::Sha256::digest(&old).into();
     match e.backend() {
         BackendDispatch::Sqlite(s) => {
+            s.store_trace_blob(&old_sha, old.clone(), "federation", None, &a.pen.iss)
+                .await
+        }
+        #[cfg(feature = "ceg")]
+        BackendDispatch::Ceg(s) => {
             s.store_trace_blob(&old_sha, old.clone(), "federation", None, &a.pen.iss)
                 .await
         }
