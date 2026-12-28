@@ -156,7 +156,11 @@ fn link(
         if there.insert(*seq) {
             let (chunk, at) = (sha_at(chunk, 0)?, key(&[manifest, &number(*seq)]));
             let back = key(&[&chunk, &at]);
+<<<<<<< HEAD
             batch.put_first(spaces::DAG_CHUNK, at, facts::named_chunk(&chunk, stream));
+=======
+            batch.put_first(spaces::DAG_CHUNK, at, facts::link_value(&chunk, stream));
+>>>>>>> origin/ceg-store/s2-shell
             batch.put_first(spaces::DAG_OF_CHUNK, back, vec![]);
         }
     }

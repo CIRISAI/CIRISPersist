@@ -204,7 +204,7 @@ In the state "records lost" a read that finds no fact cannot tell "never there" 
 | place | what a lost fact says | the harm | what it is to do |
 |---|---|---|---|
 | the look for a takedown before a write | not taken down | **bytes that were taken down are kept and served** | the error that names the loss |
-| `has_blob` for want of a row | not held | **a withdrawal or a takedown leaves the bytes** (section 4a). To a puller it only means that it fetches again | the error; but see below |
+| `has_blob` for want of a row | not held | **a withdrawal or a takedown leaves the bytes** (section 4a). To a puller it only means that it fetches again | the error |
 | loose pieces at an open | nobody's | **the owner's files are deleted** | nothing is removed |
 | `blob_received_under` (part "rows") | read over every row | the blob is offered wider than it came | the part "rows" calls the helper |
 | `load_or_init_content_master_row` | no key yet | **a new key is made over the lost one, and all that was sealed under the old one is lost for good** | the error, and never a new key |
@@ -213,8 +213,13 @@ In the state "records lost" a read that finds no fact cannot tell "never there" 
 | `get_at_rest_grant`, `disclosure_seal_of` | not sealed for you | the words are sealed a second time; nothing leaks | "none" is right |
 | links and heads of streams, the file-tree cache | not here | it is fetched again | "none" is right |
 
-**Open, for the lead:** if `has_blob` gives an error for every blob that is not held, a node in this state can fetch no blob any
-more. That is safe and it is hard. The other way is that only the deletes ask in that manner, but they are in `src/ask`.
+**Built** with part S's helper, `Stop` everywhere, each call seen to fail when it is taken out: the look before the three writes,
+`has_blob`, `dag_manifests_of_chunk`, `stream_positions_of_chunk`, and the content key. The children of a root have no call yet:
+nothing writes a child, so a delete finds none. Whoever writes `store_planned_seal` adds it.
+
+What `Stop` costs here: **a store in this state takes no new bytes and fetches none**, and a blob that it has just deleted answers
+with the error and not with "no". What `GoOn` would risk: at the look before a write, that bytes come back that were taken
+down; at `has_blob`, that a withdrawal leaves bytes; at the content key, that all sealed content is lost for good.
 
 ## 5. Bytes and a statement
 
