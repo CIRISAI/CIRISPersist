@@ -23,7 +23,8 @@ impl From<io::Error> for Stop {
 }
 
 pub fn hex(b: &[u8]) -> String {
-    b.iter().map(|b| format!("{b:02x}")).collect()
+    let digits = b.iter().flat_map(|b| [b >> 4, b & 15]);
+    digits.filter_map(|d| char::from_digit(d.into(), 16)).collect()
 }
 
 pub fn unhex(s: &str) -> Option<Vec<u8>> {

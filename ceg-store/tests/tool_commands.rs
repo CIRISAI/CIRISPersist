@@ -16,6 +16,8 @@ use tool_common::*;
 
 type Real = Store<SystemFiles, RedbIndex<SystemFiles>, ByBytes>;
 
+// the settings have one field more with the feature "mistakes"
+#[allow(clippy::field_reassign_with_default)]
 fn open(folder: &Folder) -> Real {
     let mut settings = Settings::default();
     settings.log = log::Settings { statements: 2100, facts: 1400, salt: Some(7) };
@@ -54,12 +56,18 @@ fn fill(store: &Real) {
     assert!(store.tidy(1).unwrap());
 }
 
+/// Close a store and give a copy of its folder. A process that another test begins at this moment shares the
+/// lock of the store that was closed until it has become the tool, and nobody has the copy's.
+fn close(folder: &Folder, store: Real) -> Folder {
+    store.close().unwrap();
+    Folder::of(&folder.files())
+}
+
 fn closed() -> Folder {
     let folder = Folder::new();
     let store = open(&folder);
     fill(&store);
-    store.close().unwrap();
-    folder
+    close(&folder, store)
 }
 
 /// Compare with the words in `tests/tool_expected`. With `TOOL_EXPECTED=write` they are written: read them then.
@@ -164,7 +172,7 @@ fn the_lock() {
     assert_eq!(folder.run_only("show", &["1"]).code, 2);
     // more than a pipe holds, so that the export waits for its reader in the middle
     put(&store, 106, 6, &vec![b'y'; 1 << 20]);
-    store.close().unwrap();
+    let folder = close(&folder, store);
 
     let mut export = folder.command("export", &[]).stderr(Stdio::null()).spawn().unwrap();
     let mut out = export.stdout.take().unwrap();
@@ -480,7 +488,31 @@ fn ids_are_read_as_ids() {
     let store = open(&folder);
     let digits: Id = [0x12; 32];
     store.put(&[Put { statement: digits, row: digits, first_held: 0, bytes: b"" }]).unwrap();
-    store.close().unwrap();
+    let folder = close(&folder, store);
     let show = folder.run("show", &[&hex(&digits)]);
     assert!(show.code == 0 && show.out.contains("number       1"), "{show:?}");
+}
+
+/// How long each command takes. `ROWS=n cargo test --release --test tool_commands how_long -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement"]
+fn how_long_it_takes() {
+    let folder = Folder::new();
+    let store = Store::open_folder(&folder.0, ByBytes(1), Settings::default()).unwrap().0;
+    let rows = store_common::env("ROWS", 100_000);
+    for batch in 0..rows / 1000 {
+        let all: Vec<_> = (batch * 1000..(batch + 1) * 1000)
+            .map(|n| (id(n), statement(&[n as u8], &[n as u8], 1, 0, &[n as u8; 1000])))
+            .collect();
+        let puts = all.iter().map(|(id, bytes)| Put { statement: *id, row: *id, first_held: 1, bytes });
+        store.put(&puts.collect::<Vec<_>>()).unwrap();
+    }
+    store.close().unwrap();
+    for (command, words) in [("list", &[][..]), ("show", &["7"]), ("check", &[]), ("export", &[])] {
+        let begin = std::time::Instant::now();
+        let mut child = folder.command(command, words).spawn().unwrap();
+        let n = std::io::copy(&mut child.stdout.take().unwrap(), &mut std::io::sink()).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+        println!("{command}: {:?}, {n} bytes written", begin.elapsed());
+    }
 }

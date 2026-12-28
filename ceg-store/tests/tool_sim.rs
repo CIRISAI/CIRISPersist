@@ -128,7 +128,9 @@ fn a_wrong_bit_is_found() {
             // zeros between records and behind them, what was overwritten, and files that count no more
             let original = &files.disk().0[name];
             let area = original[at.saturating_sub(3)..original.len().min(at + 4)].contains(&0);
-            assert!(area, "{name} at {at}: check does not see it");
+            // a power cut may leave one of the two copies, so that is a note
+            let noted = check.out.contains("own-first has not two sound copies");
+            assert!(area || noted, "{name} at {at}: check does not see it");
         }
     });
     println!("{n} wrong bits, {found:?} found by check");
