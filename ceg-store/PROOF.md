@@ -19,7 +19,7 @@ beside it, for an operation with little to lose has few.
 | 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, for a log without damage, and but for proofs, which are in the index alone. Where a statement is damaged a kept index still lists it under its keys, and one made again cannot (from part D) | `proof_index` | short: clean |
 | 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms | `proof_million` | below |
-| 6. Under 1 MB in a binary built for size | yes, with 104 KB to spare under 1,000,000 bytes | `proof_size` | 895,568 bytes on 62515243 |
+| 6. Under 1 MB in a binary built for size | yes by both readings: 75 KB under 1,000,000 bytes, the stricter one, and 124 KB under 1,048,576 (1 MiB), which is what the test asks | `proof_size`, which also fails when `with.rs` does not call a function of the store | 924,416 bytes |
 
 ### Box 1: each kind by itself
 
@@ -69,13 +69,16 @@ Asked of each disk too (in a plain run of one of sixteen, in a longer one of all
   and a name is safe with its file, as `SystemFiles` takes Windows to be (`SimFiles::names_by_file`, part A). A round of
   2,600 disks for each kind, on 1531e6d1: nothing wrong. That Windows is so is read, not shown.
 - **An open after a cut tells of no damage**, for there is none. With one exception that is known, the third fault below.
+- **Proofs**, which are in the index alone, may be lost, but never a part of those that were set together; each is that of its
+  own statement, an erased one has none, and the list by rules agrees. That a flush keeps them is shown after every
+  operation of a small store (`proof_rest::proofs_after_a_cut_are_whole_and_kept_by_a_flush`).
 - **An open is the same the second time**, with the index kept and with it gone: the same rows, facts, pieces and lists,
   nothing cut off, the same damage told. On disks that keep syncs nothing was found, nor with one wrong bit (900 bits in
   a plain run). On disks that keep nothing 35 of 11,903 were not so on 1770b2d0, and none
   is on a970b043.
 
 **A real process killed.** `a_process_that_is_killed_in_a_large_commit` kills one that puts 4 MB at a time, until the end
-of a commit was cut off at least once. On Linux, 150 kills: 28 times half a commit was there and was cut off, and every batch was
+of a commit was cut off at least once. On Linux, 150 kills: 36 times half a commit was there and was cut off, and every batch was
 there whole or not at all.
 
 ### Box 5: 1,000,000 rows of 4,500 bytes (log 4,357 MB, index 1,089 MB)
@@ -265,6 +268,17 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
   **killed** while it starts a child leaves the lock held until the child's own program begins. The next try works. The
   processes that the tests kill start no children, so they do not meet it.
 
+- **The bytes of a large piece whose note is lost with the log of facts** stay in their file, and `remove_piece` says that
+  there is no such piece. Open (B15): `proof_hurt::a_piece_whose_note_is_lost_can_be_removed`, ignored.
+- **One break of the log's code is seen only by a long run**: "garbage in a commit does not make it not whole", by
+  `log_twice` with `CUTS=40000` and not at its normal size (part B, one of 25 breaks).
+- **What the check of the index by a rule sees** (part G's count, not this page's). Of 1,500 blocks of an index altered under
+  a right checksum 576 are seen; 748 are blocks that nobody reads, 176 change no entry, and none changed something that is
+  not compared. Of 6,000 single wrong bits 460 changed what the index has, and all 460 were found. No false alarm on 1,376
+  indexes after power cuts. It does not tell of "one too many" for an erased or a damaged statement.
+- **redb can end the process** when it panics on a damaged index while another panic is under way (from part G); no test
+  can catch that. It did not happen in the runs of this page.
+
 ### Of the store's own list
 
 What part D knows to be open in `src/store/`, in its order. Taken off, for a test covers it: a rule that panics, the
@@ -294,9 +308,10 @@ readers that never stop the longest change was a tidying, 0.73 s on macOS and 0.
 a037c241, with most of the tests of this page, passed on an Intel Mac and on Windows: 203 of 203 each, and 13 of 13 of the
 mistakes, in 50 and 23 minutes. The arm64 Mac had no runner.
 
-**Not seen there: a real kill in the middle of a commit.** 26 kills on the Mac and 11 on Windows, all batches whole, and
-never half of one was cut off. Only the simulator shows that case for them. The test aims better since, and says "NOT
-SEEN" when it saw none; it has not run there yet.
+**A real kill in the middle of a commit was seen once there, on the Intel Mac** (the run of 20ce4ee7), and by luck. On
+f127b14d, which passed on all three, no kill cut a commit off: 273 on the arm64 Mac with 1,098 batches whole, 69 and 219 on
+the Intel one, 37 and 110 on Windows. On Windows and arm64 it was never seen, and only the simulator shows that case. The
+test says "NOT SEEN" when it saw none.
 
 ## To run it again
 

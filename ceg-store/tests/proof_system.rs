@@ -219,7 +219,11 @@ fn a_process_that_is_killed_in_a_large_commit() {
             }
         }
         assert!(confirmed == wait_for, "it ended by itself");
-        std::thread::sleep(Duration::from_micros(rng.below(took.as_micros() as u64 + 1)));
+        // Of 600 kills at any moment of a batch 82 cut a commit off, all between 20 % and 60 % of it, here. Where a
+        // sync takes longer the write is over sooner.
+        let until = if rng.below(4) == 0 { 100 } else { 60 };
+        let part = rng.below(until);
+        std::thread::sleep(took * part as u32 / 100);
         child.kill().unwrap();
         child.wait().unwrap();
         confirmed += said.filter(|l| l == "confirmed").count() as u64;
