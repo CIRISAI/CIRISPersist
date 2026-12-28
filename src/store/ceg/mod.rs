@@ -19,14 +19,19 @@
 //! | `sealed.rs` | the content master, the keys of rooms and streams, grants, the seals of private words |
 //! | `blobs.rs` | bytes, streams and chunks |
 //! | `rest.rs` | everything else |
+//! | `for_tests.rs` | what a test may do below every door (feature `ceg-under-test`) |
 //! | `audit.rs` | the audit service (feature `cirisaudit`) |
 //!
 //! A function that is not written yet answers the error `ceg: not yet: <its name>`. If the environment variable
 //! `CIRIS_CEG_NOT_YET` names a file, one line is added to it for each such call ([`not_yet`]).
 //!
+//! The locks and the one order they are taken in are in `STEP2.md`, "The locks of the backend and their order".
+//!
 //! The script and the count are in `design/ceg-store/step2/` and `design/ceg-store/STEP2.md`.
 
 mod files;
+#[cfg(feature = "ceg-under-test")]
+pub mod for_tests;
 mod rule;
 mod settings;
 mod spaces;
@@ -62,6 +67,9 @@ pub struct CegBackend {
     /// Shared, so that a blocking piece of work can take it along ([`CegBackend::store`]). It outlives this
     /// backend where such a piece of work is still under way.
     open: Arc<OpenStore>,
+    /// The lock for bytes. Shared, so that a blocking piece of work can take it along.
+    #[allow(dead_code)] // until the part "blobs" takes it
+    bytes: Arc<blobs::Bytes>,
     settings: settings::Settings,
 }
 
@@ -72,6 +80,9 @@ struct OpenStore {
     _lock: ceg_store::lock::Lock,
     /// The folder of a store that is to leave nothing behind.
     folder: Option<TemporaryFolder>,
+    /// Where the store is.
+    #[cfg(feature = "ceg-under-test")]
+    path: PathBuf,
 }
 
 impl CegBackend {
@@ -116,6 +127,8 @@ impl CegBackend {
             let index = || RedbIndex::open(HostFiles::new(path, durability)?);
             let settings = ceg_store::store::Settings::default();
             let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings)?;
+            // before anybody has the store
+            blobs::at_open(&store, &found.damage)?;
             Ok::<_, ceg_store::Error>((lock, store, found))
         };
         let (lock, store, found) = open().map_err(|e| said::<crate::store::Error>("open", &e))?;
@@ -127,7 +140,10 @@ impl CegBackend {
                 store,
                 _lock: lock,
                 folder,
+                #[cfg(feature = "ceg-under-test")]
+                path: path.to_owned(),
             }),
+            bytes: Arc::default(),
             settings: settings::Settings::default(),
         })
     }

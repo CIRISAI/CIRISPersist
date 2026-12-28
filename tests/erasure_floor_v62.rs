@@ -21,6 +21,10 @@
 
 #![cfg(feature = "sqlite")]
 
+#[path = "common/on_disk.rs"]
+mod on_disk;
+use on_disk::found_on_disk;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, file_row, found_room, further_voice, ContentFacts, FileAddress,
@@ -69,36 +73,6 @@ async fn person(seed: u8, dsn: &str) -> Person {
         pen: Pen { kid, iss },
         record,
     }
-}
-
-/// Every (file, marker) under `root` where the marker's bytes still stand.
-fn found_on_disk(root: &Path, marks: &[Vec<u8>]) -> Vec<(String, String)> {
-    let mut hits = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&p) else {
-                continue;
-            };
-            for m in marks {
-                if bytes.windows(m.len()).any(|w| w == m.as_slice()) {
-                    hits.push((
-                        p.display().to_string(),
-                        String::from_utf8_lossy(m).into_owned(),
-                    ));
-                }
-            }
-        }
-    }
-    hits
 }
 
 fn fresh_base() -> u64 {
