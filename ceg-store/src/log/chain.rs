@@ -1,7 +1,7 @@
 //! A chain of numbered segments, written at its end. There are two: the statements', and that of this
 //! device's own facts.
 use super::{
-    record::{self, Body, Bytes, Head, What, ALIGN, END, FIXED, MARK_AT},
+    record::{self, Body, Bytes, Head, Seal, What, ALIGN, END, FIXED, MARK_AT},
     scan::{self, Item, Scanner},
     shared::{find, name, Ends, Segment, Shared},
 };
@@ -11,7 +11,7 @@ use crate::{
     types::{At, Number, Position},
     Error, Result,
 };
-use std::{ops::RangeInclusive, sync::Arc};
+use std::sync::Arc;
 
 /// Where the first record of a segment begins.
 pub(super) const HEADER: u32 = 1024;
@@ -31,14 +31,84 @@ pub(super) enum Kind {
     Own,
 }
 
-/// Whether there must have been a chain before this open, by what else there is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Was {
-    /// No: all is new.
-    New,
-    /// The first open of all may have been cut short before it, and otherwise it was there.
-    Maybe,
-    There,
+/// What there is of a chain, before anything is written.
+pub(super) struct Place {
+    kind: Kind,
+    first: u32,
+    /// Less than `first`: there is no segment.
+    last: u32,
+    /// How long the last one is.
+    size: u32,
+    /// `None`: no segment has a sound header.
+    pub salt: Option<u64>,
+    /// Which segments are the first ones was not known and has to be written again.
+    mend: bool,
+}
+
+impl Place {
+    /// The place where a chain is, of which the index has seen `hint`. `new`: nothing else says that there was one.
+    pub fn find<F: Files>(files: &F, kind: Kind, hint: u32, copy: Option<(u32, u32)>, new: bool) -> Result<Place> {
+        let (first, mend) = match kind {
+            Kind::Own => read_first(files, hint, new)?,
+            Kind::Statements => (1, false),
+        };
+        let there = |n: u32| Ok::<_, Error>(find(files, kind, n, copy)?.is_some());
+        let mut last = if hint >= first && there(hint)? { hint } else { first - 1 };
+        'up: loop {
+            for n in last.saturating_add(1)..=last.saturating_add(GAP) {
+                if there(n)? {
+                    last = n;
+                    continue 'up;
+                }
+            }
+            break;
+        }
+        let mut p = Place { kind, first, last, size: 0, salt: None, mend };
+        if p.is_there() {
+            p.size = find(files, kind, last, copy)?.map_or(0, |s| s.size);
+        }
+        for n in (first..=last).rev() {
+            p.salt = find(files, kind, n, copy)?.and_then(|s| s.header).map(|h| h.salt);
+            if p.salt.is_some() {
+                break;
+            }
+        }
+        Ok(p)
+    }
+
+    pub fn is_there(&self) -> bool {
+        self.last >= self.first
+    }
+
+    /// Whether anything was ever written behind the first header of all.
+    pub fn has_some(&self) -> bool {
+        self.is_there() && (self.last > 1 || self.size > HEADER)
+    }
+
+    /// Without a sound header the salt is not known, and no checksum can be tested. Both chains are begun with one
+    /// salt, turned in one of them, so the other one may still say it, and a sound record proves that it is right.
+    ///
+    /// This does not help if one of the two was begun anew later, for that one has a salt of its own; nor if
+    /// there is no sound record.
+    pub fn salt_from<F: Files>(&mut self, files: &F, other: Option<u64>, copy: Option<(u32, u32)>) -> Result<()> {
+        let Some(salt) = other.filter(|_| self.salt.is_none()).map(|s| s.rotate_left(32)) else { return Ok(()) };
+        for n in (self.first..=self.last).rev() {
+            let Some(s) = find(files, self.kind, n, copy)? else { continue };
+            let mut scan = Scanner::new(&s.file, Seal { salt, segment: n }, HEADER, s.size);
+            while let Some(i) = scan.next()? {
+                if matches!(i, Item::Record(..)) {
+                    self.salt = Some(salt);
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What to say of a chain of which nothing can be read.
+    pub fn lost(&self) -> Error {
+        Error::Damaged { file: name(self.kind, self.last.max(self.first), 0), at: 0 }
+    }
 }
 
 /// What a segment says about itself, twice, in two sectors.
@@ -118,8 +188,10 @@ pub(super) struct New<'a> {
 pub(super) enum Found {
     /// The one that was looked for.
     It(Head),
-    /// A sound record, but another one, or the segment is gone.
+    /// A sound record, but another one, or a place that never was one.
     Other,
+    /// Nothing any more: the file is lost, or its end.
+    Gone,
     /// Nothing sound.
     Unsound,
 }
@@ -128,8 +200,6 @@ pub(super) enum Found {
 pub(super) struct Opened {
     /// Where the index may go on: false if there is no such place.
     pub covers_ok: bool,
-    /// There was no log, and one was begun.
-    pub begun: bool,
     /// What is gone, as far as the index or the other files say.
     pub lost: Option<Damage>,
     /// Bytes after the last whole commit, now cut off.
@@ -195,48 +265,29 @@ impl<F: Files> Chain<F> {
 
     /// Open a chain, of which the index covers what is before `covers`, and cut off what was never
     /// confirmed. `copy` is what a tidying was writing.
+    ///
+    /// Where nothing can be read of it, it is begun anew with this `salt`, behind the files that are there.
     pub fn open(
         files: Arc<F>,
-        kind: Kind,
+        place: &Place,
         size: u32,
         salt: u64,
         covers: Position,
         copy: Option<(u32, u32)>,
-        was: Was,
     ) -> Result<(Self, Opened)> {
-        let (first, mut lost) = match kind {
-            Kind::Own => read_first(&*files, covers.segment, was)?,
-            Kind::Statements => (1, None),
-        };
-        let there = |n: u32| Ok::<_, Error>(find(&*files, kind, n, copy)?.is_some());
-        let mut last = if covers.segment >= first && there(covers.segment)? { covers.segment } else { 0 };
-        if last == 0 {
-            last = first - 1;
-        }
-        'up: loop {
-            for n in last.saturating_add(1)..=last.saturating_add(GAP) {
-                if there(n)? {
-                    last = n;
-                    continue 'up;
-                }
-            }
-            break;
+        let Place { kind, first, last, .. } = *place;
+        let mut lost = None;
+        if place.mend {
+            write_first(&*files, first - 1, first)?;
+            lost = Some(Damage::of(FIRST.into(), 0, 0));
         }
         let covers_nothing = covers == Position::default();
-        let salt = if last < first { salt } else { salt_of(&*files, kind, first..=last, copy)? };
-        let shared = Shared::new(files, kind, salt, Ends { first, last, len: HEADER }, copy);
+        let shared = Shared::new(files, kind, place.salt.unwrap_or(salt), Ends { first, last, len: HEADER }, copy);
         let mut c = Chain { shared: Arc::new(shared), size, first, last, len: HEADER, next: 1, intact: false };
-        if last < first {
-            if !covers_nothing || first > 1 {
-                return Err(Error::Damaged { file: name(kind, first, 0), at: 0 });
-            }
-            c.begin(first, 0)?;
-            if was == Was::There {
-                lost = lost.or(Some(Damage::of(name(kind, first, 0), 0, 0)));
-            }
+        if place.salt.is_none() {
+            c.begin(last.checked_add(1).ok_or(Error::Full)?, place.size)?;
             let opened = Opened {
-                covers_ok: true,
-                begun: true,
+                covers_ok: covers_nothing,
                 lost,
                 cut: 0,
                 cut_erasure: false,
@@ -269,17 +320,15 @@ impl<F: Files> Chain<F> {
             }
         }
         c.len = t.end;
-        let before = match s.header {
-            Some(h) => h.next,
-            None if last > first => c.last_number(last - 1)?,
-            None => 1,
-        };
-        c.next = t.next.max(before).max(covered.map_or(1, |(_, next)| next)).max(1);
-
         // A segment without a sound header and with nothing whole in it had a sound one once, for that is synced
         // before anything is written behind it. So this is damage and no torn end: nothing is cut off, and the
         // log goes on in a new segment, so that the next open finds the same.
         let ruin = s.header.is_none() && t.end == HEADER;
+        // The next number is after all that an open shows, in a whole commit or not, and after those that may have
+        // been in what cannot be read: the index may have them, and others may remember them.
+        let (next, dark) = if ruin { (t.next_of_all, t.all_dark) } else { (t.next, t.dark) };
+        let next = next.max(covered.map_or(0, |(_, next)| next)).max(s.header.map_or(0, |h| h.next));
+        c.next = if next == 0 { c.next_after(last)? } else { next }.saturating_add(dark);
         let cut = if ruin { 0 } else { s.size.saturating_sub(t.end) };
         let cut_erasure = cut > 0 && kind == Kind::Statements && c.is_like_an_erasure(&s, t.end)?;
         let cut_tidying = cut > 0 && kind == Kind::Statements && c.is_like_a_tidying(&s, t.end)?;
@@ -340,7 +389,7 @@ impl<F: Files> Chain<F> {
                 c.append(&[])?;
             }
         }
-        Ok((c, Opened { covers_ok, begun: false, lost, cut: cut.into(), cut_erasure, cut_tidying, last: found }))
+        Ok((c, Opened { covers_ok, lost, cut: cut.into(), cut_erasure, cut_tidying, last: found }))
     }
 
     /// Whether what begins here and does not count is a commit of one erasure in which something is damaged,
@@ -373,9 +422,22 @@ impl<F: Files> Chain<F> {
         Ok(end.is_some_and(|h| matches!(h.what, What::End { start, records: 1, .. } if start == at)))
     }
 
-    fn last_number(&self, n: u32) -> Result<Number> {
-        let s = self.segment(n)?;
-        Ok(scan::tail(&s.file, self.seal(n), HEADER, s.size, s.size)?.next)
+    /// The next number where neither the header nor a record of segment `n` says one: the ones before it say it.
+    /// How long those were is not known without that header, so there may have been as many more as fit.
+    fn next_after(&self, n: u32) -> Result<Number> {
+        let mut dark = 0;
+        for n in (self.first..n).rev().filter(|_| self.kind == Kind::Statements) {
+            dark += u64::from(u32::MAX) / scan::SHORTEST;
+            let s = match self.segment(n) {
+                Err(Error::Damaged { .. }) => continue,
+                s => s?,
+            };
+            let t = scan::tail(&s.file, self.seal(n), HEADER, s.size, s.size)?;
+            if t.next > 0 {
+                return Ok(t.next.saturating_add(dark));
+            }
+        }
+        Ok(dark + 1)
     }
 
     fn read_twice(&self, s: &Segment<F::File>, from: u32, to: u32) -> Result<Vec<u8>> {
@@ -444,10 +506,11 @@ impl<F: Files> Chain<F> {
         let name = name(self.kind, n, 0);
         let (kind, salt, next) = (self.kind, self.salt, self.next);
         let header = Header { kind, segment: n, generation: 0, previous_end, salt, next, end: 0 };
+        // What is there can be the file of a process that was killed before its folder was synced. Only a file that is
+        // made has a safe name when this returns.
+        self.close(n);
+        self.files.delete(&name)?;
         let file = make(&*self.files, &name)?;
-        if file.size()? > 0 {
-            file.truncate(0)?;
-        }
         file.write_at(&header.encode(), 0)?;
         file.sync()?;
         // it may have been looked at before it was one
@@ -516,31 +579,57 @@ impl<F: Files> Chain<F> {
 
     /// What is at a place where `is` should be.
     pub fn look(&self, at: At, is: &dyn Fn(&What) -> bool) -> Result<Found> {
-        if at.segment < self.first || at.segment > self.last {
+        if at.segment == 0 || at.segment > self.last {
             return Ok(Found::Other);
         }
+        if at.segment < self.first {
+            return Ok(Found::Gone);
+        }
         let s = match self.segment(at.segment) {
-            Err(Error::Damaged { .. }) => return Ok(Found::Other),
+            Err(Error::Damaged { .. }) => return Ok(Found::Gone),
             s => s?,
         };
-        let end = u64::from(at.offset) + u64::from(at.len);
-        let last = u64::from(self.end_of(&s)?);
-        if end > last || at.offset < HEADER || !at.offset.is_multiple_of(ALIGN as u32) {
+        let (end, last) = (at.offset.saturating_add(at.len), self.end_of(&s)?);
+        // In a segment that was tidied the place can be the one from before; `strayed` looks for that.
+        let moved = self.kind == Kind::Statements && s.header.is_none_or(|h| h.generation > 0);
+        // only a file that is not the last one can have lost its end since the index has seen it
+        if end > last && (moved || at.segment == self.last)
+            || at.offset < HEADER
+            || !at.offset.is_multiple_of(ALIGN as u32)
+        {
             return Ok(Found::Other);
+        }
+        if at.offset >= last {
+            return Ok(Found::Gone);
         }
         let most = (at.len as usize).min(FIXED + 16 + record::MAX_KEY);
         Ok(match self.head_at(&s, at.offset, most)? {
+            // its end is gone with the end of the file
+            Some(h) if h.at.offset.saturating_add(h.at.len) > last && is(&h.what) => Found::Unsound,
             Some(h) if h.at == at && is(&h.what) => Found::It(h),
             Some(_) => Found::Other,
             None => {
-                // only if a record or the end follows is it surely a record's place
-                if end == last || self.head_at(&s, end as u32, FIXED + 16 + record::MAX_KEY)?.is_some() {
+                // If a record or the end follows it is surely a record's place. If not, more is damaged here: it
+                // may be overwritten if nothing sound lies in it.
+                let sure = end == last || end < last && self.head_at(&s, end, FIXED + 16 + record::MAX_KEY)?.is_some();
+                if sure || !moved && self.is_hole(&s, at.offset, end)? {
                     Found::Unsound
                 } else {
                     Found::Other
                 }
             }
         })
+    }
+
+    /// Whether no sound record lies in this place, not even with a part of it. This reads the segment.
+    fn is_hole(&self, s: &Segment<F::File>, from: u32, to: u32) -> Result<bool> {
+        let mut scan = self.scan(s, HEADER)?;
+        while let Some(i) = scan.next()? {
+            if matches!(i, Item::Record(h, _) if h.at.offset < to && h.at.offset + h.at.len > from) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Overwrite the bodies of records and sync. Readers wait for the writes of one record, not for the sync.
@@ -550,7 +639,7 @@ impl<F: Files> Chain<F> {
         let mut touched: Vec<Arc<Segment<F::File>>> = vec![];
         for (at, kept) in targets {
             let found = self.look(at, is)?;
-            if matches!(found, Found::Other) {
+            if matches!(found, Found::Other | Found::Gone) {
                 continue;
             }
             let s = self.segment(at.segment)?;
@@ -563,8 +652,9 @@ impl<F: Files> Chain<F> {
                 s.file.write_at(&b, u64::from(at.offset) + u64::from(h.head_len))?;
                 s.file.write_at(&mark, u64::from(at.offset) + u64::from(MARK_AT))?;
             } else {
+                let len = at.len.min(self.end_of(&s)?.saturating_sub(at.offset));
                 let _alone = self.alone();
-                s.file.write_at(&vec![0; at.len as usize], at.offset.into())?;
+                s.file.write_at(&vec![0; len as usize], at.offset.into())?;
             }
             if !touched.iter().any(|t| t.name == s.name) {
                 touched.push(s);
@@ -586,18 +676,8 @@ impl<F: Files> Chain<F> {
     }
 }
 
-/// The salt every checksum of a chain has in it. Each segment says it.
-fn salt_of<F: Files>(files: &F, kind: Kind, of: RangeInclusive<u32>, copy: Option<(u32, u32)>) -> Result<u64> {
-    let last = *of.end();
-    for n in of.rev() {
-        if let Some(h) = find(files, kind, n, copy)?.and_then(|s| s.header) {
-            return Ok(h.salt);
-        }
-    }
-    Err(Error::Damaged { file: name(kind, last, 0), at: 0 })
-}
-
-const FIRST: &str = "own-first";
+/// Which segment of the own facts is the first one. Once it is there, there was more than one.
+pub(super) const FIRST: &str = "own-first";
 
 fn write_first<F: Files>(files: &F, lowest: u32, first: u32) -> Result<()> {
     let mut b = FIRST_MAGIC.to_vec();
@@ -614,8 +694,8 @@ fn write_first<F: Files>(files: &F, lowest: u32, first: u32) -> Result<()> {
 }
 
 /// The first segment of the own facts; those before it are deleted (again: a deletion may not have
-/// outlived a power cut).
-fn read_first<F: Files>(files: &F, hint: u32, was: Was) -> Result<(u32, Option<Damage>)> {
+/// outlived a power cut). `true`: that was not known, and what is there tells.
+fn read_first<F: Files>(files: &F, hint: u32, new: bool) -> Result<(u32, bool)> {
     let f = files.open(FIRST, false)?;
     let read = |at: usize| {
         let Some(f) = &f else { return Ok(None) };
@@ -635,16 +715,26 @@ fn read_first<F: Files>(files: &F, hint: u32, was: Was) -> Result<(u32, Option<D
         found = found.max(read(at)?);
     }
     if let Some((first, lowest)) = found {
+        let mut safe = false;
         for n in lowest..first {
-            remove(files, &format!("own-{n:08}"))?;
+            let name = name(Kind::Own, n, 0);
+            if files.open(&name, false)?.is_none() {
+                continue;
+            }
+            // A process that was killed may have written this and not synced it. Nothing goes on its word before.
+            if let (false, Some(f)) = (safe, &f) {
+                f.sync()?;
+                safe = true;
+            }
+            remove(files, &name)?;
         }
-        return Ok((first, None));
+        return Ok((first, false));
     }
     // Nothing is deleted before both copies are safe. So if the first segment of all is there, no copy was ever
     // needed; and a log that is new has none.
     let there = |n: u32| Ok::<_, Error>(find(files, Kind::Own, n, None)?.is_some());
-    if was == Was::New || there(1)? {
-        return Ok((1, None));
+    if new || there(1)? {
+        return Ok((1, false));
     }
     // it is lost or damaged: what is there tells
     let mut first = 0;
@@ -662,10 +752,6 @@ fn read_first<F: Files>(files: &F, hint: u32, was: Was) -> Result<(u32, Option<D
             first = n;
         }
     }
-    if first == 0 {
-        // no segment at all: whoever begins a new one tells of that
-        return Ok((1, None));
-    }
-    write_first(files, first - 1, first)?;
-    Ok((first, Some(Damage::of(FIRST.into(), 0, 0))))
+    // 0: no segment at all
+    Ok((first.max(1), first > 0))
 }

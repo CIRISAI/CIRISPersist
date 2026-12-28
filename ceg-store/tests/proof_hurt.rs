@@ -265,7 +265,6 @@ fn what_one_hurt_does() {
 /// A bit or a sector: the store opens, with the index and without, and every call works or says that the one thing it
 /// was asked for is damaged.
 #[test]
-#[ignore = "needs a change in src/log (B7): a fact in a hole cannot be changed while the index is kept"]
 fn after_a_small_hurt_the_store_opens_and_every_call_works() {
     let (mut wrong, counts) = (0, all());
     for (what, c) in counts.iter().filter(|c| matches!(c.0 .2, Hurt::Bit | Hurt::Zeros | Hurt::Noise)) {
@@ -282,7 +281,6 @@ fn after_a_small_hurt_the_store_opens_and_every_call_works() {
 
 /// An index is a cache: whether a store opens is not for it to say.
 #[test]
-#[ignore = "needs a change in src/log (B7): a log that is lost refuses with the index and is begun anew without it"]
 fn the_index_does_not_decide_whether_a_store_opens() {
     let counts = all();
     let differ: Vec<_> = counts.iter().filter(|c| c.1.differ > 0).map(|c| (c.0, c.1.differ, c.1.disks)).collect();
@@ -293,7 +291,6 @@ fn the_index_does_not_decide_whether_a_store_opens() {
 /// Both copies of the header of the only file of a log are zeros, and its records are whole: everything is there, the
 /// damage is told, and the next open says the same.
 #[test]
-#[ignore = "needs a change in src/log (B7): the salt can be had from the other log"]
 fn a_log_without_its_header_opens() {
     let (_, store) = stores().into_iter().nth(1).unwrap();
     for name in ["log-00000001", "own-00000001"] {
@@ -322,7 +319,6 @@ fn a_log_without_its_header_opens() {
 /// segment. The number it gives next is one that they have: so a put is refused, and the store does not open again,
 /// with its index or without.
 #[test]
-#[ignore = "needs a change in src/log: the next number is not after those of the statements it goes on behind"]
 fn a_store_goes_on_after_the_beginning_of_its_last_segment_is_lost() {
     let mut wrong = vec![];
     for gone in [true, false] {

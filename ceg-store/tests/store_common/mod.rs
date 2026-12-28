@@ -130,7 +130,7 @@ impl Rule for ByBytes {
 
 pub fn settings() -> Settings {
     // small segments, so that a workload has several
-    let log = log::Settings { statements: 6 << 10, facts: 4 << 10, salt: Some(7) };
+    let log = log::Settings { statements: 6 << 10, facts: 4 << 10, salt: Some(7), begin_lost_anew: false };
     let mut settings = Settings::default();
     (settings.log, settings.flush_every) = (log, 5);
     settings

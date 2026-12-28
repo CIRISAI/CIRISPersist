@@ -245,7 +245,6 @@ impl Subject for TidiedFacts {
 /// before it to nothing without syncing it. After a power cut it is empty and they are too: nothing is lost, but the
 /// open tells of damage, and nothing was damaged.
 #[test]
-#[ignore = "needs a change in src/log: an open acts on `own-first` before it is safe"]
 fn a_process_killed_while_facts_are_tidied() {
     let r = deaths_then_an_opening(&TidiedFacts, 30).unwrap();
     println!("{r}");
