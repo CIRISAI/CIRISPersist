@@ -120,8 +120,8 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 - **How long.** For ever, in step 2: the store writes it down in a file of its own and never takes it back. The backend keeps no mark
   beside it, and does not remember what the first open told; that is in the log of the program only.
 - **What a read does then** is one table, `READS` in `lost.rs`: `Stop`, an error that names the loss and the read, or `GoOn`, the
-  answer "none" and one more in a count. A host asks `Engine::records_lost()` for
-  the state and the count. Since which open it is so is not told, for the store does not keep it. **Every line says `Stop`.** The default is the lead's, and the owner is
+  answer "none" and one more in a count. A host asks `Engine::store_news()`
+  (below). **Every line says `Stop`.** The default is the lead's, and the owner is
   asked whether the two reads that every offered row makes should go on. That is what a damaged SQLite database does today: the node
   stops until it is restored. A node that stops can be restored; what was taken down and served again cannot be taken back.
 - **A part asks `self.absence().is_sure("<read>")?`** right after a look that found nothing, or for every answer where a list
@@ -160,6 +160,26 @@ For who writes a test: `for_tests::say_facts_were_lost(folder)` puts a closed st
 - Tested: the state is entered when a fact's key is damaged, is there after a close and an open, and is not entered when only a
   value is damaged. `Stop` and `GoOn` for one read. The table against the sources.
 - **Not built in step 2:** a way to end the state, and a second copy of the few records that are only in a fact (ERASE.md, section 8).
+
+## What a host is told
+
+`Engine::store_news()` gives a host of this backend three things (`News` in `mod.rs`), and `None` for SQLite and Postgres:
+
+| what | from | what the backend does about it |
+|---|---|---|
+| `records_lost`: the store lost facts for good, and how many answers said "none" all the same | `Opening::facts_lost`, `lost.rs` | the table above |
+| `served_without_merged_receipts`: how many statements are served around a damaged fact | `held.rs` | **the one exception from "damaged is never none"**: the statement is whole and signed, so it is served with the receipts it came with, at its first place (ROWS.md, section 13). An error for its key would fail every page of the feed for ever |
+| `bytes_without_record`: files of bytes that nothing names, with hash and length; `None` if it cannot be found out | `Opening::unrecorded`. There are none unless facts were lost | nothing. It removes none and takes none back in |
+
+Since which open facts are lost is not told, for the store does not keep it.
+
+**A folder of a newer Persist** (`Error::Newer`) is refused at the open with the words "This folder was written by a newer
+Persist. Nothing in it is damaged, and nothing was changed". Tested in `tests/ceg_shell.rs`.
+
+**`tests/kept_memory.rs`** counts what an admitted row leaves in Rust's memory. The index of this store keeps up to 8 MB of
+its pages there; SQLite keeps its pages in C, where the test does not look. So on SQLite the test says less than its name, and
+on this backend it would count the pages. It opens the store with a cache of 64 KB (`CIRIS_CEG_INDEX_CACHE`, read only with
+`ceg-under-test`) and so watches what Persist itself keeps, as on SQLite.
 
 ## The script
 

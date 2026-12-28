@@ -136,6 +136,11 @@ impl HeldState {
         self.moves().changes.clear();
     }
 
+    /// The statements whose merged receipts are damaged.
+    pub(super) fn without_merged_receipts(&self) -> usize {
+        self.merged().hurt.len()
+    }
+
     fn merged(&self) -> RwLockReadGuard<'_, Merged> {
         self.merged.read().unwrap_or_else(PoisonError::into_inner)
     }
