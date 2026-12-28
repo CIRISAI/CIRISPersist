@@ -4,10 +4,15 @@
 //! listing**, so nothing in the store may depend on either: segments are numbered, and pieces of
 //! bytes are known from the log.
 //!
-//! Two versions are planned (PLAN.md, part A): the system's files (here, plain; part A hardens it)
-//! and a simulated disk for the power-cut tests. A host adapter for `ciris:node/storage` is a third,
-//! written where that interface is bound.
-use crate::Result;
+//! Two versions are here: the system's files ([`SystemFiles`]) and a simulated disk for the power-cut
+//! tests ([`crate::sim::SimFiles`]). A host adapter for `ciris:node/storage` is a third, written where
+//! that interface is bound.
+use crate::{Error, Result};
+
+#[cfg(any(unix, windows))]
+mod system;
+#[cfg(any(unix, windows))]
+pub use system::{SystemFile, SystemFiles};
 
 /// What a sync promises on this disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,4 +52,27 @@ pub trait File: Send + Sync + 'static {
     fn truncate(&self, len: u64) -> Result<()>;
     /// The file's length.
     fn size(&self) -> Result<u64>;
+}
+
+/// Names Windows keeps for devices, whatever follows a dot.
+const DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
+
+/// Is this a name every system can have? The rule of [`Files`], and nothing that leaves the folder
+/// (`..`, a leading `/`) or that Windows reads as something else (a part that ends in a dot, `nul`, `com1`).
+pub fn check_name(name: &str) -> Result<()> {
+    let device = |part: &str| {
+        let stem = part.split('.').next().unwrap_or(part);
+        let port = stem.strip_prefix("com").or(stem.strip_prefix("lpt"));
+        DEVICES.contains(&stem) || port.is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+    };
+    if name.len() > 64 {
+        return Err(Error::Invalid("a file name of more than 64 bytes"));
+    }
+    if !name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'/' | b'-')) {
+        return Err(Error::Invalid("a file name with other bytes than a-z 0-9 . / -"));
+    }
+    if name.split('/').any(|part| part.is_empty() || part.ends_with('.') || device(part)) {
+        return Err(Error::Invalid("a file name with a part that not every system can have"));
+    }
+    Ok(())
 }
