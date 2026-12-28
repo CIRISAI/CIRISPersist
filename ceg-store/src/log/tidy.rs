@@ -1,15 +1,15 @@
 //! Tidying: getting back the room of what is overwritten.
 use super::{
     chain::{self, Chain, Header, Kind, New, HEADER},
-    record::{self, Body, Bytes, Target, What},
+    record::{self, Body, Bytes, Head, Target, What},
     scan::Item,
     shared::{name, Shared},
-    Current, Log,
+    Current, Damage, Log,
 };
 use crate::{
     files::{File, Files},
     index::{Commit, Fact},
-    types::{At, Number, Position},
+    types::{At, Id, Number, Position},
     Error, Result,
 };
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -298,27 +298,166 @@ fn write_note<F: Files>(files: &F, segment: u32, generation: u32) -> Result<()> 
     f.sync()
 }
 
-/// The last segment that was being tidied and the generation of its new file. Whether that was finished
-/// is another question: [`Log::settle_copy`].
-pub(super) fn read_note<F: Files>(files: &F) -> Result<Option<(u32, u32)>> {
-    let Some(f) = files.open(NOTE, false)? else { return Ok(None) };
-    for at in [0, 512, 0, 512] {
-        let mut b = [0; 20];
-        let n = f.read_at(&mut b, at)?;
-        let mut r = Bytes(b.get(..n).unwrap_or_default());
-        let mut note = || {
-            let sound = r.array()? == NOTE_MAGIC;
-            let (segment, generation, crc) = (r.u32()?, r.u32()?, r.u32()?);
-            (sound && crc == crc32fast::hash(&b[..16]) && generation > 0).then_some((segment, generation))
-        };
-        if let Some(note) = note() {
-            return Ok(Some(note));
+/// What the files say about the last tidying, before the log is read.
+#[derive(Default)]
+pub(super) struct Last {
+    /// The segment and the generation of its new file, if there was a tidying. Whether it was finished is
+    /// another question: [`Log::settle_copy`].
+    pub copy: Option<(u32, u32)>,
+    /// Other segments with two files, which cannot be: also these are settled.
+    pub others: Vec<(u32, u32)>,
+    /// The note has to be written again.
+    pub mend: bool,
+    /// What the open has to tell of.
+    pub damage: Vec<Damage>,
+}
+
+/// Read the note. Without a sound copy of it the segments themselves are asked, up to a gap after `hint`.
+pub(super) fn read_last<F: Files>(files: &F, hint: u32) -> Result<Last> {
+    let (mut sound, mut size, mut something) = (vec![], 0, false);
+    if let Some(f) = files.open(NOTE, false)? {
+        size = f.size()?;
+        for at in [0, 512] {
+            for _ in 0..2 {
+                let mut b = [0; 20];
+                let n = f.read_at(&mut b, at)?;
+                something |= b != [0; 20];
+                let mut r = Bytes(b.get(..n).unwrap_or_default());
+                let mut note = || {
+                    let magic = r.array()? == NOTE_MAGIC;
+                    let (segment, generation, crc) = (r.u32()?, r.u32()?, r.u32()?);
+                    (magic && crc == crc32fast::hash(&b[..16]) && generation > 0).then_some((segment, generation))
+                };
+                if let Some(note) = note() {
+                    sound.push(note);
+                    break;
+                }
+            }
         }
     }
-    Ok(None)
+    if let Some(copy) = sound.first() {
+        return Ok(Last { copy: Some(*copy), mend: sound.len() < 2, ..Last::default() });
+    }
+    let (mut two, mut tidied) = (vec![], None);
+    let (mut n, mut last) = (1, hint);
+    while n <= last.saturating_add(chain::GAP) {
+        let (there, new, generation) = two_files(files, n)?;
+        if there {
+            last = last.max(n);
+        }
+        two.extend(new.map(|generation| (n, generation)));
+        tidied = generation.filter(|g| *g > 0).map(|g| (n, g)).or(tidied);
+        n = n.checked_add(1).ok_or(Error::Full)?;
+    }
+    // A power cut while the first note is written leaves none. But then there is no second file either: that
+    // is made after the note is safe, so two files without one are damage. With one file each nothing is
+    // missing, and the note is written again.
+    let (mend, told) = (something || tidied.is_some() || !two.is_empty(), !two.is_empty());
+    let damage = Damage { file: NOTE.into(), at: 0, len: size, statement: None };
+    let copy = two.first().copied().or(tidied);
+    let others = two.into_iter().skip(1).collect();
+    Ok(Last { copy, others, mend, damage: told.then_some(damage).into_iter().collect() })
+}
+
+/// The files of a segment: whether there is one; if there are two, the generation of the new one; and the
+/// generation of what is there otherwise.
+///
+/// The new one is the shorter one, whatever is damaged in their headers: a segment is tidied only if that
+/// makes it shorter, a file that is not whole is shorter still, and no size changes afterwards.
+fn two_files<F: Files>(files: &F, segment: u32) -> Result<(bool, Option<u32>, Option<u32>)> {
+    let (mut found, mut there) = (vec![], false);
+    for parity in [0, 1] {
+        let Some(f) = files.open(&name(Kind::Statements, segment, parity), false)? else { continue };
+        let (size, header) = (f.size()?, Header::read(&f)?);
+        if size > 0 {
+            // without a header the name still says whether it is odd
+            let generation = header.map(|h| h.generation).filter(|g| g % 2 == parity);
+            found.push((size, generation, if parity == 0 { 2 } else { 1 }));
+            there |= size > HEADER.into() || header.is_some();
+        }
+    }
+    Ok(match found[..] {
+        [] => (false, None, None),
+        // a last segment that was never finished is none
+        [(_, generation, _)] => (there, None, generation),
+        [a, b, ..] => {
+            let (new, _) = if a.0 < b.0 { (a, b) } else { (b, a) };
+            (there, Some(new.1.unwrap_or(new.2)), None)
+        }
+    })
 }
 
 impl<F: Files> Log<F> {
+    /// Leave every segment with one file, as the log and the files say. `last_commit` is what the index may
+    /// not have seen.
+    pub(super) fn settle(&mut self, last: &Last, last_commit: &[(Head, Body)]) -> Result<()> {
+        for (segment, generation) in last.copy.iter().chain(&last.others) {
+            let done = last_commit.iter().any(|(h, _)| {
+                // a generation without a header is known only by its name
+                matches!(h.what, What::TidyDone { segment: s, generation: g }
+                    if s == *segment && g % 2 == generation % 2)
+            });
+            self.settle_copy(*segment, *generation, done)?;
+        }
+        if last.mend {
+            match last.copy {
+                Some((segment, generation)) => write_note(&*self.files, segment, generation)?,
+                None => chain::remove(&*self.files, NOTE)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// The last commit is cut off and may have been the word that a segment was tidied, confirmed and then
+    /// damaged. If the segment has its new file that word was there: write it once more, for the index may
+    /// not have seen it. It does no harm where the index has.
+    pub(super) fn say_tidied_again(&mut self, segment: u32, generation: u32) -> Result<()> {
+        if segment == 0 || segment >= self.statements.last {
+            return Ok(());
+        }
+        let new = name(Kind::Statements, segment, generation);
+        let is_new = match self.statements.segment(segment) {
+            Err(Error::Damaged { .. }) => false,
+            s => s?.name == new,
+        };
+        if is_new {
+            let what = What::TidyDone { segment, generation };
+            self.statements.append(&[New { what, body: &[], reserve: 0 }])?;
+        }
+        Ok(())
+    }
+
+    /// Where what is left of a row may be in a segment that was tidied, if it is not where the index says: the
+    /// index can have the place from before, when the record's head was damaged after that and nobody could say
+    /// where it went. The statements of the row, and whatever has no sound head, for that may be it.
+    /// `None`: it is not there and was not, so the place is wrong.
+    pub(super) fn strayed(&self, segment: u32, row: &Id) -> Result<Option<Vec<At>>> {
+        if segment == 0 || segment > self.statements.last {
+            return Ok(None);
+        }
+        let s = match self.statements.segment(segment) {
+            Err(Error::Damaged { .. }) => return Ok(None),
+            s => s?,
+        };
+        if s.header.is_some_and(|h| h.generation == 0) {
+            return Ok(None);
+        }
+        let mut scan = self.statements.scan(&s, HEADER)?;
+        let (mut found, mut gone) = (vec![], false);
+        while let Some(item) = scan.next()? {
+            match item {
+                Item::Record(h, _) if matches!(&h.what, What::Statement { row: r, .. } if r == row) => found.push(h.at),
+                // overwritten already, and maybe for this row
+                Item::Garbage { zero: true, .. } => gone = true,
+                Item::Garbage { from, to, .. } => {
+                    found.push(At { segment, offset: from, len: to.saturating_sub(from) });
+                }
+                _ => {}
+            }
+        }
+        Ok((gone || !found.is_empty()).then_some(found))
+    }
+
     /// How many segments of statements there are. All but the last can be tidied.
     pub fn segments(&self) -> u32 {
         self.statements.last

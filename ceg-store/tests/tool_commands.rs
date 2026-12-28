@@ -491,8 +491,9 @@ fn an_unfinished_tidying() {
     assert!(check.code == 0 && check.out.contains("tidying has not two sound copies"), "{check:?}");
     files.get_mut("tidying").unwrap()[512 + 9] ^= 1;
     let check = Folder::of(&files).run("check", &[]);
-    let told = format!("DAMAGED {new}: {old} is there too");
-    assert!(check.code == 1 && check.out.contains(&told), "{check:?}");
+    // the open settles it (the word "tidied" is not in the log, so the old file counts) and tells of the damage
+    assert!(check.code == 1 && check.out.contains("DAMAGED tidying at 0"), "{check:?}");
+    assert!(check.out.contains(&format!("  remove {new}: a tidying was interrupted")), "{check:?}");
     // the same damage when nothing is left of the old file is harmless
     let mut files = sound.files();
     files.get_mut("tidying").unwrap().fill(0);

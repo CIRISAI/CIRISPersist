@@ -230,13 +230,19 @@ must be followed there; its tests fail when it is not. What it cannot do is in i
 compare names, keys and rooms (the tool has no rule), and an index that a power cut left just begun looks
 like a damaged one.
 
-**A fault in the log that part G found, for part B (B3):** both copies of the note `tidying` damaged, while
-the new file of the segment is finished and the log has not yet said that the tidying is done. Then an open
-tells of no damage and takes the new file, the index still has the old places, the statement that moved
-reads as damaged, and `erase` of its row gives `Invalid` and **leaves its text in both files**. From reading
-too: if the new file has no header yet, the old one counts and the new one stays, so text copied into it
-would outlive an erasure. It needs damage and a crash in one window, so it is rare, but it breaks the rule
-that erased text is gone. The tool's test `an_unfinished_tidying` makes the state.
+**A fault in the tidying in steps, found by part G and repaired by part B** (B3, merged 2026-12-28, 148
+tests together; `tests/log_tidying.rs`). With both copies of the note `tidying` lost and two files for a
+segment, an open took the new file while the index had the old places, and `erase` left text in both files.
+Part B found two more of the kind that need no lost note (a wrong bit in the last word "tidied"; a damaged
+head in the new file with an index from before). Now: the word "tidied" in the log decides which file counts;
+without a note the open looks at every segment, tells of damage where one has two files, and writes the note
+again; `erase` with an old place in a tidied segment looks for the row there, and overwrites what has no sound
+head in that segment. Left, and told of by the walk: a record whose head is damaged with an index made from
+nothing; nobody knows whose it is, so `erase` does not reach it. A file that goes is cut to nothing and
+synced before it is deleted; its old blocks on the disk are not overwritten. The look without a note costs
+about 3.4 us a segment at every open of a store that was never tidied. For D, from reading: on
+`Durability::BestEffort` the store opens the log once before the real open, and that first open settles and
+mends the note, so its damage is told to nobody.
 
 **After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
 every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,
