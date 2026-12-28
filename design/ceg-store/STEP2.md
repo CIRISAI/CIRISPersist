@@ -384,11 +384,22 @@ On the tag `v63.8.0`, all features but those that need Postgres, Python or a mod
 |---|---|---|
 | 0139b029 | 1,087 | 952 |
 | de4102fd | 1,088 | 1,008 |
-| @NEW@ | @ALL@ | @PASS@ |
+| c8902fea | 1,090 | 1,026 |
+| 76eb4fbb | 1,095 | **1,069** |
 
 On the base before the tag it was 18, 73 and 894 of about 960.
 
-@LEFT@
+At 76eb4fbb every test that takes no address passes, and **no test stops at a missing function**. The 26 that do not pass:
+
+| why | tests |
+|---|---|
+| SQLite itself, kind (i) below | 10: those of the table there, now in `src/store/edition_upgrade_invariants.rs`, `sqlite_conn_model.rs`, `sqlite_upgrade_invariants.rs`, `src/retention` 2, `grant_row_upgrade`, `scan_columns_backfill`, `occurrence_plan`, `person_reads`, `relay_candidates` |
+| they open a bare SQLite backend beside the engine | 2: `bootstrap_hints_follow_acceptance`, `directory_reader_node` |
+| they are in `src/ask` and get their arm in step 3 | 10: `content_grants_invariants` 6, `disclosures_invariants` 4 |
+| **tables that step 5 takes out**: traces and the audit, which this backend does not keep | 4 in `src/retention`: `archive_audit_range_preserves_chain`, `archive_audit_range_rejects_multi_tenant`, `backfill_moves_admission_but_not_the_producer_timestamp_606`, `delete_traces_older_than_caps_rows` |
+
+That does not say that the backend is done. 358 functions still answer "not yet"; no test that takes an address reaches them. Edge's
+own suite may.
 
 `count.py now NOTES LOG` makes the number and the list of missing functions. The sorting is by the error each test gives.
 The rest of this chapter is how the list of functions was found, before a part was written. The mirror it speaks of was
