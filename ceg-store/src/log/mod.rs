@@ -21,7 +21,8 @@
 //!
 //! ```text
 //! "cegstor1" · kind u32 (0 statements, 1 own facts) · segment u32 · generation u32 (how often tidied)
-//! · where the segment before it ended u32 · salt u64 · next number u64 · 0 u32 · crc u32
+//! · where the segment before it ended u32 · salt u64 · next number u64
+//! · where this one ends u32, once it was tidied · crc u32
 //! ```
 //!
 //! A segment is begun when a commit no longer fits into the one before. Its header is written and synced
@@ -106,6 +107,14 @@
 //! again. A segment's file that goes is not opened by a reader any more; the removal of a piece waits for the
 //! reads of pieces under way, and nobody begins one of a piece that is going.
 //!
+//! # What is told of when it is gone
+//!
+//! A segment that lost its end: the next one says how long it was, or it does itself once it was tidied. A
+//! segment that is gone between others. The end of the log, if the index has seen more. One of the two logs, if
+//! the other is there. `own-first`, which is found again. **Not told of**, for nothing says that it was there:
+//! whole commits at the end of the log when the index is gone too, and both logs with all else. The file of a
+//! piece that is gone is told of by whoever reads the piece.
+//!
 //! # What erasing leaves
 //!
 //! The record's head (its ids, its number, when it was held) and what the rule read from the statement
@@ -127,7 +136,7 @@ use crate::{
     types::{At, Entry, Id, Number, Position, Put, Rule, Space},
     Error, Result,
 };
-use chain::{Chain, Found, Kind, New};
+use chain::{Chain, Found, Kind, New, Was};
 pub use pieces::PieceWriter;
 pub use reader::Reader;
 use record::{Body, Head, Target, What};
@@ -175,6 +184,12 @@ pub struct Damage {
     pub len: u64,
     /// The statement, if its head still says so.
     pub statement: Option<Id>,
+}
+
+impl Damage {
+    fn of(file: String, at: u64, len: u64) -> Self {
+        Damage { file, at, len, statement: None }
+    }
 }
 
 /// What opening a log found.
@@ -245,8 +260,20 @@ impl<F: Files> Log<F> {
         let salt = settings.salt.unwrap_or_else(draw_salt);
         let mut last = tidy::read_last(&*files, covers.0.segment)?;
         let (statements, a) =
-            Chain::open(files.clone(), Kind::Statements, settings.statements, salt, covers.0, last.copy)?;
-        let (own, b) = Chain::open(files.clone(), Kind::Own, settings.facts, salt.rotate_left(32), covers.1, None)?;
+            Chain::open(files.clone(), Kind::Statements, settings.statements, salt, covers.0, last.copy, Was::New)?;
+        // Both logs are begun before anything is written to either, the statements' first. So where a statement is
+        // there was a log of facts, and where a log of facts is there was one of statements.
+        let was = match (a.begun, statements.end() == Position { segment: 1, offset: chain::HEADER }) {
+            (true, _) => Was::New,
+            (_, true) => Was::Maybe,
+            _ => Was::There,
+        };
+        let (own, b) =
+            Chain::open(files.clone(), Kind::Own, settings.facts, salt.rotate_left(32), covers.1, None, was)?;
+        last.damage.extend(a.lost.into_iter().chain(b.lost));
+        if a.begun && !b.begun {
+            last.damage.push(Damage::of("log-00000001".into(), 0, 0));
+        }
         let reader = Reader {
             files: files.clone(),
             statements: statements.shared.clone(),
@@ -280,7 +307,8 @@ impl<F: Files> Log<F> {
     /// The record of an erasure that was the last commit is damaged and cut off. If its statements are
     /// overwritten it was confirmed: write it once more.
     fn say_erased_again(&mut self) -> Result<()> {
-        let rows = self.unsaid(self.statements.end())?;
+        let mut rows: Vec<Id> = self.unsaid(self.statements.end())?.into_iter().collect();
+        rows.sort_unstable();
         let body = record::encode_targets(&[]);
         for row in rows {
             self.statements.append(&[New { what: What::Erase { row }, body: &body, reserve: 0 }])?;

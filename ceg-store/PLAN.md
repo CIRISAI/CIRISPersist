@@ -343,24 +343,41 @@ round, short (about 5,000 disks for each of 23 kinds of work, on step1 at 027278
 4 hours and is not run yet.
 
 **What part E found, open:**
-- **A fault in the log, with part B (B5):** a tidied segment that lost its end is told of by nobody; with the
-  index gone too, statements are missing and the opening's damage list is empty. Only on a disk that keeps
-  no syncs, or with damage from outside. The ignored test
-  `proof_best_effort::a_tidied_segment_that_lost_its_end_is_told_of`.
-- **Box 5, an open after a kill.** 1,000,000 rows open in 2.5 to 4.3 ms and 4.8 MB after a close. After a
-  kill each row that is not in the index's file costs 1 ms or more with the system's cache dropped: 82 ms for
-  64 such rows, 256 ms for 255, the most that `flush_every: 256` allows. The target is 50 ms. **The lead's
-  decision until the user says otherwise:** `flush_every` stays 256, since a smaller one writes much more of
-  the index for each row (part C: 69 KB a row at every 64, 334 KB at every one); the host calls `Store::flush`
-  when it has nothing to do or goes to the background, so that a kill finds few such rows (step 2: Persist's
-  layer does it after a second without a change); PROOF.md says that the target is met after a close and
-  what an open costs after a kill. Still to measure: the same with the cache as the killed process left it.
-  Keeping those rows in memory over redb until the next flush would meet the target in every case; it is a
-  second index to keep right, and is not begun.
-- **Box 6, the size.** With `--profile small` the store adds 1,002,808 bytes (979 KiB) to an empty program
-  and 954,264 (931 KiB) to one that already uses files, maps and locks (the lead's run on this commit). So it
-  is under 1 MiB by 45 KB, and over 1,000,000 bytes by 3 KB. redb is about 502 KB of it. Tables for unwinding
-  are about 108 KB; a host that builds the standard library itself with `panic = "abort"` can leave them out.
+- **A fault in the log, repaired by part B (B5, merged 2026-12-28, 197 tests together; `tests/log_lost.rs`):**
+  a tidied segment that lost its end was told of by nobody. A segment's header now says where a tidied
+  segment ends (the field was always 0 before), and the walk tells of the missing part. Part B looked through
+  the log for more of the kind "lost and nobody tells" and repaired three: **`own-first` lost with the index
+  gone began a new, empty log of facts beside the old one, so all keys of a device were gone without a
+  word**; all files of one of the two logs gone with the index; a log that ends before the place the index
+  has seen. Also: a newer voice that is damaged reads as damaged and not as erased when its mark says that
+  it was never overwritten. The sync of a new segment's header is needed (a cut in the first commit of a
+  segment), and has a test of its own now. **Still not told, and not repaired:** whole commits or files gone
+  at the end of the log when the index is gone too or lags behind that place; both logs and the index gone
+  (it looks like a new store); loss before the place an index covers (a read says `Damaged`); a piece whose
+  file is gone (told when it is read, or by the tool's `check`); one of a header's two copies damaged
+  (harmless, neither told nor mended). And if one of the two logs is wholly gone while the index has seen
+  it, the open gives `Error::Damaged`: such a store opens only after its index is deleted.
+- **Box 5, an open after a kill.** Part E's numbers on 5a73ea60, 1,000,000 rows of 4,500 bytes, the middle
+  of five opens. After a close: 18 ms with the system's cache dropped. After a kill, with the cache as the
+  killed program left it: 12 ms for 16 rows that are not in the index, 22 ms for 64, 79 ms for 255. With the
+  cache dropped (a power cut, a restart): 53, 105 and 289 ms. Memory stays under 16 MB in all. Where it goes,
+  cold: 18 to 28 reads of single 4 KB blocks of the index's file for each such row, one after another; there
+  is no flush at the end of an open. What the index writes for each row: 55 KB at `flush_every` 256, 59 at
+  128, 69 at 64, 86 at 32, 111 at 16. **Decided by the lead (2026-12-28): `flush_every` is 64 by default.**
+  A program killed on a machine that stays up then opens in about 22 ms at most, for a quarter more written
+  to the index; after a power cut or a restart it is about 105 ms at most, and that is said openly. A host
+  that calls `Store::flush` when it has nothing to do leaves few such rows (step 2: Persist's layer). Not
+  begun, and only if 105 ms is too slow for somebody: the rows that are not in the index kept in memory over
+  redb until the next flush (about 20 to 40 ms cold by part E's estimate; new code in the most delicate
+  part). Reading the blocks ahead with 16 threads gave 93 ms in the best case, so it does not reach 50.
+  All of it is on a virtual disk; a phone's storage is not measured.
+- **Box 6, the size.** With `--profile small` the store adds 1,002,824 bytes (979 KiB) to an empty program
+  and 954,280 to one that already uses files, maps and locks. So it is under 1 MiB by 45 KB, and over
+  1,000,000 bytes by 3 KB (with B5 merged: 999,608 bytes, 392 under 1,000,000). redb is about 502 KB of it. Cuts part E tried in a copy: the unwinding tables
+  cannot be left out by a flag (0 bytes); crc32fast without its hardware versions gives 800 bytes; **fewer
+  types of tables in redb gives 75 KB** (keys and rooms padded to the 40-byte key of the other tables, 52 KB;
+  statements and facts as bytes to bytes, 23 KB), for longer keys and another format of the index. **Part C
+  is doing that one (C3)**, and measures first how much larger the index's file and its writes get.
 - Without the sync of a new segment's header no test fails any more (asked of part B).
 
 **After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep

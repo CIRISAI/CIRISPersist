@@ -13,7 +13,7 @@ use crate::{
     Error, Result,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::HashSet,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -186,12 +186,13 @@ impl<F: Files> Tidying<F> {
                 let file = held.state.file.clone().ok_or(Error::Stopped)?;
                 // nobody waits for these syncs: an erasure may come between them, and syncs for itself
                 held.state.stage = Stage::Copied;
+                let header = Header { end: held.state.at.to, ..self.copy.header };
                 let syncing = self.copy.syncing.lock().unwrap_or_else(PoisonError::into_inner);
                 drop(held);
                 let done = || {
                     file.sync()?;
                     // last, so that a file with a header is a whole one
-                    file.write_at(&self.copy.header.encode(), 0)?;
+                    file.write_at(&header.encode(), 0)?;
                     file.sync()
                 };
                 let done = done();
@@ -222,7 +223,7 @@ impl<F: Files> Tidying<F> {
         // written down first: no file can be listed
         let files = &*self.chain.files;
         write_note(files, n, self.copy.header.generation)?;
-        let file = files.open(&self.copy.name(), true)?.ok_or(Error::Invalid("a file layer that makes no file"))?;
+        let file = chain::make(files, &self.copy.name())?;
         file.truncate(0)?;
         // no header yet, but longer than one: whoever sees this file sees that it is not whole
         file.write_at(&vec![0; HEADER as usize], 0)?;
@@ -305,7 +306,7 @@ fn write_note<F: Files>(files: &F, segment: u32, generation: u32) -> Result<()> 
     let mut both = b.clone();
     both.resize(512, 0);
     both.extend(b);
-    let f = files.open(NOTE, true)?.ok_or(Error::Invalid("a file layer that makes no file"))?;
+    let f = chain::make(files, NOTE)?;
     f.write_at(&both, 0)?;
     f.sync()
 }
@@ -376,7 +377,7 @@ pub(super) fn read_last<F: Files>(files: &F, hint: u32) -> Result<Last> {
     // is made after the note is safe, so two files without one are damage. With one file each nothing is
     // missing, and the note is written again.
     let (mend, told) = (something || tidied.is_some() || !two.is_empty(), !two.is_empty());
-    let damage = Damage { file: NOTE.into(), at: 0, len: size, statement: None };
+    let damage = Damage::of(NOTE.into(), 0, size);
     let copy = two.first().copied().or(tidied);
     let others = two.into_iter().skip(1).map(|(n, generation)| (n, generation, false)).collect();
     Ok(Last { copy, others, loose, mend, damage: told.then_some(damage).into_iter().collect() })
@@ -441,7 +442,7 @@ impl<F: Files> Log<F> {
                     Some(word) => {
                         fits = false;
                         let file = name(Kind::Statements, segment, generation);
-                        last.damage.push(Damage { file, at: 0, len: 0, statement: None });
+                        last.damage.push(Damage::of(file, 0, 0));
                         self.erase_again(segment, word)?;
                     }
                     // it was given up: the note says nothing that has to be looked at each time
@@ -501,13 +502,13 @@ impl<F: Files> Log<F> {
 
     /// Carry out in the new file the erasures of the last commit, whose places are in the old one.
     fn erase_in_the_new(&self, segment: u32, generation: u32, last_commit: &[(Head, Body)]) -> Result<()> {
-        let mut kept = BTreeMap::new();
+        let mut kept: Vec<(Number, Vec<u8>)> = vec![];
         for (h, body) in last_commit {
             let (What::Erase { row }, Body::Whole(b)) = (&h.what, body) else { continue };
             for t in record::decode_targets(b).unwrap_or_default().into_iter().filter(|t| t.at.segment == segment) {
                 let is = |w: &What| matches!(w, What::Statement { row: r, .. } if r == row);
                 if let Found::It(Head { what: What::Statement { number, .. }, .. }) = self.statements.look(t.at, &is)? {
-                    kept.insert(number, t.kept);
+                    kept.push((number, t.kept));
                 }
             }
         }
@@ -519,7 +520,7 @@ impl<F: Files> Log<F> {
             let Item::Record(Head { what: What::Statement { number, .. }, at, head_len, .. }, _) = item else {
                 continue;
             };
-            if let Some(kept) = kept.get(&number) {
+            if let Some((_, kept)) = kept.iter().find(|k| k.0 == number) {
                 overwrite::<F>(&file, seal, at, head_len, kept)?;
             }
         }
@@ -528,7 +529,7 @@ impl<F: Files> Log<F> {
 
     /// A segment has a file from before `from` again: overwrite in it what was erased since.
     fn erase_again(&self, segment: u32, from: Position) -> Result<()> {
-        let mut rows = BTreeSet::new();
+        let mut rows = HashSet::new();
         for n in from.segment..=self.statements.last {
             let s = match self.statements.segment(n) {
                 Err(Error::Damaged { .. }) => continue,
