@@ -222,6 +222,20 @@ impl Pair {
         }
         let m = json!({ "step": s.to_json(), "now_ms": s.now_ms });
         let ((ta, a), (tb, b)) = self.both(&m, 1, stats).pop().expect("one answer");
+        let kind = match &s.op {
+            Op::Admit { door, .. } => format!("a statement through {door:?}"),
+            other => format!("{other:?}")
+                .split('(')
+                .next()
+                .unwrap_or("")
+                .to_owned(),
+        };
+        if ta > stats.slowest_step.0 {
+            stats.slowest_step = (ta, format!("{} {}", s.n, s.what));
+        }
+        let e = stats.by_step.entry(kind).or_default();
+        e.0 += 1;
+        e.1 += ta + tb;
         *stats.time.entry("  A, steps").or_default() += ta;
         *stats.time.entry("  B, steps").or_default() += tb;
         (a, b)
@@ -243,6 +257,9 @@ impl Pair {
                 e.0 += 1;
                 e.1 += ta + tb;
                 stats.reads += 1;
+                if ta > stats.slowest.0 {
+                    stats.slowest = (ta, part[i].to_json().to_string());
+                }
                 if a != b {
                     return Some((k * 500 + i, a, b));
                 }

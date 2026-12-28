@@ -20,7 +20,8 @@ pub struct Setup {
     pub plant: Option<Plant>,
     pub seed: u64,
     pub steps: u64,
-    /// Random reads after each step, beside those the step can have changed.
+    /// Random reads of the store after each step, beside those the step can have
+    /// changed. (Of the readings above it, one after every second step.)
     pub handful: u64,
     /// Read everything after so many steps (and at the end).
     pub all_every: u64,
@@ -58,6 +59,11 @@ pub struct Stats {
     pub time: BTreeMap<&'static str, Duration>,
     /// By read: how many, and the time of both sides.
     pub by_read: BTreeMap<&'static str, (u64, Duration)>,
+    /// The slowest read and the slowest step of side A, and what they were.
+    pub slowest: (Duration, String),
+    pub slowest_step: (Duration, String),
+    /// By kind of step: how many, and the time of both sides.
+    pub by_step: BTreeMap<String, (u64, Duration)>,
     /// How many admissions, by the start of the answer and what was offered.
     pub answers: BTreeMap<String, u64>,
     /// How often a plant changed something.
@@ -130,7 +136,10 @@ pub fn run(s: &Setup) -> (Stats, Result<(), Box<(Found, Vec<Step>)>>) {
         }
         let mut reads = seen.touched(&mut rng, touch.as_ref());
         for _ in 0..s.handful {
-            reads.extend(seen.any(&mut rng));
+            reads.extend(seen.any_of_store(&mut rng));
+        }
+        if rng.chance(50) {
+            reads.extend(seen.any_above(&mut rng));
         }
         if (n + 1) % s.all_every == 0 || n + 1 == s.steps {
             reads.extend(seen.everything());
@@ -154,10 +163,12 @@ pub fn run(s: &Setup) -> (Stats, Result<(), Box<(Found, Vec<Step>)>>) {
 fn so_far(stats: &Stats, since: Instant) {
     if stats.steps % 250 == 0 && std::env::var("BESIDE_TELL").is_ok() {
         println!(
-            "  after {} steps: {} reads, {:.1} s",
+            "  after {} steps: {} reads, {:.1} s; slowest so far {:?}, {:?}",
             stats.steps,
             stats.reads,
-            since.elapsed().as_secs_f64()
+            since.elapsed().as_secs_f64(),
+            stats.slowest,
+            stats.slowest_step,
         );
     }
 }

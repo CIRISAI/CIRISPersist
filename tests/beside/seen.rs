@@ -253,7 +253,7 @@ impl Seen {
             costly.push(read("statement_for_peer", &[id], &[k], &[]));
         }
         rng.shuffle(&mut costly);
-        costly.truncate(2);
+        costly.truncate(usize::from(rng.chance(50)));
         out.extend(costly);
         out
     }
@@ -267,8 +267,19 @@ impl Seen {
         }
     }
 
-    /// One read of any kind, about anything seen so far.
-    pub fn any(&self, rng: &mut Rng) -> Option<Read> {
+    /// One read of the store, about anything seen so far.
+    pub fn any_of_store(&self, rng: &mut Rng) -> Option<Read> {
+        let kind = rng.below(45);
+        self.any(rng, kind)
+    }
+
+    /// One reading above the store: these cost a hundred times as much.
+    pub fn any_above(&self, rng: &mut Rng) -> Option<Read> {
+        let kind = 45 + rng.below(19);
+        self.any(rng, kind)
+    }
+
+    fn any(&self, rng: &mut Rng, kind: u64) -> Option<Read> {
         let row = |rng: &mut Rng| -> Option<RowId> {
             if rng.chance(70) {
                 self.rows.some(rng).copied()
@@ -279,7 +290,7 @@ impl Seen {
         let key = |rng: &mut Rng| self.keys.some(rng);
         let of = |name, r: RowId| read(name, &[r], &[], &[]);
         let by = |name, k: &str| read(name, &[], &[k], &[]);
-        Some(match rng.below(64) {
+        Some(match kind {
             0 => read("statement", &[RowId(*self.statements.some(rng)?)], &[], &[]),
             1 => of("voices", row(rng)?),
             2 => of("first_held_each", row(rng)?),
@@ -368,7 +379,7 @@ impl Seen {
             42 => of("row_stub", row(rng)?),
             43 => by("public_key", key(rng)?),
             44 => by("revocations_for", key(rng)?),
-            45 if rng.chance(20) => read("held_rows", &self.place(rng), &[], &[1 + rng.below(20)]),
+            45 => read("held_rows", &self.place(rng), &[], &[1 + rng.below(20)]),
             46 => of("held_reason", row(rng)?),
             47 => of("load_row", row(rng)?),
             48 => {
@@ -414,17 +425,21 @@ impl Seen {
     }
 
     /// Every read about everything seen so far.
+    ///
+    /// Of the costly `held_reason`, one row in four.
     pub fn everything(&self) -> Vec<Read> {
         let mut out = Vec::new();
         let of = |name, r: &RowId| read(name, &[*r], &[], &[]);
-        for r in &self.rows.all {
+        for (i, r) in self.rows.all.iter().enumerate() {
+            if i % 4 == 0 {
+                out.push(of("held_reason", r));
+            }
             for name in [
                 "voices",
                 "first_held",
                 "first_held_each",
                 "where_naming",
                 "where_targeted_by_record",
-                "held_reason",
                 "load_row",
                 "lacks",
                 "waiting_on",

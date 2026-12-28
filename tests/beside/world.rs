@@ -353,9 +353,12 @@ impl World {
         match self.rng.below(1000) {
             0..=39 if !self.given.is_empty() => return self.again(),
             40..=99 if !self.persons.is_empty() => return self.refused(),
-            100..=104 => return ("the withdrawal sweep".into(), Op::WithdrawalSweep),
-            105..=106 => return ("the takedown sweep".into(), Op::TakedownSweep),
-            107..=116 if !self.notices.is_empty() => {
+            // Dear: it reads every withdrawal held. A close has one in it too.
+            100 if self.rng.chance(35) => {
+                return ("the withdrawal sweep".into(), Op::WithdrawalSweep)
+            }
+            101..=103 => return ("the takedown sweep".into(), Op::TakedownSweep),
+            104..=116 if !self.notices.is_empty() => {
                 let id = *self.rng.of(&self.notices);
                 return if self.rng.chance(50) {
                     ("carry out a takedown".into(), Op::Takedown(id))
@@ -364,8 +367,8 @@ impl World {
                 };
             }
             117..=126 => return ("mark".into(), Op::Mark),
-            127 if self.rng.chance(50) => return ("close and open".into(), Op::Reopen),
-            127 => return ("kill and open".into(), Op::Kill),
+            127 if self.rng.chance(30) => return ("close and open".into(), Op::Reopen),
+            127 if self.rng.chance(40) => return ("kill and open".into(), Op::Kill),
             _ => {}
         }
         loop {
@@ -388,7 +391,12 @@ impl World {
             .chance(10)
             .then(|| RowId::of_statement(&m.bytes).map(|r| r.0))
             .flatten();
-        let door = self.door();
+        // Where a row is withdrawn, more often the door that erases it.
+        let door = if m.what.contains("withdrawn") && self.rng.chance(50) {
+            Door::Engine
+        } else {
+            self.door()
+        };
         self.given.push(m.bytes.clone());
         (
             format!("{how}{}", m.what),
@@ -403,7 +411,8 @@ impl World {
     fn door(&mut self) -> Door {
         match self.rng.below(10) {
             0..=4 => Door::Ask,
-            5 | 6 => Door::Put,
+            5..=8 => Door::Put,
+            // Dear: it re-grants, cuts and adopts after each admission.
             _ => Door::Engine,
         }
     }

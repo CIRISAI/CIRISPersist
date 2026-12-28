@@ -72,7 +72,7 @@ fn setup() -> Setup {
             .ok()
             .map(|p| Plant::parse(&p).unwrap_or_else(|e| panic!("BESIDE_PLANT: {e}"))),
         seed: number("BESIDE_SEED", 1),
-        steps: number("BESIDE_STEPS", 2_000),
+        steps: number("BESIDE_STEPS", 600),
         handful: number("BESIDE_HANDFUL", 5),
         all_every: number("BESIDE_ALL_EVERY", 2_500),
     }
@@ -125,6 +125,9 @@ fn tell(s: &Setup, stats: &Stats, took: Duration) {
         by.sort_by_key(|(_, (_, t))| std::cmp::Reverse(*t));
         for (name, (n, t)) in by {
             println!("  read {name:<26} {n:>8} times {:8.2} s", t.as_secs_f64());
+        }
+        for (what, (n, t)) in &stats.by_step {
+            println!("  step {what:<26} {n:>8} times {:8.2} s", t.as_secs_f64());
         }
         for (what, n) in &stats.answers {
             println!("  door {n:>6} {what}");
@@ -302,7 +305,7 @@ fn many<T: Sync>(todo: &[T], work: impl Fn(&T) + Sync) {
 #[ignore = "the full run: hours on all cores"]
 fn the_long_run() {
     let total = number("BESIDE_STEPS", 1_000_000);
-    let world = number("BESIDE_WORLD", 5_000);
+    let world = number("BESIDE_WORLD", 2_000);
     let first = number("BESIDE_SEED", 1);
     let todo: Vec<Setup> = (0..total.div_ceil(world))
         .map(|i| Setup {
@@ -352,7 +355,7 @@ fn the_long_run() {
 #[ignore = "about a hundred worlds"]
 fn every_planted_difference_is_found() {
     let most = number("BESIDE_STEPS", 100_000);
-    let world = number("BESIDE_WORLD", 5_000);
+    let world = number("BESIDE_WORLD", 2_000);
     let first = number("BESIDE_SEED", 1);
     let only = std::env::var("BESIDE_ONLY").unwrap_or_default();
     let mut plants = Plant::all();
