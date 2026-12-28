@@ -329,6 +329,17 @@ the reader now go on until they have met what they are there to show (10 segment
 read again because of a tidying; for pieces 50 whole reads and 20 reads again), and fail after 120 s with
 words that say what was missing.
 
+**The fork's run of 5a73ea60** (2026-12-28): **green on macOS and Windows**, 167 of 167 tests each, the six
+mistakes, clippy. `src/` of step 1 is at that commit. No writer was kept out: with four readers that never
+stop the longest change was a tidying, 0.73 s on macOS and 0.19 s on Windows. The real-file test tidied 12
+segments on Windows. Noted and not looked into: the tool's tests take 15 to 59 s on Windows from run to run
+(4 to 5 s on macOS), lost in a few pauses of 7 to 16 s; the guess is the runner starting child processes.
+
+**Open, from part E's first PROOF.md (on older code, to be measured again on 5a73ea60):** 1,000,000 rows open
+in 2.5 to 4.3 ms and 4.8 MB after a close, but **after a kill each row that is not in the index's file costs
+1 ms or more** with the system's cache dropped: 82 ms for 64 such rows and 256 ms for 255, the most that
+`flush_every: 256` allows. The target is 50 ms. And the size was 939 KB of 1 MB before the log grew.
+
 **After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
 every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,
 and lists what an open would do); the records one by one with their state; `RedbIndex::look` with the reason
