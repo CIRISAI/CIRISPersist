@@ -213,12 +213,24 @@ impl Both {
                 RowSelector::Over(vec![*row, self.rows[0]]),
                 RowSelector::OverIn(vec![*row], vec![]),
                 RowSelector::OverIn(vec![*row], vec!["chat:general".into()]),
+                // few rows, and names that "over" follows and the past does not
+                RowSelector::OverIn(
+                    vec![*row],
+                    vec![family_id("chat:*"), "membership:.stage".into()],
+                ),
                 RowSelector::OverIn(vec![*row], vec!["key:record".into(), "none".into()]),
             ] {
                 same!(edition2_rows_where(&selector));
             }
         }
         same!(edition2_rows_where(&RowSelector::Targeting));
+        for group in [[1; 32], [2; 32], [3; 32], [0; 32]] {
+            same!(edition2_rows_where(&RowSelector::RoomRoster(group)));
+        }
+        // the ids of what a row names, what an object has and no row, and what nobody has
+        for digest in rows.iter().map(|r| r.0).chain([[0; 32], [2; 32]]) {
+            same!(first_row_stating(&digest));
+        }
         same!(edition2_rows_where(&RowSelector::Past(rows.clone())));
         same!(edition2_row_heads(&rows));
 
@@ -403,41 +415,6 @@ async fn world(both: &mut Both) -> Vec<RowId> {
         both.put(&row(1, "chat:general", "S-att", next(), attached))
             .await,
     );
-    // every name a row can have, in the families whose names the past of a row reads in its own way (v63.7.0)
-    let roles = [
-        "prev",
-        "further_prev",
-        "answers",
-        "trusted_through",
-        "head",
-        "also:cites",
-    ];
-    for family in [
-        "chat:*",
-        "file:{version}",
-        "membership:{stage}",
-        "group:roster",
-        "votes:*",
-    ] {
-        let mut names = vec![];
-        for role in roles {
-            let named = row(1, "device:label", role, next(), vec![by(&me)]);
-            names.push((role, both.put(&named).await));
-        }
-        let members = vec![by(&me), ("group", t("g-1")), refs(&names)];
-        both.put(&row(1, family, &me, next(), members)).await;
-        // and one name alone, so that a selector which takes one role for another is seen
-        for (role, id) in names {
-            both.put(&row(
-                1,
-                family,
-                "S-one",
-                next(),
-                vec![by(&me), refs(&[(role, id)])],
-            ))
-            .await;
-        }
-    }
     // rows with an address, two of them at one
     for i in 0..3u8 {
         let digest = format!("sha256:{}", hex::encode([i / 2; 32]));
@@ -488,6 +465,74 @@ async fn world(both: &mut Both) -> Vec<RowId> {
     rows
 }
 
+/// More rows for [`world`]: every name in the families that read one in their own way, and membership records.
+async fn names_and_rooms(both: &mut Both) {
+    let me = format!("{REF}me");
+    let mut n = 20_000;
+    let mut next = || {
+        n += 1;
+        n
+    };
+    let by = |who: &str| ("author", t(who));
+    // every name a row can have, in the families whose names the past of a row reads in its own way (v63.7.0), and the
+    // group each states: two rooms, a text that is no group's, none
+    let roles = [
+        "prev",
+        "further_prev",
+        "answers",
+        "trusted_through",
+        "head",
+        "also:cites",
+    ];
+    let groups = [
+        Some(group_text([1; 32])),
+        Some(group_text([2; 32])),
+        Some("g-1".to_owned()),
+        None,
+    ];
+    for family in [
+        "chat:*",
+        "file:{version}",
+        "membership:{stage}",
+        "group:roster",
+        "votes:*",
+    ] {
+        let mut names = vec![];
+        for role in roles {
+            let named = row(1, "device:label", role, next(), vec![by(&me)]);
+            names.push((role, both.put(&named).await));
+        }
+        for group in &groups {
+            let mut members = vec![by(&me), refs(&names)];
+            members.extend(group.as_ref().map(|g| ("group", t(g))));
+            both.put(&row(1, family, &me, next(), members)).await;
+        }
+        // and one name alone, so that a selector which takes one role for another is seen
+        for (role, id) in names {
+            both.put(&row(
+                1,
+                family,
+                "S-one",
+                next(),
+                vec![by(&me), refs(&[(role, id)])],
+            ))
+            .await;
+        }
+    }
+}
+
+/// A group id as rows state it.
+fn group_text(id: [u8; 32]) -> String {
+    use base64::Engine as _;
+    let text = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(id);
+    let text = format!(
+        "{}{text}",
+        ciris_verify_core::edition2::group::GROUP_REF_PREFIX
+    );
+    assert_eq!(crate::present::seat::group_id_bytes(&text), Some(RowId(id)));
+    text
+}
+
 /// A signed object as far as its type can be read. Nobody here asks for its signature.
 fn object_bytes(typ: &str) -> Vec<u8> {
     let protected = cde::encode(&Value::Map(vec![(Value::int(16), t(typ))]));
@@ -504,6 +549,7 @@ fn object_bytes(typ: &str) -> Vec<u8> {
 async fn every_read_answers_as_sqlite_does() {
     let mut both = Both::new().await;
     let rows = world(&mut both).await;
+    names_and_rooms(&mut both).await;
     both.same().await;
 
     // what a held row states of a digest: two files at the first, one at the second, none at the third
