@@ -1,6 +1,285 @@
-//! Dropping, tombstones and purge.
+//! Dropping, tombstones and purge. The map is `design/ceg-store/step2/ERASE.md`.
+//!
+//! Headers, tombstones and stubs are facts of this device. Each write of them is one [`CegStore::change`], so a power
+//! cut leaves all of it or nothing. A key holds hashes and numbers only, since it stays readable after a delete: the name
+//! of a record can be text that somebody else chose.
 #![allow(unused_variables)] // until the last "not yet" here has gone
-use super::{not_yet, CegBackend};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
+
+use ceg_store::log::Change;
+use ceg_store::types::{Id, Space};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::rule::Keys;
+use super::spaces::{PURGE_NOTICES, PURGE_ORDER, ROW_STUBS, TOMBSTONED, TOMBSTONES};
+use super::{not_yet, BackendError, CegBackend, CegStore, Failed};
+use crate::federation::edition2::names::RowId;
+use crate::federation::steward_purge::{PurgeExecution, PurgePutOutcome, PurgeTombstone};
+use crate::federation::Error;
+
+type Answer<T> = Result<T, Failed<Error>>;
+
+/// In [`PURGE_NOTICES`], beside the headers: the newest place in their order. No notice has a key of this length.
+const LAST: &[u8] = b"last";
+/// So many keys are read at once.
+const PAGE: usize = 256;
+
+/// A tombstone as it is kept.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    /// As which one of its notice it was kept: SQLite gives two with one ordinal in that order.
+    nth: u64,
+    tombstone: PurgeTombstone,
+}
+
+/// The stub of a row as it is kept.
+#[derive(Serialize, Deserialize)]
+struct Stub {
+    notice_id: String,
+    stub: String,
+}
+
+/// What SQLite's columns refuse, and what cannot be read.
+fn refused<T>(said: impl std::fmt::Display) -> Answer<T> {
+    Err(Error::backend(format!("ceg: {said}")).into())
+}
+
+/// An id as SQLite's columns take one: 64 hex digits, no capitals.
+fn id_of(hexed: &str) -> Option<Id> {
+    let mut id = [0; 32];
+    let small = !hexed.bytes().any(|b| b.is_ascii_uppercase());
+    (small && hex::decode_to_slice(hexed, &mut id).is_ok()).then_some(id)
+}
+
+/// A record in a key: a hash of its plane and its name.
+fn record_of(plane: &str, name: &str) -> Id {
+    let mut h = Sha256::new();
+    for part in [plane, name] {
+        h.update((part.len() as u64).to_be_bytes());
+        h.update(part);
+    }
+    h.finalize().into()
+}
+
+/// SQLite keeps instants of this plane in microseconds.
+fn micros(t: DateTime<Utc>) -> DateTime<Utc> {
+    DateTime::from_timestamp_micros(t.timestamp_micros()).unwrap_or(t)
+}
+
+/// The largest number an SQL integer has.
+fn sql_number(n: u64) -> u64 {
+    n.min(i64::MAX as u64)
+}
+
+fn written<T: Serialize>(value: &T) -> Answer<Vec<u8>> {
+    serde_json::to_vec(value).or_else(|e| refused(format!("a fact cannot be written: {e}")))
+}
+
+fn read<T: for<'a> Deserialize<'a>>(
+    store: &CegStore,
+    space: Space,
+    key: &[u8],
+) -> Answer<Option<T>> {
+    let Some(bytes) = store.fact(space, key)? else {
+        return Ok(None);
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Ok(Some(value)),
+        Err(e) => refused(format!("a fact of the space {space} cannot be read: {e}")),
+    }
+}
+
+/// What the keys that begin with this id have after it, in order.
+fn after_id(store: &CegStore, space: Space, id: &Id, limit: usize) -> Answer<Vec<Id>> {
+    let (mut found, mut from) = (Vec::new(), id.to_vec());
+    loop {
+        let page = store.facts(space, &from, PAGE.min(limit - found.len()))?;
+        let full = page.len();
+        for key in &page {
+            let Some(rest) = key.strip_prefix(&id[..]) else {
+                return Ok(found);
+            };
+            match rest.try_into() {
+                Ok(rest) => found.push(rest),
+                Err(_) => return refused(format!("a key of the space {space} has another length")),
+            }
+        }
+        match page.last() {
+            Some(last) if found.len() < limit && full == PAGE => {
+                from.clone_from(last);
+                from.push(0);
+            }
+            _ => return Ok(found),
+        }
+    }
+}
+
+/// The notices whose tombstone names this record, sorted, at most `limit`.
+pub(super) fn notices_of(
+    store: &CegStore,
+    plane: &str,
+    record: &str,
+    limit: usize,
+) -> Answer<Vec<String>> {
+    let notices = after_id(store, TOMBSTONED, &record_of(plane, record), limit)?;
+    Ok(notices.into_iter().map(hex::encode).collect())
+}
+
+/// What one [`CegStore::change`] is to do. It owns its keys and values.
+#[derive(Default)]
+struct Changes(Vec<(Space, Vec<u8>, Option<Vec<u8>>)>);
+
+impl Changes {
+    fn put(&mut self, space: Space, key: &[&[u8]], value: Vec<u8>) {
+        self.0.push((space, key.concat(), Some(value)));
+    }
+
+    fn done(self, store: &CegStore) -> Answer<()> {
+        let changes = self.0.iter().map(|(space, key, value)| Change {
+            space: *space,
+            key,
+            value: value.as_deref(),
+        });
+        Ok(store.change(&changes.collect::<Vec<_>>())?)
+    }
+}
+
+/// A stub for a row that has none yet goes into `changes`. A row that has one keeps it.
+fn stub_for(
+    store: &CegStore,
+    changes: &mut Changes,
+    row: &RowId,
+    notice_id: String,
+    stub: String,
+) -> Answer<()> {
+    if id_of(&notice_id).is_none() || stub.is_empty() {
+        return refused("a stub that is empty, or whose notice id is not 64 lowercase hex");
+    }
+    if store.fact(ROW_STUBS, &row.0)?.is_none() {
+        changes.put(ROW_STUBS, &[&row.0], written(&Stub { notice_id, stub })?);
+    }
+    Ok(())
+}
+
+/// The columns of a header, as SQLite's table takes them.
+fn check_header(e: &PurgeExecution) -> Answer<Id> {
+    let Some(notice) = id_of(&e.notice_id) else {
+        return refused("a purge header whose notice id is not 64 lowercase hex");
+    };
+    for (bad, what) in [
+        (
+            id_of(&e.selection_digest).is_none(),
+            "whose digest is not 64 lowercase hex",
+        ),
+        (e.claimant_key_id.is_empty(), "without a claimant"),
+        (
+            !matches!(e.origin.as_str(), "local" | "replicated"),
+            "of an unknown origin",
+        ),
+        (e.legal_basis.is_empty(), "without a legal basis"),
+    ] {
+        if bad {
+            return refused(format!("a purge header {what}"));
+        }
+    }
+    Ok(notice)
+}
+
+/// Keep a header, if it is not held, and each tombstone that is not held: all in one commit. Was the header new, and
+/// which tombstones were?
+///
+/// **Call it with the backend's lock held** ([`super::held::Statements::lock`]). A write of bytes looks for a tombstone
+/// under it: without it the bytes could be kept after the takedown has already heard "not held".
+///
+/// [`CegStore::change`] compares each fact with all later ones, and a tombstone is two facts: a purge of about 14,000
+/// records takes a second (between two measured sizes), one of 40,000 takes 11 (measured, optimised; the change that is to take the square away is
+/// B14 in `ceg-store/`, and this sentence goes with it). It cannot be split, since the set has to be there whole.
+fn keep(
+    store: &CegStore,
+    header: &PurgeExecution,
+    tombstones: &[PurgeTombstone],
+) -> Answer<PurgePutOutcome> {
+    let held = |id: Id| store.fact(PURGE_NOTICES, &id);
+    let notice = id_of(&header.notice_id);
+    let new = match notice {
+        Some(id) => held(id)?.is_none(),
+        None => true,
+    };
+    let mut changes = Changes::default();
+    if new {
+        let notice = check_header(header)?;
+        let last = read::<DateTime<Utc>>(store, PURGE_NOTICES, LAST)?;
+        // as SQLite asks for it: rising against the places in the table, then cut to microseconds
+        let place = micros(crate::federation::types::monotonic_admission_instant(
+            crate::host::clock::now(),
+            last,
+        ));
+        let kept = PurgeExecution {
+            record_count: sql_number(header.record_count),
+            executed_at: micros(header.executed_at),
+            admitted_at: place,
+            finalized_at: header.finalized_at.map(micros),
+            ..header.clone()
+        };
+        let number = u64::try_from(place.timestamp_micros()).unwrap_or_default();
+        changes.put(PURGE_NOTICES, &[&notice], written(&kept)?);
+        changes.put(
+            PURGE_NOTICES,
+            &[LAST],
+            written(&place.max(last.unwrap_or(place)))?,
+        );
+        changes.put(PURGE_ORDER, &[&number.to_be_bytes(), &notice], Vec::new());
+    }
+
+    // What each notice named here has already. Nearly always there is one notice, and it is new.
+    let mut records: HashMap<Id, HashSet<Id>> = HashMap::new();
+    let mut inserted = Vec::with_capacity(tombstones.len());
+    for t in tombstones {
+        if t.record_ref.is_empty() {
+            return refused("a purge tombstone that names no record");
+        }
+        let Some(id) = id_of(&t.notice_id) else {
+            return refused("a purge tombstone of a notice that is not held");
+        };
+        if let Entry::Vacant(first) = records.entry(id) {
+            let its_own = new && notice == Some(id);
+            if !its_own && held(id)?.is_none() {
+                return refused("a purge tombstone of a notice that is not held");
+            }
+            let there = match its_own {
+                true => HashSet::new(),
+                false => after_id(store, TOMBSTONES, &id, usize::MAX)?
+                    .into_iter()
+                    .collect(),
+            };
+            first.insert(there);
+        }
+        let there = records.entry(id).or_default();
+        let record = record_of(t.plane.as_str(), &t.record_ref);
+        let nth = there.len() as u64;
+        let is_new = there.insert(record);
+        inserted.push(is_new);
+        if is_new {
+            let tombstone = PurgeTombstone {
+                ordinal: sql_number(t.ordinal),
+                ..t.clone()
+            };
+            changes.put(
+                TOMBSTONES,
+                &[&id, &record],
+                written(&Kept { nth, tombstone })?,
+            );
+            changes.put(TOMBSTONED, &[&record, &id], Vec::new());
+        }
+    }
+    changes.done(store)?;
+    Ok(PurgePutOutcome {
+        header_inserted: new,
+        tombstones_inserted: inserted,
+    })
+}
 
 impl CegBackend {
     // Backend
@@ -20,7 +299,27 @@ impl CegBackend {
         withdrawal: &crate::federation::edition2::names::RowId,
         stub: &str,
     ) -> Result<u64, crate::federation::Error> {
-        not_yet("drop_erased_row")
+        let (row, withdrawal, stub) = (*row_id, withdrawal.hex(), stub.to_owned());
+        self.statements("drop_erased_row", move |s| {
+            let mut lock = s.lock();
+            // the door's own gate: another held row names this one as its target
+            let namers = s.store.under(&Keys::target(&row.0), usize::MAX)?;
+            if !namers.iter().any(|h| !h.erased && h.row != row.0) {
+                return Ok(0);
+            }
+            // What cannot be read from the statements goes first: after a cut the row is still held, and the same
+            // call does the rest.
+            let mut changes = Changes::default();
+            if s.store.voices(&row.0)?.iter().any(|v| !v.erased) {
+                stub_for(s.store, &mut changes, &row, withdrawal, stub)?;
+            }
+            // MISSING, and nobody can keep either yet (`put_fold_record` and the writes of attestations say "not yet"):
+            // the row's fold record goes in this same change, also when no voice is held; and before all of it, an
+            // attestation with the row's id stops the drop.
+            changes.done(s.store)?;
+            Ok(s.erase(&mut lock, &row)? as u64)
+        })
+        .await
     }
 
     pub(crate) async fn drop_held_row(
@@ -64,7 +363,8 @@ impl CegBackend {
         execution: &crate::federation::steward_purge::PurgeExecution,
         tombstones: &[crate::federation::steward_purge::PurgeTombstone],
     ) -> Result<crate::federation::steward_purge::PurgePutOutcome, crate::federation::Error> {
-        not_yet("purge_put_execution")
+        crate::federation::directory_admit::purge_put_execution_planned(self, execution, tombstones)
+            .await
     }
 
     pub(crate) async fn purge_drop_tombstoned_row(
@@ -75,14 +375,37 @@ impl CegBackend {
         notice_id: &str,
         stub: Option<&str>,
     ) -> Result<u64, crate::federation::Error> {
-        not_yet("purge_drop_tombstoned_row")
+        let row = RowId(*row_id);
+        let (plane, record) = (plane.to_owned(), record_ref.to_owned());
+        let stub = stub.map(|stub| (notice_id.to_owned(), stub.to_owned()));
+        self.statements("purge_drop_tombstoned_row", move |s| {
+            let mut lock = s.lock();
+            // the door's own gate
+            if notices_of(s.store, &plane, &record, 1)?.is_empty() {
+                return Ok(0);
+            }
+            let mut changes = Changes::default();
+            if let Some((notice, stub)) = stub {
+                // also for a row that is not held, as SQLite does
+                stub_for(s.store, &mut changes, &row, notice, stub)?;
+            }
+            changes.done(s.store)?;
+            Ok(s.erase(&mut lock, &row)? as u64)
+        })
+        .await
     }
 
     pub(crate) async fn purge_row_stub(
         &self,
         row_id_hex: &str,
     ) -> Result<Option<String>, crate::federation::Error> {
-        not_yet("purge_row_stub")
+        let Some(id) = id_of(row_id_hex) else {
+            return Ok(None);
+        };
+        self.store("purge_row_stub", move |store| {
+            Ok(read::<Stub>(store, ROW_STUBS, &id)?.map(|kept| kept.stub))
+        })
+        .await
     }
 
     pub(crate) async fn purge_execution(
@@ -90,7 +413,13 @@ impl CegBackend {
         notice_id: &str,
     ) -> Result<Option<crate::federation::steward_purge::PurgeExecution>, crate::federation::Error>
     {
-        not_yet("purge_execution")
+        let Some(id) = id_of(notice_id) else {
+            return Ok(None);
+        };
+        self.store("purge_execution", move |store| {
+            read(store, PURGE_NOTICES, &id)
+        })
+        .await
     }
 
     pub(crate) async fn purge_tombstones_of(
@@ -98,7 +427,18 @@ impl CegBackend {
         notice_id: &str,
     ) -> Result<Vec<crate::federation::steward_purge::PurgeTombstone>, crate::federation::Error>
     {
-        not_yet("purge_tombstones_of")
+        let Some(id) = id_of(notice_id) else {
+            return Ok(Vec::new());
+        };
+        self.store("purge_tombstones_of", move |store| {
+            let mut all = Vec::new();
+            for record in after_id(store, TOMBSTONES, &id, usize::MAX)? {
+                all.extend(read::<Kept>(store, TOMBSTONES, &[id, record].concat())?);
+            }
+            all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));
+            Ok(all.into_iter().map(|kept| kept.tombstone).collect())
+        })
+        .await
     }
 
     pub(crate) async fn put_erasure_execution(
@@ -106,7 +446,14 @@ impl CegBackend {
         execution: &crate::federation::steward_purge::PurgeExecution,
         tombstones: &[crate::federation::steward_purge::PurgeTombstone],
     ) -> Result<(), crate::federation::Error> {
-        not_yet("put_erasure_execution")
+        let (header, tombstones) = (execution.clone(), tombstones.to_vec());
+        self.statements("put_erasure_execution", move |s| {
+            let _lock = s.lock();
+            // SQLite looks at the columns also of a header it holds already
+            check_header(&header)?;
+            keep(s.store, &header, &tombstones).map(|_| ())
+        })
+        .await
     }
 
     pub(crate) async fn purge_tombstoned(
@@ -114,7 +461,11 @@ impl CegBackend {
         plane: &str,
         record_ref: &str,
     ) -> Result<Option<String>, crate::federation::Error> {
-        not_yet("purge_tombstoned")
+        let (plane, record) = (plane.to_owned(), record_ref.to_owned());
+        self.store("purge_tombstoned", move |store| {
+            Ok(notices_of(store, &plane, &record, 1)?.pop())
+        })
+        .await
     }
 
     pub(crate) async fn purge_tombstone_notices(
@@ -122,7 +473,11 @@ impl CegBackend {
         plane: &str,
         record_ref: &str,
     ) -> Result<Vec<String>, crate::federation::Error> {
-        not_yet("purge_tombstone_notices")
+        let (plane, record) = (plane.to_owned(), record_ref.to_owned());
+        self.store("purge_tombstone_notices", move |store| {
+            notices_of(store, &plane, &record, usize::MAX)
+        })
+        .await
     }
 
     pub(crate) async fn list_purge_executions_since(
@@ -168,7 +523,27 @@ impl CegBackend {
         notice_id: &str,
         at: chrono::DateTime<chrono::Utc>,
     ) -> Result<bool, crate::federation::Error> {
-        not_yet("purge_mark_finalized")
+        let Some(id) = id_of(notice_id) else {
+            return Ok(false);
+        };
+        self.statements("purge_mark_finalized", move |s| {
+            let _lock = s.lock();
+            let Some(header) = read::<PurgeExecution>(s.store, PURGE_NOTICES, &id)? else {
+                return Ok(false);
+            };
+            if header.finalized_at.is_some() {
+                return Ok(false);
+            }
+            let closed = PurgeExecution {
+                finalized_at: Some(micros(at)),
+                ..header
+            };
+            let mut changes = Changes::default();
+            changes.put(PURGE_NOTICES, &[&id], written(&closed)?);
+            changes.done(s.store)?;
+            Ok(true)
+        })
+        .await
     }
 
     // GroupPlaneStore
@@ -188,6 +563,16 @@ impl CegBackend {
         execution: &crate::federation::steward_purge::PurgeExecution,
         tombstones: &[crate::federation::steward_purge::PurgeTombstone],
     ) -> Result<crate::federation::steward_purge::PurgePutOutcome, crate::federation::Error> {
-        not_yet("store_purge_execution")
+        // a purge is never final when it is written
+        let header = PurgeExecution {
+            finalized_at: None,
+            ..execution.clone()
+        };
+        let tombstones = tombstones.to_vec();
+        self.statements("purge_put_execution", move |s| {
+            let _lock = s.lock();
+            keep(s.store, &header, &tombstones)
+        })
+        .await
     }
 }
