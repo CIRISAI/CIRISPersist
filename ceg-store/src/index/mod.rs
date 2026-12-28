@@ -45,6 +45,8 @@ pub mod in_redb;
 pub mod memory;
 
 #[cfg(feature = "redb")]
+pub use blocks::FORMAT;
+#[cfg(feature = "redb")]
 pub use in_redb::RedbIndex;
 pub use memory::MemoryIndex;
 
@@ -84,6 +86,62 @@ pub struct Commit {
     pub covers: Position,
     /// The same for the log of own facts.
     pub covers_facts: Position,
+}
+
+/// The tables that [`Index::lines`] walks: all but the rows themselves, which are `feed`.
+#[cfg(feature = "check")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)] // each is the `Line` of its name
+pub enum Table {
+    Voices,
+    Statements,
+    Names,
+    Keys,
+    ByRow,
+    Rooms,
+    Waiting,
+    Proofs,
+    Facts,
+}
+
+#[cfg(feature = "check")]
+impl Table {
+    /// Every one of them.
+    pub const ALL: [Table; 9] = [
+        Table::Voices,
+        Table::Statements,
+        Table::Names,
+        Table::Keys,
+        Table::ByRow,
+        Table::Rooms,
+        Table::Waiting,
+        Table::Proofs,
+        Table::Facts,
+    ];
+}
+
+/// One entry of a table. In one table they sort as the table does.
+#[cfg(feature = "check")]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Line {
+    /// A row and the number of a voice.
+    Voice(Id, Number),
+    /// A statement and the first of its numbers.
+    Statement(Id, Number),
+    /// A row that is named, and who names it.
+    Name(Id, Number),
+    /// A key and what is under it.
+    Key(Key, Number),
+    /// `Reading::by_row`: a key, the first 8 bytes of the row id as a big-endian number, and the number.
+    ByRow(Key, u64, Number),
+    /// A room, a family and what is in it.
+    Room(Key, u16, Number),
+    /// A row that is missing, and who waits for it.
+    Waiting(Id, Number),
+    /// A number, the rules its proof was made under, and the proof.
+    Proof(Number, u64, Vec<u8>),
+    /// A space, a key, and where the fact is.
+    Fact(Space, Vec<u8>, crate::types::At),
 }
 
 /// Do the entries' numbers rise from `last` on?
@@ -148,6 +206,10 @@ pub trait Index: Send {
     /// Table 7 again: the statements whose proof was made under these rules, in order of arrival, those with a
     /// number greater than `after`. It walks over the proofs made under other rules.
     fn proofs_under(&self, rules: u64, after: Number, f: &mut dyn FnMut(Held) -> Walk) -> Result<()>;
+    /// Every entry of a table, in its order, also those of erased statements. It reads all of the table. An index
+    /// made again from the log has no `Line::ByRow` for a statement that was erased.
+    #[cfg(feature = "check")]
+    fn lines(&self, table: Table, f: &mut dyn FnMut(Line) -> Walk) -> Result<()>;
     /// Table 8, space, key → place in the log: this device's own facts.
     fn fact(&self, space: Space, key: &[u8]) -> Result<Option<crate::types::At>>;
     /// Table 8 again: the keys of a space from `from` on, in order.

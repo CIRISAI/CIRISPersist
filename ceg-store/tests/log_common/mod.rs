@@ -323,7 +323,8 @@ impl Rule for TestRule {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Model {
     pub rows: BTreeMap<Number, Entry>,
-    pub erased: BTreeSet<Id>,
+    /// The voices, by number.
+    pub erased: BTreeSet<Number>,
     pub facts: BTreeMap<(Space, Vec<u8>), At>,
     pub covers: (Position, Position),
 }
@@ -336,7 +337,10 @@ impl Model {
             }
             self.rows.insert(e.number, e.clone());
         }
-        self.erased.extend(&c.erased);
+        for row in &c.erased {
+            self.erased.extend(self.rows.values().filter(|e| e.row == *row).map(|e| e.number));
+        }
+        self.erased.extend(c.erased_voices.iter().filter(|n| self.rows.contains_key(n)));
         for f in &c.facts {
             match f {
                 Fact::Put(s, k, at) => _ = self.facts.insert((*s, k.clone()), *at),
@@ -373,7 +377,8 @@ pub fn same(a: &Model, b: &Model) {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Content {
     pub rows: BTreeMap<Number, Row>,
-    pub erased: BTreeSet<Id>,
+    /// The voices, by number.
+    pub erased: BTreeSet<Number>,
     pub facts: BTreeMap<(Space, Vec<u8>), Vec<u8>>,
     pub pieces: BTreeMap<Id, Vec<u8>>,
 }
@@ -638,14 +643,28 @@ impl<F: TestDisk> Work<'_, F> {
                 tell(now);
                 ("put", log.put(&puts, &TestRule)?)
             }
-            7..=9 => {
+            7 => {
+                let live: Vec<Number> = now.rows.iter().filter(|r| r.1 .4.is_some()).map(|r| *r.0).collect();
+                if live.is_empty() {
+                    return Ok("nothing");
+                }
+                let number = live[rng.below(live.len())];
+                let e = &m.rows[&number];
+                now.rows.get_mut(&number).unwrap().4 = None;
+                now.erased.insert(number);
+                tell(now);
+                ("erase a voice", log.erase_voice(&e.row, number, e.at, &TestRule)?)
+            }
+            8 | 9 => {
                 let live: Vec<Id> = now.rows.values().filter(|r| r.4.is_some()).map(|r| r.1).collect();
                 if live.is_empty() {
                     return Ok("nothing");
                 }
                 let row = live[rng.below(live.len())];
-                now.rows.values_mut().filter(|r| r.1 == row).for_each(|r| r.4 = None);
-                now.erased.insert(row);
+                for (number, r) in now.rows.iter_mut().filter(|r| r.1 .1 == row) {
+                    r.4 = None;
+                    now.erased.insert(*number);
+                }
                 tell(now);
                 ("erase", log.erase(&row, &m.voices(&row), &TestRule)?)
             }

@@ -182,6 +182,12 @@ impl<F: Files> Shared<F> {
         Err(self.damaged(at))
     }
 
+    /// Whether more is there of a record that was overwritten than what is kept of it.
+    pub fn is_left(&self, h: &Head) -> Result<bool> {
+        let b = self.bytes(h.at)?;
+        Ok(b.is_none_or(|b| h.left(b.get(h.head_len as usize..).unwrap_or_default()).is_some()))
+    }
+
     /// The bytes at a place, all from before an overwriting or all from after it. `None`: no confirmed record
     /// can be there.
     fn bytes(&self, at: At) -> Result<Option<Vec<u8>>> {
@@ -292,30 +298,49 @@ mod tests {
         }
     }
 
-    /// A tidying is killed after each step, and a bit is wrong behind the segment, so nobody can say whether the log
-    /// has the word that it is done. The next open takes the new file, and the power goes. The segment is there.
+    /// A tidying is killed after each step, or one of its syncs fails, and a bit is wrong behind the segment, so nobody
+    /// can say whether the log has the word that it is done. The next open takes the new file, and the power goes. The
+    /// segment is there.
     #[test]
     fn a_tidying_that_was_killed_with_damage_behind_it() {
-        let files = SimFiles::new();
         let settings = crate::log::Settings { statements: 4096, ..Default::default() };
         let open = |f: &SimFiles| crate::log::Log::open(Arc::new(f.clone()), settings, Default::default());
-        let mut log = open(&files).unwrap().0;
-        let mut at = vec![];
-        for i in 0..12u8 {
-            let put = crate::types::Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &[i; 700] };
-            at.push(log.put(&[put], &NoRule).unwrap().entries[0].at);
-        }
-        log.erase(&[0; 32], &at[..1], &NoRule).unwrap();
-        // so that the erasure is not the last commit, for which the open writes to the new file
-        log.put(&[crate::types::Put { statement: [99; 32], row: [99; 32], first_held: 1, bytes: b"x" }], &NoRule)
-            .unwrap();
-        let (from, behind) = (files.record().len(), at[6]);
-        assert!(behind.segment > 1 && behind.segment < log.covers().0.segment);
+        let made = || {
+            let files = SimFiles::new();
+            let mut log = open(&files).unwrap().0;
+            let mut at = vec![];
+            for i in 0..12u8 {
+                let put = crate::types::Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &[i; 700] };
+                at.push(log.put(&[put], &NoRule).unwrap().entries[0].at);
+            }
+            log.erase(&[0; 32], &at[..1], &NoRule).unwrap();
+            // so that the erasure is not the last commit, for which the open writes to the new file
+            log.put(&[crate::types::Put { statement: [99; 32], row: [99; 32], first_held: 1, bytes: b"x" }], &NoRule)
+                .unwrap();
+            let (from, behind) = (files.record().len(), at[6]);
+            assert!(behind.segment > 1 && behind.segment < log.covers().0.segment);
+            (files, log, from, behind)
+        };
+        let (files, mut log, from, behind) = made();
         log.tidy(1, log.covers().0).unwrap().unwrap();
         drop(log);
         let steps = files.record();
-        for after in from..=steps.len() {
-            let files = steps.killed(after);
+        let killed = (from..=steps.len()).map(|after| (steps.killed(after), after));
+        // where no sync comes any more nothing fails
+        let failed = (from..steps.len()).filter_map(|at| {
+            let (files, mut log, ..) = made();
+            files.fail_at(at as u64, crate::sim::Fault::Sync);
+            // the process ends at the error, and nothing is given up
+            let covers = log.covers().0;
+            let done = log.begin_tidy(1, covers).and_then(|mut t| {
+                while t.step()? {}
+                log.finish_tidy(&mut t).map(drop)
+            });
+            drop(log);
+            files.heal();
+            done.is_err().then_some((files, at))
+        });
+        for (files, after) in killed.chain(failed) {
             assert!(files.damage(&format!("log-{:08}", behind.segment), behind.offset.into(), 1));
             drop(open(&files).unwrap());
             let record = files.record();

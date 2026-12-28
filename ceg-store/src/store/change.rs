@@ -88,6 +88,28 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         Ok(left)
     }
 
+    /// Erase one statement by its id, with the promise of [`Store::erase`], and leave the other voices of its row as
+    /// they are. It keeps its number and its place in the feed and in the lists that keep erased statements.
+    ///
+    /// True: something was erased. False: the statement is not held, or was erased already, and nothing was
+    /// written. If it was the last voice of its row, the row is as after [`Store::erase`]: no read tells the two
+    /// apart, and a voice that comes later is a new one after either.
+    ///
+    /// A statement that was put again after it was damaged is there twice, and all of its copies go, each in a
+    /// commit of its own. So a power cut before this returns can leave some of them. The oldest goes first: as long
+    /// as the statement can be read it is not erased, and asking again does the rest.
+    pub fn erase_voice(&self, statement: &Id) -> Result<bool> {
+        let mut w = self.writer()?;
+        let mut some = false;
+        for v in self.copies(statement)?.iter().filter(|v| !v.erased) {
+            let erased = w.log.erase_voice(&v.row, v.number, v.at, &self.rule);
+            let commit = self.done(&w, erased)?;
+            self.tell(&mut w, &commit)?;
+            some = true;
+        }
+        Ok(some)
+    }
+
     fn overwrite(&self, w: &mut Writer<F>, row: &Id, places: &[At]) -> Result<()> {
         #[cfg(feature = "mistakes")]
         if let Some(done) = self.overwrite_wrongly(w, row, places) {

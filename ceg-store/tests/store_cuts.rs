@@ -2,9 +2,14 @@
 //! store is opened. Nothing confirmed is lost, nothing wrong is served, no commit is there by half, and no
 //! erased text is in any file.
 mod store_common;
-use ceg_store::sim::{
-    harness::{faults, flipped_bits, power_cuts, power_cuts_on, Plan},
-    SimFiles,
+use ceg_store::{
+    sim::{
+        harness::{faults, flipped_bits, power_cuts, power_cuts_on, Change, Ledger, Plan, Seen, Subject},
+        Rng, SimFiles,
+    },
+    store::Text,
+    types::Put,
+    Result,
 };
 use store_common::*;
 
@@ -74,7 +79,6 @@ fn a_flipped_bit_serves_nothing_wrong() {
 #[test]
 #[cfg(feature = "redb")]
 fn a_power_cut_leaves_all_proofs_of_one_call_or_none() {
-    use ceg_store::{sim::Rng, types::Put};
     const MANY: u64 = 40;
     let files = SimFiles::new();
     // so seldom that only this test flushes
@@ -116,4 +120,75 @@ fn a_power_cut_leaves_all_proofs_of_one_call_or_none() {
     }
     println!("the proofs were those of the rules {seen:?}");
     assert!(seen.len() >= 4, "{seen:?}");
+}
+
+/// Single voices erased, again and again: rows of several, also after a tidying and an open, also one that was put
+/// again. The harness looks for the erased texts in every file, and for all the others in the store.
+struct Voices;
+
+impl Subject for Voices {
+    type Store = Sim;
+    fn open(&self, files: &SimFiles) -> Result<Sim> {
+        Ok(open(files)?.0)
+    }
+    fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
+        let (mut s, mut rng) = (open(files)?.0, Rng(12));
+        let put = |s: &Sim, n: u64, again: u64, rng: &mut Rng| {
+            // the ledger knows a statement by its id: the text of one that is put again is another one here
+            let b = random_statement(rng);
+            ledger.begin(vec![Change::Put(voice_name(&id(100 + n)), b.clone())]);
+            s.put(&[Put { statement: id(100 + n), row: id(n % 4), first_held: again, bytes: &b }])?;
+            ledger.confirm();
+            Ok::<_, ceg_store::Error>(())
+        };
+        let erase = |s: &Sim, n: u64| {
+            ledger.begin(vec![Change::Erase(voice_name(&id(100 + n)))]);
+            assert!(s.erase_voice(&id(100 + n))?);
+            ledger.confirm();
+            Ok::<_, ceg_store::Error>(())
+        };
+        for n in 0..16 {
+            put(&s, n, 0, &mut rng)?;
+        }
+        erase(&s, 1)?;
+        erase(&s, 6)?;
+        for segment in 1..s.segments() {
+            s.tidy(segment)?;
+        }
+        erase(&s, 5)?;
+        s.close()?;
+        s = open(files)?.0;
+        put(&s, 5, 1, &mut rng)?;
+        erase(&s, 9)?;
+        erase(&s, 5)?;
+        // the last voice of a row, and another that was erased as one
+        erase(&s, 13)?;
+        ledger.begin([2, 10, 14].map(|n| Change::Erase(voice_name(&id(100 + n)))).to_vec());
+        assert_eq!(s.erase(&id(2))?, 3);
+        ledger.confirm();
+        s.flush()?;
+        put(&s, 16, 0, &mut rng)
+    }
+    fn look(&self, store: Sim, files: &SimFiles, _: &[Vec<u8>]) -> Result<Seen> {
+        let (found, index_right) = (content(&store)?, index_is_right(&store, files.disk(), settings())?);
+        let (new, bytes) = (id(u64::MAX), statement(&[1], &[2], 1, 1, b"a new row"));
+        store.put(&[Put { statement: new, row: new, first_held: 1, bytes: &bytes }])?;
+        store.close()?;
+        let voice = self.open(files)?.statement(&new)?;
+        Ok(Seen { found, index_right, takes_a_new_row: voice.is_some_and(|v| v.text == Text::Whole(bytes)) })
+    }
+}
+
+#[test]
+fn a_power_cut_while_single_voices_are_erased() {
+    let r = power_cuts(&Voices, Plan::disks(env("CUTS", 4000))).unwrap();
+    println!("{r}");
+    assert!(r.clean() && r.second_cuts > 0, "{r}");
+}
+
+#[test]
+fn a_fault_while_single_voices_are_erased() {
+    let r = faults(&Voices, 1).unwrap();
+    println!("{r}");
+    assert!(r.clean(), "{r}");
 }

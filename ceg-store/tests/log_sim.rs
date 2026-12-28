@@ -153,7 +153,8 @@ impl Subject for OnTheLog {
         // the same rows, places and facts as in an index made from nothing
         seen.index_right = made_again(&log).is_ok_and(|again| again == m);
         // an erased row is one the index was told of
-        let gone: BTreeSet<Number> = m.rows.values().filter(|e| m.erased.contains(&e.row)).map(|e| e.number).collect();
+        let gone: BTreeSet<Number> =
+            m.rows.values().filter(|e| m.erased.contains(&e.number)).map(|e| e.number).collect();
         let erased = seen.found.values().filter(|f| **f == Found::Erased).count();
         seen.index_right &= erased <= gone.len();
         let new = Put { statement: [0xee; 32], row: [0xee; 32], first_held: 1, bytes: b"a new row" };
