@@ -12,7 +12,7 @@ impl Rule for Nothing {
         1
     }
     fn read(&self, b: &[u8]) -> Reading {
-        Reading { names: vec![[b[0]; 32]], keys: vec![[b[0]; 16]], room: Some(([b[1]; 16], 1)) }
+        Reading { names: vec![[b[0]; 32]], keys: vec![[b[0]; 16]], room: Some(([b[1]; 16], 1)), ..Reading::default() }
     }
 }
 

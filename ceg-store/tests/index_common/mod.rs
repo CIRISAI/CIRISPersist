@@ -363,11 +363,13 @@ pub struct Maker {
     places: BTreeMap<Number, At>,
     at: u32,
     statements: u64,
+    /// Which row each statement is of.
+    rows: BTreeMap<u64, Id>,
 }
 
 impl Maker {
     pub fn new(seed: u64, ids: u64) -> Self {
-        Maker { rng: Rng(seed), ids, last: 0, places: BTreeMap::new(), at: 0, statements: 0 }
+        Maker { rng: Rng(seed), ids, last: 0, places: BTreeMap::new(), at: 0, statements: 0, rows: BTreeMap::new() }
     }
     /// The index was emptied.
     pub fn empty(&mut self) {
@@ -401,6 +403,8 @@ impl Maker {
         self.statements += 1;
         // now and then a statement that was there before
         let statement = if self.rng.one_in(20) { self.rng.to(self.statements) } else { self.statements };
+        let row = self.id();
+        let row = *self.rows.entry(statement).or_insert(row);
         // now and then a number is missing
         self.last += if self.rng.one_in(6) { 1 + self.rng.to(4) } else { 1 };
         let at = self.at();
@@ -408,12 +412,13 @@ impl Maker {
         Entry {
             number: self.last,
             statement: id(1 << 40 | statement << 4 | 5),
-            row: self.id(),
+            row,
             first_held: self.rng.next(),
             at,
             reading: Reading {
                 names: self.many(3, Self::id),
                 keys: self.many(3, |m| key(m.rng.to(6))),
+                by_row: self.many(3, |m| key(m.rng.to(4))),
                 room: (!self.rng.one_in(3)).then(|| (key(self.rng.to(4)), FAMILIES[self.rng.to(5) as usize])),
             },
         }
@@ -421,6 +426,8 @@ impl Maker {
     pub fn commit(&mut self) -> Commit {
         let entries = if self.rng.one_in(4) { vec![] } else { self.many(4, Self::entry) };
         let erased = if self.rng.one_in(5) { self.many(2, Self::id) } else { vec![] };
+        // some of the newest too, whose row has others, and numbers that are missing or were never given
+        let erased_voices = if self.rng.one_in(6) { self.many(3, |m| m.rng.to(m.last + 4)) } else { vec![] };
         // numbers that are missing or were never given too, and the place a record has already
         let moved = if self.rng.one_in(6) {
             self.many(4, |m| {
@@ -447,7 +454,15 @@ impl Maker {
         // each commit has a position of its own: it is how a test knows which one an index is at
         self.at += 1;
         let covers = Position { segment: 1 + (self.at >> 8), offset: self.at };
-        Commit { entries, erased, facts, moved, covers, covers_facts: Position { segment: self.at, offset: 9 } }
+        Commit {
+            entries,
+            erased,
+            erased_voices,
+            facts,
+            moved,
+            covers,
+            covers_facts: Position { segment: self.at, offset: 9 },
+        }
     }
 }
 
@@ -477,12 +492,12 @@ fn list<T: std::fmt::Debug>(
 pub fn some_reads(i: &dyn Index, m: &mut Maker) -> Result<String> {
     let mut s = format!("{:?}\n", i.covers());
     let limit = [1, 2, 5, usize::MAX][m.rng.to(4) as usize];
-    let after = match m.rng.to(20) {
+    let from = match m.rng.to(20) {
         0 => Number::MAX,
         1 => 0,
         _ => (m.last + 1).saturating_sub(m.rng.to(12)),
     };
-    list(&mut s, limit, |f| i.feed(after, f))?;
+    list(&mut s, limit, |f| i.feed(from, f))?;
     let (a, b, c, d) = (m.id(), m.id(), m.id(), m.id());
     list(&mut s, limit, |f| i.voices(&a, f))?;
     list(&mut s, limit, |f| i.rows_from(&b, &mut |r| f(*r)))?;
@@ -492,6 +507,16 @@ pub fn some_reads(i: &dyn Index, m: &mut Maker) -> Result<String> {
     list(&mut s, limit, |f| i.waiting(&d, f))?;
     let (k, room) = (key(m.rng.to(6)), key(m.rng.to(4)));
     list(&mut s, limit, |f| i.under(&k, f))?;
+    // these walk long lists, and `everything` asks them too
+    let limit = if m.rng.one_in(4) { limit } else { 2 };
+    let keys = m.many(4, |m| key(m.rng.to(5)));
+    let after = m.many(1, Maker::id).pop();
+    list(&mut s, limit, |f| i.rows_under(&keys, after.as_ref(), &mut |r| f(*r)))?;
+    let statement = id(1 << 40 | m.rng.to(m.statements + 2) << 4 | 5);
+    list(&mut s, limit, |f| i.statements_from(&statement, &mut |r| f(*r)))?;
+    writeln!(s, "{:?}", i.newest()?).unwrap();
+    let rules = m.rng.to(4);
+    list(&mut s, limit, |f| i.proofs_under(rules, from, f))?;
     let families = m.many(5, |m| FAMILIES[m.rng.to(5) as usize]);
     list(&mut s, limit, |f| i.room(&room, &families, f))?;
     let n = m.rng.to(m.last + 2);
@@ -530,6 +555,16 @@ pub fn everything(i: &dyn Index, ids: u64) -> Result<String> {
     }
     for n in 0..last + 2 {
         writeln!(s, "{:?}", i.proof(n)?).unwrap();
+    }
+    let keys: Vec<Key> = (0..6).map(key).collect();
+    list(&mut s, all, |f| i.rows_under(&keys, None, &mut |r| f(*r)))?;
+    for k in &keys {
+        list(&mut s, all, |f| i.rows_under(&[*k], None, &mut |r| f(*r)))?;
+    }
+    list(&mut s, all, |f| i.statements_from(&[0; 32], &mut |r| f(*r)))?;
+    writeln!(s, "{:?}", i.newest()?).unwrap();
+    for rules in 0..4 {
+        list(&mut s, all, |f| i.proofs_under(rules, 0, f))?;
     }
     for space in [0, 1, 2, 255, 256, u16::MAX - 1, u16::MAX] {
         list(&mut s, all, |f| i.facts(space, &[], &mut |k, at| f((k.to_vec(), at))))?;

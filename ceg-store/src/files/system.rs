@@ -32,7 +32,7 @@
 use super::{check_name, Durability, File, Files};
 use crate::{lock::Lock, Error, Result};
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -48,6 +48,7 @@ pub struct SystemFiles {
     /// A name is no longer being made.
     made: Condvar,
     /// Folders cannot be synced, so each file is: Windows.
+    #[cfg(test)]
     by_file: bool,
     /// A folder could not be synced here.
     unsynced: AtomicBool,
@@ -59,10 +60,11 @@ struct Names {
     /// The folders in which every name is safe that is not in `making`, and their own names too. With `by_file`
     /// the files that were found and synced.
     safe: HashSet<PathBuf>,
-    /// Names that are being made, each by one thread.
-    making: BTreeSet<PathBuf>,
+    /// Names that are being made, each by one thread. This and `failed` have few names if any, and lists: a tree
+    /// of paths is 8 KB of code.
+    making: Vec<PathBuf>,
     /// With `by_file`: files that this process made and could not sync.
-    failed: BTreeSet<PathBuf>,
+    failed: Vec<PathBuf>,
     /// How many syncs of a folder failed. Who began before the last of them cannot say that a folder is safe.
     failures: u64,
 }
@@ -93,6 +95,8 @@ fn sync_folder(folder: &Path) -> io::Result<bool> {
     step("sync", folder);
     #[cfg(test)]
     tests::slow(folder);
+    #[cfg(test)]
+    tests::fail()?;
     match fs::File::open(folder)?.sync_all() {
         Err(e) if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => Ok(false),
         done => done.map(|()| true),
@@ -112,6 +116,7 @@ impl SystemFiles {
             root,
             names: Default::default(),
             made: Condvar::new(),
+            #[cfg(test)]
             by_file: cfg!(windows),
             unsynced: AtomicBool::new(false),
         };
@@ -129,13 +134,21 @@ impl SystemFiles {
         Lock::take(&self.root)
     }
 
+    /// Known when it is built, so that no system has the other's code; the tests try both.
+    fn by_file(&self) -> bool {
+        #[cfg(test)]
+        return self.by_file;
+        #[cfg(not(test))]
+        cfg!(windows)
+    }
+
     fn names(&self) -> MutexGuard<'_, Names> {
         self.names.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What is known, once nobody is making this name.
     fn not_making(&self, path: &Path) -> MutexGuard<'_, Names> {
-        let wait = |n: &mut Names| n.making.contains(path);
+        let wait = |n: &mut Names| n.making.iter().any(|p| p == path);
         self.made.wait_while(self.names(), wait).unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -150,7 +163,7 @@ impl SystemFiles {
             Err(e) => {
                 let mut names = self.names();
                 names.failures += 1;
-                if !self.by_file {
+                if !self.by_file() {
                     names.safe.clear();
                 }
                 Err(error(e))
@@ -196,11 +209,14 @@ impl SystemFiles {
 
     fn sync_file(&self, file: &fs::File, path: &Path) -> Result<()> {
         step("sync", path);
-        let done = file.sync_all().map_err(error);
+        let done = file.sync_all();
+        #[cfg(test)]
+        let done = done.and(tests::fail());
+        let done = done.map_err(error);
         let mut names = self.names();
-        match done {
-            Ok(()) => _ = names.failed.remove(path),
-            Err(_) => _ = names.failed.insert(path.to_owned()),
+        names.failed.retain(|p| p != path);
+        if done.is_err() {
+            names.failed.push(path.to_owned());
         }
         done
     }
@@ -209,12 +225,12 @@ impl SystemFiles {
     /// synced.
     fn found(&self, file: &fs::File, path: &Path, folder: &Path, create: bool) -> Result<()> {
         let names = self.not_making(path);
-        if !self.by_file {
+        if !self.by_file() {
             let safe = names.safe.contains(folder);
             drop(names);
             return if safe { Ok(()) } else { self.make_folder_safe(folder) };
         }
-        let to_do = names.failed.contains(path) || create && !names.safe.contains(path);
+        let to_do = names.failed.iter().any(|p| p == path) || create && !names.safe.contains(path);
         drop(names);
         if to_do {
             self.sync_file(file, path)?;
@@ -227,13 +243,13 @@ impl SystemFiles {
 
     /// A file that was not there. The name is marked before there is a file, so nobody finds it unmarked.
     fn make(&self, path: &Path, folder: &Path) -> Result<fs::File> {
-        self.not_making(path).making.insert(path.to_owned());
+        self.not_making(path).making.push(path.to_owned());
         let _mark = Mark { files: self, path };
         self.make_folder(folder)?;
         step("file", path);
         let how = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path);
         let file = how.map_err(error)?;
-        if self.by_file {
+        if self.by_file() {
             self.sync_file(&file, path)?;
         } else if self.names().safe.contains(folder) {
             // those above are safe already
@@ -253,7 +269,7 @@ struct Mark<'a> {
 
 impl Drop for Mark<'_> {
     fn drop(&mut self) {
-        self.files.names().making.remove(self.path);
+        self.files.names().making.retain(|p| p != self.path);
         self.files.made.notify_all();
     }
 }
@@ -286,7 +302,7 @@ impl Files for SystemFiles {
             done => done.map_err(error)?,
         }
         step("delete", &path);
-        if self.by_file {
+        if self.by_file() {
             // A later file of this name is another one. What is in `failed` stays: it may be of that one already.
             self.names().safe.remove(&path);
         }
@@ -369,43 +385,97 @@ impl File for SystemFile {
 mod tests {
     use super::*;
 
-    /// Every folder and file that was made or deleted is followed by a sync of the folder that lists it,
-    /// before the call returns.
-    fn all_safe() -> Vec<(&'static str, PathBuf)> {
+    /// The steps since the last call. Whatever was made or deleted is followed by a sync of the folder that lists
+    /// it before the call returns; with `by_file` a file that was made is followed by its own, and no more is owed.
+    fn all_safe(by_file: bool) -> Vec<(&'static str, PathBuf)> {
         let steps = STEPS.with(|s| s.take());
         for (i, (what, path)) in steps.iter().enumerate().filter(|(_, s)| s.0 != "sync") {
-            let above = path.parent().unwrap();
-            assert!(steps[i..].contains(&("sync", above.to_owned())), "{what} {path:?} is not safe: {steps:?}");
+            let owed = match (by_file, *what) {
+                (false, _) => path.parent().unwrap(),
+                (true, "file") => path,
+                (true, _) => continue,
+            };
+            assert!(steps[i..].contains(&("sync", owed.to_owned())), "{what} {path:?} is not safe: {steps:?}");
         }
         steps
     }
 
+    /// Both kinds of host, on every system: the steps are the same everywhere, whatever a sync does there.
     #[test]
     fn no_entry_is_left_unsafe() {
-        let dir = std::env::temp_dir().join(format!("ceg-entries-{}", std::process::id()));
+        for by_file in [false, true] {
+            let dir = std::env::temp_dir().join(format!("ceg-entries-{by_file}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            let root = dir.join("a/b");
+            let count = |steps: &[(&str, PathBuf)], what| steps.iter().filter(|s| s.0 == what).count();
+            let synced = |f: &SystemFiles, create| {
+                f.open("bytes/ab/cd", create).unwrap().unwrap();
+                let steps = all_safe(by_file);
+                assert_eq!(count(&steps, "sync"), steps.len(), "something was made: {steps:?}");
+                steps.into_iter().map(|s| s.1).collect::<Vec<_>>()
+            };
+            let new = || SystemFiles { by_file, ..SystemFiles::new(&root).unwrap() };
+            let (none, file): ([PathBuf; 0], _) = ([], root.join("bytes/ab/cd"));
+            let files = new();
+            assert_eq!(count(&all_safe(by_file), "folder"), 3);
+            new();
+            assert_eq!(all_safe(by_file), [("sync", dir.join("a"))]);
+            files.open("bytes/ab/cd", true).unwrap().unwrap();
+            let steps = all_safe(by_file);
+            assert_eq!((count(&steps, "folder"), count(&steps, "file")), (2, 1));
+            assert_eq!(steps.last().unwrap().1 == file, by_file, "{steps:?}");
+            // Known. By file: what this process made is not remembered, for that would grow with the pieces. So the
+            // first time that it is opened with `create` once more costs one sync, and no later one does.
+            assert_eq!(synced(&files, false), none);
+            assert_eq!(synced(&files, true), if by_file { vec![file.clone()] } else { vec![] });
+            assert_eq!(synced(&files, true), none);
+            files.delete("bytes/ab/cd").unwrap();
+            assert_eq!(count(&all_safe(by_file), "delete"), 1);
+            // another process finds the file and cannot know whether its entry is safe
+            files.open("bytes/ab/cd", true).unwrap().unwrap();
+            for create in [false, true] {
+                let again = new();
+                all_safe(by_file);
+                let owed = match (by_file, create) {
+                    (false, _) => vec![root.join("bytes/ab"), root.join("bytes"), root.clone()],
+                    (true, true) => vec![file.clone()],
+                    // only read: it costs nothing
+                    (true, false) => vec![],
+                };
+                assert_eq!(synced(&again, create), owed, "by file {by_file}, create {create}");
+                assert_eq!(synced(&again, create), none);
+            }
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    thread_local!(static FAILS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+
+    /// So many syncs fail.
+    pub(super) fn fail() -> io::Result<()> {
+        let left = FAILS.get();
+        FAILS.set(left.saturating_sub(1));
+        if left > 0 {
+            return Err(io::Error::other("a sync that fails"));
+        }
+        Ok(())
+    }
+
+    /// A name whose folder could not be synced is not taken for safe: the next open syncs it again.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_whose_sync_failed_is_synced_again() {
+        let dir = std::env::temp_dir().join(format!("ceg-failed-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let root = dir.join("a/b");
-        let files = SystemFiles::new(&root).unwrap();
-        assert_eq!(all_safe().iter().filter(|s| s.0 == "folder").count(), 3);
-        SystemFiles::new(&root).unwrap();
-        assert_eq!(all_safe(), [("sync", dir.join("a"))]);
-        files.open("bytes/ab/cd", true).unwrap().unwrap();
-        let steps = all_safe();
-        assert_eq!(steps.iter().filter(|s| s.0 == "folder").count(), 2);
-        assert_eq!(steps.iter().filter(|s| s.0 == "file").count(), 1);
-        // nothing new, nothing to do
-        files.open("bytes/ab/cd", true).unwrap().unwrap();
-        assert!(all_safe().is_empty());
-        files.delete("bytes/ab/cd").unwrap();
-        assert_eq!(all_safe().len(), 2);
-        // another process finds the file and cannot know whether its entry is safe
-        files.open("bytes/ab/cd", true).unwrap().unwrap();
+        let files = SystemFiles::new(&dir).unwrap();
+        files.open("d/a", true).unwrap().unwrap();
+        FAILS.set(2);
+        assert!(files.open("d/b", true).is_err() && files.open("d/b", false).is_err());
         STEPS.with(|s| s.take());
-        let again = SystemFiles::new(&root).unwrap();
-        STEPS.with(|s| s.take());
-        again.open("bytes/ab/cd", false).unwrap().unwrap();
-        let synced: Vec<_> = all_safe().into_iter().map(|s| s.1).collect();
-        assert_eq!(synced, [root.join("bytes/ab"), root.join("bytes"), root]);
+        files.open("d/b", false).unwrap().unwrap();
+        assert!(STEPS.with(|s| s.take()).contains(&("sync", files.root.join("d"))));
+        files.open("d/b", false).unwrap().unwrap();
+        assert!(STEPS.with(|s| s.take()).is_empty());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -468,8 +538,12 @@ mod tests {
         assert!(open(&other, true) && synced() == 1, "found by another process and relied on");
         assert!(open(&other, true) && open(&other, false) && synced() == 0, "known");
         // one this process made and could not sync is nobody's to rely on until it is
-        other.names().failed.insert(path.clone());
-        assert!(open(&other, false) && synced() == 1 && other.names().failed.is_empty(), "the sync had failed");
+        other.delete("d/a").unwrap();
+        FAILS.set(2);
+        assert!(other.open("d/a", true).is_err() && other.open("d/a", false).is_err());
+        synced();
+        assert!(open(&other, false) && synced() == 1, "the sync had failed");
+        assert!(open(&other, false) && synced() == 0 && other.names().failed.is_empty(), "and then it worked");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

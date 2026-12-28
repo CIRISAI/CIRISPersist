@@ -9,6 +9,16 @@ use crate::{
 };
 use std::{collections::HashMap, sync::PoisonError};
 
+/// What became of a statement that was put.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// Its number in order of arrival.
+    pub number: Number,
+    /// This call wrote it. False: it was held and could be read, or it was given twice and this is not the
+    /// first time.
+    pub new: bool,
+}
+
 /// The index is told of so many moved statements at once.
 const MOVES: usize = 256;
 
@@ -20,31 +30,35 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Keep statements in one commit: all of them or none. They are safe when this returns.
     ///
-    /// The number of each, in the order given. A statement that is held already and can be read is not
-    /// written again and keeps its number. One that was erased is kept anew: whether it may be is the
-    /// caller's to decide.
-    pub fn put(&self, puts: &[Put]) -> Result<Vec<Number>> {
+    /// What became of each, in the order given. A statement that is held already and can be read is not written
+    /// again and keeps its number. One that was erased or is damaged is written anew and gets a new number:
+    /// whether an erased one may be is the caller's to decide.
+    /// The lists then have two copies of a damaged one: see [`Text::Damaged`].
+    pub fn put(&self, puts: &[Put]) -> Result<Vec<Kept>> {
         let mut w = self.writer()?;
         let mut numbers: HashMap<Id, Number> = HashMap::with_capacity(puts.len());
-        let mut new = Vec::with_capacity(puts.len());
+        let (mut kept, mut new) = (Vec::with_capacity(puts.len()), Vec::with_capacity(puts.len()));
         let mut next = w.log.next_number();
         for p in puts {
-            if numbers.contains_key(&p.statement) {
-                continue;
-            }
-            let there =
-                self.best(During::Nothing, &p.statement)?.flatten().filter(|v| matches!(v.text, Text::Whole(_)));
-            let number = there.map_or(next, |v| v.held.number);
-            if number == next {
+            let there = match numbers.get(&p.statement) {
+                Some(number) => Some(*number),
+                None => {
+                    let best = self.best(During::Nothing, &p.statement)?.flatten();
+                    best.filter(|v| matches!(v.text, Text::Whole(_))).map(|v| v.held.number)
+                }
+            };
+            let number = there.unwrap_or(next);
+            if there.is_none() {
                 new.push(*p);
                 next += 1;
             }
             numbers.insert(p.statement, number);
+            kept.push(Kept { number, new: there.is_none() });
         }
         if !new.is_empty() {
             self.keep(&mut w, &new)?;
         }
-        Ok(puts.iter().filter_map(|p| numbers.get(&p.statement).copied()).collect())
+        Ok(kept)
     }
 
     fn keep(&self, w: &mut Writer<F>, new: &[Put]) -> Result<()> {
@@ -59,6 +73,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Erase a row: the text of **all** its voices. When this returns it is in no file of the store, and a
     /// power cut in the middle does not bring it back. The row keeps its numbers and its place in every list.
+    /// What the rule read from the text stays, and so may a proof's bytes ([`Store::set_proof`]).
     ///
     /// How many voices were erased; 0 if none was left to erase. Why it was erased is a fact the caller may
     /// keep, and a piece of bytes that a statement stood for is removed by itself.
@@ -86,6 +101,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// Change this device's own facts in one commit: all of them or none. They are safe when this returns,
     /// and a value that was replaced or deleted is in no file. If a key is there twice, the last one counts.
     ///
+    /// **That is said of values, not of keys.** A key lies in plain in the log and in the index, and stays in
+    /// both after its fact was deleted, for nobody can say how long. Put nothing into a key that has to be gone
+    /// some day: a hash with a secret of this device in it, or a number, in place of a name.
+    ///
     /// The statements are another log: a statement and a fact cannot be kept in one commit.
     pub fn change(&self, changes: &[Change]) -> Result<()> {
         if changes.is_empty() {
@@ -99,6 +118,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Keep the proof of a statement, made under this version of the rules. It is in the index alone: it may
     /// be lost, and is made once more then. An erased row takes none.
+    ///
+    /// An erasure takes the proof away too, but its bytes are not overwritten and may stay in the index's file.
+    /// So a proof must not quote its statement.
     pub fn set_proof(&self, number: Number, rules: u64, proof: &[u8]) -> Result<()> {
         let mut w = self.writer()?;
         let set = self.index.write().unwrap_or_else(PoisonError::into_inner).set_proof(number, rules, proof);

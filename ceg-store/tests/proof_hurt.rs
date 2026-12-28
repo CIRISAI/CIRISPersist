@@ -158,12 +158,11 @@ fn and_again(s: Sim, files: &SimFiles, small: bool, truth: &Truth) -> std::resul
     Ok(())
 }
 
-/// Is something of these texts in a file of the log? All of the rows are erased by now.
+/// Is something of these texts in any file, that of the index among them? All of the rows are erased by now.
 fn left(disk: &Disk, truth: &Truth) -> bool {
     let texts = truth.voices.values().filter_map(|v| v.1.as_deref());
     let pieces: std::collections::HashSet<&[u8]> = texts.flat_map(|t| t.windows(16).step_by(16)).collect();
-    let mut logs = disk.0.iter().filter(|f| f.0.starts_with("log-"));
-    logs.any(|(_, b)| b.windows(16).any(|w| pieces.contains(w)))
+    disk.0.values().any(|b| b.windows(16).any(|w| pieces.contains(w)))
 }
 
 #[derive(Default)]
@@ -349,4 +348,215 @@ fn a_store_goes_on_after_the_beginning_of_its_last_segment_is_lost() {
         }
     }
     assert!(wrong.is_empty(), "index gone: {wrong:?}");
+}
+
+/// All files of a log are gone or zeros. The store does not open by itself, with its index or without; and when the
+/// caller says so, it begins that log anew, tells what is lost, and every call works. After that it needs no word.
+#[test]
+fn a_lost_log_is_begun_anew_when_the_caller_says_so() {
+    let (_, store) = stores().into_iter().nth(1).unwrap();
+    let mut anew = settings();
+    (anew.log.statements, anew.log.facts, anew.log.begin_lost_anew) = (64 << 20, 4 << 20, true);
+    anew.log.salt = Some(8);
+    for (name, h) in ["log-00000001", "own-00000001"].into_iter().flat_map(|n| [(n, Hurt::Gone), (n, Hurt::AllZeros)]) {
+        for gone in [false, true] {
+            let place = format!("{h:?} {name}, the index gone: {gone}");
+            let mut disk = hurt(&store.disk, name, h, 0, &mut Rng(1));
+            if gone {
+                disk = without_index(disk).disk();
+            }
+            assert!(open_any(&disk, true).is_err(), "{place}: it opened by itself");
+            let files = SimFiles::from_disk(disk, false);
+            let (s, opening) = open_as(&files, 1, anew).unwrap_or_else(|e| panic!("{place}: {e}"));
+            assert!(opening.damage.iter().any(|d| d.file == name), "{place}: {opening:?}");
+            // what is in the other log is all there
+            let found = content(&s).unwrap();
+            let want = store.truth.names();
+            assert!(found.iter().all(|(n, v)| want.get(n) == Some(v)), "{place}");
+            let lost = |n: &[u8]| (n[0] == b'r') == name.starts_with("log");
+            assert!(want.keys().all(|n| found.contains_key(n) != lost(n)), "{place}");
+            and_again(s, &files, true, &store.truth).unwrap_or_else(|e| panic!("{place}: {e}"));
+        }
+    }
+}
+
+/// The way out where the index is gone and a record's head is damaged, so that no erasure reaches its text: a tidying
+/// of the segment that gives it up. The text is then in no file.
+#[test]
+#[ignore = "needs a tidying of statements that gives up what is damaged, as `tidy_facts` can"]
+fn a_tidying_removes_what_no_erasure_reaches() {
+    let (mut before, mut after, mut said) = (0, 0, BTreeMap::<String, u64>::new());
+    let (_, store) = stores().into_iter().next().unwrap();
+    let mut rng = Rng(8);
+    for (name, content) in store.disk.0.iter().filter(|f| f.0.starts_with("log-")) {
+        for (h, step) in [(Hurt::Bit, 101), (Hurt::Zeros, 512)] {
+            for at in (0..content.len()).step_by(step) {
+                let disk = without_index(hurt(&store.disk, name, h, at, &mut rng)).disk();
+                let (s, _, files) = open_any(&disk, false).unwrap();
+                every_call(&s, &store.truth).unwrap();
+                if !left(&files.disk(), &store.truth) {
+                    continue;
+                }
+                before += 1;
+                for n in 1..s.segments() {
+                    if let Err(e) = s.tidy(n) {
+                        let mut e = e.to_string();
+                        e.truncate(e.find(" in ").unwrap_or(e.len()));
+                        *said.entry(e).or_default() += 1;
+                    }
+                }
+                after += u64::from(left(&files.disk(), &store.truth));
+            }
+        }
+    }
+    println!(
+        "{before} times a text was out of reach of its erasure; {after} times also after a tidying; it said {said:?}"
+    );
+    assert_eq!(after, 0);
+}
+
+/// Whole files of a log that is long enough: `from` and as many after it.
+fn lose(disk: &mut Disk, log: &str, from: u32, many: u32) {
+    let number = |n: &str| n.strip_prefix(log).and_then(|n| n.trim_end_matches("-b").parse::<u32>().ok());
+    disk.0.retain(|n, _| number(n).is_none_or(|n| !(from..from + many).contains(&n)));
+}
+
+/// What is wrong after these files are lost: nothing but what was in them may be missing, the open tells of it, no
+/// number is given twice, every call works, and the store opens again.
+fn after_the_loss(whole: &Disk, truth: &Truth, statements: bool, from: u32, many: u32, gone: bool) -> Vec<String> {
+    let mut wrong = vec![];
+    let (all, _, _) = open_any(whole, false).unwrap();
+    let (before, numbers) = (content(&all).unwrap(), all.feed(0, usize::MAX).unwrap());
+    let last = numbers.iter().map(|h| h.number).max().unwrap();
+    drop(all);
+    let mut disk = whole.clone();
+    lose(&mut disk, if statements { "log-" } else { "own-" }, from, many);
+    if gone {
+        disk = without_index(disk).disk();
+    }
+    let (s, opening, files) = match open_any(&disk, false) {
+        Ok(it) => it,
+        Err(e) => return vec![format!("does not open: {e}")],
+    };
+    if opening.damage.is_empty() {
+        wrong.push("nothing is told".to_owned());
+    }
+    // what was in the files that are gone: the rest must be shown, whole
+    let gone_files: Vec<&Arc<Vec<u8>>> = whole.0.iter().filter(|f| !disk.0.contains_key(f.0)).map(|f| f.1).collect();
+    let was_there = |v: &Found| match v {
+        Found::Value(b) => gone_files.iter().any(|f| f.windows(16).any(|w| *w == b[b.len() - 16..])),
+        Found::Erased => false,
+    };
+    let found = content(&s).unwrap_or_default();
+    let missing = before.iter().filter(|(n, v)| found.get(*n) != Some(v) && !was_there(v)).count();
+    if missing > 0 {
+        wrong.push(format!("{missing} sound things are not shown"));
+    }
+    if found.iter().any(|(n, v)| before.get(n) != Some(v)) {
+        wrong.push("something else than was there".to_owned());
+    }
+    let new = Put { statement: id(3 << 55), row: id(3 << 55), first_held: 1, bytes: &statement(&[], &[], 0, 0, b"n") };
+    match s.put(&[new]) {
+        Ok(n) if n[0].number <= last => wrong.push("a number is given twice".to_owned()),
+        Ok(_) => {}
+        Err(e) => wrong.push(format!("a put: {e}")),
+    }
+    if let Err(e) = and_again(s, &files, false, truth) {
+        wrong.push(e);
+    }
+    wrong
+}
+
+/// A store of 40 segments of statements and as many of facts as they become.
+fn long_store() -> (Disk, Truth) {
+    let (files, mut truth, mut rng) = (SimFiles::new(), Truth::default(), Rng(4));
+    let (s, _) = open(&files).unwrap();
+    let mut n = 0;
+    while s.segments() < 40 {
+        n += 1;
+        let bytes = statement(&[], &[], 0, 0, &text(&mut rng, 1200));
+        s.put(&[Put { statement: id(1 << 32 | n), row: id(1000 + n), first_held: 1, bytes: &bytes }]).unwrap();
+        truth.voices.insert(id(1 << 32 | n), (id(1000 + n), Some(bytes)));
+        let (key, value) = (n.to_be_bytes().to_vec(), text(&mut rng, 1000));
+        s.change(&[Fact { space: 1, key: &key, value: Some(&value) }]).unwrap();
+        truth.facts.insert((1, key), value);
+    }
+    s.flush().unwrap();
+    drop(s);
+    (files.disk(), truth)
+}
+
+/// Files gone at the end of a log, and many in a row gone in its middle: with the index gone, and at the end also with
+/// the index kept. How many of the cases are not right.
+fn lost_files(in_question: impl Fn(bool, bool) -> bool) -> usize {
+    let (disk, truth) = long_store();
+    let mut failed = 0;
+    for (log, statements) in [("log-", true), ("own-", false)] {
+        let last = disk.0.keys().filter_map(|n| n.strip_prefix(log)?.parse::<u32>().ok()).max().unwrap();
+        let end = [1, 2, 12].map(|many| (last + 1 - many, many));
+        let middle = [1, 7, 8, 9, 20].map(|many| (4, many));
+        for (from, many) in end.into_iter().chain(middle) {
+            for gone in [false, true] {
+                let at_the_end = from + many > last;
+                if !in_question(at_the_end, gone) {
+                    continue;
+                }
+                let wrong = after_the_loss(&disk, &truth, statements, from, many, gone);
+                let how = if wrong.is_empty() { "right".to_owned() } else { wrong.join("; ") };
+                println!("{log}{from} and {many} in all, of {last}, the index gone: {gone}: {how}");
+                failed += usize::from(!wrong.is_empty());
+            }
+        }
+    }
+    failed
+}
+
+#[test]
+#[ignore = "needs the note of the newest segment's number (B8)"]
+fn lost_files_are_told_of_and_what_is_behind_them_is_shown() {
+    assert_eq!(lost_files(|at_the_end, gone| at_the_end || gone), 0);
+}
+
+/// The index has seen what was in them, so the open has no need of them, and says nothing.
+#[test]
+#[ignore = "needs an open that asks for each file of a log (B13)"]
+fn files_lost_in_the_middle_are_told_of_with_the_index_kept() {
+    assert_eq!(lost_files(|at_the_end, gone| !at_the_end && !gone), 0);
+}
+
+/// A log begun anew leaves nothing of the lost one: here the header of its only file is there no more and the other log
+/// is gone, so nobody has the salt, and the records are sound for nobody.
+#[test]
+#[ignore = "needs a log begun anew that writes over the files of the old one (B10)"]
+fn a_log_begun_anew_leaves_no_text_of_the_old_one() {
+    let (_, store) = stores().into_iter().nth(1).unwrap();
+    let mut anew = settings();
+    (anew.log.statements, anew.log.facts, anew.log.begin_lost_anew) = (64 << 20, 4 << 20, true);
+    anew.log.salt = Some(8);
+    let mut disk = hurt(&store.disk, "log-00000001", Hurt::Header, 0, &mut Rng(1));
+    disk.0.retain(|n, _| !n.starts_with("own-") && n != "index");
+    assert!(left(&disk, &store.truth));
+    assert!(open_any(&disk, true).is_err(), "it opened by itself");
+    let files = SimFiles::from_disk(disk, false);
+    let (s, opening) = open_as(&files, 1, anew).unwrap();
+    println!("{opening:?}");
+    assert!(!opening.damage.is_empty());
+    assert!(!left(&files.disk(), &store.truth), "a text of the lost log is in a file");
+    drop(s);
+}
+
+/// The search for what an erasure left looks into the index's file too: a text that is put there is found.
+#[test]
+fn a_text_in_the_index_would_be_found() {
+    let (_, store) = stores().into_iter().nth(1).unwrap();
+    let (s, _, files) = open_any(&store.disk, true).unwrap();
+    every_call(&s, &store.truth).unwrap();
+    drop(s);
+    let mut disk = files.disk();
+    assert!(!left(&disk, &store.truth));
+    let text = store.truth.voices.values().find_map(|v| v.1.as_deref().filter(|t| t.len() > 99)).unwrap();
+    let index = Arc::make_mut(disk.0.get_mut("index").unwrap());
+    let middle = index.len() / 2;
+    index[middle..middle + 48].copy_from_slice(&text[..48]);
+    assert!(left(&disk, &store.truth));
 }
