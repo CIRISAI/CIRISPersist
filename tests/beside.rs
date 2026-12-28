@@ -47,6 +47,8 @@ mod run;
 mod seen;
 #[path = "beside/side.rs"]
 mod side;
+#[path = "beside/totals.rs"]
+mod totals;
 #[path = "beside/world.rs"]
 mod world;
 
@@ -54,10 +56,11 @@ use pair::Base;
 use planted::Plant;
 use rules::LeaveOut;
 use run::{run, shorten, Case, Found, Setup, Stats, Where};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use totals::{Kept, Totals};
 
 fn number(name: &str, otherwise: u64) -> u64 {
     std::env::var(name).map_or(otherwise, |v| {
@@ -114,24 +117,11 @@ fn a_side() {
 }
 
 /// What a run did not compare, by name and count: printed always.
-fn aside(
-    leave: &LeaveOut,
-    hidden: &BTreeMap<usize, u64>,
-    allowed: &BTreeMap<&'static str, u64>,
-    left_out: &BTreeMap<String, u64>,
-) {
-    for (i, (field, why)) in reads::HIDDEN.iter().enumerate() {
-        let n = hidden.get(&i).copied().unwrap_or(0);
-        println!("  not compared as a value, by right, {n} times: {field}. {why}");
-    }
-    let n = allowed.get(rules::AFTER_AN_OPEN).copied().unwrap_or(0);
-    println!("  allowed difference, {n} times: {}", rules::AFTER_AN_OPEN);
-    for (name, n) in left_out {
-        println!("  LEFT OUT, {n} times: {name}");
-    }
+fn aside(leave: &LeaveOut, t: &Totals) {
+    t.print(false);
     for name in leave
         .names()
-        .filter(|n| !left_out.keys().any(|k| k.starts_with(*n)))
+        .filter(|n| !t.left_out.keys().any(|k| k.starts_with(*n)))
     {
         println!("  LEFT OUT, never met: {name}");
     }
@@ -150,7 +140,7 @@ fn tell(s: &Setup, stats: &Stats, took: Duration) {
     for (part, t) in &stats.time {
         println!("  {part:<18} {:8.2} s", t.as_secs_f64());
     }
-    aside(&s.leave, &stats.hidden, &stats.allowed, &stats.left_out);
+    aside(&s.leave, &Totals::of(stats, secs));
     if std::env::var("BESIDE_TELL").is_ok() {
         let mut by: Vec<_> = stats.by_read.iter().collect();
         by.sort_by_key(|(_, (_, _, t))| std::cmp::Reverse(*t));
@@ -360,8 +350,15 @@ fn a_store_that_begins_anew_at_an_open_is_allowed() {
         Some("a_function")
     );
     deep(|| {
-        // Two worlds with an open early in them.
-        for (seed, steps, open) in [(17, 140, "Reopen"), (55, 80, "Kill")] {
+        for open in ["Reopen", "Kill"] {
+            // The first world, without a genesis, that has it early.
+            let early = |seed: &u64| {
+                let mut w = world::World::new(*seed);
+                (0..120).position(|_| w.next().op.kind() == open)
+            };
+            let seed = (1..2_000).step_by(2).find(|s| early(s) > Some(30));
+            let seed = seed.expect("a world with an early open");
+            let steps = 150;
             let (stats, f) = hunt("begins-anew", seed, steps);
             if let Some(f) = f {
                 panic!("seed {seed}: {}", describe(&setup(), &f));
@@ -501,6 +498,9 @@ fn many<T: Sync>(todo: &[T], work: impl Fn(&T) + Sync) {
 /// rows for one room), so most worlds are small and one in a hundred is
 /// seven times as long: that one passes the 4,096 changes SQLite's change log
 /// keeps.
+///
+/// With `BESIDE_KEEP=<file>` a run that was stopped goes on with the worlds it
+/// had not finished.
 #[test]
 #[ignore = "the full run: hours on all cores"]
 fn the_long_run() {
@@ -519,15 +519,12 @@ fn the_long_run() {
             ..setup()
         });
     }
-    let t = Instant::now();
-    let done = Mutex::new((0_usize, 0_u64, 0_u64));
-    // Steps by kind, by the answer they got, and reads.
-    let counts = Mutex::new((
-        BTreeMap::<String, u64>::new(),
-        BTreeMap::<String, u64>::new(),
-        BTreeMap::<&'static str, (u64, u64)>::new(),
-    ));
-    let apart = Mutex::new((BTreeMap::new(), BTreeMap::new(), BTreeMap::new()));
+    let worlds = todo.len();
+    let kept = Kept::from_env();
+    let sum = kept.take(&mut todo);
+    println!("{} worlds of {worlds} were done before", sum.worlds);
+    let (t, before) = (Instant::now(), sum.steps);
+    let sum = Mutex::new(sum);
     let bad = Mutex::new(Vec::<String>::new());
     many(&todo, |s| {
         if !bad.lock().expect("no panic").is_empty() {
@@ -538,67 +535,46 @@ fn the_long_run() {
         if let Err(e) = end {
             let (f, given) = *e;
             let r = report(s, &f, &given);
+            println!("{r}");
             bad.lock().expect("no panic").push(r);
             return;
         }
-        {
-            let mut c = counts.lock().expect("no panic");
-            for (k, (n, _)) in &stats.by_step {
-                *c.0.entry(k.clone()).or_default() += n;
-            }
-            for (k, n) in &stats.answers {
-                *c.1.entry(k.clone()).or_default() += n;
-            }
-            for (k, (n, said, _)) in &stats.by_read {
-                let e = c.2.entry(*k).or_default();
-                *e = (e.0 + n, e.1 + said);
-            }
-        }
-        {
-            let mut a = apart.lock().expect("no panic");
-            stats
-                .hidden
-                .iter()
-                .for_each(|(k, n)| *a.0.entry(*k).or_default() += n);
-            stats
-                .allowed
-                .iter()
-                .for_each(|(k, n)| *a.1.entry(*k).or_default() += n);
-            let left = stats.left_out.iter();
-            left.for_each(|(k, n)| *a.2.entry(k.clone()).or_default() += n);
-        }
-        let mut d = done.lock().expect("no panic");
-        *d = (d.0 + 1, d.1 + stats.steps, d.2 + stats.reads);
+        let took = since.elapsed().as_secs_f64();
+        let one = Totals::of(&stats, took);
+        let mut d = sum.lock().expect("no panic");
+        kept.put(s, &one);
+        let hundreds = d.steps / 100_000;
+        d.add(one);
         let secs = t.elapsed().as_secs_f64();
         println!(
-            "seed {} in {:.0} s; {} of {} worlds, {} steps, {} reads of each side, {secs:.0} s, \
-             {:.0} steps/s",
+            "seed {} in {took:.0} s; {} of {worlds} worlds, {} steps, {} reads of each side, \
+             {secs:.0} s, {:.0} steps/s",
             s.seed,
-            since.elapsed().as_secs_f64(),
-            d.0,
-            todo.len(),
-            d.1,
-            d.2,
-            d.1 as f64 / secs
+            d.worlds,
+            d.steps,
+            d.reads,
+            (d.steps - before) as f64 / secs
         );
+        if d.steps / 100_000 > hundreds {
+            println!("--- {} steps without a difference", d.steps);
+            d.print(false);
+        }
     });
     let bad = bad.into_inner().expect("no panic");
     assert!(bad.is_empty(), "{}", bad.join("\n\n"));
-    let c = counts.into_inner().expect("no panic");
-    println!("STEPS DONE, by kind:");
-    c.0.iter().for_each(|(k, n)| println!("  {n:>8} {k}"));
-    println!("BY THE ANSWER, and what was offered:");
-    c.1.iter().for_each(|(k, n)| println!("  {n:>8} {k}"));
-    println!("READS of each side, and how many were not empty:");
-    c.2.iter()
-        .for_each(|(k, (n, said))| println!("  {n:>10} {said:>10} {k}"));
-    let a = apart.into_inner().expect("no panic");
-    aside(&setup().leave, &a.0, &a.1, &a.2);
+    let sum = sum.into_inner().expect("no panic");
+    println!(
+        "{} steps in {} worlds, {:.0} s if one after the other",
+        sum.steps, sum.worlds, sum.secs
+    );
+    sum.print(true);
+    let never = setup().leave;
+    never
+        .names()
+        .filter(|n| !sum.left_out.keys().any(|k| k.starts_with(*n)))
+        .for_each(|n| println!("  LEFT OUT, never met: {n}"));
     // Steps left out are not steps done.
-    let left =
-        |k: &String| (k.starts_with("step:") && k != "step:genesis") || k.starts_with("what:");
-    let left: u64 = a.2.iter().filter(|(k, _)| left(k)).map(|(_, n)| n).sum();
-    assert_eq!(done.into_inner().expect("no panic").1 + left, total);
+    assert_eq!(sum.steps + sum.steps_left_out(), total);
 }
 
 /// Every plant, and every one again as `rare`: the steps until each is found.

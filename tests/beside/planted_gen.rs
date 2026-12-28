@@ -326,6 +326,12 @@ impl FederationDirectory for Planted {
     ) -> Result<CommunityRosterSigners, Error> {
         self.inner.family_roster_signers(family_key_id).await
     }
+    async fn first_row_stating(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<Option<edition2::names::RowId>, Error> {
+        self.inner.first_row_stating(digest).await
+    }
     async fn fold_any_refolding(&self) -> Result<bool, Error> {
         self.inner.fold_any_refolding().await
     }
@@ -381,6 +387,12 @@ impl FederationDirectory for Planted {
     }
     async fn get_goal(&self, goal_id: &str) -> Result<Option<Goal>, Error> {
         self.inner.get_goal(goal_id).await
+    }
+    async fn get_halt_latch(&self, family_key_id: &str) -> Result<Option<String>, Error> {
+        self.inner.get_halt_latch(family_key_id).await
+    }
+    async fn held_blob_is_a_disclosure(&self, sha256: &[u8; 32]) -> Result<Option<bool>, Error> {
+        self.inner.held_blob_is_a_disclosure(sha256).await
     }
     async fn key_grant_held_owner(
         &self,

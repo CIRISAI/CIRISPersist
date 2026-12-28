@@ -47,7 +47,7 @@ use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::{identity_ref, thumbprint};
 use serde_json::{json, Value as Json};
 use sha2::{Digest as _, Sha256};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 /// The world's first instant, POSIX ms. No wall clock is read.
 pub const T0: i64 = 1_800_000_000_000;
@@ -235,6 +235,10 @@ struct Room {
     group: String,
     /// The newest counted roster change, as this book knows it.
     head: RowId,
+    /// The row `head` was counted over, and the room's second head if a
+    /// change was counted over that older row beside it.
+    before: RowId,
+    other: Option<RowId>,
     founding: Vec<u8>,
     members: Vec<usize>,
     /// Content rows (indexes into `rows`).
@@ -315,6 +319,8 @@ pub struct World {
     refusals: u64,
     /// The bundle in force, in a world that begins with one.
     bundle: Option<[u8; 32]>,
+    /// The withdrawals of flags, by the item flagged.
+    ended: BTreeMap<RowId, Vec<[u8; 32]>>,
 }
 
 /// Every second world begins with the test's genesis in both stores.
@@ -391,6 +397,7 @@ impl World {
             bound: false,
             seed,
             refusals: 0,
+            ended: BTreeMap::new(),
             bundle: begins_with_genesis(seed).then(|| genesis().object_id),
         };
         // Actor 0 is the node both stores belong to.
@@ -1071,6 +1078,8 @@ impl World {
             kind,
             group: f.group,
             head: id,
+            before: id,
+            other: None,
             founding: st.clone(),
             members: who.clone(),
             content: Vec::new(),
@@ -1088,6 +1097,28 @@ impl World {
             self.rng.below(len)
         };
         usize::try_from(i).expect("index")
+    }
+
+    /// What the next roster change of the room is counted over: its head and
+    /// its second head, if it has one. One in eight is counted over the row
+    /// before the head, as by somebody who has not heard of the newest change;
+    /// the room has two heads then.
+    fn counted_over(&mut self, r: usize) -> (RowId, Vec<[u8; 32]>) {
+        let room = &self.rooms[r];
+        let (head, before, other) = (room.head, room.before, room.other);
+        if other.is_none() && before != head && self.rng.chance(12) {
+            return (before, Vec::new());
+        }
+        (head, other.iter().map(|o| *ref32(o)).collect())
+    }
+
+    /// The room after a roster change that was counted over `over`.
+    fn new_head(&mut self, r: usize, st: &[u8], over: RowId) {
+        let room = &mut self.rooms[r];
+        let id = RowId::of_statement(st).expect("row id");
+        room.other = (over != room.head).then_some(room.head);
+        room.before = over;
+        room.head = id;
     }
 
     fn a_member(&mut self, room: usize) -> usize {
@@ -1116,11 +1147,8 @@ impl World {
         if who == by {
             return;
         }
-        let (kind, group, head) = (
-            self.rooms[r].kind,
-            self.rooms[r].group.clone(),
-            self.rooms[r].head,
-        );
+        let (kind, group) = (self.rooms[r].kind, self.rooms[r].group.clone());
+        let (head, further) = self.counted_over(r);
         let at = self.lately();
         let (hand, pen) = self.hand(by);
         let invitee = self.actors[who].pen.iss.clone();
@@ -1165,6 +1193,7 @@ impl World {
                 group: &group,
                 member: &invitee,
                 head: ref32(&head),
+                further_heads: &further,
                 effective_at_ms: at,
                 asserted_at_ms: at,
                 voice: RoomVoice::Public,
@@ -1179,8 +1208,8 @@ impl World {
         self.row(&st, "membership:widening:v1", Kind::Counted, by, Some(r));
         self.push("a member is seated", &st);
         self.count(r, &st, by, None);
+        self.new_head(r, &st, head);
         let room = &mut self.rooms[r];
-        room.head = RowId::of_statement(&st).expect("row id");
         if !room.members.contains(&who) && room.members.len() < 8 {
             room.members.push(who);
         }
@@ -1192,11 +1221,8 @@ impl World {
             return;
         }
         let who = *self.rng.of(&self.rooms[r].members);
-        let (kind, group, head) = (
-            self.rooms[r].kind,
-            self.rooms[r].group.clone(),
-            self.rooms[r].head,
-        );
+        let (kind, group) = (self.rooms[r].kind, self.rooms[r].group.clone());
+        let (head, further) = self.counted_over(r);
         let at = self.now();
         let st = if self.rng.chance(50) {
             let pen = self.actors[who].pen.clone();
@@ -1235,6 +1261,7 @@ impl World {
                     group: &group,
                     member: &member,
                     head: ref32(&head),
+                    further_heads: &further,
                     effective_at_ms: at,
                     asserted_at_ms: at,
                     voice: RoomVoice::Public,
@@ -1251,9 +1278,8 @@ impl World {
             self.count(r, &st, by, Some(who));
             st
         };
-        let room = &mut self.rooms[r];
-        room.members.retain(|m| *m != who);
-        room.head = RowId::of_statement(&st).expect("row id");
+        self.new_head(r, &st, head);
+        self.rooms[r].members.retain(|m| *m != who);
     }
 
     /// The rows a content row names: (previous, answered).
@@ -1847,9 +1873,12 @@ impl World {
     }
 
     fn make_flag(&mut self) {
-        let Some(i) = self.a_row(&[Kind::Content, Kind::File]) else {
-            return;
-        };
+        if let Some(i) = self.a_row(&[Kind::Content, Kind::File]) {
+            self.flag(i);
+        }
+    }
+
+    fn flag(&mut self, i: usize) {
         let r = self.rows[i].room.expect("in a room");
         let by = self.a_member(r);
         let (hand, pen) = self.hand(by);
@@ -1862,6 +1891,9 @@ impl World {
         let author = self.actors[self.rows[i].author].pen.iss.clone();
         let item = self.rows[i].id;
         let class = *self.rng.of(&["reported", "infohazard"]);
+        // A flag after a flag that was taken back names its end, or does not.
+        let after = self.ended.get(&item).cloned().unwrap_or_default();
+        let after = if self.rng.chance(70) { after } else { vec![] };
         let d = content_class_flag(
             &pen,
             &RoomAct {
@@ -1875,12 +1907,33 @@ impl World {
                 item: ref32(&item),
                 author: &author,
                 class,
+                after: &after,
             },
         );
         let Ok(d) = d else { return };
         let st = self.sign(hand, &d);
         self.row(&st, "content_class:v1", Kind::Other, by, Some(r));
         self.push("a row is flagged", &st);
+        if self.rng.chance(35) {
+            let end = Retraction {
+                target_statement: &st,
+                head: ref32(&head),
+                voice: RoomVoice::Public,
+                asserted_at_ms: at + 1,
+            };
+            let Ok(d) = content_withdraw(&pen, &end) else {
+                return;
+            };
+            let w = self.sign(hand, &d);
+            self.push("a flag is withdrawn", &w);
+            let id = RowId::of_statement(&w).expect("row id");
+            let ended = self.ended.entry(item).or_default();
+            ended.push(id.0);
+            ended.sort_unstable();
+            if self.rng.chance(50) {
+                self.flag(i);
+            }
+        }
     }
 
     fn make_window(&mut self) {
