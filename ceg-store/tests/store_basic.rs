@@ -520,3 +520,53 @@ fn it_can_be_shared() {
     shared::<Sim<MemoryIndex>>();
     assert_ne!(Found::Erased, Found::Value(vec![]));
 }
+
+/// The size of the index's cache reaches the index, by the door for a folder and by that for other files; and the store says
+/// the same whatever it is.
+#[test]
+#[cfg(feature = "redb")]
+fn the_cache_of_the_index_is_set() {
+    use ceg_store::store::{Settings, Store};
+    let asked = |s: &dyn Fn(u64) -> usize| (0..600).map(|n| s(n * 7 % 300)).sum::<usize>();
+    let bytes = statement(&[1], &[2], 1, 1, b"text");
+    let puts: Vec<_> =
+        (0..300).map(|n| Put { statement: id(1000 + n), row: id(n), first_held: 1, bytes: &bytes }).collect();
+    let mut reads = vec![];
+    for index_cache in [None, Some(0)] {
+        let settings = Settings { index_cache, ..settings() };
+        let files = SimFiles::new();
+        let index = || settings.open_index(files.clone());
+        let (s, _) = Store::open(std::sync::Arc::new(files.clone()), index, ByBytes(1), settings).unwrap();
+        s.put(&puts).unwrap();
+        s.flush().unwrap();
+        let before = files.reads();
+        assert_eq!(asked(&|n| s.voices(&id(n)).unwrap().len()), 600);
+        reads.push(files.reads() - before);
+    }
+    println!("reads of the index's file, with its own cache and with none: {reads:?}");
+    assert!(reads[0] < 100 && reads[1] > 600, "{reads:?}");
+
+    // what this thread has read, as Linux counts it
+    #[cfg(target_os = "linux")]
+    {
+        let so_far = || {
+            let io = std::fs::read_to_string("/proc/thread-self/io").unwrap();
+            io.lines().next().unwrap().trim_start_matches("rchar: ").parse::<u64>().unwrap()
+        };
+        let mut read = vec![];
+        for index_cache in [None, Some(0)] {
+            let folder = std::env::temp_dir().join(format!("ceg-store-cache-{}", std::process::id()));
+            let settings = Settings { index_cache, ..settings() };
+            let (s, _) = Store::open_folder(&folder, ByBytes(1), settings).unwrap();
+            s.put(&puts).unwrap();
+            s.flush().unwrap();
+            let before = so_far();
+            assert_eq!(asked(&|n| s.voices(&id(n)).unwrap().len()), 600);
+            read.push(so_far() - before);
+            drop(s);
+            std::fs::remove_dir_all(&folder).unwrap();
+        }
+        println!("bytes read in a folder: {read:?}");
+        assert!(read[1] > 10 * read[0].max(4096), "{read:?}");
+    }
+}
