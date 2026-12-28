@@ -5,7 +5,7 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [63.8.0] - unreleased
+## [63.8.0] - 2026-12-27
 
 **Back the store up before the first open: the upgrade is one-way.** Migrations
 V318 and V319 run at the first open, and a store that 63.8.0 has opened does not
