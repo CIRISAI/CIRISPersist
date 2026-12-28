@@ -10,7 +10,7 @@ use ceg_store::{
         Rng, SimFile, SimFiles,
     },
     store::{Settings, Store, Text},
-    types::{Id, Put},
+    types::{Id, Put, Rule},
     Result,
 };
 use std::{
@@ -133,6 +133,10 @@ enum Item {
     Piece(Id),
     /// How many statements there are.
     Count,
+    /// The rows under some keys, in order of their id.
+    Under(Vec<u64>),
+    /// The ids of the statements that are not erased.
+    Ids,
 }
 
 /// For each part of the answer its bytes, or `None` for what is erased.
@@ -152,17 +156,29 @@ fn ask<I: ceg_store::index::Index, F: Files>(s: &Store<F, I, ByBytes>, item: &It
         Item::Fact(key) => s.fact(SPACE, key).unwrap().map(Some).into_iter().collect(),
         Item::Piece(hash) => s.read_piece(hash, 0, usize::MAX).unwrap().map(Some).into_iter().collect(),
         Item::Count => s.feed(0, usize::MAX).unwrap().iter().map(|_| None).collect(),
+        Item::Under(keys) => {
+            let keys: Vec<_> = keys.iter().map(|k| key(*k)).collect();
+            s.rows_under(&keys, None, usize::MAX).unwrap().into_iter().map(|id| Some(id.to_vec())).collect()
+        }
+        Item::Ids => s.statements_from(&[0; 32], usize::MAX).unwrap().into_iter().map(|id| Some(id.to_vec())).collect(),
     }
 }
 
 /// What it should be. Statements are numbered as they come.
 fn wanted(t: &Truth, item: &Item) -> Answer {
+    let live = || t.voices.iter().filter_map(|(id, v)| Some((id, v.0, v.1.as_ref()?)));
     match item {
         Item::Statement(id) => t.voices.get(id).map(|v| v.1.clone()).into_iter().collect(),
         Item::Row(id) => t.voices.values().filter(|v| v.0 == *id).map(|v| v.1.clone()).collect(),
         Item::Fact(key) => t.facts.get(&(SPACE, key.clone())).cloned().map(Some).into_iter().collect(),
         Item::Piece(hash) => t.pieces.get(hash).cloned().map(Some).into_iter().collect(),
         Item::Count => t.voices.iter().map(|_| None).collect(),
+        Item::Under(keys) => {
+            let under = |b: &Vec<u8>| ByBytes(1).read(b).by_row.iter().any(|k| keys.iter().any(|x| key(*x) == *k));
+            let rows: BTreeSet<Id> = live().filter(|v| under(v.2)).map(|v| v.1).collect();
+            rows.into_iter().map(|id| Some(id.to_vec())).collect()
+        }
+        Item::Ids => live().map(|v| Some(v.0.to_vec())).collect(),
     }
 }
 
@@ -498,7 +514,8 @@ fn at_every_moment_of_a_change() {
                 let before = work.truth.clone();
                 *look.kind.lock().unwrap() = kind(step);
                 let mut begin = |now: &Truth, doubt: Doubt, _: Changes| {
-                    let mut items: BTreeSet<Item> = [Item::Count].into();
+                    let mut items: BTreeSet<Item> =
+                        [Item::Count, Item::Ids, Item::Under(vec![2]), Item::Under((0..6).collect())].into();
                     for t in [&before, now] {
                         items.extend(t.voices.iter().flat_map(|(s, v)| [Item::Statement(*s), Item::Row(v.0)]));
                         items.extend(t.facts.keys().map(|f| Item::Fact(f.1.clone())));
