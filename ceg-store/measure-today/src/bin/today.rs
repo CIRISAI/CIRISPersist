@@ -117,7 +117,7 @@ fn row(n: u64, shape: &Shape, signers: &[Signer], size: usize, name: impl Fn(u64
             (text("asserted_at"), Value::Uint(BEGUN + n % 10_000_000_000)),
             (text("author"), text(&s.iss)),
             (text("cohort_scope"), text("community")),
-            (text("community_id"), text(format!("measure-room-{}", shape.room))),
+            (text("community_id"), text(format!("group-{:0>42}A", shape.room))),
             (text("n"), Value::Uint(n)),
             (text("pad"), Value::Bytes(pad.into_bytes())),
         ];
