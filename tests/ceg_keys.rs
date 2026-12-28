@@ -391,6 +391,16 @@ async fn halts(d: &Dir) {
     d.set_active_halt("accord c", "three", Some("3"))
         .await
         .unwrap();
+    // a latch stays where no halt stands, and is not a halt
+    let latch = |accord: &'static str| async move { d.get_halt_latch(accord).await.unwrap() };
+    assert_eq!(latch("accord c").await.as_deref(), Some("3"));
+    assert_eq!(latch("accord a").await, None);
+    d.set_active_halt("accord d", "", Some("4")).await.unwrap();
+    assert_eq!(halt("accord d").await, None);
+    assert_eq!(latch("accord d").await.as_deref(), Some("4"));
+    d.set_active_halt("accord d", "four", None).await.unwrap();
+    assert!(halt("accord d").await.is_some());
+    assert_eq!(latch("accord d").await, None);
 }
 
 async fn attestations(engine: &Engine) {
@@ -556,11 +566,18 @@ async fn a_damaged_fact_is_said_to_be_damaged_and_is_mended_by_the_next_write() 
             d.put_fold_record(&fold(3, Some(("count_short", words))))
                 .await
                 .unwrap();
+            let latch = Some(r#""a latch found once""#);
+            d.set_active_halt("accord a", "one", latch).await.unwrap();
             engine
         }
     };
     drop(put(open(&address).await).await);
-    for text in ["a type found once", "a reason found once", words] {
+    for text in [
+        "a type found once",
+        "a reason found once",
+        "a latch found once",
+        words,
+    ] {
         let mut found = 0;
         for (path, mut bytes) in files(&store, "own") {
             if let Some(at) = bytes.windows(text.len()).position(|w| w == text.as_bytes()) {
@@ -580,6 +597,10 @@ async fn a_damaged_fact_is_said_to_be_damaged_and_is_mended_by_the_next_write() 
         said(d.fold_held_page(None, 9).await.unwrap_err()),
         said(d.lookup_public_key(&id(1)).await.unwrap_err()),
         said(d.revocations_for_subject(&digest(1)).await.unwrap_err()),
+        said(d.get_active_halt("accord a").await.unwrap_err()),
+        said(d.get_halt_latch("accord a").await.unwrap_err()),
+        // what would clear it must not say that it did
+        said(d.clear_active_halt("accord a", "one").await.unwrap_err()),
     ] {
         assert!(why.contains("damaged"), "{why}");
     }
@@ -591,6 +612,8 @@ async fn a_damaged_fact_is_said_to_be_damaged_and_is_mended_by_the_next_write() 
     let key = d.lookup_public_key(&id(1)).await.unwrap().unwrap();
     assert_eq!(key.identity_type, "a type found once");
     assert_eq!(revoked(d.as_ref(), 1).await, [2]);
+    assert!(d.get_active_halt("accord a").await.unwrap().is_some());
+    assert!(d.get_halt_latch("accord a").await.unwrap().is_some());
 }
 
 /// The places in the order of serving. No read gives them yet, so this looks at the facts below every door.
@@ -700,6 +723,10 @@ async fn where_records_were_lost_nothing_is_said_to_be_absent() {
         (
             "get_active_halt",
             d.get_active_halt("accord b").await.map(|_| ()),
+        ),
+        (
+            "get_halt_latch",
+            d.get_halt_latch("accord b").await.map(|_| ()),
         ),
     ] {
         let why = refused(said);

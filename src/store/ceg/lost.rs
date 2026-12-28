@@ -34,6 +34,7 @@ const READS: &[(&str, InState)] = &[
     ("fold_held_page", Stop),
     ("fold_state", Stop),
     ("get_active_halt", Stop),
+    ("get_halt_latch", Stop),
     ("has_blob", Stop),
     ("lookup_public_key", Stop),
     ("purge_drop_tombstoned_row", Stop),
