@@ -556,6 +556,20 @@ pub fn everything(i: &dyn Index, ids: u64) -> Result<String> {
     for n in 0..last + 2 {
         writeln!(s, "{:?}", i.proof(n)?).unwrap();
     }
+    #[cfg(feature = "check")]
+    {
+        // an index made again from the log does not have those of erased statements
+        let mut erased = BTreeSet::new();
+        i.feed(0, &mut |h| {
+            erased.extend(h.erased.then_some(h.number));
+            Walk::On
+        })?;
+        for line in lines(i)? {
+            if !matches!(line, ceg_store::index::Line::ByRow(_, _, n) if erased.contains(&n)) {
+                writeln!(s, "{line:?}").unwrap();
+            }
+        }
+    }
     let keys: Vec<Key> = (0..6).map(key).collect();
     list(&mut s, all, |f| i.rows_under(&keys, None, &mut |r| f(*r)))?;
     for k in &keys {
@@ -570,6 +584,28 @@ pub fn everything(i: &dyn Index, ids: u64) -> Result<String> {
         list(&mut s, all, |f| i.facts(space, &[], &mut |k, at| f((k.to_vec(), at))))?;
     }
     Ok(s)
+}
+
+/// Every entry of every table, which must come in the order of `Line`.
+#[cfg(feature = "check")]
+pub fn lines(i: &dyn Index) -> Result<Vec<ceg_store::index::Line>> {
+    let mut all = vec![];
+    for table in ceg_store::index::Table::ALL {
+        let from = all.len();
+        i.lines(table, &mut |line| {
+            all.push(line);
+            Walk::On
+        })?;
+        assert!(all[from..].is_sorted_by(|a, b| a < b), "{table:?} is not in order, or has something twice");
+        // and it stops where it is told to
+        let mut n = 0;
+        i.lines(table, &mut |_| {
+            n += 1;
+            Walk::Stop
+        })?;
+        assert_eq!(n, (all.len() - from).min(1));
+    }
+    Ok(all)
 }
 
 /// The highest number it has.
