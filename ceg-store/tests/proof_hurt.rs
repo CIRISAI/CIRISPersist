@@ -512,7 +512,6 @@ fn lost_files(in_question: impl Fn(bool, bool) -> bool) -> usize {
 }
 
 #[test]
-#[ignore = "needs the note of the newest segment's number (B8)"]
 fn lost_files_are_told_of_and_what_is_behind_them_is_shown() {
     assert_eq!(lost_files(|at_the_end, gone| at_the_end || gone), 0);
 }
