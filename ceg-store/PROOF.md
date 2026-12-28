@@ -18,7 +18,7 @@ beside it, for an operation with little to lose has few.
 | 2. The six mistakes are found | yes | `proof_mistakes` (feature `mistakes`) | each from each of 6 workloads, on 20 or more of about 500 disks |
 | 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, but for proofs, which are in the index alone | `proof_index` | short: clean |
-| 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close: yes. After a kill on a machine that stays up: yes, 20 ms at the most that the index can be behind. **After a power cut or a restart: no**, about 90 ms | `proof_million` | below |
+| 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms | `proof_million` | below |
 | 6. Under 1 MB in a binary built for size | yes, with 108 KB to spare under 1,000,000 bytes | `proof_size` | 891,600 bytes on 978b678e |
 
 ### Box 1: each kind by itself
@@ -182,6 +182,17 @@ lost by it. The ignored test `proof_faults::a_failed_sync_while_facts_are_tidied
 **5. With the index kept, a row or a fact in a wrong sector could not be erased or changed.** Repaired (B7).
 
 **6. No way to get rid of a text whose record nobody can name.** Open: see below.
+
+**7. Whole files that are lost.** Open (B8). `lost_files_are_told_of_and_what_is_behind_them_is_shown` (`proof_hurt`,
+ignored) takes files from a store of 40 segments of statements and 59 of facts:
+
+| lost | the index gone | the index kept |
+|---|---|---|
+| 1, 2 or 12 at the end, statements | nothing is told; numbers are given twice | told; **numbers are given twice** |
+| the same, facts | nothing is told | right |
+| 1 or 7 in a row in the middle, either log | right | nothing is told at the open |
+| 8, 9 or 20 in a row in the middle, statements | nothing is told; what is behind them is not shown; numbers are given twice | nothing is told at the open; if the index goes later, new rows are not shown either |
+| the same, facts | nothing is told; what is behind them is not shown | nothing is told at the open |
 
 ### What one hurt does (`proof_hurt`)
 

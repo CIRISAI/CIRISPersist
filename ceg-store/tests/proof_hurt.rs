@@ -415,3 +415,96 @@ fn a_tidying_removes_what_no_erasure_reaches() {
     );
     assert_eq!(after, 0);
 }
+
+/// Whole files of a log that is long enough: `from` and as many after it.
+fn lose(disk: &mut Disk, log: &str, from: u32, many: u32) {
+    let number = |n: &str| n.strip_prefix(log).and_then(|n| n.trim_end_matches("-b").parse::<u32>().ok());
+    disk.0.retain(|n, _| number(n).is_none_or(|n| !(from..from + many).contains(&n)));
+}
+
+/// What is wrong after these files are lost: nothing but what was in them may be missing, the open tells of it, no
+/// number is given twice, every call works, and the store opens again.
+fn after_the_loss(whole: &Disk, truth: &Truth, statements: bool, from: u32, many: u32, gone: bool) -> Vec<String> {
+    let mut wrong = vec![];
+    let (all, _, _) = open_any(whole, false).unwrap();
+    let (before, numbers) = (content(&all).unwrap(), all.feed(0, usize::MAX).unwrap());
+    let last = numbers.iter().map(|h| h.number).max().unwrap();
+    drop(all);
+    let mut disk = whole.clone();
+    lose(&mut disk, if statements { "log-" } else { "own-" }, from, many);
+    if gone {
+        disk = without_index(disk).disk();
+    }
+    let (s, opening, files) = match open_any(&disk, false) {
+        Ok(it) => it,
+        Err(e) => return vec![format!("does not open: {e}")],
+    };
+    if opening.damage.is_empty() {
+        wrong.push("nothing is told".to_owned());
+    }
+    // what was in the files that are gone: the rest must be shown, whole
+    let gone_files: Vec<&Arc<Vec<u8>>> = whole.0.iter().filter(|f| !disk.0.contains_key(f.0)).map(|f| f.1).collect();
+    let was_there = |v: &Found| match v {
+        Found::Value(b) => gone_files.iter().any(|f| f.windows(16).any(|w| *w == b[b.len() - 16..])),
+        Found::Erased => false,
+    };
+    let found = content(&s).unwrap_or_default();
+    let missing = before.iter().filter(|(n, v)| found.get(*n) != Some(v) && !was_there(v)).count();
+    if missing > 0 {
+        wrong.push(format!("{missing} sound things are not shown"));
+    }
+    if found.iter().any(|(n, v)| before.get(n) != Some(v)) {
+        wrong.push("something else than was there".to_owned());
+    }
+    let new = Put { statement: id(3 << 55), row: id(3 << 55), first_held: 1, bytes: &statement(&[], &[], 0, 0, b"n") };
+    match s.put(&[new]) {
+        Ok(n) if n[0] <= last => wrong.push("a number is given twice".to_owned()),
+        Ok(_) => {}
+        Err(e) => wrong.push(format!("a put: {e}")),
+    }
+    if let Err(e) = and_again(s, &files, false, truth) {
+        wrong.push(e);
+    }
+    wrong
+}
+
+/// A store of 40 segments of statements and as many of facts as they become.
+fn long_store() -> (Disk, Truth) {
+    let (files, mut truth, mut rng) = (SimFiles::new(), Truth::default(), Rng(4));
+    let (s, _) = open(&files).unwrap();
+    let mut n = 0;
+    while s.segments() < 40 {
+        n += 1;
+        let bytes = statement(&[], &[], 0, 0, &text(&mut rng, 1200));
+        s.put(&[Put { statement: id(1 << 32 | n), row: id(1000 + n), first_held: 1, bytes: &bytes }]).unwrap();
+        truth.voices.insert(id(1 << 32 | n), (id(1000 + n), Some(bytes)));
+        let (key, value) = (n.to_be_bytes().to_vec(), text(&mut rng, 1000));
+        s.change(&[Fact { space: 1, key: &key, value: Some(&value) }]).unwrap();
+        truth.facts.insert((1, key), value);
+    }
+    s.flush().unwrap();
+    drop(s);
+    (files.disk(), truth)
+}
+
+/// Files gone at the end of a log, and many in a row gone in its middle, with the index kept and gone.
+#[test]
+#[ignore = "needs the note of the newest segment's number (B8)"]
+fn lost_files_are_told_of_and_what_is_behind_them_is_shown() {
+    let (disk, truth) = long_store();
+    let mut failed = 0;
+    for (log, statements) in [("log-", true), ("own-", false)] {
+        let last = disk.0.keys().filter_map(|n| n.strip_prefix(log)?.parse::<u32>().ok()).max().unwrap();
+        let end = [1, 2, 12].map(|many| (last + 1 - many, many));
+        let middle = [1, 7, 8, 9, 20].map(|many| (4, many));
+        for (from, many) in end.into_iter().chain(middle) {
+            for gone in [false, true] {
+                let wrong = after_the_loss(&disk, &truth, statements, from, many, gone);
+                let how = if wrong.is_empty() { "right".to_owned() } else { wrong.join("; ") };
+                println!("{log}{from} and {many} in all, of {last}, the index gone: {gone}: {how}");
+                failed += usize::from(!wrong.is_empty());
+            }
+        }
+    }
+    assert_eq!(failed, 0);
+}
