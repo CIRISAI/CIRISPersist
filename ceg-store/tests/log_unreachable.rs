@@ -4,7 +4,7 @@ use ceg_store::{
     files::{Durability, Files},
     index::MemoryIndex,
     log::{Change, Settings},
-    sim::{Disk as SimDisk, SimFiles},
+    sim::{Disk as SimDisk, Rng as SimRng, SimFiles},
     store::{Store as TheStore, Unrecorded},
     types::{Id, Position, Put},
     Error,
@@ -358,4 +358,99 @@ fn files_of_bytes_without_a_record_are_told_of() {
     assert!(s.remove_piece(&[1; 32]).unwrap() && s.remove_piece(&[4; 32]).unwrap());
     drop(s);
     assert_eq!(open(&files, false).unwrap().1.unrecorded, Unrecorded::Files(vec![]));
+}
+
+/// Zeros that the log did not write are damage: neither of the two tidyings goes past them.
+#[test]
+fn zeros_that_the_log_did_not_write_are_damage() {
+    let (files, m) = full();
+    let mut image = files.image();
+    image.get_mut("log-00000001").unwrap()[1024..].fill(0);
+    let files = Mem::from(image);
+    let mut s = open(&files, SETTINGS, m.clone()).unwrap().0;
+    assert!(matches!(s.0.tidy(1, m.covers.0), Err(Error::Damaged { at: 1024, .. })));
+    // one row of them is erased: that place is written over, and the others are still damage
+    s.1.add(&s.0.erase(&[2; 32], &[m.rows[&3].at], &TestRule).unwrap());
+    assert!(matches!(s.0.tidy(1, m.covers.0), Err(Error::Damaged { at: 1024, .. })));
+    drop(s);
+    // an index made from nothing is told, and so is every later one, also after tidyings
+    let lost = m.rows.values().filter(|e| e.at.segment == 1).count();
+    assert!(lost > 2);
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    for time in 0..3 {
+        let len = files.image().iter().filter(|f| f.0.starts_with("log-00000001")).map(|f| f.1.len()).max();
+        assert_eq!(s.1.rows.len(), 14 - lost);
+        let tidied = s.0.tidy(1, s.1.covers.0).unwrap();
+        assert_eq!(tidied.is_some(), time == 0, "it is as small as it can be after the first");
+        tidied.iter().for_each(|c| s.1.add(c));
+        assert!(time == 0 || len < Some(1200), "{len:?}");
+        drop(s);
+        let (now, damage) = open(&files, SETTINGS, Model::default()).unwrap();
+        assert!(damage.iter().any(|d| d.file.starts_with("log-00000001") && d.at == 1024), "{time}: {damage:?}");
+        s = now;
+    }
+}
+
+/// The same for the facts. Where a value was to go the log wrote over it, and a tidying goes past that.
+#[test]
+fn a_fact_of_zeros_is_not_tidied_away() {
+    let files = Mem::default();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let set = |log: &mut ceg_store::log::Log<Mem>, m: &mut Model, key: u8| {
+        let change = Change { space: 1, key: &[key], value: Some(&[key; 900]) };
+        let c = log.change(&[change], &|s, k| m.fact(s, k)).unwrap();
+        m.add(&c);
+    };
+    (1..=9).for_each(|key| set(&mut log, &mut m, key));
+    let at = m.facts[&(1, vec![2])];
+    assert!(at.segment == 1 && m.covers.1.segment > 2);
+    drop(log);
+    let mut image = files.image();
+    image.get_mut("own-00000001").unwrap()[at.offset as usize..][..at.len as usize].fill(0);
+    let files = Mem::from(image);
+    let mut log = open(&files, SETTINGS, m.clone()).unwrap().0 .0;
+    let e = log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), false).map(drop);
+    assert!(matches!(e, Err(Error::Damaged { at: n, .. }) if n == u64::from(at.offset)), "{e:?}");
+    set(&mut log, &mut m, 2);
+    let c = log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), false).unwrap().unwrap();
+    m.add(&c);
+    assert!((1..=9).all(|key| log.fact(m.facts[&(1, vec![key])], 1, &[key]).unwrap() == [key; 900]));
+}
+
+/// A row whose head cannot be read is erased, or an open finds it without an index. The power goes at any moment of
+/// that: what a cut leaves of the writing is not taken for all of it, and the text is in no file in the end.
+#[test]
+fn a_cut_while_it_is_written_over() {
+    let (files, m) = full();
+    let at = m.rows[&2].at;
+    let mut image = files.image();
+    image.get_mut(&file(at)).unwrap()[at.offset as usize + 60] ^= 1;
+    let disk = SimDisk(image.into_iter().map(|(name, f)| (name, Arc::new(f))).collect());
+    let mut torn = 0;
+    for erased in [true, false] {
+        let files = SimFiles::from_disk(disk.clone(), true);
+        let index = if erased { m.clone() } else { Model::default() };
+        let mut s = open(&files, SETTINGS, index.clone()).unwrap().0;
+        if erased {
+            s.0.erase(&[1; 32], &[at], &TestRule).unwrap();
+        }
+        drop(s);
+        let record = files.record();
+        for after in 0..=record.len() {
+            for variant in 0..150 {
+                let disk = record.disk(after, variant, &mut SimRng(after as u64 * 100 + variant));
+                let f = &disk.0[&file(at)][at.offset as usize..][..at.len as usize];
+                torn += usize::from(f.starts_with(&[0xce, 8]) && f[40..].iter().any(|b| *b != 0));
+                let files = SimFiles::from_disk(disk, false);
+                let mut s = open(&files, SETTINGS, index.clone()).unwrap().0;
+                if erased {
+                    // confirmed or not, whoever asks once more gets it
+                    s.0.erase(&[1; 32], &[at], &TestRule).unwrap();
+                }
+                let now = files.disk().0.into_iter().map(|(name, f)| (name, f.to_vec())).collect();
+                assert!(!is_there(&now, 1), "erased {erased}, after {after}, disk {variant}");
+            }
+        }
+    }
+    assert!(torn > 5, "{torn}");
 }

@@ -53,6 +53,7 @@
 //! | 5 erase one voice | number u64, row id | the same, for that one |
 //! | 6 a segment was tidied | segment u32, its new generation u32 | |
 //! | 7 end of a commit | where the commit begins u32, how many records u32, next number u64 | |
+//! | 8 nothing can be read here | | zeros |
 //!
 //! A record that was tidied after its body was overwritten has a body of 0 bytes with the checksum
 //! 0xffffffff, which no such body has. Only its mark says what it is.
@@ -167,11 +168,16 @@
 //!
 //! # What no erasure would reach
 //!
-//! An erasure overwrites the places that the index has. So what no index can have is in no file: a walk writes zeros
-//! over bytes that are no record (it tells of them, each time), and over what a cut left of a text behind a mark that
+//! An erasure overwrites the places that the index has. So what no index can have is in no file: a walk writes over
+//! bytes that are no record (it tells of them, each time), and over what a cut left of a text behind a mark that
 //! says "overwritten"; and it does once more what a commit asked for that is shown and is not whole. A text behind a
 //! head with one wrong bit is gone with that. Two things are left alone: a sound record of a kind that this program
 //! does not know, for a newer one wrote it, and a file whose own header says that it is of another log.
+//!
+//! What is written there is a record of kind 8, and so is what an erasure writes where the head cannot be read. It says
+//! that the log did this. **Zeros without it are damage** like anything else, for the log did not write them: a
+//! tidying stops there. It goes past a kind 8, and of one among the statements it keeps the head, so that an index
+//! made from the log later is told that something is missing there. Of one among the facts nothing stays.
 //!
 //! # What erasing leaves
 //!
