@@ -1,5 +1,7 @@
 log of statements: 4 segments, 14 records, of them 5 statements (2 overwritten) and 1 erasures
 log of own facts: 5 segments, 15 records, 3 overwritten
+newest segment of the log of statements: 4, as noted
+newest segment of the log of own facts: 5, as noted
 large pieces of bytes: 1, 100000 bytes of them read and sound
 index: made under version 1 of the rule, compared with 5 statements of the log
   compared: numbers, places, rows, statements, own facts, and what erasures kept

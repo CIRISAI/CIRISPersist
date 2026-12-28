@@ -727,7 +727,65 @@ record. Box 5 and box 6 still bind and are measured at each merge.
   syncs either way, and a commit that counts only if the other log has it breaks the rule the recovery
   rests on. The rule for Persist's side is in step 2's decision 6.
 
-### B8, the note of the newest segment (done on `ceg-store/b-log`, to be merged with the tool's change)
+### The fork's run of 1531e6d1 (A3): one test red on Windows, no Mac (2026-12-28)
+
+Windows: 238 passed, 1 failed. `files::system::tests::no_entry_is_left_unsafe` asks that the folder above
+a new file is synced; on Windows the file layer now syncs the file itself, as it was meant to. So the test
+is older than the change, by the fork session's reading of the source. To part A (A4): the test says what
+is expected in both ways and both run on Linux; and whether a sync at each open with `create` of a file
+this process made is meant. Both Macs got no runner within 15 minutes, so A3 has not run on macOS yet.
+The tool's comparisons byte for byte hold on Windows (24 and 4 tests).
+
+### A lock that nobody holds, for a moment (found by part C, 2026-12-28; not repaired yet)
+
+`proof_system::the_workload_in_a_folder_of_the_system` failed once with `Locked` at an open right after a
+close: 1 of 25 runs of the whole file, 0 of 12 with one test at a time. Part C's reading, not shown: other
+tests start child processes meanwhile, and a child holds a copy of the lock's file between fork and exec.
+So a program with several threads that starts a child in one and opens a store again in another can be
+told `Locked` though no other process has the store. To part A (A5): a test that shows it and measures
+how long the lock stays held; then a bounded wait before `Locked` on Unix (not more than 100 ms in all),
+or a lock's file that a child never has. Until then part E's test tries its open again.
+
+### C5, decided: the index holds no text, not even a part of one
+
+Part C built the rows under several keys in order of their row id (`Reading.by_row`, `rows_under`), the
+statements in order of their id, the newest entry, and proofs by rules with `set_proofs`. It did NOT
+build an order by bytes the caller gives, and the lead agrees: those bytes would be text of a statement
+in the index's file, redb leaves freed bytes in its file, and an erasure could not take them out for
+certain. So the distinct texts of a family stay with the caller, as `ROWS.md` section 3 has it.
+- Cost, by part C, 1,000,000 entries with two such keys a statement: 94 bytes a statement more in pages
+  (+16%), +26% written at a flush, the open after a kill 5.5 ms in place of 2.1. Format 3.
+- 127,719 power cuts with all counts 0; 9 planted mistakes, each seen to fail. Not run on macOS, Windows.
+
+### A hole in the locks' gate, found by part D (2026-12-28; not repaired yet)
+
+`Turns` makes a writer wait twice: for its turn, at a `Mutex` in front, and then for the `RwLock`. Once it
+has its turn each reader gets in once at most, and that holds. But on the way to its turn readers go
+through the same `Mutex`, and std promises no order there on any system: a reader that comes back at once
+can take it again and again before the writer has woken.
+
+- Measured by part D with a copy of the lock alone, 3 readers: 44,498 reads passed one waiting writer, and
+  279,617 with 8 busy threads beside; the writer's longest wait for its turn was 2.6 ms and 19 ms. With
+  readers that hold the lock 20 us or more and nothing else busy: 1 at most. So it needs very short holds
+  or a loaded machine, and the harm is bounded in time by when the writer wakes, not in count.
+- Whether this is what the Intel Mac showed (a put of 0.25 s) is not known: a writer the system has put
+  to sleep looks the same. The thread test now prints three stages for the longest change of each kind,
+  and how long a thread that only sleeps was held up, so the next run on the fork tells the machine from
+  the hole. A test for the repair is in `src/turns.rs`, ignored, and fails today.
+- **D5:** a strict queue in place of the `Mutex` (a counter, a `Mutex` and a `Condvar`). In part D's trial
+  it let at most 9 reads pass, and cost 35 to 45% of the writes with 8 busy threads beside. It is built on
+  a branch of its own and measured; a lighter way (a flag that readers look at before they take the
+  `Mutex`) is tried first. The lead decides on the merge when the numbers and the Mac's next run are in.
+  The log's locks use `Turns` too.
+- A tidying lets hundreds of reads by on every system. That is within what the gate allows: one tidying
+  after the other over all segments, each taking the log at its beginning and its end.
+
+### B8, the note of the newest segment (merged with the tool's change, 2026-12-28)
+
+Checked by the lead on the commit that holds B8, the tool's notes, part A's smaller file layer and part
+D's test printing: 255 tests passed, 0 failed, 15 ignored; the planted mistakes found (6 and 7); clippy in
+three feature sets, the macOS target without redb, fmt and docs clean; **895,568 bytes** for box 6.
+
 
 Two small files, `newest-log` and `newest-own`, one for each log, written and synced when a new segment
 begins, after its header and before its first commit. An open from nothing goes as far as the note says,
@@ -738,10 +796,18 @@ at an open, with no difference in time seen.
 - Tested by part B: 30,640 disks of `log_twice`, 30,000 of lost files (18,341 with 8 or more in a row),
   120,000 power cuts; 13 breaks of the code, 12 caught, and the 13th was a condition that did nothing and
   is taken out. On disks that keep no syncs, 13 of 13,478 do not open (15 of 13,981 before).
-- Part E's test of lost files, written before B8: 26 of 32 cases were wrong then. It runs on B8 next.
 - **Still not told, and kept as known limits:** the end of the LAST segment cut off with the index gone
   (part B's half way, a note of the length at each flush of the index, is not built); where a note is lost
   together with segments, those at the end and what lies behind 8 or more in a row.
+- Part E's test of lost files on B8, in a scratch copy: of 32 cases 26 were wrong before and 10 are now;
+  all 22 that B8 claims are right, the numbers given twice with the index kept among them. The 10 left
+  are B13's.
+- The tool (part G): `check` prints the noted number for each log and whether the files agree, tells of a
+  missing newest file and of a lost note, and names each segment file behind a log's end. 1,000 power
+  cuts, 1,200 wrong bits and 3,000 hurt disks compared with the store; 8 planted mistakes, each found,
+  the eighth after a check was added for it. One difference is let pass: an erased statement whose mark
+  is damaged and whose erasure's record is lost is "erased" to the store with its index and "damaged" to
+  the tool; neither shows text.
 - **B13, new:** a segment lost in the middle with the index KEPT is told only when a read meets it. With
   the note an open knows which numbers must be there, so it asks for each file and tells of each that is
   missing, if that costs under 1 ms at 100 segments.
@@ -994,10 +1060,20 @@ are compared and the files are searched for the bytes.
   (manifest, seq) and ignores a second insert. For the second file `put_file_manifest` answers "stored",
   `file_manifest` then gives nothing, and its chunks wait for ever. The test pins today's answer
   (decision 7); whoever mends the fault changes it. The part "blobs" has to know. No issue is opened.
-- **Open, for the owner:** `cut_withdrawn_file_blob`, called from outside Persist without a key scope,
-  cuts nothing for the author's own withdrawal; its sister door for chunks sets the scope itself. The door
-  keeps today's answer, and a test shows it. Whether it should cut is a change of behaviour and is not
-  made in step 2.
+- `cut_withdrawn_file_blob` gives the answer of today's call: it knows this device's keys only where the
+  caller runs in their scope, and outside it the author's own withdrawal waits and nothing is cut. Its
+  sister door for chunks sets the scope itself. **Edge's session read its own call: it runs inside the
+  scope**, so nothing is cut wrongly today, and the door stays as it is.
+- **Merged into `ceg-store/step2` at 5a806bfa** (2026-12-28). Checked by the lead with Edge's features:
+  the 20 tests and `own_copy`'s 6 pass, clippy clean, `cargo check` clean with `sqlite` alone. The whole
+  suite of the main crate was not run on it.
+- **Edge's session moves its adapter on a branch of its own fork**, with Persist pinned at the commit
+  5a806bfa: first the four small doors, then `adopt_blobs` over `begin_blob`, then the read, then its
+  puller. It sends what its suite says, with every verdict that differs. **So the history of
+  `ceg-store/step2` is never rewritten:** the move onto the tag `v63.8.0` is a merge, not a rebase. The
+  doors are in no tag, and a tag is the owner's to ask for.
+- For the part "blobs": `begin_blob` reads the whole list of a row's chunks at the beginning and again at
+  `finish` to find the digest's positions. The new backend wants an index by digest there.
 - On SQLite a range read loads the file row and writes a counter each time: 32 of each for 512 KiB read in
   steps of 16 KiB. Edge can read larger parts.
 
