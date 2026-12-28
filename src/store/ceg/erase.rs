@@ -121,7 +121,8 @@ fn after_id(store: &CegStore, space: Space, id: &Id, limit: usize) -> Answer<Vec
     }
 }
 
-/// The notices whose tombstone names this record, sorted, at most `limit`.
+/// The notices whose tombstone names this record, sorted, at most `limit`. Whoever takes an empty answer for "not taken
+/// down" asks [`super::lost::Absence::is_sure`] first: that is not asked here.
 pub(super) fn notices_of(
     store: &CegStore,
     plane: &str,
@@ -392,10 +393,13 @@ impl CegBackend {
         let row = RowId(*row_id);
         let (plane, record) = (plane.to_owned(), record_ref.to_owned());
         let stub = stub.map(|stub| (notice_id.to_owned(), stub.to_owned()));
+        let absence = self.absence();
         self.statements("purge_drop_tombstoned_row", move |s| {
             let mut lock = s.lock();
             // the door's own gate
             if notices_of(s.store, &plane, &record, 1)?.is_empty() {
+                // with a 0 a finalize would go on and close the purge, with the row still held
+                absence.is_sure::<Error>("purge_drop_tombstoned_row")?;
                 return Ok(0);
             }
             let mut changes = Changes::default();
@@ -418,8 +422,13 @@ impl CegBackend {
         let Some(id) = id_of(row_id_hex) else {
             return Ok(None);
         };
+        let absence = self.absence();
         self.store("purge_row_stub", move |store| {
-            Ok(read::<Stub>(store, ROW_STUBS, &id)?.map(|kept| kept.stub))
+            let kept = read::<Stub>(store, ROW_STUBS, &id)?;
+            if kept.is_none() {
+                absence.is_sure::<Error>("purge_row_stub")?;
+            }
+            Ok(kept.map(|kept| kept.stub))
         })
         .await
     }
@@ -432,8 +441,13 @@ impl CegBackend {
         let Some(id) = id_of(notice_id) else {
             return Ok(None);
         };
+        let absence = self.absence();
         self.store("purge_execution", move |store| {
-            read(store, PURGE_NOTICES, &id)
+            let header = read(store, PURGE_NOTICES, &id)?;
+            if header.is_none() {
+                absence.is_sure::<Error>("purge_execution")?;
+            }
+            Ok(header)
         })
         .await
     }
@@ -446,10 +460,16 @@ impl CegBackend {
         let Some(id) = id_of(notice_id) else {
             return Ok(Vec::new());
         };
+        let absence = self.absence();
         self.store("purge_tombstones_of", move |store| {
             let mut all = Vec::new();
             for record in after_id(store, TOMBSTONES, &id, usize::MAX)? {
                 all.extend(read::<Kept>(store, TOMBSTONES, &[id, record].concat())?);
+            }
+            // whole if there are as many as the header says; a finalize that hears of too few closes the purge
+            let header = read::<PurgeExecution>(store, PURGE_NOTICES, &id)?;
+            if header.is_none_or(|h| h.record_count != all.len() as u64) {
+                absence.is_sure::<Error>("purge_tombstones_of")?;
             }
             all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));
             Ok(all.into_iter().map(|kept| kept.tombstone).collect())
@@ -478,8 +498,13 @@ impl CegBackend {
         record_ref: &str,
     ) -> Result<Option<String>, crate::federation::Error> {
         let (plane, record) = (plane.to_owned(), record_ref.to_owned());
+        let absence = self.absence();
         self.store("purge_tombstoned", move |store| {
-            Ok(notices_of(store, &plane, &record, 1)?.pop())
+            let first = notices_of(store, &plane, &record, 1)?.pop();
+            if first.is_none() {
+                absence.is_sure::<Error>("purge_tombstoned")?;
+            }
+            Ok(first)
         })
         .await
     }
@@ -490,7 +515,10 @@ impl CegBackend {
         record_ref: &str,
     ) -> Result<Vec<String>, crate::federation::Error> {
         let (plane, record) = (plane.to_owned(), record_ref.to_owned());
+        let absence = self.absence();
         self.store("purge_tombstone_notices", move |store| {
+            // also where there are some: whoever asks looks at each of them, whether it still stands
+            absence.is_sure::<Error>("purge_tombstone_notices")?;
             notices_of(store, &plane, &record, usize::MAX)
         })
         .await
