@@ -45,7 +45,7 @@ pub mod in_redb;
 pub mod memory;
 
 #[cfg(feature = "redb")]
-pub use blocks::{format_of, FORMAT};
+pub use blocks::FORMAT;
 #[cfg(feature = "redb")]
 pub use in_redb::RedbIndex;
 pub use memory::MemoryIndex;
