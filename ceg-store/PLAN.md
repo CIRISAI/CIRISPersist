@@ -396,6 +396,11 @@ every batch whole, **and no kill fell inside a commit there, so half a commit af
 Linux and in the simulator only**. Beside four readers a put waited 0.43 s and a tidying 1.8 s on the Mac,
 on the old locks.
 
+**The fork's run of 43e746a5, Windows** (2026-12-28): green, 206 of 206 tests, 13 of 13 of the mistake
+tests, clippy; 36 minutes on a slow runner. Part C's test prints there: on std's bare `RwLock` a writer
+beside 3 readers waited 3 ms each time and 41 ms at the most, with the gate 0.9 ms and 12 ms. So Windows
+shows the same in small. The Macs had no runner at first; the Intel one is running.
+
 **Part E's tests are merged** (2026-12-28; `tests/proof_*`, additions to `src/sim/`, `PROOF.md`): 190 tests
 of all parts together here in 9 min 20 s, and 13 more with `--features mistakes` (`store_mistakes`,
 `proof_mistakes`). PROOF.md says what is shown of each of the issue's six boxes and what is not. Its first
@@ -555,6 +560,23 @@ round, short (about 5,000 disks for each of 23 kinds of work, on step1 at 027278
   at the first file opened in it, and nothing said that a file layer must (part A, A2). The real kill is
   aimed at the write now: here 28 of 150 kills cut a commit in half; where it sees none it prints "NOT
   SEEN on this system".
+- **The log's own locks** (the last point of B7, merged 2026-12-28): `turns.rs` is at `src/turns.rs` and
+  `Shared::gate` and `Reader.pieces` use it. During a removal of a piece at most 3 reads get in now (229 to
+  296 before). Part B made the gate itself fail on Linux with one reader of a 2 MB fact that comes straight
+  back: up to 387 reads before one change on the old lock, 1 on the new.
+- **Many segments lost in a row, found by part B while checking (older than B7), to be repaired now (B8).**
+  An open cannot list files; it looks for the next number and steps over a gap only if one of the next 8
+  is there. With 8 or more segments in a row lost in the middle and the index gone, the log takes the one
+  before the gap for its end: the sound rows behind it are not shown, **nothing is told**, numbers are
+  given again, and the next new segments run into the old files; a new segment then deletes an old sound
+  file that has its number, and the index refuses the mix. It takes 8 whole files of 64 MB and the index,
+  so no sector does it; a copy or a backup that left files out does. No segment of statements goes by
+  itself (a tidied one stays as a short file), so it is damage and not a fault of tidying. **Decided by
+  the lead: the number of the newest segment is noted outside the segments, for both logs**, written and
+  synced after the new segment's header and before its first commit. That also closes the oldest hole in
+  the list, files gone at the END of the log with the index gone, which an interrupted copy gives. What
+  it cannot close: the end of the last segment cut off with the index gone. A larger gap was not taken:
+  it makes the case rarer and does not end it. The format changes with it, and no store exists yet.
 - **Keeping the news of what an open found: not now.** Part B tried it: a fact in a space of the log's own
   for each piece of news, 1,088 bytes, about 150 bytes and one sync at an open that found something. It
   needs a call that says "seen", a reserved space, and changes in the store and the tool, and a power cut

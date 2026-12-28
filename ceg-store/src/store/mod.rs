@@ -83,6 +83,7 @@ use crate::{
     files::{Durability, File, Files},
     index::{Commit, Index, Walk},
     log::{self, Damage, Log, Reader, LOOSE, PIECES},
+    turns::Turns,
     types::{Id, Position, Rule, Space},
     Error, Result,
 };
@@ -100,11 +101,9 @@ mod change;
 pub mod mistakes;
 mod pieces;
 mod read;
-mod turns;
 
 pub use pieces::PieceWriter;
 pub use read::{Text, Voice};
-use turns::Turns;
 
 /// The files as the log gets them: the same ones, but where a test plants a mistake.
 #[cfg(not(feature = "mistakes"))]

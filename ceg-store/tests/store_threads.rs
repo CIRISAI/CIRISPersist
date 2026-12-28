@@ -824,7 +824,6 @@ fn a_reader_that_comes_back_at_once_waits_its_turn() {
 /// The log's own two locks: one reader of a long statement, or of a long piece, that comes back at once, while other
 /// rows are erased and other pieces removed. How often it was in before a change was through.
 #[test]
-#[ignore = "needs a change in src/log/: its locks are std's `RwLock` alone"]
 fn a_reader_of_bytes_that_comes_back_at_once_waits_its_turn() {
     let mut too_many = vec![];
     for piece in [false, true] {
