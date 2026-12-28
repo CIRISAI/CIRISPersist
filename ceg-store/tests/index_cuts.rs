@@ -1,7 +1,9 @@
 //! Power cuts, faults and damaged files: the index is at an earlier commit, whole, or begins anew. It never
 //! says something wrong, and never panics.
 //!
-//! The disk here is a small one of this part's own, until `src/sim` is merged.
+//! `index_sim.rs` does this on the disk of `src/sim`. The small disk here is kept because it is stricter in one
+//! point: it tears a sector in itself, and the index's head is one sector. A head without its checksum, or
+//! always in one place, is found here and not there.
 #![cfg(feature = "redb")]
 mod index_common;
 use ceg_store::{

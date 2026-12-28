@@ -1,0 +1,43 @@
+# The one workflow of the fork (emooreatx/CIRISPersist): the CEG store's tests on macOS and Windows.
+# It lives here, outside .github/, so that it starts nothing in CIRISAI. `to-fork.sh` puts it in place.
+# Linux is not run here: the sessions' own machines do it. The fork is public, so its runs cost nothing.
+name: ceg-store
+
+on:
+  push:
+    branches: [main, 'ci/**']
+  workflow_dispatch:
+
+concurrency:
+  group: ceg-store-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ceg-store
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchain
+        run: rustup toolchain install 1.97.0 --profile minimal --component clippy --no-self-update
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ceg-store
+      - name: test
+        run: cargo test
+      - name: clippy
+        run: cargo clippy --all-targets -- -D warnings
