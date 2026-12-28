@@ -415,3 +415,41 @@ fn only_the_second_file_of_a_first_open() {
     drop(s);
     assert_eq!(open(&files, SETTINGS, Model::default()).unwrap().1, []);
 }
+
+/// Nothing says the next number but a segment from long before: the last one is all zeros, and those between are gone.
+/// The index has their rows, and the next number is after them.
+#[test]
+fn no_number_is_given_twice() {
+    let files = Mem::default();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    // small ones, so that a segment has many, and few in the last one
+    for i in 1..=250u8 {
+        let bytes = plain(i, 1);
+        s.1.add(
+            &s.0.put(&[Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &bytes }], &TestRule).unwrap(),
+        );
+        if s.1.covers.0.segment == 5 {
+            break;
+        }
+    }
+    let (m, whole) = (s.1.clone(), files.image());
+    drop(s);
+    let (last, end) = (*m.rows.keys().max().unwrap(), m.covers.0.segment);
+    assert_eq!(end, 5);
+    for zeros in [false, true] {
+        let mut image = whole.clone();
+        (2..end).for_each(|n| _ = image.remove(&format!("log-{n:08}")));
+        // all of it, or its header alone
+        let f = image.get_mut(&format!("log-{end:08}")).unwrap();
+        let len = if zeros { f.len() } else { 1024 };
+        f[..len].fill(0);
+        for index in [m.clone(), Model::default()] {
+            let kept = index.covers != Default::default();
+            let (mut s, _) = open(&Mem::from(image.clone()), SETTINGS, index).unwrap().0;
+            let bytes = plain(77, 100);
+            let c = s.put(&[Put { statement: [77; 32], row: [77; 32], first_held: 1, bytes: &bytes }], &TestRule);
+            let number = c.unwrap().entries[0].number;
+            assert!(number > last, "zeros {zeros}, index {kept}: {number}");
+        }
+    }
+}

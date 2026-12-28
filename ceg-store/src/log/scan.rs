@@ -104,9 +104,17 @@ pub(super) struct Tail {
     pub end: u32,
     /// Where that commit begins, if there is one.
     pub last: Option<u32>,
-    /// The next statement's number, by what was read; 0 if nothing says.
+    /// The next statement's number, by what counts: what is before `end`, sound commit or not. 0 if nothing says.
     pub next: Number,
+    /// The same by everything that was read, also behind `end`.
+    pub next_of_all: Number,
+    /// How many numbers at most were given after those, in bytes that cannot be read.
+    pub dark: u64,
+    pub all_dark: u64,
 }
+
+/// No record of a statement is shorter. So many bytes that cannot be read may have had a number in them.
+pub(super) const SHORTEST: u64 = 120;
 
 /// Find the last whole commit from `from` on. Nothing before `floor` is ever given up: the index has seen
 /// it confirmed.
@@ -118,19 +126,27 @@ pub(super) fn tail<F: File>(file: &F, seal: Seal, from: u32, floor: u32, to: u32
     let mut t = Tail { end: from.max(floor), ..Tail::default() };
     // the records since the last commit, and where the last trouble ends
     let (mut since, mut trouble) = (vec![], from);
+    // bytes that cannot be read since something said a number: before `floor`, and all
+    let (mut dark, mut all_dark) = (0, 0);
     while let Some(item) = s.next()? {
         let (h, body) = match item {
             Item::Record(h, body) => (h, body),
-            Item::Garbage { to, .. } => {
+            Item::Garbage { from, to, .. } => {
                 trouble = to;
+                dark += u64::from(to.min(floor).saturating_sub(from));
+                all_dark += u64::from(to - from);
                 continue;
             }
         };
         let end = h.at.offset + h.at.len;
         if let What::End { start, records, next } = h.what {
+            (t.next_of_all, all_dark) = (t.next_of_all.max(next), 0);
+            if end <= floor {
+                (t.next, dark) = (t.next.max(next), 0);
+            }
             let count = since.iter().filter(|o| **o >= start).count();
             if start >= trouble && count == records as usize {
-                t.next = t.next.max(next);
+                (t.next, dark) = (t.next.max(next), 0);
                 if end > t.end {
                     (t.end, t.last) = (end, Some(start));
                 }
@@ -138,14 +154,18 @@ pub(super) fn tail<F: File>(file: &F, seal: Seal, from: u32, floor: u32, to: u32
             since.clear();
             continue;
         }
-        match h.what {
-            What::Statement { number, .. } if end <= floor => t.next = t.next.max(number.saturating_add(1)),
-            _ => {}
+        if let What::Statement { number, .. } = h.what {
+            let next = number.saturating_add(1);
+            (t.next_of_all, all_dark) = (t.next_of_all.max(next), 0);
+            if end <= floor {
+                (t.next, dark) = (t.next.max(next), 0);
+            }
         }
         since.push(h.at.offset);
         if body == Body::Damaged {
             trouble = end;
         }
     }
+    (t.dark, t.all_dark) = (dark.div_ceil(SHORTEST), all_dark.div_ceil(SHORTEST));
     Ok(t)
 }

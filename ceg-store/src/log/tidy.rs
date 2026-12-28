@@ -603,7 +603,8 @@ impl<F: Files> Log<F> {
                 _ => {}
             }
         }
-        gone |= s.header.is_some_and(|h| h.end > s.size);
+        // its end is lost, or it never was whole
+        gone |= s.header.is_none_or(|h| h.end > s.size);
         Ok((gone || !found.is_empty()).then_some(found))
     }
 
@@ -735,6 +736,12 @@ impl<F: Files> Log<F> {
         let (is_old, is_new) = (self.there(segment, old)?.is_some(), self.there(segment, generation)?.is_some());
         if is_old && is_new {
             let gone = if done { old } else { generation };
+            if done {
+                // a process that was killed may have written the new one and not synced it
+                if let Some(f) = self.files.open(&name(Kind::Statements, segment, generation), false)? {
+                    f.sync()?;
+                }
+            }
             // no reader opens the one that goes any more
             self.statements.set_copy(segment, Some(gone));
             chain::remove(&*self.files, &name(Kind::Statements, segment, gone))?;

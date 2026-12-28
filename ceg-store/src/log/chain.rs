@@ -320,17 +320,15 @@ impl<F: Files> Chain<F> {
             }
         }
         c.len = t.end;
-        let before = match s.header {
-            Some(h) => h.next,
-            None if last > first => c.last_number(last - 1)?,
-            None => 1,
-        };
-        c.next = t.next.max(before).max(covered.map_or(1, |(_, next)| next)).max(1);
-
         // A segment without a sound header and with nothing whole in it had a sound one once, for that is synced
         // before anything is written behind it. So this is damage and no torn end: nothing is cut off, and the
         // log goes on in a new segment, so that the next open finds the same.
         let ruin = s.header.is_none() && t.end == HEADER;
+        // The next number is after all that an open shows, in a whole commit or not, and after those that may have
+        // been in what cannot be read: the index may have them, and others may remember them.
+        let (next, dark) = if ruin { (t.next_of_all, t.all_dark) } else { (t.next, t.dark) };
+        let next = next.max(covered.map_or(0, |(_, next)| next)).max(s.header.map_or(0, |h| h.next));
+        c.next = if next == 0 { c.next_after(last)? } else { next }.saturating_add(dark);
         let cut = if ruin { 0 } else { s.size.saturating_sub(t.end) };
         let cut_erasure = cut > 0 && kind == Kind::Statements && c.is_like_an_erasure(&s, t.end)?;
         let cut_tidying = cut > 0 && kind == Kind::Statements && c.is_like_a_tidying(&s, t.end)?;
@@ -424,9 +422,22 @@ impl<F: Files> Chain<F> {
         Ok(end.is_some_and(|h| matches!(h.what, What::End { start, records: 1, .. } if start == at)))
     }
 
-    fn last_number(&self, n: u32) -> Result<Number> {
-        let s = self.segment(n)?;
-        Ok(scan::tail(&s.file, self.seal(n), HEADER, s.size, s.size)?.next)
+    /// The next number where neither the header nor a record of segment `n` says one: the ones before it say it.
+    /// How long those were is not known without that header, so there may have been as many more as fit.
+    fn next_after(&self, n: u32) -> Result<Number> {
+        let mut dark = 0;
+        for n in (self.first..n).rev().filter(|_| self.kind == Kind::Statements) {
+            dark += u64::from(u32::MAX) / scan::SHORTEST;
+            let s = match self.segment(n) {
+                Err(Error::Damaged { .. }) => continue,
+                s => s?,
+            };
+            let t = scan::tail(&s.file, self.seal(n), HEADER, s.size, s.size)?;
+            if t.next > 0 {
+                return Ok(t.next.saturating_add(dark));
+            }
+        }
+        Ok(dark + 1)
     }
 
     fn read_twice(&self, s: &Segment<F::File>, from: u32, to: u32) -> Result<Vec<u8>> {
@@ -704,8 +715,18 @@ fn read_first<F: Files>(files: &F, hint: u32, new: bool) -> Result<(u32, bool)> 
         found = found.max(read(at)?);
     }
     if let Some((first, lowest)) = found {
+        let mut safe = false;
         for n in lowest..first {
-            remove(files, &format!("own-{n:08}"))?;
+            let name = name(Kind::Own, n, 0);
+            if files.open(&name, false)?.is_none() {
+                continue;
+            }
+            // A process that was killed may have written this and not synced it. Nothing goes on its word before.
+            if let (false, Some(f)) = (safe, &f) {
+                f.sync()?;
+                safe = true;
+            }
+            remove(files, &name)?;
         }
         return Ok((first, false));
     }

@@ -3,8 +3,8 @@
 mod log_common;
 use ceg_store::{
     files::{Durability, Files},
-    log::{Damage, Log, Settings, LOOSE, PIECES},
-    types::Id,
+    log::{Change, Damage, Log, Settings, LOOSE, PIECES},
+    types::{Id, Put},
     Error,
 };
 use log_common::*;
@@ -150,19 +150,7 @@ fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Op
             }
             refused = true;
             let first = look_as(&files, index.clone(), word);
-            let first = match first {
-                Ok(first) => first,
-                // the last segment has no header, and the one before it, which knows the next number, is gone: the
-                // log is not lost whole, and no word helps
-                Err(Error::Damaged { file, .. }) => {
-                    let next = file[4..].parse::<u32>().map(|n| format!("{}{:08}", &file[..4], n + 1));
-                    let there = |n: &str| image.get(n).is_some_and(|f| f.len() > 1024);
-                    let c = !there(&file) && next.is_ok_and(|n| there(&n));
-                    assert!(c, "{what}: does not open with the word: {file}");
-                    return None;
-                }
-                Err(e) => panic!("{what}: does not open with the word: {e}"),
-            };
+            let first = first.unwrap_or_else(|e| panic!("{what}: does not open with the word: {e}"));
             assert!(!first.damage.is_empty(), "{what}: begun anew and not told of: {e:?}");
             first
         }
@@ -171,6 +159,9 @@ fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Op
     let whole = |s: &Shown| -> BTreeMap<String, Is> {
         s.things.iter().filter(|t| *t.1 != Is::Damaged).map(|t| (t.0.clone(), t.1.clone())).collect()
     };
+    for m in [first.index.clone(), Model::default()] {
+        goes_on(&Disk1(Mem::from(files.0.image()), durability), m, what);
+    }
     for keep in [true, false] {
         let index = if keep { first.index.clone() } else { Model::default() };
         let files = Disk1(Mem::from(files.0.image()), durability);
@@ -213,6 +204,57 @@ fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Op
         }
     }
     (!refused).then_some(!first.damage.is_empty())
+}
+
+/// After the open every kind of change is taken, and a third open, from nothing, shows what was written.
+fn goes_on(files: &Disk1, m: Model, what: &str) {
+    let what = format!("{what}, then goes on from {:?}", m.covers);
+    let mut s = open(files, SETTINGS, m).unwrap_or_else(|e| panic!("{what}: {e}")).0;
+    let (log, m) = &mut s;
+    let last = m.rows.keys().max().copied().unwrap_or(0);
+    let text = |i: u8| [vec![0; 11], vec![i; 50]].concat();
+    let (rows, keys): (Vec<Id>, Vec<_>) = (m.rows.values().map(|e| e.row).collect(), m.facts.keys().cloned().collect());
+    for i in 1..=2u8 {
+        let bytes = text(i);
+        let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &bytes };
+        let c = log.put(&[put], &TestRule).unwrap_or_else(|e| panic!("{what}: a put: {e}"));
+        assert!(c.entries[0].number > last, "{what}: a number that was given: {} and {last}", c.entries[0].number);
+        m.add(&c);
+    }
+    // each fact, and pieces
+    for (space, key) in &keys {
+        let done = match Id::try_from(&key[..]) {
+            Ok(hash) if *space >= LOOSE => log.remove_piece(&hash, &|s, k| m.fact(s, k)),
+            _ => log.change(&[Change { space: *space, key, value: Some(b"new") }], &|s, k| m.fact(s, k)),
+        };
+        m.add(&done.unwrap_or_else(|e| panic!("{what}: a change of {space} {key:?}: {e}")));
+    }
+    let c = log.change(&[Change { space: 7, key: b"new", value: Some(b"new") }], &|s, k| m.fact(s, k));
+    m.add(&c.unwrap_or_else(|e| panic!("{what}: a new fact: {e}")));
+    let piece = [5; 3000];
+    let c = log.put_piece(&[9; 32], piece.len() as u64, &mut &piece[..], &|s, k| m.fact(s, k));
+    m.add(&c.unwrap_or_else(|e| panic!("{what}: a piece: {e}")));
+    // every second row that was there, and one of the new ones
+    let gone: Vec<Id> = rows.into_iter().step_by(2).chain([[1; 32]]).collect();
+    for row in &gone {
+        let c = log.erase(row, &m.voices(row), &TestRule);
+        m.add(&c.unwrap_or_else(|e| panic!("{what}: an erasure: {e}")));
+    }
+    drop(s);
+    let (log, m) = open(files, SETTINGS, Model::default()).unwrap_or_else(|e| panic!("{what}: the third open: {e}")).0;
+    let new = m.rows.values().find(|e| e.statement == [2; 32]).unwrap_or_else(|| panic!("{what}: the new row is gone"));
+    assert_eq!(log.statement(new.at, &[2; 32]).unwrap().bytes, Some(text(2)), "{what}");
+    for (space, key) in keys.iter().filter(|k| k.0 < LOOSE).chain([&(7, b"new".to_vec())]) {
+        let at = m.fact(*space, key).unwrap().unwrap_or_else(|| panic!("{what}: a fact is gone"));
+        assert_eq!(log.fact(at, *space, key).unwrap(), b"new", "{what}");
+    }
+    let at = m.fact(PIECES, &[9; 32]).unwrap().unwrap_or_else(|| panic!("{what}: the piece is gone"));
+    assert_eq!(log.read_piece(at, &[9; 32], 0, 3000).unwrap(), piece, "{what}");
+    for e in m.rows.values().filter(|e| gone.contains(&e.row)) {
+        let read = log.statement(e.at, &e.statement);
+        assert!(!matches!(read, Ok(s) if s.bytes.is_some()), "{what}: an erased row is served");
+        assert!(m.erased.contains(&e.row), "{what}: an erasure is forgotten");
+    }
 }
 
 /// Something that can happen to a file from outside, or on a disk that keeps no syncs.
