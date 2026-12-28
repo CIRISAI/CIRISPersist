@@ -361,9 +361,8 @@ async fn run_keeps(dsn: &str) {
         assert_eq!(named("also:cites"), [end]);
         assert_eq!(r.author, None, "a counted row");
     }
-    // Beside the end it cites C's, who is no longer counted either. The pinned
-    // CIRISVerify still takes one citation alone (`keeps_cites_no_end`): when
-    // that changes, this row is kept and the rows above cite C's end too.
+    // Beside the end it cites C's, who is no longer counted either (CC 3.1.3.2;
+    // CIRISVerify takes more than one citation from 27.4.0 on).
     let both = keeps(&a.pen, &lists[1], VoiceEntries::Cite(&others)).expect("a draft");
     let both = sign(&a, &both).await;
     let mut ends = vec![end, c_left];
@@ -377,8 +376,13 @@ async fn run_keeps(dsn: &str) {
         .collect();
     cited.sort_unstable();
     assert_eq!(cited, ends);
-    let refused = format!("{:?}", e.put_edition2_statement(&both, None).await);
-    assert!(refused.contains("KeepsCitesNoEnd"), "{refused}");
+    let both = put(e, &both).await;
+    let Ok(ciris_persist::ask::rows::Loaded::Row(r)) =
+        ciris_persist::ask::rows::load_row(dir.as_ref(), &both).await
+    else {
+        panic!("the row that cites both ends reads");
+    };
+    assert_eq!(r.author, None, "a counted row");
     assert!(
         keeps(&a.pen, &[], VoiceEntries::NoneCited).is_err(),
         "no tip"

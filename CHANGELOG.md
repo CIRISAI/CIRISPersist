@@ -161,6 +161,12 @@ What a host acts on:
 
 ### Changed
 
+- **A room's row is refused where it names one room and is placed in another**
+  (CC 2.1; CIRISVerify 27.4.0): a roster, a change of membership, and a key grant
+  for a room's epoch. Such a grant was held before and concluded nothing. The rows
+  Persist drafts name the same room in both.
+- **A `membership:keeps` row can cite the ends of other members too** (CC 3.1.3.2;
+  CIRISVerify 27.4.0). Pass what `ask::seats::keeps_cites` gives.
 - **A row signed as an agent by a key its owner added is the agent's** (CC
   3.3.6) wherever that is asked: at the door, for who is served it, and for
   whether it counts. It was refused (`kid_not_of_iss`). An occurrence the agent

@@ -872,10 +872,6 @@ pub struct Keeps<'a> {
     /// keys and OTHER members' resignations. Never another end of `member`: two
     /// conclude nothing. Take them from
     /// [`crate::ask::seats::keeps_cites`]; there is no default.
-    ///
-    /// CIRISVerify 27.0.0 refuses a row that cites more than the end
-    /// (`keeps_cites_no_end`), so until it is moved a row that names any here is
-    /// not kept: pass `NoneCited`.
     pub voice_entries: VoiceEntries<'a>,
     /// 1 to 64 content rows of the member held good, from their stay that `end`
     /// ended (`refs.trusted_through`): a list of
