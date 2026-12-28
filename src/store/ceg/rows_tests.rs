@@ -104,17 +104,7 @@ impl Both {
 
     async fn erase(&mut self, row: RowId) {
         let moved = self.moved().await;
-        let hold = crate::federation::edition2::fold::FoldRecord {
-            row_id: row,
-            family: "f".into(),
-            tier: "local".into(),
-            replicated: false,
-            plane: "p".into(),
-            slot: "s".into(),
-            held: Some(("why".into(), "detail".into())),
-            reads: BTreeSet::new(),
-        };
-        self.sqlite.put_fold_record(&hold).await.expect("hold");
+        hold(&self.sqlite, row).await;
         let n = self.sqlite.drop_held_row(&row).await.expect("drop");
         let erased = self
             .ceg
@@ -213,12 +203,24 @@ impl Both {
                 RowSelector::Over(vec![*row, self.rows[0]]),
                 RowSelector::OverIn(vec![*row], vec![]),
                 RowSelector::OverIn(vec![*row], vec!["chat:general".into()]),
+                // few rows, and names that "over" follows and the past does not
+                RowSelector::OverIn(
+                    vec![*row],
+                    vec![family_id("chat:*"), "membership:.stage".into()],
+                ),
                 RowSelector::OverIn(vec![*row], vec!["key:record".into(), "none".into()]),
             ] {
                 same!(edition2_rows_where(&selector));
             }
         }
         same!(edition2_rows_where(&RowSelector::Targeting));
+        for group in [[1; 32], [2; 32], [3; 32], [0; 32]] {
+            same!(edition2_rows_where(&RowSelector::RoomRoster(group)));
+        }
+        // the ids of what a row names, what an object has and no row, and what nobody has
+        for digest in rows.iter().map(|r| r.0).chain([[0; 32], [2; 32]]) {
+            same!(first_row_stating(&digest));
+        }
         same!(edition2_rows_where(&RowSelector::Past(rows.clone())));
         same!(edition2_row_heads(&rows));
 
@@ -336,6 +338,21 @@ impl Both {
     }
 }
 
+/// Say that the fold holds this row, so that SQLite's door drops it.
+async fn hold(sqlite: &SqliteBackend, row_id: RowId) {
+    let held = crate::federation::edition2::fold::FoldRecord {
+        row_id,
+        family: "f".into(),
+        tier: "local".into(),
+        replicated: false,
+        plane: "p".into(),
+        slot: "s".into(),
+        held: Some(("why".into(), "detail".into())),
+        reads: BTreeSet::new(),
+    };
+    sqlite.put_fold_record(&held).await.expect("hold");
+}
+
 /// A small world: chats and their names, keys, occurrences, addressed rows, an address, rows with two voices.
 async fn world(both: &mut Both) -> Vec<RowId> {
     let me = format!("{REF}me");
@@ -403,41 +420,6 @@ async fn world(both: &mut Both) -> Vec<RowId> {
         both.put(&row(1, "chat:general", "S-att", next(), attached))
             .await,
     );
-    // every name a row can have, in the families whose names the past of a row reads in its own way (v63.7.0)
-    let roles = [
-        "prev",
-        "further_prev",
-        "answers",
-        "trusted_through",
-        "head",
-        "also:cites",
-    ];
-    for family in [
-        "chat:*",
-        "file:{version}",
-        "membership:{stage}",
-        "group:roster",
-        "votes:*",
-    ] {
-        let mut names = vec![];
-        for role in roles {
-            let named = row(1, "device:label", role, next(), vec![by(&me)]);
-            names.push((role, both.put(&named).await));
-        }
-        let members = vec![by(&me), ("group", t("g-1")), refs(&names)];
-        both.put(&row(1, family, &me, next(), members)).await;
-        // and one name alone, so that a selector which takes one role for another is seen
-        for (role, id) in names {
-            both.put(&row(
-                1,
-                family,
-                "S-one",
-                next(),
-                vec![by(&me), refs(&[(role, id)])],
-            ))
-            .await;
-        }
-    }
     // rows with an address, two of them at one
     for i in 0..3u8 {
         let digest = format!("sha256:{}", hex::encode([i / 2; 32]));
@@ -488,6 +470,74 @@ async fn world(both: &mut Both) -> Vec<RowId> {
     rows
 }
 
+/// More rows for [`world`]: every name in the families that read one in their own way, and membership records.
+async fn names_and_rooms(both: &mut Both) {
+    let me = format!("{REF}me");
+    let mut n = 20_000;
+    let mut next = || {
+        n += 1;
+        n
+    };
+    let by = |who: &str| ("author", t(who));
+    // every name a row can have, in the families whose names the past of a row reads in its own way (v63.7.0), and the
+    // group each states: two rooms, a text that is no group's, none
+    let roles = [
+        "prev",
+        "further_prev",
+        "answers",
+        "trusted_through",
+        "head",
+        "also:cites",
+    ];
+    let groups = [
+        Some(group_text([1; 32])),
+        Some(group_text([2; 32])),
+        Some("g-1".to_owned()),
+        None,
+    ];
+    for family in [
+        "chat:*",
+        "file:{version}",
+        "membership:{stage}",
+        "group:roster",
+        "votes:*",
+    ] {
+        let mut names = vec![];
+        for role in roles {
+            let named = row(1, "device:label", role, next(), vec![by(&me)]);
+            names.push((role, both.put(&named).await));
+        }
+        for group in &groups {
+            let mut members = vec![by(&me), refs(&names)];
+            members.extend(group.as_ref().map(|g| ("group", t(g))));
+            both.put(&row(1, family, &me, next(), members)).await;
+        }
+        // and one name alone, so that a selector which takes one role for another is seen
+        for (role, id) in names {
+            both.put(&row(
+                1,
+                family,
+                "S-one",
+                next(),
+                vec![by(&me), refs(&[(role, id)])],
+            ))
+            .await;
+        }
+    }
+}
+
+/// A group id as rows state it.
+fn group_text(id: [u8; 32]) -> String {
+    use base64::Engine as _;
+    let text = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(id);
+    let text = format!(
+        "{}{text}",
+        ciris_verify_core::edition2::group::GROUP_REF_PREFIX
+    );
+    assert_eq!(crate::present::seat::group_id_bytes(&text), Some(RowId(id)));
+    text
+}
+
 /// A signed object as far as its type can be read. Nobody here asks for its signature.
 fn object_bytes(typ: &str) -> Vec<u8> {
     let protected = cde::encode(&Value::Map(vec![(Value::int(16), t(typ))]));
@@ -504,6 +554,7 @@ fn object_bytes(typ: &str) -> Vec<u8> {
 async fn every_read_answers_as_sqlite_does() {
     let mut both = Both::new().await;
     let rows = world(&mut both).await;
+    names_and_rooms(&mut both).await;
     both.same().await;
 
     // what a held row states of a digest: two files at the first, one at the second, none at the third
@@ -1006,6 +1057,203 @@ async fn a_blobs_rows_are_not_said_where_facts_were_lost() {
             said.contains("records lost") && said.contains("blob_received_under"),
             "{said}"
         );
+    }
+}
+
+/// Somebody panics between two steps, with the lock. The lock goes on to the next writer, and the same call from another
+/// thread ends the work: both backends are the same then, and nobody was told that nothing had changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_writer_that_panicked_is_finished_by_the_same_call() {
+    use super::super::held::Step;
+    use crate::federation::edition2::genesis::GenesisWrite;
+    type Failed = super::super::Failed<crate::federation::Error>;
+    let mut both = Both::new().await;
+    let one = row(1, "chat:general", "S", 1, vec![]);
+    let with = with_receipts(&one, &[receipt(1)]).expect("receipt");
+    let object = |n: u8| HeldObject {
+        object_id: RowId([40; 32]),
+        statement_id: [n; 32],
+        typ: GENESIS_BUNDLE_TYP.into(),
+        kid: [n; 32],
+        iss: "me".into(),
+        bytes: object_bytes(GENESIS_BUNDLE_TYP),
+    };
+    let genesis = |new: &[u8], out: &[u8]| GenesisWrite {
+        objects: new.iter().map(|n| object(*n)).collect(),
+        drop_voices: out.iter().map(|n| [*n; 32]).collect(),
+        ..GenesisWrite::default()
+    };
+    both.know([41; 32], RowId([40; 32]));
+    both.know([42; 32], RowId([40; 32]));
+    let (a, more) = (decoded(&one), decoded(&with));
+    both.know(a.statement_id, a.row_id);
+    let row_id = a.row_id;
+    for step in [Step::Put, Step::Merge, Step::EraseVoice, Step::Erase] {
+        if step == Step::EraseVoice {
+            for d in [&both.sqlite as &dyn FederationDirectory, &both.ceg] {
+                d.put_edition2_genesis(&genesis(&[41], &[]))
+                    .await
+                    .expect("one voice");
+            }
+        }
+        Statements {
+            store: &both.ceg.open.store,
+            state: &both.ceg.open.held,
+        }
+        .panic_at(step);
+        let before = both.moved().await[1];
+        for again in [false, true] {
+            let (ceg, a, more) = (&both.ceg, a.clone(), more.clone());
+            let write = genesis(&[42], &[41]);
+            // each try on a thread of its own, as two callers have
+            let done = std::thread::scope(|scope| {
+                let runtime = tokio::runtime::Handle::current();
+                let work = async move {
+                    match step {
+                        Step::Put => ceg.put_edition2_statement(&a).await.map(|_| ()),
+                        Step::Merge => ceg.put_edition2_statement(&more).await.map(|_| ()),
+                        Step::EraseVoice => ceg.put_edition2_genesis(&write).await.map(|_| ()),
+                        Step::Erase => {
+                            let erase = move |s: Statements| {
+                                Ok::<_, Failed>(s.erase(&mut s.lock(), &row_id)?)
+                            };
+                            ceg.statements("erase", erase).await.map(|_| ())
+                        }
+                    }
+                };
+                scope.spawn(move || runtime.block_on(work)).join()
+            });
+            assert_eq!(done.is_ok(), again, "{step:?}");
+            if again {
+                done.expect("joined").expect("the same call");
+            } else {
+                // the store has it already, and so nobody may go on with what was kept before
+                let now = both.moved().await[1];
+                assert!(
+                    now.token != before.token,
+                    "{step:?}: the generation stood still"
+                );
+            }
+        }
+        match step {
+            Step::Put => assert!(both.sqlite.put_edition2_statement(&a).await.expect("put")),
+            Step::Merge => assert!(!both
+                .sqlite
+                .put_edition2_statement(&more)
+                .await
+                .expect("put")),
+            Step::EraseVoice => {
+                let write = genesis(&[42], &[41]);
+                both.sqlite
+                    .put_edition2_genesis(&write)
+                    .await
+                    .expect("genesis");
+            }
+            Step::Erase => {
+                let sqlite = &both.sqlite;
+                hold(sqlite, row_id).await;
+                assert_eq!(sqlite.drop_held_row(&row_id).await.expect("drop"), 1);
+            }
+        }
+        both.same().await;
+    }
+    let facts = both
+        .ceg
+        .open
+        .store
+        .facts(spaces::RECEIPTS, &[], ALL)
+        .unwrap();
+    assert!(facts.is_empty(), "the receipts went with the row");
+}
+
+/// A damaged fact of merged receipts: the store opens, the statement is served as it came and at its first place, and the
+/// same receipts from a peer mend it. The other statement keeps hers.
+#[tokio::test(flavor = "multi_thread")]
+async fn damaged_receipts_leave_the_statement_as_it_came() {
+    for (index_is_kept, erased) in [(true, false), (false, false), (true, true)] {
+        let folder = tempfile::tempdir().expect("folder");
+        let rows: Vec<_> = (0..3)
+            .map(|n| row(1, "chat:general", "S", n, vec![]))
+            .collect();
+        let with = |n: usize, r: u8| with_receipts(&rows[n], &[receipt(r)]).expect("receipt");
+        let ids: Vec<Id> = rows.iter().map(|b| decoded(b).statement_id).collect();
+        {
+            let ceg = CegBackend::open(folder.path()).await.expect("open");
+            for bytes in rows.iter().cloned().chain([with(0, 0xA7), with(1, 0xB8)]) {
+                ceg.put_edition2_statement(&decoded(&bytes))
+                    .await
+                    .expect("put");
+            }
+        }
+        // one byte in the first one's receipt, in the log of facts
+        let mut found = 0;
+        for file in std::fs::read_dir(folder.path()).expect("folder") {
+            let path = file.expect("file").path();
+            if !path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("own-"))
+            {
+                continue;
+            }
+            let mut bytes = std::fs::read(&path).expect("read");
+            let at = bytes.windows(40).position(|w| w == [0xA7; 40]);
+            if let Some(at) = at {
+                bytes[at + 5] ^= 1;
+                std::fs::write(&path, bytes).expect("write");
+                found += 1;
+            }
+        }
+        assert_eq!(found, 1);
+        if !index_is_kept {
+            std::fs::remove_file(folder.path().join("index")).expect("remove");
+        }
+
+        let ceg = CegBackend::open(folder.path())
+            .await
+            .expect("one damaged fact keeps no store shut");
+        let feed = || async {
+            let page = ceg.edition2_statements_since(None, 10).await.expect("feed");
+            page.into_iter()
+                .map(|s| (s.cursor.statement_id, s.bytes))
+                .collect::<Vec<_>>()
+        };
+        let (a, b, c) = (
+            (ids[0], rows[0].clone()),
+            (ids[1], with(1, 0xB8)),
+            (ids[2], rows[2].clone()),
+        );
+        assert_eq!(
+            feed().await,
+            [a.clone(), c.clone(), b.clone()],
+            "index kept: {index_is_kept}"
+        );
+        assert_eq!(
+            ceg.edition2_statement(&ids[0]).await.expect("read"),
+            Some(a.1)
+        );
+        let offered = decoded(&with(0, 0xA7));
+        if erased {
+            // the damaged fact goes with its statement
+            let row = offered.row_id;
+            let done = ceg.statements("erase", move |s| {
+                Ok::<_, super::super::Failed<crate::federation::Error>>(
+                    s.erase(&mut s.lock(), &row)?,
+                )
+            });
+            assert_eq!(done.await.expect("erase"), 1);
+            let facts = ceg.open.store.facts(spaces::RECEIPTS, &[], ALL).unwrap();
+            assert_eq!(facts, [ids[1]]);
+            continue;
+        }
+        assert!(!ceg.put_edition2_statement(&offered).await.expect("again"));
+        assert_eq!(
+            feed().await,
+            [c.clone(), b.clone(), (ids[0], offered.bytes.clone())]
+        );
+        drop(ceg);
+        let ceg = CegBackend::open(folder.path()).await.expect("open");
+        let read = ceg.edition2_statement(&ids[0]).await.expect("read");
+        assert_eq!(read, Some(offered.bytes), "and it stays mended");
     }
 }
 
