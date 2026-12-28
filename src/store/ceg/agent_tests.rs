@@ -3,7 +3,6 @@
 //! What the words of this device's own rows are is made up: nothing here is a real node's.
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::Arc;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::json;
@@ -736,22 +735,13 @@ async fn what_records_lost_stops() {
 /// Two writers at once: of two that expect one version one is refused, whoever is first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn of_two_writers_of_one_version_one_is_refused() {
-    let new = Arc::new(CegBackend::open_in_memory().await.unwrap());
+    let new = CegBackend::open_in_memory().await.unwrap();
     let here = GraphScope::Local;
     for version in 0..60 {
-        let put = |us| {
-            let new = Arc::clone(&new);
-            tokio::spawn(async move {
-                new.upsert_node(node("user/1", here, 1, us, ""), version, false)
-                    .await
-                    .is_ok()
-            })
-        };
-        let all = [put(1), put(2), put(3), put(4)];
-        let mut kept = 0;
-        for one in all {
-            kept += u32::from(one.await.unwrap());
-        }
+        // each does its work on a thread of its own
+        let put = |us| new.upsert_node(node("user/1", here, 1, us, ""), version, false);
+        let (a, b, c, d) = tokio::join!(put(1), put(2), put(3), put(4));
+        let kept = [a, b, c, d].iter().filter(|one| one.is_ok()).count();
         assert_eq!(kept, 1, "at version {version}");
     }
 }

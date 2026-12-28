@@ -321,9 +321,13 @@ no fault in the answer, only work. On the new store it should look first.
 | a store that lost facts | the same | section 7 |
 | four writers at once expect one version | the same | one is taken |
 | today's faults | `tests/ceg_agent_probe.rs` | four on both stores, eight on SQLite alone |
-| the doors | `tests/agent_records.rs`, `tests/agent_records_time.rs` | all 35 passed on the new store once, with a stand-in for the two functions of `sealed` in a throwaway copy. The run on the merged code is still going |
+| the doors | `tests/agent_records.rs`, `tests/agent_records_time.rs` | all 35 pass on the new store, on the merged code with the functions of `sealed` |
 
 **47 mistakes were planted in the new code, one at a time, and each was caught.** The first run missed two: a damaged note, and a damaged edge, that go and leave the keys they are found by. No read shows
 that, so the test counts the keys now. The random run found no mistake in the code; the one difference it showed was a mistake of the test.
+
+**The whole suite, once, on the new store** (92e7e72, the features of section 3, without `key_walk_needed`): 3,040 tests, 3,009 passed. Of the 1,094 that take an address **1,064 pass**. Of the 30 that do not, two ask for a
+function that is not written (`insert_trace_events_batch`, `record_entry`), and none asks for one of this group. One test that takes no address failed, `host_seams_gate`: it reads test files under `src` too. My line there is gone; two
+lines in `rows_tests.rs` are left.
 
 **Not tested:** a power cut on these functions; what the doors leave when they stop between two calls, but for the view; a master of the hardware kind; how long a sync takes with many records.
