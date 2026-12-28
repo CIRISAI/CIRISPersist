@@ -94,6 +94,9 @@ struct OpenStore {
     folder: Option<TemporaryFolder>,
     /// Where the store is, as the system names it.
     path: PathBuf,
+    /// The functions that a test lets fail.
+    #[cfg(feature = "ceg-under-test")]
+    failing: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// Its place in the list of the open ones. The last member, for it goes when all of the above is gone.
     _place: shared::Place,
 }
@@ -155,6 +158,8 @@ impl CegBackend {
                 _lock: lock,
                 folder,
                 path: path.canonicalize()?,
+                #[cfg(feature = "ceg-under-test")]
+                failing: std::sync::Mutex::default(),
                 _place: place,
             })
         };
@@ -199,6 +204,8 @@ impl CegBackend {
         E: BackendError + Send + 'static,
         W: FnOnce(&CegStore) -> Result<T, Failed<E>> + Send + 'static,
     {
+        #[cfg(feature = "ceg-under-test")]
+        self.for_tests().may_run(function)?;
         let open = Arc::clone(&self.open);
         crate::host::rt::dispatch_blocking(move || {
             work(&open.store).map_err(|failed| failed.said(function))
@@ -214,6 +221,8 @@ impl CegBackend {
         E: BackendError + Send + 'static,
         W: FnOnce(held::Statements) -> Result<T, Failed<E>> + Send + 'static,
     {
+        #[cfg(feature = "ceg-under-test")]
+        self.for_tests().may_run(function)?;
         let open = Arc::clone(&self.open);
         crate::host::rt::dispatch_blocking(move || {
             let statements = held::Statements {

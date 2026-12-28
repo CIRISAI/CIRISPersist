@@ -287,6 +287,73 @@ impl ForTests<'_> {
         Ok(voices.len())
     }
 
+    /// From now on this function of the backend fails before it has done anything, until [`ForTests::works_again`]. It is
+    /// the name with which the function asks for the store, which is its own name.
+    pub fn fails(&self, function: &str) {
+        self.failing().insert(function.to_owned());
+    }
+
+    /// Nothing fails any more by [`ForTests::fails`].
+    pub fn works_again(&self) {
+        self.failing().clear();
+    }
+
+    fn failing(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        let failing = &self.0.open.failing;
+        failing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn may_run<E: super::BackendError>(&self, function: &str) -> Result<(), E> {
+        if self.failing().contains(function) {
+            return Err(E::backend(format!("ceg: {function}: a test lets it fail")));
+        }
+        Ok(())
+    }
+
+    /// Where `text` is held: the names of the spaces that have a fact with it in the key or the value, and
+    /// `statements` or `pieces`.
+    ///
+    /// # Errors
+    /// The store's; a fact cannot be read.
+    pub async fn places_with(&self, text: &str) -> Result<BTreeSet<&'static str>, Error> {
+        let text = text.as_bytes().to_vec();
+        self.0
+            .store("for_tests", move |store| {
+                let has = |bytes: &[u8]| bytes.windows(text.len()).any(|w| w == text);
+                let mut places = BTreeSet::new();
+                for (name, space) in spaces::ALL {
+                    for key in store.facts(*space, &[], usize::MAX)? {
+                        let value = store.fact(*space, &key)?.unwrap_or_default();
+                        if has(&key) || has(&value) {
+                            places.insert(*name);
+                        }
+                    }
+                }
+                for held in store.feed(0, usize::MAX)? {
+                    if let Some(Text::Whole(bytes)) =
+                        store.statement(&held.statement)?.map(|v| v.text)
+                    {
+                        if has(&bytes) {
+                            places.insert("statements");
+                        }
+                    }
+                }
+                for sha in store.pieces(&[0; 32], usize::MAX)? {
+                    let len = store.piece_len(&sha)?.unwrap_or(0);
+                    if store
+                        .read_piece(&sha, 0, len as usize)?
+                        .is_some_and(|b| has(&b))
+                    {
+                        places.insert("pieces");
+                    }
+                }
+                Ok(places)
+            })
+            .await
+    }
+
     /// Whether the backend is sure that a fact it does not find is not there (`lost.rs`).
     pub fn absence_is_sure(&self) -> bool {
         self.0.absence().sure()
