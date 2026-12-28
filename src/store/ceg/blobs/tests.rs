@@ -744,11 +744,14 @@ async fn a_note_beside_a_row() {
 async fn a_piece_that_is_owed() {
     let ceg = CegBackend::open_in_memory().await.unwrap();
     let id = put_piece(&ceg, MARK).await;
-    ceg.bytes.owe_for_tests(id);
+    put_fact(&ceg, spaces::BLOB_GOING, id.to_vec(), vec![]).await;
     ceg.store_planned_blob(plain(b"something else"))
         .await
         .unwrap();
     assert!(!below(&ceg, move |s| s.has_piece(&id)).await);
+    assert!(below(&ceg, |s| under(s, spaces::BLOB_GOING, &[]))
+        .await
+        .is_empty());
 }
 
 /// Two blobs, and then one byte of the first one's row is changed in the store's file: of its key or of its value.
