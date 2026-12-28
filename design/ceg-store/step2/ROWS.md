@@ -538,8 +538,11 @@ lists are there and always empty (section 6); and the cell "no way" for the rece
   that section 3 speaks of is not built; it waits for a figure that asks for it.
 - A store that never held a statement answers "cannot say" at its first change, as SQLite does (tested). After an open
   with statements in it the backend can say what changed since the open.
-- `put_edition2_genesis` says "not yet" by the name `erase_voice` if voices are to be dropped, and by
-  `put_edition2_genesis_projections` if one of the three lists that nothing fills is filled.
+- `put_edition2_genesis` erases the voices to drop first, one commit for each, then puts the rows and the objects in one
+  commit. SQLite does all in one transaction and puts the rows before it drops, so the changed rows are the same with
+  another order among them. A power cut or an error can leave some voices erased and nothing put; the same offer
+  again does the rest. Only a voice of a genesis bundle is ever dropped, as in SQLite.
+- It says "not yet" by the name `put_edition2_genesis_projections` if one of the three lists that nothing fills is filled.
 
 **If the log of facts is lost, is the absence of a fact dangerous?**
 

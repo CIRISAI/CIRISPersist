@@ -213,17 +213,17 @@ fn a_damaged_voice_after_a_lost_erasure() {
                 continue; // it was flushed before the segment was tidied, so its places are the old ones
             }
             let mut index = index;
-            // it had no erasure of a voice that came later: the model remembers rows, so it is asked anew
+            // it had no erasure of a voice that came later: so it is asked anew
             let had = std::mem::take(&mut index.erased);
             let (log, _) =
                 ceg_store::log::Log::open(std::sync::Arc::new(Mem::from(image.clone())), SETTINGS, index.covers)
                     .unwrap();
             let (mut seen_newer, mut wrong) = (index.rows.contains_key(&11), false);
-            let mut older = had.contains(&[1; 32]);
+            let mut older = had.contains(&1);
             log.walk(index.covers, &TestRule, &mut |c| {
-                older |= !seen_newer && c.erased.contains(&[1; 32]);
+                older |= !seen_newer && (c.erased.contains(&[1; 32]) || c.erased_voices.contains(&1));
                 seen_newer |= c.entries.iter().any(|e| e.number == 11);
-                wrong |= seen_newer && c.erased.contains(&[1; 32]);
+                wrong |= seen_newer && c.erased.contains(&[1; 32]) || c.erased_voices.contains(&11);
                 Ok(())
             })
             .unwrap();
@@ -452,4 +452,32 @@ fn no_number_is_given_twice() {
             assert!(number > last, "zeros {zeros}, index {kept}: {number}");
         }
     }
+}
+
+/// Both logs cannot be read any more and are begun anew, with the salt that the old ones had. What is in the old files
+/// stays what cannot be read, and the numbers of its rows are in nobody's way.
+#[test]
+fn begun_anew_with_the_same_salt() {
+    let files = Mem::default();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    (1..5).for_each(|i| put(&mut s, i, i));
+    let c = s.0.change(&[Change { space: 1, key: b"a", value: Some(b"b") }], &|_, _| Ok(None)).unwrap();
+    s.1.add(&c);
+    drop(s);
+    let mut image = files.image();
+    for name in ["log-00000001", "own-00000001"] {
+        image.get_mut(name).unwrap()[..1024].fill(0);
+    }
+    let files = Mem::from(image);
+    assert!(open(&files, SETTINGS, Model::default()).is_err());
+    let word = Settings { begin_lost_anew: true, ..SETTINGS };
+    let mut s = open(&files, word, Model::default()).unwrap().0;
+    assert!(s.1.rows.is_empty() && s.1.facts.is_empty());
+    let left: Vec<_> = files.image().into_keys().collect();
+    assert_eq!(left, ["log-00000002", "log-first", "newest-log", "newest-own", "own-00000002", "own-first"]);
+    (11..14).for_each(|i| put(&mut s, i, i));
+    drop(s);
+    let (s, _) = open(&files, word, Model::default()).unwrap();
+    assert_eq!(s.1.rows.values().map(|e| e.statement[0]).collect::<Vec<_>>(), [11, 12, 13]);
+    assert!(s.1.facts.is_empty());
 }

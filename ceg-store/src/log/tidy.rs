@@ -9,7 +9,7 @@ use super::{
 use crate::{
     files::{Durability, File, Files},
     index::{Commit, Fact},
-    types::{At, Id, Number, Position},
+    types::{At, Number, Position},
     Error, Result,
 };
 use std::{
@@ -261,7 +261,7 @@ fn part<F: Files>(chain: &Shared<F>, segment: u32, at: &mut Cursor, most: usize)
         at.from = h.at.offset + h.at.len;
         let was = b.len();
         match (&h.what, body) {
-            (_, Body::Damaged) | (_, Body::Erased(None)) => return Err(damaged(h.at.offset)),
+            (What::Other(_), _) | (_, Body::Damaged) | (_, Body::Erased(None)) => return Err(damaged(h.at.offset)),
             (What::Statement { number, .. }, body) => {
                 let to = match body {
                     Body::Erased(Some(kept)) => record::encode_erased(b, seal, at.to, &h.what, &kept),
@@ -272,7 +272,7 @@ fn part<F: Files>(chain: &Shared<F>, segment: u32, at: &mut Cursor, most: usize)
                 part.moved.push(Moved { number: *number, from: h.at.offset, head: h.head_len, to });
                 at.records += 1;
             }
-            (What::Erase { .. }, _) => {
+            (What::Erase { .. } | What::EraseVoice { .. }, _) => {
                 // the index needs to know of it; what it overwrote is long done
                 record::encode(b, seal, at.to, &h.what, &record::encode_targets(&[]), 0);
                 at.records += 1;
@@ -504,9 +504,12 @@ impl<F: Files> Log<F> {
     fn erase_in_the_new(&self, segment: u32, generation: u32, last_commit: &[(Head, Body)]) -> Result<()> {
         let mut kept: Vec<(Number, Vec<u8>)> = vec![];
         for (h, body) in last_commit {
-            let (What::Erase { row }, Body::Whole(b)) = (&h.what, body) else { continue };
+            let Body::Whole(b) = body else { continue };
+            if !h.what.is_erasure() {
+                continue;
+            }
             for t in record::decode_targets(b).unwrap_or_default().into_iter().filter(|t| t.at.segment == segment) {
-                let is = |w: &What| matches!(w, What::Statement { row: r, .. } if r == row);
+                let is = |w: &What| h.what.erases(w);
                 if let Found::It(Head { what: What::Statement { number, .. }, .. }) = self.statements.look(t.at, &is)? {
                     kept.push((number, t.kept));
                 }
@@ -529,7 +532,7 @@ impl<F: Files> Log<F> {
 
     /// A segment has a file from before `from` again: overwrite in it what was erased since.
     fn erase_again(&self, segment: u32, from: Position) -> Result<()> {
-        let mut rows = HashSet::new();
+        let (mut rows, mut voices) = (HashSet::new(), HashSet::new());
         for n in from.segment..=self.statements.last {
             let s = match self.statements.segment(n) {
                 Err(Error::Damaged { .. }) => continue,
@@ -537,8 +540,10 @@ impl<F: Files> Log<F> {
             };
             let mut scan = self.statements.scan(&s, if n == from.segment { from.offset } else { HEADER })?;
             while let Some(item) = scan.next()? {
-                if let Item::Record(Head { what: What::Erase { row }, .. }, _) = item {
-                    rows.insert(row);
+                match item {
+                    Item::Record(Head { what: What::Erase { row }, .. }, _) => _ = rows.insert(row),
+                    Item::Record(Head { what: What::EraseVoice { number, .. }, .. }, _) => _ = voices.insert(number),
+                    _ => {}
                 }
             }
         }
@@ -546,10 +551,11 @@ impl<F: Files> Log<F> {
         let mut scan = self.statements.scan(&s, HEADER)?;
         while let Some(item) = scan.next()? {
             let Item::Record(h, body) = item else { continue };
-            if let (What::Statement { row, .. }, false) = (&h.what, matches!(body, Body::Erased(_))) {
-                if rows.contains(row) {
+            if let (What::Statement { row, number, .. }, false) = (&h.what, matches!(body, Body::Erased(_))) {
+                if rows.contains(row) || voices.contains(number) {
                     // what the rule read from it is not known here
-                    self.wipe_statements(row, &[Target { at: h.at, kept: vec![] }])?;
+                    let by = What::EraseVoice { number: *number, row: *row };
+                    self.wipe_statements(&by, &[Target { at: h.at, kept: vec![] }])?;
                 }
             }
         }
@@ -575,11 +581,11 @@ impl<F: Files> Log<F> {
         Ok(())
     }
 
-    /// Where what is left of a row may be in a segment that was tidied, if it is not where the index says: the
+    /// Where what is left of what this erases may be in a segment that was tidied, if it is not where the index says: the
     /// index can have the place from before, when the record's head was damaged after that and nobody could say
-    /// where it went. The statements of the row, and whatever has no sound head, for that may be it.
+    /// where it went. The statements of it, and whatever has no sound head, for that may be it.
     /// `None`: it is not there and was not, so the place is wrong.
-    pub(super) fn strayed(&self, segment: u32, row: &Id) -> Result<Option<Vec<At>>> {
+    pub(super) fn strayed(&self, segment: u32, by: &What) -> Result<Option<Vec<At>>> {
         if segment == 0 || segment > self.statements.last {
             return Ok(None);
         }
@@ -594,7 +600,7 @@ impl<F: Files> Log<F> {
         let (mut found, mut gone) = (vec![], false);
         while let Some(item) = scan.next()? {
             match item {
-                Item::Record(h, _) if matches!(&h.what, What::Statement { row: r, .. } if r == row) => found.push(h.at),
+                Item::Record(h, _) if by.erases(&h.what) => found.push(h.at),
                 // overwritten already, and maybe for this row
                 Item::Garbage { zero: true, .. } => gone = true,
                 Item::Garbage { from, to, .. } => {
@@ -737,8 +743,12 @@ impl<F: Files> Log<F> {
         if is_old && is_new {
             let gone = if done { old } else { generation };
             if done {
-                // a process that was killed may have written the new one and not synced it
+                // Its header was written last, once all else was safe. The process that wrote it may have ended before
+                // the header was synced, or that sync failed, and a sync alone does not mend that.
                 if let Some(f) = self.files.open(&name(Kind::Statements, segment, generation), false)? {
+                    if let Some(h) = Header::read(&f)? {
+                        f.write_at(&h.encode(), 0)?;
+                    }
                     f.sync()?;
                 }
             }
@@ -849,6 +859,10 @@ impl<F: Files> Log<F> {
                 Item::Garbage { zero: true, .. } => continue,
                 Item::Garbage { from, .. } => from,
                 Item::Record(h, body) => {
+                    if matches!(h.what, What::Other(_)) {
+                        // whoever wrote it needs it
+                        return Err(Error::Damaged { file: s.name.clone(), at: h.at.offset.into() });
+                    }
                     let What::Put { space, key, .. } = &h.what else { continue };
                     let now = current(*space, key)?;
                     match body {

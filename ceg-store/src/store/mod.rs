@@ -18,7 +18,7 @@
 //! | changes, a flush among them | each other, and reads that are under way: of the index before a commit is applied to it, of any piece's bytes before a piece is removed. A tidying of a segment only for its beginning and its end; a second tidying for the first |
 //! | [`PieceWriter`]'s own `write`, and the sync of its file at the beginning of [`finish_piece`](Store::finish_piece) | nobody: they work on a file of their own |
 //!
-//! **In doubt** is a read of the very thing that is being changed or was just moved: the row being erased (some
+//! **In doubt** is a read of the very thing that is being changed or was just moved: the row being erased, or one of its voices (some
 //! of its voices are overwritten and others not yet), the fact being replaced, the piece being removed, a
 //! statement whose segment was tidied since the index was asked, a fact or a piece whose record
 //! [`tidy_facts`](Store::tidy_facts) is moving. The log's reader says "damaged" there, for it cannot know

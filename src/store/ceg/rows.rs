@@ -14,6 +14,7 @@ use super::rule::{names_in, number_of, occurrence_families, typ_of, Keys, Side};
 use super::{not_yet, spaces, CegBackend};
 use crate::ask::rows::{attached_digest, decode_statement};
 use crate::federation::edition2::door::AdmittedRow;
+use crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP;
 use crate::federation::edition2::index_reads::{
     scan_columns_of, RowHead, RowSelector, ATTACHED_ROLE,
 };
@@ -403,16 +404,17 @@ impl CegBackend {
                 "edition-2 genesis: injected fault before commit".to_owned(),
             ));
         }
-        // They go before the put: the voices are planned only for one that is new, so after a power cut between the
-        // two the same offer again completes it (ROWS.md, section 6).
-        if !write.drop_voices.is_empty() {
-            return not_yet("erase_voice");
-        }
         let write = write.clone();
         self.statements("put_edition2_genesis", move |s| {
+            let mut lock = s.lock();
+            // They go before the put, each in a commit of its own: voices are planned to go only for one that is new,
+            // so after a power cut in between the same offer again does the rest (ROWS.md, section 6).
+            for voice in &write.drop_voices {
+                s.erase_voice_of_object(&mut lock, GENESIS_BUNDLE_TYP, voice)?;
+            }
             let rows = write.rows.iter().map(New::row);
             let objects = write.objects.iter().map(New::object);
-            s.put(&mut s.lock(), &rows.chain(objects).collect::<Vec<_>>())?;
+            s.put(&mut lock, &rows.chain(objects).collect::<Vec<_>>())?;
             Ok(vec![])
         })
         .await

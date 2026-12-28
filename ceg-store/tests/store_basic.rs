@@ -192,6 +192,70 @@ fn a_statement_is_written_once() {
     assert_eq!(texts(s.row(&id(1)).unwrap()).iter().filter(|t| **t == Text::Erased).count(), 3);
 }
 
+/// One voice of a row goes and the others stay, whatever reads it.
+#[test]
+fn one_voice_is_erased() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let text = |n: u8| statement(&[9], &[4], 1, 1, &[n; 100]);
+    s.put(&[put(1, 1, &text(1)), put(2, 1, &text(2)), put(3, 1, &text(3)), put(4, 2, &text(4))]).unwrap();
+    s.set_proofs(&[(1, 1, b"a"), (2, 1, b"b")]).unwrap();
+    let before = files.operations();
+    assert!(!s.erase_voice(&id(9)).unwrap(), "it is not held");
+    assert!(s.erase_voice(&id(102)).unwrap());
+    let after = files.operations();
+    assert!(!s.erase_voice(&id(102)).unwrap(), "it is erased already");
+    assert_eq!(files.operations(), after, "nothing is written for that");
+    assert!(after > before);
+
+    let in_a_file = |n: u8| files.disk().0.values().any(|f| f.windows(16).any(|w| w == [n; 16]));
+    for reopened in [false, true] {
+        let again = reopened.then(|| open(&SimFiles::from_disk(files.disk(), false)).unwrap().0);
+        let s = again.as_ref().unwrap_or(&s);
+        assert_eq!(texts(s.row(&id(1)).unwrap()), [Text::Whole(text(1)), Text::Erased, Text::Whole(text(3))]);
+        assert_eq!(s.statement(&id(102)).unwrap().unwrap().text, Text::Erased);
+        let held = s.held(&id(102)).unwrap().unwrap();
+        assert_eq!((held.number, held.erased), (2, true));
+        assert_eq!(s.statements_from(&[0; 32], 9).unwrap(), [id(101), id(103), id(104)]);
+        // the row is where it was
+        assert_eq!(s.rows_under(&[key(4)], None, 9).unwrap(), [id(1), id(2)]);
+        assert_eq!((s.under(&key(4), 9).unwrap().len(), s.feed(0, 9).unwrap().len()), (4, 4));
+    }
+    assert_eq!((s.proof(1).unwrap(), s.proof(2).unwrap()), (Some((1, b"a".to_vec())), None));
+    assert_eq!([1, 2, 3, 4].map(in_a_file), [true, false, true, true]);
+    // the rest of the row
+    assert_eq!(s.erase(&id(1)).unwrap(), 2);
+    assert_eq!([1, 2, 3, 4].map(in_a_file), [false, false, false, true]);
+    // put again it is a new one, and can be erased again
+    assert_eq!(kept(s.put(&[put(2, 1, &text(2))])), [(5, true)]);
+    assert!(s.erase_voice(&id(102)).unwrap());
+    assert_eq!(texts(s.row(&id(1)).unwrap()), [Text::Erased, Text::Erased, Text::Erased, Text::Erased]);
+}
+
+/// Each voice erased by itself leaves the row as an erasure of the row does, for every read.
+#[test]
+fn a_row_whose_last_voice_is_erased_is_an_erased_row() {
+    let stores = [true, false].map(|as_one| {
+        let files = SimFiles::new();
+        let (s, _) = open(&files).unwrap();
+        let text = |n: u8| statement(&[9], &[4], 1, 1, &[n; 100]);
+        s.put(&[put(1, 1, &text(1)), put(2, 1, &text(2)), put(3, 2, &text(3))]).unwrap();
+        if as_one {
+            assert_eq!(s.erase(&id(1)).unwrap(), 2);
+        } else {
+            assert!(s.erase_voice(&id(101)).unwrap() && s.erase_voice(&id(102)).unwrap());
+            assert_eq!(s.erase(&id(1)).unwrap(), 0, "nothing is left to erase");
+        }
+        let now = (lists(&s).unwrap(), content(&s).unwrap());
+        let again = open(&SimFiles::from_disk(files.disk(), false)).unwrap().0;
+        assert_eq!((lists(&again).unwrap(), content(&again).unwrap()), now);
+        // a voice that comes after it is a new one
+        s.put(&[put(4, 1, &text(4))]).unwrap();
+        (now, texts(s.row(&id(1)).unwrap()), s.rows_under(&[key(4)], None, 9).unwrap())
+    });
+    assert_eq!(stores[0], stores[1]);
+}
+
 /// The place in a list may be an old one: the statement moved, or was erased.
 #[test]
 fn what_a_list_gave_can_be_read_later() {
