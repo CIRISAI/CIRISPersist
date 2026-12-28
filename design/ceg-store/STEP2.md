@@ -269,15 +269,86 @@ these runs, because its one test takes about 20 minutes. It passes on SQLite, an
 | do not pass on SQLite here | 0 |
 
 - The 69 that fail on the mirror: all but one ask the engine for its SQLite backend by name (`sqlite_backend()`, or an entry of
-  the list), and get none. Most of them would take any backend: they call one function of a trait on it, and have a
-  branch for SQLite and one for Postgres. A third branch in those 14 test files would let them run. Some need the connection
-  itself: those in `src/retention/mod.rs`, `mls_state_root_invariants.rs`, `sqlite_conn_model.rs` and
-  `edition_upgrade_invariants.rs`.
+  the list), and get none. They are sorted below.
 - The last one is `i1858`: `open_encrypted_kv` refuses the engine's own database file. On this backend it refuses
   nothing. The same rule for a folder would be "no file inside the store's folder". Nobody has written that yet.
 - The tests of `tests/piece_doors.rs`, the doors for Edge, came with a later merge. They were run by themselves on SQLite,
   on the mirror and on the backend as it is, and are in the tables. 18 of the 20 fail on the mirror: they count rows in
   SQLite's own tables, to see that nothing is left. On this backend that question needs an answer of its own.
+
+### The tests that reach into SQLite, in three kinds
+
+All of this is read, and no test was changed. There are **80** such tests, and not only the 69 that fail on the mirror. **11 more pass
+there because the mirror still has an SQLite file**: they open that file themselves. On the real backend there is none, so
+they will fail. So of the 961 tests that take an address **881 can pass on the new store as they are written.**
+
+| kind | tests |
+|---|---|
+| (i) it tests SQLite itself, and has no meaning on the new store | 10 |
+| (ii) it tests what Persist does, and asks for the SQLite backend by habit | 36 |
+| (iii) it needs a twin written for the new store | 34 |
+
+**(i) SQLite itself**
+
+| test | what it tests |
+|---|---|
+| `src`: `store::edition_upgrade_invariants::sqlite::i1954b_the_engine_open_deletes_an_edition_one_store` | the open deletes an SQLite store of edition 1 |
+| `src`: `store::sqlite_conn_model::host_profile_tests::i1817_the_engine_open_honours_single_process_end_to_end` | readers, locking mode, WAL, mmap |
+| `src`: `store::sqlite_upgrade_invariants::a_full_older_store_opens_in_pieces_and_after_a_kill` | migrations in pieces |
+| `src`: `retention::tests::storage_summary_counts_a_foreign_table_with_no_instant_1156_sqlite` | tables of the database |
+| `src`: `retention::tests::storage_summary_names_every_table_with_real_bytes_767` | tables of the database, `dbstat` |
+| `tests/grant_row_upgrade.rs`: `v310_applies_over_held_slots_sqlite` | migration V310 |
+| `tests/scan_columns_backfill.rs`: `rows_held_before_the_columns_are_read_at_the_open` | the columns of migration V309, filled at an open |
+| `tests/occurrence_plan.rs`: `the_owner_read_uses_the_author_index_on_sqlite` | which SQL index a query uses |
+| `tests/person_reads.rs`: `the_page_read_uses_both_key_indexes_on_sqlite` | which SQL index a query uses |
+| `tests/relay_candidates.rs`: `the_page_read_is_an_index_search_on_sqlite` | which SQL index a query uses |
+
+**(ii) By habit.** Each calls a function of a trait, or one that takes any backend, and only gets the backend by the name
+`sqlite_backend()`. A match on the engine's backend with a third arm is enough.
+
+| where | tests |
+|---|---|
+| `tests/ask_moderation.rs` | 2: `sqlite_a_removed_report_cuts_the_small_file_it_names`, `sqlite_an_undefended_report_writes_the_tombstone` |
+| `tests/content_grant_unprojected.rs` | 1: `an_unprojected_content_grant_is_counted_once` |
+| `tests/directory_reader_node.rs` | 1: `sqlite_engine_reads_a_node_key_over_several_bundles` |
+| `tests/erasure_room_key.rs` | 2: `a_missing_row_about_the_voice_holds_the_delete::sqlite`, `a_voice_that_left_deletes_nothing::sqlite` |
+| `tests/erasure_stalled.rs` | 4: `a_notice_by_a_key_with_no_standing_deletes_nothing_on_sqlite`, `a_second_devices_notice_is_the_holders_on_sqlite`, `a_stalled_row_about_the_signers_key_holds_the_delete_on_sqlite`, `a_stalled_row_about_the_voice_of_the_signers_room_key_refuses_the_delete_on_sqlite` |
+| `tests/grant_sealer.rs` | 4: `a_slots_provenance::sqlite`, `content_at_self_by_a_stranger::sqlite`, `content_in_a_family::sqlite`, `content_owner_is_the_blobs_writer::sqlite` |
+| `tests/grant_standing.rs` | 1: `sqlite_a_later_bundle_that_drops_the_grants_signers` |
+| `tests/late_list.rs` | 1: `a_late_list_row_lets_held_rows_conclude` |
+| `tests/late_proof.rs` | 1: `a_grant_projects_when_the_record_lands::sqlite` |
+| `src: ask::content_grants_invariants` | 6: `cascade_sqlite_a_device_whose_add_completes_later_reads_what_was_shared_first`, `cascade_sqlite_a_family_note_reaches_a_newly_seated_member`, `cascade_sqlite_a_removal_that_never_took_effect_makes_no_key_returned`, `cascade_sqlite_a_returned_device_is_not_given_earlier_content_by_itself`, `cascade_sqlite_a_row_with_text_and_note_carries_both_disclosures`, `cascade_sqlite_a_self_note_reaches_the_second_device` |
+| `src: ask::disclosures_invariants` | 4: `i2610_sqlite_a_chat_messages_words_are_minted_blind_and_travel_to_members`, `i2610_sqlite_a_self_rows_disclosure_is_sealed_at_rest`, `i2610_sqlite_a_withdrawal_drops_what_its_familys_descent_names`, `sqlite_the_withdrawal_sweep_cuts_a_held_withdrawal` |
+| `src: engine::tree_cache_listing_tests` | 1: `a_blob_kept_again_stays_listed_sqlite` |
+| `src: retention::tests` | 2: `archive_audit_range_rejects_multi_tenant_sqlite`, `backfill_moves_admission_but_not_the_producer_timestamp_606` |
+| `tests/own_copy.rs` | 1: `the_rule_is_safe_on_sqlite` |
+| `tests/produce_drafts.rs` | 2: `a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them`, `parked_file_bytes_are_kept_when_their_row_lands` |
+| `tests/steward_purge_v62.rs` | 3: `steward_purge_counted_on_sqlite`, `steward_purge_unreadable_reversal_on_sqlite`, `steward_purge_waits_on_sqlite` |
+
+**(iii) A twin**
+
+| test | why |
+|---|---|
+| `src`: `federation::mls_state_root_invariants::i1858::i1858_encrypted_kv_is_its_own_file_with_the_callers_root_sqlite` | the engine's own database file is refused as a key store. The twin: no file inside the store's folder |
+| `src`: `federation::mls_state_root_invariants::i187_sqlite_a_v49_store_under_a_software_row_opens_as_legacy_hardware` | writes the row of the content master with SQL |
+| `src`: `federation::mls_state_root_invariants::i187_sqlite_hardware_row_without_a_seed_refuses` | the same |
+| `src`: `federation::mls_state_root_invariants::i187_sqlite_no_row_initialises_it_and_reports_its_kind` | reads that row with SQL, since the trait makes one when it is asked |
+| `src`: `federation::mls_state_root_invariants::i187_sqlite_software_row_opens_as_software` | writes the row with SQL |
+| `src`: `retention::tests::archive_audit_range_preserves_chain_sqlite` | reads the audit log with SQL |
+| `src`: `retention::tests::delete_traces_older_than_caps_rows_sqlite` | writes 20 traces with SQL |
+| `src`: `retention::tests::observation_prunes_are_bounded_and_age_ordered_767` | writes peers with SQL |
+| `src`: `retention::tests::transport_prune_spares_assertions_and_takes_stale_observations_776` | writes destinations with SQL |
+| `tests/erasure_floor_v62.rs`: `a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk` | asks whether the WAL still has to be cut. Its search through the files goes into folders, so that half can stay |
+| `tests/takedown_v62.rs`: `takedown_on_sqlite` | searches the files whose names begin with `node-..db`, and **not the folder `node-..db.ceg`: it would find nothing there and pass** |
+| `tests/root_edge_gate.rs`: `sqlite_an_edge_off_the_anchors_line_concludes_nothing_unless_carried` | runs a migration's `INSERT` for edges held before it |
+| `tests/scan_advance.rs`: `an_advanced_scan_is_the_whole_read` | deletes a row with SQL |
+| `tests/scan_index_review.rs`: `the_reviewed_reads` | writes a cycle of names, deletes a row and damages one, with SQL |
+| `tests/silence.rs`: `a_damaged_row_does_not_keep_a_healthy_device_silent` | damages a held statement with SQL |
+| `tests/first_start_cost.rs`: `proofs_run_again_once_after_the_rules_moved` | writes other rules beside the kept proofs with SQL |
+| `tests/piece_doors.rs`: 18 of its 20 tests | they count the rows in five tables of SQLite, to see that nothing is left. Their search through the files goes into the folder of the store and finds a text that is there, so that half can stay |
+
+Most twins need the same three things: a way for a test to put a fact below every door, to damage a held statement, and to
+count what a store holds. One module for tests beside the backend could give all three.
 
 ### How far a count by tests goes
 
@@ -484,6 +555,26 @@ part whose functions keep and read only what is their own can run its tests on a
 
 The functions that nothing reaches should stay "not yet" until a caller shows itself. The error names the function, so
 a caller cannot miss it. Many of them are among the 177 that step 5 takes out.
+
+## The rule for a part, to hand over word for word
+
+1. Your files are the ones of your group in `src/store/ceg/` (table above) and new files beside them. You may read all else.
+2. Never touch `src/ask`, `src/ffi`, `ceg-store/`, `scripts/`, `.github/` or `src/store/ceg/traits.rs`. A test file is not
+   yours to change either.
+3. Replace the body `not_yet("...")` and leave the name and the arguments as they are. Reach the store only by
+   `self.store("<name>", move |store| ...)`. When no `not_yet` is left in the file, take its first `allow` line away.
+4. Give SQLite's answer, also where it looks wrong, and write the case down. No rule about who may do what goes in here.
+5. Facts that are worked out from statements are written after them, all others before. The first line of a read is that
+   what is erased is left out.
+6. You need a space for a new kind of fact: ask the lead for a line in `spaces.rs`, with its name and one sentence. You need
+   a statement found by one key more: ask the lead for it in `rule.rs`. Do not add either yourself.
+7. Build with `CARGO_PROFILE_DEV_DEBUG=0` and one `target/`. While you write: `cargo check --features "sqlite ceg"`.
+8. Your tests: `CIRIS_CEG_NOT_YET=/tmp/notes cargo nextest run --no-fail-fast --features "sqlite test-anchor ceg
+   ceg-under-test" --test <file> ...`. In `step2/tests/asks.tsv` you find the tests that ask for functions of your group.
+9. In the notes each line is: function, process, test, thread, program. `@address` is no function: a store was opened. So
+   `grep -v '^@' /tmp/notes | cut -f1 | sort | uniq -c | sort -rn` says what still stands in the way, and whose it is.
+10. Before you report: `shell.py check` says "0 new, 0 twice"; clippy with `-D warnings`; the whole suite once with
+    `-E 'not binary(key_walk_needed)'`, and no fewer tests pass than before. Break your code once for each test you add.
 
 ## The commands
 
