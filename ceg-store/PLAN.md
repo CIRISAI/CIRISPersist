@@ -784,6 +784,28 @@ None of it has run on macOS, and on Windows only what was in 1531e6d1.
 Still to come before part E's full proof runs: B9 (the record of one erased voice) with its door and the
 tool's record, B10, B11, B12, B13, the doors on C5's reads, and the check that takes a rule.
 
+**Box 6 was counted too small, found by part D (2026-12-28).** `tests/proof_size/with.rs` is meant to
+call every function of the store, and it did not call C5's reads, so the linker left them out. The
+898,160 and 898,216 above are therefore too small; the second went to the owner in a report and is
+corrected in the next one. With the new doors called: **911,224 bytes** (the lead's measurement on the
+commit that has part D's doors), so 137,352 are left under 1,048,576 and 88,776 under 1,000,000, for B9,
+B10, B13 and `erase_voice`. **A rule for every part from now on:** a door that is not called in that
+file does not exist for box 6, and whoever adds a door adds its call there in the same commit.
+
+**The store's doors on C5's reads are merged (D4, points 5 to 8):** `rows_under(keys, after, limit)`,
+`statements_from(from, limit)`, `newest()`, `proofs(rules, after, limit)`, `set_proofs`. All the reads
+ask the index alone. `set_proofs` keeps all of one call or none (a power cut after each of its
+operations, 24 disks each), and asks for some hundreds at once, not all. `rows_under` and
+`statements_from` differ between a kept index and one made again while a statement is damaged, like the
+lists by key (read, not tested for these two). Who uses `newest` and reads the text next makes two
+calls; between them the row can be erased, and the text is then `Erased`, never missing. Checked by the
+lead with the tool's work for format 3 and part E's tests: **268 passed, 0 failed, 19 ignored**; the
+planted mistakes found; clippy in three feature sets, the macOS target, fmt and docs clean.
+
+**The fork may use side branches** (the owner's answer, 2026-12-28): test runs may be pushed to branches
+named `ci/...` of emooreatx/CIRISPersist, one branch for each commit, never a second push to a branch
+whose jobs have a runner. Still no pull request, no tag, no manual run, nothing in CIRISAI.
+
 ### A lock that nobody holds, for a moment (found by part C, repaired by part A, 2026-12-28)
 
 `proof_system::the_workload_in_a_folder_of_the_system` failed once with `Locked` at an open right after a
