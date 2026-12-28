@@ -95,14 +95,14 @@ impl HeldState {
             token: random()?,
             seq: 0,
         };
+        // its whole length at once: it is short, and else it grows by leaps while the store is used
+        let mut changes = VecDeque::with_capacity(CHANGES + 1);
+        // So that "since the open" can be answered: this entry is of no change, and its row is never given. A store that
+        // never held a statement has none, as SQLite's list, which begins with the first change.
+        changes.extend(newest.map(|_| (now, RowId([0; 32]))));
         Ok(Self {
             last: Mutex::new(Last(last)),
-            moves: Mutex::new(Moves {
-                now,
-                // So that "since the open" can be answered: this entry is of no change, and its row is never given. A
-                // store that never held a statement has none, as SQLite's list, which begins with the first change.
-                changes: newest.map(|_| (now, RowId([0; 32]))).into_iter().collect(),
-            }),
+            moves: Mutex::new(Moves { now, changes }),
             merged: RwLock::new(merged),
             told: Mutex::default(),
             subjects: Mutex::default(),
