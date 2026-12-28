@@ -39,5 +39,8 @@ jobs:
           workspaces: ceg-store
       - name: test
         run: cargo test
+      # the six deliberate mistakes: each must be found, and a plain `cargo test` does not build them
+      - name: the six mistakes
+        run: cargo test --features mistakes --test store_mistakes
       - name: clippy
         run: cargo clippy --all-targets -- -D warnings

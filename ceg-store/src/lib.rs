@@ -24,6 +24,7 @@ pub mod index;
 pub mod lock;
 pub mod log;
 pub mod sim;
+pub mod store;
 pub mod types;
 
 pub use error::{Error, Result};
