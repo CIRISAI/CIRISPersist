@@ -110,11 +110,12 @@ fn apply(image: &mut Vec<u8>, op: &Op) {
     }
 }
 
-/// A torn write: its first part, or any of its sectors.
+/// A torn write: its first part, any of its sectors, or all but one: what only a checksum of all of it sees.
 fn tear(image: &mut Vec<u8>, op: &Op, rng: &mut Rng) {
     let Op::Write { at: from, bytes, .. } = op else { return apply(image, op) };
     let to = from + bytes.len();
-    let stops = (rng.below(2) == 0).then(|| from + rng.below(bytes.len() as u64) as usize / 512 * 512);
+    let somewhere = from + rng.below(bytes.len() as u64) as usize / 512 * 512;
+    let how = rng.below(4);
     // the file may be as long as if all of it had come
     if image.len() < to && rng.below(4) > 0 {
         image.resize(to, 0);
@@ -122,7 +123,12 @@ fn tear(image: &mut Vec<u8>, op: &Op, rng: &mut Rng) {
     let mut p = *from;
     while p < to {
         let q = ((p / 512 + 1) * 512).min(to);
-        if stops.map_or_else(|| rng.below(2) == 0, |s| q <= s) {
+        let arrives = match how {
+            0 | 1 => q <= somewhere,
+            2 => rng.below(2) == 0,
+            _ => !(p..q).contains(&somewhere),
+        };
+        if arrives {
             put(image, p, &bytes[p - from..q - from]);
         }
         p = q;

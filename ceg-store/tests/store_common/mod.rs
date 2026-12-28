@@ -5,6 +5,7 @@
 //! `2 * KINDS.len()` steps have done each once. What it does depends on the seed alone.
 #![allow(dead_code)]
 use ceg_store::{
+    files::Files,
     log::{self, Change as Fact},
     sim::{
         harness::{Change, Found, Ledger, Seen, Subject},
@@ -19,7 +20,9 @@ use std::{collections::BTreeMap, fmt::Write, sync::Arc};
 #[cfg(not(feature = "redb"))]
 pub type Engine = ceg_store::index::MemoryIndex;
 #[cfg(feature = "redb")]
-pub type Engine = ceg_store::index::RedbIndex<SimFiles>;
+pub type EngineOn<F> = ceg_store::index::RedbIndex<F>;
+#[cfg(feature = "redb")]
+pub type Engine = EngineOn<SimFiles>;
 
 #[cfg(not(feature = "redb"))]
 fn engine(_: &SimFiles) -> Result<Engine> {
@@ -31,6 +34,52 @@ fn engine(files: &SimFiles) -> Result<Engine> {
 }
 
 pub type Sim<I = Engine> = Store<SimFiles, I, ByBytes>;
+
+/// Where a store can be: the simulated disk, or a folder of this system.
+pub trait Place {
+    type Files: Files;
+    type Index: ceg_store::index::Index;
+    fn open_store(&self, version: u64, settings: Settings) -> Result<(On<Self>, Opening)>;
+    /// The store is not open.
+    fn delete_index(&self) -> Result<()>;
+    /// Operations so far, where somebody counts them.
+    fn operations(&self) -> u64;
+}
+pub type On<P> = Store<<P as Place>::Files, <P as Place>::Index, ByBytes>;
+
+impl Place for SimFiles {
+    type Files = SimFiles;
+    type Index = Engine;
+    fn open_store(&self, version: u64, settings: Settings) -> Result<(Sim, Opening)> {
+        open_as(self, version, settings)
+    }
+    fn delete_index(&self) -> Result<()> {
+        self.delete("index")
+    }
+    fn operations(&self) -> u64 {
+        SimFiles::operations(self)
+    }
+}
+
+/// A folder of this system, opened as a caller opens it, with its lock.
+#[cfg(all(feature = "redb", any(unix, windows)))]
+#[derive(Clone)]
+pub struct Folder(pub std::path::PathBuf);
+
+#[cfg(all(feature = "redb", any(unix, windows)))]
+impl Place for Folder {
+    type Files = ceg_store::files::SystemFiles;
+    type Index = EngineOn<Self::Files>;
+    fn open_store(&self, version: u64, settings: Settings) -> Result<(On<Self>, Opening)> {
+        Store::open_folder(&self.0, ByBytes(version), settings)
+    }
+    fn delete_index(&self) -> Result<()> {
+        Ok(std::fs::remove_file(self.0.join("index"))?)
+    }
+    fn operations(&self) -> u64 {
+        0
+    }
+}
 
 /// Rows, and what they may name.
 pub const IDS: u64 = 16;
@@ -127,7 +176,7 @@ pub fn piece_name(hash: &Id) -> Vec<u8> {
 }
 
 /// Everything the store has, by name. What it reports damaged is left out: it is missing.
-pub fn content<I: ceg_store::index::Index>(store: &Sim<I>) -> Result<Names> {
+pub fn content<F: Files, I: ceg_store::index::Index>(store: &Store<F, I, ByBytes>) -> Result<Names> {
     let mut names = Names::new();
     for held in store.feed(0, usize::MAX)? {
         match store.read(&held)?.text {
@@ -157,7 +206,7 @@ pub fn content<I: ceg_store::index::Index>(store: &Sim<I>) -> Result<Names> {
 }
 
 /// Everything the index says, in every way it can be asked.
-pub fn lists<I: ceg_store::index::Index>(store: &Sim<I>) -> Result<String> {
+pub fn lists<F: Files, I: ceg_store::index::Index>(store: &Store<F, I, ByBytes>) -> Result<String> {
     let mut s = String::new();
     for held in store.feed(0, usize::MAX)? {
         _ = writeln!(s, "{held:?} {:?}", store.held(&held.statement)?.map(|h| h.number));
@@ -253,32 +302,47 @@ impl Truth {
 }
 
 /// The store at work: one step after another.
-pub struct Run<'a> {
-    pub files: SimFiles,
+pub struct Run<'a, P: Place = SimFiles> {
+    pub files: P,
     pub settings: Settings,
     /// `None` only while it is opened again.
-    store: Option<Sim>,
+    store: Option<On<P>>,
     pub truth: Truth,
+    /// Called with what the store must have after each commit that was confirmed.
+    pub confirmed: Option<Box<dyn FnMut(&Truth) + 'a>>,
     ledger: Option<&'a Ledger>,
     rng: Rng,
+    pub long: bool,
     steps: usize,
-    /// How often each kind did something, and segments that were tidied and began.
+    /// How often each kind did something, and segments that were tidied and began. The ledger is told of the same
+    /// names as parts of the work.
     pub did: BTreeMap<String, usize>,
 }
 
-impl<'a> Run<'a> {
-    pub fn new(files: &SimFiles, seed: u64, settings: Settings, ledger: Option<&'a Ledger>) -> Result<Self> {
-        let store = Some(open_as(files, 1, settings)?.0);
+impl<'a, P: Place + Clone> Run<'a, P> {
+    pub fn new(files: &P, seed: u64, settings: Settings, ledger: Option<&'a Ledger>) -> Result<Self> {
+        let store = Some(files.open_store(1, settings)?.0);
         let (truth, did) = Default::default();
-        Ok(Run { files: files.clone(), settings, store, truth, ledger, rng: Rng(seed), steps: 0, did })
+        Ok(Run {
+            files: files.clone(),
+            settings,
+            store,
+            truth,
+            confirmed: None,
+            ledger,
+            rng: Rng(seed),
+            long: false,
+            steps: 0,
+            did,
+        })
     }
 
-    pub fn store(&self) -> &Sim {
+    pub fn store(&self) -> &On<P> {
         self.store.as_ref().unwrap()
     }
 
     /// Tell the ledger, do it, tell the ledger, and keep account.
-    fn commit<T>(&mut self, changes: Vec<Change>, now: Truth, f: impl FnOnce(&Sim) -> Result<T>) -> Result<T> {
+    fn commit<T>(&mut self, changes: Vec<Change>, now: Truth, f: impl FnOnce(&On<P>) -> Result<T>) -> Result<T> {
         if let Some(l) = self.ledger {
             l.begin(changes);
         }
@@ -287,10 +351,17 @@ impl<'a> Run<'a> {
             l.confirm();
         }
         self.truth = now;
+        if let Some(f) = &mut self.confirmed {
+            f(&self.truth);
+        }
         Ok(done)
     }
 
-    fn did(&mut self, what: &str) {
+    /// The operations since `from` did this.
+    fn did(&mut self, what: &str, from: u64) {
+        if let Some(l) = self.ledger {
+            l.part(what, from..self.files.operations());
+        }
         *self.did.entry(what.to_owned()).or_default() += 1;
     }
 
@@ -299,29 +370,38 @@ impl<'a> Run<'a> {
         let mut puts = vec![];
         for _ in 0..how_many {
             let statement = id(1 << 32 | now.voices.len() as u64);
-            let (row, bytes) = (id(self.rng.below(IDS)), random_statement(&mut self.rng));
+            let (row, mut bytes) = (id(self.rng.below(IDS)), random_statement(&mut self.rng));
+            if self.long {
+                bytes.extend(text(&mut self.rng, 2500));
+            }
             now.voices.insert(statement, (row, Some(bytes.clone())));
             puts.push((statement, row, bytes));
         }
         let changes = puts.iter().map(|p| Change::Put(voice_name(&p.0), p.2.clone())).collect();
         let puts: Vec<Put> =
             puts.iter().map(|p| Put { statement: p.0, row: p.1, first_held: 5, bytes: &p.2 }).collect();
-        let segments = self.store().segments();
+        let (segments, from) = (self.store().segments(), self.files.operations());
         self.commit(changes, now, |s| s.put(&puts))?;
         if self.store().segments() > segments {
-            self.did("a new segment");
+            self.did("a new segment", from);
         }
-        self.did(if how_many == 1 { "a put" } else { "a batch" });
+        self.did(if how_many == 1 { "a put" } else { "a batch" }, from);
+        if let Some(l) = self.ledger {
+            // the log's write, which is the first thing a put does, and what is done last
+            let to = self.files.operations();
+            l.part("a put begins", from..from + 1);
+            l.part("a put ends", to - 2..to);
+        }
         Ok(())
     }
 
     /// Open the store again after `between`, with or without closing it before.
-    fn again(&mut self, close: bool, version: u64, between: impl FnOnce(&SimFiles) -> Result<()>) -> Result<Opening> {
+    fn again(&mut self, close: bool, version: u64, between: impl FnOnce(&P) -> Result<()>) -> Result<Opening> {
         if let (Some(store), true) = (self.store.take(), close) {
             store.close()?;
         }
         between(&self.files)?;
-        let (store, opening) = open_as(&self.files, version, self.settings)?;
+        let (store, opening) = self.files.open_store(version, self.settings)?;
         self.store = Some(store);
         Ok(opening)
     }
@@ -333,7 +413,7 @@ impl<'a> Run<'a> {
 
     fn facts(&mut self) -> Result<()> {
         let mut now = self.truth.clone();
-        let mut all = vec![];
+        let (mut all, mut what) = (vec![], std::collections::BTreeSet::new());
         for _ in 0..1 + self.rng.below(3) {
             let space = SPACES[self.rng.below(3) as usize];
             let key = vec![b'k' + self.rng.below(3) as u8; 1 + self.rng.below(2) as usize];
@@ -344,6 +424,11 @@ impl<'a> Run<'a> {
             let there = now.facts.contains_key(&(space, key.clone()));
             let len = length(&mut self.rng);
             let value = (!there || self.rng.below(3) > 0).then(|| text(&mut self.rng, len));
+            what.insert(match (&value, there) {
+                (Some(_), false) => "a new fact",
+                (Some(_), true) => "a fact replaced",
+                _ => "a fact deleted",
+            });
             match &value {
                 Some(v) => _ = now.facts.insert((space, key.clone()), v.clone()),
                 None => _ = now.facts.remove(&(space, key.clone())),
@@ -356,7 +441,10 @@ impl<'a> Run<'a> {
         });
         let facts: Vec<Fact> =
             all.iter().map(|(space, key, v)| Fact { space: *space, key, value: v.as_deref() }).collect();
-        self.commit(changes.collect(), now, |s| s.change(&facts))
+        let from = self.files.operations();
+        self.commit(changes.collect(), now, |s| s.change(&facts))?;
+        what.into_iter().for_each(|w| self.did(w, from));
+        Ok(())
     }
 
     /// One step. An error is the store's.
@@ -367,7 +455,12 @@ impl<'a> Run<'a> {
             let how_many = [1, 1, 3, 4][n / 2 % 4];
             return self.put(how_many);
         }
-        let kind = KINDS[n / 2 % KINDS.len()];
+        self.kind(KINDS[n / 2 % KINDS.len()])
+    }
+
+    /// One thing beside putting statements.
+    pub fn kind(&mut self, kind: Kind) -> Result<()> {
+        let from = self.files.operations();
         let mut did = true;
         match kind {
             Kind::Facts => self.facts()?,
@@ -386,7 +479,7 @@ impl<'a> Run<'a> {
                 let erased = self.commit(changes, now, |s| s.erase(&row))?;
                 assert_eq!(erased, voices);
                 if voices > 1 {
-                    self.did("several voices erased");
+                    self.did("several voices erased", from);
                 }
             }
             Kind::PieceWhole => {
@@ -449,8 +542,7 @@ impl<'a> Run<'a> {
                 assert!(self.again(false, 1, |_| Ok(()))?.index_made_again);
             }
             Kind::NoIndex => {
-                let delete = |files: &SimFiles| ceg_store::files::Files::delete(files, "index");
-                assert!(self.again(false, 1, delete)?.index_made_again);
+                assert!(self.again(false, 1, P::delete_index)?.index_made_again);
             }
             Kind::Proof => {
                 let last = self.store().feed(0, usize::MAX)?.pop().map_or(0, |h| h.number);
@@ -459,7 +551,7 @@ impl<'a> Run<'a> {
             Kind::Flush => self.store().flush()?,
         }
         if did {
-            self.did(&format!("{kind:?}"));
+            self.did(&format!("{kind:?}"), from);
         }
         Ok(())
     }
@@ -473,11 +565,13 @@ pub struct Work {
     /// A store with a mistake in it may fail by itself: the work ends there, and what was done until then is
     /// looked at.
     pub may_fail: bool,
+    /// Every statement lies in five sectors or more: a cut in its write tears its middle out often.
+    pub long: bool,
 }
 
 impl Work {
     pub fn new(seed: u64, steps: usize) -> Self {
-        Work { seed, steps, settings: settings(), may_fail: false }
+        Work { seed, steps, settings: settings(), may_fail: false, long: false }
     }
 }
 
@@ -490,6 +584,7 @@ impl Subject for Work {
 
     fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
         let mut run = Run::new(files, self.seed, self.settings, Some(ledger))?;
+        run.long = self.long;
         for _ in 0..self.steps {
             match run.step() {
                 Err(_) if self.may_fail => return Ok(()),

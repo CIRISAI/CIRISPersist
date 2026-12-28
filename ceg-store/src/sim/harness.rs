@@ -15,6 +15,8 @@ use crate::{Error, Result};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt,
+    hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{Mutex, MutexGuard, PoisonError},
 };
@@ -75,6 +77,8 @@ struct Book {
     begun: Vec<(u64, Vec<Change>)>,
     /// How many operations there had been when commit 1, 2, .. was confirmed.
     confirmed: Vec<u64>,
+    /// Stretches of the work: a name, the operations before it, the operations after it.
+    parts: Vec<(String, u64, u64)>,
 }
 
 impl Ledger {
@@ -96,6 +100,13 @@ impl Ledger {
     pub fn confirm(&self) {
         let at = self.files.operations();
         self.book().confirmed.push(at);
+    }
+
+    /// Say what some operations were (as [`SimFiles::operations`] counted before them and after them):
+    /// [`power_cuts_in`] cuts in the parts of one name alone. Parts may lie in each other, and one name may have
+    /// several.
+    pub fn part(&self, name: &str, operations: Range<u64>) {
+        self.book().parts.push((name.to_owned(), operations.start, operations.end));
     }
 }
 
@@ -122,9 +133,11 @@ impl Plan {
 pub struct Report {
     /// Disks looked at.
     pub disks: u64,
-    /// Of these, made by a second cut while the store was opening.
+    /// How many different ones: with few operations and many disks for each, some are made twice.
+    pub different: u64,
+    /// Disks made by a second cut while the store was opening.
     pub second_cuts: u64,
-    /// Operations in the work.
+    /// Operations in the work, or in the parts of it that were cut.
     pub operations: u64,
     /// Opening or reading gave an error or a panic.
     pub does_not_open: u64,
@@ -151,6 +164,8 @@ pub struct Report {
     pub erased_text_in_a_file: u64,
     /// The first of each kind, in words, with where it was.
     pub first: Vec<String>,
+    /// A hash of each disk, until they are counted.
+    hashes: HashSet<u64>,
 }
 
 impl Report {
@@ -205,6 +220,7 @@ impl Report {
             *n += more;
         }
         self.first.extend(o.first);
+        self.hashes.extend(o.hashes);
     }
 }
 
@@ -212,10 +228,11 @@ impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} disks ({} of a second cut) from {} operations | does not open {} (a panic {}) | wrong bytes {} | \
+            "{} disks ({} different, {} of a second cut) from {} operations | does not open {} (a panic {}) | wrong bytes {} | \
              missing before a later one {} | half a commit {} | index wrong {} | takes no new row {} | \
              confirmed lost {} (most at once {}) | erased readable {} | erased text in a file {}",
             self.disks,
+            self.different,
             self.second_cuts,
             self.operations,
             self.does_not_open,
@@ -276,6 +293,7 @@ enum Is {
 struct Judge {
     begun: Vec<u64>,
     confirmed: Vec<u64>,
+    parts: Vec<(String, u64, u64)>,
     names: Vec<Vec<u8>>,
     /// For each name, what it is from which commit on. Commit 0 is the empty store.
     history: Vec<Vec<(usize, Is)>>,
@@ -337,6 +355,7 @@ impl Judge {
         Judge {
             begun: book.begun.iter().map(|b| b.0).collect(),
             confirmed: book.confirmed,
+            parts: book.parts,
             names,
             history,
             values,
@@ -356,8 +375,8 @@ impl Judge {
         self.history[name].iter().rev().find(|v| v.0 <= commit).map_or(Is::Nothing, |v| v.1)
     }
 
-    /// Everything wrong with what was seen, and how many names were lost.
-    fn judge(&self, (confirmed, begun): (usize, usize), seen: &Seen, disk: &Disk) -> (Vec<Wrong>, u64) {
+    /// Everything wrong with what was seen, how many names were lost, and the commit after which it is so.
+    fn judge(&self, (confirmed, begun): (usize, usize), seen: &Seen, disk: &Disk) -> (Vec<Wrong>, u64, Option<usize>) {
         let mut wrong = vec![];
         let mut bytes = seen.found.keys().any(|n| self.names.binary_search(n).is_err());
         // for each name the commits after which it is what the store says: from, to
@@ -405,7 +424,7 @@ impl Judge {
         if self.text_left(at.unwrap_or(0).max(confirmed), begun, disk) {
             wrong.push(Wrong::Text);
         }
-        (wrong, lost)
+        (wrong, lost, at)
     }
 
     /// Is something of a value in a file that is gone after this commit?
@@ -444,17 +463,24 @@ struct Try<'a, S: Subject> {
 }
 
 impl<S: Subject> Try<'_, S> {
-    /// Open the store on this disk, look, and count what is wrong with it.
-    fn look(&self, files: &SimFiles, commits: (usize, usize), report: &mut Report, place: impl Fn() -> String) {
+    /// Open the store on this disk, look, and count what is wrong with it. The commit it shows, if it is one.
+    fn look(
+        &self,
+        files: &SimFiles,
+        commits: (usize, usize),
+        report: &mut Report,
+        place: impl Fn() -> String,
+    ) -> Option<usize> {
         report.disks += 1;
+        report.hashes.insert(hash(&files.start));
         let seen = catch_unwind(AssertUnwindSafe(|| {
             let store = self.subject.open(files)?;
             self.subject.look(store, files, &self.judge.names)
         }));
-        let (mut wrong, lost) = match seen {
+        let (mut wrong, lost, at) = match seen {
             Ok(Ok(seen)) => self.judge.judge(commits, &seen, &files.disk()),
-            Ok(Err(e)) => (vec![Wrong::DoesNotOpen(e.to_string())], 0),
-            Err(_) => (vec![Wrong::DoesNotOpen("a panic".into()), Wrong::Panic], 0),
+            Ok(Err(e)) => (vec![Wrong::DoesNotOpen(e.to_string())], 0, None),
+            Err(_) => (vec![Wrong::DoesNotOpen("a panic".into()), Wrong::Panic], 0, None),
         };
         // an erasure that was confirmed holds before anything is opened, not only after it was done again
         let text = |w: &Wrong| matches!(w, Wrong::Text);
@@ -462,6 +488,7 @@ impl<S: Subject> Try<'_, S> {
             wrong.push(Wrong::Text);
         }
         report.count(&wrong, lost, place);
+        at
     }
 
     /// Open the store on this disk, cut the power in what that does, and look at one disk this leaves.
@@ -480,6 +507,55 @@ impl<S: Subject> Try<'_, S> {
             format!("{place}, then a cut after operation {after} of opening it, disk {variant}")
         });
     }
+}
+
+impl<S: Subject> Try<'_, S> {
+    /// A process has ended and its system has not: what it wrote can be read, and not all of it is safe. The store
+    /// is opened there; then the power goes, while it opens or later; then it is opened again. **What the first
+    /// open has shown must stay**, also if it was never confirmed, for somebody may have acted on it.
+    fn open_then_cut(&self, files: &SimFiles, commits: (usize, usize), cuts: u64, seed: u64, on: On) {
+        let On { report, place } = on;
+        // what it shows is seen on a copy, for looking writes too
+        let copy = SimFiles::from_disk(files.disk(), false);
+        let shown = self.look(&copy, commits, report, || format!("{place}, opened"));
+        let before = files.record().len();
+        let opened = catch_unwind(AssertUnwindSafe(|| {
+            let store = self.subject.open(files)?;
+            let opened = files.record().len();
+            drop(store);
+            Ok::<_, Error>(opened)
+        }));
+        // one that does not open was counted above
+        let (Some(shown), Ok(Ok(opened))) = (shown, opened) else { return };
+        let record = files.record();
+        for variant in 0..cuts {
+            let mut rng = Rng(seed << 32 | variant);
+            let after = match variant % 3 {
+                0 => opened,
+                1 => record.len(),
+                _ => before + rng.below((opened - before) as u64 + 1) as usize,
+            };
+            let now = if after >= opened { (commits.0.max(shown), commits.1) } else { commits };
+            // every kind of disk at every one of the three moments
+            let disk = record.disk(after, variant / 3, &mut rng);
+            report.second_cuts += 1;
+            self.look(&SimFiles::from_disk(disk, false), now, report, || {
+                let what = if after < opened { "a cut while it is opened" } else { "opened, then a cut" };
+                format!("{place}, {what} after operation {after}, disk {}", variant / 3)
+            });
+        }
+    }
+}
+
+struct On<'a> {
+    report: &'a mut Report,
+    place: &'a str,
+}
+
+fn hash(disk: &Disk) -> u64 {
+    let mut h = DefaultHasher::new();
+    disk.0.hash(&mut h);
+    h.finish()
 }
 
 /// Do parts 0, 1, .. of some work on every processor, and add the reports up in order.
@@ -510,6 +586,7 @@ fn on_all(parts: u64, work: impl Fn(u64, &mut Report) + Sync) -> Report {
     // of each kind only the first
     let mut kinds = HashSet::new();
     all.first.retain(|f| kinds.insert(f.split([',', '(']).next().map(str::to_owned)));
+    all.different = std::mem::take(&mut all.hashes).len() as u64;
     all
 }
 
@@ -533,15 +610,41 @@ pub fn power_cuts<S: Subject>(subject: &S, plan: Plan) -> Result<Report> {
 
 /// [`power_cuts`] on another kind of disk, for example one where a delete is safe at once.
 pub fn power_cuts_on<S: Subject>(subject: &S, plan: Plan, disk: &(dyn Fn() -> SimFiles + Sync)) -> Result<Report> {
+    cut(subject, plan, None, disk)
+}
+
+/// [`power_cuts_on`], but only after each operation of the parts that the work gave this name with
+/// [`Ledger::part`]. All of the plan's disks are for them. An error if the work has no such part.
+pub fn power_cuts_in<S: Subject>(
+    subject: &S,
+    plan: Plan,
+    part: &str,
+    disk: &(dyn Fn() -> SimFiles + Sync),
+) -> Result<Report> {
+    cut(subject, plan, Some(part), disk)
+}
+
+fn cut<S: Subject>(
+    subject: &S,
+    plan: Plan,
+    part: Option<&str>,
+    disk: &(dyn Fn() -> SimFiles + Sync),
+) -> Result<Report> {
     let (record, judge) = once(subject, disk)?;
-    let points = record.len() as u64 + 1;
-    let variants = plan.disks.div_ceil(points).max(2);
+    let in_part = |point: &u64| {
+        part.is_none_or(|part| judge.parts.iter().any(|(n, from, to)| n == part && from < point && point <= to))
+    };
+    let points: Vec<u64> = (0..=record.len() as u64).filter(in_part).collect();
+    if points.is_empty() {
+        return Err(Error::Invalid("the work has no such part"));
+    }
+    let variants = plan.disks.div_ceil(points.len() as u64).max(2);
     let on = Try { subject, judge: &judge };
     // each part is a stretch of the record, so that it is not replayed from the start for each point
-    let stretch = points.div_ceil(64);
-    let mut report = on_all(points.div_ceil(stretch), |part, report| {
+    let stretches: Vec<&[u64]> = points.chunks(points.len().div_ceil(64)).collect();
+    let mut report = on_all(stretches.len() as u64, |n, report| {
         let mut replay = record.replay(plan.seed);
-        for point in part * stretch..((part + 1) * stretch).min(points) {
+        for &point in stretches[n as usize] {
             while (replay.done() as u64) < point && replay.step() {}
             let commits = judge.commits(point);
             for variant in 0..variants {
@@ -555,7 +658,7 @@ pub fn power_cuts_on<S: Subject>(subject: &S, plan: Plan, disk: &(dyn Fn() -> Si
             }
         }
     });
-    report.operations = record.len() as u64;
+    report.operations = if part.is_some() { points.len() } else { record.len() } as u64;
     Ok(report)
 }
 
@@ -564,6 +667,31 @@ pub fn power_cuts_on<S: Subject>(subject: &S, plan: Plan, disk: &(dyn Fn() -> Si
 ///
 /// The disk has room again when the store is opened. What is asked is the same as after a power cut.
 pub fn faults<S: Subject>(subject: &S, cuts: u64) -> Result<Report> {
+    fail(subject, cuts, false)
+}
+
+/// [`faults`], but the store is opened after the fault **before** the power goes: what a failed sync left can be
+/// read then and is not on the disk. A fault, an open, a power cut, an open, at `cuts` disks for each fault, a
+/// third of them in what the first open does. What that open has shown must stay.
+pub fn faults_then_an_opening<S: Subject>(subject: &S, cuts: u64) -> Result<Report> {
+    fail(subject, cuts, true)
+}
+
+/// The process is killed after each operation of the work, and nothing else is wrong. The store is opened again,
+/// the power goes, and it is opened again: as in [`faults_then_an_opening`].
+pub fn deaths_then_an_opening<S: Subject>(subject: &S, cuts: u64) -> Result<Report> {
+    let (record, judge) = once(subject, &SimFiles::new)?;
+    let on = Try { subject, judge: &judge };
+    let mut report = on_all(record.len() as u64 + 1, |point, report| {
+        let place = format!("killed after operation {point}");
+        let files = record.killed(point as usize);
+        on.open_then_cut(&files, judge.commits(point), cuts, point, On { report, place: &place });
+    });
+    report.operations = record.len() as u64;
+    Ok(report)
+}
+
+fn fail<S: Subject>(subject: &S, cuts: u64, open_first: bool) -> Result<Report> {
     let (record, _) = once(subject, &SimFiles::new)?;
     let every = [Fault::Full, Fault::ShortWrite, Fault::Sync];
     let all: Vec<(usize, Fault)> =
@@ -582,6 +710,9 @@ pub fn faults<S: Subject>(subject: &S, cuts: u64) -> Result<Report> {
         let judge = Judge::new(&ledger);
         let on = Try { subject, judge: &judge };
         let commits = judge.commits(files.operations());
+        if open_first {
+            return on.open_then_cut(&files, commits, cuts, part, On { report, place: &place });
+        }
         on.look(&SimFiles::from_disk(files.disk(), false), commits, report, || format!("{place}, the process ends"));
         let record = files.record();
         for variant in 0..cuts {

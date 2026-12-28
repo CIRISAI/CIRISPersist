@@ -1,0 +1,87 @@
+//! Box 1 of step 1 (CIRISPersist#1389): the power goes in each kind of thing the store does, by itself.
+//!
+//! `CUTS=100000 cargo test --release --test proof_cuts -- --nocapture` looks at so many disks **for each** of
+//! [`PARTS`]; `PARTS=Tidy,Erase` takes only some. What is asked of each disk is at the top of `sim/harness.rs`.
+mod store_common;
+use ceg_store::sim::{
+    harness::{power_cuts_in, Plan, Report},
+    SimFiles,
+};
+use std::time::Instant;
+use store_common::*;
+
+/// Enough for each kind of step, and some twice.
+const STEPS: usize = 2 * KINDS.len() + 6;
+
+/// What the workload names. The records of the log: a statement (a put, a batch), a fact put and deleted, an
+/// erasure, the two of a tidying, and the end of a commit, which is in each. The index is new in the last three
+/// but one: a new rule makes it again twice, `NoIndex` once.
+const PARTS: [&str; 20] = [
+    "a put",
+    "a batch",
+    "a new segment",
+    "a new fact",
+    "a fact replaced",
+    "a fact deleted",
+    "Erase",
+    "several voices erased",
+    "PieceWhole",
+    "PieceInSteps",
+    "PieceGivenUp",
+    "PieceRemoved",
+    "Tidy",
+    "TidyFacts",
+    "Flush",
+    "Close",
+    "End",
+    "NewRule",
+    "NoIndex",
+    "Proof",
+];
+
+/// So many disks of a part, from as many workloads as it takes: `each` disks of one.
+fn cut(part: &str, disks: u64, each: u64) -> Report {
+    let mut all = Report::default();
+    let (mut seed, mut operations) = (0, 0);
+    while all.disks < disks {
+        seed += 1;
+        assert!(seed < 100_000, "{part}: too few");
+        let plan = Plan { seed, ..Plan::disks(each) };
+        // half of them on a disk where a delete is safe at once, as on Unix
+        let disk = || match seed % 2 {
+            0 => SimFiles::new().deletes_are_safe(),
+            _ => SimFiles::new(),
+        };
+        let r = match power_cuts_in(&Work::new(1000 + seed, STEPS), plan, part, &disk) {
+            // not every workload deletes a fact
+            Err(ceg_store::Error::Invalid("the work has no such part")) => continue,
+            r => r.unwrap(),
+        };
+        assert!(r.clean(), "{part}, seed {seed}: {r}");
+        operations += r.operations;
+        all.disks += r.disks;
+        all.different += r.different;
+        all.second_cuts += r.second_cuts;
+    }
+    all.operations = operations;
+    all
+}
+
+#[test]
+fn a_cut_in_each_kind_of_work_loses_nothing() {
+    let cuts = env("CUTS", 300);
+    let only = std::env::var("PARTS").unwrap_or_default();
+    for part in PARTS.iter().filter(|p| only.is_empty() || only.split(',').any(|o| o == **p)) {
+        let t = Instant::now();
+        let r = cut(part, cuts, (cuts / 100).max(500));
+        println!(
+            "{part}: {} disks, {} different, {} of a second cut, from {} operations: nothing wrong ({:.0?})",
+            r.disks,
+            r.different,
+            r.second_cuts,
+            r.operations,
+            t.elapsed()
+        );
+        assert!(r.disks >= cuts && r.second_cuts > 0);
+    }
+}
