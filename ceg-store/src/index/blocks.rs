@@ -33,9 +33,21 @@ use std::{
 
 const BLOCK: usize = 4096;
 const GROUP: u64 = 1024;
-/// Its last byte is the format of all that is in the file, the tables of `in_redb` too: raise it when any of it
-/// changes. A file of another format is not read. The log makes the index again.
-const MAGIC: &[u8; 8] = b"cegidx\x00\x03";
+/// Its last byte is the format of all that is in the file, the tables of `in_redb` too: raise `FORMAT` when any
+/// of it changes.
+const MAGIC: [u8; 8] = [b'c', b'e', b'g', b'i', b'd', b'x', 0, FORMAT];
+
+/// The format of the index's file. A file of another one is thrown away and made again from the log.
+pub const FORMAT: u8 = 3;
+
+/// Which format a file says it is, by its first bytes: `None` if it is no index of any. No checksum is looked at.
+pub fn format_of(head: &[u8]) -> Option<u8> {
+    match head.strip_prefix(&MAGIC[..7])? {
+        [format, ..] => Some(*format),
+        [] => None,
+    }
+}
+
 const HEAD: usize = 512;
 const OURS: usize = 32;
 const THEIRS: usize = HEAD - OURS;
@@ -259,7 +271,7 @@ impl<F: File> Blocks<F> {
         }
         s.sequence += 1;
         let mut b = [0; HEAD];
-        b[..8].copy_from_slice(MAGIC);
+        b[..8].copy_from_slice(&MAGIC);
         b[8..16].copy_from_slice(&s.sequence.to_le_bytes());
         b[16..24].copy_from_slice(&s.len.to_le_bytes());
         b[OURS..].copy_from_slice(&s.head);
