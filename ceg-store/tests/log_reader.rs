@@ -63,6 +63,9 @@ impl Files for Watched {
         tell(&self.1, Now::Other);
         Ok(())
     }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.names(folder)
+    }
     fn free_space(&self) -> Result<Option<u64>> {
         Ok(None)
     }
@@ -379,6 +382,9 @@ impl<F: Files> Files for Counted<F> {
     fn delete(&self, name: &str) -> Result<()> {
         self.1.done[2].fetch_add(1, Ordering::Relaxed);
         self.0.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.names(folder)
     }
     fn free_space(&self) -> Result<Option<u64>> {
         self.0.free_space()
@@ -844,6 +850,9 @@ impl<F: Files> Files for Strict<F> {
         closed()?;
         self.0.delete(name)?;
         closed()
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.names(folder)
     }
     fn free_space(&self) -> Result<Option<u64>> {
         self.0.free_space()

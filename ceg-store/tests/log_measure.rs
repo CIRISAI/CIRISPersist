@@ -24,6 +24,10 @@ impl Files for Folder {
     fn delete(&self, name: &str) -> Result<()> {
         Ok(fs::remove_file(self.0.join(name))?)
     }
+    // no test asks this one
+    fn names(&self, _: &str) -> Result<Option<Vec<String>>> {
+        Ok(None)
+    }
     fn free_space(&self) -> Result<Option<u64>> {
         Ok(None)
     }

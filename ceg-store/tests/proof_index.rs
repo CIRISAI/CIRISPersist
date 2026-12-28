@@ -148,6 +148,9 @@ impl Files for Counting {
     fn delete(&self, name: &str) -> Result<()> {
         self.0.delete(name)
     }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.names(folder)
+    }
     fn free_space(&self) -> Result<Option<u64>> {
         self.0.free_space()
     }

@@ -203,3 +203,25 @@ fn the_names_in_a_folder() {
         assert!(matches!(SimFiles::new().names(folder), Err(Error::Invalid(_))), "{folder}");
     }
 }
+
+/// A deleted file that somebody still has open. On Unix its name is gone at once. On Windows that is so where the
+/// system deletes as POSIX has it; elsewhere the name may stay until the file is closed, and opening it is an error
+/// and not `None`. The contract allows both. This says which it is, and that nothing is left after the close.
+#[test]
+fn the_name_of_a_deleted_file_that_is_open() {
+    let dir = Dir::new("deleted");
+    let files = SystemFiles::new(&dir.0).unwrap();
+    let open = files.open("d/a", true).unwrap().unwrap();
+    open.write_at(b"x", 0).unwrap();
+    let deleted = files.delete("d/a");
+    let listed = !files.names("d").unwrap().unwrap().is_empty();
+    let again = files.open("d/a", false).map(|f| f.is_some());
+    println!("deleted while it is open: {deleted:?}, listed {listed}, opened again: {again:?}");
+    if cfg!(unix) {
+        assert!(deleted.is_ok() && !listed && matches!(again, Ok(false)));
+    }
+    assert!(!matches!(again, Ok(true)) || deleted.is_err(), "a deleted file was opened");
+    drop(open);
+    files.delete("d/a").unwrap();
+    assert!(files.names("d").unwrap().unwrap().is_empty());
+}
