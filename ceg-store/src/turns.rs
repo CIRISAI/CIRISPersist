@@ -18,13 +18,12 @@ use std::sync::{
 };
 
 pub(crate) struct Turns<T> {
-    /// Writers that have not come in yet. Taken back only with `came_in` held.
+    /// Writers that have not come in yet.
     coming: AtomicUsize,
-    /// How many writers have come in, for the readers that wait for one to.
-    came_in: Mutex<usize>,
-    one_came_in: Condvar,
-    /// Held by the one who waits at `lock`.
-    turn: Mutex<()>,
+    /// The number the next one draws, and the one whose turn it is.
+    drawn: AtomicUsize,
+    turn: Mutex<usize>,
+    called: Condvar,
     lock: RwLock<T>,
     #[cfg(test)]
     count: tests::Count,
@@ -34,9 +33,9 @@ impl<T> Turns<T> {
     pub fn new(it: T) -> Self {
         Turns {
             coming: AtomicUsize::new(0),
-            came_in: Mutex::new(0),
-            one_came_in: Condvar::new(),
-            turn: Mutex::new(()),
+            drawn: AtomicUsize::new(0),
+            turn: Mutex::new(0),
+            called: Condvar::new(),
             lock: RwLock::new(it),
             #[cfg(test)]
             count: Default::default(),
@@ -56,21 +55,28 @@ impl<T> Turns<T> {
                 Err(TryLockError::WouldBlock) => {}
             }
         }
-        self.let_one_in();
-        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.take();
         let it = self.lock.read().unwrap_or_else(PoisonError::into_inner);
+        self.give();
         #[cfg(test)]
         self.count.read();
         it
     }
 
-    /// If a writer is coming, wait until one has come in. Only one: the next has to wait for this reader.
-    fn let_one_in(&self) {
-        let mut came_in = self.came_in.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = *came_in;
-        while *came_in == before && self.coming.load(Ordering::Relaxed) > 0 {
-            came_in = self.one_came_in.wait(came_in).unwrap_or_else(PoisonError::into_inner);
+    /// Wait for one's turn, behind everybody who came before.
+    fn take(&self) {
+        let mine = self.drawn.fetch_add(1, Ordering::Relaxed);
+        let mut turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        while *turn != mine {
+            turn = self.called.wait(turn).unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    fn give(&self) {
+        let mut turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        *turn = turn.wrapping_add(1);
+        drop(turn);
+        self.called.notify_all();
     }
 
     /// To change. An error: another writer panicked.
@@ -78,19 +84,14 @@ impl<T> Turns<T> {
         self.coming.fetch_add(1, Ordering::Relaxed);
         #[cfg(test)]
         let comes = self.count.reads();
-        let turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.take();
         #[cfg(test)]
         let its_turn = self.count.reads();
         let it = self.lock.write();
         #[cfg(test)]
         self.count.wrote(comes, its_turn);
-        {
-            let mut came_in = self.came_in.lock().unwrap_or_else(PoisonError::into_inner);
-            *came_in = came_in.wrapping_add(1);
-            self.coming.fetch_sub(1, Ordering::Relaxed);
-        }
-        self.one_came_in.notify_all();
-        drop(turn);
+        self.coming.fetch_sub(1, Ordering::Relaxed);
+        self.give();
         it
     }
 }
@@ -185,7 +186,9 @@ mod tests {
             s.spawn(|| lock.write().unwrap().push(1));
             let begun = Instant::now();
             // it is at the lock itself: until then it has not said so, or has not got its turn
-            while lock.coming.load(Ordering::Relaxed) == 0 || lock.turn.try_lock().is_ok() {
+            while lock.coming.load(Ordering::Relaxed) == 0
+                || *lock.turn.lock().unwrap() != lock.drawn.load(Ordering::Relaxed) - 1
+            {
                 assert!(begun.elapsed() < SOON, "the writer does not come");
                 std::thread::yield_now();
             }
