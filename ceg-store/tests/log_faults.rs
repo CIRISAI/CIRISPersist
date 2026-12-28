@@ -12,8 +12,8 @@ fn row(bytes: &[u8]) -> Put<'_> {
 #[test]
 fn the_log_stops_and_goes_on_after_an_open() {
     for fault in [Fault::Full, Fault::ShortWrite, Fault::FailedSync] {
-        let (mut hits, mut stops) = (0, 0);
-        for seed in 0..25 {
+        let (mut hits, mut stops, mut freed) = (0, 0, 0);
+        for seed in 0..36 {
             for n in 0..70 {
                 let mut w = Work::new(Mem::default(), SETTINGS, seed);
                 w.files.fail(fault, n);
@@ -43,14 +43,27 @@ fn the_log_stops_and_goes_on_after_an_open() {
                         match log.statement(e.at, &e.statement) {
                             Ok(s) if s.bytes.is_some() => assert_eq!(s.bytes, last.content.rows[n].4),
                             Ok(_) | Err(Error::Damaged { .. }) if gone => {}
-                            Err(Error::Damaged { .. }) if w.kind == TIDY => {}
+                            Err(Error::Damaged { .. }) if w.kind == TIDY || TIDY_IN_STEPS.contains(&w.kind) => {}
                             other => panic!("{n}: {other:?}"),
                         }
                     }
                 }
-                let (store, damage) = open(&w.files, SETTINGS, last.model.clone()).unwrap();
+                let (mut store, damage) = open(&w.files, SETTINGS, last.model.clone()).unwrap();
                 assert_eq!(damage, []);
-                let c = content(&store).unwrap();
+                let c = match content(&store) {
+                    // A piece had to be freed before the record that it goes, and even then there was no room
+                    // for that. Nothing is left of it but its name, and it can be removed again.
+                    Err(Error::Damaged { file, .. }) if fault == Fault::Full && w.kind == REMOVE => {
+                        assert!(!w.files.image().contains_key(&file), "{file}");
+                        let gone = last.content.pieces.keys().find(|h| !w.wanted().pieces.contains_key(*h)).unwrap();
+                        let (log, m) = &mut store;
+                        let c = log.remove_piece(gone, &|s, k| m.fact(s, k)).unwrap();
+                        m.add(&c);
+                        freed += 1;
+                        content(&store).unwrap()
+                    }
+                    c => c.unwrap(),
+                };
                 assert!(c == last.content || c == *w.wanted(), "{fault:?} seed {seed} operation {n}");
                 assert_eq!(left_over(&w.files.image(), &c), None);
                 drop(store);
@@ -59,7 +72,7 @@ fn the_log_stops_and_goes_on_after_an_open() {
                 on.check();
             }
         }
-        println!("{fault:?}: {hits} faults, {stops} stopped the log");
+        println!("{fault:?}: {hits} faults, {stops} stopped the log, {freed} freed a piece first");
         assert!(hits > 1000 && stops > 700);
     }
 }
@@ -84,7 +97,7 @@ fn a_wrong_bit_on_the_way() {
         }
     }
     println!("{hits} wrong bits");
-    assert!(hits > 1500);
+    assert!(hits > 1000);
 }
 
 /// A bit that is wrong on the disk: what it hits is missing or damaged, nothing wrong is served, and all

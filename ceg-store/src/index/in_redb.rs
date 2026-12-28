@@ -173,7 +173,7 @@ pub struct RedbIndex<F: Files> {
     db: Option<Database>,
     meta: Meta,
     /// Something was added since the last flush.
-    unsafe_yet: bool,
+    unsafe_yet: AtomicBool,
     stopped: AtomicBool,
 }
 
@@ -191,7 +191,14 @@ impl<F: Files> RedbIndex<F> {
             // the two states of "not usable": there is no index yet, or this one is of no use
             Ok(None) | Err(_) => Self::fresh(&files, cache, 0)?,
         };
-        Ok(RedbIndex { files, cache, db: Some(db), meta, unsafe_yet: false, stopped: AtomicBool::new(false) })
+        Ok(RedbIndex {
+            files,
+            cache,
+            db: Some(db),
+            meta,
+            unsafe_yet: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+        })
     }
 
     fn database(file: F::File, cache: usize) -> Done<Database> {
@@ -373,21 +380,21 @@ impl<F: Files> Index for RedbIndex<F> {
         self.with(|_| Ok(()))?;
         rising(self.meta.last, &commit.entries)?;
         self.meta = self.with(|db| apply(db, commit, self.meta))?;
-        self.unsafe_yet = true;
+        self.unsafe_yet.store(true, Ordering::Release);
         Ok(())
     }
 
-    fn flush(&mut self) -> Result<()> {
+    fn flush(&self) -> Result<()> {
         self.with(|db| {
-            if self.unsafe_yet {
+            // nothing is added meanwhile, for that takes `&mut self`
+            if self.unsafe_yet.load(Ordering::Acquire) {
                 let mut t = db.begin_write()?;
                 t.set_quick_repair(true);
                 t.commit()?;
+                self.unsafe_yet.store(false, Ordering::Release);
             }
             Ok(())
-        })?;
-        self.unsafe_yet = false;
-        Ok(())
+        })
     }
 
     /// Works on a stopped index too: it begins a new file.
@@ -395,7 +402,8 @@ impl<F: Files> Index for RedbIndex<F> {
         self.db = None;
         self.meta = Meta::default();
         let (db, meta) = Self::fresh(&self.files, self.cache, rule_version)?;
-        (self.db, self.meta, self.unsafe_yet) = (Some(db), meta, false);
+        (self.db, self.meta) = (Some(db), meta);
+        self.unsafe_yet.store(false, Ordering::Relaxed);
         self.stopped.store(false, Ordering::Relaxed);
         Ok(())
     }
@@ -502,7 +510,7 @@ impl<F: Files> Index for RedbIndex<F> {
             t.commit()?;
             Ok(())
         })?;
-        self.unsafe_yet = true;
+        self.unsafe_yet.store(true, Ordering::Release);
         Ok(())
     }
 

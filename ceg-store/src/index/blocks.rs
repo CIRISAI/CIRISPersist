@@ -94,6 +94,8 @@ pub(super) struct Blocks<F: File> {
     file: F,
     name: &'static str,
     state: Mutex<State>,
+    /// Held for a whole sync, before `state`. Blocks are read while the disk syncs, so `state` is free then.
+    syncing: Mutex<()>,
 }
 
 impl<F: File> fmt::Debug for Blocks<F> {
@@ -124,7 +126,7 @@ impl<F: File> Blocks<F> {
                 return Err(Error::Damaged { file: name.into(), at: 0 });
             }
         }
-        Ok(Blocks { file, name, state: Mutex::new(state) })
+        Ok(Blocks { file, name, state: Mutex::new(state), syncing: Mutex::new(()) })
     }
 
     fn state(&self) -> Result<MutexGuard<'_, State>> {
@@ -242,7 +244,10 @@ impl<F: File> Blocks<F> {
     }
 
     fn sync(&self) -> Result<()> {
-        let s = &mut *self.state()?;
+        // one at a time: the next head goes where the last safe one is
+        let _syncing = self.syncing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state()?;
+        let s = &mut *state;
         if !s.changed {
             return Ok(());
         }
@@ -259,12 +264,15 @@ impl<F: File> Blocks<F> {
         let c = head_sum(&b);
         b[24..28].copy_from_slice(&c.to_le_bytes());
         self.file.write_at(&b, s.sequence % 2 * BLOCK as u64)?;
-        if let Err(e) = self.file.sync() {
-            self.spoil(s);
-            return Err(e);
-        }
         s.changed = false;
-        Ok(())
+        drop(state);
+        let synced = self.file.sync();
+        // a reader may have found damage meanwhile, and emptied the file
+        let mut state = self.state()?;
+        if synced.is_err() {
+            self.spoil(&mut state);
+        }
+        synced
     }
 }
 

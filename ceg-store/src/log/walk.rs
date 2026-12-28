@@ -20,8 +20,10 @@ impl<F: Files> Log<F> {
     /// Where the record of an erasure is damaged, the statements it overwrote say that their row is erased,
     /// and the index is told at the place of the damage. For that the log is read from its beginning once.
     ///
-    /// A damaged statement is left out: it is missing until somebody sends it again. A damaged fact is
-    /// told of, so that reading it says "damaged" and not "there is none".
+    /// A damaged statement whose head is sound is told of, with nothing read from it: reading it says
+    /// "damaged", an erasure of its row reaches what is left of its text, and the caller takes it anew when
+    /// somebody sends it again. A damaged fact is told of too, so that reading it says "damaged" and not
+    /// "there is none". Where not even the head is sound nobody can say what was there.
     pub fn walk(
         &self,
         from: (Position, Position),
@@ -82,12 +84,13 @@ impl<F: Files> Log<F> {
                     damaged.push(Damage { file, at: size.into(), len, statement: None });
                 }
             }
-            before = s.header.filter(|h| h.generation == 0).map(|_| (s.name.clone(), chain.end_of(&s)));
+            let end = chain.end_of(&s)?;
+            before = s.header.filter(|h| h.generation == 0).map(|_| (s.name.clone(), end));
             if s.header.is_none() {
                 damaged.push(Damage { file: s.name.clone(), at: 0, len: HEADER.into(), statement: None });
             }
             let start = if n == from.segment { from.offset } else { HEADER };
-            let mut scan = chain.scan(&s, start);
+            let mut scan = chain.scan(&s, start)?;
             let (mut c, mut some, mut end) = (Commit::default(), false, start);
             while let Some(item) = scan.next()? {
                 let mut note = |at: u32, to: u32, statement| {
@@ -138,9 +141,10 @@ impl<F: Files> Log<F> {
                                 note(at.offset, to, Some(statement));
                                 Reading::default()
                             }),
+                            // told of all the same: an erasure of its row has to reach what is left of it
                             Body::Damaged => {
                                 note(at.offset, to, Some(statement));
-                                continue;
+                                Reading::default()
                             }
                         };
                         c.entries.push(Entry { number, statement, row, first_held, at, reading });
@@ -155,7 +159,6 @@ impl<F: Files> Log<F> {
                     }
                     What::Delete { space, key, .. } => c.facts.push(Fact::Deleted(space, key)),
                     What::Erase { row } => c.erased.push(row),
-                    What::TidyBegin { .. } => {}
                     What::TidyDone { segment, .. } => {
                         // a walk that went through that segment has told of the new places already
                         if from.segment > segment {
@@ -200,7 +203,7 @@ impl<F: Files> Log<F> {
                 Err(Error::Damaged { .. }) => continue,
                 s => s?,
             };
-            let mut scan = self.statements.scan(&s, HEADER);
+            let mut scan = self.statements.scan(&s, HEADER)?;
             while let Some(item) = scan.next()? {
                 match item {
                     Item::Record(h, _) if n == to.segment && h.at.offset >= to.offset => break,

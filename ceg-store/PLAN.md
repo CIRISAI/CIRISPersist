@@ -195,6 +195,46 @@ lock; `put`, the reads, own facts, pieces whole and in steps, `erase`, proofs, b
 | **G** a tool | `ceg-store/g-tool` | `src/bin/`, `tests/tool_*` | list, show, check, export |
 | **D2** the store again | `ceg-store/d-store` | `src/store/`, `tests/store_*` | after B2 and C2 are merged: the store's locks follow, and its table of who waits for whom gets shorter |
 
+C2 is merged (2026-12-28): `Index::flush` takes `&self`, and reads of the index go on while its file is
+synced. For D2: hold the index's lock shared for the flush, and do not let an `add` or `set_proof` queue on
+that `RwLock` during a flush, since std's lock may make new readers wait behind a waiting writer. `add` stays
+`&mut self`; ask again only if D2 measures the wait for one `add` as a problem.
+
+B2's first two pieces are merged (2026-12-28). The walk tells of a statement whose head is sound and whose
+body is damaged, with an empty reading, so `erase` reaches what is left of it; a damaged head still leaves a
+hole in the numbers. A piece that filled the disk can be given up and removed. One consequence, only read: a
+row whose only statement is damaged now counts as held, so rows that name it are not in `waiting`. What tells
+of it is the damage list of the opening and `Text::Damaged`. Asking a peer for it again is for step 2, from
+that list.
+
+B2's last two pieces are merged (2026-12-28), 118 tests together. For D2:
+
+- `log.reader()` gives a `Reader` (it can be cloned, for any thread): `statement`, `fact`, `piece_len`,
+  `read_piece`, as on `Log`. **After any error of a reader, take the log's lock, ask the index again and read
+  again**: the place may be an old one (a fact replaced, a segment tidied, a piece removed), and a reader
+  cannot tell that from damage. What is said under the lock is so. A reader sees a commit as soon as it is
+  synced, before the index is told. Do not use a reader after its log is closed.
+- `log.begin_tidy(segment, flushed)` gives a `Tidying`; `t.step()` is called without the log until it gives
+  false (about 1 MiB a step); then `log.finish_tidy(&mut t)`, or `log.give_up_tidy(t)` after an error. The log
+  is held in `finish_tidy` for one record and its sync, cutting the old file, a second sync and the delete.
+  One tidying at a time. On the disk there is a new small file `tidying`; record kind 5 is gone.
+- `Store::empty` in `src/store/pieces.rs` is not needed any more: the log frees a piece that filled the disk.
+- `Commit::moved` cannot name a number that an index made again does not have, for any damage that stays as
+  it is (from reading). The index's rule that such a move is harmless stays.
+- Only read: Windows, where a reader can have a segment's old file open while it is deleted.
+
+Part G, the tool, is done on `ceg-store/g-tool` and not merged yet: it reads the log's format itself
+(`src/bin/ceg-store/raw.rs`), and after B2 two of its tests fail (the sizes it expects, and a wrong bit in the
+new file `tidying` that `check` does not look at). It follows, then it is merged.
+
+**After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
+every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,
+and lists what an open would do); the records one by one with their state; `RedbIndex::look` with the reason
+an index did not open; number to names, keys and room in the index; `SystemFiles::read_only` and a shared
+lock that makes no file. And three kinds of damage that the walk does not tell of: the body of an erasure's
+record, one of the two copies of a header, the mark over a whole body. Not begun: none of it is one of the
+issue's boxes, and it would change the log under D2 and E.
+
 What part E proves, each by a test that was seen to fail (the boxes of the issue's step 1):
 
 - The power-cut simulator over the whole store, for every kind of record, a new segment, tidying and a new

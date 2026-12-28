@@ -1,8 +1,9 @@
 //! Tidying: getting back the room of what is overwritten.
 use super::{
     chain::{self, Chain, Header, Kind, New, HEADER},
-    record::{self, Body, What},
+    record::{self, Body, Bytes, Target, What},
     scan::Item,
+    shared::{name, Shared},
     Current, Log,
 };
 use crate::{
@@ -11,6 +12,7 @@ use crate::{
     types::{At, Number, Position},
     Error, Result,
 };
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const CHUNK: usize = 1 << 20;
 
@@ -23,6 +25,299 @@ pub struct Usage {
     pub live: u64,
 }
 
+/// Where the copying of a segment is.
+#[derive(Clone, Copy, Debug)]
+struct Cursor {
+    /// The next byte of the old file.
+    from: u32,
+    /// The next byte of the new one.
+    to: u32,
+    /// Where the commit begins in the new file that is being copied, and how many records it has.
+    start: u32,
+    records: u32,
+}
+
+const BEGIN: Cursor = Cursor { from: HEADER, to: HEADER, start: HEADER, records: 0 };
+
+/// Some records as they are in the new file.
+#[derive(Default)]
+struct Part {
+    bytes: Vec<u8>,
+    moved: Vec<Moved>,
+}
+
+struct Moved {
+    number: Number,
+    /// Where it was in the old file, and how long its head is.
+    from: u32,
+    head: u32,
+    to: At,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// Looking whether there is anything to gain.
+    Measuring,
+    Copying,
+    /// All of it is in the new file.
+    Copied,
+    /// And synced, and the new file has its header.
+    Ready,
+    NothingToGain,
+    /// A step failed.
+    Broken,
+    /// The new file was removed, or the log was closed.
+    Gone,
+}
+
+struct State<F: Files> {
+    stage: Stage,
+    at: Cursor,
+    moved: Vec<Moved>,
+    file: Option<Arc<F::File>>,
+}
+
+/// The new file of a segment, while it is made. Its writer and the log both have it: what is erased
+/// meanwhile is overwritten in it too.
+pub(super) struct Copy<F: Files> {
+    segment: u32,
+    header: Header,
+    /// About so many bytes in a step.
+    chunk: usize,
+    state: Mutex<State<F>>,
+}
+
+impl<F: Files> Copy<F> {
+    fn name(&self) -> String {
+        name(Kind::Statements, self.segment, self.header.generation)
+    }
+
+    /// While this is held nothing is copied.
+    pub fn hold(&self) -> Held<'_, F> {
+        Held { copy: self, state: self.state.lock().unwrap_or_else(PoisonError::into_inner) }
+    }
+}
+
+pub(super) struct Held<'a, F: Files> {
+    copy: &'a Copy<F>,
+    state: MutexGuard<'a, State<F>>,
+}
+
+impl<F: Files> Held<'_, F> {
+    /// Overwrite what is copied of these statements, and sync.
+    pub fn wipe(&self, chain: &Chain<F>, targets: &[Target]) -> Result<()> {
+        let Some(file) = &self.state.file else { return Ok(()) };
+        let mut some = false;
+        for t in targets.iter().filter(|t| t.at.segment == self.copy.segment) {
+            let i = self.state.moved.binary_search_by_key(&t.at.offset, |m| m.from);
+            let Some(m) = i.ok().and_then(|i| self.state.moved.get(i)) else { continue };
+            let area = m.to.len.saturating_sub(m.head) as usize;
+            let kept = t.kept.get(..t.kept.len().min(area)).unwrap_or_default();
+            let mut b = kept.to_vec();
+            b.resize(area, 0);
+            let mark = record::mark(chain.seal(m.to.segment), m.to.offset, kept);
+            file.write_at(&b, u64::from(m.to.offset) + u64::from(m.head))?;
+            file.write_at(&mark, u64::from(m.to.offset) + u64::from(record::MARK_AT))?;
+            some = true;
+        }
+        match some {
+            true => file.sync(),
+            false => Ok(()),
+        }
+    }
+}
+
+/// A segment of statements that is being tidied: written anew into a file beside it, without the log. The
+/// log and its readers use the old file until [`Log::finish_tidy`].
+///
+/// If this is dropped before that, or the power goes, the new file is removed: at the next open, or when
+/// something else is tidied. What is erased meanwhile is overwritten in both files, so nothing is left of it.
+pub struct Tidying<F: Files> {
+    chain: Arc<Shared<F>>,
+    copy: Arc<Copy<F>>,
+}
+
+impl<F: Files> Tidying<F> {
+    /// The segment.
+    pub fn segment(&self) -> u32 {
+        self.copy.segment
+    }
+
+    /// Do the next part of the work, about 1 MiB. True: there is more to do. False: it is ready for
+    /// [`Log::finish_tidy`], which may find that there was nothing to gain.
+    ///
+    /// The log waits for a step only if it erases something meanwhile, and not for the longest syncs.
+    /// After an error give it up ([`Log::give_up_tidy`]); the log itself goes on. `Error::Damaged`: nobody
+    /// can say what was there, so the segment stays as it is.
+    pub fn step(&mut self) -> Result<bool> {
+        let mut held = self.copy.hold();
+        let stage = held.state.stage;
+        if matches!(stage, Stage::Broken | Stage::Gone) {
+            return Err(Error::Stopped);
+        }
+        if matches!(stage, Stage::Ready | Stage::NothingToGain) {
+            return Ok(false);
+        }
+        held.state.stage = Stage::Broken;
+        let next = match stage {
+            Stage::Measuring => self.measure(&mut held.state)?,
+            Stage::Copying => {
+                let part = part(&self.chain, self.copy.segment, &mut held.state.at, self.copy.chunk)?;
+                let to = held.state.at.to as u64 - part.bytes.len() as u64;
+                // known before they are written: an erasure must find what is half written too
+                held.state.moved.extend(part.moved);
+                let file = held.state.file.clone().ok_or(Error::Stopped)?;
+                file.write_at(&part.bytes, to)?;
+                match at_end(&self.chain, self.copy.segment, &held.state.at)? {
+                    true => Stage::Copied,
+                    false => Stage::Copying,
+                }
+            }
+            _ => {
+                let file = held.state.file.clone().ok_or(Error::Stopped)?;
+                // nobody waits for these syncs: an erasure may come between them, and syncs for itself
+                held.state.stage = Stage::Copied;
+                drop(held);
+                let done = || {
+                    file.sync()?;
+                    // last, so that a file with a header is a whole one
+                    file.write_at(&self.copy.header.encode(), 0)?;
+                    file.sync()
+                };
+                let done = done();
+                let mut held = self.copy.hold();
+                if held.state.stage == Stage::Gone {
+                    return Err(Error::Stopped);
+                }
+                held.state.stage = if done.is_ok() { Stage::Ready } else { Stage::Broken };
+                return done.map(|()| false);
+            }
+        };
+        held.state.stage = next;
+        Ok(next != Stage::NothingToGain)
+    }
+
+    fn measure(&self, state: &mut State<F>) -> Result<Stage> {
+        let n = self.copy.segment;
+        part(&self.chain, n, &mut state.at, self.copy.chunk)?;
+        if !at_end(&self.chain, n, &state.at)? {
+            return Ok(Stage::Measuring);
+        }
+        let s = self.chain.segment(n)?;
+        if state.at.to >= self.chain.end_of(&s)? {
+            return Ok(Stage::NothingToGain);
+        }
+        // written down first: no file can be listed
+        let files = &*self.chain.files;
+        write_note(files, n, self.copy.header.generation)?;
+        let file = files.open(&self.copy.name(), true)?.ok_or(Error::Invalid("a file layer that makes no file"))?;
+        file.truncate(0)?;
+        // no header yet, but longer than one: whoever sees this file sees that it is not whole
+        file.write_at(&vec![0; HEADER as usize], 0)?;
+        (state.file, state.at) = (Some(Arc::new(file)), BEGIN);
+        Ok(Stage::Copying)
+    }
+}
+
+/// Is all of the old file read?
+fn at_end<F: Files>(chain: &Shared<F>, segment: u32, at: &Cursor) -> Result<bool> {
+    Ok(at.from >= chain.end_of(&*chain.segment(segment)?)?)
+}
+
+/// Encode the next records of a segment as they are after tidying, about `most` bytes read or written.
+fn part<F: Files>(chain: &Shared<F>, segment: u32, at: &mut Cursor, most: usize) -> Result<Part> {
+    let s = chain.segment(segment)?;
+    let seal = chain.seal(segment);
+    // a new one each time: what the last one had read may be overwritten since
+    let mut scan = chain.scan(&s, at.from)?;
+    let begun = at.from;
+    let mut part = Part::default();
+    let b = &mut part.bytes;
+    while b.len() < most && ((at.from - begun) as usize) < most {
+        let Some(item) = scan.next()? else { break };
+        let damaged = |at: u32| Error::Damaged { file: s.name.clone(), at: at.into() };
+        let (h, body) = match item {
+            Item::Record(h, body) => (h, body),
+            // a record without a sound head that was erased
+            Item::Garbage { zero: true, to, .. } => {
+                at.from = to;
+                continue;
+            }
+            Item::Garbage { from, .. } => return Err(damaged(from)),
+        };
+        at.from = h.at.offset + h.at.len;
+        let was = b.len();
+        match (&h.what, body) {
+            (_, Body::Damaged) | (_, Body::Erased(None)) => return Err(damaged(h.at.offset)),
+            (What::Statement { number, .. }, body) => {
+                let to = match body {
+                    Body::Erased(Some(kept)) => record::encode_erased(b, seal, at.to, &h.what, &kept),
+                    // with all its room, so that it can be overwritten as it is
+                    Body::Whole(body) => record::encode(b, seal, at.to, &h.what, &body, h.area()),
+                    _ => return Err(damaged(h.at.offset)),
+                };
+                part.moved.push(Moved { number: *number, from: h.at.offset, head: h.head_len, to });
+                at.records += 1;
+            }
+            (What::Erase { .. }, _) => {
+                // the index needs to know of it; what it overwrote is long done
+                record::encode(b, seal, at.to, &h.what, &record::encode_targets(&[]), 0);
+                at.records += 1;
+            }
+            (What::End { next, .. }, _) if at.records > 0 => {
+                let end = What::End { start: at.start, records: at.records, next: *next };
+                record::encode(b, seal, at.to, &end, &[], 0);
+                at.records = 0;
+            }
+            _ => {}
+        }
+        let more = u32::try_from(b.len() - was).ok().and_then(|n| at.to.checked_add(n));
+        at.to = more.ok_or_else(|| damaged(h.at.offset))?;
+        if at.records == 0 {
+            at.start = at.to;
+        }
+    }
+    Ok(part)
+}
+
+const NOTE: &str = "tidying";
+const NOTE_MAGIC: [u8; 8] = *b"cegtidy1";
+
+/// Write down which new file is being made, twice, in two sectors. Whichever is read after a power cut in
+/// this, the old or the new: no file has been begun yet.
+fn write_note<F: Files>(files: &F, segment: u32, generation: u32) -> Result<()> {
+    let mut b = NOTE_MAGIC.to_vec();
+    b.extend(segment.to_le_bytes());
+    b.extend(generation.to_le_bytes());
+    b.extend(crc32fast::hash(&b).to_le_bytes());
+    let mut both = b.clone();
+    both.resize(512, 0);
+    both.extend(b);
+    let f = files.open(NOTE, true)?.ok_or(Error::Invalid("a file layer that makes no file"))?;
+    f.write_at(&both, 0)?;
+    f.sync()
+}
+
+/// The last segment that was being tidied and the generation of its new file. Whether that was finished
+/// is another question: [`Log::settle_copy`].
+pub(super) fn read_note<F: Files>(files: &F) -> Result<Option<(u32, u32)>> {
+    let Some(f) = files.open(NOTE, false)? else { return Ok(None) };
+    for at in [0, 512, 0, 512] {
+        let mut b = [0; 20];
+        let n = f.read_at(&mut b, at)?;
+        let mut r = Bytes(b.get(..n).unwrap_or_default());
+        let mut note = || {
+            let sound = r.array()? == NOTE_MAGIC;
+            let (segment, generation, crc) = (r.u32()?, r.u32()?, r.u32()?);
+            (sound && crc == crc32fast::hash(&b[..16]) && generation > 0).then_some((segment, generation))
+        };
+        if let Some(note) = note() {
+            return Ok(Some(note));
+        }
+    }
+    Ok(None)
+}
+
 impl<F: Files> Log<F> {
     /// How many segments of statements there are. All but the last can be tidied.
     pub fn segments(&self) -> u32 {
@@ -31,122 +326,150 @@ impl<F: Files> Log<F> {
 
     /// How much of a segment of statements is needed. This reads the segment.
     pub fn usage(&self, segment: u32) -> Result<Usage> {
-        let mut u = Usage { live: HEADER.into(), whole: 0 };
-        u.live += self.rewrite(segment, 0, &mut |b| Ok(b.len()))?.1;
-        u.whole = self.statements.end_of(&*self.statements.segment(segment)?).into();
-        Ok(u)
+        let mut at = BEGIN;
+        while !at_end(&self.statements, segment, &at)? {
+            part(&self.statements, segment, &mut at, CHUNK)?;
+        }
+        let whole = self.statements.end_of(&*self.statements.segment(segment)?)?;
+        Ok(Usage { live: at.to.into(), whole: whole.into() })
     }
 
     /// Write a segment of statements anew without the room of erased bodies, and delete the old one.
     /// The commit says what moved. `None`: there is nothing to gain.
     ///
-    /// `safe` is the position the index has **flushed**: the segment must lie before it, or the index would
-    /// begin after a power cut in the middle of a segment that is no longer the same. A segment with damage
-    /// in it is left as it is (`Error::Damaged`), for nobody can say what was there.
+    /// This is [`Log::begin_tidy`], all steps and [`Log::finish_tidy`] in one call, for whoever has the log for
+    /// himself. A segment with damage in it is left as it is (`Error::Damaged`).
     pub fn tidy(&mut self, segment: u32, safe: Position) -> Result<Option<Commit>> {
+        let mut t = self.begin_tidy(segment, safe)?;
+        let done = loop {
+            match t.step() {
+                Ok(true) => {}
+                done => break done,
+            }
+        };
+        if let Err(e) = done {
+            self.give_up_tidy(t)?;
+            return Err(e);
+        }
+        self.finish_tidy(&mut t)
+    }
+
+    /// Begin to tidy a segment of statements. This writes nothing; the work is in [`Tidying::step`], which needs
+    /// no log. One segment at a time: `Error::Invalid` while another [`Tidying`] is there.
+    ///
+    /// `safe` is the position the index has **flushed**: the segment must lie before it, or the index would
+    /// begin after a power cut in the middle of a segment that is no longer the same.
+    pub fn begin_tidy(&mut self, segment: u32, safe: Position) -> Result<Tidying<F>> {
         self.ready()?;
         if segment == 0 || segment >= self.statements.last || segment >= safe.segment {
             return Err(Error::Invalid("tidying a segment that is still in use"));
         }
-        let u = self.usage(segment)?;
-        if u.live >= u.whole {
-            return Ok(None);
+        if self.tidying.as_ref().is_some_and(|c| Arc::strong_count(c) > 1) {
+            return Err(Error::Invalid("tidying two segments at a time"));
         }
-        let moved = self.tidy_now(segment);
-        let moved = self.or_stop(moved)?;
-        Ok(Some(Commit { moved, ..self.commit() }))
-    }
-
-    fn tidy_now(&mut self, segment: u32) -> Result<Vec<(Number, At)>> {
-        let old = self.statements.segment(segment)?;
-        let damaged = || Error::Damaged { file: old.name.clone(), at: 0 };
-        let header = old.header.ok_or_else(damaged)?;
-        let generation = header.generation.checked_add(1).ok_or(Error::Full)?;
-        let note = |what| [New { what, body: &[], reserve: 0 }];
-        self.statements.append(&note(What::TidyBegin { segment, generation }))?;
-
-        let name = Chain::<F>::name(Kind::Statements, segment, generation);
-        let file = self.files.open(&name, true)?.ok_or(Error::Invalid("a file layer that makes no file"))?;
-        file.truncate(0)?;
-        file.write_at(&Header { generation, ..header }.encode(), 0)?;
-        let mut at = u64::from(HEADER);
-        let (moved, _) = self.rewrite(segment, CHUNK, &mut |b| {
-            file.write_at(b, at)?;
-            at += b.len() as u64;
-            Ok(b.len())
-        })?;
-        file.sync()?;
-        drop((file, old));
-
-        self.statements.append(&note(What::TidyDone { segment, generation }))?;
-        self.drop_generation(segment, header.generation)?;
-        Ok(moved)
-    }
-
-    /// Remove one of a segment's two files.
-    pub(super) fn drop_generation(&self, segment: u32, generation: u32) -> Result<()> {
-        self.statements.close(segment);
-        chain::remove(&*self.files, &Chain::<F>::name(Kind::Statements, segment, generation))
-    }
-
-    /// Encode a segment as it would be tidied and give it to `out` in parts of about `chunk` bytes.
-    /// Where every statement is then, and how many bytes `out` counted.
-    fn rewrite(
-        &self,
-        segment: u32,
-        chunk: usize,
-        out: &mut dyn FnMut(&[u8]) -> Result<usize>,
-    ) -> Result<(Vec<(Number, At)>, u64)> {
+        // left over from one that was dropped
+        self.drop_copy()?;
         let s = self.statements.segment(segment)?;
-        let seal = self.statements.seal(segment);
-        let mut scan = self.statements.scan(&s, HEADER);
-        let (mut b, mut places, mut written, mut counted) = (vec![], vec![], u64::from(HEADER), 0);
-        let (mut start, mut records) = (HEADER, 0);
-        while let Some(item) = scan.next()? {
-            let damaged = |at: u32| Error::Damaged { file: s.name.clone(), at: at.into() };
-            let (h, body) = match item {
-                Item::Record(h, body) => (h, body),
-                // a record without a sound head that was erased
-                Item::Garbage { zero: true, .. } => continue,
-                Item::Garbage { from, .. } => return Err(damaged(from)),
-            };
-            let offset = u32::try_from(written + b.len() as u64).map_err(|_| damaged(h.at.offset))?;
-            match (&h.what, body) {
-                (_, Body::Damaged) | (_, Body::Erased(None)) => return Err(damaged(h.at.offset)),
-                (What::Statement { number, .. }, Body::Whole(body)) => {
-                    places.push((*number, record::encode(&mut b, seal, offset, &h.what, &body, h.area())));
-                    records += 1;
-                }
-                (What::Statement { number, .. }, Body::Erased(Some(kept))) => {
-                    places.push((*number, record::encode_erased(&mut b, seal, offset, &h.what, &kept)));
-                    records += 1;
-                }
-                (What::Erase { .. }, _) => {
-                    // the index needs to know of it; what it overwrote is long done
-                    record::encode(&mut b, seal, offset, &h.what, &record::encode_targets(&[]), 0);
-                    records += 1;
-                }
-                (What::End { next, .. }, _) if records > 0 => {
-                    let end = What::End { start, records, next: *next };
-                    record::encode(&mut b, seal, offset, &end, &[], 0);
-                    (start, records) = ((written + b.len() as u64) as u32, 0);
-                }
-                _ => {}
-            }
-            if b.len() >= chunk {
-                written += b.len() as u64;
-                counted += out(&b)? as u64;
-                b.clear();
-            }
+        let header = s.header.ok_or_else(|| Error::Damaged { file: s.name.clone(), at: 0 })?;
+        let generation = header.generation.checked_add(1).ok_or(Error::Invalid("a segment tidied too often"))?;
+        self.statements.set_copy(segment, Some(generation));
+        let state = State { stage: Stage::Measuring, at: BEGIN, moved: vec![], file: None };
+        let header = Header { generation, ..header };
+        // so that a segment takes some steps also if it is small
+        let chunk = (self.statements.size as usize / 4).clamp(512, CHUNK);
+        let copy = Arc::new(Copy { segment, header, chunk, state: Mutex::new(state) });
+        self.tidying = Some(copy.clone());
+        Ok(Tidying { chain: self.statements.shared.clone(), copy })
+    }
+
+    fn is_mine(&self, t: &Tidying<F>) -> Result<()> {
+        match self.tidying.as_ref().is_some_and(|c| Arc::ptr_eq(c, &t.copy)) {
+            true => Ok(()),
+            false => Err(Error::Invalid("a tidying that was finished, or of another log")),
         }
-        counted += out(&b)? as u64;
-        Ok((places, counted))
+    }
+
+    /// The new file takes the place of the old one, which is deleted. The commit says what moved. `None`: there
+    /// was nothing to gain, and nothing was written. All steps must be done.
+    ///
+    /// The log is needed for one commit with its sync, and for cutting the old file to nothing, a second
+    /// sync, and deleting it. Readers go on: they wait only while the segment changes its file.
+    pub fn finish_tidy(&mut self, t: &mut Tidying<F>) -> Result<Option<Commit>> {
+        self.ready()?;
+        self.is_mine(t)?;
+        let mut held = t.copy.hold();
+        match held.state.stage {
+            Stage::NothingToGain => {
+                drop(held);
+                self.drop_copy()?;
+                return Ok(None);
+            }
+            Stage::Ready => {}
+            _ => return Err(Error::Invalid("a tidying that is not ready")),
+        }
+        let (segment, generation) = (t.copy.segment, t.copy.header.generation);
+        let what = What::TidyDone { segment, generation };
+        let done = self.statements.append(&[New { what, body: &[], reserve: 0 }]);
+        // some systems delete no file that is open
+        (held.state.stage, held.state.file) = (Stage::Gone, None);
+        let moved = std::mem::take(&mut held.state.moved);
+        drop(held);
+        let done = done.and_then(|_| self.settle_copy(segment, generation, true));
+        self.or_stop(done)?;
+        self.tidying = None;
+        Ok(Some(Commit { moved: moved.into_iter().map(|m| (m.number, m.to)).collect(), ..self.commit() }))
+    }
+
+    /// Give up tidying a segment: the new file is removed and nothing has changed.
+    pub fn give_up_tidy(&mut self, t: Tidying<F>) -> Result<()> {
+        self.ready()?;
+        self.is_mine(&t)?;
+        self.drop_copy()
+    }
+
+    /// Remove the new file of a tidying that is not finished.
+    fn drop_copy(&mut self) -> Result<()> {
+        let Some(copy) = self.tidying.take() else { return Ok(()) };
+        {
+            let mut held = copy.hold();
+            (held.state.stage, held.state.file) = (Stage::Gone, None);
+        }
+        let removed = chain::remove(&*self.files, &copy.name());
+        self.or_stop(removed)?;
+        self.statements.set_copy(copy.segment, None);
+        Ok(())
+    }
+
+    /// Of the two files of a segment only one may stay. `generation` is the new one; `done`: the log says that
+    /// it is the segment now. If the old one is gone, it is too: that is deleted only after the log said so.
+    pub(super) fn settle_copy(&self, segment: u32, generation: u32, done: bool) -> Result<()> {
+        let there = |generation: u32| {
+            let Some(f) = self.files.open(&name(Kind::Statements, segment, generation), false)? else {
+                return Ok(None);
+            };
+            Ok::<_, Error>(Some((f.size()? > HEADER.into(), Header::read(&f)?.is_some())))
+        };
+        let old = generation.wrapping_sub(1);
+        let (is_old, is_new) = (there(old)?, there(generation)?);
+        let is_there = |f: Option<(bool, bool)>| f.is_some_and(|(long, header)| long || header);
+        if is_there(is_old) && is_there(is_new) {
+            let gone = if done { old } else { generation };
+            // no reader opens the one that goes any more
+            self.statements.set_copy(segment, (!done).then_some(generation));
+            chain::remove(&*self.files, &name(Kind::Statements, segment, gone))?;
+        } else {
+            // one of them was cut to nothing already
+            let gone = if is_there(is_old) { generation } else { old };
+            chain::remove(&*self.files, &name(Kind::Statements, segment, gone))?;
+        }
+        self.statements.set_copy(segment, None);
+        Ok(())
     }
 
     /// Where every statement of a segment is.
     pub(super) fn places(&self, segment: u32) -> Result<Vec<(Number, At)>> {
         let s = self.statements.segment(segment)?;
-        let mut scan = self.statements.scan(&s, HEADER);
+        let mut scan = self.statements.scan(&s, HEADER)?;
         let mut places = vec![];
         while let Some(item) = scan.next()? {
             if let Item::Record(h, _) = item {
@@ -163,8 +486,8 @@ impl<F: Files> Log<F> {
         let mut u = Usage::default();
         for n in self.own.first..=self.own.last {
             let s = self.own.segment(n)?;
-            u.whole += u64::from(self.own.end_of(&s));
-            let mut scan = self.own.scan(&s, HEADER);
+            u.whole += u64::from(self.own.end_of(&s)?);
+            let mut scan = self.own.scan(&s, HEADER)?;
             while let Some(item) = scan.next()? {
                 match item {
                     Item::Record(h, Body::Whole(_)) if matches!(h.what, What::Put { .. }) => {
@@ -231,7 +554,7 @@ impl<F: Files> Log<F> {
     /// The facts of a segment that are needed.
     fn live(&self, segment: u32, current: Current, give_up_damaged: bool) -> Result<Vec<(What, At, Vec<u8>)>> {
         let s = self.own.segment(segment)?;
-        let mut scan = self.own.scan(&s, HEADER);
+        let mut scan = self.own.scan(&s, HEADER)?;
         let mut live = vec![];
         while let Some(item) = scan.next()? {
             let bad = match item {
@@ -260,5 +583,14 @@ impl<F: Files> Log<F> {
             }
         }
         Ok(live)
+    }
+}
+
+/// Whoever still has a step to do finds that there is no log any more.
+impl<F: Files> Drop for Log<F> {
+    fn drop(&mut self) {
+        if let Some(copy) = &self.tidying {
+            copy.hold().state.stage = Stage::Gone;
+        }
     }
 }
