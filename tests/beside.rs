@@ -521,6 +521,12 @@ fn the_long_run() {
     }
     let t = Instant::now();
     let done = Mutex::new((0_usize, 0_u64, 0_u64));
+    // Steps by kind, by the answer they got, and reads.
+    let counts = Mutex::new((
+        BTreeMap::<String, u64>::new(),
+        BTreeMap::<String, u64>::new(),
+        BTreeMap::<&'static str, (u64, u64)>::new(),
+    ));
     let apart = Mutex::new((BTreeMap::new(), BTreeMap::new(), BTreeMap::new()));
     let bad = Mutex::new(Vec::<String>::new());
     many(&todo, |s| {
@@ -534,6 +540,19 @@ fn the_long_run() {
             let r = report(s, &f, &given);
             bad.lock().expect("no panic").push(r);
             return;
+        }
+        {
+            let mut c = counts.lock().expect("no panic");
+            for (k, (n, _)) in &stats.by_step {
+                *c.0.entry(k.clone()).or_default() += n;
+            }
+            for (k, n) in &stats.answers {
+                *c.1.entry(k.clone()).or_default() += n;
+            }
+            for (k, (n, said, _)) in &stats.by_read {
+                let e = c.2.entry(*k).or_default();
+                *e = (e.0 + n, e.1 + said);
+            }
         }
         {
             let mut a = apart.lock().expect("no panic");
@@ -565,6 +584,14 @@ fn the_long_run() {
     });
     let bad = bad.into_inner().expect("no panic");
     assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+    let c = counts.into_inner().expect("no panic");
+    println!("STEPS DONE, by kind:");
+    c.0.iter().for_each(|(k, n)| println!("  {n:>8} {k}"));
+    println!("BY THE ANSWER, and what was offered:");
+    c.1.iter().for_each(|(k, n)| println!("  {n:>8} {k}"));
+    println!("READS of each side, and how many were not empty:");
+    c.2.iter()
+        .for_each(|(k, (n, said))| println!("  {n:>10} {said:>10} {k}"));
     let a = apart.into_inner().expect("no panic");
     aside(&setup().leave, &a.0, &a.1, &a.2);
     // Steps left out are not steps done.
