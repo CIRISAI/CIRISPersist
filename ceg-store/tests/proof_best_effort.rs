@@ -7,7 +7,7 @@ mod store_common;
 use ceg_store::{
     files::{Durability, File, Files},
     sim::{
-        harness::{power_cuts, power_cuts_in, Ledger, Plan, Seen, Subject},
+        harness::{power_cuts, power_cuts_in, Found, Ledger, Plan, Seen, Subject},
         Disk, SimFile, SimFiles,
     },
     store::{Opening, Settings, Store},
@@ -84,14 +84,43 @@ struct LooseWork {
     keeps: bool,
     /// Disks on which a second open was not as the first, and the first such.
     other: Mutex<(u64, String)>,
+    index: Mutex<Index>,
+}
+
+/// What the index changes: the same disk opened with it and without.
+#[derive(Clone, Copy, Debug, Default)]
+struct Index {
+    refuses_with: u64,
+    refuses_without: u64,
+    /// One of the two opens and the other does not.
+    differ: u64,
+    /// Disks with something that reads as damaged or gone with the index and is sound without it, and how many things.
+    better_without: u64,
+    things: u64,
 }
 
 impl LooseWork {
     fn new(seed: u64, keeps: bool) -> Self {
-        LooseWork { seed, keeps, other: Mutex::default() }
+        LooseWork { seed, keeps, other: Mutex::default(), index: Mutex::default() }
     }
     /// Without an index both times, as it is there after every end that was no close.
     fn open_twice(&self, disk: Disk) {
+        let content = |disk: Disk| {
+            let store = self.place(&SimFiles::from_disk(disk, false)).open_store(1, settings());
+            store.map(|(s, _)| content(&s).unwrap_or_default()).ok()
+        };
+        let (with, without) = (content(disk.clone()), content(without_index(disk.clone()).disk()));
+        {
+            let mut i = self.index.lock().unwrap();
+            i.refuses_with += u64::from(with.is_none());
+            i.refuses_without += u64::from(without.is_none());
+            i.differ += u64::from(with.is_none() != without.is_none());
+            if let (Some(with), Some(without)) = (with, without) {
+                let better = without.iter().filter(|(n, v)| **v != Found::Erased && !with.contains_key(*n)).count();
+                i.better_without += u64::from(better > 0);
+                i.things += better as u64;
+            }
+        }
         let files = without_index(disk);
         let open = |files: &SimFiles| self.place(files).open_store(1, settings());
         // one that does not open is counted by the harness
@@ -169,7 +198,6 @@ fn where_syncs_are_not_kept_nothing_wrong_is_served() {
 
 /// On the same disks. It is a harder question than on a disk that keeps syncs: there is much damage.
 #[test]
-#[ignore = "needs a change in src/log: see a_second_open_finds_what_the_first_one_found"]
 fn where_syncs_are_not_kept_a_second_open_is_as_the_first() {
     let (others, disks) = without_syncs();
     assert_eq!(others, 0, "of {disks} disks");
@@ -185,6 +213,7 @@ fn without_syncs() -> (u64, u64) {
         println!("seed {seed}: {r}");
         assert_eq!((r.panics, r.wrong_bytes), (0, 0), "{r}");
         assert!(r.confirmed_lost > 0, "the disk kept everything: {r}");
+        println!("  {:?}", work.index.into_inner().unwrap());
         let (others, first) = work.other.into_inner().unwrap();
         println!("  on {others} a second open was not as the first {first}");
         all = (all.0 + others, all.1 + r.disks);
