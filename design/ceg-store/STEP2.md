@@ -87,10 +87,11 @@ writer too.
 - **Every write that looks before it writes takes it**, before it looks, and holds it until its last step has returned: a
   put of statements, a fold record, a tombstone, a blob. In step 2 the bytes of a blob are written under it too. (Edge's
   receivers gather in memory until `finish`. Writing the bytes outside the lock is step 3.)
-- **A read never takes it.**
+- **A read never takes it, but for three in rare cases**, all of the part "blobs": `has_blob`, where a blob has no row and a
+  takedown names it or a delete of it was cut (then it removes the file and says no); `stream_chunks`; and a read of bytes whose
+  piece is gone, which looks once more. So code that holds the lock must not call them. `blobs::is_held` takes no lock.
 - While it is held: never take it again (that waits for ever), never wait for a signer or the network, never keep it over an
   `.await`. The words at `lock` say the same with an example.
-
 - **Never take it in the rule** (`rule.rs`): the store asks the rule while it holds its own log, also in `check`.
 - Never give `put_piece` a reader that waits for something else. Do not call `tidy`, `check` or `flush` while it is held.
 - **A panic while it is held does not close it.** The next writer finds the work half done in a running process, where no
@@ -99,8 +100,16 @@ writer too.
 - An unfinished `PieceWriter` makes nobody wait, but `begin_piece`, `put_piece` and `remove_piece` of the same hash give
   `Error::Invalid` at once. That is no fault of the store.
 
-So a put can wait while a blob of up to 1 MiB is written and synced. That is accepted for step 2. **To be measured** when
-blobs are in.
+So a put can wait while a blob of up to 1 MiB is written and synced. That is accepted for step 2. **Measured** once on 2026-12-28 with a
+debug build in a cloud machine, 200 small writes each time (`how_long_a_small_write_waits_for_blobs`, to be run by hand):
+
+| others write blobs of 1 MiB without a pause | a small write takes, in the middle | 95 of 100 | at most |
+|---|---|---|---|
+| nobody | 0.8 ms | 1.1 ms | 2.7 ms |
+| one | 1.5 ms | 5.6 ms | 9.2 ms |
+| four | 19.1 ms | 26.7 ms | 75.1 ms |
+
+How fast a sync is on that machine's disk was not looked at. On a phone it is slower, and the wait with it.
 
 ## Records lost
 
@@ -171,6 +180,10 @@ For who writes a test: `for_tests::say_facts_were_lost(folder)` puts a closed st
 | `served_without_merged_receipts`: how many statements are served around a damaged fact | `held.rs` | **the one exception from "damaged is never none"**: the statement is whole and signed, so it is served with the receipts it came with, at its first place (ROWS.md, section 13). An error for its key would fail every page of the feed for ever |
 | `bytes_without_record`: files of bytes that nothing names, with hash and length; `None` if it cannot be found out | `Opening::unrecorded`. There are none unless facts were lost | nothing. It removes none and takes none back in |
 
+**A node may not open at all in the state "records lost"**: the engine reads the genesis at its start, and `fold_held` stops
+that (found by the part "blobs"). Then the error of the open names the loss, and there is no engine to ask. A host can
+still open the folder by itself, `CegBackend::open(folder)`, and ask `news()`.
+
 Since which open facts are lost is not told, for the store does not keep it.
 
 **A folder of a newer Persist** (`Error::Newer`) is refused at the open with the words "This folder was written by a newer
@@ -178,7 +191,7 @@ Persist. Nothing in it is damaged, and nothing was changed". Tested in `tests/ce
 
 **`tests/kept_memory.rs`** counts what an admitted row leaves in Rust's memory. The index of this store keeps up to 8 MB of
 its pages there; SQLite keeps its pages in C, where the test does not look. So on SQLite the test says less than its name, and
-on this backend it would count the pages. It opens the store with a cache of 64 KB (`CIRIS_CEG_INDEX_CACHE`, read only with
+on this backend it would count the pages. It opens the store with no cache (`CIRIS_CEG_INDEX_CACHE`, read only with
 `ceg-under-test`) and so watches what Persist itself keeps, as on SQLite.
 
 ## The script
@@ -389,6 +402,10 @@ less here than on SQLite:
 | `tests/founding_record_voices.rs`: 3 `..a_store_opened_again` | a store is read whole when it is opened again | the first engine is still there, so nothing is opened and nothing comes from the files |
 | `tests/owner_two_first_records.rs`: 9 `first_..`, `second_..`, at the stage "reopened" | the same | the same. The test itself says that it is no cold read, on SQLite either |
 | `tests/silence.rs`: `the_answer_survives_a_restart` | an answer outlives a restart | the other person's engine has the store open all the while |
+
+**Each of these 13 could mean what it says**, tried in a throwaway copy where no store is shared, so that an open is refused while
+another engine has the folder: all 13 passed. `founding_record_voices` drops `w.store` before the second open; `owner_two_first_records`
+drops `store` and `nb.engine`; `silence` puts the other person on a store of its own. The tests are not changed; that is for step 3.
 
 The other tests of the 25 that need the shared store put two nodes or persons on one store to save a second one, and mean no more
 than that: `tree_cache_evict` 5, `build_blob_flow` 1, `first_key_served` 3, `erasure_floor_v62`, `erasure_keeps_unpresentable`,

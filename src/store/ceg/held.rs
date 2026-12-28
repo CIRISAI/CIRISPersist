@@ -4,7 +4,10 @@
 //! the generation, and Persist would go on serving what it kept.
 //!
 //! - **One lock for every writer of the backend** ([`Statements::lock`]), as SQLite has one writer. Whatever looks
-//!   before it writes takes it first: a put of statements, a fold record, a tombstone, a blob. Reads never take it.
+//!   before it writes takes it first: a put of statements, a fold record, a tombstone, a blob. A read never takes it, but for
+//!   `has_blob`, and that only where a blob has no row and a takedown names it or a delete of it was cut: then it removes
+//!   the file and says no. `stream_chunks`, and a read of bytes whose piece is gone, look once more under it. So code that
+//!   holds the lock must not call these; it asks `blobs::is_held`, which takes no lock.
 //! - **A new statement's time** is the clock or one more than the last, so the times rise with the store's numbers, and
 //!   the feed's cursor rests on that.
 //! - **The generation**: a random token that is new at each change of a held statement (a new one, a merge of
