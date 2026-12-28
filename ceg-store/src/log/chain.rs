@@ -128,6 +128,8 @@ pub(super) struct Opened {
     pub covers_ok: bool,
     /// Bytes after the last whole commit, now cut off.
     pub cut: u64,
+    /// What was cut off may have been the confirmed record of an erasure, with one place damaged.
+    pub cut_erasure: bool,
     /// The last commit, unless the index has it: what it asks for beside itself may not be done.
     pub last: Vec<(Head, Body)>,
 }
@@ -258,7 +260,7 @@ impl<F: Files> Chain<F> {
                 return Err(Error::Damaged { file: Self::name(kind, first, 0), at: 0 });
             }
             c.begin(first, 0)?;
-            return Ok((c, Opened { covers_ok: true, cut: 0, last: vec![] }));
+            return Ok((c, Opened { covers_ok: true, cut: 0, cut_erasure: false, last: vec![] }));
         }
         c.last = last;
         c.salt = c.salt_of()?;
@@ -289,6 +291,7 @@ impl<F: Files> Chain<F> {
         c.next = t.next.max(before).max(by_index).max(1);
 
         let cut = s.size.saturating_sub(t.end);
+        let cut_erasure = cut > 0 && kind == Kind::Statements && c.is_like_an_erasure(&s, t.end)?;
         if cut > 0 {
             s.file.truncate(t.end.into())?;
         }
@@ -339,7 +342,26 @@ impl<F: Files> Chain<F> {
             // the end record of a confirmed commit is damaged: a new one, so that the commit always counts
             c.append(&[])?;
         }
-        Ok((c, Opened { covers_ok, cut: cut.into(), last: found }))
+        Ok((c, Opened { covers_ok, cut: cut.into(), cut_erasure, last: found }))
+    }
+
+    /// Whether what begins here and does not count is a commit of one erasure in which something is damaged,
+    /// and not only half written: its record is sound, or it is not and there are bytes in its place with a
+    /// sound end behind it. This may be wrong; it only says that a look is worth its time.
+    fn is_like_an_erasure(&self, s: &Segment<F::File>, at: u32) -> Result<bool> {
+        let mut scan = Scanner::new(&s.file, self.seal(s.number), at, s.size);
+        match scan.next()? {
+            Some(Item::Record(h, _)) => Ok(matches!(h.what, What::Erase { .. })),
+            Some(Item::Garbage { .. }) => {
+                let mut b = [0; ALIGN];
+                let n = s.file.read_at(&mut b, at.into())?;
+                let end = scan.next()?;
+                let ends = matches!(&end, Some(Item::Record(h, _))
+                    if matches!(h.what, What::End { start, records: 1, .. } if start == at));
+                Ok(n == ALIGN && b != [0; ALIGN] && ends)
+            }
+            None => Ok(false),
+        }
     }
 
     /// The salt every checksum of this chain has in it. Each segment says it.
