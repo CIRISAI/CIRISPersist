@@ -1,0 +1,4 @@
+piece 00000000000000c8abababababababababababababababababababababababab
+  length       100000 bytes, by the log. check reads them
+  file         bytes/00/00000000000000c8abababababababababababababababababababababababab, 100000 bytes
+exit 0

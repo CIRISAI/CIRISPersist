@@ -1,0 +1,220 @@
+//! One thing of a store.
+use super::{
+    list::{all, piece_len, space},
+    raw::{AsIt, Body, Kind, Segment},
+    run::Words,
+    say::{self, date, hex, short, unhex, Stop},
+    view::{guarded, place, Statement, View},
+};
+use ceg_store::{
+    index::{Index, Walk},
+    log::PIECES,
+    types::{Held, Id, Key, Space},
+    Error,
+};
+use std::io::Write;
+
+pub enum Ask {
+    Number(u64),
+    Id(Id),
+    Key(Key),
+    Fact { space: Space, key: Vec<u8>, bytes: bool },
+    Piece(Id),
+}
+
+fn exactly<const N: usize>(word: &str, what: &str) -> Result<[u8; N], Stop> {
+    let id = unhex(word).and_then(|b| b.try_into().ok());
+    id.ok_or_else(|| Stop::Usage(format!("{what} is {} digits in hex", N * 2)))
+}
+
+impl Ask {
+    pub fn read(words: &mut Words) -> Result<Ask, Stop> {
+        let ask = if words.flag("--key") {
+            Ask::Key(exactly(&words.word("the key")?, "a key")?)
+        } else if words.flag("--piece") {
+            Ask::Piece(exactly(&words.word("the hash")?, "a hash")?)
+        } else if words.flag("--fact") {
+            let bytes = words.flag("--print-the-secret-value");
+            let n = words.word("the space")?.parse().map_err(|_| Stop::Usage("a space is a number".into()))?;
+            let word = words.word("the fact's key")?;
+            let key = match word.strip_prefix("text:") {
+                Some(text) => Some(text.as_bytes().to_vec()),
+                None => unhex(&word),
+            };
+            let key = key.ok_or_else(|| Stop::Usage("the key of a fact is in hex, or text:abc".into()))?;
+            Ask::Fact { space: space(n)?, key, bytes }
+        } else {
+            let word = words.word("what to show")?;
+            match word.parse() {
+                // an id of digits alone is 64 of them
+                Ok(n) if word.len() < 64 => Ask::Number(n),
+                _ => Ask::Id(exactly(&word, "a number, or an id: an id")?),
+            }
+        };
+        words.done()?;
+        Ok(ask)
+    }
+}
+
+pub fn show(view: &View, ask: &Ask, out: &mut dyn Write) -> Result<i32, Stop> {
+    match ask {
+        Ask::Key(key) => {
+            view.notes(None, out)?;
+            writeln!(out, "rows under the key {}, newest first", hex(key))?;
+            indexed(view, out, &mut |index, f| index.under(key, f))?;
+            Ok(0)
+        }
+        Ask::Fact { space, key, bytes } => fact(view, *space, key, *bytes, out),
+        Ask::Piece(hash) => piece(view, hash, out),
+        Ask::Number(n) => {
+            view.notes(None, out)?;
+            let all = view.statements()?.all;
+            let found: Vec<_> = all.iter().filter(|s| s.number == *n).collect();
+            statements(view, &found, &all, out)
+        }
+        Ask::Id(id) => {
+            view.notes(None, out)?;
+            let all = view.statements()?.all;
+            let found: Vec<_> = all.iter().filter(|s| s.statement == *id || s.row == *id).collect();
+            if found.is_empty() {
+                writeln!(out, "no statement and no row with this id is held. It is named by")?;
+                indexed(view, out, &mut |index, f| index.namers(id, f))?;
+                return Ok(1);
+            }
+            statements(view, &found, &all, out)
+        }
+    }
+}
+
+type List<'a> = &'a mut dyn FnMut(&dyn Index, &mut dyn FnMut(Held) -> Walk) -> Result<(), Error>;
+
+/// A list only the index has.
+fn indexed(view: &View, out: &mut dyn Write, ask: List) -> Result<(), Stop> {
+    let Some(index) = view.index() else {
+        return Ok(writeln!(out, "    not known: only an index says it, and there is none to ask")?);
+    };
+    let mut found = vec![];
+    let done = guarded(|| {
+        ask(&**index, &mut |held| {
+            found.push(held);
+            Walk::On
+        })
+    });
+    for h in &found {
+        writeln!(out, "    {:>8}  row {}  statement {}", h.number, hex(&h.row), hex(&h.statement))?;
+    }
+    match done {
+        Err(e) => writeln!(out, "    and the rest is not known: {e}")?,
+        Ok(()) if found.is_empty() => writeln!(out, "    nobody")?,
+        Ok(()) => {}
+    }
+    Ok(())
+}
+
+fn statements(view: &View, found: &[&Statement], all: &[Statement], out: &mut dyn Write) -> Result<i32, Stop> {
+    let Some(first) = found.first() else {
+        writeln!(out, "not held")?;
+        return Ok(1);
+    };
+    let mut code = 0;
+    for s in found {
+        let r = &s.record;
+        let name = file(view, Kind::Statements, r.at.segment)?;
+        writeln!(out, "statement {}", hex(&s.statement))?;
+        writeln!(out, "  row          {}", hex(&s.row))?;
+        writeln!(out, "  number       {}", s.number)?;
+        writeln!(out, "  first held   {} ({})", s.first_held, date(s.first_held))?;
+        writeln!(out, "  record       {}", place(&name, r.at))?;
+        writeln!(
+            out,
+            "  its head     {} bytes, then a body of {}, checksum {:08x}",
+            r.head_len, r.body_len, r.body_crc
+        )?;
+        if r.mark_damaged {
+            writeln!(out, "  its mark     damaged")?;
+        }
+        match (s.state(), r.body) {
+            ("erased", Body::Erased { kept, .. }) => {
+                writeln!(out, "  state        erased, {kept} bytes kept of what the rule read from it")?;
+            }
+            ("erased", _) => {
+                writeln!(
+                    out,
+                    "  state        erased, but its text is still in the file: the erasure was not finished"
+                )?;
+            }
+            _ => match view.text(s)? {
+                Some(b) => {
+                    writeln!(out, "  state        held")?;
+                    say::bytes(out, &b)?;
+                }
+                None => {
+                    writeln!(out, "  state        damaged: its bytes do not match their checksum")?;
+                    code = 1;
+                }
+            },
+        }
+    }
+    let voices: Vec<_> = all.iter().filter(|s| s.row == first.row).collect();
+    writeln!(out, "voices of the row, by the log: {}", voices.len())?;
+    for v in voices {
+        writeln!(out, "    {:>8}  statement {}  {}", v.number, hex(&v.statement), v.state())?;
+    }
+    writeln!(out, "the row is named by, as the index has it and newest first")?;
+    indexed(view, out, &mut |index, f| index.namers(&first.row, f))?;
+    writeln!(out, "what it names and its keys: not known here. Only the Kernel's rule reads them from a statement")?;
+    Ok(code)
+}
+
+fn file(view: &View, kind: Kind, segment: u32) -> Result<String, Stop> {
+    let found = Segment::read(&view.look, kind, segment, AsIt::Lies)?;
+    Ok(found.map_or_else(|| Segment::names(kind, segment)[0].clone(), |s| s.name))
+}
+
+fn fact(view: &View, space: Space, key: &[u8], bytes: bool, out: &mut dyn Write) -> Result<i32, Stop> {
+    let facts = view.facts()?;
+    view.notes(Some(&facts), out)?;
+    let Some(at) = facts.fact(space, key)? else {
+        writeln!(out, "there is no such fact")?;
+        return Ok(1);
+    };
+    writeln!(out, "own fact in space {space}, key {}", short(key))?;
+    writeln!(out, "  record       {}", place(&file(view, Kind::Own, at.segment)?, at))?;
+    match view.log.fact(at, space, key) {
+        Ok(value) => {
+            writeln!(out, "  its value    {} bytes", value.len())?;
+            match bytes {
+                true => say::bytes(out, &value)?,
+                false => writeln!(out, "  it may be a secret: --print-the-secret-value prints it")?,
+            }
+            Ok(0)
+        }
+        Err(Error::Damaged { .. }) => {
+            writeln!(out, "  its value    damaged: it does not match its checksum")?;
+            Ok(1)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn piece(view: &View, hash: &Id, out: &mut dyn Write) -> Result<i32, Stop> {
+    let facts = view.facts()?;
+    view.notes(Some(&facts), out)?;
+    let Some((key, at)) = all(&facts, PIECES)?.into_iter().find(|(key, _)| key == hash) else {
+        writeln!(out, "there is no such piece")?;
+        return Ok(1);
+    };
+    writeln!(out, "piece {}", hex(hash))?;
+    let len = piece_len(view, &key, at)?;
+    match len {
+        Some(n) => writeln!(out, "  length       {n} bytes, by the log. check reads them")?,
+        None => writeln!(out, "  length       not known: the log's record of it is damaged")?,
+    }
+    let name = super::check::piece_file(hash);
+    let there = view.look.on_disk(&name).map_err(Error::Io)?;
+    match there.map(|f| f.metadata()).transpose().map_err(Error::Io)? {
+        Some(m) => writeln!(out, "  file         {name}, {} bytes", m.len())?,
+        None => writeln!(out, "  file         {name}, and it is not there")?,
+    }
+    Ok(i32::from(len.is_none()))
+}

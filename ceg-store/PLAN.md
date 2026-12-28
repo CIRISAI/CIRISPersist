@@ -223,9 +223,20 @@ B2's last two pieces are merged (2026-12-28), 118 tests together. For D2:
   it is (from reading). The index's rule that such a move is harmless stays.
 - Only read: Windows, where a reader can have a segment's old file open while it is deleted.
 
-Part G, the tool, is done on `ceg-store/g-tool` and not merged yet: it reads the log's format itself
-(`src/bin/ceg-store/raw.rs`), and after B2 two of its tests fail (the sizes it expects, and a wrong bit in the
-new file `tidying` that `check` does not look at). It follows, then it is merged.
+Part G, the tool, is merged (2026-12-28), 143 tests together: the binary `ceg-store` with `list`, `show`,
+`check` and `export` (`src/bin/ceg-store/`, `tests/tool_*`). It never changes a store, and it refuses a store
+that another process holds. It reads the log's format a second time (`raw.rs`), so a change of the format
+must be followed there; its tests fail when it is not. What it cannot do is in its report: `check` cannot
+compare names, keys and rooms (the tool has no rule), and an index that a power cut left just begun looks
+like a damaged one.
+
+**A fault in the log that part G found, for part B (B3):** both copies of the note `tidying` damaged, while
+the new file of the segment is finished and the log has not yet said that the tidying is done. Then an open
+tells of no damage and takes the new file, the index still has the old places, the statement that moved
+reads as damaged, and `erase` of its row gives `Invalid` and **leaves its text in both files**. From reading
+too: if the new file has no header yet, the old one counts and the new one stays, so text copied into it
+would outlive an erasure. It needs damage and a crash in one window, so it is rare, but it breaks the rule
+that erased text is gone. The tool's test `an_unfinished_tidying` makes the state.
 
 **After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
 every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,
