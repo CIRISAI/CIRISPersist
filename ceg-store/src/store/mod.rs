@@ -15,7 +15,7 @@
 //! | reads that give bytes: [`statement`](Store::statement), [`row`](Store::row), [`read`](Store::read), [`fact`](Store::fact), [`piece_len`](Store::piece_len), [`read_piece`](Store::read_piece) | the same, and in the log the writes that overwrite one record or the moment a tidied segment changes its file |
 //! | the same, where the first look is **in doubt** | the whole change under way, with its syncs |
 //! | [`usage`](Store::usage), [`usage_facts`](Store::usage_facts), [`segments`](Store::segments) | the whole change under way, and changes wait for them |
-//! | changes, a flush among them | each other. A tidying of a segment only for its beginning and its end; a second tidying for the first |
+//! | changes, a flush among them | each other, and reads that are under way: of the index before a commit is applied to it, of any piece's bytes before a piece is removed. A tidying of a segment only for its beginning and its end; a second tidying for the first |
 //! | [`PieceWriter`]'s own `write` and `sync` | nobody: they work on a file of their own |
 //!
 //! **In doubt** is a read of the very thing that is being changed or was just moved: the row being erased (some
@@ -216,7 +216,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         #[cfg(feature = "mistakes")]
         let log_files = Arc::new(LogFiles::new(files.clone(), settings.mistake));
 
-        distrust(&*files, &log_files, settings.log)?;
+        let mended = distrust(&*files, &log_files, settings.log, &rule)?;
         let mut index = index()?;
         let (a, b, version) = index.covers();
         let (log, found) = Log::open(log_files.clone(), settings.log, (a, b))?;
@@ -242,6 +242,11 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             (from, walked.since, opening.index_made_again) = (log.covers(), 0, true);
         }
         opening.damage = walked.damage;
+        for damage in mended {
+            if !opening.damage.contains(&damage) {
+                opening.damage.push(damage);
+            }
+        }
 
         let store = Store {
             files,
@@ -392,18 +397,34 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 }
 
 /// On a disk that does not keep syncs: delete an index the store was not closed with, before anybody reads it.
-fn distrust<F: Files>(files: &F, log_files: &Arc<LogFiles<F>>, settings: log::Settings) -> Result<()> {
+///
+/// For that the log is opened once before it is opened for good. What it finds damaged and mends then is not
+/// found again, so it is given back here.
+fn distrust<F: Files>(
+    files: &F,
+    log_files: &Arc<LogFiles<F>>,
+    settings: log::Settings,
+    rule: &dyn Rule,
+) -> Result<Vec<Damage>> {
     let closed = take_closed(files)?;
     // the system's files know what a sync promises only once a file that is there was opened
     if files.open(INDEX, false)?.is_none() || files.durability() == Durability::Synced {
-        return Ok(());
+        return Ok(vec![]);
     }
-    // the log may have gone on after that close, or have lost its end
-    let same = |covers| Log::open(log_files.clone(), settings, covers).is_ok_and(|(log, _)| log.covers() == covers);
-    if !closed.is_some_and(same) {
+    let (mut same, mut mended) = (false, vec![]);
+    if let Some(covers) = closed {
+        if let Ok((log, _)) = Log::open(log_files.clone(), settings, covers) {
+            // the log may have gone on after that close, or have lost its end
+            same = log.covers() == covers;
+            // from its end on there is nothing to read: what is left is what opening found
+            mended = log.walk(log.covers(), rule, &mut |_| Ok(()))?;
+        }
+    }
+    // after damage it is not sure either that the index has the places of the files that were kept
+    if !same || !mended.is_empty() {
         files.delete(INDEX)?;
     }
-    Ok(())
+    Ok(mended)
 }
 
 fn write_closed<F: Files>(files: &F, covers: (Position, Position)) -> Result<()> {

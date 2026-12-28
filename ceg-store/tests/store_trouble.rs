@@ -362,7 +362,7 @@ mod no_sync {
     use super::*;
     use ceg_store::{
         files::{Durability, File},
-        sim::SimFile,
+        sim::{Disk, SimFile},
         Result,
     };
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -446,6 +446,57 @@ mod no_sync {
         let short = log.len() - 100;
         log.truncate(short);
         assert!(made(&SimFiles::from_disk(disk, false)));
+    }
+
+    /// A segment was tidied, the store was closed, and then the power cut brought the old file back whole.
+    fn an_old_file_is_back() -> (Disk, Vec<Vec<u8>>) {
+        let files = SimFiles::new();
+        let (s, _) = open_best(&files).unwrap();
+        let mut rng = Rng(2);
+        let all: Vec<Vec<u8>> = (0..30).map(|_| random_statement(&mut rng)).collect();
+        all.iter().enumerate().for_each(|(i, b)| _ = s.put(&[put(i as u64, i as u64, b)]).unwrap());
+        s.erase(&id(0)).unwrap();
+        let old = files.disk().0["log-00000001"].clone();
+        assert!(s.tidy(1).unwrap());
+        s.close().unwrap();
+        let mut disk = files.disk();
+        disk.0.insert("log-00000001".into(), old);
+        (disk, all)
+    }
+
+    fn all_there(s: &Best, all: &[Vec<u8>]) -> bool {
+        let text = |n: usize| s.statement(&id(100 + n as u64)).unwrap().map(|v| v.text);
+        text(0) == Some(Text::Erased) && (1..all.len()).all(|n| text(n) == Some(Text::Whole(all[n].clone())))
+    }
+
+    /// The log is opened twice here. What the first time finds and mends is told of like anywhere else: two files
+    /// for a segment, and no word left about which of them a tidying was writing. The index goes too, for it may
+    /// have the places of the other file.
+    #[test]
+    fn what_the_first_look_mends_is_told_of() {
+        let (mut disk, all) = an_old_file_is_back();
+        disk.0.insert("tidying".into(), Arc::new(vec![0; 600]));
+        let wanted = open(&SimFiles::from_disk(disk.clone(), false)).unwrap().1.damage;
+        assert!(!wanted.is_empty());
+        let files = SimFiles::from_disk(disk, false);
+        let (s, found) = open_best(&files).unwrap();
+        assert_eq!((found.damage, found.index_made_again), (wanted, true));
+        assert!(all_there(&s, &all));
+        // and once only
+        s.close().unwrap();
+        let (s, found) = open_best(&files).unwrap();
+        assert_eq!(found, Default::default());
+        assert!(all_there(&s, &all));
+    }
+
+    /// The gap that is left, for the lead: the same with the word still there. The log then keeps the old file,
+    /// deletes the new one and tells nobody, and the index has the places of the new one.
+    #[test]
+    #[ignore = "needs a change in src/log/tidy.rs: which file counts, when the index has seen the word \"tidied\""]
+    fn an_old_file_that_comes_back() {
+        let (disk, all) = an_old_file_is_back();
+        let (s, found) = open_best(&SimFiles::from_disk(disk, false)).unwrap();
+        assert!(all_there(&s, &all), "{found:?}");
     }
 
     /// The power goes and nothing that was synced since the last close is sure. The log may be damaged then, and
