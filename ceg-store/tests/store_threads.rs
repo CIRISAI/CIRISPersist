@@ -824,9 +824,11 @@ fn a_writer_that_never_stops_does_not_keep_readers_out() {
         let s = open_with(&Watched::new(&SimFiles::from_disk(Default::default(), false)), settings()).unwrap();
         s.put(&[Put { statement: id(1), row: id(1), first_held: 1, bytes: &statement(&[], &[], 0, 0, b"") }]).unwrap();
         let (changes, going) = (AtomicUsize::new(0), AtomicBool::new(true));
+        let begun = Instant::now();
         let of_each: Vec<(usize, Duration)> = std::thread::scope(|scope| {
             scope.spawn(|| {
-                while going.load(Ordering::Acquire) {
+                // it stops in the end, so that readers that are kept out are told of
+                while going.load(Ordering::Acquire) && begun.elapsed() < 2 * ALL_TOO_LONG {
                     let n = changes.fetch_add(1, Ordering::AcqRel);
                     s.change(&[Fact { space: 0, key: &[n as u8 % 16], value: Some(&[7; 40]) }]).unwrap();
                 }
@@ -834,7 +836,6 @@ fn a_writer_that_never_stops_does_not_keep_readers_out() {
             while changes.load(Ordering::Acquire) < 10 {
                 std::thread::yield_now();
             }
-            let begun = Instant::now();
             let readers: Vec<_> = (0..4)
                 .map(|_| {
                     let s = &s;
