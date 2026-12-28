@@ -58,7 +58,7 @@ And in the short round, also with nothing wrong:
 - `proof_beside`: one thread puts, erases and changes facts, one tidies all the time, one reads all the time; what the
   reader has seen of a put must be there after a cut. 10,902 disks of all of it, 11,618 of erasures that had to write
   into both files of a segment; and a fault at every operation (three workloads).
-- `proof_best_effort`: files that say `BestEffort` and still keep what is synced: 54,509 disks, so the first look at the
+- `proof_best_effort`: files that say `BestEffort` and still keep what is synced: 54,703 disks, so the first look at the
   log costs nothing. Files that keep nothing: 11,903 disks, no panic and no wrong text; rows are lost there, erased ones
   can be back, and on 15 disks a second open found other things than the first. The four
   of them that were looked at show the second fault below.
