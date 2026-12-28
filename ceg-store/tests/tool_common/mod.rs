@@ -51,7 +51,13 @@ impl Folder {
         fn walk(root: &Path, at: &Path, all: &mut BTreeMap<PathBuf, (Option<Vec<u8>>, SystemTime)>) {
             for e in fs::read_dir(at).unwrap() {
                 let path = e.unwrap().path();
-                let bytes = path.is_file().then(|| fs::read(&path).unwrap());
+                // An open store holds its lock, and Windows lets nobody read a file that is locked, not even
+                // the same process through another handle. The file `lock` never has a byte in it.
+                let bytes = path.is_file().then(|| match fs::read(&path) {
+                    Ok(bytes) => bytes,
+                    Err(_) if path.file_name().is_some_and(|n| n == "lock") => Vec::new(),
+                    Err(e) => panic!("{}: {e}", path.display()),
+                });
                 let changed = fs::metadata(&path).unwrap().modified().unwrap();
                 if bytes.is_none() {
                     walk(root, &path, all);
