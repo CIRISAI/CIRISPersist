@@ -2,7 +2,7 @@
 mod log_common;
 use ceg_store::{
     files::{Durability, File, Files, SystemFiles},
-    log::{Change, Log, Reader, LOOSE},
+    log::{Change, Log, Reader, LOOSE, PIECES},
     sim::{Rng as SimRng, SimFiles},
     types::{At, Id, Number, Position, Put},
     Error, Result,
@@ -635,4 +635,171 @@ fn a_copy_nobody_knows_of() {
         }
     }
     assert!(both > 100, "{both}");
+}
+
+// ---- a file that is open while it is deleted ----
+
+/// Files of which none can be deleted while somebody has it open, as on a Windows without POSIX deletes: there
+/// the name would stay, and could not be used again. Here the delete says so.
+struct Strict<F: Files>(F, Arc<Mutex<HashMap<String, usize>>>);
+struct StrictFile<F: Files>(Option<F::File>, String, Arc<Mutex<HashMap<String, usize>>>);
+
+impl<F: Files> Strict<F> {
+    fn new(files: F) -> Self {
+        Strict(files, Arc::default())
+    }
+}
+
+impl<F: Files> Files for Strict<F> {
+    type File = StrictFile<F>;
+    fn open(&self, name: &str, create: bool) -> Result<Option<StrictFile<F>>> {
+        let mut open = self.1.lock().unwrap();
+        let f = self.0.open(name, create)?;
+        Ok(f.map(|f| {
+            *open.entry(name.into()).or_default() += 1;
+            StrictFile(Some(f), name.into(), self.1.clone())
+        }))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        let open = self.1.lock().unwrap();
+        match open.get(name) {
+            Some(n) if *n > 0 => Err(Error::Io(std::io::Error::other(format!("{name} is open {n} times")))),
+            _ => self.0.delete(name),
+        }
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.0.free_space()
+    }
+    fn durability(&self) -> Durability {
+        self.0.durability()
+    }
+}
+
+impl<F: Files> File for StrictFile<F> {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        self.0.as_ref().unwrap().read_at(buf, at)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        self.0.as_ref().unwrap().write_at(buf, at)
+    }
+    fn sync(&self) -> Result<()> {
+        self.0.as_ref().unwrap().sync()
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        self.0.as_ref().unwrap().truncate(len)
+    }
+    fn size(&self) -> Result<u64> {
+        self.0.as_ref().unwrap().size()
+    }
+}
+
+impl<F: Files> Drop for StrictFile<F> {
+    fn drop(&mut self) {
+        let mut open = self.2.lock().unwrap_or_else(|e| e.into_inner());
+        self.0 = None;
+        *open.get_mut(&self.1).unwrap() -= 1;
+    }
+}
+
+/// Three threads read one piece all the time while it is removed and put again, whole and in steps, and
+/// given up in between. `room` says how much the disk has left: with none, the file goes before the log can
+/// say so.
+fn one_piece<F: Files>(files: Arc<F>, rounds: u32, room: &dyn Fn(Option<u64>)) {
+    let hash = [0xcd; 32];
+    let bytes: Vec<u8> = (0..150_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let log = Log::open(files, SETTINGS, Default::default()).unwrap().0;
+    let (reader, log) = (log.reader(), Mutex::new(log));
+    let (index, stop) = (RwLock::new(Model::default()), AtomicBool::new(false));
+    let (whole, again, none) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    let at = || index.read().unwrap().fact(PIECES, &hash).unwrap();
+    std::thread::scope(|s| {
+        struct Stop<'a>(&'a AtomicBool);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        for _ in 0..3 {
+            s.spawn(|| {
+                while !stop.load(Ordering::Acquire) {
+                    let Some(place) = at() else {
+                        none.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    };
+                    let b = reader.read_piece(place, &hash, 0, bytes.len()).ok().or_else(|| {
+                        again.fetch_add(1, Ordering::Relaxed);
+                        let log = log.lock().unwrap();
+                        at().map(|place| log.read_piece(place, &hash, 0, bytes.len()).unwrap())
+                    });
+                    if let Some(b) = b {
+                        assert!(b == bytes, "other bytes");
+                        whole.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+        let _stop = Stop(&stop);
+        let current = |space: u16, key: &[u8]| index.read().unwrap().fact(space, key);
+        let tell = |c| index.write().unwrap().add(&c);
+        for round in 0..rounds {
+            let mut writer = {
+                let mut log = log.lock().unwrap();
+                if round % 3 == 0 {
+                    tell(log.put_piece(&hash, bytes.len() as u64, &mut &bytes[..], &current).unwrap());
+                    None
+                } else {
+                    let (w, c) = log.begin_piece(&hash, bytes.len() as u64, &current).unwrap();
+                    tell(c);
+                    Some(w)
+                }
+            };
+            if let Some(w) = &mut writer {
+                w.write(&bytes[..70_000]).unwrap();
+                w.write(&bytes[70_000..]).unwrap();
+            }
+            if round % 3 == 2 {
+                tell(log.lock().unwrap().give_up_piece(writer.unwrap(), &current).unwrap());
+                continue;
+            }
+            if let Some(w) = &mut writer {
+                tell(log.lock().unwrap().finish_piece(w, &current).unwrap());
+            }
+            std::thread::sleep(Duration::from_micros(300));
+            // the writer is still there, and done
+            let mut log = log.lock().unwrap();
+            room(Some(0));
+            tell(log.remove_piece(&hash, &current).unwrap());
+            room(None);
+        }
+    });
+    let [whole, again, none] = [whole, again, none].map(AtomicU64::into_inner);
+    println!("{whole} whole, {again} done again with the log held, {none} times there was none");
+    assert!(whole > 20);
+}
+
+#[test]
+fn a_piece_removed_while_it_is_read() {
+    one_piece(Arc::new(Strict::new(Mem::default())), 600, &|_| {});
+}
+
+#[test]
+fn a_piece_removed_while_it_is_read_on_real_files() {
+    let dir = std::env::temp_dir().join(format!("ceg-piece-{}", std::process::id()));
+    // as the system does it, and then so that every file open at a delete is found
+    one_piece(Arc::new(SystemFiles::new(dir.join("a")).unwrap()), 300, &|_| {});
+    one_piece(Arc::new(Strict::new(SystemFiles::new(dir.join("b")).unwrap())), 300, &|_| {});
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The same where nothing fits on the disk any more when the piece is to go.
+#[test]
+fn a_piece_removed_from_a_full_disk_while_it_is_read() {
+    let files = SimFiles::from_disk(Default::default(), false);
+    one_piece(Arc::new(Strict::new(files.clone())), 600, &|free| files.set_free(free));
+}
+
+/// Neither has a reader a segment's old file open when that goes.
+#[test]
+fn a_segment_removed_while_it_is_read() {
+    many_threads(Arc::new(Strict::new(Mem::default())), 8000);
 }

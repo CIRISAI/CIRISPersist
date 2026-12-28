@@ -11,13 +11,14 @@ use crate::{
     types::{At, Id, Space},
     Error, Result,
 };
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 /// Reads what is confirmed, from any thread, also while the log is written. A clone reads the same log.
 ///
 /// It finds a record from the moment its commit is synced, never before, and a record that is being
 /// overwritten as it was before or as it is after. It never waits for a sync; it waits for the writes that
-/// overwrite one record, and for the moment in which a tidied segment changes its file.
+/// overwrite one record, and for the moment in which a tidied segment changes its file. A removal of a piece waits for
+/// the reads of pieces that are under way.
 ///
 /// # When a place is an old one
 ///
@@ -31,11 +32,14 @@ pub struct Reader<F: Files> {
     pub(super) files: Arc<F>,
     pub(super) statements: Arc<Shared<F>>,
     pub(super) own: Arc<Shared<F>>,
+    /// Held to read by everyone who has a piece's file open. In it the piece whose file is going.
+    pub(super) pieces: Arc<RwLock<Option<Id>>>,
 }
 
 impl<F: Files> Clone for Reader<F> {
     fn clone(&self) -> Self {
-        Reader { files: self.files.clone(), statements: self.statements.clone(), own: self.own.clone() }
+        let (files, statements) = (self.files.clone(), self.statements.clone());
+        Reader { files, statements, own: self.own.clone(), pieces: self.pieces.clone() }
     }
 }
 
@@ -72,8 +76,15 @@ impl<F: Files> Reader<F> {
         Piece::decode(&value).ok_or_else(|| Error::Damaged { file: pieces::name(hash), at: 0 })
     }
 
-    /// Up to `len` bytes of a piece from `from` on, checked block by block.
+    /// Up to `len` bytes of a piece from `from` on, checked block by block. A removal of any piece waits
+    /// until this is done, so read a large one in parts.
     pub fn read_piece(&self, at: At, hash: &Id, from: u64, len: usize) -> Result<Vec<u8>> {
+        // Not every system deletes a file that somebody has open, or lets its name be used again. So a file
+        // is open only while this is held, and none that is going.
+        let going = self.pieces.read().unwrap_or_else(PoisonError::into_inner);
+        if *going == Some(*hash) {
+            return Err(Error::Damaged { file: pieces::name(hash), at: 0 });
+        }
         let piece = self.piece(at, hash)?;
         let end = from.saturating_add(len as u64).min(piece.len);
         let mut out = vec![];

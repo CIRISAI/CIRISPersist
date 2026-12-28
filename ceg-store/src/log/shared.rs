@@ -39,7 +39,8 @@ pub(super) struct Shared<F: Files> {
     pub kind: Kind,
     pub salt: u64,
     ends: Mutex<Ends>,
-    /// The new file of a segment that is being tidied: segment, generation. It is not the segment yet.
+    /// Of a segment with two files the one that does not count: segment, generation. The new one while it is
+    /// written, the old one while it goes.
     copy: Mutex<Option<(u32, u32)>>,
     /// The longest unused first.
     open: Mutex<Vec<Arc<Segment<F::File>>>>,
@@ -61,8 +62,8 @@ pub(super) fn name(kind: Kind, segment: u32, generation: u32) -> String {
     }
 }
 
-/// Open a segment, or `None` if there is none, or one that was never finished. `copy` is taken only if there
-/// is no other file.
+/// Open a segment, or `None` if there is none, or one that was never finished. `copy` is opened only if there
+/// is no other file: it may be on its way out, and not every system deletes a file somebody has open.
 pub(super) fn find<F: Files>(
     files: &F,
     kind: Kind,
@@ -70,16 +71,20 @@ pub(super) fn find<F: Files>(
     copy: Option<(u32, u32)>,
 ) -> Result<Option<Segment<F::File>>> {
     let copy = copy.filter(|c| c.0 == segment).map(|c| name(kind, segment, c.1));
+    let mut names: Vec<_> = (0..if kind == Kind::Statements { 2 } else { 1 }).map(|g| name(kind, segment, g)).collect();
+    names.sort_by_key(|n| copy.as_ref() == Some(n));
     let mut best: Option<Segment<F::File>> = None;
-    for generation in 0..if kind == Kind::Statements { 2 } else { 1 } {
-        let name = name(kind, segment, generation);
+    for name in names {
+        if best.is_some() && copy.as_ref() == Some(&name) {
+            break;
+        }
         let Some(file) = files.open(&name, false)? else { continue };
         let size = u32::try_from(file.size()?).unwrap_or(u32::MAX);
         let header = Header::read(&file)?.filter(|h| h.kind == kind && h.segment == segment);
         if header.is_none() && size <= HEADER {
             continue;
         }
-        let of = |s: &Segment<F::File>| (copy.as_ref() != Some(&s.name), s.header.map(|h| h.generation));
+        let of = |s: &Segment<F::File>| s.header.map(|h| h.generation);
         let s = Segment { number: segment, file, name, size, header };
         if best.as_ref().is_none_or(|b| of(b) < of(&s)) {
             best = Some(s);
@@ -138,7 +143,7 @@ impl<F: Files> Shared<F> {
         self.gate.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Say which file of a segment is only a copy so far, or that there is none any more. No reader has a
+    /// Say which file of a segment does not count, or that there is only one. No reader has a
     /// file of that segment open after this.
     pub fn set_copy(&self, segment: u32, copy: Option<u32>) {
         let _alone = self.alone();
