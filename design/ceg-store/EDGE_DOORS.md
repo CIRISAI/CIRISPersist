@@ -166,9 +166,19 @@ door does not ask.
 Each gives the answer of the function it stands for. `blob` does not look into a file row for a small file's
 bytes; `file_bytes` does.
 
-`cut_withdrawn_file_blob` is `ask::blobs::cut_if_withdrawn` unchanged, and so it knows the keys of this device
-only where the caller runs in their scope (`ask::own_copy::with_device_keys`). Outside it, the author's
-withdrawal waits and nothing is cut. A chunked file is cut by `cut_withdrawn_file_chunks`.
+A chunked file is cut by `cut_withdrawn_file_chunks`, not by `cut_withdrawn_file_blob`.
+
+## The cut and the keys of this device
+
+`cut_withdrawn_file_blob` gives the answer of today's call of `ask::blobs::cut_if_withdrawn`: it knows the keys of
+this device only where the caller runs in their scope (`ask::own_copy::with_device_keys`), and outside it the
+author's withdrawal waits and nothing is cut. `cut_withdrawn_file_chunks` sets that scope itself.
+
+## A fault of today's store that Edge can meet
+
+Two public files with the very same bytes, cut into chunks alike, have the same manifest. The store keeps a
+manifest for the first stream only: for the second file `put_file_manifest` answers `Stored`, `file_manifest`
+finds nothing, and `begin_blob` says `NoManifest` each time. It was so before these doors.
 
 ## What changes inside in step 3
 
