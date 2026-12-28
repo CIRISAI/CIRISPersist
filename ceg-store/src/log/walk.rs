@@ -23,7 +23,8 @@ impl<F: Files> Log<F> {
     /// A damaged statement whose head is sound is told of, with nothing read from it: reading it says
     /// "damaged", an erasure of its row reaches what is left of its text, and the caller takes it anew when
     /// somebody sends it again. A damaged fact is told of too, so that reading it says "damaged" and not
-    /// "there is none". Where not even the head is sound nobody can say what was there.
+    /// "there is none". Where not even the head is sound nobody can say what was there. No index has its place, so no
+    /// erasure would ever reach it: zeros are written over it before this returns.
     pub fn walk(
         &self,
         from: (Position, Position),
@@ -68,6 +69,12 @@ impl<F: Files> Log<F> {
         // Or that a row was erased. Then its statements say so and nothing after them does. After the first
         // damage: the rows of which that is so up to here.
         let mut unsaid: Option<Unsaid> = None;
+        // nothing before `from` is read, but its files have to be there
+        for n in chain.first..from.segment {
+            if let Err(Error::Damaged { file, at }) = chain.segment(n) {
+                damaged.push(Damage::of(file, at, 0));
+            }
+        }
         for n in from.segment..=chain.last {
             let s = match chain.segment(n) {
                 Err(Error::Damaged { file, at }) => {
@@ -92,6 +99,9 @@ impl<F: Files> Log<F> {
             let start = if n == from.segment { from.offset } else { HEADER };
             let mut scan = chain.scan(&s, start)?;
             let (mut c, mut some, mut end) = (Commit::default(), false, start);
+            let mut holes = vec![];
+            // what the records of this commit ask for beside themselves, and that of those that are not whole
+            let (mut asked, mut undone, mut whole) = (vec![], vec![], true);
             while let Some(item) = scan.next()? {
                 let mut note = |at: u32, to: u32, statement| {
                     let len = u64::from(to.saturating_sub(at));
@@ -99,9 +109,13 @@ impl<F: Files> Log<F> {
                 };
                 let (h, body) = match item {
                     Item::Record(h, body) => (h, body),
-                    Item::Garbage { from, to, .. } => {
+                    Item::Garbage { from, to, zero } => {
                         note(from, to, None);
+                        if !zero {
+                            holes.push((from, to));
+                        }
                         (end, damage) = (to, true);
+                        whole = false;
                         continue;
                     }
                 };
@@ -124,6 +138,16 @@ impl<F: Files> Log<F> {
                 }
                 if let Some(unsaid) = &mut unsaid {
                     unsaid.note(&h, &body);
+                }
+                whole &= body != Body::Damaged;
+                match h.what {
+                    What::End { .. } if std::mem::replace(&mut whole, true) => asked.clear(),
+                    What::End { .. } => undone.append(&mut asked),
+                    What::Erase { .. } | What::EraseVoice { .. } => asked.push((h.clone(), body.clone())),
+                    What::Put { old: Some(_), .. } | What::Delete { old: Some(_), .. } => {
+                        asked.push((h.clone(), Body::Damaged));
+                    }
+                    _ => {}
                 }
                 let (at, to) = (h.at, h.at.offset + h.at.len);
                 // Each of these is alone in its commit. If the end record before or after it is damaged, it
@@ -170,12 +194,19 @@ impl<F: Files> Log<F> {
                             c.moved.extend(self.places(segment)?);
                         }
                     }
+                    What::Other(_) => note(at.offset, to, None),
                     What::End { .. } => {
                         tell(std::mem::take(&mut c), Position { segment: n, offset: to })?;
                         some = false;
                     }
                 }
             }
+            holes.append(&mut scan.left);
+            chain.fill(&s, &holes)?;
+            // It is told all the same, so it has to be done: a commit that is not whole may be the last one, and a cut
+            // may have come before that.
+            undone.append(&mut asked);
+            self.finish(&undone)?;
             if some {
                 tell(c, Position { segment: n, offset: end })?;
             }
@@ -218,6 +249,7 @@ impl<F: Files> Log<F> {
                     Item::Garbage { .. } => {}
                 }
             }
+            self.statements.fill(&s, &scan.left)?;
         }
         Ok(unsaid)
     }

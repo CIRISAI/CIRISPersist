@@ -59,6 +59,8 @@ pub(super) enum What {
         records: u32,
         next: Number,
     },
+    /// A sound record of a kind that this program does not know: a newer one wrote it. It is no garbage.
+    Other(u8),
 }
 
 /// The one part of a record that changes after it was written.
@@ -143,6 +145,7 @@ impl What {
             What::EraseVoice { .. } => 5,
             What::TidyDone { .. } => 6,
             What::End { .. } => 7,
+            What::Other(kind) => *kind,
         }
     }
 
@@ -154,6 +157,7 @@ impl What {
             What::EraseVoice { .. } => 40,
             What::TidyDone { .. } => 8,
             What::End { .. } => 16,
+            What::Other(_) => 0,
         }
     }
 
@@ -180,6 +184,7 @@ impl What {
                 out.extend(segment.to_le_bytes());
                 out.extend(generation.to_le_bytes());
             }
+            What::Other(_) => {}
             What::End { start, records, next } => {
                 out.extend(start.to_le_bytes());
                 out.extend(records.to_le_bytes());
@@ -219,7 +224,7 @@ impl What {
             5 => What::EraseVoice { number: b.u64()?, row: b.array()? },
             6 => What::TidyDone { segment: b.u32()?, generation: b.u32()? },
             7 => What::End { start: b.u32()?, records: b.u32()?, next: b.u64()? },
-            _ => return None,
+            _ => What::Other(kind),
         })
     }
 }
@@ -309,7 +314,7 @@ pub(super) fn head_len(b: &[u8]) -> Option<usize> {
     let mut b = Bytes(b.get(..FIXED)?);
     let (magic, kind, _) = (b.u8()?, b.u8()?, b.u16()?);
     let (len, head) = (b.u32()? as usize, b.u32()? as usize);
-    let sane = magic == MAGIC && (1..=7).contains(&kind) && len % ALIGN == 0 && head % ALIGN == 0;
+    let sane = magic == MAGIC && kind > 0 && len % ALIGN == 0 && head % ALIGN == 0;
     (sane && (FIXED..=FIXED + 16 + MAX_KEY).contains(&head) && head <= len).then_some(head)
 }
 
@@ -331,6 +336,17 @@ impl Head {
     /// How many bytes follow the head.
     pub fn area(&self) -> usize {
         self.at.len.saturating_sub(self.head_len) as usize
+    }
+
+    /// Where text may be left in the bytes after the head: the body was overwritten, by its mark, and there is more
+    /// than what is kept of it. A power cut can leave the mark alone. `(from, to)` in the file.
+    pub fn left(&self, area: &[u8]) -> Option<(u32, u32)> {
+        let Mark::Erased { len, .. } = self.mark else { return None };
+        // what is kept and cannot be read may be the old text too
+        let kept = if self.body(area) == Body::Erased(None) { 0 } else { len };
+        let rest = area.get(kept as usize..)?;
+        let from = self.at.offset + self.head_len;
+        rest.iter().any(|b| *b != 0).then_some((from + kept, from + area.len() as u32))
     }
 
     /// What the bytes after the head are.

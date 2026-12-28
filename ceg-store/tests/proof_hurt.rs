@@ -384,7 +384,6 @@ fn a_lost_log_is_begun_anew_when_the_caller_says_so() {
 /// The way out where the index is gone and a record's head is damaged, so that no erasure reaches its text: a tidying
 /// of the segment that gives it up. The text is then in no file.
 #[test]
-#[ignore = "needs a tidying of statements that gives up what is damaged, as `tidy_facts` can"]
 fn a_tidying_removes_what_no_erasure_reaches() {
     let (mut before, mut after, mut said) = (0, 0, BTreeMap::<String, u64>::new());
     let (_, store) = stores().into_iter().next().unwrap();
@@ -489,7 +488,6 @@ fn long_store() -> (Disk, Truth) {
 
 /// Files gone at the end of a log, and many in a row gone in its middle, with the index kept and gone.
 #[test]
-#[ignore = "needs the note of the newest segment's number (B8)"]
 fn lost_files_are_told_of_and_what_is_behind_them_is_shown() {
     let (disk, truth) = long_store();
     let mut failed = 0;

@@ -261,7 +261,7 @@ fn part<F: Files>(chain: &Shared<F>, segment: u32, at: &mut Cursor, most: usize)
         at.from = h.at.offset + h.at.len;
         let was = b.len();
         match (&h.what, body) {
-            (_, Body::Damaged) | (_, Body::Erased(None)) => return Err(damaged(h.at.offset)),
+            (What::Other(_), _) | (_, Body::Damaged) | (_, Body::Erased(None)) => return Err(damaged(h.at.offset)),
             (What::Statement { number, .. }, body) => {
                 let to = match body {
                     Body::Erased(Some(kept)) => record::encode_erased(b, seal, at.to, &h.what, &kept),
@@ -859,6 +859,10 @@ impl<F: Files> Log<F> {
                 Item::Garbage { zero: true, .. } => continue,
                 Item::Garbage { from, .. } => from,
                 Item::Record(h, body) => {
+                    if matches!(h.what, What::Other(_)) {
+                        // whoever wrote it needs it
+                        return Err(Error::Damaged { file: s.name.clone(), at: h.at.offset.into() });
+                    }
                     let What::Put { space, key, .. } = &h.what else { continue };
                     let now = current(*space, key)?;
                     match body {

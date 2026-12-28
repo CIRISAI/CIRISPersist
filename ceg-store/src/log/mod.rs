@@ -136,11 +136,22 @@
 //! `newest-log` and `newest-own`: the number of the newest segment of each, twice, at 0 and at 512, as in `own-first`:
 //!
 //! ```text
-//! "cegnewst" · kind u32 (0 statements, 1 own facts) · segment u32 · crc u32 of the 16 bytes before
+//! "cegnewst" · the first segment u32 · the newest u32 · crc u32 of the 16 bytes before
 //! ```
+//!
+//! The first one is 1, but for a log that was begun anew behind the files of one that was lost: those are removed, and
+//! again if they come back. For the facts `own-first` says it.
 //!
 //! Written once the header of that segment is safe and before anything is written behind it. So it is never ahead of
 //! what was there, and behind by one segment at most, which has no commit yet: an open looks at the next 8 numbers too.
+//!
+//! # What no erasure would reach
+//!
+//! An erasure overwrites the places that the index has. So what no index can have is in no file: a walk writes zeros
+//! over bytes that are no record (it tells of them, each time), and over what a cut left of a text behind a mark that
+//! says "overwritten"; and it does once more what a commit asked for that is shown and is not whole. A text behind a
+//! head with one wrong bit is gone with that. Two things are left alone: a sound record of a kind that this program
+//! does not know, for a newer one wrote it, and a file whose own header says that it is of another log.
 //!
 //! # What erasing leaves
 //!
@@ -206,8 +217,10 @@ pub struct Settings {
     ///   sends again is taken as a new one. And numbers begin at 1 again;
     /// - with the facts (`own-...`) whatever was kept there reads as if it never was, and no piece is known.
     ///
-    /// Files that are there and cannot be read stay, and are never read again: the new log has another salt, also if the
-    /// same one is given. No erasure reaches what may be in them.
+    /// **Nothing of the lost log stays.** Its files are removed, also what in them could still be read by hand or with
+    /// luck, for no erasure would reach it. Whatever is to be rescued is taken out before this is said: the tool's
+    /// `export` shows what is left. Only the files of large pieces stay when the facts are lost: nothing says their
+    /// names any more.
     ///
     /// With both logs and the index gone, and nothing else left, this is a new store, whatever is said here.
     pub begin_lost_anew: bool,
@@ -304,7 +317,7 @@ impl<F: Files> Log<F> {
     /// [`Log::walk`] from `covers` brings the index up to date.
     pub fn open(files: Arc<F>, settings: Settings, covers: (Position, Position)) -> Result<(Self, Opening)> {
         let salt = settings.salt.unwrap_or_else(draw_salt);
-        let newest = chain::read_newest(&*files, Kind::Statements)?.0.unwrap_or(0);
+        let newest = chain::read_newest(&*files, Kind::Statements)?.0.map_or(0, |n| n.0);
         let mut last = tidy::read_last(&*files, covers.0.segment.max(newest))?;
         // All that says whether something is lost is asked before anything is written.
         let mut noted = false;
@@ -332,11 +345,9 @@ impl<F: Files> Log<F> {
             if !new && !settings.begin_lost_anew {
                 return Err(lost);
             }
-            if place.is_there {
-                // it goes on behind the files that cannot be read, and the walk tells of those
-                continue;
+            if !place.is_there {
+                place.is_new();
             }
-            place.is_new();
             if let (true, Error::Damaged { file, at }) = (!new || other, lost) {
                 last.damage.push(Damage::of(file, at, 0));
             }
@@ -496,22 +507,31 @@ impl<F: Files> Log<F> {
             if targets.iter().any(|t| t.at == at) {
                 continue;
             }
-            let kept = match self.statements.look(at, &|w| by.erases(w))? {
+            let found = self.statements.look(at, &|w| by.erases(w))?;
+            if !strayed && matches!(found, Found::Unsound | Found::Other) {
+                // The segment may have been tidied since: then nothing says that this is still the place, also if there
+                // is damage where it was.
+                match (self.strayed(at.segment, &by)?, found) {
+                    (Some(found), _) => {
+                        places.extend(found.into_iter().map(|at| (at, true)));
+                        continue;
+                    }
+                    (None, Found::Unsound) => {}
+                    _ => return Err(Error::Invalid("an erasure of a place where the row is not")),
+                }
+                targets.push(Target { at, kept: vec![] });
+                continue;
+            }
+            let kept = match found {
                 Found::It(h) => match self.statements.read(at) {
                     Ok((_, Body::Whole(b))) => record::encode_reading_in(&rule.read(&b), h.area()),
-                    Ok((_, Body::Erased(_))) => continue,
+                    // once more: a cut may have left its mark and not all of the zeros
+                    Ok((_, Body::Erased(kept))) => kept.unwrap_or_default(),
                     Ok((_, Body::Damaged)) | Err(Error::Damaged { .. }) => vec![],
                     Err(e) => return Err(e),
                 },
                 Found::Unsound => vec![],
-                Found::Gone => continue,
-                Found::Other if strayed => continue,
-                Found::Other => {
-                    let found = self.strayed(at.segment, &by)?;
-                    let found = found.ok_or(Error::Invalid("an erasure of a place where the row is not"))?;
-                    places.extend(found.into_iter().map(|at| (at, true)));
-                    continue;
-                }
+                Found::Gone | Found::Other => continue,
             };
             targets.push(Target { at, kept });
         }
