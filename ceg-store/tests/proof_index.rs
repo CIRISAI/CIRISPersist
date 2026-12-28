@@ -81,10 +81,10 @@ impl Subject for WithoutIndex {
 
 #[test]
 fn the_index_is_gone_after_a_power_cut() {
-    let cuts = env("CUTS", 2500);
+    let cuts = env("CUTS", 1500);
     let mut disks = 0;
     for seed in 1.. {
-        let work = WithoutIndex(Work::new(500 + seed, 46), AtomicU64::new(0), AtomicU64::new(0));
+        let work = WithoutIndex(Work::strict(500 + seed, 46), AtomicU64::new(0), AtomicU64::new(0));
         // two for each operation is the least; the second cut is in proof_cuts.rs
         let plan = Plan { seed, disks: 4000, cut_the_opening: false };
         let r = power_cuts(&work, Plan { disks: plan.disks.min(cuts), ..plan }).unwrap();

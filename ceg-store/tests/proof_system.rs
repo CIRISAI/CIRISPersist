@@ -166,6 +166,72 @@ fn a_process_that_is_killed() {
     );
 }
 
+/// A batch of the next test: so many statements of so many bytes, 4 MB together.
+const BATCH: u64 = 64;
+const LONG: u64 = 64 << 10;
+
+fn long(n: u64) -> Vec<u8> {
+    statement(&[], &[], 0, 0, &text(&mut Rng(n), LONG))
+}
+
+/// Not a test of its own: the other process, which puts one large batch after another.
+#[test]
+fn the_other_process_with_large_commits() {
+    let Ok(dir) = std::env::var("CEG_LARGE_HERE") else { return };
+    let (s, _) = Store::open_folder(dir, ByBytes(1), Settings::default()).unwrap();
+    for batch in 0..20 {
+        let all: Vec<_> = (0..BATCH).map(|n| (batch * BATCH + n, long(batch * BATCH + n))).collect();
+        let puts: Vec<_> =
+            all.iter().map(|(n, b)| Put { statement: id(1 + n), row: id(1 + n), first_held: 1, bytes: b }).collect();
+        println!("\nbegun");
+        s.put(&puts).unwrap();
+        println!("\nconfirmed");
+    }
+}
+
+/// Killed until a commit was cut in its middle: a system lets a write of 4 MB be ended half way, and seldom one of the
+/// test before. It ends after `KILL_SECONDS` without that too, and says so.
+#[test]
+fn a_process_that_is_killed_in_a_large_commit() {
+    let (t, limit) = (Instant::now(), Duration::from_secs(env("KILL_SECONDS", 8)));
+    let (mut kills, mut cut_off, mut whole) = (0, 0, 0);
+    while (cut_off == 0 || kills < env("KILLS", 1)) && t.elapsed() < limit {
+        let (dir, mut rng) = (Dir::new("large"), Rng(kills));
+        kills += 1;
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "the_other_process_with_large_commits", "--nocapture"])
+            .env("CEG_LARGE_HERE", &dir.0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
+        let wait_for = 1 + rng.below(4) as usize;
+        let mut confirmed = 0;
+        let begun = said.by_ref().inspect(|l| confirmed += u64::from(l == "confirmed")).filter(|l| l == "begun");
+        assert_eq!(begun.take(wait_for).count(), wait_for, "it ended by itself");
+        std::thread::sleep(Duration::from_micros(rng.below(6000)));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        confirmed += said.filter(|l| l == "confirmed").count() as u64;
+
+        let (s, opening) = Store::open_folder(&dir.0, ByBytes(1), Settings::default()).unwrap();
+        cut_off += usize::from(opening.cut > 0);
+        assert!(opening.damage.is_empty(), "kill {kills}: {opening:?}");
+        let held = s.feed(0, usize::MAX).unwrap();
+        let batches = held.len() as u64 / BATCH;
+        assert_eq!(held.len() as u64 % BATCH, 0, "kill {kills}: a part of a batch");
+        assert!((confirmed..=confirmed + 1).contains(&batches), "kill {kills}: {batches}, confirmed {confirmed}");
+        for (n, h) in held.iter().enumerate() {
+            assert!(s.read(h).unwrap().text == Text::Whole(long(n as u64)), "kill {kills}, statement {n}");
+        }
+        whole += batches;
+    }
+    println!(
+        "{kills} kills, {whole} batches there and whole, {cut_off} times half a commit was cut off ({:.0?})",
+        t.elapsed()
+    );
+}
+
 /// `FULL_DIR=<a volume of 8 to 24 MB> cargo test --test proof_system -- --ignored --nocapture really_full`
 ///
 /// The store fills it up: `Error::Full`, everything confirmed is there, and with room again it goes on.

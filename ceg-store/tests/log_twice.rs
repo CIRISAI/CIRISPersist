@@ -1,0 +1,253 @@
+//! An open is the same the second time. Whatever a disk went through, the second open shows what the first one
+//! showed, cuts nothing off, and tells of the damage that still is there.
+mod log_common;
+use ceg_store::{
+    files::{Durability, Files},
+    log::{Damage, Log, LOOSE, PIECES},
+    types::Id,
+    Error,
+};
+use log_common::*;
+use std::{collections::BTreeMap, sync::Arc};
+
+/// The tests' disk, and what it says of its syncs.
+#[derive(Clone)]
+struct Disk1(Mem, Durability);
+
+impl Files for Disk1 {
+    type File = <Mem as Files>::File;
+    fn open(&self, name: &str, create: bool) -> ceg_store::Result<Option<Self::File>> {
+        self.0.open(name, create)
+    }
+    fn delete(&self, name: &str) -> ceg_store::Result<()> {
+        self.0.delete(name)
+    }
+    fn free_space(&self) -> ceg_store::Result<Option<u64>> {
+        Ok(None)
+    }
+    fn durability(&self) -> Durability {
+        self.1
+    }
+}
+
+/// What an open shows: of each thing its bytes, or that it is erased, or damaged.
+#[derive(Clone, Debug, PartialEq)]
+enum Is {
+    Whole(Vec<u8>),
+    Erased,
+    Damaged,
+}
+
+struct Shown {
+    things: BTreeMap<String, Is>,
+    damage: Vec<Damage>,
+    cut: u64,
+    index: Model,
+}
+
+fn look(files: &Disk1, mut m: Model) -> Result<Shown, Error> {
+    let (mut log, found) = Log::open(Arc::new(files.clone()), SETTINGS, m.covers)?;
+    if !found.index_fits {
+        m = Model::default();
+    }
+    let mut damage = log.walk(m.covers, &TestRule, &mut |c| {
+        m.add(&c);
+        Ok(())
+    })?;
+    let loose: Vec<Vec<u8>> = m.facts.keys().filter(|k| k.0 == LOOSE).map(|k| k.1.clone()).collect();
+    let some = !loose.is_empty();
+    for key in loose {
+        if let Ok(hash) = Id::try_from(&key[..]) {
+            let c = log.remove_piece(&hash, &|s, k| m.fact(s, k))?;
+            m.add(&c);
+        }
+    }
+    if some {
+        // what was overwritten just now is damaged no more
+        let still = log.walk(Default::default(), &TestRule, &mut |_| Ok(()))?;
+        damage.retain(|d| still.contains(d));
+    }
+    let mut things = BTreeMap::new();
+    let mut say = |name: String, is| match is {
+        Ok(is) => _ = things.insert(name, is),
+        Err(Error::Damaged { .. }) => _ = things.insert(name, Is::Damaged),
+        Err(e) => panic!("{name}: {e}"),
+    };
+    for (n, e) in &m.rows {
+        say(format!("row {n}"), log.statement(e.at, &e.statement).map(|s| s.bytes.map_or(Is::Erased, Is::Whole)));
+    }
+    for ((space, key), at) in &m.facts {
+        match Id::try_from(&key[..]) {
+            Ok(hash) if *space == PIECES => {
+                let piece = log.piece_len(*at, &hash).and_then(|len| log.read_piece(*at, &hash, 0, len as usize));
+                say(format!("piece {hash:?}"), piece.map(Is::Whole));
+            }
+            _ => say(format!("fact {space} {key:?}"), log.fact(*at, *space, key).map(Is::Whole)),
+        }
+    }
+    Ok(Shown { things, damage, cut: found.cut, index: m })
+}
+
+/// These are mended by the open that tells of them: the next one has nothing to tell.
+fn is_mended(d: &Damage) -> bool {
+    d.file == "tidying" || d.file == "own-first"
+}
+
+/// What is not there any more, and that nothing on the disk says, is told once, by the open that sees it: a chain
+/// that was lost whole and is begun anew, and what only the index knew of.
+fn is_told_once(d: &Damage, before: &Image, bare: &Option<Shown>, now: &Image, told: &[Damage]) -> bool {
+    let nothing_there = before.get(&d.file).is_none_or(|f| d.at >= f.len() as u64);
+    let begun_anew = (d.at, d.len) == (0, 0) && now.contains_key(&d.file);
+    // the first segment of the own facts is lost, and nothing sound says where they begin: the next open says that
+    let begins_later =
+        d.file == "own-00000001" && (d.at, d.len) == (0, 0) && told.iter().any(|t| t.file == "own-first");
+    begun_anew || begins_later || nothing_there && bare.as_ref().is_none_or(|b| !b.damage.contains(d))
+}
+
+fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Option<bool> {
+    let bare = look(&Disk1(Mem::from(image.clone()), durability), Model::default()).ok();
+    let files = Disk1(Mem::from(image.clone()), durability);
+    // one that does not open does not open the second time either, and is not changed into another one
+    let Ok(first) = look(&files, index.clone()) else {
+        assert!(look(&files, index.clone()).is_err(), "{what}: it opens the second time");
+        return None;
+    };
+    let now = files.0.image();
+    let whole = |s: &Shown| -> BTreeMap<String, Is> {
+        s.things.iter().filter(|t| *t.1 != Is::Damaged).map(|t| (t.0.clone(), t.1.clone())).collect()
+    };
+    for keep in [true, false] {
+        let index = if keep { first.index.clone() } else { Model::default() };
+        let files = Disk1(Mem::from(files.0.image()), durability);
+        let what = format!("{what}, second open, index kept {keep}");
+        let second = look(&files, index).unwrap_or_else(|e| panic!("{what}: does not open: {e}"));
+        let (a, mut b) = (whole(&first), whole(&second));
+        if !keep {
+            // an index can be older than a file that was put in the place of another: from nothing more is found
+            b.retain(|name, _| first.things.get(name) != Some(&Is::Damaged));
+        }
+        if a != b {
+            let gone: Vec<_> = a.iter().filter(|t| b.get(t.0) != Some(t.1)).map(|t| t.0).collect();
+            let new: Vec<_> = b.iter().filter(|t| a.get(t.0) != Some(t.1)).map(|t| t.0).collect();
+            panic!(
+                "{what}: gone or other {gone:?}, new or other {new:?}; first told {:?}, second {:?} and cut {}",
+                first.damage, second.damage, second.cut
+            );
+        }
+        assert_eq!(second.cut, 0, "{what}: it cuts something off");
+        // An open from nothing does the last commit once more: what an erasure had overwritten only half, and
+        // was damaged for that, is whole then.
+        let after = files.0.image();
+        let place = |i: &Image, d: &Damage| {
+            let f = i.get(&d.file).cloned().unwrap_or_default();
+            f.into_iter().skip(d.at as usize).take(d.len as usize).collect::<Vec<u8>>()
+        };
+        if !keep {
+            // from nothing the walk goes over all of the log
+            let missing: Vec<_> = first
+                .damage
+                .iter()
+                .filter(|d| {
+                    !is_mended(d)
+                        && !second.damage.contains(d)
+                        && !is_told_once(d, image, &bare, &now, &second.damage)
+                        && place(&now, d) == place(&after, d)
+                })
+                .collect();
+            assert!(missing.is_empty(), "{what}: told the first time only: {missing:?}; now {:?}", second.damage);
+        }
+    }
+    Some(!first.damage.is_empty())
+}
+
+/// Something that can happen to a file from outside, or on a disk that keeps no syncs.
+fn hurt(image: &mut Image, rng: &mut Rng) -> String {
+    let names: Vec<String> = image.keys().cloned().collect();
+    // mostly the last segments: there an open cuts off and mends
+    let ends: Vec<String> = ["log-", "own-0"]
+        .iter()
+        .filter_map(|p| names.iter().rfind(|n| n.starts_with(p) && !n.ends_with("-b")).cloned())
+        .collect();
+    let name =
+        if rng.coin() && !ends.is_empty() { &ends[rng.below(ends.len())] } else { &names[rng.below(names.len())] };
+    let f = image.get_mut(name).unwrap();
+    let at = rng.below(f.len() + 1);
+    let kind = rng.below(8);
+    match kind {
+        0 | 1 => {
+            if let Some(b) = f.get_mut(at) {
+                *b ^= 1 << rng.below(8);
+            }
+        }
+        2 => f.truncate(at),
+        // sectors that never arrived
+        3 => f.iter_mut().skip(at / 512 * 512).take(512 * (1 + rng.below(3))).for_each(|b| *b = 0),
+        4 => f.fill(0),
+        5 => f.iter_mut().take(1024).for_each(|b| *b = 0),
+        6 => f.iter_mut().skip(at).take(100).for_each(|b| *b = rng.next() as u8),
+        _ => _ = image.remove(name),
+    }
+    format!("{name} at {at} kind {kind}")
+}
+
+/// Every disk a power cut leaves, and the same with one to three things that happened to it beside.
+#[test]
+fn an_open_is_the_same_the_second_time() {
+    let want: u64 = std::env::var("CUTS").map_or(6_000, |c| c.parse().unwrap());
+    let one: Option<u64> = std::env::var("ONE").ok().map(|n| n.parse().unwrap());
+    let from: u64 = std::env::var("SEED").map_or(0, |n| n.parse().unwrap());
+    let (mut tried, mut seed, mut told, mut refused) = (0, from, 0, 0);
+    let mut wrong: BTreeMap<String, (u32, String)> = BTreeMap::new();
+    while tried < want {
+        seed += 1;
+        let mut w = Work::new(Mem::default(), SETTINGS, seed);
+        for _ in 0..60 {
+            w.step().unwrap();
+        }
+        let (trace, mut disk, mut rng) = (w.files.trace(), Disk::default(), Rng(seed ^ 0x2));
+        for n in 0..=trace.len() {
+            if n > 0 {
+                disk.run(&trace[n - 1]);
+            }
+            let k = w.marks.iter().rposition(|m| m.op <= n).unwrap();
+            for variant in 0..4 {
+                tried += 1;
+                let mut image = disk.image([Cut::All, Cut::None, Cut::Torn, Cut::Torn][variant], &mut rng);
+                let mut what = format!("no. {tried}, seed {seed}, after {n}, disk {variant}");
+                if !image.is_empty() {
+                    for _ in 0..rng.below(4) {
+                        what += ", ";
+                        what += &hurt(&mut image, &mut rng);
+                        if image.is_empty() {
+                            break;
+                        }
+                    }
+                }
+                let durability = if rng.coin() { Durability::Synced } else { Durability::BestEffort };
+                let index = if rng.coin() { Model::default() } else { w.marks[k].model.clone() };
+                if one.is_some_and(|o| o != tried) {
+                    continue;
+                }
+                let what = format!("{what}, {durability:?}, index {:?}", index.covers);
+                let done = std::panic::catch_unwind(|| twice(&image, durability, &index, &what));
+                match done {
+                    Ok(Some(t)) => told += u32::from(t),
+                    Ok(None) => refused += 1,
+                    Err(e) => {
+                        let e = e.downcast_ref::<String>().cloned().unwrap_or_default();
+                        let kind =
+                            e.split("index kept").nth(1).unwrap_or(&e).split(['[', '{']).next().unwrap().to_owned();
+                        let it = wrong.entry(kind).or_insert((0, e));
+                        it.0 += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("{tried} disks, {told} with damage told, {refused} do not open");
+    for (kind, (n, first)) in &wrong {
+        println!("WRONG {n} times:{kind}\n   {first}");
+    }
+    assert!(wrong.is_empty());
+    assert!(one.is_some() || told > tried as u32 / 4);
+}

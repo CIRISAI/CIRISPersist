@@ -25,11 +25,11 @@ pub type EngineOn<F> = ceg_store::index::RedbIndex<F>;
 pub type Engine = EngineOn<SimFiles>;
 
 #[cfg(not(feature = "redb"))]
-fn engine(_: &SimFiles) -> Result<Engine> {
+pub fn engine(_: &SimFiles) -> Result<Engine> {
     Ok(Engine::new())
 }
 #[cfg(feature = "redb")]
-fn engine(files: &SimFiles) -> Result<Engine> {
+pub fn engine(files: &SimFiles) -> Result<Engine> {
     Engine::open(files.clone())
 }
 
@@ -615,11 +615,17 @@ pub struct Work {
     pub may_fail: bool,
     /// Every statement lies in five sectors or more: a cut in its write tears its middle out often.
     pub long: bool,
+    /// Nothing was damaged, only cut: an open that tells of damage is wrong. And a second open finds what the first
+    /// one found ([`same_again`]).
+    pub strict: bool,
 }
 
 impl Work {
     pub fn new(seed: u64, steps: usize) -> Self {
-        Work { seed, steps, settings: settings(), may_fail: false, long: false }
+        Work { seed, steps, settings: settings(), may_fail: false, long: false, strict: false }
+    }
+    pub fn strict(seed: u64, steps: usize) -> Self {
+        Work { strict: true, ..Work::new(seed, steps) }
     }
 }
 
@@ -627,7 +633,13 @@ impl Subject for Work {
     type Store = Sim;
 
     fn open(&self, files: &SimFiles) -> Result<Sim> {
-        Ok(open_as(files, 1, self.settings)?.0)
+        let (store, opening) = open_as(files, 1, self.settings)?;
+        // but for one that is known: `proof_faults::a_process_killed_while_facts_are_tidied`
+        let none = opening.damage.iter().all(|d| d.file == "own-first" && d.len == 0);
+        match self.strict && !none {
+            true => Err(Error::Invalid("an open that tells of damage where there is none")),
+            false => Ok(store),
+        }
     }
 
     fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
@@ -643,7 +655,60 @@ impl Subject for Work {
     }
 
     fn look(&self, store: Sim, files: &SimFiles, _: &[Vec<u8>]) -> Result<Seen> {
+        if self.strict && every_so_often(&files.disk()) {
+            same_again(&store, files, true, &|files| open_as(files, 1, self.settings))?;
+        }
         look_at(store, files, self.settings, || self.open(files))
+    }
+}
+
+/// In a plain run one of four, and always the same ones; with `CUTS` or `FULL` every one.
+fn every_so_often(disk: &Disk) -> bool {
+    static ALL: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| ["CUTS", "FULL"].iter().any(|v| std::env::var(v).is_ok()));
+    *ALL || disk.0.values().map(|b| b.len() as u64 / 8).sum::<u64>().is_multiple_of(4)
+}
+
+pub fn without_index(mut disk: Disk) -> SimFiles {
+    disk.0.remove("index");
+    SimFiles::from_disk(disk, false)
+}
+
+type Opened<F, I> = Result<(Store<F, I, ByBytes>, Opening)>;
+
+/// An open is the same the second time: it shows the same, cuts nothing off, and with the index gone it tells of the
+/// same damage. Works on copies of the disk as the open store has left it.
+///
+/// `gone`: also with the index gone. Where there is damage, ask that only of a store that was opened without its index
+/// the first time too: an index knows of rows that the log has lost.
+pub fn same_again<F: Files, I: ceg_store::index::Index>(
+    store: &Store<F, I, ByBytes>,
+    files: &SimFiles,
+    gone: bool,
+    open: &dyn Fn(&SimFiles) -> Opened<F, I>,
+) -> Result<()> {
+    let (disk, shown) = (files.disk(), (content(store)?, lists(store)?));
+    let look = |files: &SimFiles| {
+        let (store, opening) = open(files)?;
+        if opening.cut > 0 {
+            return Err(Error::Invalid("a second open cuts something off"));
+        }
+        match (content(&store)?, lists(&store)?) == shown {
+            true => Ok(opening.damage),
+            false => Err(Error::Invalid("a second open finds other things")),
+        }
+    };
+    look(&SimFiles::from_disk(disk.clone(), false))?;
+    if !gone {
+        return Ok(());
+    }
+    let second = without_index(disk);
+    let damage = look(&second)?;
+    let third = look(&without_index(second.disk()))?;
+    // the note of a tidying is mended, and that is told once
+    match damage.iter().all(|d| third.contains(d) || d.file == "tidying") {
+        true => Ok(()),
+        false => Err(Error::Invalid("a later open does not tell of damage that is still there")),
     }
 }
 

@@ -8,13 +8,13 @@ use ceg_store::{
     files::{Durability, File, Files},
     sim::{
         harness::{power_cuts, power_cuts_in, Found, Ledger, Plan, Seen, Subject},
-        SimFile, SimFiles,
+        Disk, SimFile, SimFiles,
     },
     store::{Opening, Settings, Store},
     types::Put,
-    Result,
+    Error, Result,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use store_common::*;
 
 /// It says that it promises nothing. `keeps`: and still keeps what is synced.
@@ -82,9 +82,56 @@ impl Place for Loose {
 struct LooseWork {
     seed: u64,
     keeps: bool,
+    /// Disks on which a second open was not as the first, and the first such.
+    other: Mutex<(u64, String)>,
+    index: Mutex<Index>,
+}
+
+/// What the index changes: the same disk opened with it and without.
+#[derive(Clone, Copy, Debug, Default)]
+struct Index {
+    refuses_with: u64,
+    refuses_without: u64,
+    /// One of the two opens and the other does not.
+    differ: u64,
+    /// Disks with something that reads as damaged or gone with the index and is sound without it, and how many things.
+    better_without: u64,
+    things: u64,
 }
 
 impl LooseWork {
+    fn new(seed: u64, keeps: bool) -> Self {
+        LooseWork { seed, keeps, other: Mutex::default(), index: Mutex::default() }
+    }
+    /// Without an index both times, as it is there after every end that was no close.
+    fn open_twice(&self, disk: Disk) {
+        let content = |disk: Disk| {
+            let store = self.place(&SimFiles::from_disk(disk, false)).open_store(1, settings());
+            store.map(|(s, _)| content(&s).unwrap_or_default()).ok()
+        };
+        let (with, without) = (content(disk.clone()), content(without_index(disk.clone()).disk()));
+        {
+            let mut i = self.index.lock().unwrap();
+            i.refuses_with += u64::from(with.is_none());
+            i.refuses_without += u64::from(without.is_none());
+            i.differ += u64::from(with.is_none() != without.is_none());
+            if let (Some(with), Some(without)) = (with, without) {
+                let better = without.iter().filter(|(n, v)| **v != Found::Erased && !with.contains_key(*n)).count();
+                i.better_without += u64::from(better > 0);
+                i.things += better as u64;
+            }
+        }
+        let files = without_index(disk);
+        let open = |files: &SimFiles| self.place(files).open_store(1, settings());
+        // one that does not open is counted by the harness
+        let Ok((store, _)) = open(&files) else { return };
+        let Err(e) = same_again(&store, &files, true, &open) else { return };
+        let mut other = self.other.lock().unwrap();
+        other.0 += 1;
+        if other.0 == 1 {
+            other.1 = e.to_string();
+        }
+    }
     fn place(&self, files: &SimFiles) -> Loose {
         Loose { files: files.clone(), keeps: self.keeps }
     }
@@ -93,18 +140,24 @@ impl LooseWork {
 impl Subject for LooseWork {
     type Store = On<Loose>;
     fn open(&self, files: &SimFiles) -> Result<Self::Store> {
-        Ok(self.place(files).open_store(1, settings())?.0)
+        if !self.keeps {
+            self.open_twice(files.disk());
+        }
+        let (store, opening) = self.place(files).open_store(1, settings())?;
+        match self.keeps && !opening.damage.is_empty() {
+            true => Err(Error::Invalid("an open that tells of damage where there is none")),
+            false => Ok(store),
+        }
     }
     fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
         let mut run = Run::new(&self.place(files), self.seed, settings(), Some(ledger))?;
         (0..2 * KINDS.len() + 6).try_for_each(|_| run.step())
     }
     fn look(&self, store: Self::Store, files: &SimFiles, _: &[Vec<u8>]) -> Result<Seen> {
-        let mut seen = look_at(store, files, settings(), || self.open(files))?;
-        if !self.keeps {
-            // A damaged row can be called erased there: see the last test. No text is served, so it counts as lost.
-            seen.found.retain(|_, found| *found != Found::Erased);
+        if self.keeps {
+            same_again(&store, files, true, &|files| self.place(files).open_store(1, settings()))?;
         }
+        let seen = look_at(store, files, settings(), || self.open(files))?;
         Ok(seen)
     }
 }
@@ -120,7 +173,7 @@ fn a_first_look_costs_nothing_where_syncs_are_kept() {
         while disks < cuts {
             seed += 1;
             let (work, plan) = (
-                LooseWork { seed, keeps: true },
+                LooseWork::new(seed, true),
                 Plan { seed, ..Plan::disks((cuts / 20).max(if part.is_some() { 700 } else { 5000 })) },
             );
             let r = match part {
@@ -140,16 +193,32 @@ fn a_first_look_costs_nothing_where_syncs_are_kept() {
 /// was not put there, and nothing panics.
 #[test]
 fn where_syncs_are_not_kept_nothing_wrong_is_served() {
+    without_syncs();
+}
+
+/// On the same disks. It is a harder question than on a disk that keeps syncs: there is much damage.
+#[test]
+fn where_syncs_are_not_kept_a_second_open_is_as_the_first() {
+    let (others, disks) = without_syncs();
+    assert_eq!(others, 0, "of {disks} disks");
+}
+
+/// On how many disks a second open was not as the first, and of how many.
+fn without_syncs() -> (u64, u64) {
+    let mut all = (0, 0);
     for seed in 1..=env("CUTS", 700).div_ceil(2000) {
-        let r = power_cuts(
-            &LooseWork { seed, keeps: false },
-            Plan { seed, ..Plan::disks(if env("CUTS", 700) > 700 { 2000 } else { 10 }) },
-        )
-        .unwrap();
+        let work = LooseWork::new(seed, false);
+        let r =
+            power_cuts(&work, Plan { seed, ..Plan::disks(if env("CUTS", 700) > 700 { 2000 } else { 10 }) }).unwrap();
         println!("seed {seed}: {r}");
         assert_eq!((r.panics, r.wrong_bytes), (0, 0), "{r}");
         assert!(r.confirmed_lost > 0, "the disk kept everything: {r}");
+        println!("  {:?}", work.index.into_inner().unwrap());
+        let (others, first) = work.other.into_inner().unwrap();
+        println!("  on {others} a second open was not as the first {first}");
+        all = (all.0 + others, all.1 + r.disks);
     }
+    all
 }
 
 /// A segment that was tidied has lost its end, at the end of a commit, and the index is gone. Two statements are
@@ -180,4 +249,40 @@ fn a_tidied_segment_that_lost_its_end_is_told_of() {
     assert!(lost(false, "log-00000001"));
     assert!(s.tidy(1).unwrap());
     assert!(lost(true, "log-00000001-b"), "two statements are gone and nobody is told");
+}
+
+/// Two opens of one disk do not find the same. The last segment has lost its header and its only commit. The first open
+/// tells of that and cuts the file to the length of a header. A file so long and without a header is to the next open
+/// one that was never begun: so the segment before is the last, and damage in its last commit is taken for a torn end.
+/// The commit is cut off, the sound statements in it too, and nobody is told.
+///
+/// The index has to be gone at the second open, as it is after each open that was not closed where syncs are not kept.
+#[test]
+fn a_second_open_finds_what_the_first_one_found() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let text = statement(&[], &[], 0, 0, &[7; 700]);
+    let put = |n: u64| Put { statement: id(100 + n), row: id(n), first_held: 1, bytes: &text };
+    s.put(&[put(1)]).unwrap();
+    s.put(&[put(2), put(3), put(4)]).unwrap();
+    let damaged = s.voices(&id(3)).unwrap()[0].at;
+    s.put(&[put(5), put(6), put(7)]).unwrap();
+    assert_eq!(s.segments(), 2);
+    drop(s);
+    let mut disk = files.disk();
+    disk.0.remove("index");
+    Arc::make_mut(disk.0.get_mut("log-00000001").unwrap())[(damaged.offset + damaged.len) as usize - 100] ^= 1;
+    Arc::make_mut(disk.0.get_mut("log-00000002").unwrap()).fill(0);
+    let mut found = vec![];
+    for _ in 0..2 {
+        let files = SimFiles::from_disk(disk.clone(), false);
+        let (s, opening) = open(&files).unwrap();
+        let numbers: Vec<_> = s.feed(0, 99).unwrap().iter().map(|h| h.number).collect();
+        println!("rows {numbers:?}, {} bytes cut, damage {:?}", opening.cut, opening.damage);
+        found.push(numbers);
+        drop(s);
+        disk = files.disk();
+        disk.0.remove("index");
+    }
+    assert_eq!(found[1], found[0], "the second open lost what the first one had shown");
 }

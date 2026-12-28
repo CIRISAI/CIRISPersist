@@ -335,6 +335,27 @@ stop the longest change was a tidying, 0.73 s on macOS and 0.19 s on Windows. Th
 segments on Windows. Noted and not looked into: the tool's tests take 15 to 59 s on Windows from run to run
 (4 to 5 s on macOS), lost in a few pauses of 7 to 16 s; the guess is the runner starting child processes.
 
+**The fork's runs of 250590ab and 1770b2d0** (2026-12-28): **Windows green both times, with part E's
+`proof_*` tests for the first time**: 187 of 187 and then 199 of 199 tests, 13 of 13 of the two mistake
+tests, clippy. A process really killed there 12 times: 569 commits confirmed, all there, and no kill left
+half a commit, so that says nothing yet about one cut off. **macOS has no result for these**: four times
+the job got no runner and was cancelled with no step run (GitHub's arm64 Macs were all taken; since 09:35
+UTC 3 jobs of 4), and once the lead's own next push cut off one that had a runner. So the `proof_*` tests
+have not run on macOS. Rule since: a job that has a runner is never cut off. The Windows job took 32
+minutes of its 45 on a slow runner (23 on another). The workflow now has a second macOS job on the Intel
+runners, which are another pool, and 75 minutes.
+
+**The fork's run of f449392f** (2026-12-28): **green on macOS (the Intel runner) and on Windows, and the
+first result of the `proof_*` tests on macOS**: 201 of 201 tests, 13 of 13 of the two mistake tests, clippy,
+on both. The arm64 Mac got no runner again. `log_twice`, the second open and the tidied segment's end pass
+on both. A process really killed 12 times: 570 and 569 commits confirmed, all there. **The Intel Mac took
+60 minutes** (Windows 27): compiling 12 and a half, the tests 36. One test is 8 min 34 s of that:
+`index_threads::readers_that_never_stop_get_the_models_answers`, 514 s there, 74 to 89 s on the arm64 Mac,
+and the whole file 25 s on Windows. And beside four readers that never stop a put waited up to 0.71 s on
+the Intel Mac (1.7 ms on Windows) and a tidying 1.9 s; inside the test's 5 s, but the longest seen
+anywhere. **Open: whether writers wait for readers on macOS, which is what an iPhone has too.** Asked of
+part C (C4). The limit of a job is 120 minutes now.
+
 **Part E's tests are merged** (2026-12-28; `tests/proof_*`, additions to `src/sim/`, `PROOF.md`): 190 tests
 of all parts together here in 9 min 20 s, and 13 more with `--features mistakes` (`store_mistakes`,
 `proof_mistakes`). PROOF.md says what is shown of each of the issue's six boxes and what is not. Its first
@@ -371,25 +392,93 @@ round, short (about 5,000 disks for each of 23 kinds of work, on step1 at 027278
   redb until the next flush (about 20 to 40 ms cold by part E's estimate; new code in the most delicate
   part). Reading the blocks ahead with 16 threads gave 93 ms in the best case, so it does not reach 50.
   All of it is on a virtual disk; a phone's storage is not measured.
-- **Box 6, the size.** With `--profile small` the store adds 1,002,824 bytes (979 KiB) to an empty program
-  and 954,280 to one that already uses files, maps and locks. So it is under 1 MiB by 45 KB, and over
-  1,000,000 bytes by 3 KB (with B5 merged: 999,608 bytes, 392 under 1,000,000). redb is about 502 KB of it. Cuts part E tried in a copy: the unwinding tables
-  cannot be left out by a flag (0 bytes); crc32fast without its hardware versions gives 800 bytes; **fewer
-  types of tables in redb gives 75 KB** (keys and rooms padded to the 40-byte key of the other tables, 52 KB;
-  statements and facts as bytes to bytes, 23 KB), for longer keys and another format of the index. **Part C
-  is doing that one (C3)**, and measures first how much larger the index's file and its writes get.
-- Without the sync of a new segment's header no test fails any more (asked of part B).
-
-**After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
-every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,
-and lists what an open would do); the records one by one with their state; `RedbIndex::look` with the reason
-an index did not open; number to names, keys and room in the index; `SystemFiles::read_only` and a shared
-lock that makes no file. And three kinds of damage that the walk does not tell of: the body of an erasure's
-record, one of the two copies of a header, the mark over a whole body. Not begun: none of it is one of the
-issue's boxes, and it would change the log under D2 and E.
-
-What part E proves, each by a test that was seen to fail (the boxes of the issue's step 1):
-
+- **Box 6, the size: 886,496 bytes now** (865 KiB over an empty program, 818 KiB over one with files; the
+  lead's run with C3 merged), 113 KB under 1,000,000. It was 1,002,824. Part C made every table of the index
+  byte strings to nothing or byte strings to byte strings, two types in place of six, with numbers written
+  short in keys (C3, merged 2026-12-28). With 1,000,000 entries the pages in use grew by 0.5 %, and what is
+  written for a row fell a little (67.6 KB at every 64). The index's format is 2; an index of another format
+  is thrown away and made again. More that could go if room is needed again (tried for size only): all
+  tables of one type, 31 KB; `waiting.retain_in` as a plain loop, 10 KB. **A finding, not changed: half of
+  the index's file is free pages** (573 of 1,142 MB in use at 1,000,000 entries); redb has a `compact()`,
+  not tried.
+- **One more fault in the log, repaired by part B (B6, merged 2026-12-28, 205 tests together;
+  `tests/log_twice.rs`):** a second open cut off rows that the first open had shown, and told of nothing.
+  Found by part E from 15 disks of 11,903 that keep no syncs. Two repairs, for both logs: a last segment
+  with more than a header, no sound header and no whole commit is damage and is not cut off, and the log
+  goes on in a new segment; a damaged last commit that only the index knew to be confirmed gets an empty
+  commit behind it, so the log says itself that it was confirmed. The check: every disk that a power cut
+  leaves, with 0 to 3 more hurts, is opened, and opened again with the index kept and with none: the same
+  rows, facts and pieces, nothing cut, the same damage told (about 240,000 disks, part B's run). The size
+  after it: 886,816 bytes. The cost: an open whose index covers all of the log reads the last commit once
+  more. **What the check lets pass, open:** some losses are told once only, by the open that mends them (a
+  log lost whole and begun anew, a loss at the end that only the index knew of, damage in `tidying` and
+  `own-first`), so a host that does not keep what an open tells has lost the news; nothing in the store
+  keeps it. With the index deleted the second open may show more than the first (an index older than the
+  file of a tidied segment says "damaged" where a walk finds the row). And about 1 in 10 of these hurt
+  disks does not open at all, the first time and the second: the next point.
+- **The disks that do not open, and what the lead decided (2026-12-28).** Part B counted 60,668 hurt disks
+  of small logs in scratch copies of 7967b34c: 6,047 refused to open (10.0 %), 95 % of them with one hurt
+  alone. A small node has one file for each log (segments are 64 MB and 4 MB), so one file's hurt is the
+  whole log's. By cause:
+  - *D, 7 %: a hole in the facts.* **On a disk that keeps syncs one wrong 512-byte sector in the facts
+    keeps the store from opening, on every try, until the index is deleted**, if an unfinished piece is
+    noted there; and without a piece the store opens, but a change of a fact in the hole gives `Invalid`
+    each time until the index is made again. **To be repaired now (B7):** where the old place lies wholly in
+    bytes that are no sound record the log overwrites it and goes on.
+  - *A1, 37 %: records there, but no sound header in any file of that log* (both copies of a header are in
+    the first 4 KB, so one lost 4 KB sector does it). The header has the salt of the checksums; both logs
+    are begun with one salt, so the other log's header has it and a sound record proves it. Tried by part
+    B: 1,135 refusals of the facts became 115, 1,084 of the statements 276; 736 bytes; no change of the
+    format. **To be done now (B7).**
+  - *A2 and B, 55 %: a log whose files are all zeros or gone.* 1,552 of 1,563 with an index that has seen
+    the log, and 1,457 of those open once the index is deleted: **a cache decides whether the node opens**,
+    and without the index the log is begun anew. Going on means: with the statements lost every erasure is
+    forgotten, so the node would take erased rows again from others, and numbers begin at 1 again; with the
+    facts lost what the Kernel keeps there reads as "never was". That is for the caller to decide, not for
+    the store and not for a cache. **To be done now (B7): an open refuses wherever the store can know that a
+    log is lost, with the index or without it, and goes on only when the caller says so in the settings;
+    then it tells what is lost.** Where both logs and the index are gone and nothing else is left, nobody
+    can know: that is a new store.
+  - *C, 1 %: a sound header that is not where it is needed* (nearly always two hurts). Stays as it is.
+  - *E:* the only file of a tidied segment lost with the index kept: the log's walk fails and, from reading
+    only, the store makes its index again. Not run.
+- **One more on a disk that keeps syncs, found by part E, with part B (B7):** an open acts on `own-first`
+  before it is safe. A process is killed after it wrote `own-first` and before it synced it; the next open
+  reads it from the system's cache, cuts the facts segments before it to nothing and does not sync
+  `own-first`; then the power goes, and `own-first` is empty and so are those segments. The open after that
+  tells of damage where none was. No fact was lost on any disk tried (14 of 9,021 disks show it; the ignored
+  test `proof_faults::a_process_killed_while_facts_are_tidied`). Asked of part B for all of the log: an
+  open may not remove or cut anything on the word of a file that this open has not made safe.
+- **A fault that came with B6, found by part E's tests of single hurts (`tests/proof_hurt.rs`), with part B
+  first of all (B7): a store that never opens again.** The last segment has lost its first 4 KB, its header
+  and the beginning of its only commit; behind them are sound statements with no whole commit around them.
+  With the index gone the store opens, shows them and goes on in a new segment, but the next number it gives
+  is one that they have. A put then gives `Invalid`, and so does every open after it, with the index and
+  without. On 58 of 11,903 disks that keep no syncs; one lost 4 KB block does it on any disk. The lead ran
+  the smallest case here and saw it: `a_store_goes_on_after_the_beginning_of_its_last_segment_is_lost`.
+  **What B6's own check did not ask: it opened twice and wrote nothing.** Asked of part B: after the opens a
+  put, a change of a fact, an erasure and a piece, and a third open.
+- **One wrong 512-byte sector, the index kept (the same tests; the lead saw the four ignored tests fail
+  here):** in the facts, a change of the fact and the removal of a piece give `Invalid`, and with an
+  unfinished piece noted there the store does not open; **in the statements an erasure gives `Invalid`, so
+  a row cannot be erased while the index is kept**. With the index gone every call works. One wrong bit:
+  22,683 places in all files, the store always opens and every call works or says `Damaged` for the one
+  thing. With the index kept and deleted the answer to "does it open" differs only for the only file of a
+  log gone and for the sector with a piece noted in it.
+- **Part E's harness asks two things more of every disk now** (merged 2026-12-28, 207 tests together): an
+  open of a disk that was only cut and keeps syncs tells of no damage (seen to fail with the sync of a new
+  segment's header out); and an open is the same the second time, for the whole store, with the index kept
+  and deleted (35 of 11,903 disks that keep no syncs differed before B6, none after). A real process is
+  killed in commits of 4 MB until half of one was cut off: in 150 kills 20 times, every batch whole or not
+  there. Disks that do not open on a970b043: none after cuts alone on a disk that keeps syncs; 320 of
+  11,903 that keep no syncs (263 before B6).
+- **Keeping the news of what an open found: not now.** Part B tried it: a fact in a space of the log's own
+  for each piece of news, 1,088 bytes, about 150 bytes and one sync at an open that found something. It
+  needs a call that says "seen", a reserved space, and changes in the store and the tool, and a power cut
+  between the mending and the news still loses it. With the refusal above the worst case (a log lost whole
+  and begun anew) is no longer mended without the caller's word. What stays told once only: a loss at the
+  end of the log that only the index knew of, and damage in `tidying` and `own-first`, which the open
+  mends with nothing lost.
 - The power-cut simulator over the whole store, for every kind of record, a new segment, tidying and a new
   index: 100,000 cuts each, nothing lost, nothing wrong, no half commit, no erased text. `CUTS=n` in
   `tests/store_cuts.rs` is where to begin; about 330 disks a second on 4 cores.
