@@ -544,6 +544,19 @@ async fn without_the_content_master_the_graph_is_an_error() {
 
 // ---- damage and loss
 
+/// How many keys these spaces have. A key without its fact is seen by no read.
+async fn keys_in(new: &CegBackend, spaces: &[ceg_store::types::Space]) -> usize {
+    let spaces = spaces.to_vec();
+    let count = new.store::<_, crate::graph::Error, _>("a test", move |s| {
+        let mut n = 0;
+        for space in spaces {
+            n += s.facts(space, &[], usize::MAX)?.len();
+        }
+        Ok(n)
+    });
+    count.await.unwrap()
+}
+
 /// Change one byte of the text that the store's facts have in this place. The store is closed.
 fn damage(folder: &Path, text: &str) {
     let mut places = 0;
@@ -646,6 +659,12 @@ async fn a_damaged_fact_is_never_none() {
     assert_eq!(new.get_node("user/1", here).await.unwrap(), None);
     let edges = new.get_edges_for_node("user/2", here, either, None).await;
     assert!(edges.unwrap().is_empty());
+    let of_the_graph = [
+        spaces::GRAPH_NODES,
+        spaces::GRAPH_EDGES,
+        spaces::GRAPH_EDGES_AT,
+    ];
+    assert_eq!(keys_in(&new, &of_the_graph).await, 0);
     for rest in ["orilla", "umbat"] {
         assert!(
             files_with(folder.path(), rest.as_bytes()).is_empty(),
@@ -660,6 +679,12 @@ async fn a_damaged_fact_is_never_none() {
     new.agent_record_gone(&hurt.row, None).await.unwrap();
     assert_eq!(new.agent_records_noted(a).await.unwrap(), [whole.clone()]);
     assert_eq!(new.agent_record_writers(a).await.unwrap(), [whole.by]);
+    let of_notes = [
+        spaces::AGENT_NOTES,
+        spaces::AGENT_NOTES_NAMED,
+        spaces::AGENT_NOTES_GIVEN,
+    ];
+    assert_eq!(keys_in(&new, &of_notes).await, 3, "of the whole one");
     assert!(files_with(folder.path(), b"uagga-1").is_empty());
 }
 
