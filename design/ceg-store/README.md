@@ -1,7 +1,7 @@
 # The CEG store: one row type, shaped for the Kernel
 
 Status: design with a working sketch and measurements, 2026-12-27. Nothing in `src/` uses it yet.
-The task that builds it is the issue this branch is named in. `bench/` holds everything measured here.
+The task that builds it is CIRISPersist#1389. `bench/` holds everything measured here.
 
 ## In short
 
