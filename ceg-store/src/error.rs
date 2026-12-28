@@ -18,6 +18,9 @@ pub enum Error {
         /// The record's first byte.
         at: u64,
     },
+    /// The store was written by a newer program, which wrote something that this one would not understand. Nothing is
+    /// damaged and nothing was changed: open it with that program, or a later one.
+    Newer,
     /// The store was stopped by an earlier error and must be opened again.
     Stopped,
     /// The caller asked for something that cannot be: a record too large, a key too long.
@@ -34,6 +37,7 @@ impl fmt::Display for Error {
             Error::Full => f.write_str("the disk is full"),
             Error::Locked => f.write_str("another process holds the store"),
             Error::Damaged { file, at } => write!(f, "a damaged record in {file} at {at}"),
+            Error::Newer => f.write_str("the store was written by a newer program"),
             Error::Stopped => f.write_str("the store was stopped by an earlier error"),
             Error::Invalid(what) => write!(f, "not possible: {what}"),
         }
