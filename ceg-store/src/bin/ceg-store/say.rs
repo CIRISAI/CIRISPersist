@@ -6,6 +6,11 @@ pub enum Stop {
     /// The words of the command are wrong.
     Usage(String),
     Store(Error),
+    /// A segment of a log with a header of a newer format.
+    Newer {
+        file: String,
+        format: char,
+    },
     /// What the tool says cannot be written.
     Out(io::Error),
 }

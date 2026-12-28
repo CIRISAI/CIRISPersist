@@ -1,7 +1,7 @@
 //! A store, opened to be looked at.
 use super::{
     look::{Change, Look},
-    raw::{first, index_format, note, AsIt, Body, Item, Kind, Record, Segment, What, HEADER, SMALL, TIDYING},
+    raw::{first, index_format, newer, note, AsIt, Body, Item, Kind, Record, Segment, What, HEADER, SMALL, TIDYING},
     say::Stop,
 };
 use ceg_store::{
@@ -174,6 +174,21 @@ fn signs(folder: &Path) -> io::Result<Signs> {
     Ok(signs)
 }
 
+/// A log of a newer format. This tool cannot know what is damaged in it, so it says nothing else. A store asks this only
+/// of the newest segment, which has the highest format of all; that one may be damaged, or lost.
+fn refuse_newer(folder: &Path) -> std::result::Result<(), Stop> {
+    let look = Look::new(folder);
+    for entry in fs::read_dir(folder).map_err(Error::Io)? {
+        let name = entry.map_err(Error::Io)?.file_name().to_string_lossy().into_owned();
+        if Segment::of_name(&name).is_some() {
+            if let Some(format) = newer(&look, &name)? {
+                return Err(Stop::Newer { file: name, format });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What is done with each segment: its number, and the segment with the salt of its checksums.
 type Each<'a> = &'a mut dyn FnMut(u32, Option<(&Segment, u64)>) -> std::result::Result<(), Stop>;
 
@@ -185,6 +200,7 @@ impl View {
             return Err(no_store());
         }
         let lock = lock(folder)?;
+        refuse_newer(folder)?;
         // the index writes to its own file and the log to its own: each has a layer of its own
         let files = Look::new(folder);
         let there = files.on_disk("index").map_err(Error::Io)?.map(|f| f.metadata()).transpose().map_err(Error::Io)?;
@@ -406,6 +422,14 @@ impl View {
         let from = (self.log.covers().0, Position::default());
         self.log.walk(from, &NoRule, &mut |c| facts.add(&c))?;
         Ok(facts)
+    }
+
+    /// The files of bytes that no record names, neither as a piece nor as one that has to go, by their hash, with their
+    /// lengths. The log looks for them itself.
+    pub fn unrecorded(&self, facts: &MemoryIndex) -> Result<Vec<(Id, u64)>> {
+        let mut files = self.log.unrecorded_pieces(&|space, key| facts.fact(space, key))?.unwrap_or_default();
+        files.sort();
+        Ok(files)
     }
 
     /// What the reader has to know: that the store was not closed, and what is not as the store would show it.
