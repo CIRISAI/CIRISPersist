@@ -492,7 +492,6 @@ mod no_sync {
     /// The gap that is left, for the lead: the same with the word still there. The log then keeps the old file,
     /// deletes the new one and tells nobody, and the index has the places of the new one.
     #[test]
-    #[ignore = "needs a change in src/log/tidy.rs: which file counts, when the index has seen the word \"tidied\""]
     fn an_old_file_that_comes_back() {
         let (disk, all) = an_old_file_is_back();
         let (s, found) = open_best(&SimFiles::from_disk(disk, false)).unwrap();
