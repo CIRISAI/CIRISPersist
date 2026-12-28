@@ -1,0 +1,319 @@
+//! One hurt to a store that was whole: a wrong bit, a wrong sector, a header, a file. With the index kept and with it
+//! gone, does it open, and does every call still work?
+//!
+//! `FULL=1 cargo test --release --test proof_hurt -- --nocapture --include-ignored` tries many more places.
+#![cfg(feature = "redb")]
+mod store_common;
+use ceg_store::{
+    log::Change as Fact,
+    sim::{harness::Found, Disk, Rng, SimFiles},
+    store::Text,
+    types::{Id, Put, Space},
+    Error, Result,
+};
+use std::{collections::BTreeMap, sync::Arc};
+use store_common::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Hurt {
+    Bit,
+    /// 512 bytes that became zeros, or anything.
+    Zeros,
+    Noise,
+    /// Both copies of a header, which lie in the first 1,024 bytes.
+    Header,
+    AllZeros,
+    Gone,
+}
+const HURTS: [Hurt; 6] = [Hurt::Bit, Hurt::Zeros, Hurt::Noise, Hurt::Header, Hurt::AllZeros, Hurt::Gone];
+
+fn hurt(disk: &Disk, name: &str, hurt: Hurt, at: usize, rng: &mut Rng) -> Disk {
+    let mut disk = disk.clone();
+    if hurt == Hurt::Gone {
+        disk.0.remove(name);
+        return disk;
+    }
+    let b = Arc::make_mut(disk.0.get_mut(name).unwrap());
+    let sector = at / 512 * 512;
+    let end = b.len().min(sector + 512);
+    match hurt {
+        Hurt::Bit => b[at] ^= 1 << rng.below(8),
+        Hurt::Zeros => b[sector..end].fill(0),
+        Hurt::Noise => b[sector..end].iter_mut().for_each(|b| *b = rng.next() as u8),
+        Hurt::Header => b.iter_mut().take(1024).for_each(|b| *b = 0),
+        Hurt::AllZeros | Hurt::Gone => b.fill(0),
+    }
+    disk
+}
+
+/// A store of one kind: many small segments, or one file for each log as a small node has.
+struct Store {
+    disk: Disk,
+    truth: Truth,
+}
+
+fn stores() -> Vec<(&'static str, Store)> {
+    let make = |small: bool, unfinished: bool| {
+        let files = SimFiles::new();
+        let mut set = settings();
+        if small {
+            (set.log.statements, set.log.facts) = (64 << 20, 4 << 20);
+        }
+        let mut run = Run::new(&files, 3, set, None).unwrap();
+        for step in 0..34 {
+            // no tidying of facts in the small one: a new segment would begin
+            run.step().unwrap_or_else(|e| panic!("step {step}: {e}"));
+        }
+        for n in 0..6u8 {
+            // each key more than once, so that there are old places
+            let change = Fact { space: 1, key: &[b'z', n % 3], value: Some(&[n; 300]) };
+            run.store().change(&[change]).unwrap();
+            run.truth.facts.insert((1, vec![b'z', n % 3]), vec![n; 300]);
+        }
+        if unfinished {
+            let mut w = run.store().begin_piece(&id(77 << 40), 3000).unwrap();
+            w.write(&[7; 1000]).unwrap();
+        }
+        let truth = run.truth.clone();
+        run.store().flush().unwrap();
+        drop(run);
+        Store { disk: files.disk(), truth }
+    };
+    vec![
+        ("many segments", make(false, false)),
+        ("one file for each log", make(true, false)),
+        ("one file, and a piece begun", make(true, true)),
+    ]
+}
+
+fn open_any(disk: &Disk, small: bool) -> Result<(Sim, ceg_store::store::Opening, SimFiles)> {
+    let mut set = settings();
+    if small {
+        (set.log.statements, set.log.facts) = (64 << 20, 4 << 20);
+    }
+    let files = SimFiles::from_disk(disk.clone(), false);
+    let (s, o) = open_as(&files, 1, set)?;
+    Ok((s, o, files))
+}
+
+/// An answer, or that the one thing asked for is damaged. Anything else is the store's fault.
+fn fine<T>(what: &str, answer: Result<T>) -> std::result::Result<(), String> {
+    match answer {
+        Ok(_) | Err(Error::Damaged { .. }) => Ok(()),
+        Err(e) => Err(format!("{what}: {e}")),
+    }
+}
+
+/// Read everything that was there, change it, take it away, and put something new.
+fn every_call(s: &Sim, truth: &Truth) -> std::result::Result<(), String> {
+    for (statement, (row, _)) in &truth.voices {
+        fine("reading a statement", s.statement(statement))?;
+        fine("reading a row", s.row(row))?;
+    }
+    let keys: Vec<(Space, Vec<u8>)> = truth.facts.keys().cloned().collect();
+    for (n, (space, key)) in keys.iter().enumerate() {
+        fine("reading a fact", s.fact(*space, key))?;
+        s.change(&[Fact { space: *space, key, value: Some(b"another") }])
+            .map_err(|e| format!("changing a fact: {e}"))?;
+        match s.fact(*space, key) {
+            Ok(Some(v)) if v == b"another" => {}
+            other => return Err(format!("a fact that was changed reads {other:?}")),
+        }
+        if n % 2 == 0 {
+            s.change(&[Fact { space: *space, key, value: None }]).map_err(|e| format!("deleting a fact: {e}"))?;
+        }
+    }
+    for hash in truth.pieces.keys() {
+        fine("reading a piece", s.read_piece(hash, 0, usize::MAX))?;
+        s.remove_piece(hash).map_err(|e| format!("removing a piece: {e}"))?;
+    }
+    let mut rows: Vec<Id> = truth.voices.values().map(|v| v.0).collect();
+    rows.sort_unstable();
+    rows.dedup();
+    for row in &rows {
+        s.erase(row).map_err(|e| format!("erasing a row: {e}"))?;
+        match s.row(row) {
+            Ok(v) if v.iter().all(|v| v.text == Text::Erased) => {}
+            other => return Err(format!("a row that was erased reads {other:?}").chars().take(120).collect()),
+        }
+    }
+    let bytes = statement(&[1], &[1], 1, 1, b"new");
+    let new = id(1 << 55);
+    s.put(&[Put { statement: new, row: new, first_held: 1, bytes: &bytes }]).map_err(|e| format!("a put: {e}"))?;
+    s.flush().map_err(|e| format!("a flush: {e}"))
+}
+
+#[derive(Default)]
+struct Count {
+    disks: u64,
+    refuses_kept: u64,
+    refuses_gone: u64,
+    /// One of the two opens and the other does not.
+    differ: u64,
+    /// Things damaged with the index kept that are sound without it.
+    better_without: u64,
+    worse: BTreeMap<String, (u64, String)>,
+}
+
+/// Try them all: by file and hurt, what became of it.
+fn all() -> BTreeMap<(String, String, Hurt), Count> {
+    let full = std::env::var("FULL").is_ok();
+    let mut counts: BTreeMap<_, Count> = BTreeMap::new();
+    let mut rng = Rng(8);
+    for (kind, store) in stores() {
+        let small = kind != "many segments";
+        // the piece is noted in the facts
+        let chosen = |name: &str| name.starts_with("own") || kind != "one file, and a piece begun";
+        let named = |n: &str| n != "index" && !n.starts_with("bytes") && chosen(n);
+        for (name, content) in store.disk.0.iter().filter(|f| named(f.0)) {
+            let group = name.trim_end_matches("-b").trim_end_matches(char::is_numeric).trim_end_matches('-').to_owned();
+            for h in HURTS {
+                let places: Vec<usize> = match h {
+                    Hurt::Bit => (0..content.len()).step_by(if full { 5 } else { 301 }).collect(),
+                    Hurt::Zeros | Hurt::Noise => (0..content.len()).step_by(512).collect(),
+                    _ => vec![0],
+                };
+                for at in places {
+                    let kept = hurt(&store.disk, name, h, at, &mut rng);
+                    let c = counts.entry((kind.to_owned(), group.clone(), h)).or_default();
+                    c.disks += 1;
+                    let place = format!("{kind}, {h:?} in {name} at {at}");
+                    let gone = without_index(kept.clone()).disk();
+                    let (a, b) = (open_any(&kept, small), open_any(&gone, small));
+                    c.refuses_kept += u64::from(a.is_err());
+                    c.refuses_gone += u64::from(b.is_err());
+                    c.differ += u64::from(a.is_err() != b.is_err());
+                    if let (Ok((a, ..)), Ok((b, ..))) = (&a, &b) {
+                        let (a, b) = (content_of(a), content_of(b));
+                        c.better_without +=
+                            b.iter().filter(|(n, v)| **v != Found::Erased && !a.contains_key(*n)).count() as u64;
+                    }
+                    for (how, opened) in [("kept", a), ("gone", b)] {
+                        let Ok((s, ..)) = opened else { continue };
+                        if let Err(e) = every_call(&s, &store.truth) {
+                            let w = c.worse.entry(format!("index {how}: {e}")).or_insert((0, place.clone()));
+                            w.0 += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    counts
+}
+
+fn content_of(s: &Sim) -> Names {
+    content(s).unwrap_or_default()
+}
+
+fn print(counts: &BTreeMap<(String, String, Hurt), Count>) {
+    println!(
+        "store | file | hurt | disks | refuses, index kept | gone | they differ | things sound only without the index"
+    );
+    for ((kind, file, h), c) in counts {
+        println!(
+            "{kind} | {file} | {h:?} | {} | {} | {} | {} | {}",
+            c.disks, c.refuses_kept, c.refuses_gone, c.differ, c.better_without
+        );
+        for (what, (n, first)) in &c.worse {
+            println!("    {n} times {what}; first: {first}");
+        }
+    }
+}
+
+/// It prints what one hurt of each kind does; nothing panics.
+#[test]
+fn what_one_hurt_does() {
+    print(&all());
+}
+
+/// A bit or a sector: the store opens, with the index and without, and every call works or says that the one thing it
+/// was asked for is damaged.
+#[test]
+#[ignore = "needs a change in src/log (B7): a fact in a hole cannot be changed while the index is kept"]
+fn after_a_small_hurt_the_store_opens_and_every_call_works() {
+    let mut wrong = 0;
+    for (what, c) in all().iter().filter(|c| matches!(c.0 .2, Hurt::Bit | Hurt::Zeros | Hurt::Noise)) {
+        // the only header of a log is no small hurt, and is asked for below
+        wrong += c.refuses_kept + c.refuses_gone + c.worse.values().map(|w| w.0).sum::<u64>();
+        if c.refuses_kept + c.refuses_gone > 0 || !c.worse.is_empty() {
+            println!("{what:?}: refuses {} and {} of {}; {:?}", c.refuses_kept, c.refuses_gone, c.disks, c.worse);
+        }
+    }
+    assert_eq!(wrong, 0);
+}
+
+/// An index is a cache: whether a store opens is not for it to say.
+#[test]
+#[ignore = "needs a change in src/log (B7): a log that is lost refuses with the index and is begun anew without it"]
+fn the_index_does_not_decide_whether_a_store_opens() {
+    let counts = all();
+    let differ: Vec<_> = counts.iter().filter(|c| c.1.differ > 0).map(|c| (c.0, c.1.differ, c.1.disks)).collect();
+    differ.iter().for_each(|d| println!("{d:?}"));
+    assert!(differ.is_empty());
+}
+
+/// Both copies of the header of the only file of a log are zeros, and its records are whole: everything is there, the
+/// damage is told, and the next open says the same.
+#[test]
+#[ignore = "needs a change in src/log (B7): the salt can be had from the other log"]
+fn a_log_without_its_header_opens() {
+    let (_, store) = stores().into_iter().nth(1).unwrap();
+    for name in ["log-00000001", "own-00000001"] {
+        for gone in [false, true] {
+            let mut disk = hurt(&store.disk, name, Hurt::Header, 0, &mut Rng(1));
+            if gone {
+                disk = without_index(disk).disk();
+            }
+            for time in ["first", "second"] {
+                let place = format!("{name}, the index gone: {gone}, the {time} open");
+                let (s, opening, files) = open_any(&disk, true).unwrap_or_else(|e| panic!("{place}: {e}"));
+                assert!(content(&s).unwrap() == store.truth.names(), "{place}");
+                assert!(!gone || opening.damage.iter().any(|d| d.file == name), "{place}: {opening:?}");
+                drop(s);
+                disk = files.disk();
+                if gone {
+                    disk = without_index(disk).disk();
+                }
+            }
+        }
+    }
+}
+
+/// The first 4 KB of the last segment are zeros: its header, and the beginning of its only commit. What is left of the
+/// commit are sound statements without a whole commit around them. The store opens and shows them, and begins a new
+/// segment. The number it gives next is one that they have: so a put is refused, and the store does not open again,
+/// with its index or without.
+#[test]
+#[ignore = "needs a change in src/log: the next number is not after those of the statements it goes on behind"]
+fn a_store_goes_on_after_the_beginning_of_its_last_segment_is_lost() {
+    let mut wrong = vec![];
+    for gone in [true, false] {
+        let files = SimFiles::new();
+        let (s, _) = open(&files).unwrap();
+        let bytes = statement(&[], &[], 0, 0, &[7; 1500]);
+        let put = |n: u64| Put { statement: id(100 + n), row: id(n), first_held: 1, bytes: &bytes };
+        s.put(&[put(1), put(2)]).unwrap();
+        s.put(&[put(3), put(4), put(5)]).unwrap();
+        assert_eq!(s.segments(), 2);
+        drop(s);
+        let mut disk = files.disk();
+        Arc::make_mut(disk.0.get_mut("log-00000002").unwrap()).iter_mut().take(4096).for_each(|b| *b = 0);
+        if gone {
+            disk = without_index(disk).disk();
+        }
+        let files = SimFiles::from_disk(disk, false);
+        let (s, opening) = open(&files).unwrap();
+        let numbers: Vec<_> = s.feed(0, 99).unwrap().iter().map(|h| h.number).collect();
+        println!("index gone {gone}: rows {numbers:?}, damage {:?}", opening.damage);
+        let done = s.put(&[put(9)]);
+        drop(s);
+        let again = open(&files).map(drop);
+        let anew = open(&without_index(files.disk())).map(drop);
+        println!("  a put: {done:?}; opened again: {again:?}; and without its index: {anew:?}");
+        if done.is_err() || again.is_err() || anew.is_err() {
+            wrong.push(gone);
+        }
+    }
+    assert!(wrong.is_empty(), "index gone: {wrong:?}");
+}
