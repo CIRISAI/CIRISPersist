@@ -1,18 +1,226 @@
 //! What a statement is found by, read from its bytes.
 //!
-//! This one reads nothing yet: a statement is found by its id only. The part "rows" writes the real one.
-use ceg_store::types::{Reading, Rule};
+//! The keys are those of `design/ceg-store/step2/ROWS.md`, section 3. One place makes them ([`Keys`]), for the rule
+//! that puts a statement under a key and for the read that asks for it.
+//!
+//! **To find a statement by one thing more:** a kind in [`Keys`], a line in [`read_row`], and a higher [`REVISION`].
+//! Each key is an entry in the index for every statement that has it.
+use ceg_store::types::{Id, Key, Reading, Rule};
+use ciris_verify_core::namespace_match::family_id;
+use sha2::{Digest, Sha256};
+
+use crate::ask::rows::{attached_digest, decode_statement};
+use crate::federation::edition2::door::AdmittedRow;
+use crate::federation::edition2::index_reads::scan_columns_of;
+use crate::federation::edition2::liveness::statement_parts;
+use crate::federation::edition2::names::{names_of, RowId};
+use crate::federation::edition2::store::{address_of, placement_of, ROW_TYP};
+
+/// Raise it with every change of what [`CegRule::read`] gives: the index is then made again from the log.
+const REVISION: &str = "rows/1";
 
 /// Persist's rule for the store's index.
 pub(crate) struct CegRule;
 
 impl Rule for CegRule {
-    /// Raise it with every change of [`CegRule::read`]: the index is then made again from the log.
+    /// Our own revision, and the rules of the CIRISVerify release: a family and an address are read by its tables.
     fn version(&self) -> u64 {
-        1
+        number_of(&[REVISION, crate::ask::voice_gate::PROOF_RULES])
     }
 
-    fn read(&self, _statement: &[u8]) -> Reading {
-        Reading::default()
+    fn read(&self, statement: &[u8]) -> Reading {
+        match typ_of(statement) {
+            Some(typ) if typ != ROW_TYP => Reading {
+                keys: vec![Keys::typ(&typ)],
+                ..Reading::default()
+            },
+            // what does not decode is found by its ids and in the feed
+            _ => decode_statement(statement)
+                .map(|row| read_row(&row))
+                .unwrap_or_default(),
+        }
     }
+}
+
+/// The `typ` a statement states (COSE label 16). A row may state none.
+pub(super) fn typ_of(statement: &[u8]) -> Option<String> {
+    let (protected, _) = statement_parts(statement)?;
+    Some(protected.get_int(16)?.as_text()?.to_owned())
+}
+
+/// The rows a row names in any role, and by its `attached_head_digest`. Reads the payload only.
+pub(super) fn names_in(statement: &[u8]) -> Vec<RowId> {
+    let Some((protected, payload)) = statement_parts(statement) else {
+        return vec![];
+    };
+    // a signed object names nothing
+    let typ = protected.get_int(16).and_then(|t| t.as_text());
+    if typ.is_some_and(|t| t != ROW_TYP) {
+        return vec![];
+    }
+    let mut names: Vec<RowId> = names_of(&payload)
+        .unwrap_or_default()
+        .iter()
+        .map(|n| n.row)
+        .collect();
+    names.extend(attached_digest(&payload));
+    names
+}
+
+/// The two families an occurrence key is read of.
+pub(super) fn occurrence_families() -> [String; 2] {
+    [
+        family_id("identity:occurrence"),
+        family_id("identity:occurrence_revocation"),
+    ]
+}
+
+fn read_row(row: &AdmittedRow) -> Reading {
+    let columns = scan_columns_of(row);
+    let (placement, recipient) = placement_of(row);
+    let own = placement.as_deref() == Some("self");
+    let targets: Vec<&Id> = row
+        .names
+        .iter()
+        .filter(|n| n.role == "target")
+        .map(|n| &n.row.0)
+        .collect();
+
+    let mut keys = vec![Keys::family(&row.family), Keys::signer(&row.kid)];
+    let mut by_row = vec![];
+    let mut is = |side: Side, who: &str| {
+        keys.push(Keys::in_family(side, &row.family, who));
+        by_row.push(Keys::person(side, own, who));
+    };
+    match row.author.as_deref() {
+        Some(author) if author == row.sub => is(Side::Both, author),
+        author => {
+            is(Side::Sub, &row.sub);
+            if let Some(author) = author {
+                is(Side::Author, author);
+            }
+        }
+    }
+    by_row.extend(recipient.map(|r| Keys::recipient(&r)));
+    keys.extend(address_of(row).map(|a| Keys::address(&row.family, &a)));
+    if occurrence_families().contains(&row.family) {
+        let named = [&columns.identity_key_id, &columns.occurrence_key_id];
+        keys.extend(named.into_iter().flatten().map(|k| Keys::occurrence(k)));
+    }
+    if !targets.is_empty() {
+        keys.push(Keys::targets());
+        keys.extend(targets.into_iter().map(Keys::target));
+    }
+    let mut names: Vec<Id> = row.names.iter().map(|n| n.row.0).collect();
+    names.extend(columns.attached.map(|a| a.0));
+    Reading {
+        names,
+        keys,
+        by_row,
+        room: None,
+    }
+}
+
+/// How a row has somebody: as its `sub`, as its author, or as both. A usual message has one key as both and would
+/// else be under two.
+#[derive(Clone, Copy)]
+pub(super) enum Side {
+    Sub = 0,
+    Author = 1,
+    Both = 2,
+}
+
+/// The keys. The first byte is the kind and the rest the first 15 bytes of a hash, so two kinds never meet.
+pub(super) struct Keys;
+
+impl Keys {
+    /// The signed objects of a type. Rows are not under it.
+    pub(super) fn typ(typ: &str) -> Key {
+        key(1, &[typ.as_bytes()])
+    }
+    /// The rows of a family.
+    pub(super) fn family(family: &str) -> Key {
+        key(2, &[family.as_bytes()])
+    }
+    /// The rows a key signed a statement of.
+    pub(super) fn signer(kid: &[u8; 32]) -> Key {
+        key(3, &[kid])
+    }
+    /// The rows of an occurrence family that have this as `identity_key_id` or `occurrence_key_id`.
+    pub(super) fn occurrence(who: &str) -> Key {
+        key(4, &[who.as_bytes()])
+    }
+    /// The rows of a family at an address.
+    pub(super) fn address(family: &str, address: &str) -> Key {
+        key(5, &[family.as_bytes(), address.as_bytes()])
+    }
+    /// The rows that name this one as `target`.
+    pub(super) fn target(row: &Id) -> Key {
+        key(6, &[row])
+    }
+    /// The rows that name any row as `target`.
+    pub(super) fn targets() -> Key {
+        key(7, &[])
+    }
+    /// In order of row id: the rows addressed to somebody.
+    pub(super) fn recipient(who: &str) -> Key {
+        key(8, &[who.as_bytes()])
+    }
+    /// The rows of a family that have somebody on this side.
+    pub(super) fn in_family(side: Side, family: &str, who: &str) -> Key {
+        key(16 + side as u8, &[family.as_bytes(), who.as_bytes()])
+    }
+    /// In order of row id: the rows that have somebody on this side, those that state `self` apart (`own`).
+    pub(super) fn person(side: Side, own: bool, who: &str) -> Key {
+        key(24 + 4 * u8::from(own) + side as u8, &[who.as_bytes()])
+    }
+    /// In order of row id: the rows by or about somebody. Without `own`, those that state `self` are left out.
+    pub(super) fn of_person(who: &str, own: bool) -> Vec<Key> {
+        let open = [Side::Sub, Side::Author, Side::Both].map(|side| Self::person(side, false, who));
+        let own = [Side::Sub, Side::Author, Side::Both]
+            .map(|side| Self::person(side, true, who))
+            .into_iter()
+            .filter(|_| own);
+        open.into_iter().chain(own).collect()
+    }
+    /// In order of row id: the rows about somebody.
+    pub(super) fn of_subject(who: &str) -> [Key; 4] {
+        [
+            Self::person(Side::Sub, false, who),
+            Self::person(Side::Both, false, who),
+            Self::person(Side::Sub, true, who),
+            Self::person(Side::Both, true, who),
+        ]
+    }
+    /// The rows of a family about somebody.
+    pub(super) fn about(family: &str, sub: &str) -> [Key; 2] {
+        [Side::Sub, Side::Both].map(|side| Self::in_family(side, family, sub))
+    }
+    /// The rows of a family by somebody.
+    pub(super) fn by(family: &str, author: &str) -> [Key; 2] {
+        [Side::Author, Side::Both].map(|side| Self::in_family(side, family, author))
+    }
+}
+
+fn hash(parts: &[&[u8]]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update((p.len() as u64).to_be_bytes());
+        h.update(p);
+    }
+    h.finalize().into()
+}
+
+fn key(kind: u8, parts: &[&[u8]]) -> Key {
+    let mut key = [kind; 16];
+    key[1..].copy_from_slice(&hash(parts)[..15]);
+    key
+}
+
+/// A number for some texts.
+pub(super) fn number_of(texts: &[&str]) -> u64 {
+    let texts: Vec<&[u8]> = texts.iter().map(|t| t.as_bytes()).collect();
+    hash(&texts)[..8]
+        .iter()
+        .fold(0, |n, b| n << 8 | u64::from(*b))
 }

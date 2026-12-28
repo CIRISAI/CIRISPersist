@@ -1,0 +1,565 @@
+# Part "rows": statements in and out, and every way they are found
+
+This is the map before the code. It says what SQLite answers in Persist 63.6.2 and how the new store can give the
+same. It covers the group "rows" of step 2 (`ceg-store/PLAN.md`).
+
+**How to read a claim.** "Read" means read in the code and not run. "Ran" means a probe or a test showed it on
+SQLite. The probe is `tests/ceg_rows_probe.rs`. Its cases come back in the tests that compare the two backends.
+Each claim without a mark is read. Paths without a folder are in `src/federation/edition2/`.
+
+## In short
+
+- Every list SQLite answers here is in order of **row id** or **statement id**, never in order of arrival. The
+  one exception is the feed. The store's lists are in order of arrival, so I sort, and three paged reads need a
+  new read from the store (section 5).
+- **The held bytes of a statement can change.** Receipts are merged into the unsigned header, and the statement
+  then moves to the end of the feed.
+- **The generation is not a count of the store's commits, and "changed since" is not `feed`.** Decision 6 has to
+  change there. The backend keeps both in memory.
+- Four keys for a usual statement, two or three more for a few kinds.
+- The genesis write deletes single voices of a bundle. `Store::erase` takes whole rows.
+- `RowSelector` has 10 kinds. 26 is the number of cases in `tests/scan_index.rs`.
+
+## 1. What each read answers
+
+The tables: `ceg_statements` has one line for each statement, `ceg_row_names` one for each (row, named row, role).
+The columns are in `V300`; `V303` to `V317` add columns and indexes.
+
+**Erased.** SQLite has no erased rows in these tables: an erasure deletes the lines. So **in every read below an
+erased row answers as if it had never been held**, but for one case (section 7, no. 1). A statement that is put
+again after that is a new one, with a new time (ran). The new backend must therefore leave out every `Held` with
+`erased` set. A tombstone changes no answer here: no read of this group looks at one.
+
+### Single things
+
+| function | SQL, shortly | order | not held |
+|---|---|---|---|
+| `edition2_statement(id)` | bytes by primary key | one | `None` |
+| `edition2_voices(row)` | bytes by `row_id` | statement id (ran) | empty |
+| `edition2_first_held_us(row)` | `MIN(first_held_us)` by `row_id` | one | `None` (ran) |
+| `edition2_first_held_each(row)` | id and `first_held_us` by `row_id` | statement id | empty (ran) |
+| `edition2_row_heads(ids)` | columns by `row_id`, 400 at a time; then the names | a map by row id | the row is left out (ran) |
+
+- The first voice matters: `lookup_by_id` serves the voice with the smallest statement id.
+- Voices and first-held times also answer for a signed object, by its object id (ran for the voices).
+  A row head does not: it is for rows only (ran).
+- A head has the row's family, `sub`, author, all names, the names under `target`, `identity_key_id`,
+  `occurrence_key_id`, and the identity reference of the signing key of **each held voice**. All but the last are
+  the same in every voice, since the row id is the hash of them.
+
+### Whole lists
+
+Every one of them gives each row once, ascending. None has a limit.
+
+| function | which lines | by index | order |
+|---|---|---|---|
+| `edition2_statements_about(family, sub)` | bytes of each voice | `(sub, family, row_id)` or `(family, sub)` | statement id (ran) |
+| `edition2_rows_authored_in_family(family, author)` | rows | `(family, author, row_id)` | row id (ran) |
+| `edition2_rows_of_family(family)` | rows | `(family, row_id)` | row id (ran) |
+| `edition2_rows_at_address(family, address)` | rows | `(address, row_id)` | row id |
+| `edition2_rows_naming(row, role)` | rows, **held or not** (section 7) | `(named_row_id, role, row_id)` | row id |
+| `edition2_objects(typ)` | bytes of each voice | `(typ, statement_id)` | statement id |
+| `voice_proofs(rules)` | statement ids | none, a walk of the table | none is asked for |
+| `root_edges_carried(ids)` | those of `ids` in the list | primary key | a set |
+
+An unknown family, key or address gives an empty list, never an error. A counted row has no author and is found by
+no author.
+
+### Pages
+
+| function | page | cursor | limit |
+|---|---|---|---|
+| `edition2_rows_of_key(key, after, limit)` | rows the key wrote **or** is the `sub` of | row id | the caller's |
+| `edition2_rows_open_of_key` | the same without rows that state `cohort_scope: self` | row id | the caller's |
+| `edition2_rows_addressed_to` | rows whose recipient is the key | row id | the caller's |
+| `edition2_subs_of_family(family, after, limit)` | each `sub` of the family once | the text | the caller's |
+| `edition2_statement_ids_since(after, limit)` | statement ids in lowercase hex | statement id | at most 1,000 |
+| `edition2_statements_since(cursor, limit)` | time, id and bytes | (`admitted_us`, statement id) | at most 1,000 |
+
+- `after` is **left out** of the page everywhere (ran). No `after` begins at the first. A limit of 0 gives an empty
+  page (ran). A limit above 1,000 in the last two is cut to 1,000 with no error.
+- Order is ascending everywhere. The text is compared byte by byte. The limit counts rows, not voices.
+- `after` need not be held. The page begins at the next larger one.
+- A row that states no `cohort_scope` counts as open. The recipient is `for_key_id`, or else the `sub` of an
+  `mls:welcome` whose `sub` is an identity reference (`placement_of`, `store.rs`).
+- `person_rows` asks in pages of 256 and gives the row id to its own caller as the cursor (`src/ask/person.rs:535`).
+  `disclosures_wanted_since` does the same with statement ids. So **these orders are seen outside Persist**.
+- The feed holds rows and signed objects (ran). It is compared as a pair: a cursor with the time of a statement
+  and a smaller id gives that statement again (ran).
+
+### The 10 selectors of `edition2_rows_where` (`index_reads.rs:90`)
+
+All give row ids, ascending, each once (`tests/scan_index.rs`, ran). Signed objects are never among them.
+
+| selector | answers |
+|---|---|
+| `Sub(s)` | rows with this `sub`, any family |
+| `Signer(k)` | rows with a voice signed by this key. Text that is no identity reference: empty |
+| `OccurrenceKey(k)` | rows of `identity:occurrence` and `identity:occurrence_revocation` whose `identity_key_id` or `occurrence_key_id` is `k` |
+| `LaneRows(k)` | the same, and the rows with `sub` = `k` of these two families, `key:record` and `key:revocation` |
+| `Naming(r)` | held rows that name `r` in any role, or as `attached_head_digest` |
+| `TargetedByRecord(r)` | `key:record` rows that name `r` as `target` |
+| `Targeting` | every held row that names any row as `target` |
+| `Past(rs)` | `rs` and all that they name, and so on |
+| `Over(rs)` | the held ones of `rs`, and all held rows that name them, and so on |
+| `OverIn(rs, families)` | the same, kept to these families. No families given: the same as `Over` |
+
+- `Past` answers with rows that are **not held**: a seed, and a missing row that a held one names (ran). A missing
+  row names nothing.
+- `Over` finds the rows over a missing row, but not the missing row itself (ran).
+- `OverIn` has two ways in SQLite, up from at most 256 candidates or down from the seeds. The answer is the same,
+  so the new backend may choose freely.
+- Before a selector, a head and an address read, SQLite looks for lines of an older Persist without the newer
+  columns and fills them, and refuses if a held statement does not decode. The new store has neither: the
+  index is always made by the present rule.
+
+## 2. What is not a function of the bytes
+
+| what | written by | read by | where in the new store |
+|---|---|---|---|
+| `first_held_us` | the first put, never changed | `first_held_us`, `first_held_each` (the lease, the halt, moderation, "held before its key ended") | `Put::first_held`, in **microseconds** |
+| `admitted_us`, the place in the feed | the first put, equal to `first_held_us`; again when receipts merge | the feed and its cursor, nothing else | equal to `first_held`, but for merged statements: a fact |
+| the receipts merged later | a put of a held statement that brings a new receipt | every read of bytes | a fact |
+| voice proofs and their rules | `note_voice_proofs` | `voice_proofs`, once after a start | the index's proofs |
+| edges carried over an upgrade | migration `V315`, nobody else | `root_edges_carried` | a fact, written by the mover of step 4. Empty in a new store |
+| the generation and the last 4,096 changes | triggers | section 4 | memory |
+| why a row is held | the fold | `fold_held`; `Engine::edition2_held_reason` and `voice_status` only ask that | the part "fold" |
+
+`placement`, `recipient`, `address`, `identity_key_id`, `occurrence_key_id` are functions of the bytes
+(`store.rs`, `index_reads.rs`). `index_v` is needed no more.
+
+**The time.** A new statement gets `max(clock, last + 1)` with `last` the largest `admitted_us` held
+(`next_admitted_us`). So the time rises strictly with each statement, also in one genesis (ran: strictly rising).
+In the new store the time therefore rises with the number, and a cursor is found by halving. The backend
+holds one lock around "read the newest, put".
+
+**The bytes.** SQLite holds `receipts::held_bytes(bytes)`, not the bytes as offered: disclosures are taken off,
+and an item in the `receipts` header that is no receipt is dropped (ran). The backend puts the same.
+
+**The merge** (`merge_receipts_sqlite`). A copy of a held statement brings a receipt that is not held yet. Then:
+
+- the held bytes become the union, sorted, at most 16 receipts and at most the door's size, or nothing changes;
+- `admitted_us` becomes the next time, so the statement moves to the end of the feed (ran);
+- `first_held_us` stays, the put still answers "not new", and the generation moves (all ran);
+- the same receipt again, or a copy with none, changes nothing (ran).
+
+`Store::put` writes nothing for a statement it holds. **My plan:** a fact in a space of its own, key = statement
+id, value = the new time and the whole list of receipts. One `Store::change`, so whole or not at all. A read
+of the bytes puts the list into the header with `receipts::with_receipts`, the function the merge uses. The
+backend reads the space once at open and keeps it in memory, so a statement without a merge costs nothing more. The
+feed leaves such statements out at their number and gives them at their new time. When a row is erased, its fact
+must go too. If that is lost to a power cut, the fact names a statement that is not held and answers
+nothing; the next put of that statement deletes it first.
+
+The other way is a new record in the log with the same statement id. It would need a rule in the store for which
+copy counts. I see no gain in it.
+
+## 3. The rule
+
+`src/store/ceg/rule.rs`: `decode_statement` (`src/ask/rows.rs:89`), then the functions that fill SQLite's
+columns today: `names_of`, `attached_digest`, `placement_of`, `address_of`, `scan_columns_of`. No second reading of
+the wire.
+
+**A key** is one byte that says the kind, then the first 15 bytes of SHA-256 over the parts, each with its length
+before it. Two kinds never meet. Within a kind two texts meet only by a collision over 120 bits. Someone who
+chooses both texts would need about 2^60 tries, and gains a row in a list of his own making. To hit a given key of
+somebody else takes 2^120.
+
+**Names.** Every row in `refs` in any role, and `attached_head_digest`. This is what `Naming`, `Past` and `Over`
+follow. A signed object names nothing, since SQLite writes no names for one.
+
+**The keys of a row:**
+
+| key | parts | when | order needed |
+|---|---|---|---|
+| family | family | always | |
+| in family | family, x | x is `sub`, author, or both: three kinds | |
+| person | x | the same three kinds, each split into "states `self`" and "open": six kinds | **by row id** |
+| signer | `kid` | always | |
+| recipient | the key | only if it has one | **by row id** |
+| address | family, address | files, traces, builds, custody, epoch grants | |
+| occurrence key | the key | the two occurrence families; one or two keys | |
+| target | the named row | for each row named as `target` | |
+| targets | nothing | if it names any `target` | |
+
+A signed object has one key: its `typ`.
+
+**Why three kinds for a person.** A message has the same key as author and as `sub`. With one key for "author" and
+one for "`sub`" it would be under both. With a third kind for "both" it is under one. A usual message then has 4
+keys: family, in family, person, signer. So has a counted row. A row about somebody else has 6. This is what the
+store's own index measurement assumed (four keys and a room).
+
+**The room.** No read of step 2 uses it. I propose to leave it empty now and to add it in step 3, where a new version
+of the rule makes the index again. What the bytes give, for step 3:
+
+- The room's text is `community_id`, or else `family_id`, or else (for a membership change) `group`, as in
+  `src/present/content.rs:247`. A `key:record` has it in `room`. The key would be the hash of that text.
+  The room's founding row is not in the bytes; it is looked up.
+- **A row of a family that "follows" another row names no room.** It takes the scope of the row it follows
+  (`src/present/audience.rs:233`). So "all rows of a room in these families" from the bytes alone is not all rows.
+  The followers have to come by `namers`.
+- The number of a family: the first two bytes of SHA-256 over one fixed byte and the family's id. It does not
+  change when a release adds a family. With the byte 0 two of the Kernel's 200 registered families
+  meet, with the byte 1 none does (ran). A test has to hold that. A family that is not registered can meet another,
+  so the reader looks at the text.
+
+**Bytes the rule cannot read** give an empty reading. The statement is kept, and is found by its id, its row and in
+the feed. The doors do not let such bytes in. The rule must not panic on any bytes.
+
+**The version** must change when one of those functions changes, also when a new CIRISVerify changes what a family
+or an address is (`address_of` asks its tables). I would make it from a number of our own and the version of
+CIRISVerify, as `PROOF_RULES` is.
+
+### What each read costs
+
+`n` is the rows of the answer. An *entry* is one line of the index. Measured in this machine, optimised build,
+20,000 rows of 4.5 KB: 0.55 us for an entry under a key, 2 us for a step along `namers`, 4.6 us for a row with its
+text. On top of that comes the reading of the text, measured in this machine on a statement of 4 KB, optimised:
+**8.2 us for the whole `decode_statement`**, 1.6 us for the payload and its names only. (Of the 8.2 us the row id
+takes 3.6 and the statement id 1.0.) `placement_of`, `address_of` and `scan_columns_of` together take 0.1 us.
+
+| read | uses | reads |
+|---|---|---|
+| `statement`, `voices`, `first_held_*` | id | the voices |
+| `row_heads` | row | the text of each voice of the rows asked |
+| `statements_about` | in family: "`sub`" and "both" | n entries, n texts, sorted |
+| `rows_authored_in_family` | in family: "author" and "both" | n entries, sorted |
+| `rows_of_family`, `rows_at_address` | one key | n entries, sorted |
+| `rows_of_key`, `rows_open_of_key`, `rows_addressed_to` | person: 6 or 3 kinds; recipient | a page of entries with read 1 of section 5. Without it **all** entries for each page |
+| `subs_of_family` | family | the first time all texts of the family. Then a sorted list in memory, kept up by each put and erasure |
+| `rows_naming(r, "target")` | target | n entries |
+| `rows_naming(r, other role)` | `namers` | the text of every row that names `r`. Asked for `answers`, and by `waiting_on` once for each role it knows (`src/ask/admit.rs:2189`), so the backend reads the namers' roles once and keeps them for the present generation |
+| `objects` | `typ` | n texts |
+| `Sub`, `Signer`, `OccurrenceKey`, `Targeting` | one kind, or four for `Sub` | n entries |
+| `LaneRows` | in family, 4 families of 2 kinds; occurrence key | n entries from 9 lists |
+| `TargetedByRecord` | target | the texts of the rows that target it (few), kept to `key:record` |
+| `Naming` | `namers` | n entries |
+| `Past` | | one text for each row of the past. SQLite reads only its names there. The slowest against today |
+| `Over` | `namers` | n steps, no text |
+| `OverIn` | `namers`, family | the steps of `Over`, then the entries of the families to cut it down. Or up from few candidates, as SQLite does |
+
+**`Past`** needs the payload's names and nothing else of the text. That is 4.6 + 1.6 = 6.2 us a row, so about 60 ms
+for a past of 10,000 rows; with `decode_statement` it would be 13 us a row and 130 ms. (Added up from the two
+measurements, not run as one.) If that shows, the index can keep the names a row gives; I do not ask for it now. A
+head needs the whole reading, 13 us for each voice.
+
+## 4. The generation, and "changed since"
+
+**When it moves** (`V308`). Three triggers on `ceg_statements`, so once for each line that is inserted, changed or
+deleted, in the same transaction:
+
+| change | moves |
+|---|---|
+| a new statement, also a new voice of a held row, also a signed object | by 1 (ran) |
+| a statement that is held already | not at all (ran) |
+| a merge that brings a new receipt (bytes and `admitted_us`) | by 1 (ran) |
+| a row dropped or purged | by 1 for each voice (ran: two voices, 2) |
+| a voice proof, a fold record | not at all (ran) |
+| a tombstone, a stub, any other table | not at all |
+| filling the columns of an older line | by 1; the new store has none |
+
+Each move makes a new random token of 16 bytes, adds 1 to `seq` and writes (`seq`, token, row id) into a list.
+
+**"Changed since"** (`changed_since_of`, `store.rs`) gives the present generation and the rows changed after the
+asked one, each once, in order of their first change.
+
+- The asked one is the present one: an empty list (ran).
+- The list still has the asked entry with the asked token: the rows after it.
+- Otherwise `None`, "cannot say": too far back, another store, a copy that went its own way. It reaches **4,095**
+  changes back; at 4,096 it is `None` (ran).
+
+**Who asks.** All of them keep something in memory of the process under the token: `Scan::kept` and the scans
+(`src/ask/rows.rs:1529`), the audience (`src/ask/audience.rs:293`), the lineage (`src/ask/root.rs:340`), the genesis
+in force (`genesis.rs:1010`), the missing lists (`src/engine/list_doors.rs:115`). None writes a token to a disk or
+gives it to a peer. `seq` is used to order generations and as a floor, never as a count that is shown. Each takes
+`None` as "read it all again".
+
+**What the store has does not fit.**
+
+- `feed` shows new statements only: no erasure and no merge. A kept scan would go on showing an erased row.
+- A count of commits also moves for each fact, each proof and each tidying. Each move throws away kept
+  answers. The fold writes a record for each folded row, so little would stay kept.
+- A token made from the count alone is wrong. Two stores in one process, or a copy that went its own way, would
+  have the same token for different rows, and the kept state is shared by the whole process.
+
+**What I build.** The backend keeps in memory a random token, `seq`, and the last 4,096 entries. **The token is a new
+random one at each move, not only at each open**: the callers find what they keep by the token alone and never look
+at `seq` (`Scan::kept`, `src/ask/rows.rs:1529`), so a token that stays while `seq` moves would give old answers. The change comes
+**after** the store's commit has returned and before the function answers. A reader that looks in between sees a new
+row under the old token, which is allowed ("may hold rows newer than its token, never older", `Scan::shared`). The
+other order would keep an old answer for good. If the store returns an error the generation moves too, since the
+commit may be there.
+
+**The one difference:** after an open the token is new and the list is empty. In SQLite both are in the file. What
+is kept in a process from before a second open is then read again and not carried over. The answers are the same.
+A test that opens a store twice in one process and counts reads can show it.
+
+**After an erasure** the row's id is in the list, once for each voice, as with SQLite. A reader asks for the row's
+voices, gets none, and drops it. The functions that erase belong to the part "erase"; they must call the
+backend's one function `changed(rows)`.
+
+## 5. What the store's API lacks
+
+**Decided by the lead (2026-12-28):** all of 1 to 7 are built in the store. No. 8
+was dropped again: the index holds no text of a statement, not even a part, since redb leaves freed bytes in its file.
+Section 10 says what was built. What follows is the list as it was sent. Needed:
+
+1. **A page under keys in order of row id.**
+   `fn under_by_row(&self, keys: &[Key], after: Option<&Id>, limit: usize) -> Result<Vec<Id>>`.
+   Rows under any of the keys, ascending, strictly after `after`, each once, without rows that have no voice left
+   that is not erased. The rule says which keys want the order (`Reading.keys_by_row`). In the index: key,
+   8 bytes of the row id, number. For the three paged reads of a person. Without it each page reads and sorts all:
+   12 ms for 20,000 rows (measured), and about 80 pages for the whole walk.
+2. **Erase one voice.** `fn erase_voice(&self, statement: &Id) -> Result<bool>`. For `drop_voices` of the genesis
+   write (`genesis.rs:3470`, `drop_object_sqlite`): the bundle's other voices stay. It reaches into the log and
+   into `index::Commit.erased`, which names rows.
+3. **Statement ids in order.** `fn statements_from(&self, from: &Id, limit: usize) -> Result<Vec<Id>>`, for
+   `edition2_statement_ids_since`. Without erased ones.
+4. **The newest entry.** `fn newest(&self) -> Result<Option<Held>>`, for the next time and for finding a cursor.
+5. **All proofs under one set of rules**, and many written at once.
+   `fn proofs(&self, rules: u64, after: Number, limit: usize) -> Result<Vec<Held>>`,
+   `fn set_proofs(&self, proofs: &[(Number, u64, &[u8])]) -> Result<()>`.
+   The rules are a text in Persist; the number is a hash of it and the proof's bytes are the text.
+6. **A sentence in the contract:** `Put::first_held` is a number of the caller's. Persist's is in microseconds. The
+   tool prints it as milliseconds (`ceg-store/src/bin/ceg-store/list.rs:172`, `show.rs:126`).
+
+Useful, not needed:
+
+7. `put` saying which statements were new. Built: `Vec<Kept { number, new }>`. It is the answer of the trait and
+   moves the generation. After a power cut and a second try it says "not new"; so does SQLite, and the generation
+   starts anew at an open anyway.
+8. `Reading.sorted: Vec<(Key, Vec<u8>)>`, an order of the caller's, and a page after given bytes. It would be both
+   no. 1 and `subs_of_family`.
+
+Not needed: a count; the names a row gives; any change to `room`.
+
+**One view.** A read here can be several reads of the store, with a change in between. SQLite has the same between
+its statements: `row_heads` is two, `Over` is two for each 400 seeds. But one SQL statement sees one moment, and a
+walk along `namers` does not. Rows are only added or erased, so such a walk gives the answer of the beginning, of
+the end, or one with some of the rows that came meanwhile. The generation then moves and the reader asks again.
+
+**A damaged record** has no like in SQLite. Decided: the statement is missing in every read that gives bytes or
+heads, and the row is still in the lists of ids. A put writes it again, under a **new number**, so its time in the
+feed must be a new one too. The backend writes one line of warning with the statement's id and nothing of its text.
+
+What part D found about a damaged statement 1 that was put again as number 3 (its tests, not mine), and what follows:
+
+| in the store | in this backend |
+|---|---|
+| `held` gives the old number and the old time | it is asked only whether a statement is held |
+| the statement is twice in `under`, `namers`, `waiting` | every list here is of rows, and each row is given once |
+| a kept index lists the damaged copy under its keys, one made again does not | a list of ids can lose a damaged row when the index is made again. Reading the text of every row of every list would cost about 9 times as much, so I do not. Where the text is read anyway, the damaged copy is passed over |
+| the new copy has the time of the second put | the feed gives the statement once, at the new number |
+
+The lead has accepted the third line as a known difference under damage.
+
+**The first-held time is the least of all copies not erased**, not the one of the highest number: this device did
+hold the statement then, and the lease and "held before its key ended" ask just that. The bytes and the
+place in the feed come from the highest number that can be read.
+
+## 6. Where SQLite writes two things in one transaction
+
+Only what has a statement in it. "Facts" are what the new store keeps with `change`.
+
+| function | statements | in the same transaction |
+|---|---|---|
+| `put_edition2_statement` | one, or a merge | its names (the rule), the generation (memory). **One put is enough**; a merge is one `change` |
+| `put_edition2_object` | one | the generation. One put |
+| `put_edition2_genesis` | rows, bundle voices, **and deleted voices** | keys and revocations of the key read model, and occurrence rows. **All three lists are always empty today** (below). So one put, and voices erased |
+| `drop_held_row` | deletes a row | asks the fold state and `federation_attestations`; deletes names, fold reads and fold state |
+| `drop_erased_row` | deletes a row | asks the names and `federation_attestations`; writes a stub; deletes names and fold records |
+| `purge_drop_tombstoned_row` | deletes a row | asks the tombstones; writes a stub; deletes names and the room content index |
+| `purge_delete_tombstoned_statements` | deletes a row | asks the tombstones and `federation_attestations`. One statement of SQL |
+| `note_voice_proofs` | none | asks whether each statement is held. The proofs go with their statement by a foreign key |
+
+**In the new store a statement and a fact are two commits, and stay so.** The lead's rule: a fact that can be worked
+out from statements is written after them, with a mark "worked out up to number N", and an open does the rest; a fact
+that cannot is written before the statement; nothing hangs on "new". For each place (all of this is read, not run):
+
+**`put_edition2_statement`, `put_edition2_object`.** One commit, no fact.
+
+**The merged receipts.** They cannot be worked out: a peer brought them. But there is no gap between a put and the
+fact. A merge happens only for a statement that is held, and then it is one `change` and no put. A power cut leaves
+it whole or not at all, and without it the statement is served as before, until a peer offers the receipt again.
+Three more cases:
+
+- *An erasure.* The text goes first, then the fact, in the same call before it answers. A cut between them leaves a
+  fact for a statement that is not held. It answers nothing, and the next open deletes it. A second call must delete
+  it also when `erase` says that nothing was left to erase.
+- *A statement put again after an erasure.* A left-over fact is deleted before the put, or old receipts would come
+  back.
+- *A damaged statement put again.* The fact stays and is joined to the new copy. The place in the feed is the later
+  of the fact's time and the new copy's.
+
+**`put_edition2_genesis`.** The key read model is no longer written: `plan_keys` (`genesis.rs:3152`) fills nothing
+since v62, and no code fills the occurrences. So there is no fact, and the question "does a second offer mend the key
+read model" has no object. What is left is one put and `erase_voice` for each voice to drop. **The drops go first, as
+in SQLite.** `oldest_over_the_limit` plans drops only for a voice that is new. With the put first, a cut would leave
+a key one voice over its limit, and the same offer again would plan no drop. With the drops first, a cut loses an old
+voice that was to go anyway, and the same offer again completes it. If the put fails after the drops, SQLite takes
+the drops back and the new store does not. The backend should refuse a write if one of the three lists is not empty,
+so that a later change is noticed.
+
+**The deletions** (the part "erase"). Fold records cannot be worked out from statements: they say how a row arrived.
+Nor can a stub, once the text is gone.
+
+- `drop_erased_row`: one `change` with the stub and without the fold records, then `erase`. After a cut the row is
+  still held, the withdrawal still names it, and the same call does the rest. The other order is not mended: once the
+  row is gone the caller finds no kept set and does not call again (`src/ask/blobs.rs:964`).
+- `purge_drop_tombstoned_row`: the stub, then `erase`. The tombstone stays, so the same call does the rest.
+- `purge_delete_tombstoned_statements`: one `erase`.
+- `drop_held_row` **is not mended by either order.** Its door asks the fold record whether the row is held. If that
+  goes first, a cut leaves a statement that the sweep never finds again. If the text goes first, the sweep skips the
+  row, since it has no first-held time (`fold.rs:1829`), and the record stays "held" for ever. An open cannot simply
+  delete the records of rows that are not held: `purge_drop_tombstoned_row` leaves such records, and a short bundle's
+  record is written before its voices. **Decided: a note**, below.
+
+**The note of `drop_held_row`.** One fact in a space of its own: key = the row's id, no value. The whole call is under
+the lock of `held.rs`, so no put and no other deletion comes between its steps.
+
+0. Ask the door's question as today: the fold record says "held", and no attestation row stands under the id. If not,
+   answer 0 and write nothing.
+1. `change`: put the note.
+2. `erase(R)`. Then tell the generation, once for each voice.
+3. `change`: delete the fold state, the fold reads, the merged receipts of R's statements, and the note.
+
+The answer is the number of voices that step 2 erased. The ids of R's statements for step 3 come from the index, which
+keeps an erased row's voices.
+
+What a cut leaves, and what an open does with it:
+
+| the cut falls | what is there | the open |
+|---|---|---|
+| before step 1 is safe | the row, its records, no note | nothing. The sweep asks again, as after a cut in SQLite |
+| after step 1, before the erasure is safe | the row, its records, the note | asks the question of step 0 again. Yes: steps 2 and 3. No: it deletes the note alone |
+| after step 2, before step 3 is safe | the row erased, its records, the note | the row has no voice left that is not erased: step 3 |
+
+- After step 3 nothing is left to do. A cut inside step 2 is the store's: an open of the store finishes the erasure
+  or shows none of it, so it is the second case or the third.
+- Every step can be done twice, so a cut while an open finishes a note is one of the same cases.
+- An open finishes the notes **before it answers anything**, and after the store has finished its own erasures.
+- Why the second case asks again: after a power cut the answer is always yes, since nothing has run in between. But
+  a note can also stay after an error that did not stop the store, for instance a full disk at step 2. The process goes on,
+  and the fold may conclude the row before the next open. A concluded row must not be erased for an old note.
+- For the same reason **a put of a row that has a note does step 3 first** if the row is erased, and deletes the note
+  if it is not. Otherwise the next open would take the new statement for the old one and erase it.
+- A fold record written for a row with a note needs nothing: the question of step 0 reads it.
+
+Tests for "erase": a cut after each step, and inside the finishing; the case of the error, then a conclusion, then an open;
+the case of the error, then a put, then an open; and that no text is in any file after the open. Taking out the second
+question of step 0 must make one of them fail, and so must taking out the look at the note in the put.
+
+**A stub beside a row that is still held** is new: SQLite never shows it. It lasts from the first commit to the
+second, or after a cut until the call comes again. It changes no answer: each of the six readers of a stub asks for
+it only when the row itself is not held (`src/ask/rows.rs:2668`, `seats.rs:705` and `998`, `withdrawals.rs:196`,
+`src/engine.rs:3284` and `9813`).
+
+**`note_voice_proofs`.** No fact: the proofs are in the index and may be lost.
+
+These are two transactions already today, so nothing new: the attestation, then the statement (`typed.rs:801`);
+the hold of a short bundle, then its voices (`genesis.rs`, "Every row and every voice"); a statement and its fold
+record.
+
+## 7. What looks odd in SQLite's answers
+
+The new backend gives the same answers, but for no. 1, 2 and 7.
+
+1. **`edition2_rows_naming` answers with a row that is no longer held**, after
+   `purge_delete_tombstoned_statements`. That function deletes the statements and leaves the names (ran). The
+   selector `Naming` checks that the row is held and does not answer it (ran). The other three ways of deleting take
+   the names too. No code calls that function today, only the trait and its test double. In the store an erased row keeps its
+   names and keys, so the same answer is possible, but only if the backend remembers which function erased it. **Decided:
+   not copied. A known difference, with no caller.**
+2. **SQLite trusts the caller's fields.** The columns come from the `AdmittedRow` or `HeldObject`, not from the
+   bytes. The new backend reads the bytes alone. The two agree for all that the doors make. A test that puts an
+   object with made-up bytes gets another answer (my probe did with `[1, 2, 3]`: SQLite finds it by its `typ`). The count of
+   passing tests will show whether any test does it.
+   **Decided:** such tests are listed, and the lead decides for each.
+3. The text `none` stands for "no address". Asking for the address `none` gives every row of the family that has
+   none (ran). I found no caller that asks. The backend would answer it by reading the texts of the family.
+4. The trait says of `edition2_rows_at_address` that it also gives rows of unknown address. Since 63.4.0 it does not.
+5. The comments say 4,096 changes are kept. It answers for 4,095 (ran).
+6. `restamp_row_sqlite` has no caller. So `admitted_us` changes by a merge only.
+7. If the newest statement is deleted and the clock has gone back, SQLite can give the same time a second time,
+   since it asks for the largest one **held**. A peer that has paged past it would not be served the new one. In the
+   store an erased statement keeps its time, so the new backend gives a later one. This is a difference in the
+   number of a cursor under a clock that goes back, and I would keep it.
+8. `purge_drop_tombstoned_row` leaves the row's fold record, where the two `drop_` functions delete it.
+9. `edition2_subs_of_family` without `after` asks for `sub > ''`, so an empty `sub` is never given.
+10. `ceg_room_content` is deleted from and never written.
+11. `edition2_statements_since` does not say when it leaves something out, for it leaves out nothing: a statement
+    that merged a receipt between two pages is given a second time. Its caller has to take it twice.
+
+## 8. What changes in the plan
+
+The lead has accepted all four points, with two conditions for the merged receipts, both to be tested:
+
+- An erasure of the row takes the fact away in the same call, before it answers.
+- If the fact is lost with the log of facts, the statement is served with the receipts it came with.
+
+- Decision 6, "the generation is the store's own count of commits, and 'changed since' is `feed`": in its place, the
+  backend's own token and list in memory (section 4). Every part that erases or puts a statement calls it.
+- Decision 6, "a statement is one `Put`": and a merge of receipts is a fact beside it (section 2).
+- One file for the lock around puts, the generation, and the merged receipts, `src/store/ceg/held.rs`, owned by this
+  part and used by "erase" and "blobs".
+- The store gets reads 1 to 5 of section 5 before the second half needs them. 3 and 5 have a slow way round.
+  1 has one too, and the tests would pass on it. 2 has none.
+
+## 9. Tests for the second half
+
+One set of statements into both backends, each function asked of both, for: every order and every page edge of section
+1, with limits 0, 1 and above the end; two and three voices of a row, put in both orders; the merge, all its cases; a
+drop, a put after it, and a second drop; missing rows in `Past` and `Over`; a row without author, without scope, with
+the same key as author and `sub`; signed objects; every case of section 4. Each group of reads gets one planted
+mistake that the test must find, such as arrival order in place of row id, `after` kept in (on the `sub` side too: the
+first form of the probe missed that one), an erased row answered, a token that does not move on a merge. The rule is
+run on random and cut bytes to show that it does not panic.
+
+## 10. The store as it is now (`ceg-store/step1` at 7a7c0c1d), against this map
+
+All of this is read in the code of the index and in `STEP2.md` of part S, not run.
+
+**Has a read I planned no way now? No.** Each has one:
+
+| read | by |
+|---|---|
+| `rows_of_key`, `rows_open_of_key`, `rows_addressed_to` | `rows_under` over 6, 3 or 1 keys. `after` is left out, each row comes once, and rows without a live voice are left out and do not count. That is SQLite's page as it is |
+| `statement_ids_since` | `statements_from`. It begins **with** the given id, so the backend asks for one more and drops the id itself |
+| the feed, the next time | `newest`, which also gives an erased entry. That is what I want (section 7, no. 7) |
+| `voice_proofs`, `note_voice_proofs` | `proofs_under`, `set_proofs`. The proofs come in order of arrival. SQLite asks for no order either |
+| `subs_of_family` | a sorted list in memory, as section 3 has it. The first question reads every text of the family |
+| all other lists | `under`, `namers`, `voices`, with the erased ones left out and sorted here |
+
+- The person keys and the recipient key go into `Reading::by_row` and not into `keys`. The others stay in `keys`: they
+  are read whole, and an entry in `keys` is 8 bytes smaller and is written behind the last one of its key.
+- `rows_under`, `statements_from`, `newest`, `proofs_under` and `set_proofs` are in the index. The store's own doors on
+  them, and `erase_voice`, are still to come.
+
+**Nothing in a fact's key that has to be gone some day: yes, this holds.** A fact's key stays readable in the log and
+the index after a delete.
+
+| fact | key | value |
+|---|---|---|
+| merged receipts | statement id | the time, the receipts. Gone when the row is erased |
+| the note of `drop_held_row` | row id | nothing |
+| edges carried over an upgrade | row id | nothing |
+
+The rule's keys are hashes too: 15 bytes of SHA-256. One word on them: the log and the index keep the names and the
+`keys` of an erased statement. Who guesses a whole text, such as an address or an identity reference, can see that an
+erased row had it. The stub of a dropped row says more than that in plain.
+
+**No proof quotes its statement: yes, this holds.** The proof's bytes are the name of the rules (`verify-27.0.0/1`)
+and nothing else.
+
+**The five points of part S** (`STEP2.md`, "What the store's API lacks"):
+
+| point | answered | by |
+|---|---|---|
+| 1. The bytes of a held statement can change | yes | nothing in the store: the merged receipts are a fact, put into the bytes when read (section 2) |
+| 2. No public count of changes | yes | nothing in the store: the backend's own token and list in memory (section 4) |
+| 3. One voice cannot be erased | in the index, not yet in the log and the store | `Commit.erased_voices`; the door `erase_voice` is part B's and D's |
+| 4. `put` does not say what was new | yes | `Vec<Kept { number, new }>`. The gap that S's version of `put_edition2_statement` names goes with it |
+| 5. Each read has to leave out what is erased | in part | `rows_under` and `statements_from` do it. For `under`, `namers`, `voices` and `feed` it stays the backend's work |
+
+Two lines of `STEP2.md` that this map corrects: `put_edition2_genesis` writes no projection and no occurrences today, the
+lists are there and always empty (section 6); and the cell "no way" for the receipts and for the generation.
