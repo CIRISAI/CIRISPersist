@@ -97,6 +97,12 @@ spaces! {
     /// Attestations. Key: the attestation's id, as text (for a row its 64 hex digits). Nobody writes one yet, but
     /// `drop_erased_row` asks whether there is one.
     ATTESTATIONS = 34;
+
+    // ---- the part "keys and fold", for the group "rest"
+    /// The halt an accord is under (`accord_active_halt`). Key: SHA-256 of the accord's id.
+    HALTS = 35;
+    /// The removal requests this device's person has answered (`local_removal_acks`). Key: the request's row id.
+    REMOVAL_ACKS = 36;
 }
 
 #[cfg(test)]
