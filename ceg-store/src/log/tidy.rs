@@ -293,7 +293,7 @@ fn part<F: Files>(chain: &Shared<F>, segment: u32, at: &mut Cursor, most: usize)
     Ok(part)
 }
 
-const NOTE: &str = "tidying";
+pub(super) const NOTE: &str = "tidying";
 const NOTE_MAGIC: [u8; 8] = *b"cegtidy1";
 
 /// Write down which new file is being made, twice, in two sectors. Whichever is read after a power cut in
@@ -603,6 +603,7 @@ impl<F: Files> Log<F> {
                 _ => {}
             }
         }
+        gone |= s.header.is_some_and(|h| h.end > s.size);
         Ok((gone || !found.is_empty()).then_some(found))
     }
 

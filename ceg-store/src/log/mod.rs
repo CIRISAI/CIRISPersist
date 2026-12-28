@@ -430,6 +430,7 @@ impl<F: Files> Log<F> {
                     Err(e) => return Err(e),
                 },
                 Found::Unsound => vec![],
+                Found::Gone => continue,
                 Found::Other if strayed => continue,
                 Found::Other => {
                     let found = self.strayed(at.segment, row)?;

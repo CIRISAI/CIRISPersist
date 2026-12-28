@@ -118,8 +118,10 @@ pub(super) struct New<'a> {
 pub(super) enum Found {
     /// The one that was looked for.
     It(Head),
-    /// A sound record, but another one, or the segment is gone.
+    /// A sound record, but another one, or a place that never was one.
     Other,
+    /// Nothing any more: the file is lost, or its end.
+    Gone,
     /// Nothing sound.
     Unsound,
 }
@@ -516,31 +518,57 @@ impl<F: Files> Chain<F> {
 
     /// What is at a place where `is` should be.
     pub fn look(&self, at: At, is: &dyn Fn(&What) -> bool) -> Result<Found> {
-        if at.segment < self.first || at.segment > self.last {
+        if at.segment == 0 || at.segment > self.last {
             return Ok(Found::Other);
         }
+        if at.segment < self.first {
+            return Ok(Found::Gone);
+        }
         let s = match self.segment(at.segment) {
-            Err(Error::Damaged { .. }) => return Ok(Found::Other),
+            Err(Error::Damaged { .. }) => return Ok(Found::Gone),
             s => s?,
         };
-        let end = u64::from(at.offset) + u64::from(at.len);
-        let last = u64::from(self.end_of(&s)?);
-        if end > last || at.offset < HEADER || !at.offset.is_multiple_of(ALIGN as u32) {
+        let (end, last) = (at.offset.saturating_add(at.len), self.end_of(&s)?);
+        // In a segment that was tidied the place can be the one from before; `strayed` looks for that.
+        let moved = self.kind == Kind::Statements && s.header.is_none_or(|h| h.generation > 0);
+        // only a file that is not the last one can have lost its end since the index has seen it
+        if end > last && (moved || at.segment == self.last)
+            || at.offset < HEADER
+            || !at.offset.is_multiple_of(ALIGN as u32)
+        {
             return Ok(Found::Other);
+        }
+        if at.offset >= last {
+            return Ok(Found::Gone);
         }
         let most = (at.len as usize).min(FIXED + 16 + record::MAX_KEY);
         Ok(match self.head_at(&s, at.offset, most)? {
+            // its end is gone with the end of the file
+            Some(h) if h.at.offset.saturating_add(h.at.len) > last && is(&h.what) => Found::Unsound,
             Some(h) if h.at == at && is(&h.what) => Found::It(h),
             Some(_) => Found::Other,
             None => {
-                // only if a record or the end follows is it surely a record's place
-                if end == last || self.head_at(&s, end as u32, FIXED + 16 + record::MAX_KEY)?.is_some() {
+                // If a record or the end follows it is surely a record's place. If not, more is damaged here: it
+                // may be overwritten if nothing sound lies in it.
+                let sure = end == last || end < last && self.head_at(&s, end, FIXED + 16 + record::MAX_KEY)?.is_some();
+                if sure || !moved && self.is_hole(&s, at.offset, end)? {
                     Found::Unsound
                 } else {
                     Found::Other
                 }
             }
         })
+    }
+
+    /// Whether no sound record lies in this place, not even with a part of it. This reads the segment.
+    fn is_hole(&self, s: &Segment<F::File>, from: u32, to: u32) -> Result<bool> {
+        let mut scan = self.scan(s, HEADER)?;
+        while let Some(i) = scan.next()? {
+            if matches!(i, Item::Record(h, _) if h.at.offset < to && h.at.offset + h.at.len > from) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Overwrite the bodies of records and sync. Readers wait for the writes of one record, not for the sync.
@@ -550,7 +578,7 @@ impl<F: Files> Chain<F> {
         let mut touched: Vec<Arc<Segment<F::File>>> = vec![];
         for (at, kept) in targets {
             let found = self.look(at, is)?;
-            if matches!(found, Found::Other) {
+            if matches!(found, Found::Other | Found::Gone) {
                 continue;
             }
             let s = self.segment(at.segment)?;
@@ -563,8 +591,9 @@ impl<F: Files> Chain<F> {
                 s.file.write_at(&b, u64::from(at.offset) + u64::from(h.head_len))?;
                 s.file.write_at(&mark, u64::from(at.offset) + u64::from(MARK_AT))?;
             } else {
+                let len = at.len.min(self.end_of(&s)?.saturating_sub(at.offset));
                 let _alone = self.alone();
-                s.file.write_at(&vec![0; at.len as usize], at.offset.into())?;
+                s.file.write_at(&vec![0; len as usize], at.offset.into())?;
             }
             if !touched.iter().any(|t| t.name == s.name) {
                 touched.push(s);
