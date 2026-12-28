@@ -77,10 +77,11 @@ pub struct Record {
 
 pub enum Item {
     Record(Record),
-    /// Bytes in which there is no sound head.
+    /// Bytes in which there is no sound head. `zero`: there is nothing but zeros in them.
     Garbage {
         from: u32,
         to: u32,
+        zero: bool,
     },
 }
 
@@ -128,6 +129,22 @@ impl Header {
         let (_, salt, _, _) = (r.u32()?, r.u64()?, r.u64()?, r.u32()?);
         let sound = magic == *b"cegstor1" && r.u32()? == crc(&[&b[..HEADER_LEN - 4]]);
         (sound && kind == of as u32 && segment == number).then_some(Header { generation, salt })
+    }
+}
+
+impl Kind {
+    pub fn other(self) -> Kind {
+        match self {
+            Kind::Statements => Kind::Own,
+            Kind::Own => Kind::Statements,
+        }
+    }
+
+    pub fn words(self) -> &'static str {
+        match self {
+            Kind::Statements => "the log of statements",
+            Kind::Own => "the log of own facts",
+        }
     }
 }
 
@@ -204,7 +221,8 @@ impl Segment {
                 at += ALIGN;
             }
             at = at.min(self.bytes.len());
-            Some(Item::Garbage { from: from as u32, to: at as u32 })
+            let zero = self.bytes.get(from..at).is_some_and(|b| b.iter().all(|b| *b == 0));
+            Some(Item::Garbage { from: from as u32, to: at as u32, zero })
         })
     }
 

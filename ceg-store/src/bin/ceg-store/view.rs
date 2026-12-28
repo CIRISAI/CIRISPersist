@@ -1,7 +1,7 @@
 //! A store, opened to be looked at.
 use super::{
     look::{Change, Look},
-    raw::{copies, AsIt, Body, Item, Kind, Record, Segment, What, HEADER, TIDYING},
+    raw::{copies, AsIt, Body, Item, Kind, Record, Segment, What, HEADER, OWN_FIRST, TIDYING},
     say::Stop,
 };
 use ceg_store::{
@@ -56,6 +56,9 @@ pub struct View {
     pub changes: Vec<(String, Change)>,
     /// What is damaged so that the log did not open with it.
     pub trouble: Option<Error>,
+    /// The logs of which nothing can be read, and the file of each that is named for it. A store refuses to open
+    /// then. Here they are begun anew, in memory, and the rest is shown.
+    pub lost: Vec<(Kind, String)>,
     /// There is no lock file, so nobody can be kept out.
     unlocked: bool,
     /// Held as long as the process lives.
@@ -123,15 +126,31 @@ fn lock(folder: &Path) -> Result<Option<fs::File>> {
     }
 }
 
-/// Whether a file of a log is in this folder.
-fn is_store(folder: &Path) -> io::Result<bool> {
+/// What says that there is a store in a folder.
+#[derive(PartialEq, Eq)]
+enum Signs {
+    /// A file of a log, or one of the two small files that a log needs only once it is not new.
+    Files,
+    /// A file named `index`, which others have too: it must say that it is a store's.
+    OnlyIndex,
+    None,
+}
+
+fn signs(folder: &Path) -> io::Result<Signs> {
+    let mut signs = Signs::None;
     for entry in fs::read_dir(folder)? {
-        let name = entry?.file_name();
-        if name.to_string_lossy().starts_with("log-0") {
-            return Ok(true);
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let small = [OWN_FIRST.0, TIDYING.0].contains(&&*name) && entry.metadata()?.len() > 0;
+        if small || name.starts_with("log-0") || name.starts_with("own-0") {
+            return Ok(Signs::Files);
+        }
+        if name == "index" {
+            signs = Signs::OnlyIndex;
         }
     }
-    Ok(false)
+    Ok(signs)
 }
 
 /// What is done with each segment: its number, and the segment with the salt of its checksums.
@@ -139,8 +158,10 @@ type Each<'a> = &'a mut dyn FnMut(u32, Option<(&Segment, u64)>) -> std::result::
 
 impl View {
     pub fn open(folder: &Path) -> std::result::Result<View, Stop> {
-        if !is_store(folder).map_err(Error::Io)? {
-            return Err(Stop::Store(Error::Invalid("there is no store in this folder")));
+        let no_store = || Stop::Store(Error::Invalid("there is no store in this folder"));
+        let signs = signs(folder).map_err(Error::Io)?;
+        if signs == Signs::None {
+            return Err(no_store());
         }
         let lock = lock(folder)?;
         // the index writes to its own file and the log to its own: each has a layer of its own
@@ -160,16 +181,28 @@ impl View {
             _ => Found::Missing,
         };
 
-        let open = |covers| {
+        if signs == Signs::OnlyIndex && covers == Default::default() {
+            return Err(no_store());
+        }
+
+        let open = |covers, begin_lost_anew| {
             let look = Look::new(folder);
-            Log::open(Arc::new(look.clone()), Settings::default(), covers).map(|(log, opening)| (look, log, opening))
+            let settings = Settings { begin_lost_anew, ..Settings::default() };
+            Log::open(Arc::new(look.clone()), settings, covers).map(|(log, opening)| (look, log, opening))
         };
-        let (mut opened, mut trouble) = (open((covers.0, covers.1)), None);
-        if matches!(opened, Err(Error::Damaged { .. })) && covers != Default::default() {
-            // the store would not open. Without what the index says of the log's end there is more to see
-            let again = open(Default::default());
+        let (mut opened, mut trouble, mut refused) = (open((covers.0, covers.1), false), None, false);
+        if matches!(opened, Err(Error::Damaged { .. })) {
+            // The store would not open. What it is told to go on without is begun anew in memory only. If that is
+            // not enough, there is more to see without what the index says of the log's end
+            refused = true;
+            let mut again = open((covers.0, covers.1), true);
+            let without = again.is_err() && covers != Default::default();
+            if without {
+                again = open(Default::default(), true);
+            }
             if again.is_ok() {
-                trouble = std::mem::replace(&mut opened, again).err();
+                let first = std::mem::replace(&mut opened, again).err();
+                trouble = first.filter(|_| without);
             }
         }
         let (look, log, opening) = opened?;
@@ -177,7 +210,34 @@ impl View {
             index = Found::OfAnotherLog;
         }
         let changes = look.changes()?;
-        Ok(View { look, index, covers, log, changes, trouble, unlocked: lock.is_none(), _lock: lock })
+        let unlocked = lock.is_none();
+        let mut view = View { look, index, covers, log, changes, trouble, lost: vec![], unlocked, _lock: lock };
+        if refused {
+            for kind in [Kind::Statements, Kind::Own] {
+                view.lost.extend(view.lost_file(kind)?.map(|file| (kind, file)));
+            }
+        }
+        Ok(view)
+    }
+
+    /// If neither a header nor a record of this log can be read on the disk: its last file, or the one it would have.
+    fn lost_file(&self, kind: Kind) -> std::result::Result<Option<String>, Stop> {
+        let (mut sound, mut file) = (false, None);
+        self.segments(kind, AsIt::Lies, &mut |n, segment| {
+            let Some((s, salt)) = segment else {
+                file =
+                    file.take().or_else(|| (n == self.end(kind).segment).then(|| Segment::names(kind, n)[0].clone()));
+                return Ok(());
+            };
+            sound |= s.header().is_some() || s.items(salt).any(|i| matches!(i, Item::Record(_)));
+            file = Some(s.name.clone());
+            Ok(())
+        })?;
+        Ok(file.filter(|_| !sound))
+    }
+
+    pub fn is_lost(&self, kind: Kind) -> bool {
+        self.lost.iter().any(|l| l.0 == kind)
     }
 
     /// The index, if it can be asked.
@@ -193,20 +253,31 @@ impl View {
     pub fn segments(&self, kind: Kind, as_it: AsIt, each: Each) -> std::result::Result<(), Stop> {
         let end = self.end(kind);
         let read = |n| Segment::read(&self.look, kind, n, as_it);
-        // each segment says the salt, and it is the same in all: one with a damaged header takes another's
-        let mut salt = None;
+        // Each segment says the salt, and it is the same in all: one with a damaged header takes another's. If none
+        // says it the other log may: both are begun with one salt, turned in one of them
+        let mut any = None;
         for n in 1..=end.segment {
             let segment = read(n)?;
-            salt = segment.as_ref().and_then(Segment::header).map(|h| h.salt).or(salt);
-            for other in n + 1..=end.segment {
-                if salt.is_some() {
-                    break;
-                }
-                salt = read(other)?.and_then(|s| s.header()).map(|h| h.salt);
+            if any.is_none() && segment.as_ref().is_some_and(|s| s.header().is_none()) {
+                any = Some(match self.salt(kind, as_it)? {
+                    Some(salt) => salt,
+                    None => self.salt(kind.other(), as_it)?.unwrap_or(0).rotate_left(32),
+                });
             }
-            each(n, segment.as_ref().map(|s| (s, salt.unwrap_or(0))))?;
+            let salt = segment.as_ref().and_then(Segment::header).map(|h| h.salt).or(any).unwrap_or(0);
+            each(n, segment.as_ref().map(|s| (s, salt)))?;
         }
         Ok(())
+    }
+
+    /// The salt of a log, as its last sound header says it.
+    fn salt(&self, kind: Kind, as_it: AsIt) -> Result<Option<u64>> {
+        for n in (1..=self.end(kind).segment).rev() {
+            if let Some(h) = Segment::read(&self.look, kind, n, as_it)?.and_then(|s| s.header()) {
+                return Ok(Some(h.salt));
+            }
+        }
+        Ok(None)
     }
 
     /// Where the last whole commit ends.
@@ -310,7 +381,17 @@ impl View {
         if self.changes.is_empty() && loose == 0 {
             return Ok(());
         }
-        writeln!(out, "note: this store needs recovery and is shown as it lies. The next open of the store would")?;
+        match self.lost.is_empty() {
+            true => {
+                writeln!(
+                    out,
+                    "note: this store needs recovery and is shown as it lies. The next open of the store would"
+                )?;
+            }
+            false => {
+                writeln!(out, "note: the next open refuses this store. Told to go on without what is lost, it would")?;
+            }
+        }
         for (name, change) in &self.changes {
             match change {
                 Change::Made => writeln!(out, "  make {name}")?,

@@ -7,10 +7,11 @@ use super::{
 };
 use crate::{
     files::{File, Files},
+    turns::Turns,
     types::At,
     Error, Result,
 };
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLockReadGuard, RwLockWriteGuard};
 
 /// So many files are kept open.
 const OPEN: usize = 32;
@@ -46,7 +47,7 @@ pub(super) struct Shared<F: Files> {
     open: Mutex<Vec<Arc<Segment<F::File>>>>,
     /// Held to read by everyone who reads a record, and to write while one is overwritten or a segment
     /// changes its file. Never during a sync.
-    gate: RwLock<()>,
+    gate: Turns<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -95,7 +96,7 @@ pub(super) fn find<F: Files>(
 
 impl<F: Files> Shared<F> {
     pub fn new(files: Arc<F>, kind: Kind, salt: u64, ends: Ends, copy: Option<(u32, u32)>) -> Self {
-        let (ends, copy, open, gate) = (Mutex::new(ends), Mutex::new(copy), Mutex::default(), RwLock::default());
+        let (ends, copy, open, gate) = (Mutex::new(ends), Mutex::new(copy), Mutex::default(), Turns::new(()));
         Shared { files, kind, salt, ends, copy, open, gate }
     }
 
@@ -140,7 +141,7 @@ impl<F: Files> Shared<F> {
     }
 
     fn reading(&self) -> RwLockReadGuard<'_, ()> {
-        self.gate.read().unwrap_or_else(PoisonError::into_inner)
+        self.gate.read()
     }
 
     /// Say which file of a segment does not count, or that there is only one. No reader has a
@@ -227,6 +228,7 @@ impl<F: Files> Shared<F> {
 mod tests {
     use super::*;
     use crate::{log::Change, sim::SimFiles};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
     /// The first open of all is killed after each step, the next process confirms a fact, and the power goes. The
     /// fact is there, so the file it is in had a safe name.
@@ -304,6 +306,45 @@ mod tests {
                 assert!(rows >= 10, "after {after}, disk {variant}: {rows} rows");
             }
         }
+    }
+
+    /// Somebody reads one long record again and again and nothing between: a change waits for the read that is under
+    /// way, and not for those that come after it.
+    #[test]
+    fn a_reader_that_comes_back_at_once_waits_its_turn() {
+        let settings = crate::log::Settings { facts: 8 << 20, ..Default::default() };
+        let mut log = crate::log::Log::open(Arc::new(SimFiles::new()), settings, Default::default()).unwrap().0;
+        let c =
+            log.change(&[Change { space: 1, key: b"a", value: Some(&vec![1; 2 << 20]) }], &|_, _| Ok(None)).unwrap();
+        let crate::index::Fact::Put(.., at) = c.facts[0] else { panic!() };
+        let own = log.reader().own;
+        // how many reads got in before one of 1000 changes, at most
+        let most = || {
+            let (done, reads, mut most) = (AtomicBool::new(false), AtomicUsize::new(0), 0);
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    let begun = std::time::Instant::now();
+                    while !done.load(Relaxed) && begun.elapsed().as_secs() < 20 {
+                        assert!(own.bytes(at).unwrap().is_some());
+                        reads.fetch_add(1, Relaxed);
+                    }
+                });
+                while reads.load(Relaxed) == 0 {
+                    std::thread::yield_now();
+                }
+                for _ in 0..1000 {
+                    let before = reads.load(Relaxed);
+                    drop(own.alone());
+                    most = most.max(reads.load(Relaxed) - before);
+                }
+                done.store(true, Relaxed);
+            });
+            most
+        };
+        // on a busy machine the change may not even have asked for a while, so not each of them counts
+        let all: Vec<_> = (0..5).map(|_| most()).collect();
+        println!("reads before a change, at most: {all:?}");
+        assert!(all.iter().filter(|n| **n < 10).count() > 2, "{all:?}");
     }
 
     struct NoRule;

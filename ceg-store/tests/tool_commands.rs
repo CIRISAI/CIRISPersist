@@ -421,19 +421,183 @@ fn an_index_that_is_wrong() {
     let mut files = closed().files();
     files.get_mut("log-00000004").unwrap().truncate(1024);
     let check = Folder::of(&files).run("check", &[]);
-    assert!(check.code == 1 && check.out.contains("the log lost its end"), "{check:?}");
+    assert!(check.code == 1 && check.out.contains("DAMAGED log-00000004 at 1024, 104 bytes"), "{check:?}");
+    // that is the log's fault and not the index's
+    assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
 }
 
-/// The log of own facts is gone: a store refuses to open, and so does the tool.
+/// The files of a closed store without those of which `gone` says so, with its index and without. A store refuses
+/// them.
+fn without(gone: impl Fn(&str) -> bool) -> Vec<Folder> {
+    let mut files = closed().files();
+    files.retain(|name, _| !gone(name));
+    let with = Folder::of(&files);
+    files.remove("index");
+    let folders = vec![with, Folder::of(&files)];
+    for f in &folders {
+        let copy = Folder::of(&f.files());
+        let opened = Store::open_folder(&copy.0, ByBytes(1), Settings::default()).map(drop);
+        assert!(matches!(opened, Err(Error::Damaged { .. })), "{opened:?}");
+    }
+    folders
+}
+
+/// What a command says of lost logs: on the error output, and in the exit status.
+fn says_lost(said: &Said, lost: &[&str]) {
+    assert_eq!(said.code, 1, "{said:?}");
+    for (log, file) in [("statements", "log-00000001"), ("own facts", "own-00000001")] {
+        let told = format!("ceg-store: the log of {log} is lost ({file} cannot be read). This is what is left\n");
+        assert_eq!(said.err.contains(&told), lost.contains(&file), "{said:?}");
+    }
+}
+
+/// The check names the lost logs, and checks the rest: it finds this damage too.
+fn checks_the_rest(folder: &Folder, lost: &[&str], rest: &str, damage: Option<(&str, usize, &str)>) {
+    let check = folder.run("check", &[]);
+    assert_eq!(check.code, 1, "{check:?}");
+    for file in lost {
+        assert!(check.out.contains(&format!("DAMAGED {file} at 0: the log of ")), "{check:?}");
+    }
+    assert!(check.out.contains(rest), "{check:?}");
+    assert!(check.out.ends_with(&format!("NOT SOUND: {} faults\n", lost.len())), "{check:?}");
+    if let Some((file, at, told)) = damage {
+        let mut files = folder.files();
+        files.get_mut(file).unwrap()[at] ^= 4;
+        let check = Folder::of(&files).run("check", &[]);
+        assert!(check.out.contains(told), "{told}: {check:?}");
+        assert!(check.out.ends_with(&format!("NOT SOUND: {} faults\n", lost.len() + 1)), "{check:?}");
+    }
+}
+
+/// A store refuses to open without one of its logs. The tool shows what is left, and says what is not.
+#[test]
+fn the_facts_are_lost() {
+    let export = closed().run("export", &[]).out;
+    for folder in without(|name| name.starts_with("own-")) {
+        let lost = ["own-00000001"];
+        let said = folder.run("export", &[]);
+        says_lost(&said, &lost);
+        assert_eq!(said.out, export, "all statements are there");
+        let list = folder.run("list", &[]);
+        says_lost(&list, &lost);
+        assert!(list.out.contains("statements: 5\n") && list.out.contains("the next open refuses this store"));
+        let show = folder.run("show", &["4"]);
+        says_lost(&show, &lost);
+        assert!(show.out.contains("  state        held\n"), "{show:?}");
+        let text = |b: &[u8]| find(b, b"a line\n");
+        let at = text(&folder.read("log-00000001-b"));
+        checks_the_rest(
+            &folder,
+            &lost,
+            "of them 5 statements",
+            Some(("log-00000001-b", at, "the text of statement 3")),
+        );
+    }
+}
+
+#[test]
+fn the_statements_are_lost() {
+    let sound = closed();
+    let (facts, pieces) = (sound.run("list", &["--facts", "3"]).out, sound.run("list", &["--pieces"]).out);
+    let piece = format!("bytes/00/{}", hex(&id(200)));
+    for folder in without(|name| name.starts_with("log-")) {
+        let lost = ["log-00000001"];
+        for (words, expected) in [(&["--facts", "3"][..], &facts), (&["--pieces"], &pieces)] {
+            let list = folder.run("list", words);
+            says_lost(&list, &lost);
+            assert!(list.out.ends_with(&expected[..]), "{list:?}");
+        }
+        let list = folder.run("list", &[]);
+        says_lost(&list, &lost);
+        assert!(list.out.contains("  log-00000001    lost\n") && list.out.contains("\nstatements: 0\n"), "{list:?}");
+        let show = folder.run("show", &["--fact", "3", "text:a", "--print-the-secret-value"]);
+        says_lost(&show, &lost);
+        assert!(show.out.contains("a private key"), "{show:?}");
+        let export = folder.run("export", &[]);
+        says_lost(&export, &lost);
+        assert_eq!(read_export(&export.out).unwrap().lines, []);
+        checks_the_rest(&folder, &lost, "100000 bytes of them read and sound", Some((&piece, 9, "a block of a piece")));
+    }
+}
+
+/// Nothing is left of the logs but `own-first`, which there is once the first segment of facts was tidied away.
+#[test]
+fn both_logs_are_lost() {
+    let folder = Folder::new();
+    let store = open(&folder);
+    fill(&store);
+    while !folder.0.join("own-first").exists() {
+        assert!(store.tidy_facts(false).unwrap());
+    }
+    let facts = store.facts(3, b"", 9).unwrap();
+    let mut files = close(&folder, store).files();
+    // while nothing is lost the first segments of facts are not missed
+    let sound = Folder::of(&files);
+    assert_eq!((facts, sound.run("check", &[]).code), (vec![b"a".to_vec()], 0));
+    files.retain(|name, _| name == "own-first");
+    let folder = Folder::of(&files);
+    for (command, words) in [("list", &[][..]), ("list", &["--pieces"]), ("export", &[]), ("show", &["1"])] {
+        let said = folder.run(command, words);
+        assert_eq!(said.code, 1, "{said:?}");
+        for log in ["the log of statements is lost (log-00000001", "the log of own facts is lost (own-0000000"] {
+            assert!(said.err.contains(log), "{said:?}");
+        }
+    }
+    let check = folder.run("check", &[]);
+    assert!(check.code == 1 && check.out.contains("DAMAGED log-00000001 at 0: the log of statements"), "{check:?}");
+    assert!(check.out.contains("the log of own facts") && check.out.ends_with("NOT SOUND: 2 faults\n"), "{check:?}");
+    // an index that has seen a log is a sign of a store too, and any file of that name is none
+    let index = Folder::of([(&"index".to_owned(), &sound.read("index"))]);
+    let list = index.run("list", &[]);
+    assert!(list.code == 1 && list.err.contains("the log of statements is lost"), "{list:?}");
+    let other = Folder::of([(&"index".to_owned(), &vec![7; 5000])]);
+    assert_eq!(other.run("list", &[]).code, 2);
+    // files that are there and cannot be read are no less lost
+    let zeros: Vec<_> = sound.files().into_iter().map(|(n, b)| (n, vec![0; b.len()])).collect();
+    let said = Folder::of(zeros.iter().filter(|f| f.0.starts_with("own-0")).map(|f| (&f.0, &f.1))).run("list", &[]);
+    assert!(said.code == 1 && said.err.contains("the log of own facts is lost (own-"), "{said:?}");
+}
+
+/// The record of a fact is lost, and the index knows of it. The index is right.
+#[test]
+fn an_index_that_knows_more() {
+    let mut files = closed().files();
+    let own = files.get_mut("own-00000001").unwrap();
+    let at = find(own, SECRET);
+    own[at - 60..at + 16].fill(0);
+    let check = Folder::of(&files).run("check", &[]);
+    let told = "DAMAGED own-00000001 at 1168, 80 bytes: no record";
+    assert!(check.code == 1 && check.out.contains(told), "{check:?}");
+    assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+}
+
+/// The only header of a log is lost. The other log says the salt of the checksums, and all is there.
+#[test]
+fn a_lost_header() {
+    let folder = Folder::new();
+    let store = open(&folder);
+    put(&store, 101, 1, &statement(&[], &[], 0, 0, b"a text"));
+    fact(&store, 3, b"a", Some(SECRET));
+    let sound = close(&folder, store);
+    let export = sound.run("export", &[]).out;
+    for file in ["log-00000001", "own-00000001"] {
+        let mut files = sound.files();
+        files.get_mut(file).unwrap()[..1024].fill(0);
+        let folder = Folder::of(&files);
+        let said = folder.run("export", &[]);
+        assert!(said.code == 0 && said.out == export, "{said:?}");
+        assert!(folder.run("list", &["--facts", "3"]).out.contains("13 bytes  61"));
+        let check = folder.run("check", &[]);
+        assert!(
+            check.out.contains(&format!("DAMAGED {file} at 0, 1024 bytes: both copies of its header")),
+            "{check:?}"
+        );
+        assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+    }
+}
+
 #[test]
 fn lost_files() {
-    let mut files = closed().files();
-    files.retain(|name, _| !name.starts_with("own-"));
-    let folder = Folder::of(&files);
-    let check = folder.run("check", &[]);
-    assert!(check.code == 1 && check.err.contains("a damaged record in own-00000001 at 0"), "{check:?}");
-    assert_eq!(folder.run("export", &[]).code, 1);
-
     // a file that ends too early is seen by what the next one says of it
     let mut files = closed().files();
     files.get_mut("log-00000003").unwrap().truncate(1024);

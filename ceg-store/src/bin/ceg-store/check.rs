@@ -54,6 +54,9 @@ impl Faults {
             return;
         }
         let what = match (&d.statement, d.at) {
+            _ if d.file == OWN_FIRST.0 => {
+                "it does not say which file of own facts is the first: what is there says it".into()
+            }
             _ if d.file == TIDYING.0 => "no sound note of the last tidying, and a segment with two files".into(),
             (Some(id), _) => format!("statement {} does not match its checksum", hex(id)),
             (None, 0) if d.len == 0 => "the file is missing".into(),
@@ -80,6 +83,11 @@ pub fn piece_file(hash: &Id) -> String {
 pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
     let mut faults = Faults::default();
 
+    for (kind, file) in &view.lost {
+        let what = format!("{} is lost whole, and a store refuses to open. The rest is checked", kind.words());
+        faults.add(file, Some((0, 0)), what);
+    }
+
     // the log, record by record
     for kind in [Kind::Statements, Kind::Own] {
         records(view, kind, &mut faults, out)?;
@@ -93,12 +101,6 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
         };
         faults.add_error(e, "log")?;
     }
-    // a new log begins with both of its files, so this one is lost
-    let lost = ("own-00000001".to_owned(), Change::Made);
-    if view.log.next_number() > 1 && view.changes.contains(&lost) {
-        faults.add(&lost.0, Some((0, 0)), "the file is missing, and with it all own facts");
-    }
-
     // the log as it reads itself, into an index in memory
     let mut model = MemoryIndex::new();
     let mut kept: Vec<types::Entry> = vec![];
@@ -163,16 +165,23 @@ fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) ->
         for item in segment.items(salt) {
             let (at, len) = match &item {
                 Item::Record(r) => (r.at.offset, r.at.len),
-                Item::Garbage { from, to } => (*from, to - from),
+                Item::Garbage { from, to, .. } => (*from, to - from),
             };
             if !view.is_confirmed(kind, number, at) {
                 break;
             }
             let mut fault = |what: &str| faults.add(&segment.name, Some((at.into(), len.into())), what);
-            let Item::Record(r) = item else {
-                fault("no record can be read here");
-                since = None;
-                continue;
+            let r = match item {
+                Item::Record(r) => r,
+                Item::Garbage { zero, .. } => {
+                    // the log writes over what it cannot read, where that may be what is to go
+                    fault(match zero {
+                        true => "no record, only zeros: it was lost, or could not be read and was written over",
+                        false => "no record can be read here",
+                    });
+                    since = None;
+                    continue;
+                }
             };
             n.records += 1;
             n.overwritten += usize::from(matches!(r.body, Body::Erased { .. }));
@@ -350,6 +359,10 @@ fn index(
             );
             return Ok(writeln!(out, "index: it does not open, so nothing was compared")?);
         }
+        // it is not the index's fault, and the log tells of what is lost
+        Found::OfAnotherLog if !damage.is_empty() || !view.lost.is_empty() => {
+            return Ok(writeln!(out, "index: it covers more than is left of the log, so nothing was compared")?);
+        }
         Found::OfAnotherLog => {
             faults.add("index", None, "it covers more than this log has: the log lost its end, or it is another's");
             return Ok(writeln!(out, "index: it does not fit the log, so nothing was compared")?);
@@ -432,8 +445,8 @@ fn feed(index: &dyn Index) -> Result<BTreeMap<Number, Held>, Error> {
 }
 
 /// Whether something is damaged where this record is: then an index made again does not have it.
-fn is_damaged(damage: &[Damage], at: At) -> bool {
-    let names = Segment::names(Kind::Statements, at.segment);
+fn is_damaged(damage: &[Damage], kind: Kind, at: At) -> bool {
+    let names = Segment::names(kind, at.segment);
     let from = u64::from(at.offset);
     damage.iter().filter(|d| names.contains(&d.file)).any(|d| {
         // no length: all of the segment is missing
@@ -453,7 +466,8 @@ fn differences(
     }
     let (has, should) = (feed(index)?, feed(model)?);
     // what is damaged in the log is told already, and the index may still know of it
-    let known = |n: &Number| has.get(n).is_some_and(|h| is_damaged(damage, h.at)) && !should.contains_key(n);
+    let known =
+        |n: &Number| has.get(n).is_some_and(|h| is_damaged(damage, Kind::Statements, h.at)) && !should.contains_key(n);
     for (n, h) in &has {
         match should.get(n) {
             Some(s) if s == h => {}
@@ -469,7 +483,7 @@ fn differences(
                 all.push(format!("number {n} has another {} than in the log", parts.join(", ")));
             }
             None if known(n) => {}
-            None => all.push(format!("number {n} is not in the log")),
+            None => all.push(format!("number {n} is not in the log: it was lost there, or the index is wrong")),
         }
     }
     for n in should.keys().filter(|n| !has.contains_key(n)) {
@@ -514,6 +528,8 @@ fn differences(
             Walk::On
         })?;
         let should: BTreeMap<Vec<u8>, At> = super::list::all(model, space)?.into_iter().collect();
+        // it may still know of a fact whose record is damaged, and that is told already
+        has.retain(|key, at| should.contains_key(key) || !is_damaged(damage, Kind::Own, *at));
         if has != should {
             let wrong = has.iter().filter(|(k, at)| should.get(*k) != Some(at)).count();
             let missing = should.keys().filter(|k| !has.contains_key(*k)).count();
