@@ -210,7 +210,7 @@ But a notice can name the **row** of a `key:record`, as `attestation:<row id>`. 
 The list that is asked for each row is `ACCOUNTABILITY_RECORD_PREFIXES` (`src/federation/migration.rs:427`): it has `key:revocation` and
 not `key:record`. With `key:record` put into it for a trial the purge was refused and the test failed. The same list is used in other places,
 so that is a trial and not a proposal. It needs the voices of a majority of the root's holders, so it is no way in for a stranger. It is
-today's Persist, and it is for the owner. The new store gives the same answer by the same functions; the test was not run on it.
+today's Persist, and it is for the owner. The same test passes on the new store.
 
 ## 6. Bytes
 
