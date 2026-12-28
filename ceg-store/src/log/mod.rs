@@ -107,7 +107,8 @@
 //! A [`Reader`] shares with the log the open segments and where the confirmed part ends. That end moves only
 //! after a commit's sync. Readers are kept out by a lock of its own for: the writes that overwrite one
 //! record (an erased statement, a replaced or deleted fact), and the moment in which a tidied segment changes
-//! its file or a segment of own facts goes. There is no sync in any of them.
+//! its file or a segment of own facts goes. There is no sync in any of them. Whoever waits for that lock waits its
+//! turn (`turns.rs`): readers that come back at once do not keep the log out.
 //!
 //! No file is deleted while somebody has it open, for not every system can do that and let the name be used
 //! again. A segment's file that goes is not opened by a reader any more; the removal of a piece waits for the
@@ -144,6 +145,7 @@ mod walk;
 use crate::{
     files::{Durability, File, Files},
     index::{Commit, Fact},
+    turns::Turns,
     types::{At, Entry, Id, Number, Position, Put, Rule, Space},
     Error, Result,
 };
@@ -322,7 +324,7 @@ impl<F: Files> Log<F> {
             files: files.clone(),
             statements: statements.shared.clone(),
             own: own.shared.clone(),
-            pieces: Arc::default(),
+            pieces: Arc::new(Turns::new(None)),
         };
         let mut log = Log {
             files,
