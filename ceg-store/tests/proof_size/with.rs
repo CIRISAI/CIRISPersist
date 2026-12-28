@@ -1,5 +1,6 @@
 //! Every function of the store that a caller has, on a folder of this system. Measured by `proof_size.rs`.
 use ceg_store::{
+    files::SystemFiles,
     log::Change,
     store::{Settings, Store, Text},
     types::{Put, Reading, Rule},
@@ -50,6 +51,9 @@ fn all(folder: &str) -> Result<usize> {
     }
     s.flush()?;
     s.close()?;
+    // the index alone, as a host with files of its own opens it for `Store::open`
+    let settings = Settings { index_cache: Some(1 << 16), ..Settings::default() };
+    drop(settings.open_index(SystemFiles::new(folder)?)?);
     Ok(n)
 }
 

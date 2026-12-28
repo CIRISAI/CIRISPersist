@@ -407,10 +407,11 @@ fn what_a_tidying_gives_up_is_said() {
 }
 
 /// The power goes at every moment of an open that makes the index again over a record that cannot be read, or that
-/// begins the facts anew. The next one says that records are lost.
+/// begins the facts anew, or that writes a lost note again. The next one says that records are lost.
 #[test]
 fn a_power_cut_does_not_make_it_forget() {
-    let (disk, truth, ..) = filled(settings(), true);
+    let (disk, truth, last, _) = filled(settings(), true);
+    let whole = disk.clone();
     let mut hurt_head = disk.clone();
     let (s, _) = open(&SimFiles::from_disk(disk.clone(), false)).unwrap();
     let (file, at) = head_of(&s, &[9; 5], &disk);
@@ -422,7 +423,23 @@ fn a_power_cut_does_not_make_it_forget() {
 
     let (mut rng, mut anew) = (Rng(8), settings());
     anew.log.begin_lost_anew = true;
-    for (disk, first, what) in [(hurt_head, settings(), "a head"), (gone, anew, "all of it")] {
+    // each note, with the segment that it alone would tell of
+    let without = |disk: &Disk, names: [&str; 2]| {
+        let mut disk = disk.clone();
+        disk.0.retain(|n, _| n != "index" && !names.contains(&&n[..]));
+        disk
+    };
+    let ends = without(&whole, ["newest-own", &last]);
+    let begins = without(&whole, ["own-first", whole.0.keys().find(|n| n.starts_with("own-0")).unwrap()]);
+    let cases = [
+        (hurt_head, settings(), "a head"),
+        (gone, anew, "all of it"),
+        (ends, settings(), "how far they go"),
+        (begins, settings(), "where they begin"),
+        // that index does not know either what was behind it
+        (hurt(&whole, "newest-own", &Hurt::Gone), settings(), "how far they go, with an index"),
+    ];
+    for (disk, first, what) in cases {
         let files = SimFiles::from_disk(disk, true);
         let (s, opening) = open_as(&files, 1, first).unwrap();
         assert!(opening.facts_lost, "{what}");
