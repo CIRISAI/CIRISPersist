@@ -2,7 +2,7 @@
 
 use super::reads::{read, Read};
 use super::rng::Rng;
-use super::world::{Op, Step};
+use super::world::{node_ref, Op, Step};
 use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::federation::edition2::door::AdmittedRow;
 use ciris_persist::federation::edition2::index_reads::ATTACHED_ROLE;
@@ -47,6 +47,12 @@ impl<T: Ord + Clone> Once<T> {
         };
         Some(&self.all[i])
     }
+}
+
+/// Somebody a grant is about, or by: one of the last few.
+fn of_grant<'a>(v: &'a Once<(String, String)>, rng: &mut Rng) -> Option<&'a String> {
+    let grants = v.all.iter().rev().filter(|(f, _)| f == "self:delegates_to");
+    grants.map(|(_, k)| k).nth(rng.usize(8))
 }
 
 /// What one statement touches: the things its admission can change reads of.
@@ -109,6 +115,8 @@ impl Touch {
 #[derive(Default)]
 pub struct Seen {
     rows: Once<RowId>,
+    /// Of them, those that add a key to somebody.
+    occurrences: Once<RowId>,
     /// Ids that a row names, held or not.
     named: Once<RowId>,
     statements: Once<[u8; 32]>,
@@ -138,12 +146,15 @@ impl Seen {
     pub fn note(&mut self, s: &Step, t: Option<&Touch>) {
         match &s.op {
             Op::Mark => self.marks.push(s.n),
-            Op::Takedown(n) | Op::Purge(n, _) => self.notices.add(*n),
+            Op::Takedown(n) | Op::Purge(n, _) | Op::Finalize(n) => self.notices.add(*n),
             _ => {}
         }
         let Some(t) = t else { return };
         let a = &t.a;
         self.rows.add(a.row_id);
+        if a.family.starts_with("identity:occurrence") {
+            self.occurrences.add(a.row_id);
+        }
         self.statements.add(a.statement_id);
         self.families.add(a.family.clone());
         t.keys.iter().for_each(|k| self.keys.add(k.clone()));
@@ -177,12 +188,31 @@ impl Seen {
     }
 
     /// The reads a step can have changed.
-    pub fn touched(&self, rng: &mut Rng, t: Option<&Touch>) -> Vec<Read> {
+    pub fn touched(&self, rng: &mut Rng, op: &Op, t: Option<&Touch>) -> Vec<Read> {
         let last = self.marks.last().copied().unwrap_or(0);
         let mut out = vec![
             read("generation", &[], &[], &[last]),
             read("changed_since", &[], &[], &[last]),
         ];
+        // A notice carried out: the bytes and rows it takes down.
+        if let Op::Takedown(n) | Op::Purge(n, _) | Op::Finalize(n) = op {
+            out.push(read("purge_execution", &[], &[&n.hex()], &[]));
+            out.push(read("tombstones_of", &[], &[&n.hex()], &[]));
+            out.push(read("purge_executions_since", &[], &[], &[1000]));
+            for s in self.shas.all.iter().rev().take(6) {
+                out.push(read("withheld_bytes", &[*s], &[], &[]));
+            }
+            for r in self.rows.all.iter().rev().take(20) {
+                out.push(read("withheld_row", &[*r], &[], &[]));
+                out.push(read("tombstoned", &[*r], &[], &[]));
+                out.push(read(
+                    "tombstone_notices",
+                    &[],
+                    &["attestation", &r.hex()],
+                    &[],
+                ));
+            }
+        }
         let Some(t) = t else { return out };
         let a = &t.a;
         let id = a.row_id;
@@ -226,6 +256,23 @@ impl Seen {
                     out.push(read(name, &[n.row], &[], &[]));
                 }
             }
+        }
+        match fam {
+            "key:revocation" => {
+                out.push(read("revocations_for", &[], &[sub], &[]));
+                out.push(read("key_ends", &[], &[sub], &[]));
+            }
+            "self:delegates_to" => {
+                out.push(read("device_grants_to", &[], &[sub], &[]));
+                if let Some(w) = &a.author {
+                    out.push(read("device_grants_by", &[], &[w], &[]));
+                }
+            }
+            f if f.starts_with("config:") => {
+                out.push(read("refused_peers", &[], &[sub], &[]));
+                out.push(read("live_config", &[], &[sub], &[]));
+            }
+            _ => {}
         }
         // Of the costly ones, some.
         let mut costly = vec![
@@ -304,7 +351,22 @@ impl Seen {
             7 => by("where_occurrence_key", key(rng)?),
             8 => by("where_lane", key(rng)?),
             9 => of("where_naming", row(rng)?),
-            10 => of("where_targeted_by_record", row(rng)?),
+            // Asked about a row a key record names, or about any.
+            10 => {
+                let of_record = |r: &&(RowId, String)| r.1 == "target";
+                let named = self
+                    .roles
+                    .all
+                    .iter()
+                    .rev()
+                    .filter(of_record)
+                    .nth(rng.usize(6));
+                let r = match named {
+                    Some((r, _)) if rng.chance(70) => *r,
+                    _ => row(rng)?,
+                };
+                of("where_targeted_by_record", r)
+            }
             11 if rng.chance(25) => read("where_targeting", &[], &[], &[]),
             12 | 13 => {
                 let r: Vec<RowId> = (0..1 + rng.below(4)).filter_map(|_| row(rng)).collect();
@@ -388,7 +450,7 @@ impl Seen {
             }
             49 => by("key_lane", key(rng)?),
             50 => by("over_key", key(rng)?),
-            51 => of("occurrence_concluded", row(rng)?),
+            51 => of("occurrence_concluded", *self.occurrences.some(rng)?),
             52 => read("may_receive", &[row(rng)?], &[key(rng)?], &[]),
             53 => of("withdrawals", row(rng)?),
             54 => of("erased_row", row(rng)?),
@@ -410,10 +472,11 @@ impl Seen {
                     &[1 + rng.below(20)],
                 )
             }
-            59 => {
-                let name = *rng.of(&["device_grants_to", "device_grants_by", "refused_peers"]);
-                by(name, key(rng)?)
-            }
+            59 => match rng.below(5) {
+                0 | 1 => by("device_grants_to", of_grant(&self.about, rng)?),
+                2 | 3 => by("device_grants_by", of_grant(&self.authored, rng)?),
+                _ => by("refused_peers", &node_ref()),
+            },
             60 | 61 => {
                 let name = *rng.of(&["room", "roster_heads", "pending_of", "duty_holders"]);
                 by(name, self.groups.some(rng)?)

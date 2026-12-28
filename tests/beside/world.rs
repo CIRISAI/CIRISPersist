@@ -12,7 +12,9 @@
 
 use super::rng::Rng;
 use ciris_crypto::composite::CompositeSigningKey;
-use ciris_persist::ask::moderation::{content_class_flag, window_held, Flag, RoomAct, WindowAt};
+use ciris_persist::ask::moderation::{
+    content_class_flag, refuse_peer, window_held, Flag, RefusedPeer, RoomAct, WindowAt,
+};
 use ciris_persist::ask::produce::{
     accept_invitation, content_edit, content_recant, content_row, content_withdraw,
     counted_removal, counted_widening, decline_invitation, device_grant, dissolve_room,
@@ -30,7 +32,10 @@ use ciris_persist::ask::produce::{claim_withdraw, consent_grant, counted_withdra
 use ciris_persist::ask::produce::{consent_row, ConsentStatement, ReplicationGrant};
 use ciris_persist::ask::produce::{steward_purge_notice, PurgePlacement, StewardPurgeNotice};
 use ciris_persist::ask::steward::row_record;
-use ciris_persist::federation::edition2::emit::{draft_row, Draft};
+use ciris_persist::federation::edition2::emit::{
+    draft_row, key_record_naming, key_record_payload, key_record_statement_draft, refs_target,
+    self_key_record_payload, with_member, Draft,
+};
 use ciris_persist::federation::edition2::fixture_genesis::{
     ceremony_v2, identity_ref_of, kid_of, test_key, CeremonySpec, TestCeremonyV2, FAMILY_KEY_ID,
     HOLDER_SEEDS,
@@ -51,7 +56,7 @@ pub const T0: i64 = 1_800_000_000_000;
 pub const NODE_SEED: [u8; 32] = [0xBE; 32];
 
 /// The identity reference of that node.
-fn node_ref() -> String {
+pub fn node_ref() -> String {
     let key = CompositeSigningKey::from_seeds(&NODE_SEED, &NODE_SEED);
     identity_ref(&thumbprint(key.public_key()))
 }
@@ -275,11 +280,16 @@ pub struct World {
     ready: VecDeque<Made>,
     /// Statements kept back: (the step they are due at, the statement).
     later: Vec<(u64, Made)>,
+    /// Acts of the node to come: the step they are due at, the days that pass
+    /// first, and the act.
+    plans: Vec<(u64, i64, &'static str, Op)>,
     /// Statements offered so far, to offer again.
     given: Vec<Vec<u8>>,
     notices: Vec<RowId>,
     /// Steward purges: the notice and the records it names.
     purges: Vec<(RowId, Vec<String>)>,
+    /// The stores' own node has an owner.
+    bound: bool,
     /// The bundle in force, in a world that begins with one.
     bundle: Option<[u8; 32]>,
 }
@@ -338,7 +348,7 @@ const WORDS: [&str; 12] = [
 
 impl World {
     pub fn new(seed: u64) -> World {
-        World {
+        let mut w = World {
             rng: Rng::new(seed),
             n: 0,
             now_ms: T0,
@@ -351,11 +361,23 @@ impl World {
             rows: Vec::new(),
             ready: VecDeque::new(),
             later: Vec::new(),
+            plans: Vec::new(),
             given: Vec::new(),
             notices: Vec::new(),
             purges: Vec::new(),
+            bound: false,
             bundle: begins_with_genesis(seed).then(|| genesis().object_id),
+        };
+        // Actor 0 is the node both stores belong to.
+        let key = CompositeSigningKey::from_seeds(&NODE_SEED, &NODE_SEED);
+        let record = w.add_actor(key, &["node"], None).1;
+        w.push("the record of the stores' own node", &record);
+        // In one world of four it can be bound to an owner, whose rows it then
+        // keeps when they are withdrawn.
+        if seed % 4 == 1 {
+            w.nodes.push(0);
         }
+        w
     }
 
     fn now(&self) -> u64 {
@@ -393,6 +415,11 @@ impl World {
 
     fn pick(&mut self) -> (String, Op) {
         let due = self.n;
+        if let Some(i) = self.plans.iter().position(|p| p.0 <= due) {
+            let (_, days, what, op) = self.plans.remove(i);
+            self.now_ms += days * 86_400_000;
+            return (what.into(), op);
+        }
         if let Some(i) = self.later.iter().position(|(d, _)| *d <= due) {
             let (_, m) = self.later.remove(i);
             return self.offer(m, "late: ");
@@ -697,6 +724,15 @@ impl World {
 
     fn actor(&mut self, types: &[&str], of: Option<usize>) -> (usize, Vec<u8>) {
         let key = CompositeSigningKey::from_seeds(&self.rng.array(), &self.rng.array());
+        self.add_actor(key, types, of)
+    }
+
+    fn add_actor(
+        &mut self,
+        key: CompositeSigningKey,
+        types: &[&str],
+        of: Option<usize>,
+    ) -> (usize, Vec<u8>) {
         let kid = thumbprint(key.public_key());
         let pen = Pen {
             kid,
@@ -798,9 +834,12 @@ impl World {
             87..=89 => self.make_takedown(),
             90..=92 => self.make_flag(),
             93 | 94 => self.make_window(),
-            95 | 96 => self.make_eviction(),
+            95 => self.make_eviction(),
+            96 if self.rng.chance(50) => self.make_newer_record(),
+            96 => self.make_refusal(),
             97 => self.make_revocation(),
             98 => self.make_dissolution(),
+            99 if self.rng.chance(50) => self.make_newer_record(),
             _ => self.make_stray(),
         }
     }
@@ -871,10 +910,16 @@ impl World {
     }
 
     fn make_node(&mut self) {
-        let (n, record) = self.actor(&["node"], None);
-        self.nodes.push(n);
-        self.row(&record, "key:record:v1", Kind::Other, n, None);
-        self.push("a node's key record", &record);
+        let n = if self.nodes.contains(&0) && !self.bound {
+            self.bound = true;
+            0
+        } else {
+            let (n, record) = self.actor(&["node"], None);
+            self.nodes.push(n);
+            self.row(&record, "key:record:v1", Kind::Other, n, None);
+            self.push("a node's key record", &record);
+            n
+        };
         let owner = *self.rng.of(&self.persons);
         let pen = self.actors[owner].pen.clone();
         let node = self.actors[n].pen.clone();
@@ -1702,6 +1747,7 @@ impl World {
         let id = RowId::of_statement(&st).expect("row id");
         self.notices.push(id);
         self.push(format!("a takedown notice ({basis})"), &st);
+        self.plan(id, Op::Takedown(id), "carry out a takedown");
     }
 
     /// The holders of the genesis take some rows down everywhere.
@@ -1752,8 +1798,24 @@ impl World {
             let st = holder(&d, HOLDER_SEEDS[1]);
             self.push("a second holder's voice on a purge", &st);
         }
+        self.plan(id, Op::Purge(id, sel.clone()), "carry out a steward purge");
         self.purges.push((id, sel));
         self.notices.push(id);
+    }
+
+    /// The node carries out a notice soon, and now and then finalizes it when
+    /// its window has closed.
+    fn plan(&mut self, notice: RowId, act: Op, what: &'static str) {
+        let soon = self.n + 6 + self.rng.below(20);
+        if self.rng.chance(60) {
+            self.plans.push((soon, 0, what, act));
+        }
+        if self.rng.chance(50) {
+            let then = soon + 1 + self.rng.below(20);
+            let days = i64::try_from(self.rng.below(20)).expect("small");
+            self.plans
+                .push((then, days, "finalize a takedown", Op::Finalize(notice)));
+        }
     }
 
     fn make_flag(&mut self) {
@@ -1873,9 +1935,68 @@ impl World {
         self.actors[p].list_head = RowId::of_statement(&st).expect("row id");
     }
 
+    /// A further record of a key: a renewal by the key itself, or a rotation to
+    /// a new key, with the old key's voice.
+    fn make_newer_record(&mut self) {
+        let who = *self.rng.of(&self.persons);
+        let (iss, old) = (self.actors[who].pen.iss.clone(), self.actors[who].record);
+        let at = self.now();
+        if self.rng.chance(40) {
+            let key = self.actors[who].key.public_key().clone();
+            let d = self_key_record_payload(&key, &["user"], at, None, None)
+                .and_then(|p| key_record_naming(p, &[old.0]))
+                .and_then(|p| key_record_statement_draft(&key, &p))
+                .expect("renewal");
+            let st = self.sign(who, &d);
+            self.row(&st, "key:record:v1", Kind::Other, who, None);
+            return self.push("a key's record is renewed", &st);
+        }
+        let new = CompositeSigningKey::from_seeds(&self.rng.array(), &self.rng.array());
+        let kid = thumbprint(new.public_key());
+        let p = key_record_payload(new.public_key(), &["user"], &iss, at, None, None)
+            .and_then(|p| with_member(p, "refs", refs_target(&old.0)))
+            .expect("rotation");
+        let d = draft_row(&kid, &iss, &identity_ref(&kid), "scores", "key:record", &p)
+            .expect("rotation");
+        let st = d.assemble(new.sign(&d.sig_structure).expect("sign"));
+        self.row(&st, "key:record:v1", Kind::Other, who, None);
+        self.push("a key is rotated", &st);
+        if self.rng.chance(80) {
+            let pen = self.actors[who].pen.clone();
+            self.voice("the old key's voice on a rotation", &st, who, &pen);
+        }
+    }
+
+    /// The stores' own node refuses a peer: from then on its door does not
+    /// take that peer's rows. It is lifted again later.
+    fn make_refusal(&mut self) {
+        // Its own record may be late: then the refusal waits too.
+        let node = self.actors[0].pen.clone();
+        let peer = self.rng.usize(self.actors.len());
+        if peer == 0 {
+            return;
+        }
+        let peer = self.actors[peer].pen.iss.clone();
+        let r = RefusedPeer {
+            node: &node.iss,
+            peer: &peer,
+            head: None,
+            asserted_at_ms: self.now(),
+        };
+        let st = self.sign(0, &refuse_peer(&node, &r).expect("refusal"));
+        self.push("the node refuses a peer", &st);
+        if self.rng.chance(90) {
+            let d = claim_withdraw(&node, &st, None, self.now()).expect("withdrawal");
+            let w = self.sign(0, &d);
+            let due = self.n + 20 + self.rng.below(100);
+            let what = "a refusal is lifted".to_owned();
+            self.later.push((due, Made { what, bytes: w }));
+        }
+    }
+
     fn make_revocation(&mut self) {
         // A device's own key, a node's, or (rarely) a person's.
-        let who = self.rng.usize(self.actors.len());
+        let who = 1 + self.rng.usize(self.actors.len() - 1);
         let person = self.actors[who].of.is_none() && !self.actors[who].node;
         if person && self.rng.chance(80) {
             return;

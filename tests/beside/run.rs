@@ -120,7 +120,7 @@ pub fn run(s: &Setup) -> (Stats, Result<(), Box<(Found, Vec<Step>)>>) {
 
         let (a, b) = pair.act(&step, &mut stats);
         stats.steps += 1;
-        if matches!(step.op, Op::Admit { .. }) {
+        if !matches!(step.op, Op::Mark | Op::Reopen | Op::Kill) {
             let words = format!("{:<44} {kind}", outcome(&a));
             *stats.answers.entry(words).or_default() += 1;
         }
@@ -134,7 +134,7 @@ pub fn run(s: &Setup) -> (Stats, Result<(), Box<(Found, Vec<Step>)>>) {
             };
             return (stats, Err(Box::new((f, given))));
         }
-        let mut reads = seen.touched(&mut rng, touch.as_ref());
+        let mut reads = seen.touched(&mut rng, &step.op, touch.as_ref());
         for _ in 0..s.handful {
             reads.extend(seen.any_of_store(&mut rng));
         }

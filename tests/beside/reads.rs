@@ -7,9 +7,7 @@
 
 use super::side::Side;
 use ciris_persist::ask::seats::{self, Reader};
-use ciris_persist::ask::{
-    admit, audience, in_force, moderation, person, rows, takedown, withdrawals,
-};
+use ciris_persist::ask::{admit, audience, claims, in_force, person, rows, takedown, withdrawals};
 use ciris_persist::federation::edition2::fold::held_rows_listed;
 use ciris_persist::federation::edition2::index_reads::RowSelector;
 use ciris_persist::federation::edition2::names::RowId;
@@ -261,7 +259,7 @@ fn text(r: impl std::fmt::Debug) -> Ans {
 
 /// Every read there is. The first part asks the store, the second the
 /// readings above it.
-pub const NAMES: [&str; 74] = [
+pub const NAMES: [&str; 75] = [
     // the store
     "statement",
     "voices",
@@ -332,6 +330,7 @@ pub const NAMES: [&str; 74] = [
     "device_grants_to",
     "device_grants_by",
     "refused_peers",
+    "live_config",
     "room",
     "roster_heads",
     "pending_of",
@@ -546,7 +545,8 @@ pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
         "list_waiting" => text(side.engine().list_waiting(&q.k[0], &[]).await),
         "device_grants_to" => text(in_force::device_grants_to(d, &q.k[0], now).await),
         "device_grants_by" => text(in_force::device_grants_by(d, &q.k[0], now).await),
-        "refused_peers" => text(moderation::refused_peers(d, &q.k[0]).await),
+        "refused_peers" => text(claims::refusals_in_force(d, &q.k[0]).await),
+        "live_config" => text(claims::live_config(d, &q.k[0]).await),
         "room" => {
             let gid = seats::group_id32(&q.k[0]).expect("a group id");
             match seats::concluded_room(d, &gid).await {
