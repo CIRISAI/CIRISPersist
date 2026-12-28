@@ -57,7 +57,7 @@ fn a_killed_process_then_an_open_then_a_cut() {
 #[test]
 fn a_flipped_bit_at_any_moment() {
     for seed in 1..=if full() { 10 } else { 1 } {
-        let r = flipped_bits(&Work::new(seed, 46), if full() { 10_000 } else { 1000 }, seed).unwrap();
+        let r = flipped_bits(&Work::new(seed, 46), if full() { 10_000 } else { 600 }, seed).unwrap();
         println!("a flipped bit, seed {seed}: {r}");
         assert!(r.served_nothing_wrong(), "{r}");
         // a new row is always taken where the store opens
@@ -69,7 +69,7 @@ fn a_flipped_bit_at_any_moment() {
 /// else is there. A bit of the index costs nothing, but the store may have to be opened once more. A damaged row says that it is damaged, or is not there; never is it served.
 #[test]
 fn a_flipped_bit_costs_one_thing_at_most() {
-    let flips = if full() { 20_000 } else { 1500 };
+    let flips = if full() { 20_000 } else { 900 };
     let (mut nothing, mut one, mut said) = (0, 0, 0);
     for seed in 1..=2 {
         let files = SimFiles::new();

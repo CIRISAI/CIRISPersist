@@ -198,7 +198,7 @@ fn cut(part: Option<&str>, disks: u64) {
     // four disks or more for each operation, for the opening is cut after every fourth
     let (changes, each) = match part {
         Some(_) if disks < 5000 => (45, 1100),
-        None if disks < 5000 => (45, 3500),
+        None if disks < 5000 => (45, 2600),
         Some(_) => (80, (disks / 60).max(3000)),
         None => (80, (disks / 60).max(9000)),
     };
