@@ -653,6 +653,11 @@ impl Statements<'_> {
             }
             RowSelector::Over(seeds) => self.over(seeds),
             RowSelector::OverIn(seeds, families) => self.over_in(seeds, families),
+            // the part "rows" writes it after the merge of the tag v63.8.0
+            RowSelector::RoomRoster(_) => {
+                super::note("room_roster");
+                Err(StoreError::Invalid("not yet: room_roster"))
+            }
         }
     }
 
@@ -921,6 +926,15 @@ struct SubjectsOf {
     at: Generation,
     sub_of: HashMap<RowId, String>,
     rows_of: BTreeMap<String, HashSet<RowId>>,
+}
+
+impl CegBackend {
+    pub(crate) async fn first_row_stating(
+        &self,
+        _digest: &[u8; 32],
+    ) -> Result<Option<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        not_yet("first_row_stating")
+    }
 }
 
 impl SubjectsOf {

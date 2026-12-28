@@ -524,6 +524,10 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v63.4.0 (V316) — the rows a held blob was received under.
     ("blob_received_under", ConnClass::Read),
     ("note_blob_received", ConnClass::Write),
+    // v63.8.0 — whose the bytes from before that record are.
+    ("held_blob_is_a_disclosure", ConnClass::Read),
+    ("first_row_stating", ConnClass::Read),
+    ("stream_producer", ConnClass::Read),
     // v63.4.0 (V317) — the statements proven a voice of their issuer.
     ("voice_proofs", ConnClass::Read),
     ("note_voice_proofs", ConnClass::Write),
@@ -650,6 +654,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("backfill_revocation_subject_digests", ConnClass::Write),
     // v62.7.0 (V309; CIRISPersist#1330) — the scan columns of rows held before.
     ("backfill_scan_columns", ConnClass::Write),
+    // v63.7.0 (V318) — the rooms' membership records held before the index.
+    ("fill_room_rows", ConnClass::Write),
     ("blackhole_list", ConnClass::Read),
     ("blackhole_prune_expired", ConnClass::Write),
     ("blackhole_record_hit", ConnClass::Write),
@@ -723,6 +729,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("get_edge_detection_events", ConnClass::Read),
     ("get_fountain_content", ConnClass::Read),
     ("get_goal", ConnClass::Read),
+    ("get_halt_latch", ConnClass::Read),
     ("get_installed_storage_budget", ConnClass::Read),
     ("get_repository_statistics", ConnClass::Read),
     ("get_scope_blob", ConnClass::Write),
@@ -929,6 +936,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("manifest_children", ConnClass::Read),
     ("record_manifest_child", ConnClass::Write),
     ("abandon_stream_floor", ConnClass::Write),
+    ("blob_first_seen_ms", ConnClass::Read),
     ("blob_head", ConnClass::Read),
     ("stream_chunks", ConnClass::Read),
     ("stream_chunk_at", ConnClass::Read),

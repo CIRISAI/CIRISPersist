@@ -186,7 +186,7 @@ fn planned_chunks(rng: &mut Rng) -> PlannedChunkBatch {
         claim: StreamClaim {
             community_key_id: None,
             owner_key_id: (rng.below(4) > 0)
-                .then_some(PEOPLE[usize::from(rng.below(6) == 0)].to_owned()),
+                .then(|| PEOPLE[usize::from(rng.below(6) == 0)].to_owned()),
             stream_key: None,
         },
         tombstones: floor(),
@@ -285,11 +285,6 @@ where
         }
         13 | 14 => {
             let sha = blob(rng);
-            // UNTIL `note_blob_received` ASKS FOR THE ROW and not for the piece: a blob that is kept elsewhere has none
-            let head = d.blob_head(&sha).await.unwrap();
-            if head.is_some_and(|h| h.storage_kind == "s3") {
-                return "received: left out".into();
-            }
             let row = crate::federation::edition2::names::RowId([rng.below(3) as u8; 32]);
             let got = d.note_blob_received(&sha, &row).await;
             let under = d.blob_received_under(&sha).await;
@@ -541,7 +536,7 @@ async fn the_same_answers_as_sqlite() {
                 }
                 let (theirs_all, ours_all) = (all(&sqlite).await, all(&ceg).await);
                 for (ours, theirs) in ours_all.iter().zip(&theirs_all) {
-                    assert_eq!(ours, theirs, "after step {n}: {}", theirs);
+                    assert_eq!(ours, theirs, "after step {n}");
                 }
                 let (theirs, ours) = (tables(&sqlite).await, facts_like_tables(&ceg).await);
                 let differ = |a: &[String], b: &[String]| -> Vec<String> {
@@ -749,11 +744,14 @@ async fn a_note_beside_a_row() {
 async fn a_piece_that_is_owed() {
     let ceg = CegBackend::open_in_memory().await.unwrap();
     let id = put_piece(&ceg, MARK).await;
-    ceg.bytes.owe_for_tests(id);
+    put_fact(&ceg, spaces::BLOB_GOING, id.to_vec(), vec![]).await;
     ceg.store_planned_blob(plain(b"something else"))
         .await
         .unwrap();
     assert!(!below(&ceg, move |s| s.has_piece(&id)).await);
+    assert!(below(&ceg, |s| under(s, spaces::BLOB_GOING, &[]))
+        .await
+        .is_empty());
 }
 
 /// Two blobs, and then one byte of the first one's row is changed in the store's file: of its key or of its value.
@@ -780,6 +778,46 @@ async fn damaged_row(folder: &Path, the_key: bool) -> Sha {
     id
 }
 
+/// The error that names the loss, and not "none".
+fn lost<T: std::fmt::Debug, E: std::fmt::Display>(answer: Result<T, E>, what: &str) {
+    let said = answer.map_err(|e| e.to_string()).unwrap_err();
+    assert!(said.contains("records lost"), "{what}: {said}");
+}
+
+/// Where facts were lost, what finds none says so where "none" would do harm, and goes on where it would not.
+#[tokio::test]
+async fn what_records_lost_stops() {
+    for lose in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        damaged_row(folder.path(), lose).await;
+        if !lose {
+            // nothing is lost: only this row cannot be read
+            std::fs::remove_dir_all(folder.path()).unwrap();
+        }
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let none = sha(b"nobody has this");
+        let mut chunks = planned_chunks(&mut Rng(5));
+        chunks.binding = None;
+        let answers = [
+            ("has_blob", say(ceg.has_blob(&none).await)),
+            ("blob", say(ceg.store_planned_blob(plain(b"new")).await)),
+            ("dag", say(ceg.store_planned_dag(planned_dag(0, "s")).await)),
+            ("chunks", say(ceg.store_planned_chunk_batch(chunks).await)),
+            ("manifests", say(ceg.dag_manifests_of_chunk(&none).await)),
+            ("places", say(ceg.stream_positions_of_chunk(&none).await)),
+            ("master", say(ceg.load_or_init_content_master_row().await)),
+        ];
+        for (what, said) in answers {
+            assert_eq!(said == "Err(Backend)", lose, "{what}: {said}");
+        }
+        assert_eq!(ceg.get_blob(&none).await.unwrap(), None);
+        assert_eq!(ceg.disclosure_seal_of(&none).await.unwrap(), None);
+        assert_eq!(ceg.get_at_rest_grant(&none, "x").await.unwrap(), None);
+        // a blob that is there is there
+        assert!(!lose || ceg.has_blob(&sha(b"something else")).await.unwrap());
+    }
+}
+
 /// A row is lost: its piece looks loose, and it stays, at that open and at the later ones, which are told of nothing.
 #[tokio::test]
 async fn damage_does_not_delete_bytes() {
@@ -787,7 +825,7 @@ async fn damage_does_not_delete_bytes() {
     let id = damaged_row(folder.path(), true).await;
     for open in 0..3 {
         let ceg = CegBackend::open(folder.path()).await.unwrap();
-        assert!(!ceg.has_blob(&id).await.unwrap(), "the row is lost");
+        lost(ceg.has_blob(&id).await, "the row is lost");
         assert!(below(&ceg, move |s| s.has_piece(&id)).await, "open {open}");
         assert!(ceg.has_blob(&sha(b"something else")).await.unwrap());
     }
@@ -803,7 +841,7 @@ async fn a_lost_row_under_a_takedown() {
     let folder = tempfile::tempdir().unwrap();
     let id = damaged_row(folder.path(), true).await;
     let ceg = CegBackend::open(folder.path()).await.unwrap();
-    assert!(!ceg.has_blob(&id).await.unwrap());
+    lost(ceg.has_blob(&id).await, "it cannot be said");
     take_down(&ceg, &id).await;
     assert!(ceg.has_blob(&id).await.unwrap());
     assert_eq!(ceg.get_blob(&id).await.unwrap(), None);
@@ -811,7 +849,7 @@ async fn a_lost_row_under_a_takedown() {
     let again = ceg.store_planned_blob(plain(MARK)).await;
     assert!(matches!(again, Err(BlobError::Purged { .. })), "{again:?}");
     assert!(ceg.delete_blob(&id).await.unwrap());
-    assert!(!ceg.has_blob(&id).await.unwrap());
+    assert!(!below(&ceg, move |s| super::is_held(s, &id)).await);
     assert_eq!(files_with(folder.path(), MARK), 0);
 }
 
@@ -848,6 +886,39 @@ async fn a_takedown_refuses_a_write() {
     assert_eq!(below(&ceg, |s| Ok(s.pieces(&[0; 32], 9)?.len())).await, 2);
 }
 
+/// The store does not check that bytes hash to their address. The door does, before it asks a backend for anything.
+#[tokio::test]
+async fn bytes_that_are_not_the_address() {
+    let ceg = CegBackend::open_in_memory().await.unwrap();
+    let mut wrong = sha(MARK);
+    wrong[31] ^= 1;
+    let floor = crate::federation::StorageFloor::resolved(
+        crate::federation::types::cohort_scope::CryptoTier::Plaintext,
+    );
+    let put = async |at: &Sha| {
+        let body = crate::federation::BlobBody::Inline(MARK.to_vec());
+        let none = ReversedTakedowns::default();
+        crate::federation::blob_admit::store_blob_local_planned(
+            &ceg,
+            at,
+            body,
+            None,
+            "federation",
+            floor,
+            None,
+            None,
+            none,
+        )
+        .await
+    };
+    assert!(put(&wrong).await.is_err());
+    let empty = below(&ceg, |s| {
+        Ok(s.pieces(&[0; 32], 9)?.is_empty() && under(s, spaces::BLOB, &[])?.is_empty())
+    });
+    assert!(empty.await, "nothing was asked of the store");
+    put(&sha(MARK)).await.unwrap();
+}
+
 /// A row that cannot be read is there: the blob is held, a read is an error, and a delete deletes.
 #[tokio::test]
 async fn a_row_that_cannot_be_read() {
@@ -857,7 +928,7 @@ async fn a_row_that_cannot_be_read() {
     assert!(ceg.has_blob(&id).await.unwrap());
     assert!(ceg.get_blob(&id).await.is_err());
     assert!(ceg.delete_blob(&id).await.unwrap());
-    assert!(!ceg.has_blob(&id).await.unwrap());
+    assert!(!below(&ceg, move |s| super::is_held(s, &id)).await);
     assert_eq!(files_with(folder.path(), MARK), 0);
 }
 

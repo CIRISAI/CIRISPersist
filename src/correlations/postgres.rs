@@ -245,6 +245,26 @@ impl CorrelationService for PostgresBackend {
         Ok(changed > 0)
     }
 
+    async fn delete_correlations(&self, correlation_ids: &[String]) -> Result<u64, Error> {
+        if correlation_ids.iter().any(String::is_empty) {
+            return Err(Error::InvalidArgument("correlation_id required".into()));
+        }
+        if correlation_ids.is_empty() {
+            return Ok(0);
+        }
+        let client = self
+            .checkout()
+            .await
+            .map_err(|e| Error::Backend(format!("pool: {e}")))?;
+        client
+            .execute(
+                "DELETE FROM cirislens.service_correlations WHERE correlation_id = ANY($1)",
+                &[&correlation_ids],
+            )
+            .await
+            .map_err(|e| map_pg_error(e, "delete_correlations"))
+    }
+
     async fn query_correlations(
         &self,
         filter: CorrelationFilter,
@@ -871,5 +891,36 @@ mod tests {
             .unwrap();
         let count: i64 = rows[0].get(0);
         assert_eq!(count, 2);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(postgres)]
+    async fn correlations_pg_deleted_are_gone_and_no_other() {
+        use crate::store::backend::Backend;
+        let Some(dsn) = pg_dsn() else {
+            eprintln!("skipping: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        let svc = PostgresBackend::connect(&dsn).await.unwrap();
+        svc.run_migrations().await.unwrap();
+        let ids: Vec<String> = (0..4).map(|_| Uuid::new_v4().to_string()).collect();
+        for id in &ids {
+            svc.record_correlation(mk_correlation(id, "occ-1"))
+                .await
+                .unwrap();
+        }
+        let bad = svc
+            .delete_correlations(&[ids[0].clone(), String::new()])
+            .await;
+        assert!(matches!(bad, Err(Error::InvalidArgument(_))));
+        assert_eq!(svc.delete_correlations(&[]).await.unwrap(), 0);
+        assert!(svc.get_correlation(&ids[0]).await.unwrap().is_some());
+
+        let some = [ids[0].clone(), ids[0].clone(), "x".into(), ids[1].clone()];
+        assert_eq!(svc.delete_correlations(&some).await.unwrap(), 2);
+        assert!(svc.get_correlation(&ids[0]).await.unwrap().is_none());
+        assert!(svc.delete_correlation(&ids[2]).await.unwrap());
+        assert!(!svc.delete_correlation(&ids[2]).await.unwrap());
+        assert!(svc.get_correlation(&ids[3]).await.unwrap().is_some());
     }
 }

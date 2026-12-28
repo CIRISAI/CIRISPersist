@@ -598,6 +598,10 @@ impl TaskService for SqliteTaskBackend {
                     params![task_id_owned],
                 )
                 .map_err(|e| map_sqlite_error(e, "delete_task exec"))?;
+            if changed > 0 {
+                // The deleted text leaves the -wal too.
+                crate::store::sqlite_erasure_floor::owe_for(&conn);
+            }
             Ok(changed > 0)
         })()
     }
@@ -1289,5 +1293,18 @@ mod tests {
                 .unwrap();
             assert!(matches!(outcome, TaskUpsertOutcome::Stored(_)));
         }
+    }
+
+    #[tokio::test]
+    async fn a_deleted_task_leaves_the_files_of_the_store() {
+        let d = crate::store::sqlite_erasure_floor::OnDisk::new().await;
+        let svc = SqliteTaskBackend::new(d.store.conn_handle());
+        let mut t = mk_task("t-1", TaskStatus::Pending, "occ-1");
+        t.description = "a-word-only-this-task-says".into();
+        svc.upsert_task(t).await.unwrap();
+        assert!(d.has("a-word-only-this-task-says"));
+        assert!(svc.delete_task("t-1").await.unwrap());
+        d.next_write().await;
+        assert!(!d.has("a-word-only-this-task-says"));
     }
 }

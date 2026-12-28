@@ -351,6 +351,7 @@ async fn body(node_dsn: &str, which: Signer) {
                 group: &founded.group,
                 member,
                 head: over,
+                further_heads: &[],
                 effective_at_ms: at,
                 asserted_at_ms: at,
                 voice: RoomVoice::Public,

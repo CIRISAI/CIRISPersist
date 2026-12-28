@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 190 delegations, generated. Every one: fault first, then delegate.
+// 193 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -652,6 +652,15 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.family_roster_signers(family_key_id).await
     }
+    async fn first_row_stating(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<Option<edition2::names::RowId>, Error> {
+        if let Some(e) = self.faulted("first_row_stating") {
+            return Err(e);
+        }
+        self.inner.first_row_stating(digest).await
+    }
     async fn fold_any_refolding(&self) -> Result<bool, Error> {
         if let Some(e) = self.faulted("fold_any_refolding") {
             return Err(e);
@@ -743,6 +752,18 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.get_goal(goal_id).await
+    }
+    async fn get_halt_latch(&self, family_key_id: &str) -> Result<Option<String>, Error> {
+        if let Some(e) = self.faulted("get_halt_latch") {
+            return Err(e);
+        }
+        self.inner.get_halt_latch(family_key_id).await
+    }
+    async fn held_blob_is_a_disclosure(&self, sha256: &[u8; 32]) -> Result<Option<bool>, Error> {
+        if let Some(e) = self.faulted("held_blob_is_a_disclosure") {
+            return Err(e);
+        }
+        self.inner.held_blob_is_a_disclosure(sha256).await
     }
     async fn key_grant_held_owner(
         &self,

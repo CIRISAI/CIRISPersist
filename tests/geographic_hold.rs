@@ -289,6 +289,7 @@ async fn scenario(
             group,
             member,
             head,
+            further_heads: &[],
             effective_at_ms: ms,
             asserted_at_ms: ms,
             voice: RoomVoice::Public,

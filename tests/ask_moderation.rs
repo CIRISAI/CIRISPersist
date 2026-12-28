@@ -16,9 +16,9 @@ use ciris_persist::ask::moderation::{
     act_standing, content_class_flag, content_class_flags, item_view, items_view, lifted_item_view,
     lone_act_in_force, members_action_tombstone, members_count, members_vote, members_window_step,
     moderation_ballot, objection_raised, open_reports, quarantine_release, quarantine_withhold,
-    refused_peers, report_state, slashing_verdict, view_consent, window_held, window_landing, Flag,
-    ItemView, Landing, OpenReports, PageItem, RoomAct, Standing, WindowAt, WindowStep,
-    MEMBERS_ACTION_BASIS,
+    refused_peers, report_state, slashing_verdict, view_consent, window_held, window_landing,
+    withholds_ended, Flag, ItemView, Landing, OpenReports, PageItem, RoomAct, Standing, WindowAt,
+    WindowStep, MEMBERS_ACTION_BASIS,
 };
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, counted_removal, found_room, further_voice, Change,
@@ -320,6 +320,7 @@ async fn flags_body(dsn: &str) {
             &p.pen,
             &act(&group, &head, at),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &b.pen.iss,
                 class: "reported",
@@ -605,6 +606,7 @@ async fn tombstone_written_body(dsn: &str) {
             &b.pen,
             &act(&group, &head, 1600),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &b.pen.iss,
                 class: "reported",
@@ -643,6 +645,7 @@ async fn tombstone_written_body(dsn: &str) {
             &b.pen,
             &act(&group, &head, 1650),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &b.pen.iss,
                 class: "reported",
@@ -811,6 +814,7 @@ async fn members_action_cuts_a_small_file_body(dsn: &str) {
             &b.pen,
             &act(&group, &head, 1600),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &b.pen.iss,
                 class: "reported",
@@ -1266,6 +1270,7 @@ async fn vote_body(dsn: &str) {
                 &ps[2].pen,
                 &act(&group, &head, 1600),
                 &Flag {
+                    after: &[],
                     item: &item.0,
                     author: &ps[2].pen.iss,
                     class: "reported",
@@ -1918,6 +1923,7 @@ async fn window_body(dsn: &str) {
                 &c.pen,
                 &act(&group, &head, 1600),
                 &Flag {
+                    after: &[],
                     item: &item.0,
                     author: &c.pen.iss,
                     class: "reported",
@@ -2156,6 +2162,7 @@ async fn scenario(dsn: &str, steps: &[Step<'_>]) -> Read {
             &c.pen,
             &act(&group, &head, 1600),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &c.pen.iss,
                 class: "reported",
@@ -2482,7 +2489,7 @@ async fn postgres_the_recount_is_over_the_causal_past_and_the_concurrent() {
 /// and for no other member (a removal from the roster is a counted change
 /// under the room's protocol, CC 4.4.3.6). The standing is the Kernel's seat
 /// reading over the rows held (`concluded_room`'s roster).
-async fn agent_removal_body(dsn: &str) {
+async fn agent_removal_body(dsn: &str, it_ended_its_key: bool) {
     use ciris_persist::ask::produce::{
         accept_invitation, counted_removal, counted_widening, propose_member, Change, Proposal,
     };
@@ -2539,6 +2546,7 @@ async fn agent_removal_body(dsn: &str) {
         group: &group,
         member: member.to_owned().leak(),
         head: Box::leak(Box::new(head.0)),
+        further_heads: &[],
         effective_at_ms: at,
         asserted_at_ms: at,
         voice: RoomVoice::Public,
@@ -2556,6 +2564,39 @@ async fn agent_removal_body(dsn: &str) {
     put(e, &sign(b, &further_voice(&wd_a, &b.pen).unwrap()).await).await;
     let cr = concluded_room(dir.as_ref(), &gid).await.expect("room");
     assert!(cr.roster().contains(&agent.pen.iss), "the agent is seated");
+
+    // v63.8.0 (CC 2.6.1.7) -- a revocation of the agent's key by anybody but the
+    // key itself revokes nothing. Before, one row of a stranger's left the whole
+    // room unread: no grant, no reading of who is in it, no removal.
+    let stranger = person(dsn).await;
+    put(e, &stranger.record).await;
+    let ends = |by: &Person| {
+        ciris_persist::ask::produce::revoke_key(
+            &by.pen,
+            &ciris_persist::ask::produce::KeyRevocation {
+                revoked_key: &agent.pen.iss,
+                revoked_after_ms: None,
+                placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+                cites: &[],
+                trusted_through: &[],
+                asserted_at_ms: 4_500,
+            },
+        )
+        .expect("revocation draft")
+    };
+    put(e, &sign(&stranger, &ends(&stranger)).await).await;
+    let read = concluded_room(e.federation_directory().as_ref(), &gid).await;
+    let read = read.expect("a stranger's row leaves the room as it is");
+    assert!(read.roster().contains(&agent.pen.iss));
+    assert!(read.wrap_to().iter().any(|w| w.key == agent.pen.iss));
+    // The agent's own does: the room is read, and has no key of the agent's to
+    // give anything to. It can still be taken off the roster, below.
+    if it_ended_its_key {
+        put(e, &sign(agent, &ends(agent)).await).await;
+        let read = concluded_room(e.federation_directory().as_ref(), &gid).await;
+        let read = read.expect("the room is read");
+        assert!(!read.wrap_to().iter().any(|w| w.key == agent.pen.iss));
+    }
 
     // One moderator's removal of an ordinary member stands on nothing.
     let rm_member = counted_removal(
@@ -2592,7 +2633,12 @@ async fn agent_removal_body(dsn: &str) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_a_lone_removal_stands_only_for_an_agent_seat() {
-    agent_removal_body("sqlite::memory:").await;
+    agent_removal_body("sqlite::memory:", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_an_agent_that_ended_its_key_has_none_in_the_room() {
+    agent_removal_body("sqlite::memory:", true).await;
 }
 
 #[cfg(feature = "postgres")]
@@ -2602,7 +2648,17 @@ async fn postgres_a_lone_removal_stands_only_for_an_agent_seat() {
         eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
-    agent_removal_body(&dsn).await;
+    agent_removal_body(&dsn, false).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_an_agent_that_ended_its_key_has_none_in_the_room() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    agent_removal_body(&dsn, true).await;
 }
 
 // ------------------------------------------------- rows that cannot count
@@ -2647,6 +2703,7 @@ async fn stranger_body(dsn: &str) {
             &p.pen,
             &act(&group, h, at),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &ps[2].pen.iss,
                 class: "reported",
@@ -2803,6 +2860,7 @@ async fn former_member_body(dsn: &str) {
         group: &group,
         member: &b.pen.iss,
         head: &head.0,
+        further_heads: &[],
         effective_at_ms: 1200,
         asserted_at_ms: 1200,
         voice: RoomVoice::Public,
@@ -2840,6 +2898,7 @@ async fn former_member_body(dsn: &str) {
             &c.pen,
             &act(&group, &after_rm, 1600),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &c.pen.iss,
                 class: "reported",
@@ -3064,6 +3123,7 @@ async fn second_device_body(dsn: &str) {
         &c.pen,
         &act(&group, &head, 1600),
         &Flag {
+            after: &[],
             item: &item.0,
             author: &c.pen.iss,
             class: "reported",
@@ -3191,6 +3251,7 @@ async fn counts_body(dsn: &str) {
             &p.pen,
             &act(&group, &head, at),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &c.pen.iss,
                 class: "reported",
@@ -3289,6 +3350,7 @@ async fn tombstone_ballot_body(dsn: &str) {
             &c.pen,
             &act(&group, &head, 1600),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &c.pen.iss,
                 class: "reported",
@@ -3314,6 +3376,7 @@ async fn tombstone_ballot_body(dsn: &str) {
         group: &group,
         member: &b.pen.iss,
         head: &head.0,
+        further_heads: &[],
         effective_at_ms: 1800,
         asserted_at_ms: 1800,
         voice: RoomVoice::Public,
@@ -3367,6 +3430,7 @@ async fn removed_body(dsn: &str) {
             &p.pen,
             &act(&group, &head, at),
             &Flag {
+                after: &[],
                 item: &on.0,
                 author: &c.pen.iss,
                 class: "reported",
@@ -3395,6 +3459,7 @@ async fn removed_body(dsn: &str) {
         group: &group,
         member: &b.pen.iss,
         head: &head.0,
+        further_heads: &[],
         effective_at_ms: 1800,
         asserted_at_ms: 1800,
         voice: RoomVoice::Public,
@@ -3447,6 +3512,7 @@ async fn removed_body(dsn: &str) {
             &s.pen,
             &act(&group, &RowId([0x7b; 32]), 2050),
             &Flag {
+                after: &[],
                 item: &ghost.0,
                 author: &c.pen.iss,
                 class: "reported",
@@ -3549,6 +3615,7 @@ async fn ballot_counts_body(dsn: &str) {
                 &b.pen,
                 &act(&group, &head, at),
                 &Flag {
+                    after: &[],
                     item: &item.0,
                     author: &b.pen.iss,
                     class: "reported",
@@ -3723,10 +3790,10 @@ async fn postgres_a_device_votes_by_its_key() {
 
 // ------------------------- who can make a read wait: rows that could count
 
-/// A row naming an id nobody holds makes a read wait only where the row is of
-/// somebody who counts. A stranger's message naming a missing id (as its
-/// previous row) does not keep a member's flag of it from being read; a
-/// member's message with the same gap does. Printed: the flags read.
+/// A gap behind the item a flag is about is no gap of the flag (CC 2.7.3),
+/// whoever wrote the item, a member or a stranger, and whatever it names: its
+/// author's previous message or the message it answers. Printed: the flags
+/// read.
 async fn gap_behind_stranger_body(dsn: &str) {
     let ps = people(dsn, 5).await;
     let (a, c, s) = (&ps[0], &ps[2], &ps[3]);
@@ -3735,15 +3802,21 @@ async fn gap_behind_stranger_body(dsn: &str) {
     let (group, head) = room_n(&ps[..3], &[0]).await;
     let gid = group_id32(&group).expect("group id");
     let missing = RowId([0x7e; 32]);
-    async fn message_by(p: &Person, group: &str, head: &RowId, missing: &RowId) -> Vec<u8> {
+    async fn message_by(
+        p: &Person,
+        group: &str,
+        head: &RowId,
+        prev: Option<&RowId>,
+        answers: Option<&RowId>,
+    ) -> Vec<u8> {
         let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
         let facts = ContentFacts {
             kind: GroupKind::Community,
             group,
             head: &head.0,
-            prev: Some(&missing.0),
+            prev: prev.map(|p| &p.0),
             further_prev: &[],
-            answers: None,
+            answers: answers.map(|a| &a.0),
             voice: RoomVoice::Public,
             asserted_at_ms: 1500,
         };
@@ -3760,6 +3833,7 @@ async fn gap_behind_stranger_body(dsn: &str) {
             &by.pen,
             &act(&group, &head, at),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &author.pen.iss,
                 class: "reported",
@@ -3768,22 +3842,24 @@ async fn gap_behind_stranger_body(dsn: &str) {
         .unwrap()
     };
     // The stranger's message names a missing id; a member flags it.
-    let theirs = message_by(s, &group, &head, &missing).await;
+    let theirs = message_by(s, &group, &head, None, Some(&missing)).await;
     let item = put(e, &theirs).await;
     let flag = put(e, &sign(a, &flag_of(&item, a, s, 1600)).await).await;
     let r = content_class_flags(dir.as_ref(), &gid, &item).await;
     eprintln!("FLAGS over a stranger's message with a gap: {r:?}");
     let got = r.expect("a gap behind a stranger's row is no gap of the read");
     assert!(got.flags.iter().any(|f| f.flag == flag), "{got:?}");
-    // A member's message with the same gap: the flag waits for it.
-    let mine = message_by(c, &group, &head, &missing).await;
-    let item_c = put(e, &mine).await;
-    put(e, &sign(a, &flag_of(&item_c, a, c, 1700)).await).await;
-    let r = content_class_flags(dir.as_ref(), &gid, &item_c).await;
-    assert!(
-        matches!(r, Err(AskError::Waiting { .. })),
-        "a member's message with a gap is waited for: {r:?}"
-    );
+    // A member's message, whose predecessor or whose answered message is not
+    // held: read at once. The message itself is waited for.
+    for (prev, answers) in [(Some(&missing), None), (None, Some(&missing))] {
+        let next = message_by(c, &group, &head, prev, answers).await;
+        let item_n = put(e, &next).await;
+        let flag = put(e, &sign(a, &flag_of(&item_n, a, c, 1800)).await).await;
+        let got = content_class_flags(dir.as_ref(), &gid, &item_n)
+            .await
+            .expect("nothing behind the item is waited for");
+        assert!(got.flags.iter().any(|f| f.flag == flag), "{got:?}");
+    }
 }
 
 /// A stranger's window step over an open membership proposal bears on
@@ -3968,6 +4044,7 @@ async fn withhold_body(dsn: &str) {
             &by.pen,
             &act(&group, &head, at),
             &Flag {
+                after: &[],
                 item: &item.0,
                 author: &d.pen.iss,
                 class,
@@ -4049,6 +4126,417 @@ async fn postgres_a_moderators_flag_hides_the_item() {
     withhold_body(&dsn).await;
 }
 
+/// v63.7.0 (CC 4.5.13) - what a duty holder did to an item is read into the
+/// state of a member's report on it. Person 0 holds the duties; person 2
+/// reports four messages of person 3, and nobody votes. Three days later:
+/// - the one nobody acted on is removed (the control);
+/// - the withheld one stays hidden, and once the moderator takes the withhold
+///   back it is shown again: the report was answered, and is not removed for
+///   want of votes. A report raised after that is a new one and is;
+/// - the one whose withhold the members lifted stays behind the interstitial;
+/// - the one under a takedown notice is taken down.
+async fn acted_on_body(dsn: &str) {
+    use ciris_persist::ask::produce::{takedown_notice, TakedownNotice};
+    let ps = people(dsn, 4).await;
+    let (a, b, c, d) = (&ps[0], &ps[1], &ps[2], &ps[3]);
+    let dir = a.engine.federation_directory();
+    let dir = dir.as_ref();
+    let (group, head) = room_n(&ps, &[0]).await;
+    let gid = group_id32(&group).expect("group id");
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap();
+    let later = now + 3 * DAY_MS;
+    let mut items = Vec::new();
+    let mut reports = Vec::new();
+    let flag = |by: &Person, item: &RowId, class: &'static str, at: u64| {
+        content_class_flag(
+            &by.pen,
+            &act(&group, &head, at),
+            &Flag {
+                after: &[],
+                item: &item.0,
+                author: &d.pen.iss,
+                class,
+            },
+        )
+        .unwrap()
+    };
+    for i in 0..4u64 {
+        // The digest of the bytes the row commits to: a takedown names it.
+        let body = Value::Map(vec![
+            (Value::Text("a".into()), Value::Uint(i)),
+            (
+                Value::Text("digest".into()),
+                Value::Text(format!("sha256:{}", hex::encode([7u8; 32]))),
+            ),
+        ]);
+        let facts = ContentFacts {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 1500 + i,
+        };
+        let msg = content_row(&d.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft;
+        let item = put(&a.engine, &sign(d, &msg).await).await;
+        reports.push(put(&a.engine, &sign(c, &flag(c, &item, "reported", at)).await).await);
+        items.push(item);
+    }
+    let state = |i: usize, t: i64| {
+        let r = reports[i];
+        async move {
+            report_state(dir, &gid, &r, None, t)
+                .await
+                .unwrap_or_else(|e| panic!("report {i}: {e}"))
+        }
+    };
+    let listed = |t: i64| async move {
+        let got = open_reports(dir, &gid, t).await.expect("the list");
+        assert!(got.waiting.is_empty(), "{got:?}");
+        got.open.iter().map(|o| o.report).collect::<BTreeSet<_>>()
+    };
+    for i in 0..4 {
+        assert_eq!(state(i, now).await, ReportState::Open);
+        assert_eq!(state(i, later).await, ReportState::Removed);
+    }
+    assert_eq!(listed(now).await.len(), 4);
+
+    // 1: withheld; 2: withheld and lifted by two of the three others.
+    let w1 = sign(a, &flag(a, &items[1], "infohazard", at + 1)).await;
+    let w1_id = put(&a.engine, &w1).await;
+    let w2 = put(
+        &a.engine,
+        &sign(a, &flag(a, &items[2], "infohazard", at + 1)).await,
+    )
+    .await;
+    object_to(b, a, &group, &head, &w2, now).await;
+    object_to(c, a, &group, &head, &w2, now).await;
+    // 3: a takedown notice.
+    let notice = takedown_notice(
+        &a.pen,
+        &TakedownNotice {
+            legal_basis: "dmca512",
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head.0,
+            content_row: &items[3].0,
+            content_sha256: &[7; 32],
+            content_holders: &[a.pen.iss.as_str()],
+            claimant: &a.pen.iss,
+            jurisdiction: "US",
+            good_faith_statement: "in good faith",
+            claim_text: "a claim",
+            counter_notice_channel: None,
+            expires_at_ms: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at + 1,
+        },
+    )
+    .expect("notice");
+    put(&a.engine, &sign(a, &notice).await).await;
+
+    for t in [now, later] {
+        assert_eq!(state(1, t).await, ReportState::Gated, "withheld");
+        assert_eq!(state(2, t).await, ReportState::Gated, "lifted");
+        assert_eq!(state(3, t).await, ReportState::TakenDown);
+    }
+    assert_eq!(state(0, now).await, ReportState::Open);
+    assert_eq!(state(0, later).await, ReportState::Removed);
+    // Still to be answered: the one no duty holder acted on.
+    assert_eq!(listed(now).await, BTreeSet::from([reports[0]]));
+    // Nothing is deleted on the report of an item a moderator holds back.
+    let sha = hex::encode(fresh());
+    let when = chrono::DateTime::from_timestamp_millis(later).unwrap();
+    for (i, report) in reports.iter().enumerate().skip(1) {
+        assert!(
+            matches!(
+                members_action_tombstone(dir, &gid, report, &sha, &a.pen.iss, when).await,
+                Err(AskError::Undecided { .. })
+            ),
+            "report {i} writes no tombstone"
+        );
+    }
+    // The page says who hides it, past the close too, and not "gone".
+    match page(a, &gid, &items[1], b, later).await {
+        PageItem::Held { flags, .. } => {
+            assert_eq!(flags.iter().map(|f| f.id).collect::<Vec<_>>(), [w1_id]);
+        }
+        got => panic!("withheld: {got:?}"),
+    }
+    let gone = PageItem::Held {
+        flags: vec![],
+        classes: vec![],
+    };
+    assert_eq!(page(a, &gid, &items[0], b, later).await, gone);
+    assert_eq!(page(a, &gid, &items[3], b, now).await, gone);
+
+    let take_back = |by: &Person, at: u64| {
+        content_withdraw(
+            &by.pen,
+            &Retraction {
+                target_statement: &w1,
+                head: &head.0,
+                voice: RoomVoice::Public,
+                asserted_at_ms: at,
+            },
+        )
+        .unwrap()
+    };
+    // The moderator takes the withhold back: shown again, and no tombstone.
+    put(&a.engine, &sign(a, &take_back(a, at + 2)).await).await;
+    for t in [now, later] {
+        assert_eq!(state(1, t).await, ReportState::Keep, "answered");
+        assert_eq!(page(a, &gid, &items[1], b, t).await, PageItem::Shown);
+    }
+    assert!(matches!(
+        members_action_tombstone(dir, &gid, &reports[1], &sha, &a.pen.iss, when).await,
+        Err(AskError::Undecided { .. })
+    ));
+    assert_eq!(listed(now).await, BTreeSet::from([reports[0]]));
+    // A report raised anew names the withhold's end, and is a new matter; one
+    // that does not is read as answered by the withhold.
+    let ended = withholds_ended(dir, &gid, &items[1]).await.unwrap();
+    assert_eq!(ended.len(), 1);
+    let after: Vec<[u8; 32]> = ended.iter().map(|r| r.0).collect();
+    let mut raised = Vec::new();
+    for (after, at) in [(&[][..], at + 3), (&after[..], at + 4)] {
+        let d = content_class_flag(
+            &b.pen,
+            &act(&group, &head, at),
+            &Flag {
+                item: &items[1].0,
+                after,
+                author: &d.pen.iss,
+                class: "reported",
+            },
+        )
+        .unwrap();
+        raised.push(put(&a.engine, &sign(b, &d).await).await);
+    }
+    let anew = raised[1];
+    assert_eq!(listed(now).await, BTreeSet::from([reports[0], anew]));
+    let of = |r: RowId| async move { report_state(dir, &gid, &r, None, later).await.unwrap() };
+    assert_eq!(of(raised[0]).await, ReportState::Keep);
+    assert_eq!(of(anew).await, ReportState::Removed);
+    assert_eq!(state(1, later).await, ReportState::Keep);
+    // A withhold signed after that undefended close answers it too.
+    let w3 = content_class_flag(
+        &a.pen,
+        &act(&group, &head, at + 5),
+        &Flag {
+            item: &items[1].0,
+            after: &after,
+            author: &d.pen.iss,
+            class: "infohazard",
+        },
+    )
+    .unwrap();
+    let w3 = put(&a.engine, &sign(a, &w3).await).await;
+    assert_eq!(of(anew).await, ReportState::Gated);
+    match page(a, &gid, &items[1], b, later).await {
+        PageItem::Held { flags, .. } => {
+            assert_eq!(flags.iter().map(|f| f.id).collect::<Vec<_>>(), [w3]);
+        }
+        got => panic!("withheld again, its flag citing two rows: {got:?}"),
+    }
+}
+
+on_both!(
+    sqlite_a_report_reads_what_duty_holders_did_to_its_item,
+    postgres_a_report_reads_what_duty_holders_did_to_its_item,
+    acted_on_body
+);
+
+/// v63.7.0 (CC 3.1.9.2; CIRISPersist#1369) - person 0 holds `slash`. While its
+/// quarantine of person 2 in a room stands, no peer is served what 2 wrote in
+/// THAT room, neither rows nor a blob only 2's row names. A marker by a member
+/// without the duty withholds nothing; 2's rows in another room, its key record and
+/// the quarantine row itself still go; a release brings everything back.
+async fn quarantine_body(dsn: &str) {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    use ciris_persist::ask::blobs::may_offer_blob;
+    use ciris_persist::ask::produce::{file_row, FileAddress, FileBody};
+    use ciris_persist::present::k5::copy::{LinkFacts, Want};
+    use ciris_persist::present::k5::planes::LinkShaping;
+    use sha2::Digest as _;
+    let ps = people(dsn, 4).await;
+    let (a, b, c, d) = (&ps[0], &ps[1], &ps[2], &ps[3]);
+    let dir = a.engine.federation_directory();
+    let dir = dir.as_ref();
+    let (group, head) = room_n(&ps, &[0]).await;
+    let (other, other_head) = room_n(&ps, &[0]).await;
+    let say = |by: &Person, group: &str, head: &RowId, at: u64| {
+        let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(at))]);
+        let facts = ContentFacts {
+            kind: GroupKind::Community,
+            group,
+            head: &head.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at,
+        };
+        content_row(&by.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft
+    };
+    let of_c = put(&a.engine, &sign(c, &say(c, &group, &head, 1500)).await).await;
+    let of_d = put(&a.engine, &sign(d, &say(d, &group, &head, 1500)).await).await;
+    let elsewhere = put(
+        &a.engine,
+        &sign(c, &say(c, &other, &other_head, 1500)).await,
+    )
+    .await;
+    // A file of c's, and one of d's over other bytes.
+    let file = |by: &Person, fill: u8| {
+        let bytes = vec![fill; 20_000];
+        let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+        let digest = format!("sha256:{}", hex::encode(sha));
+        let facts = ContentFacts {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 1600,
+        };
+        let body = FileBody::Public {
+            format: "text/plain",
+            name: "f.txt",
+            codec: None,
+        };
+        let row = file_row(
+            &by.pen,
+            FileAddress::Digest(&digest),
+            20_000,
+            None,
+            &body,
+            &facts,
+        )
+        .unwrap()
+        .draft;
+        (row, sha)
+    };
+    let (fc, c_sha) = file(c, 1);
+    let (fd, d_sha) = file(d, 2);
+    put(&a.engine, &sign(c, &fc).await).await;
+    put(&a.engine, &sign(d, &fd).await).await;
+    let link = LinkFacts {
+        attributed: Some(b.pen.iss.clone()),
+        key_matches_row: true,
+        announced: false,
+        shaping: LinkShaping::None,
+        wants: Want::Bytes,
+        whole_size: 20_000,
+    };
+    let offer = |sha: [u8; 32]| {
+        let link = &link;
+        async move {
+            may_offer_blob(dir, &a.pen.iss, &b.pen.iss, &sha, link, true)
+                .await
+                .expect("offer")
+                .word()
+                .to_owned()
+        }
+    };
+    let goes = |row: RowId, to: &Person| {
+        let to = to.pen.iss.clone();
+        async move { may_receive(dir, &row, &to).await.expect("audience") }
+    };
+    let mut c_keys = Vec::new();
+    for id in dir
+        .edition2_rows_of_family("key:record")
+        .await
+        .expect("records")
+    {
+        use ciris_persist::ask::rows::{load_row, Loaded};
+        if let Ok(Loaded::Row(r)) = load_row(dir, &id).await {
+            if r.sub == c.pen.iss {
+                c_keys.push(id);
+            }
+        }
+    }
+    assert_eq!(c_keys.len(), 1);
+    let (blob_c, blob_d) = (offer(c_sha).await, offer(d_sha).await);
+    assert_ne!(blob_c, "no_file_row");
+    let all_go = || async {
+        for row in [of_c, of_d, elsewhere, c_keys[0]] {
+            assert_eq!(goes(row, b).await, MayReceive::Yes);
+        }
+        assert_eq!(offer(c_sha).await, blob_c);
+        assert_eq!(offer(d_sha).await, blob_d);
+    };
+    all_go().await;
+    // d holds no duty: its marker withholds nothing.
+    let no = quarantine_withhold(&d.pen, &act(&group, &head, 2000), &c.pen.iss).unwrap();
+    put(&a.engine, &sign(d, &no).await).await;
+    all_go().await;
+
+    let mark = quarantine_withhold(&a.pen, &act(&group, &head, 2100), &c.pen.iss).unwrap();
+    let mark = sign(a, &mark).await;
+    let mark_id = put(&a.engine, &mark).await;
+    for to in [b, c, d] {
+        assert_eq!(goes(of_c, to).await, MayReceive::No, "toward every peer");
+    }
+    assert_eq!(offer(c_sha).await, "no_file_row");
+    for row in [of_d, elsewhere, c_keys[0], mark_id] {
+        assert_eq!(goes(row, b).await, MayReceive::Yes);
+    }
+    assert_eq!(offer(d_sha).await, blob_d);
+    // c leaves the room: the resignation still goes out.
+    let bye = ciris_persist::ask::produce::resign(
+        &c.pen,
+        GroupKind::Community,
+        &group,
+        &ciris_persist::ask::produce::ResignRefs::PublicRoom {
+            head: &head.0,
+            voice: &c_keys[0].0,
+            voice_cites: &[],
+            trusted_through: &[],
+        },
+        None,
+        2200,
+    )
+    .unwrap();
+    let bye = put(&a.engine, &sign(c, &bye).await).await;
+    assert_eq!(goes(bye, b).await, MayReceive::Yes);
+    assert_eq!(goes(of_c, b).await, MayReceive::No);
+
+    // c is gone; what was written ABOUT it while it was a member still goes.
+    let about = content_class_flag(
+        &a.pen,
+        &act(&group, &head, 2250),
+        &Flag {
+            after: &[],
+            item: &of_c.0,
+            author: &c.pen.iss,
+            class: "infohazard",
+        },
+    )
+    .unwrap();
+    let about = put(&a.engine, &sign(a, &about).await).await;
+    assert_eq!(goes(about, b).await, MayReceive::Yes);
+    assert_eq!(goes(mark_id, b).await, MayReceive::Yes);
+    let freed = quarantine_release(&a.pen, &act(&group, &head, 2300), &c.pen.iss, &mark).unwrap();
+    let freed = put(&a.engine, &sign(a, &freed).await).await;
+    assert_eq!(goes(freed, b).await, MayReceive::Yes);
+    all_go().await;
+}
+
+on_both!(
+    sqlite_a_quarantine_keeps_the_members_rows_from_every_peer,
+    postgres_a_quarantine_keeps_the_members_rows_from_every_peer,
+    quarantine_body
+);
+
 /// v63.6.2 (CC 5.2) - whom a row names is judged by the members at the head it
 /// names. Person 2 leaves the room (and person 3 is removed); a moderator's hold on
 /// their messages and a member's report of them, written while they were members,
@@ -4097,6 +4585,7 @@ async fn about_former_members_body(dsn: &str) {
                 &who.pen,
                 &act(&group, &head, 1600 + i as u64),
                 &Flag {
+                    after: &[],
                     item: &item.0,
                     author: &by.pen.iss,
                     class,
@@ -4136,6 +4625,7 @@ async fn about_former_members_body(dsn: &str) {
             group: &group,
             member: &d.pen.iss,
             head: &head.0,
+            further_heads: &[],
             effective_at_ms: 2100,
             asserted_at_ms: 2100,
             voice: RoomVoice::Public,
@@ -4201,6 +4691,7 @@ async fn read_once_body(dsn: &str) {
             &a.pen,
             &act(&group, head, at),
             &Flag {
+                after: &[],
                 item: &head.0,
                 author: &of.pen.iss,
                 class: "infohazard",
@@ -4257,6 +4748,7 @@ async fn read_once_body(dsn: &str) {
             group: &group,
             member: &new.pen.iss,
             head: &head.0,
+            further_heads: &[],
             effective_at_ms: 1320,
             asserted_at_ms: 1320,
             voice: RoomVoice::Public,

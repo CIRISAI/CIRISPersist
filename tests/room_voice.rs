@@ -176,6 +176,7 @@ async fn every_room_act_names_one_voice(dsn: &str) {
             &a.pen,
             &act,
             &Flag {
+                after: &[],
                 item: &head.0,
                 author: &b.pen.iss,
                 class: "reported",

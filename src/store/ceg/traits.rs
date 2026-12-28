@@ -350,6 +350,20 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::trace_id_of_blob(self, sha256).await
     }
 
+    async fn held_blob_is_a_disclosure(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<bool>, crate::federation::Error> {
+        CegBackend::held_blob_is_a_disclosure(self, sha256).await
+    }
+
+    async fn first_row_stating(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<Option<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        CegBackend::first_row_stating(self, digest).await
+    }
+
     async fn note_blob_received(
         &self,
         sha256: &[u8; 32],
@@ -1226,6 +1240,13 @@ impl crate::federation::FederationDirectory for CegBackend {
         family_key_id: &str,
     ) -> Result<Option<crate::federation::types::ActiveHalt>, crate::federation::Error> {
         CegBackend::get_active_halt(self, family_key_id).await
+    }
+
+    async fn get_halt_latch(
+        &self,
+        family_key_id: &str,
+    ) -> Result<Option<String>, crate::federation::Error> {
+        CegBackend::get_halt_latch(self, family_key_id).await
     }
 
     async fn clear_active_halt(
@@ -2796,6 +2817,13 @@ impl crate::federation::BlobStorage for CegBackend {
         CegBackend::blob_provenance(self, sha256).await
     }
 
+    async fn blob_first_seen_ms(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<i64>, crate::federation::BlobError> {
+        CegBackend::blob_first_seen_ms(self, sha256).await
+    }
+
     async fn blob_head(
         &self,
         sha256: &[u8; 32],
@@ -3594,6 +3622,13 @@ impl crate::federation::blob_admit::BlobFloorStore for CegBackend {
         stream_id: &str,
     ) -> Result<Vec<[u8; 32]>, crate::federation::BlobError> {
         CegBackend::stream_manifests(self, stream_id).await
+    }
+
+    async fn stream_producer(
+        &self,
+        stream_id: &str,
+    ) -> Result<Option<String>, crate::federation::BlobError> {
+        CegBackend::stream_producer(self, stream_id).await
     }
 
     async fn store_stream_sth(

@@ -9,16 +9,18 @@ mod tests;
 mod work;
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
 
 use facts::{encode, first_under, get, hash, is_there, key, number, sha_at, under, Batch, Sha};
-pub(super) use work::{at_open, is_held, Bytes};
+pub(super) use work::{at_open, is_held};
 use work::{NewBlob, Write};
 
 use super::held::Statements;
+use super::lost::Absence;
 use super::{spaces, CegStore, Failed};
 use crate::federation::blob_admit::{self, HeldStream, ItemAppended, StreamClaimWrite};
-use crate::federation::steward_purge::{refuse_tombstoned_at_write, TombstoneFloor};
+use crate::federation::steward_purge::{
+    refuse_tombstoned_at_write, TombstoneFloor, TombstonedAtWrite,
+};
 use crate::federation::types::cohort_scope::CryptoTier;
 use crate::federation::{BlobBody, BlobError, BlobRange, StreamChunkRef};
 
@@ -41,11 +43,31 @@ fn is_lost_and_taken_down(store: &CegStore, sha: &Sha) -> Done<bool> {
 }
 
 /// Refuse bytes that a standing takedown names. Under the writer's lock, which whoever writes a takedown holds too.
-fn refuse_tombstoned(store: &CegStore, sha: &Sha, floor: &TombstoneFloor) -> Done<()> {
-    if floor.plane() {
-        refuse_tombstoned_at_write(sha, notices_of(store, sha)?, floor).map_err(BlobError::from)?;
-    }
+fn refuse_tombstoned(
+    store: &CegStore,
+    absence: Absence,
+    sha: &Sha,
+    floor: &TombstoneFloor,
+) -> Done<()> {
+    refused_at_write(store, absence, sha, floor)?.map_err(BlobError::from)?;
     Ok(())
+}
+
+/// Whether a standing takedown names these bytes. Where facts were lost, "none" is not believed.
+fn refused_at_write(
+    store: &CegStore,
+    absence: Absence,
+    sha: &Sha,
+    floor: &TombstoneFloor,
+) -> Done<Result<(), TombstonedAtWrite>> {
+    if !floor.plane() {
+        return Ok(Ok(()));
+    }
+    let notices = notices_of(store, sha)?;
+    if notices.is_empty() {
+        absence.is_sure::<BlobError>("the takedowns of a blob")?;
+    }
+    Ok(refuse_tombstoned_at_write(sha, notices, floor))
 }
 
 fn tier_of(function: &str, tier: &str) -> Result<CryptoTier, BlobError> {
@@ -150,11 +172,11 @@ fn link(
 /// if none is taken nothing is written, the stream's row neither.
 fn append_chunks(
     s: &Statements,
-    bytes: &Bytes,
+    absence: Absence,
     batch: blob_admit::PlannedChunkBatch,
 ) -> Done<Vec<(usize, ItemAppended)>> {
     let store = s.store;
-    let mut write = Write::new(s, bytes);
+    let mut write = Write::new(s);
     let id = hash(&batch.stream_id);
     let held: Option<facts::Stream> = get(store, spaces::STREAM, &id)?;
     let mut stream_changed = held.is_none();
@@ -196,10 +218,7 @@ fn append_chunks(
         let floor = &batch.tombstones;
         let verdict = if batch.bind_as_declared && place.is_some() && !repair {
             ItemAppended::SeqConflict
-        } else if let Err(t) = match floor.plane() {
-            true => refuse_tombstoned_at_write(&sha, notices_of(store, &sha)?, floor),
-            false => Ok(()),
-        } {
+        } else if let Err(t) = refused_at_write(store, absence, &sha, floor)? {
             ItemAppended::Purged(t.notice_id)
         } else if repair {
             ItemAppended::Ok
@@ -291,13 +310,13 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<(), crate::store::Error> {
-        let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
+        let sha = *sha256;
         self.statements("discard_trace_blob", move |s| {
             // A statement that is put waits for this lock. It is seen here, or it comes after the bytes have gone, and
             // then its door stores them again.
             let alone = s.lock();
             if !s.states_digest(&sha)? {
-                work::delete(s.store, &alone, &bytes, &sha)?;
+                work::delete(s.store, &alone, &sha)?;
             }
             Ok::<_, Failed<crate::store::Error>>(())
         })
@@ -344,7 +363,10 @@ impl CegBackend {
         chunk_sha256: &[u8; 32],
     ) -> Result<Vec<[u8; 32]>, crate::federation::Error> {
         let sha = *chunk_sha256;
+        let absence = self.absence();
         self.store("dag_manifests_of_chunk", move |store| {
+            // asked before bytes are deleted, and a list does not show what it lacks
+            absence.is_sure::<crate::federation::Error>("dag_manifests_of_chunk")?;
             let mut manifests = BTreeSet::new();
             manifests.extend(facts::links_to(store, &sha)?.into_iter().map(|l| l.0));
             for k in under(store, spaces::CHILD_ROOT, &sha)? {
@@ -395,12 +417,12 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
-        let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
+        let sha = *sha256;
         self.statements("delete_blob", move |s| {
             let alone = s.lock();
             // so that a takedown counts what it deleted
             let lost = is_lost_and_taken_down(s.store, &sha)?;
-            Ok(work::delete(s.store, &alone, &bytes, &sha)? || lost)
+            Ok(work::delete(s.store, &alone, &sha)? || lost)
         })
         .await
     }
@@ -497,7 +519,7 @@ impl CegBackend {
         &self,
         stream_id: &str,
     ) -> Result<crate::federation::StreamChunks, crate::federation::BlobError> {
-        let (stream, bytes) = (stream_id.to_owned(), Arc::clone(&self.bytes));
+        let stream = stream_id.to_owned();
         self.statements("stream_chunks", move |s| {
             // SQLite reads all of this in one view
             let (store, _no_changes) = (s.store, s.lock());
@@ -601,7 +623,10 @@ impl CegBackend {
     ) -> Result<Vec<(String, crate::federation::StreamChunkRef)>, crate::federation::BlobError>
     {
         let sha = *chunk_sha;
+        let absence = self.absence();
         self.store("stream_positions_of_chunk", move |store| {
+            // asked before bytes are deleted, and a list does not show what it lacks
+            absence.is_sure::<BlobError>("stream_positions_of_chunk")?;
             let mut places = vec![];
             for k in under(store, spaces::STREAM_OF_CHUNK, &sha)? {
                 let Some(stream) = store.fact(spaces::STREAM_OF_CHUNK, &k)? else {
@@ -828,8 +853,14 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
         let sha = *sha256;
+        let absence = self.absence();
         self.store("has_blob", move |store| {
-            Ok(is_held(store, &sha)? || is_lost_and_taken_down(store, &sha)?)
+            if is_held(store, &sha)? || is_lost_and_taken_down(store, &sha)? {
+                return Ok(true);
+            }
+            // a "no" keeps whoever deletes from calling the delete
+            absence.is_sure::<BlobError>("has_blob")?;
+            Ok(false)
         })
         .await
     }
@@ -866,9 +897,9 @@ impl CegBackend {
         {
             return not_yet("store_planned_chunk_batch");
         }
-        let bytes = Arc::clone(&self.bytes);
+        let absence = self.absence();
         self.statements("store_planned_chunk_batch", move |s| {
-            append_chunks(&s, &bytes, batch)
+            append_chunks(&s, absence, batch)
         })
         .await
     }
@@ -908,7 +939,6 @@ impl CegBackend {
             signature: sth.signature_blob,
             witnesses: sth.witness_json,
         };
-        let bytes = Arc::clone(&self.bytes);
         self.statements("store_stream_sth", move |s| {
             let (store, _alone) = (s.store, s.lock());
             if let Some(held) = get::<facts::Head>(store, spaces::STREAM_HEAD, &at)? {
@@ -945,12 +975,12 @@ impl CegBackend {
         &self,
         planned: crate::federation::blob_admit::PlannedBlob,
     ) -> Result<(), crate::federation::BlobError> {
-        let bytes = Arc::clone(&self.bytes);
+        let absence = self.absence();
         self.statements("store_planned_blob", move |s| {
             let store = s.store;
-            let mut write = Write::new(&s, &bytes);
+            let mut write = Write::new(&s);
             let r = planned.row;
-            refuse_tombstoned(store, &r.sha256, &planned.tombstones)?;
+            refuse_tombstoned(store, absence, &r.sha256, &planned.tombstones)?;
             write.blob(NewBlob {
                 sha: r.sha256,
                 kind: &r.storage_kind,
@@ -990,12 +1020,12 @@ impl CegBackend {
         &self,
         planned: crate::federation::blob_admit::PlannedDag,
     ) -> Result<(), crate::federation::BlobError> {
-        let bytes = Arc::clone(&self.bytes);
+        let absence = self.absence();
         self.statements("store_planned_dag", move |s| {
             let store = s.store;
-            let mut write = Write::new(&s, &bytes);
+            let mut write = Write::new(&s);
             for row in &planned.rows {
-                refuse_tombstoned(store, &row.sha256, &planned.tombstones)?;
+                refuse_tombstoned(store, absence, &row.sha256, &planned.tombstones)?;
             }
             let manifest = planned.manifest_sha();
             for row in planned.rows {
@@ -1066,7 +1096,7 @@ impl CegBackend {
         size_bytes: u64,
         minute: i64,
     ) -> Result<(), crate::federation::BlobError> {
-        let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
+        let sha = *sha256;
         let line = facts::Cached {
             row: row_hex.to_owned(),
             own,
@@ -1087,7 +1117,7 @@ impl CegBackend {
         sha256: &[u8; 32],
         minute: i64,
     ) -> Result<(), crate::federation::BlobError> {
-        let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
+        let sha = *sha256;
         self.statements("tree_cache_touch", move |s| {
             let (store, _alone) = (s.store, s.lock());
             let line: Option<facts::Cached> = get(store, spaces::TREE_CACHE, &sha)?;
@@ -1131,7 +1161,7 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<(), crate::federation::BlobError> {
-        let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
+        let sha = *sha256;
         self.statements("tree_cache_forget", move |s| {
             let (store, _alone) = (s.store, s.lock());
             if is_held(store, &sha)? || !is_there(store, spaces::TREE_CACHE, &sha)? {
@@ -1149,5 +1179,25 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
         self.delete_blob_unless_claimed(sha256).await
+    }
+}
+
+impl CegBackend {
+    // BlobStorage
+
+    pub(crate) async fn blob_first_seen_ms(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<i64>, crate::federation::BlobError> {
+        not_yet("blob_first_seen_ms")
+    }
+
+    // BlobFloorStore
+
+    pub(crate) async fn stream_producer(
+        &self,
+        stream_id: &str,
+    ) -> Result<Option<String>, crate::federation::BlobError> {
+        not_yet("stream_producer")
     }
 }

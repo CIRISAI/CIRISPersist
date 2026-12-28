@@ -43,6 +43,8 @@
 
 #[cfg(feature = "postgres")]
 pub mod postgres;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) mod records;
 pub mod service;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;

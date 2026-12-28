@@ -391,6 +391,16 @@ async fn halts(d: &Dir) {
     d.set_active_halt("accord c", "three", Some("3"))
         .await
         .unwrap();
+    // a latch stays where no halt stands, and is not a halt
+    let latch = |accord: &'static str| async move { d.get_halt_latch(accord).await.unwrap() };
+    assert_eq!(latch("accord c").await.as_deref(), Some("3"));
+    assert_eq!(latch("accord a").await, None);
+    d.set_active_halt("accord d", "", Some("4")).await.unwrap();
+    assert_eq!(halt("accord d").await, None);
+    assert_eq!(latch("accord d").await.as_deref(), Some("4"));
+    d.set_active_halt("accord d", "four", None).await.unwrap();
+    assert!(halt("accord d").await.is_some());
+    assert_eq!(latch("accord d").await, None);
 }
 
 async fn attestations(engine: &Engine) {
@@ -706,6 +716,10 @@ async fn where_records_were_lost_nothing_is_said_to_be_absent() {
         (
             "get_active_halt",
             d.get_active_halt("accord b").await.map(|_| ()),
+        ),
+        (
+            "get_halt_latch",
+            d.get_halt_latch("accord b").await.map(|_| ()),
         ),
     ] {
         let why = refused(said);

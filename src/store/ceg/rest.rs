@@ -9,7 +9,7 @@ use super::keys::{hash, instant, text};
 use super::{not_yet, spaces, CegBackend, CegStore};
 use crate::federation::types::ActiveHalt;
 
-/// The halt an accord is under, as SQLite's line in `accord_active_halt` has it. No statement says it: when it was latched
+/// The halt an accord is under and its latch, which stays when no halt stands, as SQLite's line in `accord_active_halt` has it. No statement says it: when it was latched
 /// and how much of its fuse has run are this device's own.
 #[derive(Serialize, Deserialize)]
 struct Halt {
@@ -302,7 +302,8 @@ impl CegBackend {
             if halt.is_none() {
                 absence.is_sure::<crate::federation::Error>("get_active_halt")?;
             }
-            Ok(halt.map(|h| ActiveHalt {
+            // without a halt's id it is the latch alone: no halt stands (`get_halt_latch` gives it)
+            Ok(halt.filter(|h| !h.halt.is_empty()).map(|h| ActiveHalt {
                 family_key_id: h.accord,
                 active_halt_id: h.halt,
                 set_at: instant(&h.set_at),
@@ -1214,6 +1215,32 @@ impl CegBackend {
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<Vec<crate::maintenance::RetentionReport>, crate::maintenance::Error> {
         not_yet("run_retention")
+    }
+}
+
+impl CegBackend {
+    // FederationDirectory
+
+    pub(crate) async fn held_blob_is_a_disclosure(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<bool>, crate::federation::Error> {
+        not_yet("held_blob_is_a_disclosure")
+    }
+
+    pub(crate) async fn get_halt_latch(
+        &self,
+        family_key_id: &str,
+    ) -> Result<Option<String>, crate::federation::Error> {
+        let (accord, absence) = (family_key_id.to_owned(), self.absence());
+        self.store("get_halt_latch", move |store| {
+            let halt = halt_of(store, &accord)?;
+            if halt.is_none() {
+                absence.is_sure::<crate::federation::Error>("get_halt_latch")?;
+            }
+            Ok(halt.and_then(|h| h.latch))
+        })
+        .await
     }
 }
 
