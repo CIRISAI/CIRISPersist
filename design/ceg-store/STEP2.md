@@ -120,7 +120,8 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 - **How long.** For ever, in step 2: the store writes it down in a file of its own and never takes it back. The backend keeps no mark
   beside it, and does not remember what the first open told; that is in the log of the program only.
 - **What a read does then** is one table, `READS` in `lost.rs`: `Stop`, an error that names the loss and the read, or `GoOn`, the
-  answer "none" and one more in a count. A host reads the state and the count with `CegBackend::records_lost()`. **Every line says `Stop`.** The default is the lead's, and the owner is
+  answer "none" and one more in a count. A host asks `Engine::records_lost()` for
+  the state and the count. Since which open it is so is not told, for the store does not keep it. **Every line says `Stop`.** The default is the lead's, and the owner is
   asked whether the two reads that every offered row makes should go on. That is what a damaged SQLite database does today: the node
   stops until it is restored. A node that stops can be restored; what was taken down and served again cannot be taken back.
 - **A part asks `self.absence().is_sure("<read>")?`** right after a look that found nothing, or for every answer where a list
@@ -372,6 +373,14 @@ less here than on SQLite:
 The other tests of the 25 that need the shared store put two nodes or persons on one store to save a second one, and mean no more
 than that: `tree_cache_evict` 5, `build_blob_flow` 1, `first_key_served` 3, `erasure_floor_v62`, `erasure_keeps_unpresentable`,
 `silence` 1. That a store is there after a close and an open is shown by `tests/ceg_shell.rs` and the parts' own tests.
+
+### Known differences
+
+| what | SQLite | here |
+|---|---|---|
+| `blob_first_seen_ms` | the system's clock | the host's clock |
+| a damaged statement | the read of the list or of the whole store is refused | it is missing until a peer offers it again, and the others are read (`tests/silence.rs`, `tests/scan_index_review.rs`) |
+| a second process on one store | allowed | refused |
 
 ### How the list was found
 

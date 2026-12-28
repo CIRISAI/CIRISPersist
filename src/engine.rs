@@ -1348,6 +1348,18 @@ impl Engine {
         Ok(engine)
     }
 
+    /// **Whether this store has lost records of which nobody knows the names.** `None`: it has not, or it is one file or
+    /// server (SQLite, Postgres), where a loss is a broken database and is told as an error. `Some(n)`: it has, for good;
+    /// most reads that find nothing give an error since then, and `n` of them since the open said "none" all the
+    /// same. A host asks this after an open, and shows that the store has to be restored.
+    #[cfg(feature = "ceg")]
+    pub fn records_lost(&self) -> Option<u64> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.records_lost(),
+            _ => None,
+        }
+    }
+
     /// Borrow the public [`BackendDispatch`] enum the Engine
     /// composes. Consumers `match` on the variant and call the
     /// concrete backend's trait methods (`FederationDirectory`,

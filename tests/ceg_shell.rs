@@ -212,6 +212,7 @@ mod below_every_door {
             let engine = open(&address).await.unwrap();
             let t = ceg(&engine).for_tests();
             assert!(t.absence_is_sure(), "nothing is lost");
+            assert_eq!(engine.records_lost(), None, "and the host is told so");
             t.put_fact("DEVICE", &kept, b"1").await.unwrap();
             t.put_fact("DEVICE", &lost, b"2").await.unwrap();
             let directory = engine.federation_directory();
@@ -224,6 +225,8 @@ mod below_every_door {
             assert_eq!(t.fact("DEVICE", &lost).await.unwrap(), None, "{again}");
             assert!(t.fact("DEVICE", &kept).await.unwrap().is_some(), "{again}");
             assert!(!t.absence_is_sure(), "{again}: a fact was lost");
+            let said = engine.records_lost().expect("the host is told");
+            assert_eq!(said, 0, "{again}: no read went on");
             let directory = engine.federation_directory();
             let held = directory.edition2_statement(&row.statement_id).await;
             assert!(held.unwrap().is_some(), "{again}: the statements stay");
