@@ -487,6 +487,9 @@ mod no_sync {
         fn delete(&self, name: &str) -> Result<()> {
             self.0.delete(name)
         }
+        fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+            self.0.names(folder)
+        }
         fn free_space(&self) -> Result<Option<u64>> {
             Ok(None)
         }
@@ -692,6 +695,9 @@ mod no_delete_while_open {
                 Some(n) if *n > 0 => Err(Error::Io(std::io::Error::other(format!("{name} is open")))),
                 _ => self.0.delete(name),
             }
+        }
+        fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+            self.0.names(folder)
         }
         fn free_space(&self) -> Result<Option<u64>> {
             self.0.free_space()

@@ -74,8 +74,9 @@ fn every_function_is_measured() {
     let mut functions = 0;
     for file in fs::read_dir(root.join("src/store")).unwrap() {
         let path = file.unwrap().path();
-        // the planted mistakes are in no caller's build
-        if path.ends_with("mistakes.rs") {
+        // the planted mistakes are in no caller's build, and the door that checks an open store is behind the
+        // feature `check`, which the program measured here is built without
+        if path.ends_with("mistakes.rs") || path.ends_with("check.rs") {
             continue;
         }
         let source = fs::read_to_string(&path).unwrap();

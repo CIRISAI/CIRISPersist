@@ -247,3 +247,31 @@ fn where_a_name_is_safe_with_its_file() {
     first.open("d/a", true).unwrap();
     assert_eq!(now(&first, "d/a"), only(b""));
 }
+
+/// What a listing says and does not say: a safe name is in it, and one that is not safe or came back may be.
+#[test]
+fn the_names_in_a_folder_after_a_cut() {
+    let files = SimFiles::new();
+    let list = |f: &SimFiles, folder| f.names(folder).unwrap().unwrap();
+    files.open("d/safe", true).unwrap();
+    files.open("d/gone", true).unwrap();
+    files.delete("d/gone").unwrap();
+    assert_eq!((list(&files, ""), list(&files, "d")), (vec!["d".into()], vec!["safe".to_string()]));
+    assert!(list(&files, "e").is_empty() && files.names("d/safe").is_err());
+    // the delete is not safe, and the next file is made but not safe yet
+    let before = files.operations() as usize;
+    files.open("d/new", true).unwrap();
+    let (record, mut rng) = (files.record(), Rng(5));
+    let mut seen = BTreeSet::new();
+    for v in 0..200 {
+        let left = SimFiles::from_disk(record.disk(before + 1, v, &mut rng), false);
+        let names = list(&left, "d");
+        assert!(names.contains(&"safe".into()), "{names:?}");
+        seen.extend(names);
+    }
+    assert_eq!(seen, ["gone", "new", "safe"].map(String::from).into());
+    // a process that was killed there: the file it made is listed, and gone after a cut if nobody opened it
+    let killed = record.killed(before + 1);
+    assert_eq!(list(&killed, "d"), ["new", "safe"]);
+    assert!(now(&killed, "d/new").contains(&None));
+}

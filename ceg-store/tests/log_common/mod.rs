@@ -142,6 +142,14 @@ impl Files for Mem {
         }
         Ok(())
     }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        let within = |name: &String| {
+            let rest = if folder.is_empty() { name } else { name.strip_prefix(folder)?.strip_prefix('/')? };
+            Some(rest.split('/').next()?.to_owned())
+        };
+        let names: std::collections::BTreeSet<_> = self.0.lock().unwrap().files.keys().filter_map(within).collect();
+        Ok(Some(names.into_iter().collect()))
+    }
     fn free_space(&self) -> Result<Option<u64>> {
         Ok(None)
     }

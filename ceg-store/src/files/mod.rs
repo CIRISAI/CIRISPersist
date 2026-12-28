@@ -64,6 +64,18 @@ pub trait Files: Send + Sync + 'static {
     fn open(&self, name: &str, create: bool) -> Result<Option<Self::File>>;
     /// Delete a file. Deleting one that is not there is not an error. A power cut may bring it back.
     fn delete(&self, name: &str) -> Result<()>;
+    /// The names of what is directly in this folder, files and folders alike, each without the folder's name and in
+    /// no order. `""` is the store's own folder. One that is not there has nothing in it. `None`: this host cannot
+    /// list. There is no default for it, so that a layer that wraps another cannot forget to pass it on: the news of
+    /// files that no record names would be lost without a word.
+    ///
+    /// It promises one thing: a file that is there with a safe name is in the list, if nobody makes or deletes
+    /// anything in the folder meanwhile. The list may have more: names that are not safe, files that were deleted and
+    /// are back after a power cut, folders with nothing in them, and names that are none of the store's. So nothing
+    /// follows from a name before [`Files::open`] gave the file. Names that `open` would refuse are left out.
+    ///
+    /// Nothing in the store may need it to work: it is for telling of files that no record names.
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>>;
     /// Free bytes on the volume, if the host says.
     fn free_space(&self) -> Result<Option<u64>>;
     /// What a sync promises here.
@@ -84,6 +96,22 @@ pub trait File: Send + Sync + 'static {
     fn truncate(&self, len: u64) -> Result<()>;
     /// The file's length.
     fn size(&self) -> Result<u64>;
+}
+
+/// Is this a folder that [`Files::names`] can be asked for?
+pub(crate) fn check_folder(folder: &str) -> Result<()> {
+    if folder.is_empty() {
+        return Ok(());
+    }
+    check_name(folder)
+}
+
+/// Would [`Files::open`] take this name in this folder?
+pub(crate) fn can_be_in(folder: &str, name: &str) -> bool {
+    match folder {
+        "" => check_name(name).is_ok(),
+        _ => check_name(&format!("{folder}/{name}")).is_ok(),
+    }
 }
 
 /// Names Windows keeps for devices, whatever follows a dot.
