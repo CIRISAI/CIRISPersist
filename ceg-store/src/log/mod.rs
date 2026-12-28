@@ -242,8 +242,9 @@ pub struct Settings {
     ///
     /// **Nothing of the lost log stays.** Its files are removed, also what in them could still be read by hand or with
     /// luck, for no erasure would reach it. Whatever is to be rescued is taken out before this is said: the tool's
-    /// `export` shows what is left. Only the files of large pieces stay when the facts are lost: nothing says their
-    /// names any more.
+    /// `export` shows what is left. Only the files of large pieces stay when the facts are lost, for they may be the
+    /// only copy and nothing says which are needed: [`Log::unrecorded_pieces`] has them, and [`Log::remove_piece`]
+    /// removes one.
     ///
     /// With both logs and the index gone, and nothing else left, this is a new store, whatever is said here.
     pub begin_lost_anew: bool,
