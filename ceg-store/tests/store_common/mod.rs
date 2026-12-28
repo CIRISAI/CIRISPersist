@@ -891,8 +891,12 @@ fn erase_some<'a, F: Files, I: ceg_store::index::Index>(
 fn text_left(disk: &Disk, gone: &[&[u8]]) -> bool {
     // sixteen random bytes are in no other text
     let pieces: std::collections::HashSet<&[u8]> = gone.iter().flat_map(|t| t.rchunks_exact(16).take(8)).collect();
+    // most of a file needs no look into them: how each begins
+    let two = |w: &[u8]| usize::from(w[0]) << 8 | usize::from(w[1]);
+    let mut begins = vec![false; 1 << 16];
+    pieces.iter().for_each(|p| begins[two(p)] = true);
     let mut logs = disk.0.iter().filter(|f| f.0.starts_with("log-"));
-    logs.any(|(_, b)| b.windows(16).any(|w| pieces.contains(w)))
+    logs.any(|(_, b)| b.windows(16).any(|w| begins[two(w)] && pieces.contains(w)))
 }
 
 /// Everything a store on this disk has, and whether its index is right. Then it must take one of each change: a put, a

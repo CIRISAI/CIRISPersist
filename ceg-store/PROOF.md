@@ -19,7 +19,7 @@ beside it, for an operation with little to lose has few.
 | 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, for a log without damage, and but for proofs, which are in the index alone. Where a statement is damaged a kept index still lists it under its keys, and one made again cannot (from part D) | `proof_index` | short: clean |
 | 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms | `proof_million` | below |
-| 6. Under 1 MB in a binary built for size | yes by both readings: 64 KB under 1,000,000 bytes, the stricter one, and 113 KB under 1,048,576 (1 MiB), which is what the test asks | `proof_size`, which also fails when `with.rs` does not call a function of the store | 935,336 bytes on 87792a99 |
+| 6. Under 1 MB in a binary built for size | yes by both readings: 55 KB under 1,000,000 bytes, the stricter one, and 103 KB under 1,048,576 (1 MiB), which is what the test asks | `proof_size`, which also fails when `with.rs` does not call a function of the store | 944,680 bytes on 5b08ebdb (measured by the lead) |
 
 ### Box 1: each kind by itself
 
@@ -197,7 +197,7 @@ not shown, numbers given twice. Repaired (B8, B13): all 32 are right. The end of
 is told of by nobody, and stays so.
 
 **8. The bytes of a large piece whose note was lost** stayed in their file and could not be removed. Repaired (B15):
-`proof_hurt::a_piece_whose_note_is_lost_can_be_removed`. That the open tells of such bytes is still to come.
+`proof_hurt::a_piece_whose_note_is_lost_can_be_removed`. The open tells of them.
 
 ### What one hurt does (`proof_hurt`)
 
@@ -234,11 +234,22 @@ hurt above every fact and piece that was there is there, or reads as damaged, or
 - the last commits of the last segment, if they are damaged and the index has not seen them, **go without a word**, for they
   look like a commit that was never confirmed. Tested: 38 of about 1,900 hurts to the facts with the index gone, all of them
   there; the open says how many bytes it cut off. With the index kept: none.
-- a note found lost, with the power gone in that same open, is not told. Read, not tested (B17).
+- a note found lost, with the power gone in that same open, is not told by the store. At the log's own door it is told before
+  it is mended, tested by part B with a cut after every operation (B17); the store does not use that door yet.
 
 It is false while a kept index still names the keys of a lost segment, for those facts read as damaged, one by one; and true
 once that index is made again, when the facts are begun anew, and when the note of how far they go is lost, also if nothing
 is missing. Never for a power cut's torn end: asked at every disk that keeps syncs.
+
+**Files of large pieces that no fact names** are told of at every open while `facts_lost` is true, each until it is removed,
+and no other file is (`Opening::unrecorded`). Asked after every hurt above, at the first open and the second, with the index
+kept and gone, and at every disk that was cut.
+
+**A store of a newer program** is refused, and no byte of any file has changed (`a_store_of_a_newer_program_is_refused_...` in
+`proof_hurt`), also when a lost log may be begun anew.
+
+**How much of the index is in memory** (`Settings::index_cache`) changes no answer: with 0 and with 64 KB the same as by
+default after each step of a workload, and 25,000 disks clean (`proof_cuts::a_small_cache_changes_no_answer`).
 
 **Thousands of facts in one call** (4,000, half of them replaced) are there after a cut all or none, and no replaced value is
 in a file (`proof_rest::a_change_of_thousands_of_facts_is_whole_after_a_cut`).
@@ -331,7 +342,7 @@ test says "NOT SEEN" when it saw none.
 ## To run it again
 
 ```text
-CUTS=100000 cargo test --release --test proof_cuts -- --nocapture             # about 5 hours on 4 cores
+CUTS=100000 cargo test --release --test proof_cuts -- --nocapture             # about 8 hours on 4 cores
 CUTS=100000 FAULTS=10 cargo test --release --test proof_beside -- --nocapture
 CUTS=100000 cargo test --release --test proof_best_effort -- --nocapture
 FULL=1 cargo test --release --test proof_faults -- --nocapture
