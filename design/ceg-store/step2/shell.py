@@ -12,6 +12,8 @@ file, and in a group's file only what is missing there: it never changes a funct
                                                      # SQLite arm that has none
     python3 design/ceg-store/step2/shell.py mirror COPY   # in a COPY of the repository, never here: every function
                                                      # notes its call and hands it to an SQLite backend
+    python3 design/ceg-store/step2/shell.py mirror COPY rows,fold    # the same, but these groups stay as they are here:
+                                                     # for a group that keeps and reads only what is its own
 
 A shell where nothing is written stops each test at its first function, so it cannot say what comes after. The mirror
 can: a test goes its whole way, and every function it reaches is noted. It also tests the frame itself (the blocks, the
@@ -377,7 +379,7 @@ ENGINE_ONLY = {
 }
 
 
-def write_mirror(copy: Path) -> int:
+def write_mirror(copy: Path, stay: list[str]) -> int:
     copy = copy.resolve()
     if copy == ROOT or not (copy / "src/store/ceg/mod.rs").exists():
         fail("mirror needs another copy of the repository: git worktree add <folder>")
@@ -391,7 +393,11 @@ def write_mirror(copy: Path) -> int:
                      "AuditService": "crate::audit::sqlite::SqliteAuditBackend"}.get(b.trait, "crate::store::SqliteBackend")
             bodies.setdefault(f.inherent, f"<{whose} as {b.path}>::{f.name}({whom}{args}).await")
     bodies |= {n: f"{ask}.await" for n, ask in ENGINE_ONLY.items()}
-    for group in GROUPS:
+    if unknown := set(stay) - set(GROUPS):
+        fail(f"no such group: {', '.join(sorted(unknown))}")
+    for group in stay:
+        (out / f"{group}.rs").write_text((OUT / f"{group}.rs").read_text())
+    for group in [g for g in GROUPS if g not in stay]:
         # each body, written or "not yet", gives way
         lines, new, i = (OUT / f"{group}.rs").read_text().split("\n"), [], 0
         while i < len(lines):
@@ -442,7 +448,7 @@ def write_mirror(copy: Path) -> int:
                   r"\1        crate::federation::attestation_admit::AttestationStore::admission_cx(&*self.mirror)\n    }\n",
                   text, flags=re.S)
     (out / "settings.rs").write_text(text)
-    print(f"{len(bodies)} functions hand over to SQLite in {copy}")
+    print(f"every group{' but ' + ', '.join(stay) if stay else ''} hands over to SQLite in {copy}")
     return 0
 
 
@@ -463,8 +469,8 @@ def main() -> int:
         write_stubs(missing)
         print(f"{len(wanted)} functions, {len(missing)} new")
         return 0
-    if mode == "mirror" and len(sys.argv) == 3:
-        return write_mirror(Path(sys.argv[2]))
+    if mode == "mirror" and len(sys.argv) in (3, 4):
+        return write_mirror(Path(sys.argv[2]), sys.argv[3].split(",") if len(sys.argv) == 4 else [])
     if mode == "engine":
         return write_engine()
     if mode == "check":
