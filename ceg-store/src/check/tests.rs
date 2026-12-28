@@ -23,6 +23,9 @@ enum Lie {
     /// The numbers have another first held.
     OtherTime,
     NumberGone,
+    /// A walk through the table, or through all numbers, comes back to its beginning again and again.
+    GoesRound(Table),
+    AllGoRound,
     /// Reading the table gives an error.
     Breaks(Table),
 }
@@ -58,6 +61,14 @@ impl Index for Lying {
         self.0.reset(rule)
     }
     fn feed(&self, after: Number, f: Each) -> Result<()> {
+        let mut stopped = false;
+        while self.1 == Lie::AllGoRound && !stopped {
+            self.0.feed(after, &mut |h| {
+                let walk = f(h);
+                stopped = walk == Walk::Stop;
+                walk
+            })?;
+        }
         self.0.feed(after, &mut |h| match self.1 {
             Lie::OtherTime => f(Held { first_held: 9, ..h }),
             Lie::NumberGone if h.number == 4 => Walk::On,
@@ -68,7 +79,7 @@ impl Index for Lying {
         self.list(Lie::Gives(Table::Voices), f, |f| self.0.voices(row, f))
     }
     fn rows_from(&self, from: &Id, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()> {
-        self.ids(Lie::AllRows, f, ids(|f| self.0.rows_from(from, f))?)
+        self.ids(Lie::AllRows, f, ids(|f| self.0.rows_from(from, f))?.unwrap())
     }
     fn statement(&self, id: &Id) -> Result<Option<Held>> {
         match self.1 {
@@ -77,7 +88,7 @@ impl Index for Lying {
         }
     }
     fn statements_from(&self, from: &Id, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()> {
-        self.ids(Lie::AllStatements, f, ids(|f| self.0.statements_from(from, f))?)
+        self.ids(Lie::AllStatements, f, ids(|f| self.0.statements_from(from, f))?.unwrap())
     }
     fn newest(&self) -> Result<Option<Held>> {
         match self.1 {
@@ -93,7 +104,7 @@ impl Index for Lying {
         self.list(Lie::Gives(Table::Keys), f, |f| self.0.under(key, f))
     }
     fn rows_under(&self, k: &[Key], after: Option<&Id>, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()> {
-        self.ids(Lie::Gives(Table::ByRow), f, ids(|f| self.0.rows_under(k, after, f))?)
+        self.ids(Lie::Gives(Table::ByRow), f, ids(|f| self.0.rows_under(k, after, f))?.unwrap())
     }
     fn room(&self, room: &Key, families: &[u16], f: Each) -> Result<()> {
         self.list(Lie::Gives(Table::Rooms), f, |f| self.0.room(room, families, f))
@@ -138,7 +149,12 @@ impl Index for Lying {
             Lie::Breaks(t) if *t == table => return Err(Error::Damaged { file: "index".into(), at: 7 }),
             _ => {}
         }
-        all.into_iter().for_each(|l| _ = f(l));
+        if self.1 == Lie::GoesRound(table) {
+            // it ends only when the caller says so
+            all.iter().cycle().take_while(|l| f((*l).clone()) == Walk::On).for_each(drop);
+            return Ok(());
+        }
+        all.into_iter().all(|l| f(l) == Walk::On);
         Ok(())
     }
 }
@@ -256,6 +272,20 @@ fn each_lie_is_told_with_the_rule() {
         let answer = compare(lie.clone(), RULE);
         assert!(words_of(&answer).iter().any(|d| d.contains(told)), "{lie:?}: {:?}", answer.differences);
     }
+}
+
+/// A walk that never ends by itself is ended, and told.
+#[test]
+fn a_table_that_goes_round() {
+    for t in Table::ALL {
+        let answer = compare(Lie::GoesRound(t), RULE);
+        let order = |d: &Difference| d.part == Part::Table(t) && d.wrong == Wrong::Order;
+        assert!(answer.differences.iter().any(order), "{t:?}: {:?}", answer.differences);
+        let how = answer.parts.iter().find(|p| p.0 == Part::Table(t)).unwrap().1;
+        assert!(matches!(how, How::No(_)));
+    }
+    let answer = compare(Lie::AllGoRound, RULE);
+    assert!(answer.parts.is_empty() && answer.differences.len() == 1, "{answer:?}");
 }
 
 /// An entry whose number is not there: an engine that looks it up stops, so it is not asked.

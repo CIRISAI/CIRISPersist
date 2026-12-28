@@ -1374,6 +1374,146 @@ has not run the suite.
   cause is a search for a key that is there twice (`ceg-store/src/log/mod.rs:548`). To part B as B14.
   Until then callers give `change` parts of 4,000 at most.
 
+### Decided after the three maps (2026-12-28, evening)
+
+The maps of "erase" (`ERASE.md`), "keys and fold" (`KEYS.md`) and "blobs" (`BLOBS.md`, section 4a) came
+in together with the first code of "rows". What they changed:
+
+- **One writer's lock for the whole backend** (proposed by "erase"). It is the lock of `held.rs`. Every
+  write that looks before it writes takes it: a put of statements, a fold record, a tombstone, a blob;
+  pieces are written and removed under it. Reads never take it. SQLite has one writer, so this is its
+  behaviour, and there is no order of locks to get wrong. A put waits while a blob of up to 1 MiB is
+  written and synced; accepted for step 2, and measured once by part S.
+- **A state "records lost"** (from "keys and fold" and "blobs"; built by part S). Persist takes a
+  genesis bundle WITHOUT a fold record as concluded, and a first bundle that is concluded is rooted by
+  its own id: the absence of that fact says "trusted". In the same way no tombstone says "not taken
+  down", and no row for a piece says "loose". In SQLite one file holds all. Here the statements can stay
+  while facts are lost. **The rule: where the absence of a fact says something that harms if it is
+  wrong, absence is not read from a log of facts that is known to have lost records whose keys are not
+  known.** If an open tells of such a loss (a lost segment, a damaged head of a record, a log begun
+  anew), the backend writes one lasting fact and is in that state: a read that finds no fact there
+  answers an error that names the loss, a write that looks before it writes fails the same way, and an
+  open removes no piece that is not noted. A damaged value whose key is known is not this state. Nothing
+  clears it in step 2. **So after such a loss a node on the new backend stops answering those reads
+  until a repair exists, and the repair is not built.** This takes the place of the fact "loose pieces
+  are kept". Part D gives the question to ask of an open's news (D7).
+- `has_blob` says yes also where the row is missing, if the store knows the piece and a tombstone for
+  bytes names it, so that a takedown reaches bytes whose row was lost; `src/ask` asks `has_blob` first
+  and deletes only after a yes. SQLite cannot be in that state.
+- `drop_held_row` stays "not yet": its only caller, `lapse_short_counted_rows`, has no caller. No note
+  is built. The note as planned could also have lost a fold record (`genesis.rs:3465` writes the record
+  of a short bundle before its voices).
+- The key read model gets no "worked out up to N": SQLite has the same gap between its two
+  transactions, the same record offered again mends it in both, and an open that projected the rest
+  would give keys SQLite does not give. `put_edition2_genesis` keeps key records and does not project
+  them; only the statement door projects.
+- The place in the order of serving is kept in the fact's value though no reached function reads it:
+  the clock time in it could not be made again.
+- The list of settled roster proposals answers empty: nobody calls either of its two writers.
+
+**What the maps found in today's Persist, the same answers in step 2, for the owner:**
+- **A takedown of a chunked file leaves its chunks.** The notice names one digest, one tombstone is
+  written, and `delete_blob` removes that one blob. Only a withdrawal of the row cuts the chunks.
+- **A withdrawn small file can keep the copy of its bytes after a power cut** between the drop of the
+  row and the delete of the copy; nothing asks for it again.
+- **The stub of an erased row keeps the row's payload** without the file's bytes. So "the text is in no
+  file" holds for the statement's bytes and the file's bytes, not for what the stub keeps.
+- `delete_blob_unless_claimed` never finds a claim: no code writes the row it looks for.
+- Two public files with the very same bytes share one manifest (found earlier by part P).
+
+**What the maps found in the store, to part B:** B14, `change` with the square of the number of facts in
+one call ("erase" measured 10,000 facts 0.47 s, 20,000 2.4 s, 40,000 11 s; one purge is one `change`).
+B15, bytes that nobody knows: after the log of facts is lost and begun anew, `has_piece` says no,
+`remove_piece` answers `Ok(false)`, and the bytes are still in their file.
+
+**The first code of "rows"** (`ceg-store/s2-rows` at dca056e; its report, not run by the lead): every
+function of its group but one path; **70 of the 961 tests that take an address pass on the backend, 18
+before.** What stands in the way next, by calls: `purge_tombstone_notices` 10,188, `fold_held` 2,673,
+`purge_tombstoned` and `purge_row_stub` 1,145 each. Part S is where the parts' code meets: it merges a
+part's commit and runs the whole suite, and the lead merges what S names into `ceg-store/step2`.
+
+### Merged: one voice can be erased, and the log's repairs B9 to B13
+
+`ceg-store/step1` now holds part B's B9 to B13, part D's door and the tool's reading of them.
+
+- **B9 and `Store::erase_voice(statement) -> bool`.** A record of kind 5 erases one voice of a row; the
+  others stay. True: something was erased. False: not held, or erased already, and nothing is written.
+  The last voice of a row leaves the row as after `erase`; no read tells the two apart. A statement that
+  is there twice (damaged, then put again) loses all copies, the oldest first, each a commit of its own,
+  so a power cut can leave some and asking again does the rest. **Several voices of a bundle are several
+  calls, not one step.** An older program takes kind 5 for damage.
+- **B10.** The walk at an open writes zeros over bytes that are no record, and over what no erasure
+  reached: a text half overwritten by a cut, old values of a commit that is not whole, a damaged place in
+  a tidied segment. A sound record of an unknown kind is told of and stays. A log begun anew removes
+  every file of the old one (cut to nothing, synced, deleted) and a note `log-first` says where the
+  statements begin. **Not covered: when the facts are lost, the files of large pieces stay** (B15).
+- **B11.** Every place where a sync alone was trusted after an ending was read; none can lose something
+  confirmed; two are tested, the rest is from reading.
+- **B12.** The salt of a log begun anew is mixed with its segment number.
+- **B13.** The open tells of files lost in the middle with the index kept. 100 segments: 0.2 ms more warm,
+  0.4 ms cold, by part B's measure.
+- Part B planted 25 breaks. **One is caught only by `log_twice` with 40,000 cuts and not at its normal
+  size**: "garbage in a commit does not make it not whole".
+- The tool shows an erased voice, knows `log-first`, and counts a sound record of an unknown kind as a
+  fault. `tests/check_only_adds.rs` fails if anything in `src/` is compiled only with the feature
+  `check` off.
+- **redb can abort the process on a damaged index**, but only for a block altered under a RIGHT checksum:
+  1 case in 20,000 single wrong bits, at the drop of the index. Under a wrong checksum the index's own
+  layer stops it. No fault of the store; written in the docs of `check`.
+
+Checked on Linux by the lead on the merged tree: **311 tests passed, 0 failed, 15 ignored**; the planted
+mistakes found; clippy in three feature sets and for the library with `check` off; the macOS target;
+fmt; docs. **Box 6: 922,352 bytes, 126,224 left.** Not yet run on macOS or Windows.
+
+### The fork's run of f127b14d: green on all three
+
+Reported by the fork session, not run by the lead. arm64 Mac, Intel Mac, Windows: **256 / 256 / 253 tests,
+0 failed** (Windows has three unit tests fewer, for Unix only), the planted mistakes 13 of 13, clippy
+clean. Whole job 23 min / 55 min / 37 min. It is the first run of A3, A4 and A5 on macOS, and of A5 on
+Windows: the tests of `system.rs` and `lock.rs` pass, `sim_lock` took the lock 146,457 / 132,014 /
+17,332 times beside children being started and it was never held after a close; `proof_system` 5 of 5
+with no open that was not at once. Kills of the real process: 12 kills and 585 / 569 / 569 confirmed
+commits all there; no machine saw a kill in the middle of a commit this time.
+
+- **The step that may fail did fail on all three**, as expected: reads go first past a waiting writer
+  (the hole of D5). On the Intel Mac the longest put was 119 to 126 ms with only 1 to 3 reads meanwhile,
+  so that wait was one long read or a stop of the machine, not many reads; puts with 15 and 23 reads
+  meanwhile happened too.
+- Longest change of each kind beside readers: a put 6 / 133 / 25 ms, a tidying 0.29 / 0.61 / 1.93 s,
+  facts 287 ms once on the Intel Mac.
+- `index_model` and `index_cuts` take two to three times as long as before C5 (575 s on the Intel Mac).
+  Part C is asked why.
+- The Macs are the narrow place: one Intel job is close to an hour. From now on only the last commit of a
+  batch is named to the fork.
+- **One thing against A5, on Linux, from part B:** `the_workload_in_a_folder_of_the_system` failed once
+  with `Locked` at the open after a drop, in a full run, and never again. Not explained. Part A looks.
+
+### How Edge uses the doors, and what that asks of the new backend
+
+Edge reads and receives through the doors only now (its branch `store-doors`; by its report 428 tests
+passed there on SQLite). One receiver for each sender of a blob; two receivers for one blob do happen;
+runs of up to 16 KiB; at most 96 receivers open, 60 s without a byte ends one; **Edge no longer hashes a
+received blob, so the check at `finish` is the only one.** Answered from the code: each receiver has its
+own bytes until `finish` (the first in the store's file, a second for the same blob in memory, as
+`EDGE_DOORS.md` says); a `write` of the store does not sync; **the store does not check a piece's hash,
+so the backend's receiver must hash as the bytes pass**, with a test that has been seen to fail.
+The one lock is exact so: the look and the commit are under it; the bytes of a piece may be written
+before, outside it. A takedown can so meet a piece that is being written: its tombstone is written, and
+the writer sees it at its `finish`.
+
+### A repair after lost records: part G's view, nothing built
+
+Copy the store before any open: an open writes zeros over what it cannot read and begins a lost log
+anew, so the first ordinary open destroys evidence. The tool stays read-only and writes a report a
+program can read: the holes, the keys in doubt (an index from before the damage can name them, and is
+the best source there is), files of bytes without a record, records without a file. The repair itself is
+a call of Persist with that report and the operator's decisions. It must never say "not there" for a key
+that may have been in a hole, never give a file without a record its record back by itself (the note
+that it must go can be lost in the same hole), never delete such a file, never print a lost fact's
+bytes. A report without holes is no proof that nothing is lost. **To settle first: which tombstones and
+fold records can be made again from statements, and which are only in facts.** Asked of "erase" and
+"keys and fold"; for those that cannot, a second copy is worth more than a repair.
+
 ### The tests in `src/ask` wait for step 3
 
 10 of the 36 tests that only need a third arm are in test modules of `src/ask`

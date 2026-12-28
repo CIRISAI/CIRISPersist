@@ -248,6 +248,10 @@ fn the_process_that_opens() {
     let opened = memory();
     let say = |what: &str, n: u128| println!("\nsaid {what} {n}");
     say("made_again", opening.index_made_again.into());
+    if std::env::var("CLOSE_IT").is_ok() {
+        s.close().unwrap();
+        std::process::exit(0);
+    }
     say("open_us", took.as_micros());
     say("before_kb", before[0].into());
     say("opened_kb", opened[0].into());
@@ -286,6 +290,17 @@ fn drop_the_cache() -> bool {
     fs::write("/proc/sys/vm/drop_caches", "1").is_ok()
 }
 
+/// A process that opens it and closes it, whatever the one before has left.
+fn close(folder: &Path) {
+    let done = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "the_process_that_opens", "--nocapture"])
+        .env("CEG_OPEN_THIS", folder)
+        .env("CLOSE_IT", "1")
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+}
+
 /// Open it in a process of its own; what that says.
 fn open(folder: &Path, rows: u64, size: u64, behind: u64, cold: bool) -> impl Fn(&str) -> u64 {
     let dropped = cold && drop_the_cache();
@@ -317,6 +332,10 @@ fn opens(what: &str, folder: &Path, held: &mut u64, size: u64, leave: u64, cold:
     if leave > 0 {
         open(folder, *held, size, leave, cold)("open_us");
         *held += leave;
+    }
+    if leave == 0 {
+        // another test may have killed the last one
+        close(folder);
     }
     println!("{what}:");
     let mut all = vec![];

@@ -201,6 +201,7 @@ fn wanted(t: &Truth, item: &Item) -> Answer {
 enum Kind {
     Put,
     Erase,
+    EraseVoice,
     Facts,
     Piece,
     PieceRemoved,
@@ -211,8 +212,9 @@ enum Kind {
 
 /// Puts, and between them each of the others in turn.
 fn kind(step: usize) -> Kind {
-    const ALL: [Kind; 10] = [
+    const ALL: [Kind; 12] = [
         Kind::Facts,
+        Kind::EraseVoice,
         Kind::Erase,
         Kind::Piece,
         Kind::Tidy,
@@ -221,6 +223,7 @@ fn kind(step: usize) -> Kind {
         Kind::Erase,
         Kind::TidyFacts,
         Kind::PieceRemoved,
+        Kind::EraseVoice,
         Kind::Tidy,
     ];
     if step.is_multiple_of(2) {
@@ -326,6 +329,21 @@ impl Work {
                 let row = live().find(|r| live().filter(|x| x == r).count() > 1).or(live().next());
                 row.map_or(Ok(()), |row| self.erase(s, row, begin))
             }
+            Kind::EraseVoice => {
+                let live = || self.truth.voices.iter().filter(|v| v.1 .1.is_some());
+                // one whose row has another, if there is one
+                let of_several = live().find(|v| live().filter(|x| x.1 .0 == v.1 .0).count() > 1);
+                let Some((statement, row)) = of_several.or(live().next()).map(|v| (*v.0, v.1 .0)) else {
+                    return Ok(());
+                };
+                let mut now = self.truth.clone();
+                now.voices.insert(statement, (row, None));
+                let doubt = Doubt { items: [Item::Row(row)].into(), ..Doubt::default() };
+                begin(&now, doubt, vec![Change::Erase(voice_name(&statement))]);
+                self.truth = now;
+                assert!(s.erase_voice(&statement)?);
+                Ok(())
+            }
             Kind::Facts => self.facts(s, begin),
             Kind::Piece => self.piece(s, begin),
             Kind::PieceRemoved => {
@@ -402,7 +420,9 @@ impl Look {
         }
         let kind = *self.kind.lock().unwrap();
         // the places where a read of the writer's says something: between the voices of a row
-        if doing == Doing::Read && !(log && kind == Kind::Erase) || self.failed.lock().unwrap().is_some() {
+        if doing == Doing::Read && !(log && matches!(kind, Kind::Erase | Kind::EraseVoice))
+            || self.failed.lock().unwrap().is_some()
+        {
             return;
         }
         let mut doubt = {
@@ -523,7 +543,7 @@ fn at_every_moment_of_a_change() {
             let _let_go = LetGo(&look);
             let watcher = look.clone();
             let hook: Hook = Arc::new(move |file, doing| watcher.moment(file, doing));
-            for step in 0..46 {
+            for step in 0..54 {
                 let before = work.truth.clone();
                 *look.kind.lock().unwrap() = kind(step);
                 let mut begin = |now: &Truth, doubt: Doubt, _: Changes| {
@@ -584,6 +604,8 @@ fn at_every_moment_of_a_change() {
         (Kind::Put, Doing::Sync),
         (Kind::Erase, Doing::Read),
         (Kind::Erase, Doing::Sync),
+        (Kind::EraseVoice, Doing::Append),
+        (Kind::EraseVoice, Doing::Sync),
         (Kind::Facts, Doing::Sync),
         (Kind::Piece, Doing::Sync),
         (Kind::PieceRemoved, Doing::Sync),
@@ -770,7 +792,7 @@ fn readers_do_not_keep_a_writer_out() {
     });
     println!("{reads:?} rounds of reads, the longest change of each kind: {longest:?}");
     assert!(longest.values().all(|t| *t < TOO_LONG), "{longest:?}");
-    assert!(longest.len() == 8 && reads.load(Ordering::Relaxed) > 4);
+    assert!(longest.len() == 9 && reads.load(Ordering::Relaxed) > 4);
 }
 
 /// What a change had to wait for: how long it took, and how often a reader came in from its beginning to its end.

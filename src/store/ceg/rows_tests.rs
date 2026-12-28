@@ -490,6 +490,119 @@ async fn every_read_answers_as_sqlite_does() {
     both.same().await;
 }
 
+/// A genesis: rows and voices of bundles in, and single voices of a bundle out while its others stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_genesis_is_written_and_drops_single_voices_as_sqlite_does() {
+    use crate::federation::edition2::genesis::{GenesisWrite, WriteFault};
+    let mut both = Both::new().await;
+    let rows = world(&mut both).await;
+    let voice = |object: u8, n: u8, receipts: &[u8]| {
+        let bytes = object_bytes("ceg-genesis-bundle/2");
+        let receipts: Vec<_> = receipts.iter().map(|n| receipt(*n)).collect();
+        HeldObject {
+            object_id: RowId([object; 32]),
+            // a made-up id: the store takes the one it is given
+            statement_id: [n; 32],
+            typ: "ceg-genesis-bundle/2".into(),
+            kid: [n; 32],
+            iss: "me".into(),
+            bytes: with_receipts(&bytes, &receipts).expect("receipts"),
+        }
+    };
+    let a_row = |n| decoded(&row(1, "key:record", "S-genesis", n, vec![]));
+    let a_message = both.sqlite.edition2_voices(&rows[1]).await.expect("voices");
+    let a_message = decoded(&a_message[0]).statement_id;
+    let writes = [
+        // three voices of one bundle, two of another, and two rows
+        GenesisWrite {
+            rows: vec![a_row(1), a_row(2)],
+            objects: vec![
+                voice(40, 41, &[]),
+                voice(40, 42, &[1]),
+                voice(40, 43, &[]),
+                voice(50, 51, &[]),
+                voice(50, 52, &[]),
+            ],
+            ..GenesisWrite::default()
+        },
+        // nothing of this one
+        GenesisWrite {
+            rows: vec![a_row(3)],
+            objects: vec![voice(60, 61, &[])],
+            drop_voices: vec![[41; 32]],
+            fault: WriteFault::BeforeCommit,
+            ..GenesisWrite::default()
+        },
+        // one voice out and another in; one that is not held; a message, which is no bundle's voice
+        GenesisWrite {
+            rows: vec![a_row(2)],
+            objects: vec![voice(60, 61, &[])],
+            drop_voices: vec![[42; 32], [99; 32], a_message],
+            ..GenesisWrite::default()
+        },
+        // the last voices of a bundle; and one out that comes in again
+        GenesisWrite {
+            objects: vec![voice(40, 41, &[])],
+            drop_voices: vec![[51; 32], [52; 32], [41; 32]],
+            ..GenesisWrite::default()
+        },
+        // one that was dropped comes again, without the receipts it had
+        GenesisWrite {
+            objects: vec![voice(40, 42, &[])],
+            ..GenesisWrite::default()
+        },
+    ];
+    for write in writes {
+        if write.fault == WriteFault::None {
+            for r in &write.rows {
+                both.know(r.statement_id, r.row_id);
+            }
+            for o in &write.objects {
+                both.know(o.statement_id, o.object_id);
+            }
+        }
+        let from = both.moved().await;
+        let one = both.sqlite.put_edition2_genesis(&write).await;
+        let two = both.ceg.put_edition2_genesis(&write).await;
+        assert_eq!(one.is_ok(), write.fault == WriteFault::None);
+        assert_eq!(one.ok(), two.ok());
+        // the same rows changed as often. SQLite puts the rows first and drops the voices then
+        let now = both.moved().await;
+        assert_eq!(now[0].seq - from[0].seq, now[1].seq - from[1].seq);
+        let a = both.sqlite.edition2_changed_since(&from[0]).await;
+        let b = both.ceg.edition2_changed_since(&from[1]).await;
+        let set = |c: crate::federation::edition2::store::Changed| {
+            c.expect("near").1.into_iter().collect::<BTreeSet<_>>()
+        };
+        assert_eq!(set(a.expect("read")), set(b.expect("read")));
+        both.same().await;
+    }
+    // merged receipts go with a voice, and its sister keeps hers
+    for o in [voice(40, 42, &[7]), voice(40, 43, &[8])] {
+        for d in [&both.sqlite as &dyn FederationDirectory, &both.ceg] {
+            assert!(!d.put_edition2_object(&o).await.expect("merge"));
+        }
+    }
+    both.same().await;
+    let write = GenesisWrite {
+        drop_voices: vec![[42; 32]],
+        ..GenesisWrite::default()
+    };
+    both.sqlite
+        .put_edition2_genesis(&write)
+        .await
+        .expect("drop");
+    both.ceg.put_edition2_genesis(&write).await.expect("drop");
+    let facts = both
+        .ceg
+        .open
+        .store
+        .facts(spaces::RECEIPTS, &[], ALL)
+        .unwrap();
+    assert_eq!(facts, [[43u8; 32]]);
+    both.same().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn receipts_are_merged_as_sqlite_does() {
     let mut both = Both::new().await;

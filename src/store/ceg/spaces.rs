@@ -95,7 +95,8 @@ spaces! {
     TOMBSTONED = 32;
     /// What is kept of a row that was dropped whole. Key: the row's id.
     ROW_STUBS = 33;
-    /// Attestations. Key: the attestation's id. Nobody writes one yet, but `drop_erased_row` asks whether there is one.
+    /// Attestations. Key: the attestation's id, as text (for a row its 64 hex digits). Nobody writes one yet, but
+    /// `drop_erased_row` asks whether there is one.
     ATTESTATIONS = 34;
 }
 

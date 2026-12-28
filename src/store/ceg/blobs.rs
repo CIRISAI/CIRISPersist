@@ -1,14 +1,268 @@
 //! Bytes, streams and chunks, over the store's pieces.
 #![allow(unused_variables)] // until the last "not yet" here has gone
-use super::{not_yet, CegBackend, CegStore};
+use super::{not_yet, CegBackend};
 
-/// What an open does about bytes before anybody has the store: it removes the pieces that a delete or a write left
-/// behind when it was cut. Nothing yet, since nothing here writes a piece yet. `damage` is what the open told of.
-pub(super) fn at_open(
-    store: &CegStore,
-    damage: &[ceg_store::log::Damage],
-) -> Result<(), ceg_store::Error> {
+// inside: the facts and their keys; writing, deleting and what an open does
+pub(super) mod facts;
+#[cfg(test)]
+mod tests;
+mod work;
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use facts::{encode, first_under, get, hash, is_there, key, number, sha_at, under, Batch, Sha};
+pub(super) use work::{at_open, is_held, Bytes};
+use work::{NewBlob, Write};
+
+use super::held::Statements;
+use super::{spaces, CegStore, Failed};
+use crate::federation::blob_admit::{self, HeldStream, ItemAppended, StreamClaimWrite};
+use crate::federation::steward_purge::{refuse_tombstoned_at_write, TombstoneFloor};
+use crate::federation::types::cohort_scope::CryptoTier;
+use crate::federation::{BlobBody, BlobError, BlobRange, StreamChunkRef};
+
+type Done<T, E = BlobError> = Result<T, Failed<E>>;
+
+/// The takedowns that name this blob, in order, each once, as they are now.
+fn notices_of(store: &CegStore, sha: &Sha) -> Done<Vec<String>> {
+    let plane = crate::federation::steward_purge::PurgePlane::Blob.as_str();
+    super::erase::notices_of(store, plane, &hex::encode(sha), usize::MAX).map_err(|e| match e {
+        Failed::Store(e) => Failed::Store(e),
+        Failed::Own(e) => BlobError::Backend(e.to_string()).into(),
+    })
+}
+
+/// The row of this blob is lost, its piece is there, and a takedown names it. **SQLite cannot be in this state.** Then
+/// `has_blob` says yes, though no read gives the blob: every caller that deletes asks `has_blob` first, and a "no"
+/// would leave the bytes in their file for good (`BLOBS.md`, section 4a).
+fn is_lost_and_taken_down(store: &CegStore, sha: &Sha) -> Done<bool> {
+    Ok(!is_held(store, sha)? && store.has_piece(sha)? && !notices_of(store, sha)?.is_empty())
+}
+
+/// Refuse bytes that a standing takedown names. Under the writer's lock, which whoever writes a takedown holds too.
+fn refuse_tombstoned(store: &CegStore, sha: &Sha, floor: &TombstoneFloor) -> Done<()> {
+    if floor.plane() {
+        refuse_tombstoned_at_write(sha, notices_of(store, sha)?, floor).map_err(BlobError::from)?;
+    }
     Ok(())
+}
+
+fn tier_of(function: &str, tier: &str) -> Result<CryptoTier, BlobError> {
+    CryptoTier::parse_str(tier)
+        .ok_or_else(|| BlobError::Backend(format!("{function}: unknown tier {tier:?}")))
+}
+
+/// A place in a stream, if its blob is held.
+fn chunk_at(
+    store: &CegStore,
+    function: &str,
+    stream: &Sha,
+    seq: i64,
+) -> Done<Option<StreamChunkRef>> {
+    let place: Option<facts::Place> =
+        get(store, spaces::STREAM_CHUNK, &key(&[stream, &number(seq)]))?;
+    let Some(place) = place else { return Ok(None) };
+    let Some(row) = work::row_of(store, &place.chunk)? else {
+        return Ok(None);
+    };
+    Ok(Some(StreamChunkRef {
+        seq: seq.max(0) as u64,
+        chunk_sha: place.chunk,
+        epoch: place.epoch.max(0) as u64,
+        size_bytes: place.size.max(0) as u64,
+        plaintext_size: place.plain.max(0) as u64,
+        crypto_tier: tier_of(function, &row.tier)?,
+        cohort_scope: row.scope,
+    }))
+}
+
+/// The key of a stream's head. The number runs down, so that the newest head comes first.
+fn head_key(stream: &Sha, tree_size: i64) -> Vec<u8> {
+    key(&[stream, &number(i64::MAX - tree_size)])
+}
+
+/// The newest head of a stream.
+fn head_of(store: &CegStore, stream: &Sha) -> ceg_store::Result<Option<facts::Head>> {
+    match first_under(store, spaces::STREAM_HEAD, stream)? {
+        Some(key) => get(store, spaces::STREAM_HEAD, &key),
+        None => Ok(None),
+    }
+}
+
+/// What a read of a range found.
+enum Part {
+    Range(BlobRange),
+    /// The bytes of a clear manifest, and the last byte of the file that is asked.
+    OfTheFile(Vec<u8>, u64),
+}
+
+impl facts::BlobRow {
+    fn is_clear_manifest(&self) -> bool {
+        self.kind == "chunk_dag" && self.tier == "plaintext"
+    }
+
+    fn kept_elsewhere(self) -> crate::federation::ExternalRef {
+        crate::federation::ExternalRef {
+            uri: self.external.unwrap_or_default(),
+            size_bytes: self.size.max(0) as u64,
+            media_type: self.media,
+        }
+    }
+}
+
+/// An epoch as its author declared it.
+fn declared(b: crate::federation::EpochBinding) -> (String, String, i64) {
+    let epoch = i64::try_from(b.epoch).unwrap_or(i64::MAX);
+    (b.community_key_id, b.minter_key_id, epoch)
+}
+
+/// Relate a manifest to its chunks. **A number that has a link keeps it**, also where it is of another stream. So two
+/// public files of the same bytes, which have the same manifest, have it for the first stream only: a fault of SQLite's
+/// that `here_already` in `tests/piece_doors.rs` holds, and that is kept here.
+fn link(
+    store: &CegStore,
+    batch: &mut Batch,
+    manifest: &Sha,
+    links: &[(i64, Vec<u8>)],
+    stream: &str,
+) -> ceg_store::Result<()> {
+    let held = facts::links_of(store, manifest)?;
+    let mut there: BTreeSet<i64> = held.into_iter().map(|l| l.0).collect();
+    let before = there.len();
+    for (seq, chunk) in links {
+        if there.insert(*seq) {
+            let (chunk, at) = (sha_at(chunk, 0)?, key(&[manifest, &number(*seq)]));
+            let back = key(&[&chunk, &at]);
+            batch.put_first(spaces::DAG_CHUNK, at, facts::link(&chunk, stream));
+            batch.put_first(spaces::DAG_OF_CHUNK, back, vec![]);
+        }
+    }
+    if there.len() > before {
+        // the word that they count
+        let at = key(&[&hash(stream), manifest]);
+        batch.put(spaces::DAG_OF_STREAM, at, vec![]);
+    }
+    Ok(())
+}
+
+/// Append chunks to a stream. Every item is decided first, each over those before it. A refused one leaves nothing, and
+/// if none is taken nothing is written, the stream's row neither.
+fn append_chunks(
+    s: &Statements,
+    bytes: &Bytes,
+    batch: blob_admit::PlannedChunkBatch,
+) -> Done<Vec<(usize, ItemAppended)>> {
+    let store = s.store;
+    let mut write = Write::new(s, bytes);
+    let id = hash(&batch.stream_id);
+    let held: Option<facts::Stream> = get(store, spaces::STREAM, &id)?;
+    let mut stream_changed = held.is_none();
+    let mut stream = held.unwrap_or_else(|| facts::Stream {
+        stream: batch.stream_id.clone(),
+        scope: batch.cohort_scope.clone(),
+        community: batch.claim.community_key_id.clone(),
+        owner: batch.claim.owner_key_id.clone(),
+        made: write.now.clone(),
+        abandoned: None,
+    });
+    let as_held = HeldStream {
+        cohort_scope: stream.scope.clone(),
+        community_key_id: stream.community.clone(),
+        owner_key_id: stream.owner.clone(),
+        abandoned: stream.abandoned.is_some(),
+    };
+    if blob_admit::stream_claim_verdict(&batch, &as_held)? == StreamClaimWrite::Adopt {
+        stream.owner.clone_from(&batch.claim.owner_key_id);
+        stream_changed = true;
+    }
+
+    let count_key = key(&[&id, &number(batch.epoch_i64)]);
+    let mut count: i64 = get(store, spaces::STREAM_COUNT, &count_key)?.unwrap_or(0);
+    let counted = count;
+    let binding = batch.binding.clone().map(declared);
+    let mut places: HashMap<i64, (Sha, i64)> = HashMap::new();
+    let mut appended = Vec::with_capacity(batch.rows.len());
+    for row in batch.rows {
+        let (sha, seq) = (row.sha256, row.seq_i64);
+        let at = key(&[&id, &number(seq)]);
+        let place = match places.get(&seq) {
+            Some(place) => Some(*place),
+            None => get::<facts::Place>(store, spaces::STREAM_CHUNK, &at)?
+                .map(|place| (place.chunk, place.epoch)),
+        };
+        // the same chunk at its place again brings its bytes back, and counts nothing
+        let repair = batch.bind_as_declared && place == Some((sha, batch.epoch_i64));
+        let floor = &batch.tombstones;
+        let verdict = if batch.bind_as_declared && place.is_some() && !repair {
+            ItemAppended::SeqConflict
+        } else if let Err(t) = match floor.plane() {
+            true => refuse_tombstoned_at_write(&sha, notices_of(store, &sha)?, floor),
+            false => Ok(()),
+        } {
+            ItemAppended::Purged(t.notice_id)
+        } else if repair {
+            ItemAppended::Ok
+        } else if crate::federation::blobs::epoch_chunk_cap_reached(count.max(0) as u64) {
+            ItemAppended::CapReached
+        } else if place.is_some() {
+            ItemAppended::SeqConflict
+        } else if match (&binding, write.epoch_of(&sha)?) {
+            (Some(to), Some(held)) => held != *to,
+            _ => false,
+        } {
+            ItemAppended::EpochMoved
+        } else {
+            ItemAppended::Ok
+        };
+        if verdict == ItemAppended::Ok {
+            if !repair {
+                count += 1;
+                places.insert(seq, (sha, batch.epoch_i64));
+                let place = encode(&facts::Place {
+                    chunk: sha,
+                    epoch: batch.epoch_i64,
+                    size: row.size_bytes,
+                    plain: row.plaintext_i64,
+                    made: write.now.clone(),
+                })?;
+                let back = key(&[&sha, &at]);
+                let stream = batch.stream_id.clone().into_bytes();
+                write.batch.put(spaces::STREAM_CHUNK, at, place);
+                write.batch.put(spaces::STREAM_OF_CHUNK, back, stream);
+            }
+            write.blob(NewBlob {
+                sha,
+                kind: row.storage_kind,
+                bytes: row.bytes_inline,
+                external: row.external_ref,
+                size: row.size_bytes,
+                media: None,
+                scope: &batch.cohort_scope,
+                tier: &batch.tier,
+                author: batch.claim.owner_key_id.as_deref(),
+                group: batch.claim.community_key_id.as_deref(),
+            })?;
+            if let Some(to) = &binding {
+                write.bind(&sha, to)?;
+            }
+        }
+        appended.push((row.slot, verdict));
+    }
+    if appended.iter().any(|(_, a)| *a == ItemAppended::Ok) {
+        if stream_changed {
+            write
+                .batch
+                .put(spaces::STREAM, id.to_vec(), encode(&stream)?);
+        }
+        if count > counted {
+            write
+                .batch
+                .put(spaces::STREAM_COUNT, count_key, encode(&count)?);
+        }
+        write.finish()?;
+    }
+    Ok(appended)
 }
 
 // What the engine asks and no trait has.
@@ -28,14 +282,26 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<bool, crate::store::Error> {
-        not_yet("trace_blob_held")
+        self.has_blob(sha256)
+            .await
+            .map_err(|e| crate::store::Error::Backend(format!("trace_blob_held: {e}")))
     }
 
     pub(crate) async fn discard_trace_blob(
         &self,
         sha256: &[u8; 32],
     ) -> Result<(), crate::store::Error> {
-        not_yet("discard_trace_blob")
+        let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
+        self.statements("discard_trace_blob", move |s| {
+            // A statement that is put waits for this lock. It is seen here, or it comes after the bytes have gone, and
+            // then its door stores them again.
+            let alone = s.lock();
+            if !s.states_digest(&sha)? {
+                work::delete(s.store, &alone, &bytes, &sha)?;
+            }
+            Ok::<_, Failed<crate::store::Error>>(())
+        })
+        .await
     }
 
     pub(crate) async fn store_trace_blob(
@@ -46,7 +312,15 @@ impl CegBackend {
         group_key_id: Option<&str>,
         author_key_id: &str,
     ) -> Result<(), crate::store::Error> {
-        not_yet("store_trace_blob")
+        crate::federation::trace_blob_floor::store_trace_blob_on(
+            self,
+            sha256,
+            blob,
+            cohort_scope,
+            group_key_id,
+            author_key_id,
+        )
+        .await
     }
 
     // FederationDirectory
@@ -55,14 +329,30 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<Vec<String>>, crate::federation::Error> {
-        not_yet("dag_streams_naming")
+        let sha = *sha256;
+        self.store("dag_streams_naming", move |store| {
+            let mut streams = BTreeSet::new();
+            streams.extend(facts::links_to(store, &sha)?.into_iter().map(|l| l.1));
+            streams.extend(facts::links_of(store, &sha)?.into_iter().map(|l| l.2));
+            Ok(Some(streams.into_iter().collect()))
+        })
+        .await
     }
 
     pub(crate) async fn dag_manifests_of_chunk(
         &self,
         chunk_sha256: &[u8; 32],
     ) -> Result<Vec<[u8; 32]>, crate::federation::Error> {
-        not_yet("dag_manifests_of_chunk")
+        let sha = *chunk_sha256;
+        self.store("dag_manifests_of_chunk", move |store| {
+            let mut manifests = BTreeSet::new();
+            manifests.extend(facts::links_to(store, &sha)?.into_iter().map(|l| l.0));
+            for k in under(store, spaces::CHILD_ROOT, &sha)? {
+                manifests.insert(sha_at(&k, 32)?);
+            }
+            Ok(manifests.into_iter().collect())
+        })
+        .await
     }
 
     // HeldBlobScope
@@ -105,7 +395,14 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
-        not_yet("delete_blob")
+        let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
+        self.statements("delete_blob", move |s| {
+            let alone = s.lock();
+            // so that a takedown counts what it deleted
+            let lost = is_lost_and_taken_down(s.store, &sha)?;
+            Ok(work::delete(s.store, &alone, &bytes, &sha)? || lost)
+        })
+        .await
     }
 
     pub(crate) async fn announce_held_blob(
@@ -200,7 +497,32 @@ impl CegBackend {
         &self,
         stream_id: &str,
     ) -> Result<crate::federation::StreamChunks, crate::federation::BlobError> {
-        not_yet("stream_chunks")
+        let (stream, bytes) = (stream_id.to_owned(), Arc::clone(&self.bytes));
+        self.statements("stream_chunks", move |s| {
+            // SQLite reads all of this in one view
+            let (store, _no_changes) = (s.store, s.lock());
+            let id = hash(&stream);
+            let mut chunks = vec![];
+            for k in under(store, spaces::STREAM_CHUNK, &id)? {
+                chunks.extend(chunk_at(
+                    store,
+                    "stream_chunks",
+                    &id,
+                    facts::number_of(&k)?,
+                )?);
+            }
+            let row: Option<facts::Stream> = get(store, spaces::STREAM, &id)?;
+            Ok(crate::federation::StreamChunks {
+                chunks,
+                sth_tree_size: head_of(store, &id)?.map(|h| h.size.max(0) as u64),
+                stream: row.map(|r| crate::federation::StreamHead {
+                    cohort_scope: r.scope,
+                    community_key_id: r.community,
+                    owner_key_id: r.owner,
+                }),
+            })
+        })
+        .await
     }
 
     pub(crate) async fn stream_chunk_at(
@@ -208,14 +530,30 @@ impl CegBackend {
         stream_id: &str,
         seq: u64,
     ) -> Result<Option<crate::federation::StreamChunkRef>, crate::federation::BlobError> {
-        not_yet("stream_chunk_at")
+        let id = hash(stream_id);
+        let seq = i64::try_from(seq).map_err(|_| {
+            BlobError::InvalidArgument(
+                "stream_chunk_at: seq exceeds i64 — federation_stream_chunks.seq is INTEGER".into(),
+            )
+        })?;
+        self.store("stream_chunk_at", move |store| {
+            chunk_at(store, "stream_chunk_at", &id, seq)
+        })
+        .await
     }
 
     pub(crate) async fn dag_chunks_of_manifest(
         &self,
         manifest_sha: &[u8; 32],
     ) -> Result<Vec<(u64, [u8; 32])>, crate::federation::BlobError> {
-        not_yet("dag_chunks_of_manifest")
+        let sha = *manifest_sha;
+        self.store("dag_chunks_of_manifest", move |store| {
+            let links = facts::links_of(store, &sha)?.into_iter();
+            Ok(links
+                .map(|(seq, chunk, _)| (u64::try_from(seq).unwrap_or(0), chunk))
+                .collect())
+        })
+        .await
     }
 
     pub(crate) async fn list_unlinked_chunk_dags(
@@ -262,7 +600,23 @@ impl CegBackend {
         chunk_sha: &[u8; 32],
     ) -> Result<Vec<(String, crate::federation::StreamChunkRef)>, crate::federation::BlobError>
     {
-        not_yet("stream_positions_of_chunk")
+        let sha = *chunk_sha;
+        self.store("stream_positions_of_chunk", move |store| {
+            let mut places = vec![];
+            for k in under(store, spaces::STREAM_OF_CHUNK, &sha)? {
+                let Some(stream) = store.fact(spaces::STREAM_OF_CHUNK, &k)? else {
+                    continue;
+                };
+                let stream = String::from_utf8(stream)
+                    .map_err(|_| ceg_store::Error::Invalid("a place of a chunk"))?;
+                let (id, seq) = (sha_at(&k, 32)?, facts::number_of(&k)?);
+                let at = chunk_at(store, "stream_positions_of_chunk", &id, seq)?;
+                places.extend(at.filter(|at| at.chunk_sha == sha).map(|at| (stream, at)));
+            }
+            places.sort_by(|a, b| (&a.0, a.1.seq).cmp(&(&b.0, b.1.seq)));
+            Ok(places)
+        })
+        .await
     }
 
     pub(crate) async fn promote_adopted_manifest_to_dag(
@@ -292,7 +646,19 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<crate::federation::BlobHead>, crate::federation::BlobError> {
-        not_yet("blob_head")
+        let sha = *sha256;
+        self.store("blob_head", move |store| {
+            let Some(row) = work::row_of(store, &sha)? else {
+                return Ok(None);
+            };
+            Ok(Some(crate::federation::BlobHead {
+                crypto_tier: tier_of("blob_head", &row.tier)?,
+                storage_kind: row.kind,
+                cohort_scope: row.scope,
+                size_bytes: row.size.max(0) as u64,
+            }))
+        })
+        .await
     }
 
     pub(crate) async fn seal_stream(
@@ -307,7 +673,28 @@ impl CegBackend {
         stream_id: &str,
     ) -> Result<Option<ciris_verify_core::transparency::SignedTreeHead>, crate::federation::BlobError>
     {
-        not_yet("latest_stream_sth")
+        use crate::federation::stream_sth as sth;
+        let id = hash(stream_id);
+        let Some(head) = self
+            .store("latest_stream_sth", move |store| {
+                Ok::<_, Failed<BlobError>>(head_of(store, &id)?)
+            })
+            .await?
+        else {
+            return Ok(None);
+        };
+        let wrong = |what: &str| BlobError::Backend(format!("latest_stream_sth: {what}"));
+        let at = chrono::DateTime::parse_from_rfc3339(&head.signed_at)
+            .map_err(|e| wrong(&e.to_string()))?
+            .with_timezone(&chrono::Utc);
+        Ok(Some(ciris_verify_core::transparency::SignedTreeHead {
+            log_id: sth::log_id_for_stream(stream_id),
+            tree_size: u64::try_from(head.size).map_err(|_| wrong("negative tree_size"))?,
+            root_hash: sth::root_hash_from_bytes(&head.root)?,
+            timestamp: crate::verify::utc::to_verify(at).map_err(|e| wrong(&e.to_string()))?,
+            signature: sth::deserialize_signature(&head.signature)?,
+            witness_signatures: sth::deserialize_witness_signatures(&head.witnesses)?,
+        }))
     }
 
     pub(crate) async fn stream_inclusion_proof(
@@ -363,7 +750,29 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<crate::federation::BlobBody>, crate::federation::BlobError> {
-        not_yet("get_blob")
+        let sha = *sha256;
+        // No counter of reads: only SQLite's `sweep_candidates` reads it, and nothing calls that (`BLOBS.md`,
+        // section 2).
+        self.statements("get_blob", move |s| {
+            let Some(row) = work::row_of(s.store, &sha)? else {
+                return Ok(None);
+            };
+            let Some(len) = row.piece else {
+                return Ok(Some(BlobBody::External(row.kept_elsewhere())));
+            };
+            let Some(body) = work::read(&s, &sha, 0, len)? else {
+                return Ok(None);
+            };
+            // a sealed manifest is only bytes here
+            Ok(Some(if row.is_clear_manifest() {
+                BlobBody::ChunkDag(
+                    crate::federation::blobs::ChunkManifest::from_manifest_bytes(&body)?,
+                )
+            } else {
+                BlobBody::Inline(body)
+            }))
+        })
+        .await
     }
 
     pub(crate) async fn get_blob_range(
@@ -372,14 +781,57 @@ impl CegBackend {
         range_start: u64,
         range_end_inclusive: u64,
     ) -> Result<Option<crate::federation::BlobRange>, crate::federation::BlobError> {
-        not_yet("get_blob_range")
+        if range_start > range_end_inclusive {
+            return Err(BlobError::InvalidArgument("range_start > range_end".into()));
+        }
+        let sha = *sha256;
+        let part = self
+            .statements("get_blob_range", move |s| {
+                let Some(row) = work::row_of(s.store, &sha)? else {
+                    return Ok(None);
+                };
+                let size = row.size.max(0) as u64;
+                if range_start >= size {
+                    return Err(BlobError::RangeNotSatisfiable { range_start, size }.into());
+                }
+                let end = range_end_inclusive.min(size - 1);
+                let Some(len) = row.piece else {
+                    return Ok(Some(Part::Range(BlobRange::External {
+                        external_ref: row.kept_elsewhere(),
+                        range_start,
+                        range_end_inclusive: end,
+                    })));
+                };
+                if row.is_clear_manifest() {
+                    let body = work::read(&s, &sha, 0, len)?;
+                    return Ok(body.map(|b| Part::OfTheFile(b, end)));
+                }
+                let part = work::read(&s, &sha, range_start, end - range_start + 1)?;
+                Ok(part.map(|b| Part::Range(BlobRange::Inline(b))))
+            })
+            .await?;
+        Ok(match part {
+            None => None,
+            Some(Part::Range(range)) => Some(range),
+            // a range of a clear manifest is a range of its file, as in SQLite
+            Some(Part::OfTheFile(manifest, end)) => {
+                use crate::federation::blobs;
+                let manifest = blobs::ChunkManifest::from_manifest_bytes(&manifest)?;
+                let of = blobs::assemble_chunk_dag_range(self, &manifest, range_start, end);
+                Some(BlobRange::Inline(of.await?))
+            }
+        })
     }
 
     pub(crate) async fn has_blob(
         &self,
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
-        not_yet("has_blob")
+        let sha = *sha256;
+        self.store("has_blob", move |store| {
+            Ok(is_held(store, &sha)? || is_lost_and_taken_down(store, &sha)?)
+        })
+        .await
     }
 
     pub(crate) async fn evict_actor(
@@ -409,7 +861,16 @@ impl CegBackend {
         Vec<(usize, crate::federation::blob_admit::ItemAppended)>,
         crate::federation::BlobError,
     > {
-        not_yet("store_planned_chunk_batch")
+        // these read keys of streams and rooms, which nothing writes here yet: every answer but this would be wrong
+        if batch.claim.stream_key.is_some() || (batch.binding.is_some() && !batch.bind_as_declared)
+        {
+            return not_yet("store_planned_chunk_batch");
+        }
+        let bytes = Arc::clone(&self.bytes);
+        self.statements("store_planned_chunk_batch", move |s| {
+            append_chunks(&s, &bytes, batch)
+        })
+        .await
     }
 
     pub(crate) async fn read_stream_chunk_hashes(
@@ -423,14 +884,42 @@ impl CegBackend {
         &self,
         stream_id: &str,
     ) -> Result<Vec<[u8; 32]>, crate::federation::BlobError> {
-        not_yet("stream_manifests")
+        let id = hash(stream_id);
+        self.store("stream_manifests", move |store| {
+            let keys = under(store, spaces::DAG_OF_STREAM, &id)?;
+            let manifests: ceg_store::Result<_> = keys.iter().map(|k| sha_at(k, 32)).collect();
+            Ok(manifests?)
+        })
+        .await
     }
 
     pub(crate) async fn store_stream_sth(
         &self,
         sth: crate::federation::blob_admit::PlannedSth<'_>,
     ) -> Result<Option<Vec<u8>>, crate::federation::BlobError> {
-        not_yet("store_stream_sth")
+        let at = head_key(&hash(sth.stream_id), sth.tree_size_i64);
+        let signed_at = crate::verify::utc::from_verify(sth.sth.timestamp)
+            .map_err(|e| BlobError::Backend(format!("put_stream_sth: {e}")))?;
+        let head = facts::Head {
+            size: sth.tree_size_i64,
+            root: sth.sth.root_hash.to_vec(),
+            signed_at: signed_at.to_rfc3339(),
+            producer: sth.producer_key_id.to_owned(),
+            signature: sth.signature_blob,
+            witnesses: sth.witness_json,
+        };
+        let bytes = Arc::clone(&self.bytes);
+        self.statements("store_stream_sth", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            if let Some(held) = get::<facts::Head>(store, spaces::STREAM_HEAD, &at)? {
+                return Ok(Some(held.root));
+            }
+            let mut batch = Batch::default();
+            batch.put(spaces::STREAM_HEAD, at, encode(&head)?);
+            batch.write(store)?;
+            Ok(None)
+        })
+        .await
     }
 
     pub(crate) async fn store_delivery_receipt(
@@ -446,14 +935,48 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
-        not_yet("delete_blob_unless_claimed")
+        // SQLite looks for a custody receipt among the attestations, in the same transaction. No code writes one
+        // there any more (receipts are statements, and it does not look at those), so it never finds one. Should
+        // attestations ever hold receipts again, the look belongs here, under the writer's lock.
+        self.delete_blob(sha256).await
     }
 
     pub(crate) async fn store_planned_blob(
         &self,
         planned: crate::federation::blob_admit::PlannedBlob,
     ) -> Result<(), crate::federation::BlobError> {
-        not_yet("store_planned_blob")
+        let bytes = Arc::clone(&self.bytes);
+        self.statements("store_planned_blob", move |s| {
+            let store = s.store;
+            let mut write = Write::new(&s, &bytes);
+            let r = planned.row;
+            refuse_tombstoned(store, &r.sha256, &planned.tombstones)?;
+            write.blob(NewBlob {
+                sha: r.sha256,
+                kind: &r.storage_kind,
+                bytes: r.bytes_inline,
+                external: r.external_ref,
+                size: r.size_bytes,
+                media: r.media_type,
+                scope: &r.cohort_scope,
+                tier: &r.tier,
+                author: r.author_key_id.as_deref(),
+                group: r.group_key_id.as_deref(),
+            })?;
+            if planned.associate {
+                let (scope, group) = (r.cohort_scope, r.group_key_id.unwrap_or_default());
+                let at = key(&[&r.sha256, &facts::room(&scope, &group)]);
+                if !is_there(store, spaces::BLOB_ROOM, &at)? {
+                    let room = encode(&facts::Room { scope, group })?;
+                    write.batch.put(spaces::BLOB_ROOM, at, room);
+                }
+            }
+            if let Some(b) = planned.binding {
+                write.bind(&r.sha256, &declared(b))?;
+            }
+            Ok(write.finish()?)
+        })
+        .await
     }
 
     pub(crate) async fn store_planned_announcement(
@@ -467,7 +990,41 @@ impl CegBackend {
         &self,
         planned: crate::federation::blob_admit::PlannedDag,
     ) -> Result<(), crate::federation::BlobError> {
-        not_yet("store_planned_dag")
+        let bytes = Arc::clone(&self.bytes);
+        self.statements("store_planned_dag", move |s| {
+            let store = s.store;
+            let mut write = Write::new(&s, &bytes);
+            for row in &planned.rows {
+                refuse_tombstoned(store, &row.sha256, &planned.tombstones)?;
+            }
+            let manifest = planned.manifest_sha();
+            for row in planned.rows {
+                write.blob(NewBlob {
+                    sha: row.sha256,
+                    kind: row.storage_kind,
+                    bytes: row.bytes_inline,
+                    external: row.external_ref,
+                    size: row.size_bytes,
+                    media: None,
+                    // the columns' defaults: SQLite's statement names neither
+                    scope: "federation",
+                    tier: "plaintext",
+                    author: None,
+                    group: None,
+                })?;
+            }
+            if let Some(manifest) = manifest {
+                link(
+                    store,
+                    &mut write.batch,
+                    &manifest,
+                    &planned.links,
+                    &planned.link_stream,
+                )?;
+            }
+            Ok(write.finish()?)
+        })
+        .await
     }
 
     pub(crate) async fn store_planned_dag_over_held(
@@ -490,7 +1047,13 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<Vec<u8>>, crate::federation::Error> {
-        not_yet("manifest_blob")
+        match self.get_blob(sha256).await {
+            Ok(Some(BlobBody::Inline(bytes))) => Ok(Some(bytes)),
+            Ok(_) => Ok(None),
+            Err(e) => Err(crate::federation::Error::Backend(format!(
+                "manifest blob: {e}"
+            ))),
+        }
     }
 
     // TreeCacheStore
@@ -503,7 +1066,20 @@ impl CegBackend {
         size_bytes: u64,
         minute: i64,
     ) -> Result<(), crate::federation::BlobError> {
-        not_yet("tree_cache_note")
+        let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
+        let line = facts::Cached {
+            row: row_hex.to_owned(),
+            own,
+            size: i64::try_from(size_bytes).unwrap_or(i64::MAX),
+            minute,
+        };
+        self.statements("tree_cache_note", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            let mut batch = Batch::default();
+            batch.put(spaces::TREE_CACHE, sha.to_vec(), encode(&line)?);
+            Ok(batch.write(store)?)
+        })
+        .await
     }
 
     pub(crate) async fn tree_cache_touch(
@@ -511,26 +1087,67 @@ impl CegBackend {
         sha256: &[u8; 32],
         minute: i64,
     ) -> Result<(), crate::federation::BlobError> {
-        not_yet("tree_cache_touch")
+        let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
+        self.statements("tree_cache_touch", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            let line: Option<facts::Cached> = get(store, spaces::TREE_CACHE, &sha)?;
+            let Some(line) = line.filter(|l| l.minute < minute) else {
+                return Ok(());
+            };
+            let mut batch = Batch::default();
+            let line = encode(&facts::Cached { minute, ..line })?;
+            batch.put(spaces::TREE_CACHE, sha.to_vec(), line);
+            Ok(batch.write(store)?)
+        })
+        .await
     }
 
     pub(crate) async fn tree_cache_entries(
         &self,
     ) -> Result<Vec<crate::ask::tree_cache::CacheEntry>, crate::federation::BlobError> {
-        not_yet("tree_cache_entries")
+        self.store("tree_cache_entries", |store| {
+            let mut entries = vec![];
+            for k in under(store, spaces::TREE_CACHE, &[])? {
+                let sha256 = sha_at(&k, 0)?;
+                if !is_held(store, &sha256)? {
+                    continue;
+                }
+                let Some(line) = get::<facts::Cached>(store, spaces::TREE_CACHE, &k)? else {
+                    continue;
+                };
+                entries.push(crate::ask::tree_cache::CacheEntry {
+                    sha256,
+                    size_bytes: u64::try_from(line.size).unwrap_or(0),
+                    own: line.own,
+                    last_served_min: line.minute,
+                });
+            }
+            Ok(entries)
+        })
+        .await
     }
 
     pub(crate) async fn tree_cache_forget(
         &self,
         sha256: &[u8; 32],
     ) -> Result<(), crate::federation::BlobError> {
-        not_yet("tree_cache_forget")
+        let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
+        self.statements("tree_cache_forget", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            if is_held(store, &sha)? || !is_there(store, spaces::TREE_CACHE, &sha)? {
+                return Ok(());
+            }
+            let mut batch = Batch::default();
+            batch.delete(spaces::TREE_CACHE, sha.to_vec());
+            Ok(batch.write(store)?)
+        })
+        .await
     }
 
     pub(crate) async fn tree_cache_delete_blob(
         &self,
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
-        not_yet("tree_cache_delete_blob")
+        self.delete_blob_unless_claimed(sha256).await
     }
 }
