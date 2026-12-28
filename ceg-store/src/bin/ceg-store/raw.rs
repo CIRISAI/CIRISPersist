@@ -334,3 +334,22 @@ pub fn note(look: &Look, (name, magic): (&str, &[u8; 8])) -> io::Result<Option<N
     };
     Ok(Some(Note { sound: [0, COPY].into_iter().filter_map(read).collect(), len: b.len() }))
 }
+
+/// The format of an index this tool can read: the last byte of what its heads begin with.
+pub const FORMAT: u8 = 3;
+
+/// The format of the index by its newest sound head. There are two, at 0 and at 4096, as `src/index/blocks.rs` has
+/// it: "cegidx", 0, the format · sequence u64 · length u64 · crc u32 of the 512 bytes without it · 0 u32 · the rest.
+/// `None`: there is no sound head.
+pub fn index_format(look: &Look) -> Result<Option<u8>> {
+    let Some(file) = look.on_disk("index")? else { return Ok(None) };
+    let mut newest = None;
+    for at in [0, 4096] {
+        let mut b = [0; 512];
+        super::look::read_file(&file, &mut b, at)?;
+        if b[..7] == *b"cegidx\0" && b[24..28] == crc(&[&b[..24], &b[28..]]).to_le_bytes() {
+            newest = newest.max(Bytes(&b[8..]).u64().map(|sequence| (sequence, b[7])));
+        }
+    }
+    Ok(newest.map(|n| n.1))
+}
