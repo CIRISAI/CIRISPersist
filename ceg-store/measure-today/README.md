@@ -45,7 +45,8 @@ for the disk and 1,024 KB for memory.
 - `size/`: `cargo build --profile small` with the profile of `ceg-store/Cargo.toml`, less an empty program.
   `with_engine` opens the engine, puts a statement through its door and reads the row. `with_backend` only keeps it and
   gives it back. Both use the system's SQLite library, as Persist ships on a desktop. With SQLite inside
-  (`--features bundled`) they add 15,034,408 and 3,276,584 bytes. Neither has Postgres or the feature `host`. A build
+  (`--features bundled`) they add 15,034,408 and 3,276,584 bytes. With the feature
+  `host` they add 13,995,344 and 2,219,696, with `postgres`, which brings `host`, 16,734,656 and 2,219,952. A build
   takes about 6 minutes. The new store's number is of `proof_size.rs`.
 
 ## What to know when comparing
@@ -65,4 +66,34 @@ for the disk and 1,024 KB for memory.
 - **Memory** is mostly pages of the mapped file, which the system can take back. The defaults are a cache of 32 MB and
   a map of up to 1 GB for each of five connections.
 
-What was not measured: a power cut, a phone, Postgres.
+## Where the new store's open after a kill goes, cache dropped
+
+63 rows are not in the index. Five opens each, on fresh stores of 1,000,000 rows, middle ones; `new open` says what ran
+and what was read (`LEAVE=63`), strace says from which file. This was an hour after the table, and the disk was
+slower then, for today's store too.
+
+| | open | a processor ran | waited | read from the disk |
+|---|---|---|---|---|
+| new, 366a4d3d | 84.7 ms | 34.9 ms | about 50 ms | 7.4 MB |
+| new, 62515243 (the note of the newest segment) | 84.1 ms | 34.1 ms | about 50 ms | 7.6 MB |
+| new, both, cache kept | 10 to 12 ms | 8 to 9 ms | 1 to 3 ms | nothing |
+| today's, 63 puts and no close | 51.6 ms | 28.5 ms | about 23 ms | 12.8 to 17 MB |
+
+- **It is the index's file**: about 1,170 reads of one 4 KB block, one after another, 18 for each row. Half of them take
+  under 73 to 82 us, and strace counts 99 to 111 ms for them all (it makes each slower).
+- The end of the log is 85 reads and 670 KB, 10 ms. The note of the newest segment is 12 small reads, 0.6 ms.
+- About 25 of the 34 ms that a processor ran are there only when the cache is dropped. We take it for the system's own
+  work for each read of the disk.
+- Today's reads more, but mostly one file, the WAL of 4 MB, from its beginning to its end, which the system reads ahead.
+
+## What a power cut can take of today's store
+
+Counted, not tried: `WHAT=marked today speed` puts 2,000 rows by one thread and looks at a file that is not there after
+each; strace shows the syncs between (`gaps.py`). One run each on 20,000 and on 1,000,000 rows, with the same result.
+
+- The WAL is synced only when it has 1,000 pages: **every 29 to 33 puts** of rows of this size.
+- After a put, on average the last **15** rows were behind the last sync, **32** at most.
+- It is a bound of pages, not of time: a store in which nothing more is put keeps the last rows unsynced, until the
+  system writes them out by itself. Smaller rows may be more to a stretch. With `synchronous = FULL` it is none.
+
+What was not measured: a power cut, a phone, a store in Postgres.
