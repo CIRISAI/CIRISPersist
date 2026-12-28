@@ -280,7 +280,9 @@ where
             // v63.5.0 (CC 3.1.3.3): the row the bytes came under is recorded,
             // so a file row that names them gives nobody the bytes.
             if dir.has_blob(&digest).await? {
-                dir.note_blob_received(&digest, row).await?;
+                crate::ask::blobs::note_received_again(dir, row, &digest)
+                    .await
+                    .map_err(plane)?;
                 held.push(digest);
                 continue;
             }
@@ -306,9 +308,17 @@ where
             }
             continue;
         }
-        if dir.disclosure_seal_of(&digest).await?.is_some() {
-            held.push(digest);
-            continue;
+        // v63.8.0 — a digest has one sealed copy, and that is every row's the
+        // words came under, not the first one's alone. Where the copy is gone the
+        // words are sealed anew, and the seal follows them.
+        if let Some(address) = dir.disclosure_seal_of(&digest).await? {
+            if dir.has_blob(&address).await? {
+                crate::ask::blobs::note_received_again(dir, row, &address)
+                    .await
+                    .map_err(plane)?;
+                held.push(digest);
+                continue;
+            }
         }
         // Sealed under a fresh content DEK; the digest is the AAD, so an
         // envelope lifted onto another digest does not open there.

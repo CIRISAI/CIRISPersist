@@ -408,6 +408,21 @@ where
     ))
 }
 
+/// [`binds`], its type erased. Most records carry no mark, and what one asks (a
+/// room, a report's votes) belongs neither in the future of every read of a row's
+/// words nor in the `Send` proof of a host that awaits one: the compiler's depth
+/// limit counts in the host's crate (`tests/ask_send.rs`).
+fn bound<'a, D>(
+    dir: &'a D,
+    n: &'a str,
+    row: Option<&'a RowId>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, Error>> + Send + 'a>>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Box::pin(binds(dir, n, row))
+}
+
 /// The first act whose tombstone on `plane` names `record_ref` and keeps it
 /// back from the row `row` now ([`binds`]).
 async fn binding_on<D>(
@@ -423,9 +438,7 @@ where
         .purge_tombstone_notices(plane.as_str(), record_ref)
         .await?
     {
-        // Boxed: most records carry no mark, and what one asks (a room, a vote)
-        // is not laid out in the future of every read of a row's words.
-        if Box::pin(binds(dir, &n, row)).await? {
+        if bound(dir, &n, row).await? {
             return Ok(Some(n));
         }
     }
@@ -492,7 +505,7 @@ where
         .purge_tombstone_notices(PurgePlane::Blob.as_str(), &hex::encode(sha256))
         .await?
     {
-        if !Box::pin(binds(dir, &n, row)).await? {
+        if !bound(dir, &n, row).await? {
             over.push(n);
         }
     }

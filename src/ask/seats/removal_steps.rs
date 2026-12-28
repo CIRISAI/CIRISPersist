@@ -26,7 +26,8 @@ use crate::federation::edition2::emit::Draft;
 use crate::federation::edition2::index_reads::RowSelector;
 use crate::federation::edition2::occurrence::current_roster_heads;
 use crate::federation::FederationDirectory;
-use crate::present::k5::seat::{self, SeatKind};
+use crate::present::k5::layers::Concluded;
+use crate::present::k5::seat::{self, Obj, SeatKind};
 use crate::present::mls;
 use std::collections::BTreeSet;
 
@@ -615,13 +616,25 @@ pub struct ListChange {
 /// person's first key record, as every addition did before this call, is counted
 /// over that one key, so it takes effect only where the first key signs it.
 ///
-/// An addition lands with the signature of the device that asks, the new one's
-/// ([`crate::ask::produce::further_voice`]), and the yes of enough of the
-/// others to be more than half of the list
-/// ([`crate::ask::moderation::roster_vote`]); or, asked by one alone, after a
+/// An addition lands with the signature of the device that asks, the new one's,
+/// and enough of the others' to be more than half of the list. Each signs the
+/// same row ([`crate::ask::produce::further_voice`]): whoever is handed the
+/// change is then handed every yes with it. A yes in a row of its own
+/// ([`crate::ask::moderation::roster_vote`]) counts too, but it is a row at the
+/// person's own `self`: the members of a private room never see it, and for them
+/// the voice's list does not change. Asked by one device alone it lands after a
 /// day in which no other signs a no, with the limit [`device_removal_next`]
 /// states: such a list takes no later change yet. For a removal that call drafts
 /// each step itself.
+///
+/// **A device that is given away asks for its own removal** while it still has its
+/// key: [`crate::ask::produce::evict_device`] with itself in `off` here and as the
+/// key taken off, naming in `trusted_through` what it signed
+/// ([`crate::Engine::trusted_through_of`]; without its vouches the rooms' groups it
+/// was in stop). Another device's signature on that row is the second voice.
+/// It is the way to go for good: a key that only ends itself
+/// ([`crate::ask::produce::revoke_key`]) stays on the list, and still weighs in the
+/// count of every later change.
 ///
 /// # Errors
 /// [`AskError::Directory`] (`InvalidArgument`) where `by` is not on the list, or
@@ -653,16 +666,7 @@ where
                 "next_list_change: the signing device is not on the person's list",
             ));
         }
-        let list = c
-            .cs()
-            .iter()
-            .map(|&i| c.g.row(i))
-            .filter(|r| {
-                (fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION))
-                    && text_member(r, "identity_key_id").as_ref() == Some(person)
-            })
-            .find_map(|r| r.seat.obj.clone());
-        Ok(list.map(|list| {
+        Ok(list_of(c, person).map(|list| {
             let (heads, mut cites) = seat::next_change_names(c, law, spec, &list, off, Some(by));
             cites.extend(proof_of_voice(p.rows(), person, by, |id| {
                 c.concluded_id(id)
@@ -695,6 +699,24 @@ where
     })
 }
 
+/// The list of keys `person` began, as a concluded change of it names it; `None`
+/// while nothing has changed it. The person a change NAMES is text its signer
+/// typed; the list it changes is the one its head walks back to, and that is
+/// theirs where the record it began with is. A stranger's row that names this
+/// person changes the stranger's own list and is passed over here.
+fn list_of(c: &Concluded<'_, PRow>, person: &Key) -> Option<Obj<RowId, Key>> {
+    let begun_by_them = |o: &Obj<RowId, Key>| match o {
+        Obj::Row(id) => c.g.idx(id).is_some_and(|i| c.g.row(i).signer == *person),
+        _ => false,
+    };
+    c.cs()
+        .iter()
+        .map(|&i| c.g.row(i))
+        .filter(|r| fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION))
+        .filter_map(|r| r.seat.obj.clone())
+        .find(begun_by_them)
+}
+
 async fn list_facts<D>(
     dir: &D,
     person: &Key,
@@ -716,7 +738,13 @@ where
     p.read(|c, spec| {
         let all: Vec<&PRow> = c.cs().iter().map(|&i| c.g.row(i)).collect();
         let keys = seat::person_keys(c, law, spec, person);
-        let of_person = |r: &PRow| text_member(r, "identity_key_id").as_ref() == Some(person);
+        let Some(list) = list_of(c, person) else {
+            return Err(refuse("device_removal: the person has no second device"));
+        };
+        let of_person = |r: &PRow| {
+            r.seat.obj.as_ref() == Some(&list)
+                && text_member(r, "identity_key_id").as_ref() == Some(person)
+        };
         let against = |r: &PRow| {
             fam(r, P_OCCURRENCE_REVOCATION)
                 && of_person(r)
@@ -727,13 +755,6 @@ where
             c.g.idx(&r.id).map_or(seat::Quorum::Open, |i| {
                 seat::quorum_standing(c, law, spec, None, i)
             })
-        };
-        let Some(list) = all
-            .iter()
-            .filter(|r| (fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION)) && of_person(r))
-            .find_map(|r| r.seat.obj.clone())
-        else {
-            return Err(refuse("device_removal: the person has no second device"));
         };
         if keys.contains(target) && !keys.contains(own) {
             return Err(refuse(
@@ -762,6 +783,7 @@ where
                         a.seat.kind == SeatKind::Answer
                             && a.seat.answers == Some(r.id)
                             && a.seat.says.as_deref() == Some("raised")
+                            && keys.contains(&a.signer)
                             && !all.iter().any(|w| {
                                 w.row_type == "withdraws"
                                     && names(w, "target", &a.id)

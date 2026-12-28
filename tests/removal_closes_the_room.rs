@@ -1,4 +1,3 @@
-#![recursion_limit = "256"]
 //! v63.8.0 -- **a device's key comes off its list, and the room closes behind
 //! it** (CC 3.3.6.4, CC 3.1.3.2, CC 4.4.3.22): the person's list, which an open
 //! room reads (`device_removal_next`), and the voice's own list in a private
@@ -28,10 +27,11 @@ use ciris_persist::ask::produce::mls::{
     commit, leaf_vouch, CommitFacts, CommitMls, LeafVouchFacts, MlsRoom, VouchPlacement,
 };
 use ciris_persist::ask::produce::{
-    accept_invitation, claim_withdraw, counted_widening, found_room, further_voice, key_grant,
-    key_record, occurrence, propose_member, revoke_key, BindingScope, Change, Founder, Founding,
-    GrantAt, GrantAxis, GrantPlacement, GrantTo, GroupKind, KeyRecord, KeyRevocation, Occurrence,
-    OccurrenceKind, Pen, Proposal, RoomKeyFacts, RoomVoice, VoiceEntries,
+    accept_invitation, claim_withdraw, claim_withdraw_voiced, counted_widening, evict_device,
+    found_room, further_voice, key_grant, key_record, occurrence, propose_member, revoke_key,
+    BindingScope, Change, Eviction, Founder, Founding, GrantAt, GrantAxis, GrantPlacement, GrantTo,
+    GroupKind, KeyRecord, KeyRevocation, Occurrence, OccurrenceKind, Pen, Proposal, RoomKeyFacts,
+    RoomVoice, VoiceEntries,
 };
 use ciris_persist::ask::seats::{
     concluded_room, device_removal_next, devices_of, group_id32, next_list_change,
@@ -146,6 +146,8 @@ struct World {
     seated: RowId,
     /// The row that put the phone's key on the list.
     phone_add: RowId,
+    /// A request's withdrawal in a private room, which is served to nobody yet.
+    untold: std::sync::Mutex<BTreeSet<RowId>>,
 }
 
 /// The record of a further key of the list whose first key is `first`; in a
@@ -269,6 +271,7 @@ async fn world(dsn: &str, list: List, goes: Goes, tablet_too: bool) -> World {
         head_b,
         seated,
         phone_add: seated,
+        untold: std::sync::Mutex::default(),
     };
     w.phone_add = w.add(&w.phone, &[], 2_000).await;
     if tablet_too {
@@ -589,6 +592,7 @@ impl World {
             }
         }
         assert!(!rows.is_empty());
+        rows.retain(|(r, _)| !self.untold.lock().expect("untold").contains(r));
         for (r, about) in rows {
             for (peer, hears) in [
                 (&self.b.pen.iss, true),
@@ -650,11 +654,24 @@ impl World {
     /// Built here: `roster_vote` drafts one answer of a key to a request and no
     /// second, and in a private room a yes is drafted as a further signature.
     async fn answer(&self, by: &Person, dimension: &str, request: &RowId, at: u64) -> Vec<u8> {
+        self.answer_as(by, &self.a.pen.iss, dimension, request, at)
+            .await
+    }
+
+    /// [`Self::answer`], signed as `as_whom`.
+    async fn answer_as(
+        &self,
+        by: &Person,
+        as_whom: &str,
+        dimension: &str,
+        request: &RowId,
+        at: u64,
+    ) -> Vec<u8> {
         let first = &self.a.pen.iss;
         let text = |k: &str, v: &str| (Value::Text(k.into()), Value::Text(v.into()));
         let answers = ciris_verify_core::edition2::row_ref(&request.0);
         let mut m = vec![
-            text("author", first),
+            text("author", as_whom),
             text("dimension", dimension),
             (Value::Text("asserted_at".into()), Value::Uint(at)),
             text("cohort", "self"),
@@ -674,7 +691,7 @@ impl World {
         m.sort_by_key(|(k, _)| cde::encode(k));
         let family = ciris_verify_core::namespace_match::family_id("objection:{state}");
         let m = Value::Map(m);
-        let d = draft_row(&by.pen.kid, first, first, "scores", &family, &m);
+        let d = draft_row(&by.pen.kid, as_whom, first, "scores", &family, &m);
         let st = by.engine.sign_draft(&d.expect("draft")).await;
         let st = st.expect("sign");
         keep(&self.store, &st).await;
@@ -757,6 +774,15 @@ async fn at_once_with_another(dsn: &str, list: List) {
                 );
             }
             w.is_out(&st).await;
+            // What others write about it later asks for no further key: a
+            // stranger's yes, and another yes of one that counted.
+            let stranger = key().await;
+            keep(&w.store, &stranger.record).await;
+            let (them, request) = (&stranger.pen.iss, row(&request));
+            w.answer_as(&stranger, them, YES, &request, 30_000 + DAY_MS)
+                .await;
+            w.answer(&w.tablet, YES, &request, 31_000 + DAY_MS).await;
+            assert_eq!(w.open_and_next(2).await, (true, false));
         }
     }
 }
@@ -912,6 +938,362 @@ async fn a_vouch_brings_nothing_with_it(dsn: &str, list: List) {
     }
 }
 
+/// A device that is given away asks for its own removal, while it still has its
+/// key. The other one's signature on that request is the second of two: it is out
+/// at once, for good, and the list goes on.
+async fn it_asks_to_go_itself(dsn: &str, list: List) {
+    let w = world(dsn, list, Goes::ThePhone, false).await;
+    w.grant_epoch_1().await;
+    let st = w.group_with_the_phone().await;
+    let (first, phone) = (&w.a.pen.iss, &w.phone.pen.iss);
+    let dir = w.store.federation_directory();
+    let c = next_list_change(dir.as_ref(), first, phone, std::slice::from_ref(phone));
+    let c = c.await.expect("what the change names");
+    // What it signed stays good, its place in the group among it.
+    let good = w.store.trusted_through_of(phone).await.expect("its rows");
+    let good: Vec<[u8; 32]> = good.iter().map(|r| r.0).collect();
+    let d = evict_device(
+        &w.as_a(&w.phone),
+        &Eviction {
+            placement: match list {
+                List::Devices => GrantPlacement::SelfScope,
+                List::RoomKeys => GrantPlacement::Group(KIND, &w.group),
+            },
+            identity_key_id: first,
+            occurrence_key_id: phone,
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: 10_000,
+            effective_at_ms: 10_000,
+            head: &c.head,
+            further_heads: &c.further_heads,
+            cites: &c.cites,
+            trusted_through: &good,
+            asserted_at_ms: 10_000,
+        },
+    )
+    .expect("its own request");
+    let request = w.phone.engine.sign_draft(&d).await.expect("sign");
+    keep(&w.store, &request).await;
+    w.still_in(&st).await;
+    let yes = further_voice(&request, &w.a.pen).expect("voice");
+    put(&w.store, &w.a, &yes).await;
+    let end = w.next(&w.a, 10_100).await;
+    assert!(
+        matches!(end, RemovalStep::Removed { is_final: true }),
+        "two of two: {end:?}"
+    );
+    w.is_out(&st).await;
+    w.add(&w.tablet, &[], 40_000 + DAY_MS).await;
+}
+
+/// A request can be taken back by the device that made it, and the same key asked
+/// about again. The no of the device it is about does not outweigh more than half
+/// of the list.
+async fn asked_taken_back_and_asked_again(dsn: &str, list: List) {
+    let w = world(dsn, list, Goes::ThePhone, true).await;
+    w.grant_epoch_1().await;
+    let st = w.group_with_the_phone().await;
+    let mistake = w.asked(10_000).await;
+    // In a private room a withdrawal names its voice, as every row there does.
+    let head = (list == List::RoomKeys).then_some(&w.head_a.0);
+    let back = claim_withdraw_voiced(&w.a.pen, &mistake, None, head, &[], 10_100);
+    let back = put(&w.store, &w.a, &back.expect("take it back")).await;
+    w.untold.lock().expect("untold").insert(back);
+    w.still_in(&st).await;
+    let again = w.asked(11_000).await;
+    assert_ne!(row(&mistake), row(&again), "a request of its own");
+    w.answer(&w.phone, NO, &row(&again), 11_100).await;
+    let next = w.next(&w.a, 11_200).await;
+    assert!(
+        matches!(&next, RemovalStep::Objected { request, .. } if *request == row(&again)),
+        "{next:?}"
+    );
+    let yes = further_voice(&again, &w.as_a(&w.tablet)).expect("voice");
+    put(&w.store, &w.tablet, &yes).await;
+    let end = w.next(&w.a, 11_300).await;
+    assert!(
+        matches!(end, RemovalStep::Removed { is_final: true }),
+        "two of three, over its no: {end:?}"
+    );
+    w.is_out(&st).await;
+}
+
+/// `first`'s own list of devices, `others` on it.
+async fn own_list(w: &World, first: &Person, others: &[&Person], at: u64) {
+    let store = &w.store;
+    keep(store, &first.record).await;
+    let dir = store.federation_directory();
+    for (n, new) in others.iter().enumerate() {
+        let at = at + 1_000 * n as u64;
+        let rec = key_of(List::Devices, new, &w.group, Some(&first.pen.iss), at);
+        let rec = put(store, new, &rec).await;
+        let c = next_list_change(dir.as_ref(), &first.pen.iss, &first.pen.iss, &[]);
+        let c = c.await.expect("what the change names");
+        let mut cites = c.cites;
+        cites.push(rec.0);
+        let d = occurrence(
+            &first.pen,
+            &Occurrence {
+                kind: OccurrenceKind::DeviceUnderPerson {
+                    bound_key_types: &["user"],
+                },
+                identity_key_id: &first.pen.iss,
+                occurrence_key_id: &new.pen.iss,
+                device_class: "phone",
+                asserted_at_ms: at + 100,
+                valid_until_ms: None,
+                hardware_attestation: None,
+                encryption_pubkeys: None,
+                transport: None,
+                dial_hints: &[],
+                head: &c.head,
+                further_heads: &c.further_heads,
+                cites: &cites,
+                room_binding_xwing_pubkey: None,
+                for_key_id: None,
+                at: BindingScope::SelfScope,
+            },
+        )
+        .expect("occurrence draft");
+        let st = first.engine.sign_draft(&d).await.expect("sign");
+        keep(store, &st).await;
+        for (p, iss) in std::iter::once((*new, &new.pen.iss))
+            .chain(others[..n].iter().map(|o| (*o, &first.pen.iss)))
+        {
+            let pen = Pen {
+                kid: p.pen.kid,
+                iss: iss.clone(),
+            };
+            put(store, p, &further_voice(&st, &pen).expect("voice")).await;
+        }
+    }
+}
+
+/// Which list a row changes is the one its head walks back to. The person it
+/// names is text its signer typed: a stranger takes a key off their own list with
+/// rows that name `a`. No key of the room is closed by them, and `a`'s own steps
+/// against the phone go on.
+async fn a_strangers_rows_name_the_person(dsn: &str, list: List) {
+    let w = world(dsn, list, Goes::ThePhone, false).await;
+    w.grant_epoch_1().await;
+    let (s, second, third) = (key().await, key().await, key().await);
+    own_list(&w, &s, &[&second, &third], 5_000).await;
+    let dir = w.store.federation_directory();
+    let c = next_list_change(
+        dir.as_ref(),
+        &s.pen.iss,
+        &s.pen.iss,
+        std::slice::from_ref(&third.pen.iss),
+    );
+    let c = c.await.expect("what the change names");
+    // Several, so that some come first however the rows are sorted.
+    for n in 0..12 {
+        let d = evict_device(
+            &s.pen,
+            &Eviction {
+                placement: GrantPlacement::SelfScope,
+                identity_key_id: &w.a.pen.iss,
+                occurrence_key_id: &third.pen.iss,
+                author: None,
+                for_key_id: None,
+                revoked_at_ms: 9_000 + n,
+                effective_at_ms: 9_000 + n,
+                head: &c.head,
+                further_heads: &c.further_heads,
+                cites: &c.cites,
+                trusted_through: &[],
+                asserted_at_ms: 9_000 + n,
+            },
+        )
+        .expect("the stranger's row");
+        let st = s.engine.sign_draft(&d).await.expect("sign");
+        keep(&w.store, &st).await;
+        let as_s = Pen {
+            kid: second.pen.kid,
+            iss: s.pen.iss.clone(),
+        };
+        let yes = further_voice(&st, &as_s).expect("voice");
+        put(&w.store, &second, &yes).await;
+    }
+    assert_eq!(
+        w.open_and_next(1).await,
+        (true, false),
+        "a stranger's rows close no key of the room"
+    );
+    let request = row(&w.asked(10_000).await);
+    let next = w.next(&w.a, 10_100).await;
+    assert!(
+        matches!(&next, RemovalStep::Wait { request: r, .. } if *r == request),
+        "the request stands at the person's own list: {next:?}"
+    );
+}
+
+/// The device that made a mint has its key, and what it signs once it is out
+/// makes no later one: its person's other device is told to make the next.
+async fn a_removed_device_names_the_next_number(dsn: &str, list: List) {
+    let w = world(dsn, list, Goes::ThePhone, true).await;
+    let first = &w.a.pen.iss;
+    let dir = w.store.federation_directory();
+    let at_seat = |n: u64| {
+        let (w, dir) = (&w, dir.clone());
+        async move {
+            let all = wrap_set_to(dir.as_ref(), &w.gid).await.expect("wrap set");
+            let mine = all.iter().find(|t| t.key == w.phone.pen.iss);
+            let from: Vec<RowId> = mine.expect("the phone").roster_heads.clone();
+            let to = all.iter().filter(|t| t.key != w.phone.pen.iss);
+            let mut out = Vec::new();
+            for t in to {
+                let mut roster = t.roster_heads.clone();
+                roster.extend(&from);
+                roster.sort_unstable();
+                roster.dedup();
+                let place = match list {
+                    List::Devices => GrantAt::Room {
+                        kind: KIND,
+                        id: &w.group,
+                        head: &w.seated.0,
+                        further_heads: &[],
+                    },
+                    List::RoomKeys => GrantAt::PrivateRoom {
+                        kind: KIND,
+                        id: &w.group,
+                        head: &w.seated.0,
+                        further_heads: &[],
+                        voice: &w.head_a.0,
+                    },
+                };
+                let g = key_grant(
+                    &w.as_a(&w.phone),
+                    &GrantTo {
+                        voice: &t.voice,
+                        key: &t.key,
+                        roster: &roster,
+                    },
+                    &GrantAxis::Epoch {
+                        community: &w.group,
+                        minter: &w.a.pen.iss,
+                        epoch: n,
+                    },
+                    &place,
+                    "xwing_hpke_aes256_gcm_hkdf_sha256",
+                    b"wrapped",
+                    4_000 + n,
+                )
+                .expect("grant draft");
+                out.push(w.phone.engine.sign_draft(&g).await.expect("sign"));
+            }
+            out
+        }
+    };
+    // The phone makes the voice's first mint, and gives it to everybody.
+    for st in at_seat(1).await {
+        keep(&w.store, &st).await;
+    }
+    let later = at_seat(2).await;
+    let asks = |held: Vec<u64>| {
+        let (w, dir) = (&w, dir.clone());
+        async move {
+            let held: Vec<_> = held.iter().map(|n| (first.clone(), *n)).collect();
+            let signer = GrantSigner {
+                voice: first,
+                key: first,
+            };
+            grantable_all(dir.as_ref(), &w.group, &held, signer)
+                .await
+                .expect("read")
+        }
+    };
+    assert!(!asks(vec![1]).await.mint_next, "the phone is on the list");
+    let request = w.asked(10_000).await;
+    let yes = further_voice(&request, &w.as_a(&w.tablet)).expect("voice");
+    put(&w.store, &w.tablet, &yes).await;
+    assert!(!w.keys().await.contains(&w.phone.pen.iss), "off the list");
+    assert!(
+        asks(vec![1]).await.mint_next,
+        "the phone made that mint, so it has the key, though no row gives it to it"
+    );
+    // It names the voice's next number, with a past from before it was taken off.
+    for st in later {
+        keep(&w.store, &st).await;
+    }
+    let told = asks(vec![1]).await;
+    assert!(
+        told.mint_next,
+        "a removed device's row is no later mint of the voice's"
+    );
+    assert_eq!(told.newest_by_rows, Some(2), "the number is still used up");
+}
+
+/// A grant that reaches a device before the row that adds the key it names says
+/// nothing yet: the mint is not given up for it.
+async fn a_grant_before_the_key_it_names(dsn: &str, list: List) {
+    let w = world(dsn, list, Goes::ThePhone, false).await;
+    w.grant_epoch_1().await;
+    let before = held(&w.store).await;
+    // On `b`'s first device: `a` has added the tablet, and it gets the key.
+    w.add(&w.tablet, &[&w.phone], 5_000).await;
+    let dir = w.store.federation_directory();
+    let me = &w.b.pen.iss;
+    let signer = GrantSigner { voice: me, key: me };
+    let mints = [(me.clone(), 1)];
+    let told = grantable_all(dir.as_ref(), &w.group, &mints, signer).await;
+    let told = told.expect("read");
+    let to = &told.mints[0].to[0];
+    assert_eq!(to.to.key, w.tablet.pen.iss);
+    let mut roster = to.to.roster_heads.clone();
+    roster.extend(&told.signer_roster_heads);
+    roster.extend(&to.cite);
+    roster.sort_unstable();
+    roster.dedup();
+    let g = key_grant(
+        &w.b.pen,
+        &GrantTo {
+            voice: &to.to.voice,
+            key: &to.to.key,
+            roster: &roster,
+        },
+        &GrantAxis::Epoch {
+            community: &w.group,
+            minter: me,
+            epoch: 1,
+        },
+        &w.in_the_room(&to.head.expect("a head"), &[]),
+        "xwing_hpke_aes256_gcm_hkdf_sha256",
+        b"wrapped",
+        6_000,
+    )
+    .expect("grant draft");
+    let grant = w.b.engine.sign_draft(&g).await.expect("sign");
+    let all = held(&w.store).await;
+
+    // `b`'s second device holds what was there before, and then the grant.
+    let there = person_at("sqlite::memory:", "node").await.engine;
+    for st in &before {
+        keep(&there, st).await;
+    }
+    let next = async || {
+        let dir = there.federation_directory();
+        let told = grantable_all(dir.as_ref(), &w.group, &mints, signer).await;
+        told.expect("read").mint_next
+    };
+    assert!(!next().await);
+    keep(&there, &grant).await;
+    assert!(!next().await, "it waits for the row that adds the key");
+    for st in all.iter().filter(|s| !before.contains(s)) {
+        keep(&there, st).await;
+    }
+    assert!(!next().await, "and then the key is on the list");
+}
+
+/// The statements a store holds, in the order it took them in.
+async fn held(store: &Engine) -> Vec<Vec<u8>> {
+    let dir = store.federation_directory();
+    let page = dir.edition2_statements_since(None, 1_000).await;
+    let page = page.expect("the statements held");
+    page.into_iter().map(|s| s.bytes).collect()
+}
+
 macro_rules! both {
     ($($case:ident($list:expr): $sqlite:ident, $postgres:ident;)*) => {$(
         #[test]
@@ -964,6 +1346,32 @@ both! {
     given_to_a_stranger(List::RoomKeys):
         a_private_key_a_stranger_has_is_closed_sqlite,
         a_private_key_a_stranger_has_is_closed_postgres;
+    it_asks_to_go_itself(List::Devices):
+        a_device_asks_to_go_itself_sqlite, a_device_asks_to_go_itself_postgres;
+    it_asks_to_go_itself(List::RoomKeys):
+        a_room_key_asks_to_go_itself_sqlite, a_room_key_asks_to_go_itself_postgres;
+    asked_taken_back_and_asked_again(List::Devices):
+        a_removal_is_taken_back_and_asked_again_sqlite,
+        a_removal_is_taken_back_and_asked_again_postgres;
+    asked_taken_back_and_asked_again(List::RoomKeys):
+        a_room_keys_removal_is_taken_back_and_asked_again_sqlite,
+        a_room_keys_removal_is_taken_back_and_asked_again_postgres;
+    a_strangers_rows_name_the_person(List::Devices):
+        a_strangers_rows_close_nothing_sqlite, a_strangers_rows_close_nothing_postgres;
+    a_strangers_rows_name_the_person(List::RoomKeys):
+        a_strangers_rows_close_no_private_key_sqlite,
+        a_strangers_rows_close_no_private_key_postgres;
+    a_removed_device_names_the_next_number(List::Devices):
+        a_removed_device_makes_no_later_mint_sqlite,
+        a_removed_device_makes_no_later_mint_postgres;
+    a_removed_device_names_the_next_number(List::RoomKeys):
+        a_removed_room_key_makes_no_later_mint_sqlite,
+        a_removed_room_key_makes_no_later_mint_postgres;
+    a_grant_before_the_key_it_names(List::Devices):
+        a_grant_that_waits_closes_nothing_sqlite, a_grant_that_waits_closes_nothing_postgres;
+    a_grant_before_the_key_it_names(List::RoomKeys):
+        a_grant_that_waits_closes_no_private_key_sqlite,
+        a_grant_that_waits_closes_no_private_key_postgres;
 }
 
 fn big<F, Fut>(f: F)

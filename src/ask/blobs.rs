@@ -483,7 +483,7 @@ where
     }
     let lifted = crate::ask::takedown::passed_over(dir, None, want).await?;
     if dir.has_blob(want).await? {
-        dir.note_blob_received(want, row).await?;
+        note_received_again(dir, row, want).await?;
         return Ok(PutOutcome::AlreadyHeld(*want));
     }
     crate::federation::blob_admit::store_blob_local_planned(
@@ -827,7 +827,9 @@ where
     Ok(match may_receive(dir, row, peer).await? {
         // v63.8.0 (CC 3.1.3.3) — the digest a file row states is text its author
         // typed: bytes that came for another audience are given under no row
-        // that merely names them.
+        // that merely names them. Of bytes that are not here nothing is given;
+        // the answer is then whether the row may be served to the peer.
+        MayReceive::Yes if !is_held(dir, sha256).await? => MayServe::Yes,
         MayReceive::Yes => match custody_of(dir, peer, row, sha256).await? {
             kblob::Custody::Allowed => MayServe::Yes,
             kblob::Custody::Wait(w) => MayServe::Waiting(vec![w]),
@@ -852,16 +854,16 @@ async fn custody_of<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    // Boxed: the gates' reading is not laid out in every caller's future.
-    let g = Box::pin(gather(dir, sha256, &[peer], &[])).await?;
+    // Boxed: the gates' reading is not laid out in every caller's future. The
+    // receipts for the digest are not among what this question reads.
+    let g = Box::pin(gather_rows(dir, sha256, &[peer], &[], false)).await?;
     let received = received_under(dir, sha256).await?;
     let files: Vec<&PRow> = g.files.iter().collect();
     let entries = entries_of(&files, &received);
-    let unrecorded = received.is_empty() && !is_a_trace_body(dir, sha256).await?;
     let Some(f) = files.iter().find(|f| f.id == *row) else {
         return Ok(kblob::Custody::NotForAudience);
     };
-    let held_under = if unrecorded {
+    let held_under = if from_before_the_record(dir, sha256, &received).await? {
         kblob::HeldUnder::PreRecord
     } else {
         kblob::HeldUnder::Recorded(&entries)
@@ -1045,29 +1047,55 @@ where
     if !dir.has_blob(sha).await? {
         return Ok(false);
     }
+    // v63.8.0 — a manifest's list of chunks is text its producer typed: one that
+    // merely lists this file's bytes does not hold them against the file's own
+    // row. A chunk that was placed in a stream is that stream's too.
+    let own = received_under(dir, sha).await?.contains(row);
     let chunk_plane = !dir.stream_positions_of_chunk(sha).await?.is_empty()
-        || !dir.dag_manifests_of_chunk(sha).await?.is_empty()
+        || (!own && !dir.dag_manifests_of_chunk(sha).await?.is_empty())
         || dir
             .blob_head(sha)
             .await?
             .is_some_and(|h| h.storage_kind == "chunk_dag");
-    if chunk_plane || named_by_a_kept_row(dir, row, sha, node).await? {
+    if chunk_plane
+        || named_by_a_kept_row(dir, row, sha, node).await?
+        || kept_as_content(dir, row, sha, node).await?
+    {
         return Ok(false);
     }
-    // v63.5.0 — what may be OFFERED and what is KEPT are two questions. The words
-    // of a message are offered under no file row, and a file row's withdrawal
-    // does not take them either: the row they came under keeps them, until it is
-    // withdrawn itself.
-    for other in received_under(dir, sha).await? {
+    Ok(dir.delete_blob(sha).await?)
+}
+
+/// v63.8.0 — **are the bytes at `sha` a hidden member's of a row other than
+/// `row` that `node` keeps?** v63.5.0: what may be OFFERED and what is KEPT are
+/// two questions. The words of a message are offered under no file row, and the
+/// end of a file does not take them either: the row they came under keeps them
+/// until it is withdrawn itself. Of words from before the record it is not known
+/// here whose they are, only that they are words: those of the row they came
+/// with, whose own end takes them ([`own_content`]).
+pub(crate) async fn kept_as_content<D>(
+    dir: &D,
+    row: &RowId,
+    sha: &[u8; 32],
+    node: &str,
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let received = received_under(dir, sha).await?;
+    if received.is_empty() {
+        return are_words(dir, sha).await;
+    }
+    for other in received {
         if other != *row
             && !came_for_a_file(dir, &other).await?
             && !dir.edition2_voices(&other).await?.is_empty()
             && cutting_withdrawal(dir, &other, node).await?.is_none()
         {
-            return Ok(false);
+            return Ok(true);
         }
     }
-    Ok(dir.delete_blob(sha).await?)
+    Ok(false)
 }
 
 /// v62.2.0 (CIRISPersist#1302) — **whether a row this node keeps, other than
@@ -1422,10 +1450,14 @@ fn present_names_digest_pre_0_6_10(r: &mut PRow, named: &NamedDigests, d: &[u8; 
 }
 
 /// The verified names of the chunked file row `r`, if `r` names one of the
-/// streams in `named`.
+/// streams in `named` and is its producer's. v63.8.0: anybody can type the id of
+/// somebody else's stream into a row of their own; such a row names nothing, so it
+/// is given nothing and holds nothing up.
 fn names_of<'a>(r: &PRow, named: &'a [NamedDigests]) -> Option<&'a NamedDigests> {
     let s = stream_of(r)?;
-    named.iter().find(|n| n.stream_id == s)
+    named
+        .iter()
+        .find(|n| n.stream_id == s && n.producer == r.signer)
 }
 
 /// Gather what the gates read for `sha`, for `parties`. v62.0.3
@@ -1439,6 +1471,21 @@ async fn gather<D>(
     sha: &[u8; 32],
     parties: &[&Key],
     named: &[NamedDigests],
+) -> Result<BlobRows, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    gather_rows(dir, sha, parties, named, true).await
+}
+
+/// [`gather`]; with `receipts` false the custody rows for the digest, one of
+/// every holder's, are left out.
+async fn gather_rows<D>(
+    dir: &D,
+    sha: &[u8; 32],
+    parties: &[&Key],
+    named: &[NamedDigests],
+    receipts: bool,
 ) -> Result<BlobRows, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
@@ -1489,7 +1536,11 @@ where
         files.push(t);
     }
     let mut custody = Vec::new();
-    let custody_ids = rows::rows_at_address(dir, &custody_family(), &at).await?;
+    let custody_ids = if receipts {
+        rows::rows_at_address(dir, &custody_family(), &at).await?
+    } else {
+        Vec::new()
+    };
     for r in rows_for(dir, custody_ids, &mut rooms, |r| {
         PCustody::of(r, false).is_some_and(|c| c.digest == want)
     })
@@ -1839,6 +1890,55 @@ where
 /// came with it ([`own_content`], for bytes kept before the record began).
 const OWN_CONTENT_SLACK_MS: i64 = 600_000;
 
+/// v63.8.0 — are the bytes at `address` somebody's words, by what they are: a
+/// hidden member in the clear, or the sealed copy of one (V301)?
+async fn are_words<D>(dir: &D, address: &[u8; 32]) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(!sealed_for(dir, address).await?.is_empty()
+        || held_disclosure(dir, address).await? == Some(true))
+}
+
+/// The rows (hex) a sealed copy at `address` was made for; none where it is no
+/// sealed copy.
+async fn sealed_for<D>(dir: &D, address: &[u8; 32]) -> Result<Vec<String>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match dir.disclosure_seal_rows_at(address).await {
+        Ok(r) => Ok(r),
+        Err(crate::federation::Error::Unsupported { .. }) => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// [`FederationDirectory::held_blob_is_a_disclosure`]; a directory that keeps
+/// no bytes holds none.
+async fn held_disclosure<D>(dir: &D, sha: &[u8; 32]) -> Result<Option<bool>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match dir.held_blob_is_a_disclosure(sha).await {
+        Ok(r) => Ok(r),
+        Err(crate::federation::Error::Unsupported { .. }) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Whether this node holds bytes at `sha`; yes for a directory that cannot tell,
+/// so that the custody rule is asked.
+async fn is_held<D>(dir: &D, sha: &[u8; 32]) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match dir.held_blob_is_a_disclosure(sha).await {
+        Ok(r) => Ok(r.is_some()),
+        Err(crate::federation::Error::Unsupported { .. }) => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// v63.8.0 — **did the bytes at `address` come to this node as the row `row`'s
 /// OWN content?** The digest of a hidden member is text the row's author typed,
 /// and every signed row shows its digests to whoever holds it: so another row
@@ -1848,9 +1948,12 @@ const OWN_CONTENT_SLACK_MS: i64 = 600_000;
 ///
 /// Read from the record of the rows held bytes came under (V316), and for a
 /// sealed copy from the row its seal names (V301). A row's content was not
-/// recorded before 63.5.0: those bytes are the row's where this node held the
-/// row no later than the bytes, for a row's content is kept only once the row
-/// is. A row that states the digest later owns nothing.
+/// recorded before 63.5.0: such words are the row's where this node held the row
+/// no later than the words, for a row's content is kept only once the row is.
+/// The two instants are of two clocks (a row's never goes back). Where they
+/// leave it open, the words are the row's that stated them first, and that is
+/// put on record, so it is looked up once. A row that states the digest later
+/// owns nothing, and nothing but words is anybody's content without a record.
 ///
 /// # Errors
 /// [`BlobPlaneError`].
@@ -1866,13 +1969,12 @@ where
     if !received.is_empty() {
         return Ok(received.contains(row));
     }
-    let sealed_for = match dir.disclosure_seal_rows_at(address).await {
-        Ok(r) => r,
-        Err(crate::federation::Error::Unsupported { .. }) => Vec::new(),
-        Err(e) => return Err(e.into()),
-    };
+    let sealed_for = sealed_for(dir, address).await?;
     if !sealed_for.is_empty() {
         return Ok(sealed_for.contains(&row.hex()));
+    }
+    if held_disclosure(dir, address).await? != Some(true) {
+        return Ok(false);
     }
     let held_us = match dir.edition2_first_held_us(row).await {
         Ok(h) => h,
@@ -1882,7 +1984,70 @@ where
     let (Some(held_us), Some(seen_ms)) = (held_us, dir.blob_first_seen_ms(address).await?) else {
         return Ok(false);
     };
-    Ok(held_us.div_euclid(1000) <= seen_ms.saturating_add(OWN_CONTENT_SLACK_MS))
+    if held_us.div_euclid(1000) <= seen_ms.saturating_add(OWN_CONTENT_SLACK_MS) {
+        return Ok(true);
+    }
+    let first = match dir.first_row_stating(address).await {
+        Ok(f) => f,
+        Err(crate::federation::Error::Unsupported { .. }) => None,
+        Err(e) => return Err(e.into()),
+    };
+    if let Some(first) = &first {
+        dir.note_blob_received(address, first).await?;
+    }
+    Ok(first == Some(*row))
+}
+
+/// v63.8.0 — **record that bytes this node held already came under `row` too.**
+/// Words from before the record stay those of the row they came with: another
+/// row that brings them once more is not recorded, for the record would then name
+/// that one alone. Of a file from before the record, the file rows that were
+/// here with it are recorded first, for the same reason. Bytes that are new here
+/// are recorded by [`FederationDirectory::note_blob_received`] itself.
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub(crate) async fn note_received_again<D>(
+    dir: &D,
+    row: &RowId,
+    address: &[u8; 32],
+) -> Result<(), BlobPlaneError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    if received_under(dir, address).await?.is_empty() {
+        if are_words(dir, address).await? {
+            if !own_content(dir, row, address).await? {
+                return Ok(());
+            }
+        } else if let Some(seen_ms) = dir.blob_first_seen_ms(address).await? {
+            let at = rows::digest_address(address);
+            for other in rows::rows_at_address(dir, FILE_FAMILY, &at).await? {
+                let held = dir.edition2_first_held_us(&other).await?;
+                let with_it = held.is_some_and(|h| {
+                    h.div_euclid(1000) <= seen_ms.saturating_add(OWN_CONTENT_SLACK_MS)
+                });
+                if other != *row && with_it {
+                    dir.note_blob_received(address, &other).await?;
+                }
+            }
+        }
+    }
+    Ok(dir.note_blob_received(address, row).await?)
+}
+
+/// v63.4.0 (CC 3.1.3.3) — whether the gates read the held bytes `sha256` as from
+/// before the record began, over every held file row that names them: no row is on
+/// record for them, and they are here for a file ([`held_for_no_file`]).
+async fn from_before_the_record<D>(
+    dir: &D,
+    sha256: &[u8; 32],
+    received: &[Id],
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(received.is_empty() && !held_for_no_file(dir, sha256).await?)
 }
 
 /// v63.8.0 — whether the bytes at `address` also came under a row other than
@@ -1942,6 +2107,11 @@ where
         // The bytes are this row's body, not merely bytes it names: a stranger's
         // row with this agent's hash takes nothing.
         let received = received_under(dir, &stated).await?;
+        // v63.8.0 — where the record names the row the body came with, a row that
+        // states its digest and its `trace_id` too is another agent's.
+        if !received.is_empty() && !received.contains(&id) {
+            continue;
+        }
         let Some(sha) = trace_body_of(dir, &id, &received).await? else {
             continue;
         };
@@ -2055,7 +2225,9 @@ where
 {
     let received = received_under(dir, sha256).await?;
     if received.is_empty() {
-        return is_a_trace_body(dir, sha256).await;
+        // v63.8.0 — words from before the record have none, and are told by what
+        // they are.
+        return Ok(are_words(dir, sha256).await? || is_a_trace_body(dir, sha256).await?);
     }
     for row in &received {
         if came_for_a_file(dir, row).await? {
@@ -2114,7 +2286,7 @@ where
     // with no record is read over every held row naming it.
     let received = received_under(dir, sha256).await?;
     let entries = entries_of(&files, &received);
-    let held_under = if received.is_empty() && !is_a_trace_body(dir, sha256).await? {
+    let held_under = if from_before_the_record(dir, sha256, &received).await? {
         kblob::HeldUnder::PreRecord
     } else {
         kblob::HeldUnder::Recorded(&entries)

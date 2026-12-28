@@ -219,7 +219,6 @@ const WHAT_NOT_OCCURRENCE: &str = "the row asked about is not an identity:occurr
 const WHAT_LONE_PATH: &str = "a window row (window:{state}) bears on a gathered roster; the window lane is not presented here yet, so the lone path of KERNEL_ANSWERS_SEAT 21 cannot be read";
 const WHAT_RESIGNATION_TARGET: &str = "the member's own acceptance of the stay at the resignation's head is not exactly one row in the gathered set";
 const WHAT_SPLIT: &str = "one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel";
-const WHAT_OWN_KEY_END: &str = "a seated agent's or node's key has a held key:revocation; the crate has no answer for whether a seated own key is still live (Seats::holders reads no revocation)";
 const WHAT_RECALL: &str = "a counted unseat of a duty reads as a recall or as the duty holders' withdrawal by its `counted` body, which the wire does not state";
 const WHAT_UNPROVEN_DEVICE: &str = "a presented row names a device's own key:record whose counted add has not concluded; ruling 18 holds that record unpresented, and what a name of it becomes is with Kernel (dropping ids from names)";
 
@@ -3019,76 +3018,6 @@ fn list_window_outcome(
     kwindow::outcome(c, i, &tables, law, spec, &|_| true)
 }
 
-/// The rows a mint of `room` must have in its past (CC 4.4.3.22): the crate's
-/// `seat::room_removals`, and every removal in force on the list of somebody in
-/// the room ("A device revoked from a member who stays is a removal for this
-/// purpose").
-///
-/// v63.8.0 -- the second part is the Kernel's rule, asked piece by piece as its
-/// author gave it (2026-12-28). Up to Kernel 0.16.0 `room_removals` names a
-/// removal from a list only where one row carries every signature, and finds no
-/// list whose first key, the one the room seats, was itself removed. The key
-/// taken off went on reading what the others wrote under the key it held. This
-/// part goes with the Kernel release that names them all.
-///
-/// Per request in force: the request, where its own signatures met the count;
-/// with each approval, where answers of their own met it (a mint can have the
-/// request in its past and still have gone to the key); the landing, where one
-/// key alone landed it after its day.
-pub(crate) fn room_removals_in(
-    seats: &Seats<'_, '_, PRow, PersistCut<'_>>,
-    c: &Concluded<'_, PRow>,
-    law: &SeatLaw,
-    spec: &PersistCut<'_>,
-    room: RowId,
-) -> Vec<RowId> {
-    let obj = Obj::Row(room);
-    let members = seats.roster(&obj);
-    let rows = || c.cs().iter().map(|&i| (i, c.g.row(i)));
-    let mut more: BTreeSet<RowId> = BTreeSet::new();
-    for (i, r) in rows().filter(|(_, r)| fam(r, P_OCCURRENCE_REVOCATION)) {
-        let (Some(first), Some(list)) = (text_member(r, "identity_key_id"), &r.seat.obj) else {
-            continue;
-        };
-        let of_a_member = members.contains(&first)
-            || seat::person_keys_ever(c, law, spec, &first)
-                .iter()
-                .any(|k| members.contains(k));
-        if r.seat.kind != SeatKind::Unseat || !of_a_member {
-            continue;
-        }
-        if seat::quorum_standing(c, law, spec, None, i) == seat::Quorum::Landed {
-            more.insert(r.id);
-            if seat::roster_change(seats, list, &r.id).is_some_and(|ch| ch.unseats()) {
-                continue;
-            }
-            // One approval of each key: a key counts once, however often it
-            // answers, so another answer of the same key asks for no new mint.
-            let mut yes: BTreeMap<&Key, RowId> = BTreeMap::new();
-            for (_, a) in rows() {
-                let answers = a.seat.kind == SeatKind::Answer && a.seat.answers == Some(r.id);
-                if answers && a.seat.says.as_deref() == Some("assent") {
-                    let one = yes.entry(&a.signer).or_insert(a.id);
-                    *one = (*one).min(a.id);
-                }
-            }
-            more.extend(yes.into_values());
-        } else if matches!(list_window_outcome(c, i, law, spec),
-            kwindow::Outcome::Landed(w) if w == "landed")
-        {
-            let lands = |l: &PRow| {
-                let landing = l.seat.landing.as_ref();
-                landing.is_some_and(|(of, says)| *of == r.id && says == "landed")
-            };
-            more.extend(rows().filter(|(_, l)| lands(l)).map(|(_, l)| l.id));
-        }
-    }
-    let mut out = seat::room_removals(seats, &obj);
-    more.retain(|id| !out.contains(id));
-    out.extend(more);
-    out
-}
-
 /// Whose reading a question is asked for. A required parameter of every
 /// public function that reads a list, a room or an owner: no default.
 ///
@@ -3985,10 +3914,13 @@ impl ConcludedRoom {
                     let roster = seats.roster(&obj);
                     // Keys, not nodes (KERNEL_ANSWERS 20, 23, 27): a person's live keys
                     // (`person_keys`, no instant); an agent's or a node's own key.
-                    let own: BTreeSet<Key> = seats
-                        .holders(AGENT, &obj, None)
-                        .into_iter()
-                        .chain(seats.holders(NODE, &obj, None))
+                    // v63.8.0 (CC 2.6.1.7): one that has revoked itself has none, and
+                    // nobody else's revocation of it changes the room
+                    // (`seat::live_holders`). Before, any held `key:revocation` of a
+                    // seated agent's key, a stranger's too, left the room unread.
+                    let own: BTreeSet<Key> = [AGENT, NODE]
+                        .iter()
+                        .flat_map(|s| seat::live_holders(sc, law, spec, s, &obj))
                         .collect();
                     let keys_of: BTreeMap<Key, BTreeSet<Key>> = roster
                         .iter()
@@ -4007,20 +3939,6 @@ impl ConcludedRoom {
         };
         let answer = presented.kept(&question, ask);
         let (roster, keys_of, own) = (*answer).clone();
-        // A seated agent's or node's own key: `Seats::holders` reads no
-        // revocation and the crate has no answer for "still live".
-        for k in &own {
-            if let Some(r) = presented
-                .rows()
-                .iter()
-                .find(|r| r.key.revocation.as_ref().is_some_and(|(rk, _)| rk == k))
-            {
-                return Err(AskError::UndecidedAt {
-                    what: WHAT_OWN_KEY_END,
-                    row: r.id,
-                });
-            }
-        }
         Ok(ConcludedRoom {
             room,
             presented,
@@ -4177,19 +4095,15 @@ impl ConcludedRoom {
         })
     }
 
-    /// The rows a mint of the room must have in its past: the removals of
-    /// members, and of keys of members who stay, whichever way they landed.
+    /// `seat::room_removals(seats, room)`: the rows a mint of the room must have
+    /// in its past. Kernel 0.12.3 names no removal of a member's device that one
+    /// other device landed alone, or that was approved in rows of its own:
+    /// [`crate::ask::key_grants::mint_is_open`] reads those by where the key went.
     #[must_use]
     pub fn removals(&self) -> &[RowId] {
         self.removals.get_or_init(|| {
-            let law = self.presented.law;
-            self.presented.read(|sc, spec| {
-                let reader = self.reader.as_ref();
-                let reader = reader.map_or(Reader::Everyone, Reader::Device);
-                seats_of(sc, law, spec, reader, |seats, c| {
-                    room_removals_in(seats, c, law, spec, self.room)
-                })
-            })
+            let obj = Obj::Row(self.room);
+            self.read(|seats, _| seat::room_removals(seats, &obj))
         })
     }
 
@@ -4473,7 +4387,6 @@ where
     Ok(cr.read(|seats, _| seat::roster_change(seats, &obj, row)))
 }
 
-/// The rows a writer's mint must cover ([`ConcludedRoom::removals`]).
 /// The crate's `seat::room_removals`: the rows a writer's mint must cover.
 ///
 /// # Errors

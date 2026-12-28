@@ -524,6 +524,10 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v63.4.0 (V316) — the rows a held blob was received under.
     ("blob_received_under", ConnClass::Read),
     ("note_blob_received", ConnClass::Write),
+    // v63.8.0 — whose the bytes from before that record are.
+    ("held_blob_is_a_disclosure", ConnClass::Read),
+    ("first_row_stating", ConnClass::Read),
+    ("stream_producer", ConnClass::Read),
     // v63.4.0 (V317) — the statements proven a voice of their issuer.
     ("voice_proofs", ConnClass::Read),
     ("note_voice_proofs", ConnClass::Write),

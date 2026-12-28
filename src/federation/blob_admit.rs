@@ -150,6 +150,10 @@ pub(crate) trait BlobFloorStore: BlobStorage + FederationDirectory + Sized {
     /// a deleted manifest row, as V176's does.
     async fn stream_manifests(&self, stream_id: &str) -> Result<Vec<[u8; 32]>, BlobError>;
 
+    /// v63.8.0 — whose head seals the stream: the producer the newest held head was
+    /// admitted for ([`PlannedSth::producer_key_id`], its signature proven then).
+    async fn stream_producer(&self, stream_id: &str) -> Result<Option<String>, BlobError>;
+
     /// Insert the STH at `(stream_id, tree_size)` unless one is held;
     /// `Some(root)`: the held row's root, and nothing was written.
     async fn store_stream_sth(&self, sth: PlannedSth<'_>) -> Result<Option<Vec<u8>>, BlobError>;

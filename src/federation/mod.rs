@@ -1554,6 +1554,31 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v63.8.0 — are the bytes this node holds at `sha256` a hidden member in the
+    /// clear, `[salt(16), value(, key)]` ([`erasable::is_a_disclosure`])? `None`
+    /// where it holds none. They are read whole only where their first two bytes
+    /// say so.
+    async fn held_blob_is_a_disclosure(&self, sha256: &[u8; 32]) -> Result<Option<bool>, Error> {
+        let _ = sha256;
+        Err(Error::Unsupported {
+            method: "held_blob_is_a_disclosure",
+        })
+    }
+
+    /// v63.8.0 — of the held rows whose signed bytes contain `digest`, the one
+    /// this node held first. Reads every statement: asked once for words from
+    /// before the record of what bytes come under, and only where the clocks
+    /// leave open which row they came with (`ask::blobs::own_content`).
+    async fn first_row_stating(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<Option<edition2::names::RowId>, Error> {
+        let _ = digest;
+        Err(Error::Unsupported {
+            method: "first_row_stating",
+        })
+    }
+
     /// v63.4.0 — record that the held blob's bytes were received under `row`.
     /// Nothing is written where the blob is not held.
     async fn note_blob_received(

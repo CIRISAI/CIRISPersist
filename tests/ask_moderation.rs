@@ -2485,7 +2485,7 @@ async fn postgres_the_recount_is_over_the_causal_past_and_the_concurrent() {
 /// and for no other member (a removal from the roster is a counted change
 /// under the room's protocol, CC 4.4.3.6). The standing is the Kernel's seat
 /// reading over the rows held (`concluded_room`'s roster).
-async fn agent_removal_body(dsn: &str) {
+async fn agent_removal_body(dsn: &str, it_ended_its_key: bool) {
     use ciris_persist::ask::produce::{
         accept_invitation, counted_removal, counted_widening, propose_member, Change, Proposal,
     };
@@ -2561,6 +2561,39 @@ async fn agent_removal_body(dsn: &str) {
     let cr = concluded_room(dir.as_ref(), &gid).await.expect("room");
     assert!(cr.roster().contains(&agent.pen.iss), "the agent is seated");
 
+    // v63.8.0 (CC 2.6.1.7) -- a revocation of the agent's key by anybody but the
+    // key itself revokes nothing. Before, one row of a stranger's left the whole
+    // room unread: no grant, no reading of who is in it, no removal.
+    let stranger = person(dsn).await;
+    put(e, &stranger.record).await;
+    let ends = |by: &Person| {
+        ciris_persist::ask::produce::revoke_key(
+            &by.pen,
+            &ciris_persist::ask::produce::KeyRevocation {
+                revoked_key: &agent.pen.iss,
+                revoked_after_ms: None,
+                placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+                cites: &[],
+                trusted_through: &[],
+                asserted_at_ms: 4_500,
+            },
+        )
+        .expect("revocation draft")
+    };
+    put(e, &sign(&stranger, &ends(&stranger)).await).await;
+    let read = concluded_room(e.federation_directory().as_ref(), &gid).await;
+    let read = read.expect("a stranger's row leaves the room as it is");
+    assert!(read.roster().contains(&agent.pen.iss));
+    assert!(read.wrap_to().iter().any(|w| w.key == agent.pen.iss));
+    // The agent's own does: the room is read, and has no key of the agent's to
+    // give anything to. It can still be taken off the roster, below.
+    if it_ended_its_key {
+        put(e, &sign(agent, &ends(agent)).await).await;
+        let read = concluded_room(e.federation_directory().as_ref(), &gid).await;
+        let read = read.expect("the room is read");
+        assert!(!read.wrap_to().iter().any(|w| w.key == agent.pen.iss));
+    }
+
     // One moderator's removal of an ordinary member stands on nothing.
     let rm_member = counted_removal(
         &a.pen,
@@ -2596,7 +2629,12 @@ async fn agent_removal_body(dsn: &str) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_a_lone_removal_stands_only_for_an_agent_seat() {
-    agent_removal_body("sqlite::memory:").await;
+    agent_removal_body("sqlite::memory:", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_an_agent_that_ended_its_key_has_none_in_the_room() {
+    agent_removal_body("sqlite::memory:", true).await;
 }
 
 #[cfg(feature = "postgres")]
@@ -2606,7 +2644,17 @@ async fn postgres_a_lone_removal_stands_only_for_an_agent_seat() {
         eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
-    agent_removal_body(&dsn).await;
+    agent_removal_body(&dsn, false).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_an_agent_that_ended_its_key_has_none_in_the_room() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    agent_removal_body(&dsn, true).await;
 }
 
 // ------------------------------------------------- rows that cannot count

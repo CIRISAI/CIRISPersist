@@ -668,6 +668,7 @@ where
     let (Some(gid), Some(family)) = (seats::group_id32(community), grant_family()) else {
         return Ok(false);
     };
+    let mut later: BTreeSet<Key> = BTreeSet::new();
     for id in dir
         .edition2_rows_authored_in_family(family, minter)
         .await
@@ -678,7 +679,7 @@ where
         };
         if let Some((c, m, e)) = mint_named(&p) {
             if c == community && m == *minter && e > epoch {
-                return Ok(false);
+                later.extend(p.voices.iter().map(|v| v.key.clone()));
             }
         }
     }
@@ -714,7 +715,10 @@ where
         }
     }
     let cr = seats::concluded_room_with(dir, &gid, mint.iter().map(|m| m.id).collect()).await?;
-    if went_outside(given.iter(), &cr.wrap_to()) {
+    let wrap = cr.wrap_to();
+    // A later mint is one a key that may have the room's key now has made: the
+    // rows of a key that was taken off make none.
+    if wrap.iter().any(|w| later.contains(&w.key)) || went_outside(given.iter(), &wrap) {
         return Ok(false);
     }
     let removals = cr.removals().to_vec();
@@ -745,14 +749,19 @@ fn wrapped_by(p: &PRow, minter: &Key) -> bool {
 
 /// Whether one of `given`, the rows by which the mint's key went to somebody
 /// (those that conclude, and those the minter itself signed), names a key that
-/// `wrap`, the keys that may have the room's key now, does not list. What is
-/// sealed under that mint is read by somebody who has left, or by a device that
-/// was taken off its person's list. A row of anybody else that names the mint
-/// is not among them, and closes nothing.
+/// `wrap`, the keys that may have the room's key now, does not list, or is signed
+/// by one: whoever gives the key has it. What is sealed under that mint is read
+/// by somebody who has left, or by a device that was taken off its person's
+/// list. A row whose recipient cannot be read is taken for one that went outside.
+/// A row of anybody else that names the mint is not among them, and closes
+/// nothing. The rule is CC 4.4.3.22's ("a mint reached a key exactly when a row of
+/// the mint names that key in `recipient_key`"), and goes to the Kernel with its
+/// next release.
 fn went_outside<'p>(mut given: impl Iterator<Item = &'p PRow>, wrap: &[seats::WrapTo]) -> bool {
+    let out = |k: &str| wrap.iter().all(|w| w.key != k);
     given.any(|p| {
         let to = p.payload.as_ref().and_then(|x| text_of(x, "recipient_key"));
-        to.is_some_and(|k| wrap.iter().all(|w| w.key != k))
+        to.is_none_or(out) || p.voices.iter().any(|v| out(&v.key))
     })
 }
 

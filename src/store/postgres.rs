@@ -1113,6 +1113,25 @@ impl crate::federation::blob_admit::BlobFloorStore for PostgresBackend {
         Ok(out)
     }
 
+    async fn stream_producer(
+        &self,
+        stream_id: &str,
+    ) -> Result<Option<String>, crate::federation::BlobError> {
+        use crate::federation::BlobError;
+        let be = |e: String| BlobError::Backend(format!("stream_producer: {e}"));
+        let client = self.get_client().await.map_err(|e| be(e.to_string()))?;
+        client
+            .query_opt(
+                "SELECT producer_key_id FROM cirislens.federation_stream_sth \
+                  WHERE stream_id = $1 ORDER BY tree_size DESC LIMIT 1",
+                &[&stream_id],
+            )
+            .await
+            .map_err(|e| be(e.to_string()))?
+            .map(|r| r.safe_get_with("producer_key_id", BlobError::Backend))
+            .transpose()
+    }
+
     async fn store_stream_sth(
         &self,
         sth: crate::federation::blob_admit::PlannedSth<'_>,
@@ -7445,6 +7464,64 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         }
     }
 
+    async fn held_blob_is_a_disclosure(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<bool>, crate::federation::Error> {
+        let be = |e: String| {
+            crate::federation::Error::Backend(format!("held_blob_is_a_disclosure: {e}"))
+        };
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let row = client
+            .query_opt(
+                "SELECT CASE WHEN storage_kind = 'inline' \
+                              AND substring(bytes_inline FROM 1 FOR 2) \
+                                  IN ('\\x8250'::bytea, '\\x8350'::bytea) \
+                             THEN bytes_inline END AS b \
+                   FROM cirislens.federation_blobs WHERE sha256 = $1",
+                &[&sha256.to_vec()],
+            )
+            .await
+            .map_err(|e| be(e.to_string()))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let b: Option<Vec<u8>> = row.try_get("b").map_err(|e| be(e.to_string()))?;
+        Ok(Some(b.is_some_and(|b| {
+            crate::federation::erasable::is_a_disclosure(&b)
+        })))
+    }
+
+    async fn first_row_stating(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<Option<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        let be = |e: String| crate::federation::Error::Backend(format!("first_row_stating: {e}"));
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let row = client
+            .query_opt(
+                "SELECT row_id FROM cirislens.ceg_statements \
+                  WHERE row_type IS NOT NULL AND position($1::bytea IN bytes) > 0 \
+                  ORDER BY first_held_us, statement_id LIMIT 1",
+                &[&digest.to_vec()],
+            )
+            .await
+            .map_err(|e| be(e.to_string()))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let id: Vec<u8> = row.try_get("row_id").map_err(|e| be(e.to_string()))?;
+        Ok(<[u8; 32]>::try_from(id)
+            .ok()
+            .map(crate::federation::edition2::names::RowId))
+    }
+
     async fn note_blob_received(
         &self,
         sha256: &[u8; 32],
@@ -8241,8 +8318,11 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         .await
         .map_err(be)?;
         tx.execute(
-            "INSERT INTO cirislens.disclosure_seals (digest, at_rest_sha256, row_id) \
-             VALUES ($1, $2, $3) ON CONFLICT (digest) DO NOTHING",
+            "INSERT INTO cirislens.disclosure_seals AS s (digest, at_rest_sha256, row_id) \
+             VALUES ($1, $2, $3) ON CONFLICT (digest) DO UPDATE \
+                SET at_rest_sha256 = excluded.at_rest_sha256, row_id = excluded.row_id \
+              WHERE NOT EXISTS (SELECT 1 FROM cirislens.federation_blobs b \
+                                 WHERE b.sha256 = s.at_rest_sha256)",
             &[&d, &a, &row_id],
         )
         .await

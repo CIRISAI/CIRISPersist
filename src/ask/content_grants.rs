@@ -85,6 +85,18 @@ fn at_rest(e: impl std::fmt::Display) -> GrantError {
     GrantError::AtRest(e.to_string())
 }
 
+/// A blob-plane error as this lane's.
+fn plane(e: crate::ask::blobs::BlobPlaneError) -> GrantError {
+    use crate::ask::blobs::BlobPlaneError as Be;
+    match e {
+        Be::Rows(e) => GrantError::Rows(e),
+        Be::Audience(e) => GrantError::Audience(e),
+        Be::Store(e) => GrantError::Store(e),
+        Be::Directory(e) => GrantError::Directory(e),
+        e @ (Be::Waiting { .. } | Be::RoomUnresolved(_)) => at_rest(e),
+    }
+}
+
 /// Whose content a sealed row is: the cohort its grants go to.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cohort {
@@ -680,12 +692,21 @@ where
         return Ok(None);
     }
     let row_hex = row.hex();
+    let stated = p
+        .payload
+        .as_ref()
+        .map(crate::federation::erasable::digests)
+        .unwrap_or_default();
     let mut out = Vec::new();
     for (digest, address, r) in dir.list_disclosure_seals().await? {
-        if r != row_hex
-            || tombstoned(dir, row, &digest).await?
-            || tombstoned(dir, row, &address).await?
-        {
+        // The seal names the row the words came under first; they are every
+        // row's they came under (v63.8.0).
+        let mine = r == row_hex
+            || (stated.contains(&digest)
+                && crate::ask::blobs::own_content(dir, row, &address)
+                    .await
+                    .map_err(plane)?);
+        if !mine || tombstoned(dir, row, &digest).await? || tombstoned(dir, row, &address).await? {
             continue;
         }
         let Some((alg, wrapped)) = sealed_slot(dir, &voice, &address, peer).await? else {
@@ -817,7 +838,8 @@ where
             erased.push(it.digest);
             continue;
         }
-        if !dir.has_blob(&address).await? {
+        let held = dir.has_blob(&address).await?;
+        if !held {
             match crate::federation::blob_admit::store_blob_local_planned(
                 dir,
                 &address,
@@ -839,8 +861,23 @@ where
                 Err(e) => return Err(e.into()),
             }
         }
-        // v63.5.0 (CC 3.1.3.3): as `disclosures::keep_set` records it.
-        dir.note_blob_received(&address, row).await?;
+        // v63.5.0 (CC 3.1.3.3): as `disclosures::keep_set` records it. v63.8.0:
+        // the copy the digest reads from, where that is another one, is this
+        // row's too.
+        if held {
+            crate::ask::blobs::note_received_again(dir, row, &address)
+                .await
+                .map_err(plane)?;
+        } else {
+            dir.note_blob_received(&address, row).await?;
+        }
+        if let Some(read_from) = dir.disclosure_seal_of(&it.digest).await? {
+            if read_from != address && dir.has_blob(&read_from).await? {
+                crate::ask::blobs::note_received_again(dir, row, &read_from)
+                    .await
+                    .map_err(plane)?;
+            }
+        }
         // The wrap opened with this node's own key and the bytes it opens
         // match the row's digest: no junk wrap does that, so the slot says it
         // was opened here ([`OPENED_HERE`]) and needs no grant row.

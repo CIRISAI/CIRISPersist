@@ -32,7 +32,7 @@ use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::k5::epoch::{mint_covers, Mint};
 use crate::present::k5::key_grant::{concludes, By, KeyGrant, Sealed};
-use crate::present::k5::seat::Seats;
+use crate::present::k5::seat::{room_removals, Obj, Seats};
 use crate::present::{Key, PRow};
 
 /// The device that would sign the grants: its key, and the voice it is seated
@@ -160,9 +160,10 @@ where
     let mut seen: BTreeSet<&(Key, u64)> = BTreeSet::new();
     let held: Vec<&(Key, u64)> = held.iter().filter(|m| seen.insert(m)).collect();
 
-    // Each minter's newest epoch, read as `mint_is_open` reads it: from every
-    // row it signed, concluded or not.
+    // Each minter's epochs, read as `mint_is_open` reads them: from every row it
+    // signed, concluded or not; and per epoch the keys that signed for it.
     let mut newest: BTreeMap<&Key, u64> = BTreeMap::new();
+    let mut made_by: BTreeMap<&Key, BTreeMap<u64, BTreeSet<Key>>> = BTreeMap::new();
     let minters = held.iter().map(|m| &m.0).chain([signer.voice]);
     for minter in minters.collect::<BTreeSet<_>>() {
         for id in dir
@@ -175,6 +176,8 @@ where
                     if c == community && m == *minter {
                         let n = newest.entry(minter).or_insert(e);
                         *n = (*n).max(e);
+                        let by = made_by.entry(minter).or_default().entry(e).or_default();
+                        by.extend(p.voices.iter().map(|v| v.key.clone()));
                     }
                 }
             }
@@ -211,13 +214,23 @@ where
         Err(e) if is_storage_failure(&e) => return Err(e),
         Err(_) => (None, None),
     };
-    let question = format!("grantable_all {community:?} {held:?} {newest:?} {signer:?}");
+    let question = format!("grantable_all {community:?} {held:?} {made_by:?} {signer:?}");
     if let Some(kept) = seats::kept_answer::<RoomGrants>(over, &question) {
         return Ok((*kept).clone());
     }
 
     let cr = seats::concluded_room(dir, &gid).await?;
     let wrap = cr.wrap_to();
+    // v63.8.0 — whether one of the minter's keys now has made a later mint. Rows
+    // of a key that was taken off make none: a removed device could name the next
+    // number, and its person's other devices would go on under the key it holds,
+    // waiting for a mint that never comes.
+    let later = |minter: &Key, epoch: u64| {
+        made_by.get(minter).is_some_and(|m| {
+            m.range(epoch.saturating_add(1)..)
+                .any(|(e, by)| *e > epoch && by.iter().any(|k| wrap.iter().any(|w| w.key == *k)))
+        })
+    };
     let me = wrap
         .iter()
         .find(|w| w.voice == *signer.voice && w.key == *signer.key);
@@ -235,7 +248,7 @@ where
             heads: cr.heads_with_members(),
         };
         for ((minter, epoch), rows) in held.iter().map(|m| (&m.0, m.1)).zip(&grants) {
-            let latest = newest.get(minter).is_none_or(|n| *n <= epoch);
+            let latest = !later(minter, epoch);
             let own = minter == signer.voice;
             let m = one_mint(
                 dir, &judge, minter, epoch, latest, own, rows, &wrap, signer, &cr,
@@ -251,7 +264,7 @@ where
             .filter(|(m, _)| m.0 == *signer.voice)
             .max_by_key(|(m, _)| m.1);
         if let Some(((minter, epoch), rows)) = current.map(|(m, r)| (*m, r)) {
-            if newest.get(minter).is_none_or(|n| n <= epoch) {
+            if !later(minter, *epoch) {
                 out.mint_next = is_spent(dir, &judge, minter, *epoch, rows, &wrap).await?;
             }
         }
@@ -453,7 +466,7 @@ impl Answers {
         set.read(|c, spec| {
             let removals = {
                 let seats = Seats::new(c, law, spec, None);
-                seats::room_removals_in(&seats, c, law, spec, room)
+                room_removals(&seats, &Obj::Row(room))
             };
             let past = |a: &RowId, b: &RowId| -> Result<bool, RowId> {
                 let x = c.g.idx(a).ok_or(*a)?;
@@ -567,17 +580,20 @@ impl Judge<'_> {
         }
     }
 
-    /// [`went_outside`] over `grants`, the held rows of the mint.
+    /// [`went_outside`] over `grants`, the held rows of the mint. A row that
+    /// still waits says nothing yet: the key it names may be on a list whose
+    /// change has not arrived. Where the grants could not be read together each
+    /// mint is asked by itself ([`mint_is_open`]), and this answers nothing.
     fn went_outside(&self, minter: &Key, grants: &[PRow], wrap: &[WrapTo]) -> bool {
-        let concludes = |g: &PRow| {
+        let counts = |g: &PRow| {
             let answer = self.all.as_ref().and_then(|a| a.grants.get(&g.id));
-            matches!(answer, Some(KeyGrant::Concludes(_)))
+            match answer {
+                Some(KeyGrant::Concludes(_)) => true,
+                Some(KeyGrant::Waits(_)) | None => false,
+                Some(_) => wrapped_by(g, minter),
+            }
         };
-        let given = grants.iter();
-        went_outside(
-            given.filter(|g| concludes(g) || wrapped_by(g, minter)),
-            wrap,
-        )
+        went_outside(grants.iter().filter(|g| counts(g)), wrap)
     }
 
     /// Whether the minter's NEWEST mint is open: it covers every removal, and
