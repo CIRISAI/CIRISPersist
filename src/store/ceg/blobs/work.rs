@@ -27,6 +27,13 @@ fn settle(store: &CegStore, batch: &mut Batch) -> Result<()> {
     Ok(())
 }
 
+/// Is there a piece without a row that has a note? A delete was cut after its facts. That can be found in a running process
+/// too: a panic does not close the one lock, and no open comes to finish the work.
+pub(super) fn is_going(store: &CegStore, sha: &Sha) -> Result<bool> {
+    let noted = is_there(store, spaces::BLOB_GOING, sha)? && store.has_piece(sha)?;
+    Ok(noted && !is_held(store, sha)?)
+}
+
 /// Is this blob held?
 pub(in crate::store::ceg) fn is_held(store: &CegStore, sha: &Sha) -> Result<bool> {
     is_there(store, spaces::BLOB, sha)
@@ -151,6 +158,8 @@ impl<'a> Write<'a> {
             .filter_map(|(sha, bytes)| Some((sha, bytes.as_ref()?)))
             .try_for_each(|(sha, bytes)| {
                 store.put_piece(sha, bytes.len() as u64, &mut &bytes[..])?;
+                #[cfg(test)]
+                cut::here(cut::Behind::Piece, sha);
                 Ok(())
             });
         match put.and_then(|()| self.batch.write(store)) {
@@ -168,20 +177,12 @@ impl<'a> Write<'a> {
     }
 }
 
-/// What a delete found.
-pub(super) struct Deleted {
-    /// The blob was held.
-    pub held: bool,
-    /// There were bytes of it.
-    pub bytes: bool,
-}
-
-/// Delete a blob, and the children of a root that no other held root has.
+/// Delete a blob, and the children of a root that no other held root has. Was it held, or a delete of it not finished?
 ///
 /// **When this returns its bytes are in no file**, also where no row was there and only a piece, or a file that the store
 /// has no record of. Links, places, grants and seals stay, as in SQLite (`delete_blob_guarded`).
-pub(super) fn delete(store: &CegStore, _alone: &Lock, sha: &Sha) -> Result<Deleted> {
-    let held = is_held(store, sha)?;
+pub(super) fn delete(store: &CegStore, _alone: &Lock, sha: &Sha) -> Result<bool> {
+    let held = is_held(store, sha)? || is_going(store, sha)?;
     let mut going = BTreeSet::from([*sha]);
     for k in under(store, spaces::ROOT_CHILD, sha)? {
         let Some(child) = store.fact(spaces::ROOT_CHILD, &k)? else {
@@ -217,12 +218,12 @@ pub(super) fn delete(store: &CegStore, _alone: &Lock, sha: &Sha) -> Result<Delet
         batch.delete(spaces::BLOB_ROOM, room);
     }
     batch.write(store)?;
-    let mut bytes = false;
+    #[cfg(test)]
+    cut::here(cut::Behind::Facts, sha);
     for one in &going {
-        let there = store.remove_piece(one)?;
-        bytes |= there && one == sha;
+        store.remove_piece(one)?;
     }
-    Ok(Deleted { held, bytes })
+    Ok(held)
 }
 
 /// What an open does about bytes before anybody has the store: it removes the pieces that have a note
@@ -310,4 +311,36 @@ fn loose(store: &CegStore) -> Result<Vec<Sha>> {
     }
     loose.dedup();
     Ok(loose)
+}
+
+/// Where a test lets a call panic: behind this step of this blob, once.
+#[cfg(test)]
+pub(super) mod cut {
+    use super::Sha;
+    use std::sync::{Mutex, PoisonError};
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Behind {
+        /// A write has put this piece.
+        Piece,
+        /// A delete has taken the facts away.
+        Facts,
+    }
+
+    static AT: Mutex<Vec<(Behind, Sha)>> = Mutex::new(vec![]);
+
+    pub fn at(behind: Behind, sha: Sha) {
+        let mut at = AT.lock().unwrap_or_else(PoisonError::into_inner);
+        at.push((behind, sha));
+    }
+
+    pub fn here(behind: Behind, sha: &Sha) {
+        let mut at = AT.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = at.iter().position(|a| *a == (behind, *sha));
+        if let Some(n) = found {
+            at.swap_remove(n);
+            drop(at);
+            panic!("a cut for a test");
+        }
+    }
 }
