@@ -82,15 +82,19 @@ fn row(n: u64, shape: &Shape, signers: &[Signer], size: usize, name: impl Fn(u64
     let names: Vec<Value> = shape.names.iter().map(|n| row_ref(&name(*n))).collect();
     let refs = Value::Map(vec![(text("prev"), Value::Array(names))]);
     let make = |pad: String| {
-        let payload = Value::Map(vec![
+        let mut payload = vec![
             (text("asserted_at"), Value::Uint(BEGUN + n % 10_000_000_000)),
             (text("author"), text(&s.iss)),
             (text("cohort_scope"), text("community")),
             (text("community_id"), text(format!("measure-room-{}", shape.room))),
             (text("n"), Value::Uint(n)),
             (text("pad"), Value::Bytes(pad.into_bytes())),
-            (text("refs"), refs.clone()),
-        ]);
+        ];
+        // the first row names none
+        if !shape.names.is_empty() {
+            payload.push((text("refs"), refs.clone()));
+        }
+        let payload = Value::Map(payload);
         draft_row(&s.kid, &s.iss, &sub, "scores", &family, &payload).unwrap()
     };
     // a composite signature: 64 bytes and 3,309
