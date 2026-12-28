@@ -5,9 +5,9 @@ mod tool_common;
 use ceg_store::{
     files::SystemFiles,
     index::RedbIndex,
-    log::{self, Change},
+    log::{self, Change, Log},
     store::{Settings, Store},
-    types::{Id, Put, Space},
+    types::{Id, Position, Put, Space},
     Error,
 };
 use std::{io::Read, path::Path, process::Stdio};
@@ -448,6 +448,56 @@ fn lost_files() {
     let export = folder.run("export", &[]);
     assert_eq!((export.code, read_export(&export.out).unwrap().unreadable), (1, 1));
     assert!(folder.run("list", &[]).out.contains("log-00000002    missing"));
+}
+
+/// The process is killed after each step of a tidying, before the log says that it is done.
+#[test]
+fn an_unfinished_tidying() {
+    let sound = closed();
+    let export = sound.run("export", &[]).out;
+    let (old, new) = ("log-00000003", "log-00000003-b");
+    let after = |steps: usize| {
+        let folder = Folder::of(&sound.files());
+        let files = std::sync::Arc::new(SystemFiles::new(&folder.0).unwrap());
+        let mut log = Log::open(files, log::Settings::default(), <(Position, Position)>::default()).unwrap().0;
+        let covers = log.covers().0;
+        let mut tidying = log.begin_tidy(3, covers).unwrap();
+        let more = (0..steps).fold(true, |_, _| tidying.step().unwrap());
+        (Folder::of(&folder.files()), more)
+    };
+    let (mut steps, mut begun, mut more) = (0, 0, true);
+    while more {
+        let folder;
+        (folder, more) = after(steps);
+        let is_there = folder.0.join(new).exists();
+        begun += usize::from(is_there);
+        for command in ["list", "check"] {
+            let said = folder.run(command, &[]);
+            assert_eq!(said.code, 0, "{steps} steps: {said:?}");
+            let told = said.out.contains(&format!("  remove {new}: a tidying was interrupted"));
+            assert_eq!(told, is_there, "{steps} steps: {said:?}");
+        }
+        let list = folder.run("list", &[]).out;
+        assert!(list.contains(&format!("  {old}  ")) && !list.contains(&format!("  {new}  ")), "{list}");
+        assert_eq!(folder.run("export", &[]).out, export, "{steps} steps");
+        steps += 1;
+    }
+    assert!(begun > 2, "{begun} of {steps} steps have the new file");
+
+    // the new file is finished, and the note that it does not count yet is damaged
+    let mut files = after(steps - 1).0.files();
+    files.get_mut("tidying").unwrap()[9] ^= 1;
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(check.code == 0 && check.out.contains("tidying has not two sound copies"), "{check:?}");
+    files.get_mut("tidying").unwrap()[512 + 9] ^= 1;
+    let check = Folder::of(&files).run("check", &[]);
+    let told = format!("DAMAGED {new}: {old} is there too");
+    assert!(check.code == 1 && check.out.contains(&told), "{check:?}");
+    // the same damage when nothing is left of the old file is harmless
+    let mut files = sound.files();
+    files.get_mut("tidying").unwrap().fill(0);
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(check.code == 0 && check.out.contains("tidying has not two sound copies"), "{check:?}");
 }
 
 #[test]

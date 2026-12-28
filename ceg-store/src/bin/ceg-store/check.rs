@@ -12,7 +12,7 @@
 use super::{
     list::all,
     look::Change,
-    raw::{first_copies, AsIt, Body, Header, Item, Kind, Record, Segment, What, HEADER},
+    raw::{copies, AsIt, Body, Header, Item, Kind, Record, Segment, What, HEADER, OWN_FIRST, TIDYING},
     say::{hex, Stop},
     view::{guarded, Found, NoRule, View},
 };
@@ -84,6 +84,7 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
         records(view, kind, &mut faults, out)?;
     }
     own_first(view, &mut faults, out)?;
+    tidying(view, &mut faults, out)?;
     if let Some(e) = &view.trouble {
         let e = match e {
             Error::Damaged { file, at } => Error::Damaged { file: file.clone(), at: *at },
@@ -151,10 +152,10 @@ fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) ->
         // the log's own reader tells of one that is missing: of the own facts the first ones may have gone
         let Some((segment, salt)) = segment else { return Ok(()) };
         n.segments += 1;
-        let copies = segment.headers.iter().filter(|h: &&Option<Header>| h.is_some()).count();
+        let sound = segment.headers.iter().filter(|h: &&Option<Header>| h.is_some()).count();
         // a power cut may tear a header that was just begun, and only then are there no records behind it
-        if copies < 2 && segment.bytes.len() > HEADER as usize {
-            let what = if copies == 1 { "one of the two copies of its header" } else { "both copies of its header" };
+        if sound < 2 && segment.bytes.len() > HEADER as usize {
+            let what = if sound == 1 { "one of the two copies of its header" } else { "both copies of its header" };
             faults.add(&segment.name, Some((0, HEADER.into())), what);
         }
         let mut since = Some(0);
@@ -233,11 +234,31 @@ fn body(r: &Record) -> Option<String> {
 
 /// The file that says which segment of own facts is the first.
 fn own_first(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
-    match first_copies(&view.look).map_err(Error::Io)? {
+    match copies(&view.look, OWN_FIRST).map_err(Error::Io)? {
         // one is written after the other, so a cut leaves one of them, and the file as short as the first
         Some((0, len)) if len > 512 => faults.add("own-first", Some((0, len as u64)), "both of its copies"),
         Some((0 | 1, _)) => writeln!(out, "note: own-first has not two sound copies, as a power cut may leave it")?,
         _ => {}
+    }
+    Ok(())
+}
+
+/// The note that says which segment was tidied last, and under which name. It stays when that is done.
+///
+/// A log that cannot read it does without, and that is harmless as long as each segment has one file. If a new
+/// file was begun and the log had not said that it is done, nothing removes either of the two. Which one counts
+/// goes by their headers: a new one that was finished is taken, and no index is told what moved. The one that does
+/// not count keeps its text whatever is erased from now on.
+fn tidying(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
+    // also after a power cut while it was first written, or written anew
+    if matches!(copies(&view.look, TIDYING).map_err(Error::Io)?, Some((0 | 1, _))) {
+        writeln!(out, "note: tidying has not two sound copies, as a power cut may leave it")?;
+    }
+    for n in 1..=view.log.segments() {
+        if Segment::has_two(&view.look, n)? {
+            let [a, b] = [0, 1].map(|i| Segment::names(Kind::Statements, n)[i].clone());
+            faults.add(&b, None, format!("{a} is there too, and no note says which of them counts"));
+        }
     }
     Ok(())
 }

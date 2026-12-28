@@ -1,8 +1,7 @@
 //! The log's files as they lie, read by the format that is written down in the library's `src/log/mod.rs`.
 //!
-//! The log itself says where a statement is and gives its bytes. It does not say what a record's head is, it
-//! leaves out a damaged statement also where its head still says which one it was, and it does not say when the
-//! record of an erasure is damaged. So the tool reads the records once more by itself. It only reads: what to do
+//! The log itself says where a statement is and gives its bytes. It does not say what a record's head is, nor
+//! when the record of an erasure, one of the two copies of a header, or a mark over a whole body is damaged. So the tool reads the records once more by itself. It only reads: what to do
 //! about a record that is not sound is the log's to say.
 use super::look::{Look, LookFile};
 use ceg_store::{
@@ -47,7 +46,7 @@ pub enum What {
     Put { space: Space },
     Delete,
     Erase { row: Id },
-    Tidying,
+    Tidied,
     End { start: u32, records: u32 },
 }
 
@@ -143,6 +142,20 @@ impl Segment {
             Kind::Statements => vec![format!("log-{number:08}"), format!("log-{number:08}-b")],
             Kind::Own => vec![format!("own-{number:08}")],
         }
+    }
+
+    /// Whether a segment has two files also after the next open, which removes the one that does not count.
+    pub fn has_two(look: &Look, number: u32) -> Result<bool> {
+        for name in Self::names(Kind::Statements, number) {
+            let Some(file) = look.open(&name, false)? else { return Ok(false) };
+            let mut b = vec![0; HEADER as usize];
+            file.read_at(&mut b, 0)?;
+            let header = |at| Header::read(b.get(at..)?, Kind::Statements, number);
+            if file.size()? <= HEADER.into() && header(0).or(header(COPY)).is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The file of a segment that counts, as the log found it: `look` knows which of two it would remove.
@@ -251,21 +264,25 @@ impl Segment {
             2 => What::Put { space: f.u16()? },
             3 => What::Delete,
             4 => What::Erase { row: f.array()? },
-            5 | 6 => What::Tidying,
+            6 => What::Tidied,
             7 => What::End { start: f.u32()?, records: f.u32()? },
             _ => return None,
         })
     }
 }
 
-/// How many of the two copies in `own-first` are sound, and how long the file is; `None`: it is not there.
-pub fn first_copies(look: &Look) -> io::Result<Option<(usize, usize)>> {
-    let Some(file) = look.on_disk("own-first")? else { return Ok(None) };
+/// The two small files that are written twice, in two sectors, and what they begin with.
+pub const OWN_FIRST: (&str, &[u8; 8]) = ("own-first", b"cegfirst");
+pub const TIDYING: (&str, &[u8; 8]) = ("tidying", b"cegtidy1");
+
+/// How many of the two copies in such a file are sound, and how long it is; `None`: it is not there.
+pub fn copies(look: &Look, (name, magic): (&str, &[u8; 8])) -> io::Result<Option<(usize, usize)>> {
+    let Some(file) = look.on_disk(name)? else { return Ok(None) };
     let mut b = vec![];
     file.take(COPY as u64 + 20).read_to_end(&mut b)?;
     let sound = |at: usize| {
         let b = b.get(at..at + 20)?;
-        (b[..8] == *b"cegfirst" && b[16..] == crc(&[&b[..16]]).to_le_bytes()).then_some(())
+        (b[..8] == *magic && b[16..] == crc(&[&b[..16]]).to_le_bytes()).then_some(())
     };
     Ok(Some(([0, COPY].into_iter().filter_map(sound).count(), b.len())))
 }

@@ -310,6 +310,9 @@ impl View {
         for (name, change) in &self.changes {
             match change {
                 Change::Made => writeln!(out, "  make {name}")?,
+                Change::Removed if name.starts_with("log-") => {
+                    writeln!(out, "  remove {name}: a tidying was interrupted, and the segment's other file counts")?;
+                }
                 Change::Removed => writeln!(out, "  remove {name}")?,
                 Change::Cut { to, from } => {
                     let n = from - to;
