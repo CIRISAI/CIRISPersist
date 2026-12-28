@@ -331,6 +331,8 @@ fn an_old_file_comes_back() {
                 let files = Mem::from(image(&s.record, s.record.len(), 0));
                 let ((mut log, mut m), _) = open(&files, SETTINGS, s.after.clone()).unwrap();
                 m.add(&log.erase(&[2; 32], &m.voices(&[2; 32]), &TestRule).unwrap());
+                let four = m.rows.values().find(|e| e.statement == [4; 32]).unwrap().clone();
+                m.add(&log.erase_voice(&four.row, four.number, four.at, &TestRule).unwrap());
                 drop(log);
                 let mut back = files.image();
                 back.insert(OLD.into(), old.clone());
@@ -350,10 +352,10 @@ fn an_old_file_comes_back() {
                     let e = m.rows.values().find(|e| e.statement == [i; 32]).unwrap();
                     let bytes =
                         log.statement(e.at, &e.statement).unwrap_or_else(|e| panic!("{what}: row {i}: {e}")).bytes;
-                    assert_eq!(bytes, (i != 0 && i != 2).then(|| plain(i)), "{what}: row {i}");
+                    assert_eq!(bytes, (![0, 2, 4].contains(&i)).then(|| plain(i)), "{what}: row {i}");
                 }
                 m.add(&log.erase(&[1; 32], &m.voices(&[1; 32]), &TestRule).unwrap());
-                for i in [1, 2] {
+                for i in [1, 2, 4] {
                     let tag = &plain(i)[11..31];
                     let left = files.image().into_iter().find(|(_, f)| f.windows(20).any(|w| w == tag));
                     assert_eq!(left.map(|f| f.0), None, "{what}: text of row {i} is left");
@@ -414,6 +416,8 @@ fn the_new_file_is_lost_and_the_old_one_back() {
     let files = Mem::from(image(&s.record, s.record.len(), 0));
     let ((mut log, mut m), _) = open(&files, SETTINGS, s.after.clone()).unwrap();
     m.add(&log.erase(&[2; 32], &m.voices(&[2; 32]), &TestRule).unwrap());
+    let four = m.rows.values().find(|e| e.statement == [4; 32]).unwrap().clone();
+    m.add(&log.erase_voice(&four.row, four.number, four.at, &TestRule).unwrap());
     drop(log);
     let mut back = files.image();
     back.insert(OLD.into(), image(&s.record, s.ready, 0)[OLD].clone());
@@ -423,7 +427,11 @@ fn the_new_file_is_lost_and_the_old_one_back() {
     assert!(!damage.is_empty(), "nothing is told");
     for i in 0..15u8 {
         let e = m.rows.values().find(|e| e.statement == [i; 32]).unwrap();
-        assert_eq!(log.statement(e.at, &e.statement).unwrap().bytes, (i != 0 && i != 2).then(|| plain(i)), "row {i}");
+        assert_eq!(
+            log.statement(e.at, &e.statement).unwrap().bytes,
+            (![0, 2, 4].contains(&i)).then(|| plain(i)),
+            "row {i}"
+        );
     }
 }
 
