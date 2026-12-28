@@ -67,6 +67,7 @@ M=[
 ('F2 a change of many is two commits',[(RD,"        let changed = w.log.change(changes, &|space, key| self.at(space, key));","        let changes = if changes.len() > 1000 { let (a, b) = changes.split_at(1000); let c = w.log.change(a, &|space, key| self.at(space, key))?; self.tell(&mut w, &c)?; b } else { changes };\n        let changed = w.log.change(changes, &|space, key| self.at(space, key));")],[('proof_rest',{},'thousands')]),
 ('U1 unrecorded files are not told of at a later open',[(ST,"        if opening.facts_lost {\n            opening.unrecorded = store.unrecorded();","        if opening.facts_lost && !opening.damage.is_empty() && opening.index_made_again {\n            opening.unrecorded = store.unrecorded();")],[('proof_hurt',{},'after_a_small')]),
 ('N1 a loss is not written down before the log mends what tells it',[(ST,"            lost::say(&**files, lost::what_to_say(d))?;","            let _ = (files, d);")],[('proof_hurt',{},'a_cut_in_the_open')]),
+('Z1 the search of an erasure does not see zeros',[(T,"                Item::Garbage { zero: true, .. } => gone = true,","                Item::Garbage { zero: true, .. } => {}")],[('proof_hurt',{},'an_erasure_that')]),
 ('U2 a newer number is damage',[(C,"let newer = magic.starts_with(b\"cegstor\") && magic > &HEADER_MAGIC[..];","let newer = magic.is_empty() && magic > &HEADER_MAGIC[..];")],[('proof_hurt',{},'newer_program')]),
 ('built for speed',[('Cargo.toml','opt-level = "z"','opt-level = 3')],[('proof_size',{},'-- --ignored')]),
 ]
