@@ -1,6 +1,10 @@
 //! The index in redb: one file, `index`, that can be deleted at any time.
 //!
-//! Every key is a byte string that sorts as it should: numbers are big-endian. Every commit of the log is one
+//! Every key and every value is a byte string, for each type of table costs some 20 KB of code: there are two,
+//! lists of keys alone, and maps. A number in a key is one byte that says how many follow, then those, the
+//! highest first and none for a leading zero: it sorts as numbers do, and takes 4 bytes up to 16,777,215.
+//!
+//! Every commit of the log is one
 //! transaction of redb that redb does not sync; `flush` is one that it does. A synced one is in two phases and
 //! keeps redb's list of free pages, so an open after a power cut reads as little as any other.
 use super::{blocks::Blocks, rising, Commit, Fact, Index, Walk};
@@ -13,7 +17,6 @@ use redb::{Builder, Database, Durability, ReadTransaction, ReadableDatabase, Rea
 use std::{
     cmp::Reverse,
     collections::BinaryHeap,
-    ops::RangeInclusive,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -21,27 +24,29 @@ use std::{
 const FILE: &str = "index";
 /// redb's cache, in bytes.
 const CACHE: usize = 8 << 20;
-/// A file of another format is thrown away.
-const FORMAT: u64 = 1;
+type List = TableDefinition<'static, &'static [u8], ()>;
+type Map = TableDefinition<'static, &'static [u8], &'static [u8]>;
 
-/// An id or a missing row's id, then a number.
-type IdNumber = [u8; 40];
-type Table<K, V> = TableDefinition<'static, K, V>;
-
-const ROWS: Table<u64, &[u8]> = TableDefinition::new("rows");
-const VOICES: Table<&IdNumber, ()> = TableDefinition::new("voices");
-const STATEMENTS: Table<&Id, u64> = TableDefinition::new("statements");
-const NAMED: Table<&IdNumber, ()> = TableDefinition::new("named");
-const KEYS: Table<&[u8; 24], ()> = TableDefinition::new("keys");
+/// Number → what `row_bytes` makes of it.
+const ROWS: Map = TableDefinition::new("rows");
+/// Row id, number.
+const VOICES: List = TableDefinition::new("voices");
+/// Statement id → number.
+const STATEMENTS: Map = TableDefinition::new("statements");
+/// Named row id, number.
+const NAMED: List = TableDefinition::new("named");
+/// Key, number.
+const KEYS: List = TableDefinition::new("keys");
 /// Room, family, number: beside the other keys, since the store does not know which of them is a room.
-const ROOMS: Table<&[u8; 26], ()> = TableDefinition::new("rooms");
-const WAITING: Table<&IdNumber, ()> = TableDefinition::new("waiting");
+const ROOMS: List = TableDefinition::new("rooms");
+/// Missing row id, number.
+const WAITING: List = TableDefinition::new("waiting");
 /// Number → the rules' version, then the proof.
-const PROOFS: Table<u64, &[u8]> = TableDefinition::new("proofs");
-/// Space, then key.
-const FACTS: Table<&[u8], &[u8; 12]> = TableDefinition::new("facts");
-/// One value, at 0: see `Meta`. The tables share few types of keys and values: each type costs some 20 KB of code.
-const META: Table<u64, &[u8]> = TableDefinition::new("meta");
+const PROOFS: Map = TableDefinition::new("proofs");
+/// Space, key → place.
+const FACTS: Map = TableDefinition::new("facts");
+/// One value, under no key: see `Meta`.
+const META: Map = TableDefinition::new("meta");
 
 /// Bytes side by side.
 fn join<const N: usize>(parts: &[&[u8]]) -> [u8; N] {
@@ -52,22 +57,25 @@ fn join<const N: usize>(parts: &[&[u8]]) -> [u8; N] {
     all
 }
 
-/// The big-endian number at the end of a key, or in a field.
+/// A big-endian number.
 fn be(b: &[u8]) -> u64 {
     b.iter().fold(0, |n, x| n << 8 | u64::from(*x))
 }
 
-fn numbered<const N: usize>(prefix: &[u8], number: Number) -> [u8; N] {
-    join(&[prefix, &number.to_be_bytes()])
+/// A prefix, then a number as keys have it.
+fn numbered(prefix: &[u8], number: Number) -> Vec<u8> {
+    let zeros = number.leading_zeros() as usize / 8;
+    [prefix, &[8 - zeros as u8], &number.to_be_bytes()[zeros..]].concat()
 }
 
-/// Every number under a prefix.
-fn all<const N: usize>(prefix: &[u8]) -> [[u8; N]; 2] {
-    [numbered(prefix, 0), numbered(prefix, Number::MAX)]
+/// The number behind a prefix of this length.
+fn number_at(key: &[u8], prefix: usize) -> Number {
+    be(key.get(prefix + 1..).unwrap_or_default())
 }
 
-fn span<const N: usize>(ends: &[[u8; N]; 2]) -> RangeInclusive<&[u8; N]> {
-    &ends[0]..=&ends[1]
+/// Behind every number under a prefix. The prefix itself is before them.
+fn behind(prefix: &[u8]) -> Vec<u8> {
+    [prefix, &[0xFF]].concat()
 }
 
 fn at_bytes(at: At) -> [u8; 12] {
@@ -107,24 +115,14 @@ struct Meta {
 }
 
 impl Meta {
-    fn bytes(&self) -> [u8; 40] {
+    fn bytes(&self) -> [u8; 32] {
         let p = |p: Position| (u64::from(p.segment) << 32 | u64::from(p.offset)).to_be_bytes();
-        join(&[
-            &FORMAT.to_be_bytes(),
-            &p(self.covers),
-            &p(self.covers_facts),
-            &self.rule_version.to_be_bytes(),
-            &self.last.to_be_bytes(),
-        ])
+        join(&[&p(self.covers), &p(self.covers_facts), &self.rule_version.to_be_bytes(), &self.last.to_be_bytes()])
     }
-    fn from(b: &[u8; 40]) -> Option<Self> {
+    fn from(b: &[u8]) -> Self {
+        let b: [u8; 32] = join(&[b]);
         let p = |b: &[u8]| Position { segment: be(&b[..4]) as u32, offset: be(&b[4..]) as u32 };
-        (be(&b[..8]) == FORMAT).then(|| Meta {
-            covers: p(&b[8..16]),
-            covers_facts: p(&b[16..24]),
-            rule_version: be(&b[24..32]),
-            last: be(&b[32..]),
-        })
+        Meta { covers: p(&b[..8]), covers_facts: p(&b[8..16]), rule_version: be(&b[16..24]), last: be(&b[24..]) }
     }
 }
 
@@ -213,7 +211,7 @@ impl<F: Files> RedbIndex<F> {
         let Some(file) = files.open(FILE, false)? else { return Ok(None) };
         let read = || -> Done<_> {
             let db = Self::database(file, cache)?;
-            let meta = db.begin_read()?.open_table(META)?.get(0)?.and_then(|b| Meta::from(&join(&[b.value()])));
+            let meta = db.begin_read()?.open_table(META)?.get(&[][..])?.map(|b| Meta::from(b.value()));
             Ok(meta.map(|meta| (db, meta)))
         };
         read().map_err(|e| e.0)
@@ -237,7 +235,7 @@ impl<F: Files> RedbIndex<F> {
             t.open_table(WAITING)?;
             t.open_table(PROOFS)?;
             t.open_table(FACTS)?;
-            t.open_table(META)?.insert(0, &meta.bytes()[..])?;
+            t.open_table(META)?.insert(&[][..], &meta.bytes()[..])?;
             t.commit()?;
             Ok(db)
         };
@@ -261,19 +259,12 @@ impl<F: Files> RedbIndex<F> {
     }
 
     /// The rows whose numbers end the keys of a table, under one prefix.
-    fn listed<const N: usize>(
-        &self,
-        table: Table<&'static [u8; N], ()>,
-        prefix: &[u8],
-        newest_first: bool,
-        f: &mut dyn FnMut(Held) -> Walk,
-    ) -> Result<()> {
+    fn listed(&self, table: List, prefix: &[u8], newest_first: bool, f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
         self.read(|t| {
             let (rows, table) = (t.open_table(ROWS)?, t.open_table(table)?);
-            let ends = all(prefix);
-            let mut keys = table.range::<&[u8; N]>(span(&ends))?;
+            let mut keys = table.range(prefix..&behind(prefix)[..])?;
             while let Some(key) = if newest_first { keys.next_back() } else { keys.next() } {
-                if f(held(&rows, last_number(key?.0.value()))?) == Walk::Stop {
+                if f(held(&rows, number_at(key?.0.value(), prefix.len()))?) == Walk::Stop {
                     break;
                 }
             }
@@ -282,16 +273,12 @@ impl<F: Files> RedbIndex<F> {
     }
 }
 
-fn last_number(key: &[u8]) -> Number {
-    be(&key[key.len() - 8..])
-}
-
-fn held(rows: &impl ReadableTable<u64, &'static [u8]>, number: Number) -> Done<Held> {
+fn held(rows: &impl ReadableTable<&'static [u8], &'static [u8]>, number: Number) -> Done<Held> {
     find(rows, number)?.ok_or(Fault(damaged()))
 }
 
-fn find(rows: &impl ReadableTable<u64, &'static [u8]>, number: Number) -> Done<Option<Held>> {
-    Ok(rows.get(number)?.map(|b| row_from(number, b.value())))
+fn find(rows: &impl ReadableTable<&'static [u8], &'static [u8]>, number: Number) -> Done<Option<Held>> {
+    Ok(rows.get(&numbered(&[], number)[..])?.map(|b| row_from(number, b.value())))
 }
 
 /// Apply a commit in one transaction. What the index then says of itself.
@@ -311,35 +298,35 @@ fn apply(db: &Database, commit: &Commit, mut meta: Meta) -> Done<Meta> {
                 let Entry { number, statement, row, first_held, at, .. } = *e;
                 meta.last = number;
                 let held = Held { number, statement, row, first_held, at, erased: false };
-                rows.insert(number, &row_bytes(&held)[..])?;
-                voices.insert(&numbered(&e.row, number), ())?;
-                if statements.get(&e.statement)?.is_none() {
-                    statements.insert(&e.statement, number)?;
+                rows.insert(&numbered(&[], number)[..], &row_bytes(&held)[..])?;
+                voices.insert(&numbered(&e.row, number)[..], ())?;
+                if statements.get(&e.statement[..])?.is_none() {
+                    statements.insert(&e.statement[..], &numbered(&[], number)[..])?;
                 }
                 // nobody waits for this row any more
-                waiting.retain_in::<&IdNumber, _>(span(&all(&e.row)), |_, ()| false)?;
+                waiting.retain_in(&e.row[..]..&behind(&e.row)[..], |_, ()| false)?;
                 for name in &e.reading.names {
-                    named.insert(&numbered(name, number), ())?;
-                    if voices.range::<&IdNumber>(span(&all(name)))?.next().transpose()?.is_none() {
-                        waiting.insert(&numbered(name, number), ())?;
+                    named.insert(&numbered(name, number)[..], ())?;
+                    if voices.range(&name[..]..&behind(name)[..])?.next().transpose()?.is_none() {
+                        waiting.insert(&numbered(name, number)[..], ())?;
                     }
                 }
                 for key in &e.reading.keys {
-                    keys.insert(&numbered(key, number), ())?;
+                    keys.insert(&numbered(key, number)[..], ())?;
                 }
                 if let Some((room, family)) = &e.reading.room {
-                    rooms.insert(&join(&[room, &family.to_be_bytes(), &number.to_be_bytes()]), ())?;
+                    rooms.insert(&numbered(&room_family(room, *family), number)[..], ())?;
                 }
             }
         }
         if !commit.erased.is_empty() {
             let mut proofs = t.open_table(PROOFS)?;
             for row in &commit.erased {
-                for key in voices.range::<&IdNumber>(span(&all(row)))? {
-                    let mut held = held(&rows, last_number(key?.0.value()))?;
+                for key in voices.range(&row[..]..&behind(row)[..])? {
+                    let mut held = held(&rows, number_at(key?.0.value(), row.len()))?;
                     held.erased = true;
-                    rows.insert(held.number, &row_bytes(&held)[..])?;
-                    proofs.remove(held.number)?;
+                    rows.insert(&numbered(&[], held.number)[..], &row_bytes(&held)[..])?;
+                    proofs.remove(&numbered(&[], held.number)[..])?;
                 }
             }
         }
@@ -347,7 +334,7 @@ fn apply(db: &Database, commit: &Commit, mut meta: Meta) -> Done<Meta> {
             let mut facts = t.open_table(FACTS)?;
             for fact in &commit.facts {
                 match fact {
-                    Fact::Put(space, key, at) => _ = facts.insert(&fact_key(*space, key)[..], &at_bytes(*at))?,
+                    Fact::Put(space, key, at) => _ = facts.insert(&fact_key(*space, key)[..], &at_bytes(*at)[..])?,
                     Fact::Deleted(space, key) => _ = facts.remove(&fact_key(*space, key)[..])?,
                 }
             }
@@ -356,14 +343,21 @@ fn apply(db: &Database, commit: &Commit, mut meta: Meta) -> Done<Meta> {
             // one it does not have is passed over
             let Some(held) = find(&rows, *number)? else { continue };
             if held.at != *at {
-                rows.insert(*number, &row_bytes(&Held { at: *at, ..held })[..])?;
+                rows.insert(&numbered(&[], *number)[..], &row_bytes(&Held { at: *at, ..held })[..])?;
             }
         }
         (meta.covers, meta.covers_facts) = (commit.covers, commit.covers_facts);
-        t.open_table(META)?.insert(0, &meta.bytes()[..])?;
+        t.open_table(META)?.insert(&[][..], &meta.bytes()[..])?;
     }
     t.commit()?;
     Ok(meta)
+}
+
+/// The length of what is before the number in `ROOMS`.
+const ROOM_FAMILY: usize = 18;
+
+fn room_family(room: &Key, family: u16) -> [u8; ROOM_FAMILY] {
+    join(&[room, &family.to_be_bytes()])
 }
 
 fn fact_key(space: Space, key: &[u8]) -> Vec<u8> {
@@ -411,9 +405,9 @@ impl<F: Files> Index for RedbIndex<F> {
     fn feed(&self, after: Number, f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
         let Some(from) = after.checked_add(1) else { return Ok(()) };
         self.read(|t| {
-            for row in t.open_table(ROWS)?.range(from..)? {
+            for row in t.open_table(ROWS)?.range(&numbered(&[], from)[..]..)? {
                 let (number, row) = row?;
-                if f(row_from(number.value(), row.value())) == Walk::Stop {
+                if f(row_from(number_at(number.value(), 0), row.value())) == Walk::Stop {
                     break;
                 }
             }
@@ -428,8 +422,8 @@ impl<F: Files> Index for RedbIndex<F> {
     fn rows_from(&self, from: &Id, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()> {
         self.read(|t| {
             let mut before = None;
-            for key in t.open_table(VOICES)?.range::<&IdNumber>(&numbered::<40>(from, 0)..)? {
-                let row: Id = join(&[&key?.0.value()[..32]]);
+            for key in t.open_table(VOICES)?.range(&from[..]..)? {
+                let row: Id = join(&[key?.0.value()]);
                 if before == Some(row) {
                     continue;
                 }
@@ -444,7 +438,7 @@ impl<F: Files> Index for RedbIndex<F> {
 
     fn statement(&self, statement: &Id) -> Result<Option<Held>> {
         self.read(|t| {
-            let number = t.open_table(STATEMENTS)?.get(statement)?.map(|n| n.value());
+            let number = t.open_table(STATEMENTS)?.get(&statement[..])?.map(|n| number_at(n.value(), 0));
             number.map(|n| held(&t.open_table(ROWS)?, n)).transpose()
         })
     }
@@ -464,9 +458,10 @@ impl<F: Files> Index for RedbIndex<F> {
             let mut walks = Vec::with_capacity(families.len());
             let mut next = BinaryHeap::with_capacity(families.len());
             for family in families {
-                let mut walk = rooms.range::<&[u8; 26]>(span(&all(&join::<18>(&[room, &family.to_be_bytes()]))))?;
+                let prefix = room_family(room, *family);
+                let mut walk = rooms.range(&prefix[..]..&behind(&prefix)[..])?;
                 if let Some(key) = walk.next() {
-                    next.push(Reverse((last_number(key?.0.value()), walks.len())));
+                    next.push(Reverse((number_at(key?.0.value(), ROOM_FAMILY), walks.len())));
                     walks.push(walk);
                 }
             }
@@ -474,7 +469,7 @@ impl<F: Files> Index for RedbIndex<F> {
             let mut before = 0;
             while let Some(Reverse((number, i))) = next.pop() {
                 if let Some(key) = walks[i].next() {
-                    next.push(Reverse((last_number(key?.0.value()), i)));
+                    next.push(Reverse((number_at(key?.0.value(), ROOM_FAMILY), i)));
                 }
                 if number != before && f(held(&rows, number)?) == Walk::Stop {
                     break;
@@ -491,7 +486,7 @@ impl<F: Files> Index for RedbIndex<F> {
 
     fn proof(&self, number: Number) -> Result<Option<(u64, Vec<u8>)>> {
         self.read(|t| {
-            let proof = t.open_table(PROOFS)?.get(number)?;
+            let proof = t.open_table(PROOFS)?.get(&numbered(&[], number)[..])?;
             Ok(proof.and_then(|b| b.value().split_at_checked(8).map(|(rules, proof)| (be(rules), proof.to_vec()))))
         })
     }
@@ -506,7 +501,7 @@ impl<F: Files> Index for RedbIndex<F> {
         self.with(|db| {
             let mut t = db.begin_write()?;
             t.set_durability(Durability::None)?;
-            t.open_table(PROOFS)?.insert(number, &[&rules.to_be_bytes(), proof].concat()[..])?;
+            t.open_table(PROOFS)?.insert(&numbered(&[], number)[..], &[&rules.to_be_bytes(), proof].concat()[..])?;
             t.commit()?;
             Ok(())
         })?;
