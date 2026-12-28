@@ -1,7 +1,7 @@
 //! A chain of numbered segments, written at its end. There are two: the statements', and that of this
 //! device's own facts.
 use super::{
-    record::{self, Body, Bytes, Head, What, ALIGN, END, FIXED, MARK_AT},
+    record::{self, Body, Bytes, Head, Seal, What, ALIGN, END, FIXED, MARK_AT},
     scan::{self, Item, Scanner},
     shared::{find, name, Ends, Segment, Shared},
 };
@@ -83,6 +83,26 @@ impl Place {
     /// Whether anything was ever written behind the first header of all.
     pub fn has_some(&self) -> bool {
         self.is_there() && (self.last > 1 || self.size > HEADER)
+    }
+
+    /// Without a sound header the salt is not known, and no checksum can be tested. Both chains are begun with one
+    /// salt, turned in one of them, so the other one may still say it, and a sound record proves that it is right.
+    ///
+    /// This does not help if one of the two was begun anew later, for that one has a salt of its own; nor if
+    /// there is no sound record.
+    pub fn salt_from<F: Files>(&mut self, files: &F, other: Option<u64>, copy: Option<(u32, u32)>) -> Result<()> {
+        let Some(salt) = other.filter(|_| self.salt.is_none()).map(|s| s.rotate_left(32)) else { return Ok(()) };
+        for n in (self.first..=self.last).rev() {
+            let Some(s) = find(files, self.kind, n, copy)? else { continue };
+            let mut scan = Scanner::new(&s.file, Seal { salt, segment: n }, HEADER, s.size);
+            while let Some(i) = scan.next()? {
+                if matches!(i, Item::Record(..)) {
+                    self.salt = Some(salt);
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// What to say of a chain of which nothing can be read.

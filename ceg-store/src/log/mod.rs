@@ -70,8 +70,8 @@
 //!   what follows the last whole commit was never confirmed, and is cut off.
 //! - **An open is the same the second time.** Two things would be lost to the next open, so the log itself is made
 //!   to say them. A last segment with more than a header, and without a sound one, is damaged and not half begun:
-//!   it stays as it is, and the log goes on in a new one.
-//!   Before the first commit of facts goes an empty one of statements, if that log has
+//!   it stays as it is, and the log goes on in a new one. If the first header of all is the damaged one, the
+//!   other log's says the salt. Before the first commit of facts goes an empty one of statements, if that log has
 //!   none: so a header alone and no log of facts is a first open that was cut short. And if the last commit is
 //!   damaged and only the index says that it was confirmed, an empty commit goes behind it.
 //! - **What a commit asks for beside itself is done before the next commit**: overwriting an erased body
@@ -292,11 +292,14 @@ impl<F: Files> Log<F> {
         for note in [chain::FIRST, tidy::NOTE] {
             noted |= files.open(note, false)?.map_or(Ok(0), |f| f.size())? > 0;
         }
-        let a = Place::find(&*files, Kind::Statements, covers.0.segment, last.copy, false)?;
+        let mut a = Place::find(&*files, Kind::Statements, covers.0.segment, last.copy, false)?;
         // Both logs are begun before anything is written to either, the statements' first, and that one has a commit
         // before the first of the facts. So with its header alone and no other log, nothing was ever in that one.
         let new = !noted && !a.has_some();
-        let b = Place::find(&*files, Kind::Own, covers.1.segment, None, new)?;
+        let mut b = Place::find(&*files, Kind::Own, covers.1.segment, None, new)?;
+        let (salt_a, salt_b) = (a.salt, b.salt);
+        a.salt_from(&*files, salt_b, last.copy)?;
+        b.salt_from(&*files, salt_a, None)?;
         let new = new && covers.0.max(covers.1) <= EMPTY;
         // where syncs are not kept, the two files of the first open may arrive in any order
         let any_order = !b.has_some() && files.durability() == Durability::BestEffort;

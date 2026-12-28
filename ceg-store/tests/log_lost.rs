@@ -264,6 +264,41 @@ fn a_new_segment_cut_short() {
     }
 }
 
+/// The only segment of a log has no sound header. The other log still says the salt, and all is found.
+#[test]
+fn the_other_log_knows_the_salt() {
+    for name in ["log-00000001", "own-00000001"] {
+        let files = Mem::default();
+        let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+        (0..4).for_each(|i| put(&mut s, i, i));
+        let c = [Change { space: 1, key: b"a", value: Some(b"b") }];
+        let c = s.0.change(&c, &|_, _| Ok(None)).unwrap();
+        s.1.add(&c);
+        let (m, whole) = (s.1.clone(), content(&s).unwrap());
+        drop(s);
+        let mut image = files.image();
+        image.get_mut(name).unwrap()[..1024].fill(0);
+        for index in [m, Model::default()] {
+            let files = Mem::from(image.clone());
+            for _ in 0..2 {
+                let (s, _) = open(&files, SETTINGS, index.clone()).unwrap();
+                assert_eq!(content(&s).unwrap(), whole, "{name}");
+            }
+        }
+        // nothing sound is left to prove it
+        image.get_mut(name).unwrap().fill(0);
+        for index in [s_covers(&files), Model::default()] {
+            let r = open(&Mem::from(image.clone()), SETTINGS, index).map(drop);
+            assert!(matches!(&r, Err(Error::Damaged { file, .. }) if file == name), "{r:?}");
+        }
+    }
+}
+
+/// An index that has seen all of this.
+fn s_covers(files: &Mem) -> Model {
+    open(&Mem::from(files.image()), SETTINGS, Model::default()).unwrap().0 .1
+}
+
 /// A store that has rows and never had a fact, or the other way round: the one of the two that is lost is told of.
 #[test]
 fn a_log_with_nothing_in_it_is_lost() {
