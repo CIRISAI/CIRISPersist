@@ -571,6 +571,139 @@ async fn what_is_kept_beside_the_store_is_there_after_an_open() {
     assert_eq!(last.expect("feed").len(), 1);
 }
 
+/// More rows of the asked family than a read from them up takes: it goes from the seeds down, to the same answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_over_a_row_is_the_same_from_below_and_from_above() {
+    let mut both = Both::new().await;
+    let head = both.put(&row(1, "chat:general", "S", 1, vec![])).await;
+    let (mut last, mut over) = (head, BTreeSet::from([head]));
+    let chat = vec!["chat:general".to_owned()];
+    for n in 0..FEW as u64 + 20 {
+        // every third one names nobody here
+        let named = [("prev", if n % 3 == 0 { RowId([3; 32]) } else { last })];
+        let id = both
+            .put(&row(1, "chat:general", "S", 2 + n, vec![refs(&named)]))
+            .await;
+        if n % 3 != 0 && over.contains(&last) {
+            over.insert(id);
+        }
+        if n % 3 != 0 {
+            last = id;
+        }
+        if n as usize == FEW - 40 || n as usize == FEW + 19 {
+            let selector = RowSelector::OverIn(vec![head], chat.clone());
+            let one = both
+                .sqlite
+                .edition2_rows_where(&selector)
+                .await
+                .expect("read");
+            let two = both.ceg.edition2_rows_where(&selector).await.expect("read");
+            assert_eq!(one, two);
+            assert_eq!(two, over.iter().copied().collect::<Vec<_>>());
+        }
+    }
+}
+
+/// SQLite knows no damage. Here a damaged statement is missing where its bytes are asked for, and is held again once
+/// it is put again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_statement_is_missing_until_it_is_put_again() {
+    let folder = tempfile::tempdir().expect("folder");
+    let mut rows = vec![];
+    for n in 0..3 {
+        rows.push(decoded(&row(1, "chat:general", "S", n, vec![])));
+    }
+    let hurt = rows[1].clone();
+    {
+        let ceg = CegBackend::open(folder.path()).await.expect("open");
+        for r in &rows {
+            assert!(ceg.put_edition2_statement(r).await.expect("put"));
+        }
+    }
+    // one bit in its signature, wherever the log has it
+    let mut found = 0;
+    for file in std::fs::read_dir(folder.path()).expect("folder") {
+        let path = file.expect("file").path();
+        if !path.is_file() {
+            continue;
+        }
+        let mut bytes = std::fs::read(&path).expect("read");
+        let at = bytes
+            .windows(hurt.bytes.len())
+            .position(|w| w == hurt.bytes);
+        if let Some(at) = at {
+            bytes[at + hurt.bytes.len() - 9] ^= 1;
+            std::fs::write(&path, bytes).expect("write");
+            found += 1;
+        }
+    }
+    assert_eq!(found, 1, "the statement is in one file");
+
+    let ceg = CegBackend::open(folder.path()).await.expect("open");
+    let (id, row_id) = (hurt.statement_id, hurt.row_id);
+    let feed = |after: Option<StatementCursor>| {
+        let ceg = &ceg;
+        async move {
+            let page = ceg.edition2_statements_since(after.as_ref(), 10).await;
+            page.expect("feed")
+        }
+    };
+    let ids = |feed: &[ServedStatement]| {
+        feed.iter()
+            .map(|s| s.cursor.statement_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ceg.edition2_statement(&id).await.expect("read"), None);
+    assert!(ceg.edition2_voices(&row_id).await.expect("read").is_empty());
+    assert!(ceg
+        .edition2_row_heads(&[row_id])
+        .await
+        .expect("read")
+        .is_empty());
+    assert_eq!(
+        ids(&feed(None).await),
+        [rows[0].statement_id, rows[2].statement_id]
+    );
+    let first = ceg.edition2_first_held_us(&row_id).await.expect("read");
+    let end = feed(None).await.last().expect("two").cursor;
+
+    let before = ceg.edition2_generation().await.expect("one").expect("one");
+    assert!(
+        ceg.put_edition2_statement(&hurt).await.expect("put"),
+        "written again"
+    );
+    assert!(
+        !ceg.put_edition2_statement(&hurt).await.expect("put"),
+        "and held"
+    );
+    let (_, changed) = ceg
+        .edition2_changed_since(&before)
+        .await
+        .expect("read")
+        .expect("near");
+    assert_eq!(changed, [row_id]);
+    assert_eq!(
+        ceg.edition2_voices(&row_id).await.expect("read"),
+        [hurt.bytes.clone()]
+    );
+    assert_eq!(
+        ids(&feed(None).await),
+        [0, 2, 1].map(|n: usize| rows[n].statement_id)
+    );
+    assert_eq!(
+        ids(&feed(Some(end)).await),
+        [id],
+        "at its new place, and once"
+    );
+    let list = ceg
+        .edition2_rows_of_family("chat:general")
+        .await
+        .expect("read");
+    assert_eq!(list.len(), 3, "each row once");
+    let since = ceg.edition2_first_held_us(&row_id).await.expect("read");
+    assert_eq!(since, first, "this device did hold it then");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_changes_reach_as_far_back_as_sqlites() {
     let ceg = CegBackend::open_in_memory().await.expect("open");
