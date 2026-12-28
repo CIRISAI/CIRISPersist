@@ -60,6 +60,12 @@
 #[cfg(test)]
 extern crate self as ciris_persist;
 
+#[cfg(all(feature = "ceg", feature = "_pyffi"))]
+compile_error!(
+    "the feature `ceg` (the CEG store, CIRISPersist#1389) is not built together with the Python surface: \
+     take away `ceg`, or take away `pyo3`, `pyo3-sqlite` and `_pyffi`"
+);
+
 /// v62.0.0 — the statement door and the reads on `ciris-kernel`.
 pub mod ask;
 #[cfg(feature = "cirisaudit")]

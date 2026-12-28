@@ -268,6 +268,8 @@ async fn derives(store: &Store) {
     // the sealed row is admitted by the door (Verify's reader checks the shape)
     let held = match k.engine.backend() {
         BackendDispatch::Sqlite(b) => admit_trace_row(b.as_ref(), &uniform).await,
+        #[cfg(feature = "ceg")]
+        BackendDispatch::Ceg(b) => admit_trace_row(b.as_ref(), &uniform).await,
         BackendDispatch::Postgres(b) => admit_trace_row(b.as_ref(), &uniform).await,
     }
     .expect("admitted");
@@ -307,6 +309,8 @@ async fn signer_kind_is_verifys(store: &Store) {
         .expect("sealed");
         let out = match engine.backend() {
             BackendDispatch::Sqlite(b) => admit_trace_row(b.as_ref(), &row).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => admit_trace_row(b.as_ref(), &row).await,
             BackendDispatch::Postgres(b) => admit_trace_row(b.as_ref(), &row).await,
         };
         match (ok, out) {
@@ -323,6 +327,10 @@ async fn signer_kind_is_verifys(store: &Store) {
         let digest: [u8; 32] = Sha256::digest(&row.trace_blob).into();
         let held = match engine.backend() {
             BackendDispatch::Sqlite(b) => {
+                ciris_persist::federation::BlobStorage::has_blob(b.as_ref(), &digest).await
+            }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
                 ciris_persist::federation::BlobStorage::has_blob(b.as_ref(), &digest).await
             }
             BackendDispatch::Postgres(b) => {
@@ -373,6 +381,8 @@ async fn a_refusal_takes_only_what_it_brought(store: &Store) {
         ($b:ident => $e:expr) => {
             match agent.engine.backend() {
                 BackendDispatch::Sqlite($b) => $e,
+                #[cfg(feature = "ceg")]
+                BackendDispatch::Ceg($b) => $e,
                 BackendDispatch::Postgres($b) => $e,
             }
         };

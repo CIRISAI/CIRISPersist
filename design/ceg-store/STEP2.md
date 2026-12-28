@@ -1,0 +1,603 @@
+# Step 2: the statement layer on the store
+
+What the shell (part S) made, what it counted, and what it found. The plan is `ceg-store/PLAN.md`, "Step 2".
+Each statement here says whether it was tested or only read.
+
+## The frame
+
+- `src/store/ceg/` has `CegBackend`, which holds a `ceg_store::Store`. It has a version of every trait that
+  `SqliteBackend` has a version of: 31 traits, 477 functions.
+- `traits.rs` has each trait's block once. A script makes it, and nobody changes it by hand. Each function hands
+  over to a function of the same name in the file of its group. **A part changes the file of its group only.**
+- A function that is not written calls `not_yet("<its name>")`. It answers the error `ceg: not yet: <its name>`
+  and adds a line to the file that `CIRIS_CEG_NOT_YET` names.
+- A function that is written asks the store through one helper, `self.store("<its name>", move |store| ...)`.
+  The helper runs the work as SQLite runs its own (`host::rt::dispatch_blocking`). In the work `?` takes an error of
+  the store and an error of the function's own type.
+- `settings.rs` has 15 functions that are written: what a host sets and a backend keeps in memory (its own key, its
+  gate, its caps). Most of them can give no error, so they cannot say "not yet".
+- `spaces.rs` has the spaces of this device's facts. A part that needs one asks the owner for a line.
+- Two services of SQLite (`MaintenanceService`, `AuditService`) have a type of their own there, made from the
+  connection. Here `CegBackend` has them itself.
+
+### The addresses
+
+- `ceg://<folder>` opens a store there. What a call has confirmed is safe against a power cut.
+- `ceg::memory:` opens a store that leaves nothing behind. It is in a folder of its own among the system's temporary
+  files. Nothing is synced (`Durability::BestEffort`), and the folder is removed when the last holder goes. A process
+  that is killed leaves it. The crate's own files in memory (`ceg_store::sim`) were not taken. They are a disk for
+  the power-cut tests and record what is done to it. They would also make a second type of the store, and with it a
+  second type of everything here.
+
+### The features
+
+- `ceg` is off by default. It implies `sqlite`, because the doors that all backends share are compiled only with a
+  database feature (`any(postgres, sqlite)`, on hundreds of lines). That goes when SQLite goes, in step 5.
+- `ceg` with `pyo3`, `pyo3-sqlite` or `_pyffi` is refused by a `compile_error!`. Tested.
+- `ceg-under-test` makes an SQLite address open the new store. `sqlite::memory:` gives `ceg::memory:`, and
+  `sqlite://<path>` gives `ceg://<path>.ceg`. It says so once in a process, on the error output.
+- `ceg-store` has a `[workspace]` of its own and the main crate has none. Both build as they are, and nothing was
+  needed for that. But the `[profile]` of `ceg-store` does not count when the main crate builds it. So two of its
+  settings are repeated in the main `Cargo.toml`: without them redb reads its whole file at each open.
+- Two crates are new in `Cargo.lock`: `ceg-store` (AGPL-3.0-or-later) and `redb` 4.6.0 (MIT or Apache-2.0).
+  `crc32fast` and `fs4` were there. `deny.toml` allows these licences. This was read; `cargo deny` was not run.
+- What is built without `ceg` did not change: `cargo tree` gives the same crates and features before and after for
+  `sqlite`, `sqlite,host`, `sqlite,host-abi` (the node build) and `pyo3`. `cargo check --features sqlite` passes
+  before and after.
+
+**CI would fail on this branch as it is.** Nothing runs here, but it must be put right before step 2 goes to `main`:
+
+- `cargo clippy --all-features` (`ci.yml`, `scripts/certify.sh`, `scripts/release.sh`) enables `ceg` and `pyo3` together and
+  meets the `compile_error!`.
+- `scripts/ci_feature_matrix.py` puts every new feature into the leg `rest`, which has `pyo3`. It does so with `ceg` and
+  `ceg-under-test` now.
+- The same script refuses a test file that no run of CI enables. `tests/ceg_shell.rs` is one as soon as `ceg` leaves `rest`.
+
+`design/ceg-store/step2/ci-before-main.patch` is the smallest change I found, and it is **not applied**. Clippy's total pass
+becomes two: `set all` (every feature but these two, still derived) and `set lint-ceg`. `ceg` leaves `rest`, and
+`ceg_shell` runs as one more step on the row `test-anchor`. In a copy of the repository the script's own `check` passes with
+the patch. It also found each of three planted mistakes: either of the two passes taken away, or the step. Neither
+clippy pass was run over all targets.
+
+## What was tested, and what was only read
+
+- Tested: one statement goes in through an `Engine` on `ceg::memory:` and comes back byte for byte; it is there after a
+  close and an open on `ceg://<folder>`; a second open of the same folder is refused; a function that is not written
+  says so by its name; so do the doors for Edge (`tests/ceg_shell.rs`).
+- `tests/piece_doors.rs` passes on SQLite in a build that has `ceg`.
+- These tests were seen to fail. With one bit of the kept bytes changed, both statement tests fail. With `ceg://` opening
+  a store in memory, only the one with the close and the open fails.
+- `shell.py check` was given a copy with one function more in SQLite's version. It named it, and `write` added its stub.
+- Tested by the mirror (below): the blocks, the arms, the addresses and the switch, for all that the tests reach.
+- Clippy passes with warnings as errors, on the library, on `ceg_shell` and on `piece_doors`, with `ceg,ceg-under-test,cirisaudit`.
+- Only read: the lists "What is not a function of the statement's bytes", "What the store's API lacks" and "Two kinds of
+  thing in one transaction". No power cut was tried on this backend. Nothing was built for macOS, Windows, a phone or
+  `wasm32`; for `wasm32` only the list of crates was compared.
+
+## The script
+
+`design/ceg-store/step2/shell.py` makes the frame from the text of SQLite's versions.
+
+| command | what it does |
+|---|---|
+| `shell.py check` | names the functions that are new or written twice. Exit 1 if there are any |
+| `shell.py write` | writes `traits.rs` anew, and adds a "not yet" to its group's file for each function that is missing. It never changes a function that is there |
+| `shell.py engine` | in `src/engine.rs` and `src/engine/`: a third arm after each SQLite arm that has none |
+| `shell.py list` | trait, function, group |
+| `shell.py mirror COPY` | in another copy of the repository: every function notes its call and hands over to an SQLite backend |
+
+**To move step 2 onto `v63.8.0`:** take the new tag, put the new files and the lines below on it, and run `check`,
+`write`, `engine` and `cargo fmt`. A name the script does not know stops it, and it says which.
+
+## Touched lines
+
+Every line changed in a file that existed. Lines were only added; none was changed or taken away.
+
+| file | lines | what and why |
+|---|---|---|
+| `Cargo.toml` | 24 | the features `ceg` and `ceg-under-test`; the dependency on `ceg-store`; two `[profile.dev.package]` entries, because the ones in `ceg-store` do not count here |
+| `Cargo.lock` | 19 | `ceg-store` and `redb` |
+| `src/lib.rs` | 6 | the `compile_error!` for `ceg` with Python |
+| `src/store/mod.rs` | 3 | `pub mod ceg` |
+| `src/engine.rs` | 366 | the third entry of `BackendDispatch`, `AuditDispatch` and `EngineMaintenance`; 94 arms, each beside its SQLite arm and made by `shell.py engine`; 4 lines in `set_backend_node_key_id`, which asks for each backend by name; the addresses and the switch in `build_backend` |
+| `src/engine/*_doors.rs`, eight files | 39 | an arm in each of the seven `on_backend!`, and two in `claim_doors.rs` |
+| `src/federation/mls_state_root_invariants.rs` | 6 | three arms. This is a test module of the library: without them no test of the library builds with `ceg` and `encrypted-kv` |
+| `tests/withdrawal_key_speaks.rs`, `tests/withdrawal_waits_for.rs` | 4 | an arm in each |
+| `tests/custody_receipts.rs`, `tests/ask_people_count.rs`, `tests/trace_run_kind.rs`, `tests/chunked_files.rs` | 27 | ten arms. These files are built only with Postgres, so they are in no run here; that they compile with `ceg` was checked once |
+
+One arm does not do what the SQLite arm does: `forget_addresses` in `tests/chunked_files.rs` sets the address of every
+held statement to `NULL` with SQL. On this backend it fails with `ceg: this test reaches into SQLite: ...`. The new store
+keeps no address beside a statement, so what that test wants (a row held before a migration) cannot be here.
+
+`resolve_minter_sentinels_at_boot` got no arm. It mends rows that SQLite's migration V145 left, and this store never
+has any, so `minter_sentinel_resolved()` answers true.
+
+## What is not a function of the statement's bytes
+
+Read, and in part tested: `ask::rows::decode_statement` makes an `AdmittedRow` from the bytes alone, and
+`tests/ceg_shell.rs` uses it.
+
+**In `AdmittedRow`:** every member comes from the bytes but `role`. No backend stores `role`, so nothing of an
+`AdmittedRow` has to be kept beside the statement.
+
+**What SQLite keeps beside a statement, and what the bytes cannot give back:**
+
+| what | where in SQLite | in the new store |
+|---|---|---|
+| when this device first held the statement, in **microseconds** | `ceg_statements.first_held_us` | `Put::first_held`, which is the caller's number. The written function gives microseconds |
+| its place in the order of admission, in microseconds, always rising | `admitted_us` | the store's number gives the order. But the cursor of `edition2_statements_since` is the pair (time, statement id), and Edge holds such cursors. And the place **moves** when receipts are merged, while a number never does |
+| receipts of a later copy | merged into `bytes` | a fact beside the statement. See below |
+| the generation: a random token and a count, new at every insert, update **and delete** | `ceg_generation`, `ceg_changes`, by triggers | in memory, by the backend. See below |
+| that a statement's proof was checked, and under which rules | `local_voice_proofs` (rules as text) | `set_proof` (rules as a number). It is a cache there and here |
+| that a blob was received under a row | `local_blob_received` | a fact |
+| that a trust edge's root was carried | `local_root_edges_carried` | a fact |
+
+**In the other planned values:**
+
+| value | what is this device's own |
+|---|---|
+| `FoldRecord` | all of it but `family`: the tier and the door it first arrived by, its plane and slot, why it is held, what the evaluation read, since when |
+| `KeyProjection`, `RevocationProjection` | nothing in the value. They are worked out from held records. The place in the serve order of the keys' table is given at the write |
+| `GenesisWrite` | nothing. Its lists for the keys' projection and the occurrences are never filled today (`plan_keys` fills nothing since v62) |
+| `PlannedOccurrence` | the place in the serve order, the history of the pair, the roster receipt (`landed`) |
+| `PlannedBlob`, `PlannedDag`, `PlannedSeal` | scope, tier, author, room and epoch as the caller gave them, the pin and the counters of reads |
+| `PlannedLocalAttestation` | all of it. It is a row of this device and not a statement |
+| `PlannedTraceErasure`, purge executions, tombstones | all of it |
+
+**Bytes are not always kept as they came.** `receipts::held_bytes` takes away the presented disclosures and what is no
+receipt before a statement is kept. The ids are the same before and after. So "byte for byte" is true of a statement
+without those two, which are most.
+
+## What the store's API lacked for this layer
+
+Found while reading, and answered by the lead and the store's parts. The state is that of `ceg-store/step1` at 7a7c0c1d.
+
+1. **The bytes of a held statement can change, and `put` never writes a held one again.** SQLite merges the receipts of a
+   later copy into the held bytes (`merge_receipts_sqlite`) and moves the statement to the end of the order. *Answer:* the
+   receipts and the new place are one fact, with the statement's id as its key. Each read that gives bytes puts them in.
+2. **Nothing in the store is the generation.** `feed` cannot say "changed since": an erased row keeps its number, so an
+   erasure is not in what comes after a number. SQLite's generation changes at an erasure. *Answer:* the backend keeps it in
+   memory: a new random token and a count at each change of a held statement and at nothing else, and the last 4,096
+   changed rows. It begins anew at each open, and says "cannot say" to an older one. The token has to be new at **each**
+   move, since the caches in `src/ask` find what they keep by the token alone.
+3. **One voice could not be erased.** `put_edition2_genesis` drops single voices of a bundle by their statement ids
+   (`drop_object_sqlite`). *Answer:* `erase_voice` is being built. The index has it; the log and the store's door follow.
+4. **`put` did not say what was new.** *Answer:* it does now (`Kept`), and the function written here uses it.
+5. A drop in SQLite leaves nothing of the row. In the store an erased row keeps its number, its names and its keys. So
+   each read of this layer has to leave out what is erased. The index's newer reads do that already or say which.
+
+## Two kinds of thing in one transaction
+
+By reading each function of SQLite that opens a write transaction. "Statement" is the first log, "fact" the second,
+"bytes" a piece. The store's `put`, `erase`, `change` and the pieces are commits of their own, and stay so.
+
+**A statement and facts:**
+
+| function | what is written together |
+|---|---|
+| `put_edition2_genesis` | rows and bundle voices, and voices dropped. There are lists for the keys' projection and the occurrences, but nothing fills them today. All or nothing, and a test injects a fault before the commit |
+| `drop_erased_row` | the row erased; its stub (what is kept of it); its fold record deleted |
+| `drop_held_row` | the row erased; its fold record deleted |
+| `purge_drop_tombstoned_row` | the row erased; its stub; its entry in the room's content |
+| `purge_delete_tombstoned_statements` | the row erased, only while a tombstone names it: a fact read in the commit |
+
+What is safe for each of these after a power cut is in `ROWS.md`, section 6 (the part "rows").
+
+**Bytes and facts:**
+
+| function | what is written together |
+|---|---|
+| `store_planned_blob` | the bytes; the room they belong to; the epoch they are sealed under. The tombstones are read in the commit |
+| `store_planned_dag`, `store_planned_dag_over_held` | the bytes of each chunk and of the manifest; the links between them. The tombstones are read in the commit |
+| `store_planned_seal`, `seal_stream` | the manifest's bytes; the chunks' links; the epoch |
+| `store_planned_chunk_batch` | the bytes of a chunk; its place in the stream; the count for its epoch; the epoch |
+| `delete_blob`, `delete_blob_unless_claimed`, `discard_trace_blob`, `tree_cache_delete_blob` | bytes deleted; the epoch and the rooms deleted; the children no other root has |
+| `abandon_stream_floor`, `evict_selected_room_epochs` (`stream_dek_evict_room_chunks` asks it) | bytes deleted; the stream's chunks, counts and keys |
+| `has_blob`, `get_blob`, `get_blob_range` | a read of bytes and its counter |
+
+**Bytes and a statement:** `discard_trace_blob` deletes bytes only while no held statement states their address. The
+look and the delete are one transaction, so a statement that is admitted meanwhile keeps its body. Nothing in the
+store ties a piece to a statement in that way. `delete_blob_unless_claimed` does the same with a custody receipt,
+which SQLite looks for among the attestations.
+
+### Which order is safe for bytes
+
+All of this is read, not run. It is a proposal to the part "blobs".
+
+**One rule covers every row of the two tables:** a blob is held if the **fact** of its row is there (its kind, size, scope,
+tier, author; what is in `federation_blobs` beside the bytes), and never because the piece is there.
+
+- **A write:** the pieces first, then **one** `change` with the blob's row and every other fact.
+- **A delete:** **one** `change` that takes the facts away, then the pieces.
+- **An open** removes every piece that has no row. That is one walk over `pieces()` and one over the keys of the space.
+
+So a cut leaves only one kind of half: a piece without a row. Nobody is served it, because each read asks for the row
+first. A write that is tried again finds the piece (`put_piece` answers "held already") and writes the facts. The other
+order would leave a row without its piece, which says "held" and serves nothing.
+
+The rule needs one lock around "look at the facts, then change them", as `held.rs` has for statements. SQLite's write
+transaction does that today.
+
+| function | the order | after a cut | what an open has to finish |
+|---|---|---|---|
+| `store_planned_blob` | piece, then one `change`: row, room, epoch | the same call does the rest | the piece without a row, if nobody calls again |
+| `store_planned_dag` | every chunk's piece and the manifest's, then one `change`: all rows and links | the same | the same, for each piece |
+| `store_planned_dag_over_held` | the manifest's piece, then one `change`: its row and the links. The chunks are looked at under the lock | the same | the manifest's piece |
+| `store_planned_seal`, `seal_stream` | the root's piece and the children's, then one `change`: rows, children, epoch, links, "sealed" on each chunk of the stream | the same call seals again. It may say `EpochMoved` or `StreamMoved` then, which is an answer of today | the pieces |
+| `store_planned_chunk_batch` | the pieces of all items, then one `change` for those that passed: rows, places, count, epoch, the stream's row | the same call does the rest. An item that is refused leaves its piece, which the call removes | the pieces of a call that was cut |
+| `delete_blob`, `delete_blob_unless_claimed`, `discard_trace_blob`, `tree_cache_delete_blob` | one `change`: the row, the rooms, the epoch, and the rows of children that no other root has. Then the pieces | the blob is not held any more, but its text is still in a file. **The caller was not told that it is gone.** Called again, SQLite's answer would be "was not held" | **the pieces. For an erasure this is not tidying but the promise itself** |
+| `abandon_stream_floor` | one `change`: "abandoned", the places, the counts, and for each sealed chunk its row, grants and epoch. Then the pieces | called again it answers "already", with an empty list of what was evicted. That can happen in SQLite too, if the cut comes after its commit | the pieces |
+| `evict_selected_room_epochs` | one `change`: the rows of the chunks, "evicted" on the keys. Then the pieces | the next pass does not select these epochs again | the pieces |
+| `discard_trace_blob` (bytes and a statement) | the look for a statement and the `change` under **the lock of the statements** | as for `delete_blob` | the piece |
+| `has_blob`, `get_blob`, `get_blob_range` | no bytes are written | a counter can be lost, and nothing else | nothing |
+
+**What I cannot tell from reading:**
+
+- Whether the counter of reads has to outlive a restart. It orders what is evicted. As a fact it costs a sync for each read,
+  and the reads are many: `has_blob` and `get_blob` are among the most reached functions of the group. Kept in memory and
+  written now and then it costs nothing. That is another answer than SQLite's after a cut, so the lead decides.
+- How long the walk at an open takes for a store with many files. It reads names only, but it is in the time of an open.
+- Whether anything asks for a blob's bytes in the moment between the `change` and the removal of the piece. By this rule it
+  is told "not held", which is the answer it gets a moment later.
+
+**Several facts** in one transaction are many. `Store::change` does them in one commit, so they are no question.
+
+## The count
+
+**The shell alone could not give the list.** Every test that takes an address asks for `edition2_generation` first, so
+on the empty shell each one stops there. The first run said that one function stops 902 tests, and nothing about what
+comes after it. So the script can also make a **mirror**: a throwaway copy of the repository where every function notes
+its call and hands it over to an SQLite backend. There a test goes its whole way, and all it reaches is noted.
+
+The mirror also tests the frame: the blocks, the arms, the addresses and the switch. Of 961 tests that take an address
+892 pass through it. The other 69 fail for reasons that are in the tests, below. No other test fails.
+
+Measured on 2026-12-28 on Linux, 4 cores, at commit 75e438d and this branch. The features were all those that need neither
+Postgres nor Python (`scrub-ner` left out too, since it loads a model from the network). `key_walk_needed` was not in
+these runs, because its one test takes about 20 minutes. It passes on SQLite, and its functions are not in the count.
+
+| tests that | |
+|---|---|
+| take an address | 961 |
+| take an address and pass on the mirror | 892 |
+| take an address and fail on the mirror | 69 |
+| take an address and pass on the backend as it is | 18 |
+| take an address and were not run on the backend as it is | 0 |
+| take no address | 1866 |
+| take no address and fail on the mirror | 0 |
+| pass on SQLite and were not run on the mirror | 0 |
+| do not pass on SQLite here | 0 |
+
+- The 69 that fail on the mirror: all but one ask the engine for its SQLite backend by name (`sqlite_backend()`, or an entry of
+  the list), and get none. They are sorted below.
+- The last one is `i1858`: `open_encrypted_kv` refuses the engine's own database file. On this backend it refuses
+  nothing. The same rule for a folder would be "no file inside the store's folder". Nobody has written that yet.
+- The tests of `tests/piece_doors.rs`, the doors for Edge, came with a later merge. They were run by themselves on SQLite,
+  on the mirror and on the backend as it is, and are in the tables. 18 of the 20 fail on the mirror: they count rows in
+  SQLite's own tables, to see that nothing is left. On this backend that question needs an answer of its own.
+
+### The tests that reach into SQLite, in three kinds
+
+All of this is read, and no test was changed. There are **80** such tests, and not only the 69 that fail on the mirror. **11 more pass
+there because the mirror still has an SQLite file**: they open that file themselves. On the real backend there is none, so
+they will fail. So of the 961 tests that take an address **881 can pass on the new store as they are written.**
+
+| kind | tests |
+|---|---|
+| (i) it tests SQLite itself, and has no meaning on the new store | 10 |
+| (ii) it tests what Persist does, and asks for the SQLite backend by habit | 36 |
+| (iii) it needs a twin written for the new store | 34 |
+
+**(i) SQLite itself**
+
+| test | what it tests |
+|---|---|
+| `src`: `store::edition_upgrade_invariants::sqlite::i1954b_the_engine_open_deletes_an_edition_one_store` | the open deletes an SQLite store of edition 1 |
+| `src`: `store::sqlite_conn_model::host_profile_tests::i1817_the_engine_open_honours_single_process_end_to_end` | readers, locking mode, WAL, mmap |
+| `src`: `store::sqlite_upgrade_invariants::a_full_older_store_opens_in_pieces_and_after_a_kill` | migrations in pieces |
+| `src`: `retention::tests::storage_summary_counts_a_foreign_table_with_no_instant_1156_sqlite` | tables of the database |
+| `src`: `retention::tests::storage_summary_names_every_table_with_real_bytes_767` | tables of the database, `dbstat` |
+| `tests/grant_row_upgrade.rs`: `v310_applies_over_held_slots_sqlite` | migration V310 |
+| `tests/scan_columns_backfill.rs`: `rows_held_before_the_columns_are_read_at_the_open` | the columns of migration V309, filled at an open |
+| `tests/occurrence_plan.rs`: `the_owner_read_uses_the_author_index_on_sqlite` | which SQL index a query uses |
+| `tests/person_reads.rs`: `the_page_read_uses_both_key_indexes_on_sqlite` | which SQL index a query uses |
+| `tests/relay_candidates.rs`: `the_page_read_is_an_index_search_on_sqlite` | which SQL index a query uses |
+
+**(ii) By habit.** Each calls a function of a trait, or one that takes any backend, and only gets the backend by the name
+`sqlite_backend()`. A match on the engine's backend with a third arm is enough.
+
+| where | tests |
+|---|---|
+| `tests/ask_moderation.rs` | 2: `sqlite_a_removed_report_cuts_the_small_file_it_names`, `sqlite_an_undefended_report_writes_the_tombstone` |
+| `tests/content_grant_unprojected.rs` | 1: `an_unprojected_content_grant_is_counted_once` |
+| `tests/directory_reader_node.rs` | 1: `sqlite_engine_reads_a_node_key_over_several_bundles` |
+| `tests/erasure_room_key.rs` | 2: `a_missing_row_about_the_voice_holds_the_delete::sqlite`, `a_voice_that_left_deletes_nothing::sqlite` |
+| `tests/erasure_stalled.rs` | 4: `a_notice_by_a_key_with_no_standing_deletes_nothing_on_sqlite`, `a_second_devices_notice_is_the_holders_on_sqlite`, `a_stalled_row_about_the_signers_key_holds_the_delete_on_sqlite`, `a_stalled_row_about_the_voice_of_the_signers_room_key_refuses_the_delete_on_sqlite` |
+| `tests/grant_sealer.rs` | 4: `a_slots_provenance::sqlite`, `content_at_self_by_a_stranger::sqlite`, `content_in_a_family::sqlite`, `content_owner_is_the_blobs_writer::sqlite` |
+| `tests/grant_standing.rs` | 1: `sqlite_a_later_bundle_that_drops_the_grants_signers` |
+| `tests/late_list.rs` | 1: `a_late_list_row_lets_held_rows_conclude` |
+| `tests/late_proof.rs` | 1: `a_grant_projects_when_the_record_lands::sqlite` |
+| `src: ask::content_grants_invariants` | 6: `cascade_sqlite_a_device_whose_add_completes_later_reads_what_was_shared_first`, `cascade_sqlite_a_family_note_reaches_a_newly_seated_member`, `cascade_sqlite_a_removal_that_never_took_effect_makes_no_key_returned`, `cascade_sqlite_a_returned_device_is_not_given_earlier_content_by_itself`, `cascade_sqlite_a_row_with_text_and_note_carries_both_disclosures`, `cascade_sqlite_a_self_note_reaches_the_second_device` |
+| `src: ask::disclosures_invariants` | 4: `i2610_sqlite_a_chat_messages_words_are_minted_blind_and_travel_to_members`, `i2610_sqlite_a_self_rows_disclosure_is_sealed_at_rest`, `i2610_sqlite_a_withdrawal_drops_what_its_familys_descent_names`, `sqlite_the_withdrawal_sweep_cuts_a_held_withdrawal` |
+| `src: engine::tree_cache_listing_tests` | 1: `a_blob_kept_again_stays_listed_sqlite` |
+| `src: retention::tests` | 2: `archive_audit_range_rejects_multi_tenant_sqlite`, `backfill_moves_admission_but_not_the_producer_timestamp_606` |
+| `tests/own_copy.rs` | 1: `the_rule_is_safe_on_sqlite` |
+| `tests/produce_drafts.rs` | 2: `a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them`, `parked_file_bytes_are_kept_when_their_row_lands` |
+| `tests/steward_purge_v62.rs` | 3: `steward_purge_counted_on_sqlite`, `steward_purge_unreadable_reversal_on_sqlite`, `steward_purge_waits_on_sqlite` |
+
+**(iii) A twin**
+
+| test | why |
+|---|---|
+| `src`: `federation::mls_state_root_invariants::i1858::i1858_encrypted_kv_is_its_own_file_with_the_callers_root_sqlite` | the engine's own database file is refused as a key store. The twin: no file inside the store's folder |
+| `src`: `federation::mls_state_root_invariants::i187_sqlite_a_v49_store_under_a_software_row_opens_as_legacy_hardware` | writes the row of the content master with SQL |
+| `src`: `federation::mls_state_root_invariants::i187_sqlite_hardware_row_without_a_seed_refuses` | the same |
+| `src`: `federation::mls_state_root_invariants::i187_sqlite_no_row_initialises_it_and_reports_its_kind` | reads that row with SQL, since the trait makes one when it is asked |
+| `src`: `federation::mls_state_root_invariants::i187_sqlite_software_row_opens_as_software` | writes the row with SQL |
+| `src`: `retention::tests::archive_audit_range_preserves_chain_sqlite` | reads the audit log with SQL |
+| `src`: `retention::tests::delete_traces_older_than_caps_rows_sqlite` | writes 20 traces with SQL |
+| `src`: `retention::tests::observation_prunes_are_bounded_and_age_ordered_767` | writes peers with SQL |
+| `src`: `retention::tests::transport_prune_spares_assertions_and_takes_stale_observations_776` | writes destinations with SQL |
+| `tests/erasure_floor_v62.rs`: `a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk` | asks whether the WAL still has to be cut. Its search through the files goes into folders, so that half can stay |
+| `tests/takedown_v62.rs`: `takedown_on_sqlite` | searches the files whose names begin with `node-..db`, and **not the folder `node-..db.ceg`: it would find nothing there and pass** |
+| `tests/root_edge_gate.rs`: `sqlite_an_edge_off_the_anchors_line_concludes_nothing_unless_carried` | runs a migration's `INSERT` for edges held before it |
+| `tests/scan_advance.rs`: `an_advanced_scan_is_the_whole_read` | deletes a row with SQL |
+| `tests/scan_index_review.rs`: `the_reviewed_reads` | writes a cycle of names, deletes a row and damages one, with SQL |
+| `tests/silence.rs`: `a_damaged_row_does_not_keep_a_healthy_device_silent` | damages a held statement with SQL |
+| `tests/first_start_cost.rs`: `proofs_run_again_once_after_the_rules_moved` | writes other rules beside the kept proofs with SQL |
+| `tests/piece_doors.rs`: 18 of its 20 tests | they count the rows in five tables of SQLite, to see that nothing is left. Their search through the files goes into the folder of the store and finds a text that is there, so that half can stay |
+
+Most twins need the same three things: a way for a test to put a fact below every door, to damage a held statement, and to
+count what a store holds. One module for tests beside the backend could give all three.
+
+### How far a count by tests goes
+
+- **396 of the 477 functions are reached by no test that takes an address.** No such test can say whether they are
+  right. Edge's suite (`StorePort`) may reach more; run with `CIRIS_CEG_NOT_YET` set, it says which.
+- What SQLite's version of a function calls inside itself is not noted. I read the bodies of those that are reached. They
+  add three functions: `purge_put_execution` needs `store_purge_execution`, `load_or_init_content_master` needs
+  `load_or_init_content_master_row`, and `manifest_blob` needs `get_blob`.
+- A test counts as "has all it reaches" if each function it called in the mirror is in the groups named. That is worked
+  out, not run.
+
+### The groups
+
+| group | functions in it | reached | tests that reach it |
+|---|---|---|---|
+| rows | 30 | 28 | 959 |
+| keys | 111 | 3 | 755 |
+| fold | 31 | 5 | 248 |
+| erase | 23 | 9 | 798 |
+| sealed | 67 | 8 | 737 |
+| blobs | 62 | 22 | 150 |
+| rest | 128 | 6 | 6 |
+| audit | 7 | 0 | 0 |
+
+| when these groups are written | tests that have all they reach |
+|---|---|
+| none | 1 |
+| rows | 47 |
+| rows + keys | 47 |
+| rows + keys + fold | 143 |
+| rows + keys + fold + erase | 204 |
+| rows + keys + fold + erase + sealed | 767 |
+| rows + keys + fold + erase + sealed + blobs | 886 |
+| rows + keys + fold + erase + sealed + blobs + rest | 892 |
+| rows + keys + fold + erase + sealed + blobs + rest + audit | 892 |
+
+| when all groups are written but this one | tests that have all they reach |
+|---|---|
+| rows | 1 |
+| keys | 188 |
+| fold | 667 |
+| erase | 145 |
+| sealed | 206 |
+| blobs | 773 |
+| rest | 886 |
+| audit | 892 |
+
+### How many functions a test asks for
+
+| groups a test asks | tests | functions a test asks: least, middle, most |
+|---|---|---|
+| 0 | 2 | 0, 0, 0 |
+| 1 | 50 | 2, 3, 4 |
+| 2 | 108 | 5, 10, 16 |
+| 3 | 51 | 6, 13, 22 |
+| 4 | 546 | 15, 18, 24 |
+| 5 | 174 | 16, 24, 39 |
+| 6 | 30 | 21, 27, 37 |
+
+Most tests ask for functions of three to five groups at once. **Only `rows` has tests that pass by that group alone (47).** For each test the
+number of functions of each group is in `design/ceg-store/step2/tests/asks.tsv`.
+
+### In which order
+
+The order that lets the most tests through soonest. The first 23 functions are worth more than all the others together.
+
+| written next | functions so far | tests that have all they reach |
+|---|---|---|
+| `edition2_changed_since`, `edition2_first_held_each`, `edition2_generation`, `edition2_objects`, `edition2_row_heads`, `edition2_rows_authored_in_family`, `edition2_rows_naming`, `edition2_rows_of_family`, `edition2_rows_where`, `edition2_statement`, `edition2_statements_about`, `edition2_voices`, `list_disclosure_seals`, `note_voice_proofs`, `purge_row_stub`, `purge_tombstone_notices`, `purge_tombstoned`, `put_edition2_statement`, `upsert_edition2_key_projection`, `voice_proofs` | 20 | 455 |
+| `edition2_statements_since`, `fold_held`, `put_edition2_genesis` | 23 | 636 |
+| `lookup_public_key` | 24 | 658 |
+| `put_fold_record` | 25 | 673 |
+| `list_settled_edition2_roster_proposals` | 26 | 687 |
+| `root_edges_carried` | 27 | 701 |
+| `edition2_rows_at_address` | 28 | 714 |
+| `edition2_subs_of_family` | 29 | 721 |
+| `purge_execution` | 30 | 728 |
+| `disclosure_seal_of`, `edition2_rows_addressed_to`, `edition2_rows_of_key`, `edition2_rows_open_of_key`, `get_at_rest_grant`, `get_blob`, `load_or_init_content_master`, `note_blob_received`, `put_disclosure_seal`, `store_planned_blob` | 40 | 792 |
+| `has_blob` | 41 | 807 |
+| `blob_received_under`, `dag_streams_naming` | 43 | 823 |
+| `tree_cache_note` | 44 | 829 |
+| `delete_blob`, `edition2_first_held_us`, `put_erasure_execution` | 47 | 841 |
+| `purge_put_execution` | 48 | 845 |
+| `put_edition2_object` | 49 | 849 |
+| `fold_held_page` | 50 | 852 |
+| `blob_head`, `dag_manifests_of_chunk`, `drop_erased_row`, `stream_positions_of_chunk`, `tree_cache_touch` | 55 | 866 |
+| `disclosure_seal_rows_at`, `get_at_rest_grant_row`, `replace_at_rest_grant` | 58 | 872 |
+| `edition2_statement_ids_since` | 59 | 874 |
+| `removal_ack_put`, `removal_acks_among` | 61 | 878 |
+| `tree_cache_delete_blob`, `tree_cache_entries`, `tree_cache_forget` | 64 | 884 |
+| `list_attestations` | 65 | 885 |
+| `manifest_blob` | 66 | 886 |
+| `purge_drop_tombstoned_row` | 67 | 887 |
+| `revocations_for_subject` | 68 | 888 |
+| `latest_stream_sth`, `store_planned_chunk_batch`, `store_planned_dag`, `store_stream_sth`, `stream_chunk_at`, `stream_manifests` | 74 | 890 |
+| `dag_chunks_of_manifest`, `stream_chunks` | 76 | 891 |
+| `clear_active_halt`, `fold_state`, `get_active_halt`, `set_active_halt` | 80 | 892 |
+
+### Each function that is reached
+
+| function | group | trait | reached by | first for |
+|---|---|---|---|---|
+| `edition2_generation` | rows | FederationDirectory | 959 | 959 |
+| `edition2_objects` | rows | FederationDirectory | 959 |  |
+| `edition2_voices` | rows | FederationDirectory | 912 |  |
+| `voice_proofs` | rows | FederationDirectory | 873 |  |
+| `edition2_statements_about` | rows | FederationDirectory | 853 |  |
+| `edition2_rows_where` | rows | FederationDirectory | 842 |  |
+| `put_edition2_statement` | rows | FederationDirectory | 842 |  |
+| `edition2_first_held_each` | rows | FederationDirectory | 841 |  |
+| `edition2_rows_naming` | rows | FederationDirectory | 832 |  |
+| `edition2_row_heads` | rows | FederationDirectory | 811 |  |
+| `edition2_changed_since` | rows | FederationDirectory | 793 |  |
+| `note_voice_proofs` | rows | FederationDirectory | 782 |  |
+| `purge_tombstone_notices` | erase | FederationDirectory | 779 |  |
+| `purge_tombstoned` | erase | FederationDirectory | 777 |  |
+| `upsert_edition2_key_projection` | keys | FederationDirectory | 754 |  |
+| `list_disclosure_seals` | sealed | FederationDirectory | 737 |  |
+| `edition2_rows_of_family` | rows | FederationDirectory | 499 |  |
+| `purge_row_stub` | erase | FederationDirectory | 322 |  |
+| `edition2_statement` | rows | FederationDirectory | 272 |  |
+| `fold_held` | fold | FederationDirectory | 241 |  |
+| `put_edition2_genesis` | rows | FederationDirectory | 239 |  |
+| `edition2_rows_authored_in_family` | rows | FederationDirectory | 218 |  |
+| `note_blob_received` | rows | FederationDirectory | 136 |  |
+| `store_planned_blob` | blobs | BlobWriteStore | 136 |  |
+| `edition2_statements_since` | rows | FederationDirectory | 132 |  |
+| `get_blob` | blobs | BlobStorage | 102 |  |
+| `has_blob` | blobs | BlobStorage | 99 |  |
+| `disclosure_seal_of` | sealed | FederationDirectory | 75 |  |
+| `edition2_rows_at_address` | rows | FederationDirectory | 67 |  |
+| `put_disclosure_seal` | sealed | FederationDirectory | 58 |  |
+| `purge_execution` | erase | FederationDirectory | 47 |  |
+| `load_or_init_content_master` | sealed | BlobStorage | 45 |  |
+| `get_at_rest_grant` | sealed | BlobStorage | 44 |  |
+| `blob_received_under` | rows | FederationDirectory | 39 |  |
+| `lookup_public_key` | keys | FederationDirectory | 37 |  |
+| `delete_blob` | blobs | BlobStorage | 26 |  |
+| `put_erasure_execution` | erase | FederationDirectory | 24 |  |
+| `list_settled_edition2_roster_proposals` | fold | FederationDirectory | 23 |  |
+| `blob_head` | blobs | BlobStorage | 21 |  |
+| `dag_streams_naming` | blobs | FederationDirectory | 20 |  |
+| `edition2_rows_addressed_to` | rows | FederationDirectory | 19 |  |
+| `edition2_rows_open_of_key` | rows | FederationDirectory | 19 |  |
+| `root_edges_carried` | rows | FederationDirectory | 19 |  |
+| `put_fold_record` | fold | FederationDirectory | 18 |  |
+| `latest_stream_sth` | blobs | BlobStorage | 17 |  |
+| `store_planned_dag` | blobs | BlobWriteStore | 17 |  |
+| `store_stream_sth` | blobs | BlobFloorStore | 17 |  |
+| `stream_manifests` | blobs | BlobFloorStore | 17 |  |
+| `dag_manifests_of_chunk` | blobs | FederationDirectory | 16 |  |
+| `purge_put_execution` | erase | FederationDirectory | 16 |  |
+| `stream_positions_of_chunk` | blobs | BlobStorage | 16 |  |
+| `edition2_first_held_us` | rows | FederationDirectory | 14 |  |
+| `edition2_rows_of_key` | rows | FederationDirectory | 13 |  |
+| `disclosure_seal_rows_at` | sealed | FederationDirectory | 11 |  |
+| `store_planned_chunk_batch` | blobs | BlobFloorStore | 11 |  |
+| `tree_cache_note` | blobs | TreeCacheStore | 11 |  |
+| `tree_cache_touch` | blobs | TreeCacheStore | 10 |  |
+| `drop_erased_row` | erase | FederationDirectory | 8 |  |
+| `stream_chunk_at` | blobs | BlobStorage | 8 |  |
+| `edition2_subs_of_family` | rows | FederationDirectory | 7 |  |
+| `get_at_rest_grant_row` | sealed | BlobStorage | 6 |  |
+| `replace_at_rest_grant` | sealed | BlobStorage | 6 |  |
+| `tree_cache_entries` | blobs | TreeCacheStore | 6 |  |
+| `fold_held_page` | fold | FederationDirectory | 4 |  |
+| `put_edition2_object` | rows | FederationDirectory | 4 |  |
+| `removal_acks_among` | rest | RemovalAckStore | 4 |  |
+| `tree_cache_delete_blob` | blobs | TreeCacheStore | 4 |  |
+| `tree_cache_forget` | blobs | TreeCacheStore | 4 |  |
+| `dag_chunks_of_manifest` | blobs | BlobStorage | 3 |  |
+| `edition2_statement_ids_since` | rows | FederationDirectory | 3 |  |
+| `removal_ack_put` | rest | RemovalAckStore | 3 |  |
+| `stream_chunks` | blobs | BlobStorage | 3 |  |
+| `clear_active_halt` | rest | FederationDirectory | 1 |  |
+| `fold_state` | fold | FederationDirectory | 1 |  |
+| `get_active_halt` | rest | FederationDirectory | 1 |  |
+| `list_attestations` | rest | ReadEngine | 1 |  |
+| `manifest_blob` | blobs | ManifestBlobs | 1 |  |
+| `purge_drop_tombstoned_row` | erase | FederationDirectory | 1 |  |
+| `purge_mark_finalized` | erase | FederationDirectory | 1 |  |
+| `revocations_for_subject` | keys | FederationDirectory | 1 |  |
+| `set_active_halt` | rest | FederationDirectory | 1 |  |
+
+## The proposal for the parts
+
+The groups in the files already follow the count. Against the plan, `keys` lost what is sealed to a file of its own,
+`sealed.rs`, and got the key projection from `fold`. The reason: the projection writes what `lookup_public_key` and
+`revocations_for_subject` read. The seals of private words went to `sealed.rs` too, since a seal is written together
+with a grant.
+
+| part | files | functions reached | functions in all | why together |
+|---|---|---|---|---|
+| 1. rows | `rows.rs`, `rule.rs` | 28 | 30 | nothing passes without it. It has the generation, which the store cannot give yet |
+| 2. what is worked out | `keys.rs`, `fold.rs` | 8 | 142 | key projection and fold records: facts only, and few of them are reached |
+| 3. erasing | `erase.rs` | 8 | 23 | the look through the files after each. It waits for the lead's answer on "two kinds in one transaction" |
+| 4. bytes and what seals them | `blobs.rs`, `sealed.rs` | 30 | 129 | `sealed` is needed early: `list_disclosure_seals` alone stands before most tests |
+| 5. the rest | `rest.rs`, `audit.rs` | 6 | 138 | six small functions. Part 2 or 3 can take them |
+
+So **four parts are enough for every test that takes an address**, and part 1 should come first by some hours: until
+`edition2_generation` and the reads are in, no other part sees a test of its own pass. Until then a
+part whose functions keep and read only what is their own can run its tests on a mirror where its group stays as it is
+(`shell.py mirror COPY sealed`). That does not work for `erase` and for whatever reads statements.
+
+The functions that nothing reaches should stay "not yet" until a caller shows itself. The error names the function, so
+a caller cannot miss it. Many of them are among the 177 that step 5 takes out.
+
+## The rule for a part, to hand over word for word
+
+1. Your files are the ones of your group in `src/store/ceg/` (table above) and new files beside them. You may read all else.
+2. Never touch `src/ask`, `src/ffi`, `ceg-store/`, `scripts/`, `.github/` or `src/store/ceg/traits.rs`. A test file is not
+   yours to change either.
+3. Replace the body `not_yet("...")` and leave the name and the arguments as they are. Reach the store only by
+   `self.store("<name>", move |store| ...)`. When no `not_yet` is left in the file, take its first `allow` line away.
+4. Give SQLite's answer, also where it looks wrong, and write the case down. No rule about who may do what goes in here.
+5. Facts that are worked out from statements are written after them, all others before. The first line of a read is that
+   what is erased is left out.
+6. You need a space for a new kind of fact: ask the lead for a line in `spaces.rs`, with its name and one sentence. You need
+   a statement found by one key more: ask the lead for it in `rule.rs`. Do not add either yourself.
+7. Build with `CARGO_PROFILE_DEV_DEBUG=0` and one `target/`. While you write: `cargo check --features "sqlite ceg"`.
+8. Your tests: `CIRIS_CEG_NOT_YET=/tmp/notes cargo nextest run --no-fail-fast --features "sqlite test-anchor ceg
+   ceg-under-test" --test <file> ...`. In `step2/tests/asks.tsv` you find the tests that ask for functions of your group.
+9. In the notes each line is: function, process, test, thread, program. `@address` is no function: a store was opened. So
+   `grep -v '^@' /tmp/notes | cut -f1 | sort | uniq -c | sort -rn` says what still stands in the way, and whose it is.
+10. Before you report: `shell.py check` says "0 new, 0 twice"; clippy with `-D warnings`; the whole suite once with
+    `-E 'not binary(key_walk_needed)'`, and no fewer tests pass than before. Break your code once for each test you add.
+
+## The commands
+
+```
+# the backend as it is, with the notes
+CIRIS_CEG_NOT_YET=/tmp/notes cargo nextest run --no-fail-fast --status-level all \
+    --features "sqlite test-anchor ceg ceg-under-test" --lib --test <file> ...
+# the mirror
+git worktree add /tmp/mirror HEAD && python3 design/ceg-store/step2/shell.py mirror /tmp/mirror
+# the tables
+python3 design/ceg-store/step2/count.py NOTES SQLITE_LOG MIRROR_LOG SHELL_LOG [--tests DIR]
+```
+
+The names of the tests of each kind are in `design/ceg-store/step2/tests/`.
+
+**Time and disk**, 4 cores, one target folder:
+
+| | build from nothing | `target/` | run |
+|---|---|---|---|
+| `sqlite test-anchor`, the repository's settings | 9 min 14 s | 40 GB | 26 min. `key_walk_needed` takes 20 of them, the last 15 alone |
+| the same with `ceg ceg-under-test`, `CARGO_PROFILE_DEV_DEBUG=0` | 8 min 52 s | 20 GB | 75 s, since most tests stop at once |
+| all features without Postgres and Python, `CARGO_PROFILE_DEV_DEBUG=0` | 7 min 17 s, with the dependencies built | 20 GB | 14 min 50 s without `key_walk_needed` |
+| the same with `ceg ceg-under-test`, after the merges, every test file | 5 min 18 s, with the dependencies built | 22 GB | 77 s: 1,890 passed, 943 failed, which are the 961 that take an address less the 18 |
+
+`CARGO_PROFILE_DEV_DEBUG=0` halves the disk and costs the line numbers in a backtrace. A part needs it, or two feature
+sets do not fit.

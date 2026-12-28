@@ -1076,6 +1076,10 @@ async fn forget_addresses(e: &Engine, dsn: &str) {
             .await
             .map(|_| ())
             .expect("forget addresses (sqlite)"),
+        #[cfg(feature = "ceg")]
+        BackendDispatch::Ceg(_) => panic!(
+            "ceg: this test reaches into SQLite: it sets the address of every held statement to NULL"
+        ),
         BackendDispatch::Postgres(_) => {
             let (client, conn) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
                 .await
