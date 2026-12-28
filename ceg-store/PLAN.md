@@ -1712,6 +1712,37 @@ in 0.40 s, the test allows 40. It is the hole of D5. D5 stands; **the tests of `
 changed to assert only what the lock promises (a bound in time), and the strict counts move into the
 step that may fail**, so that the suite is not red now and then for a known reason.
 
+### The tag brought an agent's graph and notes; more of today's Persist (2026-12-28, 20:30 UTC)
+
+- **Two things of the tag keep data in SQL tables of their own and have no place on the new store:**
+  the notes about an agent's records (`AgentRecordNotes`, 16 functions) and the agent's graph
+  (`GraphService`, 11 functions, feature `cirisgraph`). Part S gave them "not yet" by hand, so all of
+  `src/engine/agent_doors.rs` stops there. The script did not see them: they are no store traits. **A
+  new part "agent"** (session_01RmimP6Xp1UcFdeKRfT9kFs, `ceg-store/s2-agent`) maps them first: what a
+  test or the engine reaches, what can be worked out again from statements, and where the line to step
+  5 is, which takes the agent's tables out.
+- **One open store for a folder in one process** is built by S: 23 of the 25 tests pass with it; the
+  other two need a function that "keys and fold" has written since.
+- "keys and fold": the six reached functions of `rest.rs`; 896 of 954 in its own run on the old base.
+  "blobs": 36 functions, 31 breaks caught; the doors' 20 tests pass on the new store and 6 fail with the
+  receiver's comparison taken out. "erase": 752 of 954 with rows and keys, before S and the tag.
+- A damaged piece is not mended at a put: the doors ask `has_blob` first and never put. Listed.
+
+**For the owner, faults of today's Persist found by the parts:**
+- **A cut can lose a halt for good** ("keys and fold"; READ on 63.6.2, not run, not yet read on the
+  tag). `put_invocation` writes the statement, then "judged" (`halt.rs:662`), then the latch
+  (`halt.rs:684`). Killed between the last two, the halt is held and judged and not latched; the same
+  invocation offered again is neither new nor unjudged, so it does not latch, and `halt_in_force_with`
+  answers "no halt". The part tries it with a test and reads the tag, which adds `get_halt_latch`.
+- **A steward's purge can drop the row of a key record** ("erase"; RUN on SQLite,
+  `tests/purge_key_record.rs`). `steward_purge.rs` says a purge never reaches a key, but `key:record`
+  is not in the list at `migration.rs:427`. It needs a majority of the root's holders. The keys' read
+  model still has the key afterwards.
+- **A chunked file** ("blobs"; RUN on SQLite of 63.6.2, four cases; not yet on the tag): a duty holder's
+  notice that cites the manifest or a chunk is refused, in a public and in a private room; a steward's
+  purge that names blobs is carried out for exactly those; the author's withdrawal takes all.
+- The gate readings are slow: Edge's table above, and the world of seed 1006.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
