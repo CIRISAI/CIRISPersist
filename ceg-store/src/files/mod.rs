@@ -17,7 +17,7 @@ pub use system::{SystemFile, SystemFiles};
 /// What a sync promises on this disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Durability {
-    /// A sync returns after the bytes are on the medium, and an open after the name is.
+    /// A sync returns after the bytes are on the medium, and an open after the name is, as [`Files`] says.
     Synced,
     /// The host cannot promise it (some browsers). The store works, and says so to its caller.
     BestEffort,
@@ -40,6 +40,14 @@ pub enum Durability {
 /// name is safe. If the name cannot be made safe, `open` fails, and the next one tries again. A host that can
 /// never do it says [`Durability::BestEffort`]. On a host with no folders the same is owed for its list of names.
 ///
+/// One kind of host may owe less in the second case, and only this: **where a folder cannot be synced, and a name
+/// is made safe by syncing its file** (Windows). There a file that was there and is opened **without** `create` is
+/// given with its name as whoever last synced the file left it, unless this process made it and could not sync
+/// it. So such a layer needs no sync for what is only read. Nothing is lost by it: what was confirmed in the file
+/// was synced, and the name with it, and what this process writes and syncs makes the name safe too. For the store
+/// it means what it means for the bytes of a killed process on every host: it acts on nothing it found before it
+/// synced it. A layer that can sync its folders owes all of the above.
+///
 /// `None` promises nothing: a file that was deleted may be back after a power cut.
 ///
 /// **A delete is not safe when it returns.** Not every system can make it so (Windows cannot sync a
@@ -50,7 +58,8 @@ pub trait Files: Send + Sync + 'static {
     /// An open file.
     type File: File;
     /// Open a file; with `create`, make it and its folders if it is not there. Its name is safe when this
-    /// returns, **also when the file was there already and when `create` is false** (see above).
+    /// returns, **also when the file was there already and when `create` is false** (see above, and there the one
+    /// exception for a host that cannot sync a folder).
     /// `None`: it is not there and `create` was false.
     fn open(&self, name: &str, create: bool) -> Result<Option<Self::File>>;
     /// Delete a file. Deleting one that is not there is not an error. A power cut may bring it back.
