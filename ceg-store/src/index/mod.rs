@@ -8,17 +8,20 @@
 //!
 //! # What both versions do alike
 //!
-//! - A commit is applied in this order: `entries`, `erased`, `facts`, `moved`.
+//! - A commit is applied in this order: `entries`, `erased`, `erased_voices`, `facts`, `moved`.
 //! - A row's number is the one its entry gives. Numbers rise within a commit and from one to the next, and one
 //!   may be missing: the log leaves out what is damaged. An entry whose number does not rise is
 //!   `Error::Invalid`, and nothing is applied.
 //! - A row in `erased` that is not held changes nothing. A voice that comes after the erasure is a new one,
 //!   and is not erased.
+//! - A voice in `erased_voices` keeps its number and its places and is served as erased. The other voices of its
+//!   row stay as they are. A number the index does not have is passed over, and erasing twice is erasing once.
 //! - A statement that comes twice gets two numbers, and `statement` answers with the first.
 //! - A name, key or family given twice counts once.
 //! - A row waits for every row it names that is not held yet, itself not counted, and stops waiting when
 //!   that row comes. An erased row is held. `waiting` is in order of arrival.
-//! - An erased row's proofs go with it, and it takes no new one. A new statement's number has none.
+//! - The proof of an erased voice goes with it, and it takes no new one, whether it was erased alone or with
+//!   its row. A new statement's number has none.
 //! - A move to the place a record has already changes nothing, and one for a number the index does not have is
 //!   passed over: after damage the log tells once more where everything is.
 //! - A proof for a number the index does not have is `Error::Invalid`.
@@ -69,6 +72,9 @@ pub struct Commit {
     pub entries: Vec<Entry>,
     /// Rows erased: they keep their number and their place in every list, and are served as erased.
     pub erased: Vec<Id>,
+    /// Single voices erased, by number, while the others of their row stay. A statement can be there twice, and
+    /// only the number says which one it is.
+    pub erased_voices: Vec<Number>,
     /// Changes to own facts.
     pub facts: Vec<Fact>,
     /// Records that moved when a segment was tidied: (number, new place).
