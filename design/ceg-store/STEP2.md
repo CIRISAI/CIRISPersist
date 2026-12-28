@@ -407,7 +407,7 @@ entries. A trace that comes in a batch is a statement: the statement and its byt
 inserted. This node's own trace, `keep_trace_local`, has no statement and is refused by name before anything is done.
 `record_entry` is an error, "this store keeps no audit". A host can ask with `Engine::keeps_tables()` (KEYS.md, section 5d).
 
-That does not say that the backend is done.  of the 482 functions still answer "not yet", by name in `step2/NOT-YET.md`
+That does not say that the backend is done. 349 of the 482 functions still answer "not yet", by name in `step2/NOT-YET.md`
 (`shell.py not-yet`); no test that takes an address reaches them. Edge's own suite may.
 
 `count.py now NOTES LOG` makes the number and the list of missing functions. The sorting is by the error each test gives.

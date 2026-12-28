@@ -488,18 +488,20 @@ def write_not_yet(wanted: dict[str, Function]) -> int:
     for file in sorted(OUT.rglob("*.rs")):
         if "tests" in file.name:
             continue
-        function, body = None, []
+        function, body, head = None, [], False
         for line in file.read_text().split("\n"):
             if m := re.match(r"    (?:pub\(crate\) |pub )?async fn (\w+)", line):
-                function, body = m[1], []
+                function, body, head = m[1], [], not line.endswith("{")
             elif function and line == "    }":
                 text = " ".join(body)
                 said = re.findall(r'not_yet\("([^"]+)"\)|note\("([^"]+)"\)', text)
-                if re.search(r'(^|\{ )not_yet\("[^"]+"\)$', text.strip()) and len(re.findall(r";", text)) == 0:
+                if re.fullmatch(r'(\w+!\(\w+\); )?not_yet\("[^"]+"\)', text.strip()):
                     whole.add(function)
                 elif said:
                     partly[function] = ", ".join(sorted({a or b for a, b in said}))
                 function = None
+            elif function and head:
+                head = not line.endswith("{")
             elif function:
                 body.append(line.strip())
     by_trait: dict[str, list[str]] = {}
