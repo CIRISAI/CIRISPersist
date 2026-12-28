@@ -126,7 +126,12 @@ fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Op
     // with an index or with none, both open or both refuse, but where nothing but the index is left
     let left = image.iter().any(|(n, f)| match &n[..] {
         // where syncs are not kept, the notes of a first open may arrive alone
-        "newest-log" | "newest-own" => noted(f) > u32::from(durability == Durability::BestEffort),
+        // and it says nothing of the other log, if its own one is there
+        "newest-log" | "newest-own" => {
+            let own = if n == "newest-log" { "log-" } else { "own-0" };
+            let begun = |f: &(&String, &Vec<u8>)| f.0.starts_with(own) && f.1.starts_with(b"cegstor1");
+            noted(f) > u32::from(durability == Durability::BestEffort) && !image.iter().any(|f| begun(&f))
+        }
         n if n.starts_with("log-") || n.starts_with("own-0") => f.len() > 1024,
         n => !n.starts_with("bytes") && !f.is_empty(),
     });
@@ -162,6 +167,7 @@ fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Op
         s.things.iter().filter(|t| *t.1 != Is::Damaged).map(|t| (t.0.clone(), t.1.clone())).collect()
     };
     for m in [first.index.clone(), Model::default()] {
+        all_can_go(&Disk1(Mem::from(files.0.image()), durability), m.clone(), what);
         goes_on(&Disk1(Mem::from(files.0.image()), durability), m, what);
     }
     for keep in [true, false] {
@@ -192,11 +198,17 @@ fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Op
         };
         if !keep {
             // from nothing the walk goes over all of the log
+            // the files of a log that was begun anew are removed, and that is told by the open that did it
+            let removed = |d: &Damage| refused && (d.at, d.len) == (0, 0) && !now.contains_key(&d.file);
+            // a record that was overwritten only half is told of by the open that does it once more
+            let mended = |d: &Damage| place(image, d) != place(&now, d) && place(&now, d).first() == Some(&0xCE);
             let missing: Vec<_> = first
                 .damage
                 .iter()
                 .filter(|d| {
                     !is_mended(d)
+                        && !removed(d)
+                        && !mended(d)
                         && !second.damage.contains(d)
                         && !is_told_once(d, image, &bare, &now, &second.damage)
                         && place(&now, d) == place(&after, d)
@@ -216,6 +228,26 @@ fn noted(f: &[u8]) -> u32 {
         (crc32fast::hash(&b[..16]) == number(16)).then(|| number(12))
     };
     one(0).max(one(512)).unwrap_or(0)
+}
+
+/// When every row is erased and every fact deleted, no text is in any file of the logs, whatever was damaged.
+fn all_can_go(files: &Disk1, m: Model, what: &str) {
+    let what = format!("{what}, then all goes, from {:?}", m.covers);
+    let mut s = open(files, SETTINGS, m).unwrap_or_else(|e| panic!("{what}: {e}")).0;
+    let (log, m) = &mut s;
+    for row in m.rows.values().map(|e| e.row).collect::<std::collections::BTreeSet<_>>() {
+        m.add(&log.erase(&row, &m.voices(&row), &TestRule).unwrap_or_else(|e| panic!("{what}: {e}")));
+    }
+    for (space, key) in m.facts.keys().filter(|k| k.0 < LOOSE).cloned().collect::<Vec<_>>() {
+        let c = log.change(&[Change { space, key: &key, value: None }], &|s, k| m.fact(s, k));
+        m.add(&c.unwrap_or_else(|e| panic!("{what}: {e}")));
+    }
+    for (name, f) in files.0.image() {
+        if name.starts_with("log-") || name.starts_with("own-") {
+            let text = tags(&f).next().map(String::from_utf8_lossy);
+            assert!(text.is_none(), "{what}: {text:?} is left in {name}");
+        }
+    }
 }
 
 /// After the open every kind of change is taken, and a third open, from nothing, shows what was written.
@@ -265,7 +297,7 @@ fn goes_on(files: &Disk1, m: Model, what: &str) {
     for e in m.rows.values().filter(|e| gone.contains(&e.row)) {
         let read = log.statement(e.at, &e.statement);
         assert!(!matches!(read, Ok(s) if s.bytes.is_some()), "{what}: an erased row is served");
-        assert!(m.erased.contains(&e.row), "{what}: an erasure is forgotten");
+        assert!(m.erased.contains(&e.number), "{what}: an erasure is forgotten");
     }
 }
 

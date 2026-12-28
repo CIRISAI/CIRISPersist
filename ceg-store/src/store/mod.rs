@@ -15,10 +15,11 @@
 //! | reads that give bytes: [`statement`](Store::statement), [`row`](Store::row), [`read`](Store::read), [`fact`](Store::fact), [`piece_len`](Store::piece_len), [`read_piece`](Store::read_piece) | the same, and in the log the writes that overwrite one record or the moment a tidied segment changes its file |
 //! | the same, where the first look is **in doubt** | the whole change under way, with its syncs |
 //! | [`usage`](Store::usage), [`usage_facts`](Store::usage_facts), [`segments`](Store::segments) | the whole change under way, and changes wait for them |
+//! | `check` (feature `check`) | the whole change under way. **All changes wait for it**, for as long as reading all of the log takes |
 //! | changes, a flush among them | each other, and reads that are under way: of the index before a commit is applied to it, of any piece's bytes before a piece is removed. A tidying of a segment only for its beginning and its end; a second tidying for the first |
 //! | [`PieceWriter`]'s own `write`, and the sync of its file at the beginning of [`finish_piece`](Store::finish_piece) | nobody: they work on a file of their own |
 //!
-//! **In doubt** is a read of the very thing that is being changed or was just moved: the row being erased (some
+//! **In doubt** is a read of the very thing that is being changed or was just moved: the row being erased, or one of its voices (some
 //! of its voices are overwritten and others not yet), the fact being replaced, the piece being removed, a
 //! statement whose segment was tidied since the index was asked, a fact or a piece whose record
 //! [`tidy_facts`](Store::tidy_facts) is moving. The log's reader says "damaged" there, for it cannot know
@@ -97,12 +98,16 @@ use std::{
 };
 
 mod change;
+#[cfg(feature = "check")]
+mod check;
 #[cfg(feature = "mistakes")]
 pub mod mistakes;
 mod pieces;
 mod read;
 
 pub use change::Kept;
+#[cfg(feature = "check")]
+pub use check::Checked;
 pub use pieces::PieceWriter;
 pub use read::{Text, Voice};
 
@@ -398,14 +403,24 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         }
     }
 
-    fn flush_index(&self, w: &mut Writer<F>) -> Result<()> {
-        let covers = w.log.covers();
+    /// Whether the index covers all of the log.
+    fn is_told_all(&self, w: &Writer<F>) -> bool {
         let (a, b, _) = self.index().covers();
-        if (a, b) != covers {
-            // the log took back what it had begun: there is nothing in it for the index but the position
-            let nothing = Commit { covers: covers.0, covers_facts: covers.1, ..Commit::default() };
-            self.add(&nothing)?;
+        (a, b) == w.log.covers()
+    }
+
+    /// The log may have taken back what it had begun: then there is nothing in it for the index but the position.
+    fn tell_position(&self, w: &Writer<F>) -> Result<()> {
+        if self.is_told_all(w) {
+            return Ok(());
         }
+        let (covers, covers_facts) = w.log.covers();
+        self.add(&Commit { covers, covers_facts, ..Commit::default() })
+    }
+
+    fn flush_index(&self, w: &mut Writer<F>) -> Result<()> {
+        self.tell_position(w)?;
+        let covers = w.log.covers();
         // shared: reads go on, and nobody can want it alone, for that takes the log which is held here
         self.asked(self.index().flush())?;
         (w.since, w.flushed) = (0, covers);

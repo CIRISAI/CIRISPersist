@@ -10,7 +10,10 @@
 use super::{
     list::all,
     look::Change,
-    raw::{note, AsIt, Body, Header, Item, Kind, Record, Segment, What, HEADER, NEWEST, OWN_FIRST, TIDYING},
+    raw::{
+        first, note, AsIt, Body, Header, Item, Kind, Record, Segment, What, HEADER, LOG_FIRST, NEWEST, OWN_FIRST,
+        TIDYING,
+    },
     say::{hex, line, Stop},
     view::{guarded, Found, NoRule, View},
 };
@@ -32,6 +35,8 @@ const NO_SYNCS: &str = "a power cut can do this on a disk that keeps no syncs";
 /// Something that is not sound.
 struct Fault {
     file: String,
+    /// It is not damaged, but nobody here knows what it says.
+    unknown: bool,
     /// Where, and how many bytes; 0: not known.
     at: Option<(u64, u64)>,
     what: String,
@@ -42,7 +47,13 @@ struct Faults(Vec<Fault>);
 
 impl Faults {
     fn add(&mut self, file: &str, at: Option<(u64, u64)>, what: impl Into<String>) {
-        self.0.push(Fault { file: file.into(), at, what: line(&what.into()) });
+        self.0.push(Fault { file: file.into(), unknown: false, at, what: line(&what.into()) });
+    }
+
+    /// A sound record of a kind that a newer program wrote. The log of this version tells of it as damage.
+    fn add_unknown(&mut self, file: &str, at: (u64, u64), kind: u8) {
+        let what = format!("a sound record of kind {kind}, which this tool does not know. A newer one may");
+        self.0.push(Fault { file: file.into(), unknown: true, at: Some(at), what });
     }
 
     /// Add what the log's own reader says, unless it is said already.
@@ -51,8 +62,8 @@ impl Faults {
             return;
         }
         let what = match (&d.statement, d.at) {
-            _ if d.file == OWN_FIRST.0 => {
-                "it does not say which file of own facts is the first: what is there says it".into()
+            _ if [OWN_FIRST.0, LOG_FIRST.0].contains(&&*d.file) => {
+                "it does not say which segment of its log is the first: what is there says it".into()
             }
             _ if d.file == TIDYING.0 => "no sound note of the last tidying, and a segment with two files".into(),
             _ if NEWEST.iter().any(|n| n.0 == d.file) => {
@@ -126,11 +137,12 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
     if view.changes.iter().any(|(_, c)| matches!(c, Change::Cut { .. })) && view.index().is_none() {
         writeln!(out, "note: without an index damage to the last commit looks like one that was never confirmed")?;
     }
-    for Fault { file, at, what } in &faults.0 {
+    for Fault { file, unknown, at, what } in &faults.0 {
+        let word = if *unknown { "NOT KNOWN" } else { "DAMAGED" };
         match at {
-            Some((at, 0)) => writeln!(out, "DAMAGED {file} at {at}: {what}")?,
-            Some((at, len)) => writeln!(out, "DAMAGED {file} at {at}, {len} bytes: {what}")?,
-            None => writeln!(out, "DAMAGED {file}: {what}")?,
+            Some((at, 0)) => writeln!(out, "{word} {file} at {at}: {what}")?,
+            Some((at, len)) => writeln!(out, "{word} {file} at {at}, {len} bytes: {what}")?,
+            None => writeln!(out, "{word} {file}: {what}")?,
         }
     }
     match faults.0.len() {
@@ -150,6 +162,7 @@ struct Counts {
     statements: usize,
     overwritten: usize,
     erasures: usize,
+    voices: usize,
 }
 
 fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
@@ -181,7 +194,7 @@ fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) ->
                     // the log writes over what it cannot read, where that may be what is to go
                     fault(match zero {
                         true => "no record, only zeros: it was lost, or could not be read and was written over",
-                        false => "no record can be read here",
+                        false => "no record can be read here. A store that reads this writes zeros over it",
                     });
                     since = None;
                     continue;
@@ -192,9 +205,11 @@ fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) ->
             if r.mark_damaged {
                 fault("the mark that says whether the body is overwritten is damaged");
             }
-            if let Some(what) = body(&r) {
-                fault(&what);
+            body(&r).iter().for_each(|what| fault(what));
+            if let What::Other(k) = r.what {
+                faults.add_unknown(&segment.name, (at.into(), len.into()), k);
             }
+            let mut fault = |what: &str| faults.add(&segment.name, Some((at.into(), len.into())), what);
             match r.what {
                 What::Statement { number, .. } => {
                     n.statements += 1;
@@ -204,6 +219,7 @@ fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) ->
                     last = last.max(number);
                 }
                 What::Erase { .. } => n.erasures += 1,
+                What::EraseVoice { .. } => n.voices += 1,
                 What::End { records, .. } => {
                     if since.is_some_and(|n| n != records) {
                         fault("the end of a commit that had another number of records");
@@ -217,12 +233,13 @@ fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) ->
         }
         Ok(())
     })?;
-    let Counts { segments, records, statements, overwritten, erasures } = n;
+    let Counts { segments, records, statements, overwritten, erasures, voices } = n;
+    let voices = if voices > 0 { format!(", and {voices} erasures of one voice") } else { String::new() };
     match kind {
         Kind::Statements => writeln!(
             out,
             "log of statements: {segments} segments, {records} records, of them {statements} statements \
-             ({overwritten} overwritten) and {erasures} erasures"
+             ({overwritten} overwritten) and {erasures} erasures{voices}"
         )?,
         Kind::Own => {
             writeln!(out, "log of own facts: {segments} segments, {records} records, {overwritten} overwritten")?
@@ -232,25 +249,40 @@ fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) ->
 }
 
 /// What is wrong with a record's body.
-fn body(r: &Record) -> Option<String> {
-    match (&r.what, r.body) {
-        (_, Body::Whole | Body::Erased { sound: true, .. }) => None,
-        (What::Statement { number, statement, .. }, Body::Damaged) => {
-            Some(format!("the text of statement {number}, {}", hex(statement)))
-        }
-        (What::Statement { number, .. }, _) => Some(format!("what was kept of the erased statement {number}")),
-        // the key may tell too much to print it
-        (What::Put { space }, _) => Some(format!("the value of a fact in space {space}")),
-        (What::Erase { row }, _) => Some(format!("the list of places in the erasure of row {}", hex(row))),
-        _ => Some("a record's body".into()),
+fn body(r: &Record) -> Vec<String> {
+    let mut all = vec![];
+    if let Body::Whole | Body::Erased { sound: true, .. } = r.body {
+    } else {
+        all.push(match (&r.what, r.body) {
+            (What::Statement { number, statement, .. }, Body::Damaged) => {
+                format!("the text of statement {number}, {}", hex(statement))
+            }
+            (What::Statement { number, .. }, _) => format!("what was kept of the erased statement {number}"),
+            // the key may tell too much to print it
+            (What::Put { space }, _) => format!("the value of a fact in space {space}"),
+            (What::Erase { row }, _) => format!("the list of places in the erasure of row {}", hex(row)),
+            (What::EraseVoice { number, row }, _) => {
+                format!("the place in the erasure of number {number}, a voice of row {}", hex(row))
+            }
+            _ => "a record's body".into(),
+        });
     }
+    if let Body::Erased { left: true, .. } = r.body {
+        all.push(match r.what {
+            What::Statement { number, .. } => {
+                format!("statement {number} is erased, and a part of its text is still there")
+            }
+            _ => "this was overwritten, and a part of it is still there".into(),
+        });
+    }
+    all
 }
 
 /// The files that say which segment of a log is the first and which the newest.
 fn small(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
-    for file in [OWN_FIRST, NEWEST[0], NEWEST[1]] {
+    for file in [OWN_FIRST, LOG_FIRST, NEWEST[0], NEWEST[1]] {
         let name = file.0;
-        let Some(note) = note(&view.look, file).map_err(Error::Io)? else { continue };
+        let Some(note) = note(&view.look, file)? else { continue };
         match note.sound.len() {
             // one is written after the other, so a cut leaves one of them, and the file as short as the first
             0 if note.len > 512 => faults.add(name, Some((0, note.len as u64)), "both of its copies"),
@@ -266,7 +298,7 @@ fn small(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), St
 fn ends(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
     for (kind, file) in [Kind::Statements, Kind::Own].into_iter().zip(NEWEST) {
         let log = kind.words();
-        let noted = note(&view.look, file).map_err(Error::Io)?.and_then(|n| n.sound.into_iter().map(|n| n.1).max());
+        let noted = note(&view.look, file)?.and_then(|n| n.sound.into_iter().map(|n| n.1).max());
         let files = view.files(kind)?;
         let there = files.last().map(|f| f.0);
         let words = match (noted, there) {
@@ -304,7 +336,7 @@ fn ends(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Sto
 /// at the others. No tidying leaves two files there, but whoever copies files into a store can, and what
 /// is in the file that does not count is reached by no erasure.
 fn two_files(view: &View, faults: &mut Faults) -> Result<(), Stop> {
-    for n in 1..=view.log.segments() {
+    for n in first(&view.look, Kind::Statements)?..=view.log.segments() {
         if Segment::has_two(&view.look, n)? {
             let [a, b] = [0, 1].map(|i| Segment::names(Kind::Statements, n)[i].clone());
             faults.add(&b, None, format!("{a} is there too, and an open leaves both"));

@@ -47,6 +47,9 @@ fn how_long_it_takes() {
     let t = Instant::now();
     (0..1000).for_each(|_| assert_eq!(s.row(&id(rng.below(rows))).unwrap().len(), 1));
     println!("a row by id, with its text: {:?}", t.elapsed() / 1000);
+    let t = Instant::now();
+    assert!(s.check().unwrap().found_nothing());
+    println!("the index compared with the log: {:?}", t.elapsed());
     s.close().unwrap();
     let t = Instant::now();
     let (s, opening) = open();
