@@ -1,7 +1,7 @@
 //! A store, opened to be looked at.
 use super::{
     look::{Change, Look},
-    raw::{note, AsIt, Body, Item, Kind, Record, Segment, What, HEADER, SMALL, TIDYING},
+    raw::{index_format, note, AsIt, Body, Item, Kind, Record, Segment, What, FORMAT, HEADER, SMALL, TIDYING},
     say::Stop,
 };
 use ceg_store::{
@@ -38,6 +38,8 @@ impl Rule for NoRule {
 pub enum Found {
     /// There is no file, or an empty one: a store that threw its index away leaves that.
     Missing,
+    /// It is sound as far as its head, and of a format this tool does not know.
+    OtherFormat(u8),
     /// There is one, and it does not open.
     Unusable,
     /// It opens, and is not of this log, or the log has lost its end.
@@ -168,7 +170,9 @@ impl View {
         let files = Look::new(folder);
         let there = files.on_disk("index").map_err(Error::Io)?.map(|f| f.metadata()).transpose().map_err(Error::Io)?;
         let mut covers = Default::default();
+        let format = index_format(&files)?.filter(|f| *f != FORMAT);
         let mut index = match there {
+            Some(_) if format.is_some() => format.map_or(Found::Unusable, Found::OtherFormat),
             Some(m) if m.len() > 0 => match guarded(|| RedbIndex::open(files.clone())) {
                 // it was deleted to begin a new one
                 Ok(_) if files.is_deleted("index") || !is_whole(&files) => Found::Unusable,
@@ -383,6 +387,15 @@ impl View {
         }
         match &self.index {
             Found::Missing => writeln!(out, "note: there is no index. The next open makes it from the log")?,
+            Found::OtherFormat(f) if *f < FORMAT => {
+                let what = "the index was not checked, and is not used here; the next open makes a new one";
+                writeln!(out, "note: the index has format {f}, and this tool knows {FORMAT}: {what}")?;
+            }
+            Found::OtherFormat(f) => {
+                let what = "the index was not checked, and is not used here. A newer tool can read it; a store \
+                            opened by a program as old as this one throws it away";
+                writeln!(out, "note: the index has format {f}, and this tool knows {FORMAT}: {what}")?;
+            }
             Found::Unusable => writeln!(out, "note: the index does not open. The next open makes a new one")?,
             Found::OfAnotherLog => {
                 writeln!(out, "note: the index does not fit this log, and is not used here")?;

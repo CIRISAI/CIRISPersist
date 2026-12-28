@@ -7,21 +7,35 @@ use ceg_store::{
     index::RedbIndex,
     log::{self, Change, Log},
     store::{Settings, Store},
-    types::{Id, Position, Put, Space},
+    types::{Id, Position, Put, Reading, Rule, Space},
     Error,
 };
 use std::{io::Read, path::Path, process::Stdio};
 use store_common::{id, key, statement, ByBytes};
 use tool_common::*;
 
-type Real = Store<SystemFiles, RedbIndex<SystemFiles>, ByBytes>;
+/// As `ByBytes`, and each key has its rows in order of their id too, but for key 5.
+struct Rules;
+
+impl Rule for Rules {
+    fn version(&self) -> u64 {
+        1
+    }
+    fn read(&self, statement: &[u8]) -> Reading {
+        let reading = ByBytes(1).read(statement);
+        let by_row = reading.keys.iter().filter(|k| **k != key(5)).copied().collect();
+        Reading { by_row, ..reading }
+    }
+}
+
+type Real = Store<SystemFiles, RedbIndex<SystemFiles>, Rules>;
 
 // the settings have one field more with the feature "mistakes"
 #[allow(clippy::field_reassign_with_default)]
 fn open(folder: &Folder) -> Real {
     let mut settings = Settings::default();
     settings.log = log::Settings { statements: 2100, facts: 1400, salt: Some(7), begin_lost_anew: false };
-    Store::open_folder(&folder.0, ByBytes(1), settings).unwrap().0
+    Store::open_folder(&folder.0, Rules, settings).unwrap().0
 }
 
 fn put(store: &Real, statement: u64, row: u64, bytes: &[u8]) {
@@ -51,6 +65,8 @@ fn fill(store: &Real) {
     fact(store, 4, &[0, 1], Some(&[5; 300]));
     store.put_piece(&id(200), 100_000, &mut &[7; 100_000][..]).unwrap();
     put(store, 104, 3, &[0xFF; 300]);
+    store.set_proof(3, 8, b"the text of some rules").unwrap();
+    store.set_proof(4, 7, b"older").unwrap();
     store.erase(&id(1)).unwrap();
     put(store, 105, 4, &statement(&[2], &[5], 0, 0, &[b'x'; 500]));
     assert!(store.tidy(1).unwrap());
@@ -89,6 +105,7 @@ fn every_command_on_a_sound_store() {
     for (name, command, words) in [
         ("list", "list", &[][..]),
         ("list-range", "list", &["--from", "2", "--to", "5", "--limit", "2"]),
+        ("list-by-id", "list", &["--by-id", "--limit", "3"]),
         ("list-facts", "list", &["--facts", "3"]),
         ("list-pieces", "list", &["--pieces"]),
         ("show-number", "show", &["3"]),
@@ -107,6 +124,42 @@ fn every_command_on_a_sound_store() {
         ("export-range", "export", &["--from", "2", "--to", "3"]),
     ] {
         expect(name, &folder.run(command, words));
+    }
+}
+
+/// The two lists of a key: by arrival, with the erased ones, and by row id without them. The ids are not in order of
+/// arrival here.
+#[test]
+fn the_orders_of_a_list() {
+    let folder = Folder::new();
+    let store = open(&folder);
+    for (n, row) in [(109, 7), (101, 9), (105, 3), (103, 8)] {
+        put(&store, n, row, &statement(&[], &[4, 5], 0, 0, b"a text"));
+    }
+    store.erase(&id(9)).unwrap();
+    let folder = close(&folder, store);
+    let ids = |out: &str, word: &str| -> Vec<String> {
+        out.lines().filter_map(|l| l.split_once(word)).map(|(_, id)| id[..64].to_owned()).collect()
+    };
+    let show = folder.run("show", &["--key", &hex(&key(4))]).out;
+    let (arrival, by_row) = show.split_once("rows under the key in order of their id").unwrap();
+    assert_eq!(ids(arrival, "  row "), [8, 3, 9, 7].map(|n| hex(&id(n))));
+    assert_eq!(ids(by_row, "    row "), [3, 7, 8].map(|n| hex(&id(n))));
+    let show = folder.run("show", &["--key", &hex(&key(5))]).out;
+    assert!(
+        show.matches("statement ").count() == 4 && show.ends_with("without the erased ones\n    nobody\n"),
+        "{show}"
+    );
+
+    // from the log: the same without an index
+    let mut files = folder.files();
+    files.remove("index");
+    for folder in [folder, Folder::of(&files)] {
+        let list = folder.run("list", &["--by-id"]).out;
+        let places = [101, 103, 105, 109].map(|n| list.find(&hex(&id(n))).unwrap());
+        assert!(places.is_sorted(), "{list}");
+        let list = folder.run("list", &["--by-id", "--limit", "1", "--from", "2"]).out;
+        assert!(list.contains(&hex(&id(101))) && list.ends_with("1 shown, 2 more: a larger --limit\n"), "{list}");
     }
 }
 
@@ -178,7 +231,7 @@ fn the_lock() {
     let mut out = export.stdout.take().unwrap();
     let mut begin = [0; 10];
     out.read_exact(&mut begin).unwrap();
-    let opened = Store::open_folder(&folder.0, ByBytes(1), Settings::default());
+    let opened = Store::open_folder(&folder.0, Rules, Settings::default());
     assert!(matches!(opened, Err(Error::Locked)));
     assert_eq!(folder.run_only("check", &[]).code, 0);
     let mut rest = String::new();
@@ -394,6 +447,54 @@ fn no_index() {
     }
 }
 
+/// An index of another format, older or newer. It was not looked at, and that is said; a store of our own format that
+/// does not open is damaged (`no_index`).
+#[test]
+fn an_index_of_another_format() {
+    let sound = closed();
+    let export = sound.run("export", &[]).out;
+    // this fails when the format is raised: the tool's `FORMAT` has to follow
+    let ours = sound.read("index");
+    assert_eq!(ours[..8], *b"cegidx\0\x03");
+    assert!(sound.run("check", &[]).out.ends_with("all is sound\n"));
+    let of = |format: u8| {
+        let mut index = ours.clone();
+        for head in [0, 4096] {
+            index[head + 7] = format;
+            let mut crc = crc32fast::Hasher::new();
+            crc.update(&index[head..head + 24]);
+            crc.update(&index[head + 28..head + 512]);
+            let crc = crc.finalize().to_le_bytes();
+            index[head + 24..head + 28].copy_from_slice(&crc);
+        }
+        let mut files = sound.files();
+        files.insert("index".into(), index);
+        Folder::of(&files)
+    };
+    assert!(of(3).run("check", &[]).out.ends_with("all is sound\n"), "the heads are written right");
+    for (format, advice, not) in [
+        (2, "the next open makes a new one", "A newer tool can read it"),
+        (4, "A newer tool can read it", "the next open makes a new one"),
+    ] {
+        let folder = of(format);
+        let check = folder.run("check", &[]);
+        let note = format!("note: the index has format {format}, and this tool knows 3: the index was not checked");
+        assert!(check.code == 0 && check.out.contains(&note), "{check:?}");
+        assert!(check.out.contains(advice) && !check.out.contains(not), "{check:?}");
+        assert!(check.out.ends_with("what was checked is sound. The index was not checked\n"), "{check:?}");
+        assert!(!check.out.contains("all is sound") && !check.out.contains("  compared: "), "{check:?}");
+        assert_eq!(folder.run("export", &[]).out, export);
+        assert!(folder.run("show", &["3"]).out.contains("proof of number 3: not known"));
+        assert!(folder.run("list", &[]).out.contains("proofs: not known"));
+    }
+    // a head that is not sound says nothing: this is damage
+    let mut files = of(2).files();
+    let index = files.get_mut("index").unwrap();
+    (index[100], index[4096 + 100]) = (!index[100], !index[4096 + 100]);
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(check.code == 1 && check.out.contains("DAMAGED index: it does not open"), "{check:?}");
+}
+
 /// An index of the same place in the log that says something else.
 #[test]
 fn an_index_that_is_wrong() {
@@ -436,7 +537,7 @@ fn without(gone: impl Fn(&str) -> bool) -> Vec<Folder> {
     let folders = vec![with, Folder::of(&files)];
     for f in &folders {
         let copy = Folder::of(&f.files());
-        let opened = Store::open_folder(&copy.0, ByBytes(1), Settings::default()).map(drop);
+        let opened = Store::open_folder(&copy.0, Rules, Settings::default()).map(drop);
         assert!(matches!(opened, Err(Error::Damaged { .. })), "{opened:?}");
     }
     folders
@@ -628,7 +729,8 @@ fn the_notes_of_the_newest_segments() {
             has(&check, format!("{line}{log}: not noted, and the files end at {newest}\n"));
             has(&check, format!("DAMAGED {name} at 0"));
             if !files.contains_key(name) {
-                has(&check, format!("DAMAGED {name} at 0: no sound note of the newest segment of this log\n"));
+                has(&check, format!("DAMAGED {name} at 0: no sound note of the newest segment of this log (a power cut can do this on a disk that \
+                      keeps no syncs)\n"));
             }
             assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
             assert_eq!(folder.run("export", &[]).out, export);
@@ -875,7 +977,7 @@ fn ids_are_read_as_ids() {
 #[ignore = "a measurement"]
 fn how_long_it_takes() {
     let folder = Folder::new();
-    let store = Store::open_folder(&folder.0, ByBytes(1), Settings::default()).unwrap().0;
+    let store = Store::open_folder(&folder.0, Rules, Settings::default()).unwrap().0;
     let rows = store_common::env("ROWS", 100_000);
     for batch in 0..rows / 1000 {
         let all: Vec<_> = (batch * 1000..(batch + 1) * 1000)
