@@ -98,6 +98,7 @@ use crate::{
     Error, Result,
 };
 use chain::{Chain, Found, Kind, New};
+pub use pieces::PieceWriter;
 use record::{Body, Head, Target, What};
 use std::{
     hash::{BuildHasher, Hasher},
@@ -107,7 +108,8 @@ pub use tidy::Usage;
 
 /// The space in which the log keeps what it knows of each large piece of bytes, by hash.
 pub const PIECES: Space = u16::MAX;
-/// The space of the files that must go: a piece that was not finished, or whose removal was not. After an
+/// The space of the files that are no pieces: one that is being written, was not finished, or whose removal
+/// was not. After an
 /// open the store gives each key of this space to [`Log::remove_piece`].
 pub const LOOSE: Space = u16::MAX - 1;
 
@@ -186,6 +188,8 @@ pub struct Log<F: Files> {
     statements: Chain<F>,
     own: Chain<F>,
     stopped: bool,
+    /// Which one it is, for the writers of pieces: they may outlive it.
+    instance: Arc<()>,
 }
 
 /// Bits nobody outside this process knows. On `wasm32-unknown-unknown` the standard library has none to
@@ -203,7 +207,7 @@ impl<F: Files> Log<F> {
         let salt = settings.salt.unwrap_or_else(draw_salt);
         let (statements, a) = Chain::open(files.clone(), Kind::Statements, settings.statements, salt, covers.0)?;
         let (own, b) = Chain::open(files.clone(), Kind::Own, settings.facts, salt.rotate_left(32), covers.1)?;
-        let log = Log { files, statements, own, stopped: false };
+        let log = Log { files, statements, own, stopped: false, instance: Arc::default() };
         log.finish(&a.last)?;
         log.finish(&b.last)?;
         Ok((log, Opening { index_fits: a.covers_ok && b.covers_ok, cut: a.cut + b.cut }))

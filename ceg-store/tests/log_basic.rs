@@ -20,7 +20,20 @@ fn random_steps() {
         }
     }
     println!("{seen:?}");
-    for what in ["put", "erase", "change", "put piece", "remove piece", "tidy", "tidy facts", "open again"] {
+    for what in [
+        "put",
+        "erase",
+        "change",
+        "put piece",
+        "remove piece",
+        "begin piece",
+        "write piece",
+        "finish piece",
+        "give up piece",
+        "tidy",
+        "tidy facts",
+        "open again",
+    ] {
         assert!(seen.get(what).is_some_and(|n| *n > 20), "{what} was hardly tried: {seen:?}");
     }
 }
@@ -280,4 +293,84 @@ fn a_removed_piece_is_overwritten_first() {
         })
         .collect();
     assert_eq!((covered, &ops[..]), (100_000, &["sync", "cut", "sync", "delete"][..]));
+}
+
+/// Other commits go on while a piece is written; a piece is one only when it is finished.
+#[test]
+fn a_piece_in_steps() {
+    let (files, (mut log, mut m)) = fresh(SETTINGS);
+    let mut rng = Rng(3);
+    let bytes: Vec<u8> = (0..200_000).map(|_| rng.next() as u8).collect();
+    let hash = [5; 32];
+    let invalid = |r: ceg_store::Result<_>| assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
+    let (mut w, c) = log.begin_piece(&hash, 200_000, &|s, k| m.fact(s, k)).unwrap();
+    m.add(&c);
+    // nobody else may write it
+    invalid(log.begin_piece(&hash, 9, &|s, k| m.fact(s, k)).map(drop));
+    invalid(log.put_piece(&hash, 1, &mut &[1u8][..], &|s, k| m.fact(s, k)).map(drop));
+    let mut at = 0;
+    while w.missing() > 0 {
+        invalid(log.finish_piece(&mut w, &|s, k| m.fact(s, k)).map(drop));
+        assert!(m.fact(PIECES, &hash).unwrap().is_none());
+        let n = (1 + rng.below(40_000)).min(w.missing() as usize);
+        let before = files.ops();
+        w.write(&bytes[at..at + n]).unwrap();
+        assert_eq!(files.ops() - before, 1, "only its own file");
+        at += n;
+        // its fact moves with the others while they are tidied
+        m.add(&log.change(&[Change { space: 1, key: b"k", value: Some(&[1; 900]) }], &|s, k| m.fact(s, k)).unwrap());
+        if let Some(c) = log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), false).unwrap() {
+            m.add(&c);
+        }
+    }
+    assert!(!files.image().contains_key("own-00000001"), "it was tidied");
+    invalid(w.write(&[1]));
+    w.sync().unwrap();
+    let before = files.ops();
+    m.add(&log.finish_piece(&mut w, &|s, k| m.fact(s, k)).unwrap());
+    let ops = files.trace().split_off(before);
+    assert!(ops.iter().all(|o| !matches!(o, Op::Sync(n) if n.starts_with("bytes"))), "the log does not wait");
+    invalid(log.finish_piece(&mut w, &|s, k| m.fact(s, k)).map(drop));
+    let at = m.fact(PIECES, &hash).unwrap().unwrap();
+    assert!(log.read_piece(at, &hash, 0, 300_000).unwrap() == bytes);
+
+    // a writer whose file was removed, and begun anew by another, finishes nothing
+    let (mut old, c) = log.begin_piece(&[6; 32], 0, &|s, k| m.fact(s, k)).unwrap();
+    m.add(&c);
+    m.add(&log.remove_piece(&[6; 32], &|s, k| m.fact(s, k)).unwrap());
+    invalid(log.finish_piece(&mut old, &|s, k| m.fact(s, k)).map(drop));
+    let (new, c) = log.begin_piece(&[6; 32], 0, &|s, k| m.fact(s, k)).unwrap();
+    m.add(&c);
+    invalid(log.finish_piece(&mut old, &|s, k| m.fact(s, k)).map(drop));
+    invalid(log.give_up_piece(old, &|s, k| m.fact(s, k)).map(drop));
+    // nor in another log, where the same piece was begun at the same place
+    let (mut one, mut two) = (fresh(SETTINGS).1, fresh(SETTINGS).1);
+    let (mut w, _) = one.0.begin_piece(&hash, 0, &|_, _| Ok(None)).unwrap();
+    two.1.add(&two.0.begin_piece(&hash, 0, &|_, _| Ok(None)).unwrap().1);
+    invalid(two.0.finish_piece(&mut w, &|s, k| two.1.fact(s, k)).map(drop));
+
+    drop(log);
+    let ((mut log, m), _) = open(&files, SETTINGS, m).unwrap();
+    let mut new = new;
+    invalid(log.finish_piece(&mut new, &|s, k| m.fact(s, k)).map(drop));
+    assert_eq!(files.image().keys().filter(|n| n.starts_with("bytes")).count(), 1);
+}
+
+/// A disk that fills up under a writer ends that piece and not the log.
+#[test]
+fn no_room_for_a_piece() {
+    let (files, (mut log, mut m)) = fresh(SETTINGS);
+    let (mut w, c) = log.begin_piece(&[5; 32], 100, &|s, k| m.fact(s, k)).unwrap();
+    m.add(&c);
+    w.write(&[1; 50]).unwrap();
+    files.fail(Fault::Full, 0);
+    assert!(matches!(w.write(&[1; 50]), Err(Error::Full)));
+    assert!(files.heal());
+    assert!(matches!(w.write(&[1; 50]), Err(Error::Stopped)));
+    assert!(matches!(w.sync(), Err(Error::Stopped)));
+    assert!(!log.is_stopped());
+    m.add(&log.give_up_piece(w, &|s, k| m.fact(s, k)).unwrap());
+    assert!(files.image().keys().all(|n| !n.starts_with("bytes")));
+    m.add(&log.put_piece(&[5; 32], 1, &mut &[1u8][..], &|s, k| m.fact(s, k)).unwrap());
+    assert_eq!(content(&(log, m)).unwrap().pieces.len(), 1);
 }
