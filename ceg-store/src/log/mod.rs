@@ -11,7 +11,7 @@
 //! log-00000001-b      the same segment after it was tidied (then again without "-b", and so on)
 //! own-00000001 ...    segments of this device's own facts; the first ones go when they are tidied
 //! own-first           the number of the first one, once that is not 1
-//! bytes/<hash>        one large piece of bytes, its hash in base32 (hex would pass 64 characters)
+//! bytes/ab/<hash>     one large piece of bytes, by its hash in hex, whose first byte is ab
 //! ```
 //!
 //! # A segment
@@ -74,8 +74,9 @@
 //!   ([`Error::Stopped`]), and the next open writes the last commit once more before it is believed.
 //! - **Tidying** writes the segment under its other name between two commits, "begins" and "done". If
 //!   "begins" is the last commit, the new file goes; if "done" is, the old one.
-//! - **A file that goes is first cut to nothing and synced**, so one that comes back after a power cut is
-//!   empty.
+//! - **A file that goes is first cut to nothing and synced**, for a deletion may be undone by a power cut.
+//!   One that comes back is empty, and an empty file is not a segment. A piece of bytes that is removed is
+//!   overwritten before that.
 //!
 //! # What erasing leaves
 //!

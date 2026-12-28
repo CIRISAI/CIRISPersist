@@ -203,3 +203,26 @@ fn a_damaged_segment_is_not_tidied() {
     assert!(!log.is_stopped());
     assert_eq!(files.image(), image);
 }
+
+/// The record that says a segment was tidied is damaged, and the index has not seen it. One bit must not
+/// take every row of that segment.
+#[test]
+fn a_damaged_word_of_a_tidying() {
+    let (files, (mut log, mut m)) = rows(12, 900);
+    m.add(&log.erase(&[1; 32], &[m.rows[&1].at], &TestRule).unwrap());
+    let before = m.clone();
+    m.add(&log.tidy(1, m.covers.0).unwrap().unwrap());
+    let done = m.covers.0;
+    m.add(&log.put(&[Put { statement: [99; 32], row: [99; 32], first_held: 1, bytes: b"after" }], &TestRule).unwrap());
+    drop(log);
+    // the end record is 56 bytes, and the record before it 48
+    let at = done.offset as usize - 56 - 48;
+    for bit in [at + 1, at + 41] {
+        let mut image = files.image();
+        image.get_mut(&format!("log-{:08}", done.segment)).unwrap()[bit] ^= 1;
+        let (store, damage) = open(&Mem::from(image), SETTINGS, before.clone()).unwrap();
+        assert_eq!(damage.len(), 1);
+        same(&store.1, &m);
+        content(&store).unwrap();
+    }
+}

@@ -12,19 +12,10 @@ use std::io::Read;
 /// The smallest block with a checksum of its own. There are at most 2048 of them.
 const BLOCK: u64 = 64 << 10;
 
-/// The name of a piece's file: its hash in base32, as in RFC 4648, small and without padding.
+/// The name of a piece's file: `bytes/`, a folder by the first byte of its hash, and the hash in hex.
 fn name(hash: &Id) -> String {
-    let mut name = String::from("bytes/");
-    let (mut bits, mut n) = (0u32, 0);
-    for b in hash.iter().copied().map(u32::from) {
-        (bits, n) = (bits << 8 | b, n + 8);
-        while n >= 5 {
-            n -= 5;
-            name.push(char::from(b"abcdefghijklmnopqrstuvwxyz234567"[(bits >> n & 31) as usize]));
-        }
-    }
-    name.push(char::from(b"abcdefghijklmnopqrstuvwxyz234567"[(bits << (5 - n) & 31) as usize]));
-    name
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    format!("bytes/{:02x}/{hex}", hash[0])
 }
 
 /// What the log knows of a piece.
@@ -152,6 +143,20 @@ impl<F: Files> Log<F> {
         Ok(out)
     }
 
+    /// Zeros over all of a piece's file, before it is cut to nothing: a file system that keeps its blocks in
+    /// place has the bytes nowhere then.
+    fn overwrite(&self, hash: &Id) -> Result<()> {
+        let Some(file) = self.files.open(&name(hash), false)? else { return Ok(()) };
+        let (size, zeros) = (file.size()?, vec![0; BLOCK as usize]);
+        let mut at = 0;
+        while at < size {
+            let n = (size - at).min(BLOCK);
+            file.write_at(zeros.get(..n as usize).unwrap_or_default(), at)?;
+            at += n;
+        }
+        file.sync()
+    }
+
     /// Remove a piece, or a file left over from one ([`LOOSE`]). It is in no file when this returns.
     pub fn remove_piece(&mut self, hash: &Id, current: Current) -> Result<Commit> {
         self.ready()?;
@@ -162,7 +167,7 @@ impl<F: Files> Log<F> {
             crate::index::Fact::Put(LOOSE, _, at) => Some(*at),
             _ => None,
         });
-        let removed = chain::remove(&*self.files, &name(hash));
+        let removed = self.overwrite(hash).and_then(|()| chain::remove(&*self.files, &name(hash)));
         self.or_stop(removed)?;
         let done = self.change_any(&[Change { space: LOOSE, key: hash, value: None }], &|_, _| Ok(loose));
         let done = self.or_stop(done)?;

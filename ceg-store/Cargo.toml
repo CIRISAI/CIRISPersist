@@ -20,6 +20,15 @@ mistakes = []
 crc32fast = "1"
 redb = { version = "4.4", optional = true }
 
+# the store's lock on Android, where std has none, and the free space of a volume, which std has nowhere.
+# The version is the one ciris-persist has.
+[target.'cfg(any(unix, windows))'.dependencies]
+fs4 = { version = "0.13", default-features = false, features = ["sync"] }
+
+# the tests look at 100,000 disks and more: optimised, with the overflow checks and assertions still on
+[profile.dev]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 4

@@ -1,0 +1,164 @@
+//! What the simulated disk says a power cut and a fault leave.
+use ceg_store::{
+    files::{File, Files},
+    sim::{Fault, Rng, SimFiles},
+    Error,
+};
+use std::collections::BTreeSet;
+
+/// Every different content of `name` that 2,000 cuts after `after` operations leave. `None`: no such file.
+fn left(files: &SimFiles, after: usize, name: &str) -> BTreeSet<Option<Vec<u8>>> {
+    let (record, mut rng) = (files.record(), Rng(3));
+    (0..2_000).map(|v| record.disk(after, v, &mut rng).0.get(name).map(|c| c.to_vec())).collect()
+}
+
+fn now(files: &SimFiles, name: &str) -> BTreeSet<Option<Vec<u8>>> {
+    left(files, files.record().len(), name)
+}
+
+fn only(content: &[u8]) -> BTreeSet<Option<Vec<u8>>> {
+    BTreeSet::from([Some(content.to_vec())])
+}
+
+#[test]
+fn a_synced_write_stays_and_every_later_one_may_go() {
+    let files = SimFiles::new();
+    let f = files.open("a", true).unwrap().unwrap();
+    f.write_at(b"one", 0).unwrap();
+    assert_eq!(now(&files, "a"), BTreeSet::from([Some(vec![]), Some(vec![0; 3]), Some(b"one".to_vec())]));
+    f.sync().unwrap();
+    assert_eq!(now(&files, "a"), only(b"one"));
+    // a write over it in one sector is there or not, never in part
+    f.write_at(b"two", 0).unwrap();
+    assert_eq!(now(&files, "a"), BTreeSet::from([Some(b"one".to_vec()), Some(b"two".to_vec())]));
+    f.truncate(1).unwrap();
+    assert!(now(&files, "a").contains(&Some(b"o".to_vec())), "the truncate without the write");
+    // the sync of another file does not help
+    files.open("b", true).unwrap().unwrap().sync().unwrap();
+    assert!(now(&files, "a").len() > 1);
+    f.sync().unwrap();
+    assert_eq!(now(&files, "a"), only(b"t"));
+    // an earlier operation can be the one that is missing
+    f.truncate(0).unwrap();
+    f.write_at(b"!", 1).unwrap();
+    assert!(now(&files, "a").contains(&Some(b"t!".to_vec())), "the write without the truncate");
+}
+
+#[test]
+fn a_write_is_torn_into_its_sectors() {
+    let files = SimFiles::new();
+    let f = files.open("a", true).unwrap().unwrap();
+    f.write_at(&[1; 1536], 0).unwrap();
+    f.sync().unwrap();
+    f.write_at(&[2; 1536], 0).unwrap();
+    let left = now(&files, "a");
+    // each of the three sectors is old or new by itself: all eight mixes, and nothing within a sector
+    assert_eq!(left.len(), 8);
+    for c in left.iter().flatten() {
+        assert!(c.chunks(512).all(|s| s.iter().all(|b| *b == s[0])));
+    }
+}
+
+#[test]
+fn a_new_entry_and_a_deleted_one() {
+    let files = SimFiles::new();
+    let f = files.open("d/a", true).unwrap().unwrap();
+    f.write_at(b"x", 0).unwrap();
+    f.sync().unwrap();
+    // operation 1 made the file, 2 made its entry safe
+    assert_eq!(left(&files, 0, "d/a"), BTreeSet::from([None]));
+    assert_eq!(left(&files, 1, "d/a"), BTreeSet::from([None, Some(vec![])]));
+    assert_eq!(left(&files, 2, "d/a"), only(b""));
+    files.delete("d/a").unwrap();
+    assert_eq!(now(&files, "d/a"), BTreeSet::from([None, Some(b"x".to_vec())]));
+    // a new file in another folder does not make the delete safe, one in the same folder does
+    files.open("e", true).unwrap();
+    assert_eq!(now(&files, "d/a").len(), 2);
+    files.open("d/b", true).unwrap();
+    assert_eq!(now(&files, "d/a"), BTreeSet::from([None]));
+
+    let files = SimFiles::new().deletes_are_safe();
+    files.open("a", true).unwrap();
+    files.delete("a").unwrap();
+    assert_eq!(now(&files, "a"), BTreeSet::from([None]));
+
+    // an entry that is never safe can go even when the file was synced
+    let files = SimFiles::new().entries_are_not_safe();
+    files.open("a", true).unwrap().unwrap().sync().unwrap();
+    assert!(now(&files, "a").contains(&None));
+}
+
+#[test]
+fn a_sync_after_a_failed_one_does_not_bring_back_what_it_lost() {
+    let files = SimFiles::new();
+    let f = files.open("a", true).unwrap().unwrap();
+    f.write_at(b"one", 0).unwrap();
+    files.fail_at(files.operations(), Fault::Sync);
+    assert!(matches!(f.sync(), Err(Error::Io(_))));
+    f.write_at(b"!", 3).unwrap();
+    f.sync().unwrap();
+    // the process reads what it wrote, and the disk may not have it
+    let mut b = [0; 4];
+    assert_eq!((f.read_at(&mut b, 0).unwrap(), &b), (4, b"one!"));
+    assert!(now(&files, "a").contains(&Some(b"\0\0\0!".to_vec())));
+    assert!(now(&files, "a").contains(&Some(b"one!".to_vec())));
+}
+
+#[test]
+fn an_entry_whose_sync_failed_is_tried_again() {
+    let files = SimFiles::new();
+    files.fail_at(0, Fault::Sync);
+    assert!(files.open("d/a", true).is_err());
+    assert_eq!(now(&files, "d/a").len(), 2);
+    files.open("d/a", true).unwrap().unwrap();
+    assert_eq!(now(&files, "d/a"), only(b""));
+}
+
+#[test]
+fn a_full_disk_and_a_short_write() {
+    let files = SimFiles::new();
+    let f = files.open("a", true).unwrap().unwrap();
+    f.write_at(&[1; 100], 0).unwrap();
+    files.set_free(Some(10));
+    assert_eq!(files.free_space().unwrap(), Some(10));
+    assert!(matches!(f.write_at(&[2; 50], 90), Err(Error::Full)));
+    // what fits of it is there, and over what is there one can still write
+    assert_eq!((f.size().unwrap(), files.free_space().unwrap()), (110, Some(0)));
+    f.write_at(&[3; 110], 0).unwrap();
+    assert!(matches!(f.truncate(111), Err(Error::Full)));
+    assert!(matches!(files.open("b", true), Err(Error::Full)));
+    assert!(files.open("b", false).unwrap().is_none());
+    f.truncate(60).unwrap();
+    assert_eq!(files.free_space().unwrap(), Some(50));
+    files.delete("a").unwrap();
+    assert_eq!(files.free_space().unwrap(), Some(110));
+    files.set_free(None);
+
+    let f = files.open("c", true).unwrap().unwrap();
+    // it waits for the first write
+    files.fail_at(0, Fault::ShortWrite);
+    f.sync().unwrap();
+    assert!(matches!(f.write_at(&[1; 100], 0), Err(Error::Io(_))));
+    assert_eq!(f.size().unwrap(), 50);
+    f.write_at(&[1; 100], 0).unwrap();
+    // a wild offset is an error, not all of the memory
+    assert!(matches!(f.write_at(b"x", u64::MAX), Err(Error::Full)));
+    assert_eq!(f.read_at(&mut [0; 8], u64::MAX).unwrap(), 0);
+}
+
+#[test]
+fn a_flipped_bit_in_a_read_and_one_on_the_disk() {
+    let files = SimFiles::new();
+    let f = files.open("a", true).unwrap().unwrap();
+    f.write_at(&[0; 4], 0).unwrap();
+    files.flip_in_read(1, 9);
+    let read = || {
+        let mut b = [0; 4];
+        f.read_at(&mut b, 0).unwrap();
+        b
+    };
+    assert_eq!([read(), read(), read()], [[0; 4], [0, 2, 0, 0], [0; 4]]);
+    assert!(files.damage("a", 3, 0));
+    assert_eq!([read(), read()], [[0, 0, 0, 1]; 2]);
+    assert!(!files.damage("a", 4, 0) && !files.damage("b", 0, 0));
+}

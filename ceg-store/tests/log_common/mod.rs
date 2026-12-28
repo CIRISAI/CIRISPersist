@@ -2,9 +2,10 @@
 //! the log's own tests, until the simulator of part A is there.
 #![allow(dead_code)]
 use ceg_store::{
-    files::{Durability, File, Files},
+    files::{check_name, Durability, File, Files},
     index::{Commit, Fact},
     log::{Change, Damage, Log, Settings, LOOSE, PIECES},
+    sim::SimFiles,
     types::{At, Entry, Id, Key, Number, Position, Put, Reading, Rule, Space},
     Error, Result,
 };
@@ -123,8 +124,7 @@ impl State {
 impl Files for Mem {
     type File = MemFile;
     fn open(&self, name: &str, create: bool) -> Result<Option<MemFile>> {
-        assert!(name.len() <= 64, "a name too long: {name}");
-        assert!(name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'/' | b'-')), "{name}");
+        check_name(name).unwrap();
         let mut s = self.0.lock().unwrap();
         if !s.files.contains_key(name) {
             if !create {
@@ -376,9 +376,9 @@ pub struct Content {
     pub pieces: BTreeMap<Id, Vec<u8>>,
 }
 
-pub type Store = (Log<Mem>, Model);
+pub type Store<F = Mem> = (Log<F>, Model);
 
-pub fn content((log, m): &Store) -> Result<Content> {
+pub fn content<F: Files>((log, m): &Store<F>) -> Result<Content> {
     let mut c = Content { erased: m.erased.clone(), ..Content::default() };
     for (n, e) in &m.rows {
         let s = log.statement(e.at, &e.statement)?;
@@ -402,7 +402,7 @@ pub fn content((log, m): &Store) -> Result<Content> {
 pub const SETTINGS: Settings = Settings { statements: 6 << 10, facts: 4 << 10, salt: Some(0x5a17) };
 
 /// Open as the store will: with the index as it was, then what it misses.
-pub fn open(files: &Mem, settings: Settings, mut m: Model) -> Result<(Store, Vec<Damage>)> {
+pub fn open<F: Files + Clone>(files: &F, settings: Settings, mut m: Model) -> Result<(Store<F>, Vec<Damage>)> {
     let (mut log, found) = Log::open(Arc::new(files.clone()), settings, m.covers)?;
     if !found.index_fits {
         m = Model::default();
@@ -421,7 +421,7 @@ pub fn open(files: &Mem, settings: Settings, mut m: Model) -> Result<(Store, Vec
 }
 
 /// The same with an index made from nothing.
-pub fn made_again(log: &Log<Mem>) -> Result<Model> {
+pub fn made_again<F: Files>(log: &Log<F>) -> Result<Model> {
     let mut m = Model::default();
     log.walk(m.covers, &TestRule, &mut |c| {
         m.add(&c);
@@ -474,10 +474,41 @@ pub struct Mark {
 /// The kind of a step that tidies a segment of statements.
 pub const TIDY: usize = 17;
 
-pub struct Work {
-    pub files: Mem,
+/// A disk the workload can run on.
+pub trait TestDisk: Files + Clone {
+    fn operations_so_far(&self) -> usize;
+    fn now(&self) -> Image;
+}
+
+impl TestDisk for Mem {
+    fn operations_so_far(&self) -> usize {
+        self.ops()
+    }
+    fn now(&self) -> Image {
+        self.image()
+    }
+}
+
+impl TestDisk for SimFiles {
+    fn operations_so_far(&self) -> usize {
+        self.operations() as usize
+    }
+    fn now(&self) -> Image {
+        self.disk().0.into_iter().map(|(n, f)| (n, f.to_vec())).collect()
+    }
+}
+
+/// Called before a step changes anything, with what is there and what is to be.
+pub type Before<'a> = Box<dyn Fn(&Content, &Content) + 'a>;
+/// Called where the index is flushed, with the number of the mark it is at.
+pub type Flush<'a> = Box<dyn Fn(usize) -> Result<()> + 'a>;
+
+pub struct Work<'a, F: TestDisk = Mem> {
+    pub files: F,
     pub settings: Settings,
-    pub store: Option<Store>,
+    pub store: Option<Store<F>>,
+    pub before: Option<Before<'a>>,
+    pub flush: Option<Flush<'a>>,
     pub marks: Vec<Mark>,
     pub rng: Rng,
     /// The number of the last step's kind.
@@ -486,15 +517,26 @@ pub struct Work {
     flushed: usize,
 }
 
-impl Work {
-    pub fn new(files: Mem, settings: Settings, seed: u64) -> Self {
+impl<F: TestDisk> Work<'_, F> {
+    pub fn new(files: F, settings: Settings, seed: u64) -> Self {
         let now = Content::default();
         let first = Mark { op: 0, content: now.clone(), model: Model::default(), flushed: 0, what: "nothing" };
-        Work { files, settings, store: None, marks: vec![first], rng: Rng(seed), kind: 0, now, flushed: 0 }
+        Work {
+            files,
+            settings,
+            store: None,
+            before: None,
+            flush: None,
+            marks: vec![first],
+            rng: Rng(seed),
+            kind: 0,
+            now,
+            flushed: 0,
+        }
     }
 
     /// The same on files that have something in them already.
-    pub fn go_on(files: Mem, settings: Settings, seed: u64, content: &Content) -> Self {
+    pub fn go_on(files: F, settings: Settings, seed: u64, content: &Content) -> Self {
         let mut w = Work::new(files, settings, !seed);
         (w.now, w.marks[0].content) = (content.clone(), content.clone());
         w
@@ -515,11 +557,16 @@ impl Work {
         self.kind = kind;
         let r = self.do_step(kind);
         if let Ok(what) = &r {
-            let (op, content) = (self.files.ops(), self.now.clone());
+            let (op, content) = (self.files.operations_so_far(), self.now.clone());
             let model = self.store.as_ref().unwrap().1.clone();
             self.marks.push(Mark { op, content, model, flushed: self.flushed, what });
         }
         r
+    }
+
+    /// The caller flushed the index as it is after the last step.
+    pub fn index_is_flushed(&mut self) {
+        self.flushed = self.marks.len() - 1;
     }
 
     /// The content the last step was to lead to.
@@ -537,12 +584,14 @@ impl Work {
         let (log, m) = self.store.as_mut().unwrap();
         let latest = self.marks.len() - 1;
         let now = &mut self.now;
+        let was = now.clone();
+        let tell = |now: &Content| self.before.iter().for_each(|f| f(&was, now));
         let current = m.clone();
         let current = |s: Space, k: &[u8]| current.fact(s, k);
         let (what, commit) = match kind {
             0..=6 => {
                 let n = [1, 1, 1, 2, 4][rng.below(5)];
-                let bytes: Vec<_> = (0..n).map(|_| Work::statement(rng)).collect();
+                let bytes: Vec<_> = (0..n).map(|_| Work::<F>::statement(rng)).collect();
                 let puts: Vec<Put> = bytes
                     .iter()
                     .map(|b| {
@@ -557,6 +606,7 @@ impl Work {
                     let r = (p.statement, p.row, p.first_held, TestRule.read(p.bytes), Some(p.bytes.to_vec()));
                     now.rows.insert(number, r);
                 }
+                tell(now);
                 ("put", log.put(&puts, &TestRule)?)
             }
             7..=9 => {
@@ -567,6 +617,7 @@ impl Work {
                 let row = live[rng.below(live.len())];
                 now.rows.values_mut().filter(|r| r.1 == row).for_each(|r| r.4 = None);
                 now.erased.insert(row);
+                tell(now);
                 ("erase", log.erase(&row, &m.voices(&row), &TestRule)?)
             }
             10..=14 => {
@@ -588,6 +639,7 @@ impl Work {
                 }
                 let changes: Vec<_> =
                     changes.iter().map(|(s, k, v)| Change { space: *s, key: k, value: v.as_deref() }).collect();
+                tell(now);
                 ("change", log.change(&changes, &current)?)
             }
             15 => {
@@ -595,15 +647,18 @@ impl Work {
                 let len = [0, 20, 3000][rng.below(3)];
                 let bytes = if len == 0 { vec![] } else { text(rng, len) };
                 now.pieces.insert(hash, bytes.clone());
+                tell(now);
                 ("put piece", log.put_piece(&hash, bytes.len() as u64, &mut &bytes[..], &current)?)
             }
             16 => {
                 let Some(hash) = now.pieces.keys().next().copied() else { return Ok("nothing") };
                 now.pieces.remove(&hash);
+                tell(now);
                 ("remove piece", log.remove_piece(&hash, &current)?)
             }
             TIDY => {
                 self.flushed = latest;
+                self.flush.iter().try_for_each(|f| f(latest))?;
                 let last = log.segments().min(m.covers.0.segment);
                 if last < 2 {
                     return Ok("nothing");
@@ -616,6 +671,7 @@ impl Work {
             }
             18 => {
                 self.flushed = latest;
+                self.flush.iter().try_for_each(|f| f(latest))?;
                 match log.tidy_facts(m.covers.1, &current, false)? {
                     Some(c) => ("tidy facts", c),
                     None => return Ok("tidy facts, only dropped"),
@@ -639,7 +695,7 @@ impl Work {
     pub fn check(&self) {
         let store = self.store.as_ref().unwrap();
         assert_eq!(content(store).unwrap(), self.now);
-        assert_eq!(left_over(&self.files.image(), &self.now), None, "after {:?}", self.marks.last().unwrap().what);
+        assert_eq!(left_over(&self.files.now(), &self.now), None, "after {:?}", self.marks.last().unwrap().what);
         let again = made_again(&store.0).unwrap();
         same(&again, &store.1);
     }

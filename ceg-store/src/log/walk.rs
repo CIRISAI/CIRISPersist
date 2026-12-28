@@ -1,6 +1,6 @@
 //! Reading the log for the index.
 use super::{
-    chain::{Chain, HEADER},
+    chain::{Chain, Kind, HEADER},
     record::{self, Body, What},
     scan::Item,
     Damage, Log,
@@ -8,7 +8,7 @@ use super::{
 use crate::{
     files::Files,
     index::{Commit, Fact},
-    types::{Entry, Position, Reading, Rule},
+    types::{At, Entry, Number, Position, Reading, Rule},
     Error, Result,
 };
 
@@ -56,11 +56,14 @@ impl<F: Files> Log<F> {
         }
         // the segment before, unless it was tidied: how long it is
         let mut before: Option<(String, u32)> = None;
+        // A record that cannot be read may have said that a segment was tidied. So after damage the index is
+        // told once more where everything is that it had already.
+        let (mut damage, mut told_again) = (false, false);
         for n in from.segment..=chain.last {
             let s = match chain.segment(n) {
                 Err(Error::Damaged { file, at }) => {
                     damaged.push(Damage { file, at, len: 0, statement: None });
-                    before = None;
+                    (before, damage) = (None, true);
                     continue;
                 }
                 s => s?,
@@ -68,6 +71,7 @@ impl<F: Files> Log<F> {
             if let (Some((file, size)), Some(h)) = (before.take(), s.header) {
                 if size < h.previous_end {
                     let len = u64::from(h.previous_end - size);
+                    damage = true;
                     damaged.push(Damage { file, at: size.into(), len, statement: None });
                 }
             }
@@ -87,10 +91,14 @@ impl<F: Files> Log<F> {
                     Item::Record(h, body) => (h, body),
                     Item::Garbage { from, to, .. } => {
                         note(from, to, None);
-                        end = to;
+                        (end, damage) = (to, true);
                         continue;
                     }
                 };
+                if damage && !told_again {
+                    told_again = true;
+                    c.moved = self.tidied_before(chain, from.segment)?;
+                }
                 let (at, to) = (h.at, h.at.offset + h.at.len);
                 // Each of these is alone in its commit. If the end record before it is damaged, what came
                 // before is told of first, for the order counts.
@@ -129,7 +137,7 @@ impl<F: Files> Log<F> {
                     What::TidyDone { segment, .. } => {
                         // a walk that went through that segment has told of the new places already
                         if from.segment > segment {
-                            c.moved = self.places(segment)?;
+                            c.moved.extend(self.places(segment)?);
                         }
                     }
                     What::End { .. } => {
@@ -143,5 +151,18 @@ impl<F: Files> Log<F> {
             }
         }
         Ok(())
+    }
+
+    /// Where every statement is in the tidied segments before this one.
+    fn tidied_before(&self, chain: &Chain<F>, segment: u32) -> Result<Vec<(Number, At)>> {
+        let mut places = vec![];
+        for n in (1..segment).filter(|_| chain.kind == Kind::Statements) {
+            match chain.segment(n) {
+                Ok(s) if s.header.is_none_or(|h| h.generation > 0) => places.extend(self.places(n)?),
+                Ok(_) | Err(Error::Damaged { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(places)
     }
 }

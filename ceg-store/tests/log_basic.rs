@@ -211,7 +211,7 @@ fn a_segment_of_facts_waits_for_the_index() {
 fn tidying_gives_room_back() {
     let (files, (mut log, mut m)) = fresh(Settings { statements: 100_000, ..SETTINGS });
     for i in 0..100 {
-        m.add(&log.put(&[put(i, &Work::statement(&mut Rng(i.into())).repeat(3))], &TestRule).unwrap());
+        m.add(&log.put(&[put(i, &Work::<Mem>::statement(&mut Rng(i.into())).repeat(3))], &TestRule).unwrap());
         if i > 0 && i % 10 != 0 {
             m.add(&log.erase(&[i; 32], &m.voices(&[i; 32]), &TestRule).unwrap());
         }
@@ -252,4 +252,32 @@ fn an_index_that_does_not_fit() {
 fn the_rule_reads() {
     let r = TestRule.read(&[2, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!((r.names.len(), r.keys.len(), r.room.map(|r| r.1)), (2, 3, Some(1)));
+}
+
+/// A piece that is removed is overwritten, then cut to nothing, each synced, and only then deleted.
+#[test]
+fn a_removed_piece_is_overwritten_first() {
+    let (files, (mut log, mut m)) = fresh(SETTINGS);
+    let bytes = vec![7; 100_000];
+    m.add(&log.put_piece(&[0xab; 32], 100_000, &mut &bytes[..], &|s, k| m.fact(s, k)).unwrap());
+    let name = format!("bytes/ab/{}", "ab".repeat(32));
+    assert_eq!(files.image()[&name], bytes);
+    let before = files.ops();
+    m.add(&log.remove_piece(&[0xab; 32], &|s, k| m.fact(s, k)).unwrap());
+    let mut covered = 0;
+    let ops: Vec<&str> = files.trace()[before..]
+        .iter()
+        .filter_map(|op| match op {
+            Op::Write(n, at, b) if *n == name => {
+                assert!(*at == covered && b.iter().all(|b| *b == 0));
+                covered += b.len() as u64;
+                None
+            }
+            Op::Sync(n) if *n == name => Some("sync"),
+            Op::Truncate(n, 0) if *n == name => Some("cut"),
+            Op::Delete(n) if *n == name => Some("delete"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!((covered, &ops[..]), (100_000, &["sync", "cut", "sync", "delete"][..]));
 }
