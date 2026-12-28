@@ -132,10 +132,17 @@ fn look(files: Files, told: &Told, what: &str) -> u64 {
     told.order[&(at, version)]
 }
 
-/// Cut after every operation of the workloads, several times each.
+/// Is there a cut after this operation? After every one if `CUTS` says how many disks for each; a plain run takes
+/// every third, and always one after a head was written, the file got shorter, or was synced, deleted or made.
+fn cut_after(ops: &[Op], cut: usize) -> bool {
+    let plain = |op: &Op| matches!(op, Op::Write(_, at, _) if *at >= 8192);
+    env("CUTS", 0) > 0 || cut.is_multiple_of(3) || !plain(&ops[cut - 1])
+}
+
+/// Cut after the operations of the workloads, `CUTS` times each.
 #[test]
 fn a_power_cut_leaves_an_earlier_commit_whole() {
-    let each = env("CUTS", 1);
+    let each = env("CUTS", 1).max(1);
     let total: u64 = std::thread::scope(|s| {
         let runs: Vec<_> =
             (0..4).map(|part| s.spawn(move || (0..4).map(|w| cuts(w, part, each)).sum::<u64>())).collect();
@@ -152,7 +159,8 @@ fn cuts(seed: u64, part: usize, each: u64) -> u64 {
     assert!(ops.iter().any(|o| matches!(o, Op::Truncate(_, len) if *len > 0)), "no cut around a file getting shorter");
     let mut rng = Rng(seed << 8 | part as u64);
     let mut total = 0;
-    for cut in (part..=ops.len()).step_by(4) {
+    let cuts = (0..=ops.len()).filter(|cut| *cut == 0 || cut_after(&ops, *cut));
+    for cut in cuts.skip(part).step_by(4) {
         // a reset begins with a delete: from there on it is the index of before, none, or the new one
         let (_, safe, version) = told.safe.iter().rev().find(|s| s.0 <= cut).copied().unwrap_or_default();
         let since = told.safe.iter().rev().find(|s| s.0 <= cut).map_or(0, |s| s.0);
@@ -176,19 +184,29 @@ fn a_power_cut_after_a_dead_process() {
     let files = MemFiles::recording();
     let told = work(&files, 1, 40, 8 << 20);
     let ops = std::mem::take(&mut files.disk().ops);
-    let (mut rng, mut total) = (Rng(4), 0);
+    let total: u64 = std::thread::scope(|s| {
+        let (told, ops) = (&told, &ops);
+        let runs: Vec<_> = (0..4).map(|part| s.spawn(move || died_and_cut(told, ops, part))).collect();
+        runs.into_iter().map(|r| r.join().unwrap()).sum()
+    });
+    println!("{total} power cuts");
+}
+
+/// Every fourth place where the process can die, from `part` on.
+fn died_and_cut(told: &Told, ops: &[Op], part: usize) -> u64 {
+    let (mut rng, mut total) = (Rng(4 + part as u64), 0);
     // up to where the workload empties the index
     let end = ops.iter().rposition(|o| matches!(o, Op::Delete(_))).unwrap();
     // at every third operation, and always between a head and its sync
     let head = |op: &Op| matches!(op, Op::Write(_, at, _) if *at < 8192);
-    for died in (1..end).filter(|n| n % 8 == 0 || head(&ops[n - 1])) {
+    for died in (1..end).filter(|n| n % 8 == 0 || head(&ops[n - 1])).skip(part).step_by(4) {
         let mut d = Disk { ops: ops[..died].to_vec(), record: true, ..Disk::default() };
         ops[..died].iter().for_each(|op| d.apply(op));
         let files = MemFiles(std::sync::Arc::new(std::sync::Mutex::new(d)));
         let mut i = RedbIndex::open(files.clone()).unwrap();
         let what = format!("died after {died}");
         let mut now = Told { said: told.said.clone(), order: told.order.clone(), safe: vec![] };
-        let mut last = look_at(&i, &told, &what);
+        let mut last = look_at(&i, told, &what);
         // what was flushed before it died, and once it is open again all that was found
         let before = told.safe.iter().rev().find(|s| s.0 <= died).map_or(0, |s| s.1);
         now.safe.extend([(died, before, 0), (files.disk().ops.len(), last, 0)]);
@@ -205,7 +223,7 @@ fn a_power_cut_after_a_dead_process() {
             now.safe.push((files.disk().ops.len(), last, 0));
         }
         let ops = std::mem::take(&mut files.disk().ops);
-        for cut in now.safe[0].0..=ops.len() {
+        for cut in (now.safe[0].0..=ops.len()).filter(|cut| cut_after(&ops, *cut)) {
             let what = format!("{what}, cut after {cut} of {}", ops.len());
             let safe = now.safe.iter().rev().find(|s| s.0 <= cut).unwrap().1;
             // the next one's first head goes where the last safe one of the dead one may be: try that more often
@@ -216,7 +234,7 @@ fn a_power_cut_after_a_dead_process() {
             }
         }
     }
-    println!("{total} power cuts");
+    total
 }
 
 /// A fault at every operation in turn. An error is said, what is read is right or an error, and the index

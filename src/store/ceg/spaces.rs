@@ -73,15 +73,15 @@ spaces! {
     /// The file-tree cache. Key: the blob's hash.
     TREE_CACHE = 24;
     // ---- the shell
-    /// This store has lost facts, and nobody knows which. Key: one zero byte. The value: what the open told, as text.
-    RECORDS_LOST = 25;
+    // 25 was the state "records lost", which the store itself keeps now
 
     // ---- the part "keys and fold"
     /// What the fold said of a row: held and why, or concluded. Key: the row's id.
     FOLD = 26;
     /// The read model of a key, worked out from its held records. Key: a hash of the key's id.
     KEYS = 27;
-    /// The read model of the revocations of a key. Key: the digest of the revoked key, a hash of the revocation's id.
+    /// The read model of the revocations of a key. Key: the digest of the revoked key, then SHA-256 of the revocation's
+    /// id. And under that second hash alone: the digest, so that an id counts once.
     REVOCATIONS = 28;
 
     // ---- the part "erase" (ERASE.md, section 1)
@@ -98,6 +98,12 @@ spaces! {
     /// Attestations. Key: the attestation's id, as text (for a row its 64 hex digits). Nobody writes one yet, but
     /// `drop_erased_row` asks whether there is one.
     ATTESTATIONS = 34;
+
+    // ---- the part "keys and fold", for the group "rest"
+    /// The halt an accord is under (`accord_active_halt`). Key: SHA-256 of the accord's id.
+    HALTS = 35;
+    /// The removal requests this device's person has answered (`local_removal_acks`). Key: the request's row id.
+    REMOVAL_ACKS = 36;
 }
 
 #[cfg(test)]

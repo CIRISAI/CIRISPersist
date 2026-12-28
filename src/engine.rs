@@ -1845,6 +1845,16 @@ impl Engine {
                 )));
             }
         }
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            if b.has_in_its_folder(&path) {
+                return Err(KVError::InvalidArgument(format!(
+                    "encrypted_kv_shares_the_engine_database: {} is inside this Engine's own \
+                     store; an encrypted key/value store is its own file",
+                    path.display()
+                )));
+            }
+        }
         crate::host::rt::dispatch_blocking(move || XChaChaKvStore::open(&path, &passphrase)).await
     }
 
