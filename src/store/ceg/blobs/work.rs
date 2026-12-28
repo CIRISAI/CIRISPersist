@@ -168,11 +168,19 @@ impl<'a> Write<'a> {
     }
 }
 
-/// Delete a blob, and the children of a root that no other held root has. Was it held?
+/// What a delete found.
+pub(super) struct Deleted {
+    /// The blob was held.
+    pub held: bool,
+    /// There were bytes of it.
+    pub bytes: bool,
+}
+
+/// Delete a blob, and the children of a root that no other held root has.
 ///
-/// **When this returns its bytes are in no file**, also where no row was there and only a piece. Links, places, grants and
-/// seals stay, as in SQLite (`delete_blob_guarded`).
-pub(super) fn delete(store: &CegStore, _alone: &Lock, sha: &Sha) -> Result<bool> {
+/// **When this returns its bytes are in no file**, also where no row was there and only a piece, or a file that the store
+/// has no record of. Links, places, grants and seals stay, as in SQLite (`delete_blob_guarded`).
+pub(super) fn delete(store: &CegStore, _alone: &Lock, sha: &Sha) -> Result<Deleted> {
     let held = is_held(store, sha)?;
     let mut going = BTreeSet::from([*sha]);
     for k in under(store, spaces::ROOT_CHILD, sha)? {
@@ -191,30 +199,30 @@ pub(super) fn delete(store: &CegStore, _alone: &Lock, sha: &Sha) -> Result<bool>
     }
     let mut batch = Batch::default();
     settle(store, &mut batch)?;
-    let mut pieces = vec![];
-    for sha in going {
+    for sha in &going {
         for space in [spaces::BLOB, spaces::BLOB_EPOCH] {
-            if is_there(store, space, &sha)? {
+            if is_there(store, space, sha)? {
                 batch.delete(space, sha.to_vec());
             }
         }
         // under which rows it was received is said of the blob that is held, and goes with it
-        for received in under(store, spaces::BLOBS_RECEIVED, &sha)? {
+        for received in under(store, spaces::BLOBS_RECEIVED, sha)? {
             batch.delete(spaces::BLOBS_RECEIVED, received);
         }
-        if store.has_piece(&sha)? {
+        if store.has_piece(sha)? {
             batch.put(spaces::BLOB_GOING, sha.to_vec(), vec![]);
-            pieces.push(sha);
         }
     }
     for room in under(store, spaces::BLOB_ROOM, sha)? {
         batch.delete(spaces::BLOB_ROOM, room);
     }
     batch.write(store)?;
-    for sha in pieces {
-        store.remove_piece(&sha)?;
+    let mut bytes = false;
+    for one in &going {
+        let there = store.remove_piece(one)?;
+        bytes |= there && one == sha;
     }
-    Ok(held)
+    Ok(Deleted { held, bytes })
 }
 
 /// What an open does about bytes before anybody has the store: it removes the pieces that have a note

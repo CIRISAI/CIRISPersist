@@ -1114,7 +1114,7 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<bool>, crate::federation::Error> {
-        not_yet("held_blob_is_a_disclosure")
+        super::blobs::is_a_disclosure(self, *sha256).await
     }
 
     pub(crate) async fn get_halt_latch(

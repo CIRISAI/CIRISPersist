@@ -13,10 +13,6 @@ use crate::store::ceg::{spaces, CegStore};
 
 pub(in crate::store::ceg) type Sha = [u8; 32];
 
-/// The most facts in one [`CegStore::change`], but for [`Batch::last`]. `change` takes time by the square of their
-/// number: it compares each key with all later ones. This can go when that is mended.
-const AT_ONCE: usize = 4000;
-
 /// The key of a space that has one fact.
 pub(in crate::store::ceg) const ONLY: &[u8] = &[0];
 
@@ -220,95 +216,53 @@ pub(super) fn first_under(
 
 type Fact = (Space, Vec<u8>, Option<Vec<u8>>);
 
-/// Facts to be changed together.
+/// Facts to be changed together, in one commit: all of them or none.
 #[derive(Default)]
-pub(in crate::store::ceg) struct Batch {
-    /// What says nothing until something of [`Batch::last`] is there: the links of a manifest.
-    first: Vec<Fact>,
-    /// These go in one commit, however many they are.
-    last: Vec<Fact>,
-}
+pub(in crate::store::ceg) struct Batch(Vec<Fact>);
 
 impl Batch {
     pub fn put(&mut self, space: Space, key: Vec<u8>, value: Vec<u8>) {
-        self.last.push((space, key, Some(value)));
+        self.0.push((space, key, Some(value)));
     }
 
     pub fn delete(&mut self, space: Space, key: Vec<u8>) {
-        self.last.push((space, key, None));
+        self.0.push((space, key, None));
     }
 
-    pub fn put_first(&mut self, space: Space, key: Vec<u8>, value: Vec<u8>) {
-        self.first.push((space, key, Some(value)));
-    }
-
-    /// Write them. One commit if there are not more than [`AT_ONCE`].
-    pub fn write(mut self, store: &CegStore) -> Result<()> {
-        if self.first.len() + self.last.len() <= AT_ONCE {
-            self.first.append(&mut self.last);
-        }
-        for part in self.first.chunks(AT_ONCE).chain([&self.last[..]]) {
-            let changes: Vec<Change> = part
-                .iter()
-                .map(|(space, key, value)| Change {
-                    space: *space,
-                    key,
-                    value: value.as_deref(),
-                })
-                .collect();
-            store.change(&changes)?;
-        }
-        Ok(())
+    pub fn write(self, store: &CegStore) -> Result<()> {
+        let changes: Vec<Change> = self
+            .0
+            .iter()
+            .map(|(space, key, value)| Change {
+                space: *space,
+                key,
+                value: value.as_deref(),
+            })
+            .collect();
+        store.change(&changes)
     }
 }
 
-/// The links of a manifest that count, in order of their numbers: number, chunk, stream.
-///
-/// **A link counts only if its stream has the manifest** (`DAG_OF_STREAM`). That fact is written with the last part of
-/// a batch, so the links of a write that was cut are as if they were not there.
+/// The links of a manifest, in order of their numbers: number, chunk, stream.
 pub(super) fn links_of(store: &CegStore, manifest: &Sha) -> Result<Vec<(i64, Sha, String)>> {
-    let mut counts = std::collections::HashMap::new();
     let mut links = vec![];
     for key in under(store, spaces::DAG_CHUNK, manifest)? {
-        let Some(value) = store.fact(spaces::DAG_CHUNK, &key)? else {
-            continue;
-        };
-        let (chunk, stream) = link_of(value)?;
-        let counts = match counts.get(&stream) {
-            Some(counts) => *counts,
-            None => {
-                let it = has_manifest(store, &stream, manifest)?;
-                counts.insert(stream.clone(), it);
-                it
-            }
-        };
-        if counts {
+        if let Some(value) = store.fact(spaces::DAG_CHUNK, &key)? {
+            let (chunk, stream) = link_of(value)?;
             links.push((number_of(&key)?, chunk, stream));
         }
     }
     Ok(links)
 }
 
-/// The links that name this chunk and count: manifest, stream.
+/// The links that name this chunk: manifest, stream.
 pub(super) fn links_to(store: &CegStore, chunk: &Sha) -> Result<Vec<(Sha, String)>> {
     let mut links = vec![];
     for key in under(store, spaces::DAG_OF_CHUNK, chunk)? {
         let link = &key[32..];
-        let Some(value) = store.fact(spaces::DAG_CHUNK, link)? else {
-            continue;
-        };
-        let (manifest, (named, stream)) = (sha_at(link, 0)?, link_of(value)?);
-        if named == *chunk && has_manifest(store, &stream, &manifest)? {
-            links.push((manifest, stream));
+        if let Some(value) = store.fact(spaces::DAG_CHUNK, link)? {
+            links.push((sha_at(link, 0)?, link_of(value)?.1));
         }
     }
     Ok(links)
-}
-
-fn has_manifest(store: &CegStore, stream: &str, manifest: &Sha) -> Result<bool> {
-    is_there(
-        store,
-        spaces::DAG_OF_STREAM,
-        &key(&[&hash(stream), manifest]),
-    )
 }
