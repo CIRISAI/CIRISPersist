@@ -413,11 +413,10 @@ The lead has accepted all four points, with two conditions for the merged receip
 
 ## 9. Tests for the second half
 
-One set of statements into both backends, each function asked of both, for: every order and every page edge of
-section 1, with limits 0, 1 and above the end; two and three voices of a row, put in both orders; the merge, all its
-cases; a drop, a put after it, and a second drop; missing rows in `Past` and `Over`; a row without author, without
-scope, with the same key as author and `sub`; signed objects; every case of section 4. Each group of reads gets one
-planted mistake that the test must find, such as arrival order in place of row id, `after` kept in (on the `sub` side too: the first form of the probe
-missed that one), an erased row
-answered, a token that does not move on a merge. The rule is run on random and cut bytes to show that it does not
-panic.
+One set of statements into both backends, each function asked of both, for: every order and every page edge of section
+1, with limits 0, 1 and above the end; two and three voices of a row, put in both orders; the merge, all its cases; a
+drop, a put after it, and a second drop; missing rows in `Past` and `Over`; a row without author, without scope, with
+the same key as author and `sub`; signed objects; every case of section 4. Each group of reads gets one planted
+mistake that the test must find, such as arrival order in place of row id, `after` kept in (on the `sub` side too: the
+first form of the probe missed that one), an erased row answered, a token that does not move on a merge. The rule is
+run on random and cut bytes to show that it does not panic.
