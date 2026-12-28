@@ -8,7 +8,7 @@
 
 use super::planted::{Plant, Planted};
 use super::reads::{ask, Ans, Read};
-use super::world::{Door, Op, Step};
+use super::world::{Door, Op, Step, NODE_SEED};
 use ciris_keyring::{Ed25519SoftwareSigner, MlDsa65SoftwareSigner};
 use ciris_persist::ask::admit::admit;
 use ciris_persist::ask::concluded::SeatsConcluded;
@@ -125,10 +125,8 @@ pub struct Side {
     pub marks: Vec<MarkAt>,
 }
 
-/// The node's own key: the same on both sides. It is nobody in the world, so
-/// what a person withdraws is erased here.
-const NODE_SEED: [u8; 32] = [0xBE; 32];
-
+/// The node's own key: the same on both sides. It is nobody's device in the
+/// world, so what a person withdraws is erased here.
 fn node_signer() -> Arc<LocalSigner> {
     let seed = NODE_SEED;
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "beside").expect("signer");

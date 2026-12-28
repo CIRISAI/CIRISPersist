@@ -223,7 +223,12 @@ fn hunt(plant: &str, seed: u64, steps: u64) -> (Stats, Option<Found>) {
 fn a_planted_difference_is_found() {
     deep(|| {
         let (stats, f) = hunt("nothing", 3, 150);
-        assert!(f.is_none(), "the wrapper alone makes a difference: {f:?}");
+        if let Some(f) = f {
+            panic!(
+                "the wrapper alone makes a difference: {}",
+                describe(&setup(), &f)
+            );
+        }
         assert_eq!(stats.steps, 150);
         for p in [
             "drop:edition2_rows_of_family",

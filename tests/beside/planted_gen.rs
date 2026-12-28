@@ -1283,4 +1283,165 @@ impl FederationDirectory for Planted {
     ) -> Option<&dyn ciris_persist::federation::blobs::ManifestBlobs> {
         self.inner.manifest_blobs_surface()
     }
+    async fn stream_named_digests(
+        &self,
+        stream_id: &str,
+    ) -> Result<Option<([u8; 32], Vec<[u8; 32]>)>, Error> {
+        self.inner.stream_named_digests(stream_id).await
+    }
+    async fn key_edition(&self, key_id: &str) -> Result<Option<i16>, Error> {
+        self.inner.key_edition(key_id).await
+    }
+    fn blackhole_rules_surface(&self) -> Option<&dyn BlackholeRules> {
+        self.inner.blackhole_rules_surface()
+    }
+    fn edge_detection_surface(&self) -> Option<&dyn ciris_persist::derived::EdgeDetectionSink> {
+        self.inner.edge_detection_surface()
+    }
+    fn withdraws_delegation_depth(&self) -> usize {
+        self.inner.withdraws_delegation_depth()
+    }
+    async fn withdraws_admission_depth(
+        &self,
+        attestation_id: &str,
+    ) -> Result<Option<usize>, Error> {
+        self.inner.withdraws_admission_depth(attestation_id).await
+    }
+    fn node_key_id(&self) -> Option<String> {
+        self.inner.node_key_id()
+    }
+    fn withdrawn_bytes_evictor(&self) -> Option<&dyn steward_purge::BytesEvictor> {
+        self.inner.withdrawn_bytes_evictor()
+    }
+    async fn apply_replicated_key_record(
+        &self,
+        record: SignedKeyRecord,
+    ) -> Result<register::ReplicatedKeyOutcome, Error> {
+        self.inner.apply_replicated_key_record(record).await
+    }
+    async fn list_canonical_withdrawals(
+        &self,
+    ) -> Result<Vec<admission::CanonicalWithdrawal>, Error> {
+        self.inner.list_canonical_withdrawals().await
+    }
+    async fn lookup_role_withdrawal(
+        &self,
+        role: &str,
+        key_id: &str,
+    ) -> Result<Option<admission::RoleWithdrawal>, Error> {
+        self.inner.lookup_role_withdrawal(role, key_id).await
+    }
+    async fn list_composers_referencing_any(
+        &self,
+        target_attestation_ids: &[String],
+        attested_key_id: Option<&str>,
+        attesting_key_id: Option<&str>,
+    ) -> Result<Vec<Attestation>, Error> {
+        self.inner
+            .list_composers_referencing_any(
+                target_attestation_ids,
+                attested_key_id,
+                attesting_key_id,
+            )
+            .await
+    }
+    async fn list_signed_identity_occurrences_for(
+        &self,
+        identity_key_id: &str,
+    ) -> Result<Vec<SignedIdentityOccurrence>, Error> {
+        self.inner
+            .list_signed_identity_occurrences_for(identity_key_id)
+            .await
+    }
+    async fn try_acquire_shared_instance(
+        &self,
+        instance_name: &str,
+        owner_pid: i32,
+        owner_hostname: &str,
+        stale_after: Option<std::time::Duration>,
+    ) -> Result<Option<shared_instance::SharedInstanceLease>, Error> {
+        self.inner
+            .try_acquire_shared_instance(instance_name, owner_pid, owner_hostname, stale_after)
+            .await
+    }
+    async fn heartbeat_shared_instance(
+        &self,
+        lease: &shared_instance::SharedInstanceLease,
+    ) -> Result<Option<shared_instance::SharedInstanceLease>, Error> {
+        self.inner.heartbeat_shared_instance(lease).await
+    }
+    async fn lookup_shared_instance_lease(
+        &self,
+        instance_name: &str,
+    ) -> Result<Option<shared_instance::SharedInstanceLease>, Error> {
+        self.inner.lookup_shared_instance_lease(instance_name).await
+    }
+    async fn release_shared_instance_lease(
+        &self,
+        lease: &shared_instance::SharedInstanceLease,
+    ) -> Result<(), Error> {
+        self.inner.release_shared_instance_lease(lease).await
+    }
+    async fn put_transport_destination(
+        &self,
+        destination: &self_at_login::TransportDestination,
+    ) -> Result<(), Error> {
+        self.inner.put_transport_destination(destination).await
+    }
+    async fn put_signed_transport_destination(
+        &self,
+        signed: &self_at_login::SignedTransportDestination,
+    ) -> Result<self_at_login::TransportDestinationApplyOutcome, Error> {
+        self.inner.put_signed_transport_destination(signed).await
+    }
+    async fn list_signed_transport_destinations_for(
+        &self,
+        occurrence_key_id: &str,
+    ) -> Result<Vec<self_at_login::SignedTransportDestination>, Error> {
+        self.inner
+            .list_signed_transport_destinations_for(occurrence_key_id)
+            .await
+    }
+    async fn list_all_transport_destinations_unfolded(
+        &self,
+    ) -> Result<Vec<self_at_login::TransportDestination>, Error> {
+        self.inner.list_all_transport_destinations_unfolded().await
+    }
+    async fn list_transport_destinations_by_destination_unfolded(
+        &self,
+        destination: &str,
+    ) -> Result<Vec<self_at_login::TransportDestination>, Error> {
+        self.inner
+            .list_transport_destinations_by_destination_unfolded(destination)
+            .await
+    }
+    fn peer_quota_observation(&self) -> Option<replication::admission::PeerQuotaObservation> {
+        self.inner.peer_quota_observation()
+    }
+    async fn remove_peer_record(
+        &self,
+        key_id: &str,
+        hard: bool,
+        reason: &str,
+        acting_under_delegation_id: Option<&str>,
+    ) -> Result<(), Error> {
+        self.inner
+            .remove_peer_record(key_id, hard, reason, acting_under_delegation_id)
+            .await
+    }
+    async fn update_peer_alias(&self, key_id: &str, alias: Option<String>) -> Result<(), Error> {
+        self.inner.update_peer_alias(key_id, alias).await
+    }
+    async fn update_peer_trust(&self, key_id: &str, trust: TrustClass) -> Result<(), Error> {
+        self.inner.update_peer_trust(key_id, trust).await
+    }
+    async fn update_peer_notes(&self, key_id: &str, notes: Option<String>) -> Result<(), Error> {
+        self.inner.update_peer_notes(key_id, notes).await
+    }
+    async fn update_peer_policy(&self, key_id: &str, policy: PeerPolicyBlob) -> Result<(), Error> {
+        self.inner.update_peer_policy(key_id, policy).await
+    }
+    async fn peer_metadata_for(&self, key_id: &str) -> Result<Option<PeerMetadataRow>, Error> {
+        self.inner.peer_metadata_for(key_id).await
+    }
 }

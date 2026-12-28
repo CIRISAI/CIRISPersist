@@ -37,6 +37,15 @@ use std::collections::VecDeque;
 /// The world's first instant, POSIX ms. No wall clock is read.
 pub const T0: i64 = 1_800_000_000_000;
 
+/// The seed of the key both stores' node has.
+pub const NODE_SEED: [u8; 32] = [0xBE; 32];
+
+/// The identity reference of that node.
+fn node_ref() -> String {
+    let key = CompositeSigningKey::from_seeds(&NODE_SEED, &NODE_SEED);
+    identity_ref(&thumbprint(key.public_key()))
+}
+
 /// The door a statement goes through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Door {
@@ -824,7 +833,13 @@ impl World {
         let owner = *self.rng.of(&self.persons);
         let pen = self.actors[owner].pen.clone();
         let node = self.actors[n].pen.clone();
-        let contact = self.actors[*self.rng.of(&self.persons)].pen.iss.clone();
+        // An addressed row is taken by its recipient alone (`refuse_not_recipient`
+        // at the doors `Put` and `Engine`): most are for the node of the test.
+        let contact = if self.rng.chance(70) {
+            node_ref()
+        } else {
+            self.actors[*self.rng.of(&self.persons)].pen.iss.clone()
+        };
         let to = Addressed {
             contact: &contact,
             contact_code: None,
