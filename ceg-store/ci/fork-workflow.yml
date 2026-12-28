@@ -52,8 +52,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo clippy --all-targets -- -D warnings
       # a known limit of the locks' gate, counted on this system: how many reads pass one writer that
-      # waits for its turn. It fails today where the machine is busy, and may fail: the number is wanted
+      # waits for its turn, at the gate alone and in the store. It fails today where the machine is busy, and may fail: the number is wanted
       - name: reads that pass a waiting writer (may fail)
         if: ${{ !cancelled() }}
         continue-on-error: true
-        run: cargo test --lib before_its_turn -- --ignored --nocapture
+        run: cargo test --no-fail-fast --lib --test store_threads before_its_turn -- --ignored --nocapture

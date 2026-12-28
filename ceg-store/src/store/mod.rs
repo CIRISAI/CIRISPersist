@@ -38,8 +38,10 @@
 //! shared. It is done with the log held alone, so no commit can wait for the index meanwhile, behind which new
 //! reads would have to wait too.
 //!
-//! Whoever has to wait for the log's or the index's lock waits its turn (`turns.rs`): a reader that comes back at once
-//! does not go before a change that waits, nor do changes keep a read out. std's `RwLock` alone does not promise that.
+//! Whoever has to wait for the log's or the index's lock waits its turn (`turns.rs`), so that readers which come back at
+//! once do not keep a change out as they do with std's `RwLock` alone, nor changes a read. **How long a change can wait
+//! behind reads is not bounded by design**: before it has its turn they may pass it. The longest measured was 0.43 s, on a
+//! busy Intel Mac with one reader that came back at once.
 //!
 //! # What a read may see of a change under way
 //!
