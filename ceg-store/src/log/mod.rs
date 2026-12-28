@@ -184,6 +184,7 @@ pub use pieces::PieceWriter;
 pub use reader::Reader;
 use record::{Body, Head, Target, What};
 use std::{
+    collections::{HashMap, HashSet},
     hash::{BuildHasher, Hasher},
     sync::{Arc, Weak},
 };
@@ -401,19 +402,21 @@ impl<F: Files> Log<F> {
 
     /// Do once more what the last commit asked for beside itself.
     fn finish(&self, last: &[(Head, Body)]) -> Result<()> {
+        let mut facts = vec![];
         for (h, body) in last {
             match (&h.what, body) {
                 (by @ (What::Erase { .. } | What::EraseVoice { .. }), Body::Whole(b)) => {
                     self.wipe_statements(by, &record::decode_targets(b).ok_or_else(|| self.statements.damaged(h.at))?)?;
                 }
                 (What::Put { space, key, old: Some(old) } | What::Delete { space, key, old: Some(old) }, _) => {
-                    self.wipe_facts(&[(*space, key, *old)])?;
+                    facts.push((*space, key, *old));
                 }
                 (What::TidyDone { segment, generation }, _) => self.settle_copy(*segment, *generation, true)?,
                 _ => {}
             }
         }
-        Ok(())
+        // together, for each of these calls is a sync
+        self.wipe_facts(&facts)
     }
 
     /// What the index covers once it has everything returned so far.
@@ -505,10 +508,10 @@ impl<F: Files> Log<F> {
 
     fn overwrite_all(&mut self, by: What, places: &[At], rule: &dyn Rule) -> Result<()> {
         self.ready()?;
-        let mut targets: Vec<Target> = vec![];
+        let (mut targets, mut seen) = (vec![], HashSet::new());
         let mut places: Vec<_> = places.iter().map(|at| (*at, false)).collect();
         while let Some((at, strayed)) = places.pop() {
-            if targets.iter().any(|t| t.at == at) {
+            if seen.contains(&at) {
                 continue;
             }
             let found = self.statements.look(at, &|w| by.erases(w))?;
@@ -523,6 +526,7 @@ impl<F: Files> Log<F> {
                     (None, Found::Unsound) => {}
                     _ => return Err(Error::Invalid("an erasure of a place where the row is not")),
                 }
+                seen.insert(at);
                 targets.push(Target { at, kept: vec![] });
                 continue;
             }
@@ -538,6 +542,7 @@ impl<F: Files> Log<F> {
                 Found::Unsound => vec![],
                 Found::Gone | Found::Other => continue,
             };
+            seen.insert(at);
             targets.push(Target { at, kept });
         }
         let body = record::encode_targets(&targets);
@@ -551,12 +556,15 @@ impl<F: Files> Log<F> {
         // nothing is copied from here to the end, so what is in the copy by then is overwritten there too,
         // and what is not is copied as it is after
         let copied = self.tidying.as_ref().map(|c| c.hold());
-        self.statements.wipe(targets.iter().map(|t| (t.at, &t.kept[..])), &|w| by.erases(w))?;
+        self.statements.wipe(targets.iter().map(|t| (t.at, &t.kept[..])), &|_, w| by.erases(w))?;
         copied.map_or(Ok(()), |c| c.wipe(&self.statements, targets))
     }
 
     /// Change this device's own facts, all of them or none. They are safe when this returns, and values
     /// that were replaced or deleted are in no file. If a key is there twice, the last one counts.
+    ///
+    /// All of it is one commit of at most 1 GiB: each value, its key and about 60 bytes. It is put together in memory
+    /// before it is written, so as much again is needed there.
     pub fn change(&mut self, changes: &[Change], current: Current) -> Result<Commit> {
         self.ready()?;
         if changes.iter().any(|c| c.space >= LOOSE) {
@@ -575,12 +583,14 @@ impl<F: Files> Log<F> {
         if changes.is_empty() {
             return Ok(self.commit());
         }
+        // where a key is for the last time
+        let last: HashMap<_, _> = changes.iter().enumerate().map(|(i, c)| ((c.space, c.key), i)).collect();
         let (mut new, mut old) = (vec![], vec![]);
         for (i, c) in changes.iter().enumerate() {
             if c.key.len() > record::MAX_KEY {
                 return Err(Error::Invalid("a key of more than 4096 bytes"));
             }
-            if changes.iter().skip(i + 1).any(|d| (d.space, d.key) == (c.space, c.key)) {
+            if last.get(&(c.space, c.key)) != Some(&i) {
                 continue;
             }
             let was = current(c.space, c.key)?;
@@ -619,7 +629,7 @@ impl<F: Files> Log<F> {
     }
 
     fn wipe_facts<K: AsRef<[u8]>>(&self, old: &[(Space, K, At)]) -> Result<()> {
-        let is = |w: &What| old.iter().any(|(s, k, _)| is_fact(w, *s, k.as_ref()));
+        let is = |i: usize, w: &What| old.get(i).is_some_and(|(s, k, _)| is_fact(w, *s, k.as_ref()));
         self.own.wipe(old.iter().map(|(_, _, at)| (*at, &[][..])), &is)
     }
 }
