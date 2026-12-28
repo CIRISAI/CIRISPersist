@@ -213,17 +213,17 @@ fn a_damaged_voice_after_a_lost_erasure() {
                 continue; // it was flushed before the segment was tidied, so its places are the old ones
             }
             let mut index = index;
-            // it had no erasure of a voice that came later: the model remembers rows, so it is asked anew
+            // it had no erasure of a voice that came later: so it is asked anew
             let had = std::mem::take(&mut index.erased);
             let (log, _) =
                 ceg_store::log::Log::open(std::sync::Arc::new(Mem::from(image.clone())), SETTINGS, index.covers)
                     .unwrap();
             let (mut seen_newer, mut wrong) = (index.rows.contains_key(&11), false);
-            let mut older = had.contains(&[1; 32]);
+            let mut older = had.contains(&1);
             log.walk(index.covers, &TestRule, &mut |c| {
-                older |= !seen_newer && c.erased.contains(&[1; 32]);
+                older |= !seen_newer && (c.erased.contains(&[1; 32]) || c.erased_voices.contains(&1));
                 seen_newer |= c.entries.iter().any(|e| e.number == 11);
-                wrong |= seen_newer && c.erased.contains(&[1; 32]);
+                wrong |= seen_newer && c.erased.contains(&[1; 32]) || c.erased_voices.contains(&11);
                 Ok(())
             })
             .unwrap();

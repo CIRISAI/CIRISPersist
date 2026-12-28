@@ -265,7 +265,7 @@ fn goes_on(files: &Disk1, m: Model, what: &str) {
     for e in m.rows.values().filter(|e| gone.contains(&e.row)) {
         let read = log.statement(e.at, &e.statement);
         assert!(!matches!(read, Ok(s) if s.bytes.is_some()), "{what}: an erased row is served");
-        assert!(m.erased.contains(&e.row), "{what}: an erasure is forgotten");
+        assert!(m.erased.contains(&e.number), "{what}: an erasure is forgotten");
     }
 }
 

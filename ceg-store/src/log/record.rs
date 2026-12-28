@@ -26,12 +26,39 @@ pub(super) struct Seal {
 /// What a record says, without its body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum What {
-    Statement { number: Number, first_held: u64, statement: Id, row: Id },
-    Put { space: Space, key: Vec<u8>, old: Option<At> },
-    Delete { space: Space, key: Vec<u8>, old: Option<At> },
-    Erase { row: Id },
-    TidyDone { segment: u32, generation: u32 },
-    End { start: u32, records: u32, next: Number },
+    Statement {
+        number: Number,
+        first_held: u64,
+        statement: Id,
+        row: Id,
+    },
+    Put {
+        space: Space,
+        key: Vec<u8>,
+        old: Option<At>,
+    },
+    Delete {
+        space: Space,
+        key: Vec<u8>,
+        old: Option<At>,
+    },
+    Erase {
+        row: Id,
+    },
+    /// The same for one statement, while the others of its row stay.
+    EraseVoice {
+        number: Number,
+        row: Id,
+    },
+    TidyDone {
+        segment: u32,
+        generation: u32,
+    },
+    End {
+        start: u32,
+        records: u32,
+        next: Number,
+    },
 }
 
 /// The one part of a record that changes after it was written.
@@ -113,6 +140,7 @@ impl What {
             What::Put { .. } => 2,
             What::Delete { .. } => 3,
             What::Erase { .. } => 4,
+            What::EraseVoice { .. } => 5,
             What::TidyDone { .. } => 6,
             What::End { .. } => 7,
         }
@@ -123,6 +151,7 @@ impl What {
             What::Statement { .. } => 80,
             What::Put { key, .. } | What::Delete { key, .. } => 16 + key.len(),
             What::Erase { .. } => 32,
+            What::EraseVoice { .. } => 40,
             What::TidyDone { .. } => 8,
             What::End { .. } => 16,
         }
@@ -143,6 +172,10 @@ impl What {
                 out.extend(key);
             }
             What::Erase { row } => out.extend(row),
+            What::EraseVoice { number, row } => {
+                out.extend(number.to_le_bytes());
+                out.extend(row);
+            }
             What::TidyDone { segment, generation } => {
                 out.extend(segment.to_le_bytes());
                 out.extend(generation.to_le_bytes());
@@ -152,6 +185,20 @@ impl What {
                 out.extend(records.to_le_bytes());
                 out.extend(next.to_le_bytes());
             }
+        }
+    }
+
+    /// Whether this is an erasure, of a row or of one voice.
+    pub fn is_erasure(&self) -> bool {
+        matches!(self, What::Erase { .. } | What::EraseVoice { .. })
+    }
+
+    /// Whether this erasure is of that statement.
+    pub fn erases(&self, statement: &What) -> bool {
+        match (self, statement) {
+            (What::Erase { row }, What::Statement { row: of, .. }) => of == row,
+            (What::EraseVoice { number, .. }, What::Statement { number: n, .. }) => n == number,
+            _ => false,
         }
     }
 
@@ -169,6 +216,7 @@ impl What {
                 }
             }
             4 => What::Erase { row: b.array()? },
+            5 => What::EraseVoice { number: b.u64()?, row: b.array()? },
             6 => What::TidyDone { segment: b.u32()?, generation: b.u32()? },
             7 => What::End { start: b.u32()?, records: b.u32()?, next: b.u64()? },
             _ => return None,

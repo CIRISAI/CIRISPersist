@@ -433,7 +433,7 @@ impl<F: Files> Chain<F> {
     fn is_like_an_erasure(&self, s: &Segment<F::File>, at: u32) -> Result<bool> {
         let mut scan = Scanner::new(&s.file, self.seal(s.number), at, s.size);
         match scan.next()? {
-            Some(Item::Record(h, _)) => Ok(matches!(h.what, What::Erase { .. })),
+            Some(Item::Record(h, _)) => Ok(h.what.is_erasure()),
             Some(Item::Garbage { .. }) => {
                 let mut b = [0; ALIGN];
                 let n = s.file.read_at(&mut b, at.into())?;

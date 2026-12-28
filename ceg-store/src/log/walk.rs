@@ -11,7 +11,7 @@ use crate::{
     types::{At, Entry, Id, Number, Position, Reading, Rule},
     Error, Result,
 };
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 impl<F: Files> Log<F> {
     /// Give `tell` every commit after the positions `from`, statements first, then own facts, and say
@@ -67,7 +67,7 @@ impl<F: Files> Log<F> {
         let (mut damage, mut told_again) = (false, false);
         // Or that a row was erased. Then its statements say so and nothing after them does. After the first
         // damage: the rows of which that is so up to here.
-        let mut unsaid: Option<HashSet<Id>> = None;
+        let mut unsaid: Option<Unsaid> = None;
         for n in from.segment..=chain.last {
             let s = match chain.segment(n) {
                 Err(Error::Damaged { file, at }) => {
@@ -110,25 +110,29 @@ impl<F: Files> Log<F> {
                         c.moved.extend(self.tidied_before(chain, from.segment)?);
                     }
                     let here = Position { segment: n, offset: h.at.offset };
-                    let rows = match unsaid.replace(HashSet::new()) {
-                        Some(rows) => rows,
+                    let mut before = match unsaid.replace(Unsaid::default()) {
+                        Some(before) => before,
                         None => self.unsaid(here)?,
                     };
-                    if !rows.is_empty() {
+                    let numbers: Vec<_> = before.take().into_iter().map(|(number, _)| number).collect();
+                    if !numbers.is_empty() {
                         // now, for a voice that comes after this is a new one
-                        c.erased.extend(rows);
+                        c.erased_voices.extend(numbers);
                         tell(std::mem::take(&mut c), here)?;
                         some = false;
                     }
                 }
-                if let Some(rows) = &mut unsaid {
-                    note_erased(rows, &h, &body);
+                if let Some(unsaid) = &mut unsaid {
+                    unsaid.note(&h, &body);
                 }
                 let (at, to) = (h.at, h.at.offset + h.at.len);
                 // Each of these is alone in its commit. If the end record before or after it is damaged, it
                 // is told of alone all the same: the index takes a commit's entries before what it erases.
-                let alone = matches!(h.what, What::Erase { .. } | What::TidyDone { .. });
-                if some && (alone || !c.erased.is_empty() && !matches!(h.what, What::End { .. })) {
+                let alone = h.what.is_erasure() || matches!(h.what, What::TidyDone { .. });
+                if some
+                    && (alone
+                        || !(c.erased.is_empty() && c.erased_voices.is_empty()) && !matches!(h.what, What::End { .. }))
+                {
                     tell(std::mem::take(&mut c), Position { segment: n, offset: end })?;
                 }
                 some = true;
@@ -159,6 +163,7 @@ impl<F: Files> Log<F> {
                     }
                     What::Delete { space, key, .. } => c.facts.push(Fact::Deleted(space, key)),
                     What::Erase { row } => c.erased.push(row),
+                    What::EraseVoice { number, .. } => c.erased_voices.push(number),
                     What::TidyDone { segment, .. } => {
                         // a walk that went through that segment has told of the new places already
                         if from.segment > segment {
@@ -196,13 +201,10 @@ impl<F: Files> Log<F> {
         Ok(places)
     }
 
-    /// The rows that are erased, as their statements before `to` say, without a record of that before `to`.
-    /// This reads all of the log up to there.
-    ///
-    /// A voice that was not overwritten came after the erasure of its row, if there was one: the index has long been
-    /// told of that, and must not be told again.
-    pub(super) fn unsaid(&self, to: Position) -> Result<HashSet<Id>> {
-        let mut rows = HashSet::new();
+    /// The voices that are erased, as they say themselves before `to`, without a record of that before `to`. This reads
+    /// all of the log up to there.
+    pub(super) fn unsaid(&self, to: Position) -> Result<Unsaid> {
+        let mut unsaid = Unsaid::default();
         for n in self.statements.first..=to.segment {
             let s = match self.statements.segment(n) {
                 Err(Error::Damaged { .. }) => continue,
@@ -212,23 +214,42 @@ impl<F: Files> Log<F> {
             while let Some(item) = scan.next()? {
                 match item {
                     Item::Record(h, _) if n == to.segment && h.at.offset >= to.offset => break,
-                    Item::Record(h, body) => note_erased(&mut rows, &h, &body),
+                    Item::Record(h, body) => unsaid.note(&h, &body),
                     Item::Garbage { .. } => {}
                 }
             }
         }
-        Ok(rows)
+        Ok(unsaid)
     }
 }
 
-/// A voice that is there after the erasure of its row came after it. Whole or damaged, its mark says whether it was
-/// ever overwritten; if the mark is damaged too nobody knows, and then "erased" holds.
-fn note_erased(rows: &mut HashSet<Id>, h: &Head, body: &Body) {
-    match (&h.what, body, h.mark) {
-        (What::Statement { row, .. }, Body::Erased(_), _) => _ = rows.insert(*row),
-        (What::Statement { row, .. }, Body::Whole(_), _)
-        | (What::Statement { row, .. }, _, Mark::Live)
-        | (What::Erase { row }, ..) => _ = rows.remove(row),
-        _ => {}
+/// Voices that were overwritten and no record says so, by their rows; `false`: it cannot be read, and its mark is
+/// damaged too, so nobody knows. Then "erased" holds if another voice of its row was.
+#[derive(Default)]
+pub(super) struct Unsaid(HashMap<Id, Vec<(Number, bool)>>);
+
+impl Unsaid {
+    fn note(&mut self, h: &Head, body: &Body) {
+        match (&h.what, body, h.mark) {
+            (What::Statement { row, number, .. }, Body::Erased(_), _) => {
+                self.0.entry(*row).or_default().push((*number, true));
+            }
+            (What::Statement { row, number, .. }, Body::Damaged, Mark::Unsound) => {
+                self.0.entry(*row).or_default().push((*number, false));
+            }
+            (What::Erase { row }, ..) => _ = self.0.remove(row),
+            (What::EraseVoice { row, number }, ..) => {
+                self.0.entry(*row).or_default().retain(|v| v.0 != *number);
+            }
+            _ => {}
+        }
+    }
+
+    /// All of them, in order.
+    pub fn take(&mut self) -> Vec<(Number, Id)> {
+        let rows = std::mem::take(&mut self.0).into_iter().filter(|(_, voices)| voices.iter().any(|v| v.1));
+        let mut all: Vec<_> = rows.flat_map(|(row, voices)| voices.into_iter().map(move |v| (v.0, row))).collect();
+        all.sort_unstable();
+        all
     }
 }
