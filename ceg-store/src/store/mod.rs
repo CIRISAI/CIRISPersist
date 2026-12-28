@@ -16,7 +16,7 @@
 //! | the same, where the first look is **in doubt** | the whole change under way, with its syncs |
 //! | [`usage`](Store::usage), [`usage_facts`](Store::usage_facts), [`segments`](Store::segments) | the whole change under way, and changes wait for them |
 //! | changes, a flush among them | each other, and reads that are under way: of the index before a commit is applied to it, of any piece's bytes before a piece is removed. A tidying of a segment only for its beginning and its end; a second tidying for the first |
-//! | [`PieceWriter`]'s own `write` and `sync` | nobody: they work on a file of their own |
+//! | [`PieceWriter`]'s own `write`, and the sync of its file at the beginning of [`finish_piece`](Store::finish_piece) | nobody: they work on a file of their own |
 //!
 //! **In doubt** is a read of the very thing that is being changed or was just moved: the row being erased (some
 //! of its voices are overwritten and others not yet), the fact being replaced, the piece being removed, a
@@ -123,8 +123,13 @@ const FLUSH_WALK: u32 = 64;
 pub struct Settings {
     /// How the log is laid out.
     pub log: log::Settings,
-    /// The index is flushed after so many changes. More: less is written, and more is read again after a
-    /// power cut. 0 is the same as 1.
+    /// The index is flushed after so many changes. More: less is written, and more is read again when a store
+    /// that was not closed is opened. 0 is the same as 1.
+    ///
+    /// Measured with 1,000,000 rows (PROOF.md): a row that is not in the index's file costs the next open
+    /// about 0.3 ms where the system still has the file in memory (a program that was killed), and 1 ms or
+    /// more where it has not (a power cut). At 64 the index writes about a quarter more for each row than at
+    /// 256. A host that calls [`Store::flush`] when it has nothing to do leaves few such rows.
     pub flush_every: u32,
     /// The mistake a test plants.
     #[cfg(feature = "mistakes")]
@@ -135,7 +140,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             log: log::Settings::default(),
-            flush_every: 256,
+            flush_every: 64,
             #[cfg(feature = "mistakes")]
             mistake: None,
         }
