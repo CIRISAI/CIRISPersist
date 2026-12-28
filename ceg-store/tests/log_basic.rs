@@ -185,6 +185,27 @@ fn facts_stay_small() {
     assert_eq!(content(&store).unwrap().facts[&(1, b"latch".to_vec())], latch);
 }
 
+/// A segment of own facts stays as long as the index would have to read on from it after a power cut.
+#[test]
+fn a_segment_of_facts_waits_for_the_index() {
+    let (files, (mut log, mut m)) = fresh(SETTINGS);
+    let mut old = m.clone();
+    for i in 0..20u8 {
+        let c = [Change { space: 1, key: b"k", value: Some(&[i; 700]) }];
+        m.add(&log.change(&c, &|s, k| m.fact(s, k)).unwrap());
+        if i == 1 {
+            old = m.clone();
+        }
+    }
+    assert!(old.covers.1.segment == 1 && m.covers.1.segment > 3);
+    assert!(log.tidy_facts(old.covers.1, &|s, k| m.fact(s, k), false).unwrap().is_none());
+    assert!(files.image().contains_key("own-00000001"));
+    let (_, found) = Log::open(Arc::new(Mem::from(files.image())), SETTINGS, old.covers).unwrap();
+    assert!(found.index_fits);
+    _ = log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), false).unwrap();
+    assert!(!files.image().contains_key("own-00000001"));
+}
+
 /// Tidying gives back what erasing left, and every answer stays.
 #[test]
 fn tidying_gives_room_back() {
