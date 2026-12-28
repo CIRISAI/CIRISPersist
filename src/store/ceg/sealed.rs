@@ -31,7 +31,8 @@ struct Seal {
     made: String,
 }
 
-fn grant_key(at_rest: &Sha, recipient: &str) -> Vec<u8> {
+/// The key of `BLOB_GRANT`. It is made nowhere else.
+pub(super) fn grant_key(at_rest: &Sha, recipient: &str) -> Vec<u8> {
     key(&[at_rest, &hash(recipient)])
 }
 
@@ -121,6 +122,74 @@ impl CegBackend {
             })
             .await;
         row.unwrap().map(|row| row.key_kind)
+    }
+}
+
+/// The key pair that others wrap a content key for. The private halves are sealed under the content key.
+#[derive(Serialize, Deserialize)]
+struct Kem {
+    x25519: String,
+    ml_kem_768: String,
+    x25519_sealed: String,
+    ml_kem_768_sealed: String,
+    made: String,
+}
+
+/// SQLite's table takes no other.
+fn check_algorithm(function: &str, algorithm: &str) -> Result<(), BlobError> {
+    if [WRAP_ALGORITHM_V2, WRAP_ALGORITHM_CONTENT_MASTER].contains(&algorithm) {
+        return Ok(());
+    }
+    Err(BlobError::Backend(format!(
+        "{function}: an unknown wrap_algorithm"
+    )))
+}
+
+impl CegBackend {
+    /// The key pair, made if there is none, and the content key its private halves are sealed under.
+    async fn kem(&self) -> Result<(Kem, Zeroizing<[u8; 32]>), BlobError> {
+        use crate::federation::identity_aggregate::{
+            mint_content_kem_keypair, seal_content_kem_private,
+        };
+        use base64::engine::general_purpose::STANDARD as B64;
+        use base64::Engine as _;
+
+        const NAME: &str = "load_or_init_content_kem_identity";
+        let master = Zeroizing::new(self.load_or_init_content_master().await?);
+        let held = self
+            .store(NAME, |store| {
+                Ok::<_, super::Failed<BlobError>>(get::<Kem>(store, spaces::CONTENT_KEM, ONLY)?)
+            })
+            .await?;
+        if let Some(held) = held {
+            return Ok((held, master));
+        }
+        // A new pair over one that was lost makes unreadable what others wrapped for the old one.
+        self.absence()
+            .is_sure::<BlobError>("the content KEM identity")?;
+        let (x_private, x_public, ml_private, ml_public) = mint_content_kem_keypair()?;
+        let (x_private, ml_private) = (Zeroizing::new(x_private), Zeroizing::new(ml_private));
+        let fresh = Kem {
+            x25519: B64.encode(x_public),
+            ml_kem_768: B64.encode(&ml_public),
+            x25519_sealed: seal_content_kem_private(&master, &x_private[..])?,
+            ml_kem_768_sealed: seal_content_kem_private(&master, &ml_private[..])?,
+            made: crate::host::clock::now().to_rfc3339(),
+        };
+        let kem = self
+            .statements(NAME, move |s| {
+                let (store, _alone) = (s.store, s.lock());
+                // another call may have made one meanwhile, and that one counts
+                if let Some(held) = get::<Kem>(store, spaces::CONTENT_KEM, ONLY)? {
+                    return Ok(held);
+                }
+                let mut batch = Batch::default();
+                batch.put(spaces::CONTENT_KEM, ONLY.to_vec(), encode(&fresh)?);
+                batch.write(store)?;
+                Ok::<_, super::Failed<BlobError>>(fresh)
+            })
+            .await?;
+        Ok((kem, master))
     }
 }
 
@@ -238,7 +307,27 @@ impl CegBackend {
         wrapped_dek: &str,
         cohort_scope: &str,
     ) -> Result<(), crate::federation::BlobError> {
-        not_yet("put_at_rest_grant")
+        check_algorithm("put_at_rest_grant", wrap_algorithm)?;
+        let at = grant_key(at_rest_sha256, recipient_key_id);
+        let grant = Grant {
+            to: recipient_key_id.to_owned(),
+            algorithm: wrap_algorithm.to_owned(),
+            wrapped: wrapped_dek.to_owned(),
+            scope: cohort_scope.to_owned(),
+            row: None,
+            made: crate::host::clock::now().to_rfc3339(),
+        };
+        self.statements("put_at_rest_grant", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            // the one that is there stays
+            if is_there(store, spaces::BLOB_GRANT, &at)? {
+                return Ok(());
+            }
+            let mut batch = Batch::default();
+            batch.put(spaces::BLOB_GRANT, at, encode(&grant)?);
+            Ok(batch.write(store)?)
+        })
+        .await
     }
 
     pub(crate) async fn replace_at_rest_grant(
@@ -250,12 +339,7 @@ impl CegBackend {
         cohort_scope: &str,
         grant_row: Option<&str>,
     ) -> Result<(), crate::federation::BlobError> {
-        if ![WRAP_ALGORITHM_V2, WRAP_ALGORITHM_CONTENT_MASTER].contains(&wrap_algorithm) {
-            // SQLite's table takes no other
-            return Err(BlobError::Backend(
-                "replace_at_rest_grant: an unknown wrap_algorithm".into(),
-            ));
-        }
+        check_algorithm("replace_at_rest_grant", wrap_algorithm)?;
         let at = *at_rest_sha256;
         let mut grant = Grant {
             to: recipient_key_id.to_owned(),
@@ -835,7 +919,11 @@ impl CegBackend {
         crate::federation::identity_aggregate::ContentKemIdentity,
         crate::federation::BlobError,
     > {
-        not_yet("load_or_init_content_kem_identity")
+        let (kem, _) = self.kem().await?;
+        Ok(crate::federation::identity_aggregate::ContentKemIdentity {
+            x25519_pubkey_b64: kem.x25519,
+            ml_kem_768_pubkey_b64: kem.ml_kem_768,
+        })
     }
 
     pub(crate) async fn load_content_kem_private_halves(
@@ -844,7 +932,24 @@ impl CegBackend {
         crate::federation::identity_aggregate::ContentKemPrivate,
         crate::federation::BlobError,
     > {
-        not_yet("load_content_kem_private_halves")
+        use crate::federation::identity_aggregate::{
+            unseal_content_kem_private, ContentKemPrivate,
+        };
+        use base64::Engine as _;
+
+        let wrong =
+            |what: &str| BlobError::Backend(format!("load_content_kem_private_halves: {what}"));
+        let (kem, master) = self.kem().await?;
+        let x = Zeroizing::new(unseal_content_kem_private(&master, &kem.x25519_sealed)?);
+        Ok(ContentKemPrivate {
+            x25519_priv: x[..]
+                .try_into()
+                .map_err(|_| wrong("the x25519 private half is not 32 bytes"))?,
+            ml_kem_768_priv: unseal_content_kem_private(&master, &kem.ml_kem_768_sealed)?,
+            ml_kem_768_pub: base64::engine::general_purpose::STANDARD
+                .decode(&kem.ml_kem_768)
+                .map_err(|_| wrong("ml-kem pubkey base64"))?,
+        })
     }
 
     // BlobFloorStore

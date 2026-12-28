@@ -300,9 +300,13 @@ where
             let at = sha(&body(rng.below(3)));
             let (to, wrapped) = (rng.of(&PEOPLE), rng.of(&["w3", "w4"]));
             let (alg, row) = (rng.of(&[WRAP_ALGORITHM_V2, "another"]), rng.maybe(&["g1"]));
-            let got = d
-                .replace_at_rest_grant(&at, to, alg, wrapped, "family", row.as_deref())
-                .await;
+            let got = match rng.below(3) {
+                0 => d.put_at_rest_grant(&at, to, alg, wrapped, "self").await,
+                _ => {
+                    d.replace_at_rest_grant(&at, to, alg, wrapped, "family", row.as_deref())
+                        .await
+                }
+            };
             format!("grant {}", say(got))
         }
     }
@@ -334,9 +338,10 @@ where
         out.push(format!("head {h} {}", say(d.blob_head(s).await)));
         out.push(format!("get {h} {}", say(d.get_blob(s).await)));
         let words = d.held_blob_is_a_disclosure(s).await;
-        let seen = d.blob_first_seen_ms(s).await.unwrap();
-        let near = seen.map(|ms| (chrono::Utc::now().timestamp_millis() - ms).abs() < 600_000);
-        out.push(format!("words {h} {} {near:?}", say(words)));
+        let seen = d.blob_first_seen_ms(s).await;
+        let near = |ms: i64| (chrono::Utc::now().timestamp_millis() - ms).abs() < 600_000;
+        out.push(format!("words {h} {}", say(words)));
+        out.push(format!("seen {h} {}", say(seen.map(|s| s.map(near)))));
         out.push(format!("manifest {h} {}", say(d.manifest_blob(s).await)));
         for (from, to) in [(0, 0), (3, 9), (5, 500), (70, 80), (2, 1)] {
             let got = d.get_blob_range(s, from, to).await;
@@ -360,9 +365,9 @@ where
             "manifests {s} {}",
             say(d.stream_manifests(s).await)
         ));
-        let head = d.latest_stream_sth(s).await.unwrap();
-        let head = head.map(|h| (h.tree_size, h.root_hash, h.timestamp, h.log_id));
-        out.push(format!("newest {s} {head:?}"));
+        let head = d.latest_stream_sth(s).await;
+        let head = head.map(|h| h.map(|h| (h.tree_size, h.root_hash, h.timestamp, h.log_id)));
+        out.push(format!("newest {s} {}", say(head)));
         out.push(format!("producer {s} {}", say(d.stream_producer(s).await)));
         for seq in [0, 1, 4, u64::MAX] {
             out.push(format!(
@@ -371,15 +376,15 @@ where
             ));
         }
     }
-    let mut cached: Vec<_> = d
-        .tree_cache_entries()
-        .await
-        .unwrap()
-        .iter()
-        .map(|e| (e.sha256, e.size_bytes, e.own, e.last_served_min))
-        .collect();
-    cached.sort_unstable();
-    out.push(format!("cached {cached:?}"));
+    let cached = d.tree_cache_entries().await.map(|all| {
+        let lines = all.iter();
+        let mut lines: Vec<_> = lines
+            .map(|e| (e.sha256, e.size_bytes, e.own, e.last_served_min))
+            .collect();
+        lines.sort_unstable();
+        lines
+    });
+    out.push(format!("cached {}", say(cached)));
     out.push(format!("seals {}", say(d.list_disclosure_seals().await)));
     for n in 0..5 {
         out.push(format!(
@@ -824,6 +829,7 @@ async fn what_records_lost_stops() {
             ("manifests", say(ceg.dag_manifests_of_chunk(&none).await)),
             ("places", say(ceg.stream_positions_of_chunk(&none).await)),
             ("master", say(ceg.load_or_init_content_master_row().await)),
+            ("pair", say(ceg.load_or_init_content_kem_identity().await)),
         ];
         for (what, said) in answers {
             assert_eq!(said == "Err(Backend)", lose, "{what}: {said}");
@@ -836,28 +842,55 @@ async fn what_records_lost_stops() {
     }
 }
 
-/// The log of facts is lost whole, with the store's record of the piece. The takedown comes again, and takes the file away.
+/// What `ask::takedown` and a steward's purge do with the bytes once the window has closed.
+async fn as_a_purge_does(ceg: &CegBackend, sha: &Sha) -> bool {
+    ceg.has_blob(sha).await.unwrap() && ceg.delete_blob(sha).await.unwrap()
+}
+
+/// A file of bytes that the store has no record of, once in the state "records lost" and once outside it, and a takedown
+/// that names it. The purge asks `has_blob` first. Then the bytes are in no file, and the purge has an end.
 #[tokio::test]
 async fn bytes_that_no_record_names() {
+    for state in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let id = damaged_row(folder.path(), state).await;
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        assert_eq!(ceg.absence().sure(), !state);
+        ceg.delete_blob(&id).await.unwrap();
+        let hex = hex::encode(id);
+        let file = folder.path().join("bytes").join(&hex[..2]).join(&hex);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, MARK).unwrap();
+        assert!(!below(&ceg, move |s| s.has_piece(&id)).await);
+        match state {
+            true => lost(ceg.has_blob(&id).await, "nothing names it"),
+            false => assert!(!ceg.has_blob(&id).await.unwrap()),
+        }
+        assert_eq!(
+            files_with(folder.path(), MARK),
+            1,
+            "a look alone takes nothing"
+        );
+        take_down(&ceg, &id).await;
+        assert!(!as_a_purge_does(&ceg, &id).await, "it was not held");
+        assert_eq!(files_with(folder.path(), MARK), 0, "in the state: {state}");
+        assert!(!as_a_purge_does(&ceg, &id).await, "and again");
+    }
+}
+
+/// A takedown whose window is open names a blob that is held: no question deletes it.
+#[tokio::test]
+async fn a_takedown_that_waits() {
     let folder = tempfile::tempdir().unwrap();
-    let id = damaged_row(folder.path(), true).await;
     let ceg = CegBackend::open(folder.path()).await.unwrap();
-    // as if its record had been lost too: a file under its name that the store does not know
-    let hex = hex::encode(id);
-    let file = folder.path().join("bytes").join(&hex[..2]).join(&hex);
-    below(&ceg, move |s| s.remove_piece(&id)).await;
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, MARK).unwrap();
-    assert!(!below(&ceg, move |s| s.has_piece(&id)).await);
-    lost(ceg.has_blob(&id).await, "nothing names it");
+    let id = sha(MARK);
+    ceg.store_planned_blob(plain(MARK)).await.unwrap();
     take_down(&ceg, &id).await;
     assert!(ceg.has_blob(&id).await.unwrap());
-    assert!(
-        ceg.delete_blob(&id).await.unwrap(),
-        "the takedown counts it"
-    );
+    assert!(ceg.has_blob(&id).await.unwrap());
+    assert_eq!(files_with(folder.path(), MARK), 1);
+    assert!(as_a_purge_does(&ceg, &id).await);
     assert_eq!(files_with(folder.path(), MARK), 0);
-    assert!(!ceg.delete_blob(&id).await.unwrap(), "and once only");
 }
 
 /// The bytes of a held blob are damaged, or gone. It is held, and every read that needs them is an error that names the
@@ -919,7 +952,7 @@ async fn damage_does_not_delete_bytes() {
     assert_eq!(files_with(folder.path(), MARK), 0);
 }
 
-/// The row is lost and a takedown names the blob: the steps of `ask::takedown` find it and delete it. Nobody is served it.
+/// The row is lost and a takedown names the blob: the first step of `ask::takedown` takes its bytes away. Nobody is served it.
 #[tokio::test]
 async fn a_lost_row_under_a_takedown() {
     let folder = tempfile::tempdir().unwrap();
@@ -927,13 +960,12 @@ async fn a_lost_row_under_a_takedown() {
     let ceg = CegBackend::open(folder.path()).await.unwrap();
     lost(ceg.has_blob(&id).await, "it cannot be said");
     take_down(&ceg, &id).await;
-    assert!(ceg.has_blob(&id).await.unwrap());
     assert_eq!(ceg.get_blob(&id).await.unwrap(), None);
     assert_eq!(ceg.blob_head(&id).await.unwrap(), None);
     let again = ceg.store_planned_blob(plain(MARK)).await;
     assert!(matches!(again, Err(BlobError::Purged { .. })), "{again:?}");
-    assert!(ceg.delete_blob(&id).await.unwrap());
-    assert!(!below(&ceg, move |s| super::is_held(s, &id)).await);
+    assert_eq!(files_with(folder.path(), MARK), 1);
+    assert!(!as_a_purge_does(&ceg, &id).await);
     assert_eq!(files_with(folder.path(), MARK), 0);
 }
 
@@ -1115,6 +1147,87 @@ async fn one_content_master() {
     assert!(keys[0] != [0; 32]);
 }
 
+/// Each read that stops where facts were lost goes on, and is counted, if its line in the table says so.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn what_records_lost_lets_go_on() {
+    let folder = tempfile::tempdir().unwrap();
+    damaged_row(folder.path(), true).await;
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let none = sha(b"nobody has this");
+    let counted = |read: &str| {
+        let before = ceg.absence().unsure();
+        ceg.for_tests().let_go_on(read);
+        before
+    };
+    let moved = |before: u64| assert!(ceg.absence().unsure() > before);
+
+    let n = counted("has_blob");
+    assert!(!ceg.has_blob(&none).await.unwrap());
+    moved(n);
+    let n = counted("the takedowns of a blob");
+    ceg.store_planned_blob(plain(b"new")).await.unwrap();
+    moved(n);
+    let n = counted("dag_manifests_of_chunk");
+    assert!(ceg.dag_manifests_of_chunk(&none).await.unwrap().is_empty());
+    moved(n);
+    let n = counted("stream_positions_of_chunk");
+    assert!(ceg
+        .stream_positions_of_chunk(&none)
+        .await
+        .unwrap()
+        .is_empty());
+    moved(n);
+    let n = counted("the content master");
+    ceg.load_or_init_content_master().await.unwrap();
+    moved(n);
+    assert!(ceg.load_or_init_content_kem_identity().await.is_err());
+    let n = counted("the content KEM identity");
+    ceg.load_or_init_content_kem_identity().await.unwrap();
+    moved(n);
+}
+
+/// The key pair for what others wrap is made once, its private halves belong to its public ones, and they lie in no file in
+/// plain. Nothing here prints them.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_key_pair_for_grants() {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = std::sync::Arc::new(CegBackend::open(folder.path()).await.unwrap());
+    let asked: Vec<_> = (0..8)
+        .map(|_| {
+            let ceg = ceg.clone();
+            tokio::spawn(async move { ceg.load_or_init_content_kem_identity().await.unwrap() })
+        })
+        .collect();
+    let mut pairs = vec![];
+    for a in asked {
+        pairs.push(a.await.unwrap());
+    }
+    drop(ceg);
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    pairs.push(ceg.load_or_init_content_kem_identity().await.unwrap());
+    assert!(pairs.iter().all(|p| *p == pairs[0]), "two pairs");
+    let private = ceg.load_content_kem_private_halves().await.unwrap();
+    assert_eq!(
+        b64.encode(&private.ml_kem_768_pub),
+        pairs[0].ml_kem_768_pubkey_b64
+    );
+
+    // wrapped for the public halves, opened with the private ones
+    use crate::federation::at_rest_cascade::{unwrap_dek_v2_json, wrap_dek_v2};
+    let (x, ml) = (&pairs[0].x25519_pubkey_b64, &pairs[0].ml_kem_768_pubkey_b64);
+    let wrapped = wrap_dek_v2(x, ml, &[5; 32]).unwrap();
+    assert!(unwrap_dek_v2_json(&private, &wrapped).unwrap() == [5; 32]);
+    for secret in [&private.x25519_priv[..], &private.ml_kem_768_priv] {
+        for form in [secret.to_vec(), b64.encode(secret).into_bytes()] {
+            let found = files_with(folder.path(), &form[..32.min(form.len())]);
+            assert!(found == 0, "a private half is in a file in plain");
+        }
+    }
+}
+
 /// What reads facts that nothing writes yet says so, and does not refuse.
 #[tokio::test]
 async fn a_batch_under_a_present_epoch_is_not_written_yet() {
@@ -1126,4 +1239,205 @@ async fn a_batch_under_a_present_epoch_is_not_written_yet() {
     assert!(said
         .to_string()
         .contains("not yet: store_planned_chunk_batch"));
+}
+
+/// A closed store, once more.
+fn copy(from: &Path, to: &Path) {
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            std::fs::create_dir(&to).unwrap();
+            copy(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+/// One damaged value in the log of facts, with the index as it was. Whatever has to read it is an error, never "none" and
+/// never another answer; everything else answers as before; and an open neither refuses the store nor deletes a byte.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_fact_is_never_none() {
+    const STEPS: u64 = 150;
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let mut steps = Rng(3);
+    for _ in 0..STEPS {
+        let seed = steps.below(u64::MAX) | 1;
+        step(&ceg, &mut Rng(seed)).await;
+    }
+    ceg.load_or_init_content_kem_identity().await.unwrap();
+    let before = all(&ceg).await;
+    // the first facts of each space and the last one, where a value was written
+    let facts = below(&ceg, |s| {
+        let mut facts = vec![];
+        for (name, space) in spaces::ALL.iter().filter(|(_, s)| *s >= spaces::BLOB) {
+            let mut keys = under(s, *space, &[])?;
+            if keys.len() > 4 {
+                keys.drain(3..keys.len() - 1);
+            }
+            for k in keys {
+                let value = s.fact(*space, &k)?.unwrap();
+                if !value.is_empty() {
+                    facts.push((*name, *space, k, value));
+                }
+            }
+        }
+        // so that none of them is in the last commit
+        s.change(&[Change {
+            space: spaces::DEVICE,
+            key: b"the last fact",
+            value: Some(&[]),
+        }])?;
+        Ok(facts)
+    })
+    .await;
+    drop(ceg);
+    let whole = std::fs::read(folder.path().join("own-00000001")).unwrap();
+    let mut told = std::collections::BTreeMap::<&str, bool>::new();
+    for (name, space, k, value) in facts {
+        let damaged = tempfile::tempdir().unwrap();
+        copy(folder.path(), damaged.path());
+        let log = damaged.path().join("own-00000001");
+        // the value stands behind its key, and the last copy is the one that counts
+        let fact = [&k[..], &value].concat();
+        let mut bad = whole.clone();
+        let at = bad.windows(fact.len()).rposition(|w| w == fact);
+        bad[at.unwrap() + k.len() + value.len() / 2] ^= 1;
+        std::fs::write(&log, bad).unwrap();
+        let ceg = CegBackend::open(damaged.path()).await.unwrap();
+        assert!(ceg.absence().sure(), "{name}: nothing is lost");
+        let said = below(&ceg, move |s| Ok(s.fact(space, &k))).await;
+        assert!(
+            matches!(said, Err(ceg_store::Error::Damaged { .. })),
+            "{name}"
+        );
+        let after = all(&ceg).await;
+        let differ: Vec<_> = before.iter().zip(&after).filter(|(b, a)| a != b).collect();
+        for (b, a) in &differ {
+            assert!(a.ends_with("Err(Backend)"), "{name}: {b} became {a}");
+        }
+        // what no read of `all` needs
+        let told_here = match name {
+            "CONTENT_MASTER" => ceg.load_or_init_content_master().await.is_err(),
+            "CONTENT_KEM" => ceg.load_or_init_content_kem_identity().await.is_err(),
+            _ => !differ.is_empty(),
+        };
+        *told.entry(name).or_default() |= told_here;
+        drop(ceg);
+        // no byte was deleted, and none is damaged by it: with the good log all is as before
+        std::fs::write(&log, &whole).unwrap();
+        std::fs::remove_file(damaged.path().join("index")).unwrap();
+        let ceg = CegBackend::open(damaged.path()).await.unwrap();
+        assert_eq!(all(&ceg).await, before, "{name}");
+    }
+    // a write of a blob reads the first and a batch of chunks the last, and nothing reads the second yet
+    let silent: Vec<_> = told.iter().filter(|t| !*t.1).map(|t| *t.0).collect();
+    assert_eq!(silent, ["BLOB_EPOCH", "BLOB_ROOM", "STREAM_COUNT"]);
+    assert!(told.len() >= 15, "{told:?}");
+}
+
+/// Let a call panic behind a step, on a thread of its own.
+async fn panics<T: Send + 'static>(work: impl std::future::Future<Output = T> + Send + 'static) {
+    let ended = tokio::spawn(work).await;
+    assert!(ended.is_err_and(|e| e.is_panic()), "it did not panic");
+}
+
+/// A write that panics between its pieces and its facts, in a process that goes on. Nothing of it is held, and the same
+/// call made again gives what one call gives.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_that_panicked() {
+    use super::work::cut::{at, Behind};
+    // of its own, for the tests run beside each other and share the places to panic at
+    const MARK: &[u8] = b"BYTES OF A WRITE THAT PANICKED";
+    let batch = || {
+        let mut c = planned_chunks(&mut Rng(5));
+        c.binding = None;
+        for row in &mut c.rows {
+            let bytes = [MARK, row.bytes_inline.as_ref().unwrap()].concat();
+            row.sha256 = sha(&bytes);
+            row.size_bytes = bytes.len() as i64;
+            row.bytes_inline = Some(bytes);
+        }
+        c
+    };
+    for deleted_before in [false, true] {
+        let whole = CegBackend::open_in_memory().await.unwrap();
+        let ceg = std::sync::Arc::new(CegBackend::open_in_memory().await.unwrap());
+        if deleted_before {
+            // so that there is a note of each
+            for d in [&whole, &*ceg] {
+                d.store_planned_blob(plain(MARK)).await.unwrap();
+                assert!(d.delete_blob(&sha(MARK)).await.unwrap());
+            }
+        }
+        at(Behind::Piece, sha(MARK));
+        let other = ceg.clone();
+        panics(async move { say(other.store_planned_blob(plain(MARK)).await) }).await;
+        assert!(below(&ceg, |s| s.has_piece(&sha(MARK))).await);
+        assert!(!ceg.has_blob(&sha(MARK)).await.unwrap(), "nobody stored it");
+
+        let chunk = batch().rows[0].sha256;
+        at(Behind::Piece, chunk);
+        let other = ceg.clone();
+        panics(async move { say(other.store_planned_chunk_batch(batch()).await) }).await;
+        assert!(!ceg.has_blob(&chunk).await.unwrap());
+
+        for d in [&whole, &*ceg] {
+            d.store_planned_blob(plain(MARK)).await.unwrap();
+        }
+        let theirs = say(whole.store_planned_chunk_batch(batch()).await);
+        assert_eq!(say(ceg.store_planned_chunk_batch(batch()).await), theirs);
+        assert_eq!(all(&*ceg).await, all(&whole).await);
+        assert_eq!(
+            facts_like_tables(&ceg).await,
+            facts_like_tables(&whole).await
+        );
+        assert!(ceg.has_blob(&sha(MARK)).await.unwrap());
+    }
+}
+
+/// A delete that panics between its facts and the piece. The same call finishes it, and so do any write and the
+/// question `has_blob`, which whoever deletes asks first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_that_panicked() {
+    use super::work::cut::{at, Behind};
+    const START: &[u8] = b"BYTES OF A DELETE THAT PANICKED: ";
+    for how in ["again", "question", "write", "the same bytes"] {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = std::sync::Arc::new(CegBackend::open(folder.path()).await.unwrap());
+        // of its own, for the tests run beside each other and share the places to panic at
+        let bytes = [START, how.as_bytes()].concat();
+        let id = sha(&bytes);
+        ceg.store_planned_blob(plain(&bytes)).await.unwrap();
+        at(Behind::Facts, id);
+        let other = ceg.clone();
+        panics(async move { other.delete_blob(&id).await.unwrap() }).await;
+        assert_eq!(
+            ceg.get_blob(&id).await.unwrap(),
+            None,
+            "nobody is served it"
+        );
+        assert_eq!(files_with(folder.path(), &bytes), 1);
+        match how {
+            "again" => {
+                let other = ceg.clone();
+                let deleted = tokio::spawn(async move { other.delete_blob(&id).await });
+                assert!(deleted.await.unwrap().unwrap(), "this one deleted it");
+            }
+            "question" => assert!(!ceg.has_blob(&id).await.unwrap()),
+            "write" => ceg.store_planned_blob(plain(b"another")).await.unwrap(),
+            _ => ceg.store_planned_blob(plain(&bytes)).await.unwrap(),
+        }
+        let held = how == "the same bytes";
+        assert_eq!(ceg.get_blob(&id).await.unwrap().is_some(), held, "{how}");
+        assert_eq!(
+            files_with(folder.path(), &bytes),
+            usize::from(held),
+            "{how}"
+        );
+        assert_eq!(ceg.has_blob(&id).await.unwrap(), held, "{how}");
+        assert_eq!(ceg.delete_blob(&id).await.unwrap(), held, "{how}");
+    }
 }

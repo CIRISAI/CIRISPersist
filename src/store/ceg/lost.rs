@@ -45,6 +45,7 @@ const READS: &[(&str, InState)] = &[
     ("removal_acks_among", Stop),
     ("revocations_for_subject", Stop),
     ("stream_positions_of_chunk", Stop),
+    ("the content KEM identity", Stop),
     ("the content master", Stop),
     ("the takedowns of a blob", Stop),
 ];
