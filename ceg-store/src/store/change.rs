@@ -9,6 +9,16 @@ use crate::{
 };
 use std::{collections::HashMap, sync::PoisonError};
 
+/// What became of a statement that was put.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// Its number in order of arrival.
+    pub number: Number,
+    /// This call wrote it. False: it was held and could be read, or it was given twice and this is not the
+    /// first time.
+    pub new: bool,
+}
+
 /// The index is told of so many moved statements at once.
 const MOVES: usize = 256;
 
@@ -20,31 +30,34 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Keep statements in one commit: all of them or none. They are safe when this returns.
     ///
-    /// The number of each, in the order given. A statement that is held already and can be read is not
-    /// written again and keeps its number. One that was erased is kept anew: whether it may be is the
-    /// caller's to decide.
-    pub fn put(&self, puts: &[Put]) -> Result<Vec<Number>> {
+    /// What became of each, in the order given. A statement that is held already and can be read is not written
+    /// again and keeps its number. One that was erased or is damaged is written anew and gets a new number:
+    /// whether an erased one may be is the caller's to decide.
+    pub fn put(&self, puts: &[Put]) -> Result<Vec<Kept>> {
         let mut w = self.writer()?;
         let mut numbers: HashMap<Id, Number> = HashMap::with_capacity(puts.len());
-        let mut new = Vec::with_capacity(puts.len());
+        let (mut kept, mut new) = (Vec::with_capacity(puts.len()), Vec::with_capacity(puts.len()));
         let mut next = w.log.next_number();
         for p in puts {
-            if numbers.contains_key(&p.statement) {
-                continue;
-            }
-            let there =
-                self.best(During::Nothing, &p.statement)?.flatten().filter(|v| matches!(v.text, Text::Whole(_)));
-            let number = there.map_or(next, |v| v.held.number);
-            if number == next {
+            let there = match numbers.get(&p.statement) {
+                Some(number) => Some(*number),
+                None => {
+                    let best = self.best(During::Nothing, &p.statement)?.flatten();
+                    best.filter(|v| matches!(v.text, Text::Whole(_))).map(|v| v.held.number)
+                }
+            };
+            let number = there.unwrap_or(next);
+            if there.is_none() {
                 new.push(*p);
                 next += 1;
             }
             numbers.insert(p.statement, number);
+            kept.push(Kept { number, new: there.is_none() });
         }
         if !new.is_empty() {
             self.keep(&mut w, &new)?;
         }
-        Ok(puts.iter().filter_map(|p| numbers.get(&p.statement).copied()).collect())
+        Ok(kept)
     }
 
     fn keep(&self, w: &mut Writer<F>, new: &[Put]) -> Result<()> {
