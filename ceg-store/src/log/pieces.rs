@@ -297,6 +297,11 @@ impl<F: Files> Log<F> {
         self.or_stop(freed)
     }
 
+    /// Whether there is a file for this hash, of a piece or of nothing the log knows.
+    pub fn has_piece_file(&self, hash: &Id) -> Result<bool> {
+        Ok(self.files.open(&name(hash), false)?.is_some())
+    }
+
     /// Remove a piece, or a file left over from one ([`LOOSE`]). It is in no file when this returns. Not
     /// for one somebody is still writing: that is [`Log::give_up_piece`].
     ///

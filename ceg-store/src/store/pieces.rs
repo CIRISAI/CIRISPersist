@@ -73,6 +73,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Keep a piece of `len` bytes under its hash, which is not checked. It is safe when this returns.
     /// False: it is held already, and nothing was read. The store goes on while the bytes come.
+    ///
+    /// One that is damaged is held too, so this does not mend it: [`Store::remove_piece`] first, then this. Between
+    /// the two it is not there.
     pub fn put_piece(&self, hash: &Id, len: u64, from: &mut dyn Read) -> Result<bool> {
         if self.has_piece(hash)? {
             return Ok(false);
@@ -135,21 +138,22 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         self.tell(&mut w, &commit)
     }
 
-    /// Remove a piece. It is in no file when this returns. False: it was not held. `Error::Invalid`: somebody
+    /// Remove a piece. It is in no file when this returns. False: nothing of it was there. `Error::Invalid`: somebody
     /// is writing it.
+    ///
+    /// A file of this hash goes also if the store does not hold the piece, and the answer is true: its record may have
+    /// been lost, or its writer was dropped.
     pub fn remove_piece(&self, hash: &Id) -> Result<bool> {
         let _claim = self.claim(hash)?;
         let mut w = self.writer()?;
-        if !self.has_piece(hash)? {
+        if !self.has_piece(hash)? && !w.log.has_piece_file(hash)? {
             return Ok(false);
         }
-        let removed = w.log.remove_piece(hash, &|space, key| self.at(space, key));
-        let commit = self.done(&w, removed)?;
-        self.tell(&mut w, &commit)?;
+        self.remove_file(&mut w, hash)?;
         Ok(true)
     }
 
-    /// Remove a file that is no piece.
+    /// Remove a piece, or a file that is none.
     pub(super) fn remove_file(&self, w: &mut Writer<F>, hash: &Id) -> Result<()> {
         let removed = w.log.remove_piece(hash, &|space, key| self.at(space, key));
         let commit = self.done(w, removed)?;
