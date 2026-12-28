@@ -431,6 +431,8 @@ async fn age(node: &Person, dsn: &str, digest: &[u8; 32], row: &RowId) {
                 .expect("aged");
             assert_eq!(changed, (1, 1, 1));
         }
+        #[cfg(feature = "ceg")]
+        BackendDispatch::Ceg(_) => panic!("ceg: this test reaches into SQLite: older times"),
         #[cfg(feature = "postgres")]
         BackendDispatch::Postgres(_) => {
             let (c, conn) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
@@ -1222,6 +1224,8 @@ async fn held_later(node: &Person, dsn: &str, row: &RowId, by_us: i64) {
                 .await;
             assert_eq!(n.expect("moved"), 1);
         }
+        #[cfg(feature = "ceg")]
+        BackendDispatch::Ceg(_) => panic!("ceg: this test reaches into SQLite: older times"),
         #[cfg(feature = "postgres")]
         BackendDispatch::Postgres(_) => {
             let (c, conn) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)

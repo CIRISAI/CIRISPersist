@@ -156,11 +156,7 @@ fn link(
         if there.insert(*seq) {
             let (chunk, at) = (sha_at(chunk, 0)?, key(&[manifest, &number(*seq)]));
             let back = key(&[&chunk, &at]);
-<<<<<<< HEAD
             batch.put_first(spaces::DAG_CHUNK, at, facts::named_chunk(&chunk, stream));
-=======
-            batch.put_first(spaces::DAG_CHUNK, at, facts::link_value(&chunk, stream));
->>>>>>> origin/ceg-store/s2-shell
             batch.put_first(spaces::DAG_OF_CHUNK, back, vec![]);
         }
     }
@@ -1189,13 +1185,19 @@ impl CegBackend {
 impl CegBackend {
     // BlobStorage
 
-    pub(crate) async fn blob_first_seen_ms(&self, sha256: &[u8; 32]) -> Result<Option<i64>, crate::federation::BlobError> {
+    pub(crate) async fn blob_first_seen_ms(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<i64>, crate::federation::BlobError> {
         not_yet("blob_first_seen_ms")
     }
 
     // BlobFloorStore
 
-    pub(crate) async fn stream_producer(&self, stream_id: &str) -> Result<Option<String>, crate::federation::BlobError> {
+    pub(crate) async fn stream_producer(
+        &self,
+        stream_id: &str,
+    ) -> Result<Option<String>, crate::federation::BlobError> {
         not_yet("stream_producer")
     }
 }
