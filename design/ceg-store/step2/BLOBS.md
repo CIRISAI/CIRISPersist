@@ -173,7 +173,9 @@ And for a chunked file, more:
 - **No takedown takes away any byte of a chunked file, also with every fact there, and also on SQLite today** (ran:
   `tests/takedown_chunked.rs`, in a public and in a private room). A notice cites one digest, and the row has to name it. A
   chunked file's row names a stream and one hidden member. So a notice that cites the manifest or a chunk is refused as
-  `takedown_unauthorised`: no tombstone, nothing deleted, nothing withheld (`takedown_of`, `src/ask/seats.rs:2106`). One
+  `takedown_unauthorised`: no tombstone, nothing deleted, nothing withheld. **That is Persist's lookup and not the Kernel's rule**
+  (`takedown_of`, `src/ask/seats.rs:2140`): ran, given the row the Kernel reads the same notice as in force. A repair also needs
+  `execute` to name more than the one digest, or the chunks stay (read). One
   that cites the hidden member is carried out and reaches that only. A steward's purge names blobs by their digests, and it
   takes away exactly those, after its 72 hours. A withdrawal of the row takes them all. I give the same answers. An earlier
   form of this text said that a takedown takes the manifest. That was read, and it was wrong.
@@ -196,14 +198,23 @@ window of a takedown keeps its bytes (ran: `a_takedown_that_waits`).
   The bytes of a held blob must stay then, so it could take away files without a row only. It would miss a row that is lost
   between the tombstone and the end of the window. And in the state the purge would still ask `has_blob` at its end,
   get the error, and stay open at every round.
-- **What it costs:** a question about a blob that was taken down waits for the one lock. And in the state "records lost" the first
-  question takes the file, also inside the window. If the purge is then reversed, bytes are gone whose row was lost
-  and which nobody could read. Outside the state only bytes of no blob are taken.
+- **What it costs, decided by the lead as a known limit:** in the state "records lost" the first question takes the file, also
+  inside the window. If the purge is then reversed, bytes are gone whose row was lost and which nobody could read. The
+  reason: this store can neither serve such bytes nor keep them right, no repair that takes them back in is built, and of
+  the two mistakes, keeping bytes that were to go is the worse one. Outside the state only bytes of no blob are taken.
 - **The purge does not count such bytes** (`blobs_evicted`), for they were not held.
+- **It is a read that writes, and the one read that takes the one lock.** It takes it only where the row is missing and a tombstone
+  names the blob or a cut delete left its piece; then it waits for a writer under way. Nobody can call it with the
+  lock in hand: work under the lock is given to `CegBackend::statements` and is not async, `has_blob` is, and nothing in
+  `src/store/ceg` waits for a future inside such work (read: no `block_on`; inside `src/store/ceg` only `trace_blob_held`
+  calls it, before any work begins). Code under the lock asks `is_held`, which takes no lock.
 
 **L3 needed the store.** `remove_piece` did not free a file it had no record of. The store's part B has repaired it (B15), and a
 delete and the question above ask it for every blob, known or not. Ran: `bytes_that_no_record_names`, in the state and outside
-it, with the steps of a purge (`has_blob`, then `delete_blob`). The purge of `src/ask` itself was read and not run on such a file.
+it, with the steps of a purge (`has_blob`, then `delete_blob`). And through the real door, in the state: `a_stewards_purge_of_lost_bytes` in
+`tests/takedown_chunked.rs` carries a steward's purge of a chunk, whose row and piece record are lost, to its end with
+`Engine::purge_finalize`: marked done, bytes in no file, and a second call says "already". For that `fold_held` has to go on, for with
+every read on `Stop` no node opens in this state.
 
 **The two lines of withdrawals stay open in step 2.** No tombstone is written there, so `has_blob` has nothing to go by. The
 withdrawal itself is a statement and stays held. So a repair that makes the facts again can ask for the cut again.
@@ -215,6 +226,15 @@ file is found by anybody. It is the loss of a part of the log that makes good pi
 
 A damaged value is another thing: its key is known, and **every read of it is an error, never "none"**. Ran, for each space of this
 part, with the index kept: `a_damaged_fact_is_never_none`. An open then deletes nothing and does not refuse the store.
+For three spaces only the store's own error is shown today, and no function's, for the test compares reads and these have none
+that is written. Whoever writes one adds it to `all` in `blobs/tests.rs`, and the test covers it:
+
+| space | who reads its value today | who will |
+|---|---|---|
+| `BLOB_EPOCH` | a write that binds a blob to an epoch (`Write::epoch_of`) | `community_dek_blob_binding`, `community_dek_blob_epoch`, `community_dek_epoch_object_count`, `list_stranded_blob_epochs`, `blob_provenance` |
+| `BLOB_ROOM` | nobody; a write and a delete look at its key only | `blob_associations` |
+| `STREAM_COUNT` | `store_planned_chunk_batch`, to count on | `stream_key_state`, `stream_dek_list` and the other lists of a stream's keys |
+
 
 In the state "records lost" a read that finds no fact cannot tell "never there" from "lost". For this part (all read):
 
@@ -355,7 +375,7 @@ None of them writes here (section 2).
 | function | SQLite, in one transaction | here |
 |---|---|---|
 | `load_or_init_content_master` | through `load_or_init_content_master_row`: reads the row; if there is none makes one, writes it "if there is none", and reads again | the same, with `CONTENT_MASTER`. The key is made outside the lock. The look and the write are under it, and the row that is there wins |
-| `load_or_init_content_kem_identity` | makes a pair at **every** call, writes it "if there is none", and reads again | looks first; the pair is made only if there is none, outside the lock, and the one that is there wins |
+| `load_or_init_content_kem_identity` | makes a pair at **every** call, writes it "if there is none", and reads again | looks first; the pair is made only if there is none, outside the lock, and the one that is there wins. **No caller can see the difference**: SQLite throws the new pair away and answers with the first |
 | `load_content_kem_private_halves` | the pair, its private halves opened with the content key | the same |
 | `put_at_rest_grant` | the grant, if there is none | one, or no write |
 | `stamp_at_rest_grant` | names the row of a grant that has this wrapped key and no row yet | the look; one, or no write |
