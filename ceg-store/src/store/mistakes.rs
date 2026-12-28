@@ -108,6 +108,9 @@ impl<F: Files> Files for MistakenFiles<F> {
     fn delete(&self, name: &str) -> Result<()> {
         self.files.delete(name)
     }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.files.names(folder)
+    }
     fn free_space(&self) -> Result<Option<u64>> {
         self.files.free_space()
     }
@@ -255,5 +258,26 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::SimFiles;
+
+    /// The store tells of files that no record names by asking through this.
+    #[test]
+    fn it_lists_what_the_files_in_it_list() {
+        let inner = Arc::new(SimFiles::new());
+        for name in ["index", "bytes/ab/one", "bytes/ab/two"] {
+            inner.open(name, true).unwrap().unwrap();
+        }
+        let files = MistakenFiles::new(inner.clone(), None);
+        for (folder, many) in [("", 2), ("bytes", 1), ("bytes/ab", 2), ("none", 0)] {
+            let names = files.names(folder).unwrap();
+            assert_eq!(names, inner.names(folder).unwrap());
+            assert_eq!(names.unwrap().len(), many, "{folder}");
+        }
     }
 }

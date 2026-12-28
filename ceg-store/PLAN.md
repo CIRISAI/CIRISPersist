@@ -1741,7 +1741,8 @@ step that may fail**, so that the suite is not red now and then for a known reas
   `tests/purge_key_record.rs`). `steward_purge.rs` says a purge never reaches a key, but `key:record`
   is not in the list at `migration.rs:427`. It needs a majority of the root's holders. The keys' read
   model still has the key afterwards.
-- **A chunked file** ("blobs"; RUN on SQLite of 63.6.2, four cases; not yet on the tag): a duty holder's
+- **A chunked file** ("blobs"; RUN on SQLite of 63.6.2 and of the tag `v63.8.0`, four cases, the same
+  answers on both): a duty holder's
   notice that cites the manifest or a chunk is refused, in a public and in a private room; a steward's
   purge that names blobs is carried out for exactly those; the author's withdrawal takes all.
 - The gate readings are slow: Edge's table above, and the world of seed 1006.
@@ -1777,6 +1778,16 @@ gave the file, and nothing in the store may need it to work: it is for telling. 
 folders took 12 ms warm (part A). **Decided: no default body.** With one, a layer that wraps another and
 forgets `names` says "cannot list" without a word from the compiler; there are 25 implementations of
 `Files` in the crate. Part A takes the default out and writes the function in each.
+
+**Done and merged** (part A's 428f301). Every wrapper passes the call on. The store's own wrapper is there
+only with the feature `mistakes`, so its test runs with `--features mistakes --lib`; that is in the
+lead's checks now and goes to the fork. Three wrappers were made to answer "cannot list" on purpose and
+each time its own test failed. **The trap did its work once more at the first merge into step 2:** the
+main crate's `HostFiles` (`src/store/ceg/files.rs`) wraps the system's files and did not have `names`; the
+build stopped until the lead wrote the line. On Windows a deleted file that is still open may keep its
+name in the list until the last close; the contract allows both and a new test prints which it is.
+Checked on Linux by the lead on the merged tree: **344 tests passed, 0 failed, 17 ignored**; the library
+with `mistakes` 26 passed; the planted mistakes found; clippy; the macOS target; fmt; docs; 935,336 bytes.
 
 ### Step 2 on the tag: 952 of 1,087 (2026-12-28, 20:40 UTC)
 
@@ -1817,6 +1828,62 @@ program now calls three more functions that part E's new test found missing). Th
 the feature `check`; the lead made it leave out `src/store/check.rs`. The harness now erases single
 voices and sets proofs in batches. **The full run of `proof_cuts` takes about 5 hours and stays whole:**
 the second open is asked of every disk.
+
+### Step 2: 1,008 of 1,088, merged; the first run beside SQLite (2026-12-28, 21:30 UTC)
+
+**`ceg-store/step2` has the four parts' code on the tag** (part S's de4102fd, merged at ca1b6274). **By
+S's run 1,008 of the 1,088 tests that take an address pass**; 3,060 tests ran, without `key_walk_needed`.
+Of the 80: 46 meet a function that is not written (`load_or_init_content_kem_identity` 33, `room_roster`
+6, two each for the graph's `get_node` and `put_at_rest_grant`, three more), 10 are in `src/ask`, 12 test
+SQLite itself, 9 wait for twins or their functions, 2 follow `Past`, and `kept_memory`. Run by the lead
+on the merge: it builds, the shell's check finds 482 functions and none new, `ceg_shell` 9 passed and
+`piece_doors` 20 passed on the new backend. In it: the state "records lost" entered by `facts_lost`
+alone, all 19 reads on `Stop`, and a test that compares the table with the calls.
+
+**The side-by-side test ran against the new backend for the first time** (part "beside", on a commit of
+"blobs" before the merge) **and found one real difference**: the new store uses up a place in the feed for
+a statement it already holds, and SQLite does not, so with a clock that stands still the next new
+statement gets its two times one microsecond later. Found at step 98 of seed 1 and shortened to three
+steps (`tests/beside/cases/place_in_the_feed_after_a_copy.json`). "rows" writes the repair. With the place
+put back in a throwaway copy, ten seeds of 1,000 steps showed no difference. **That run left out the
+engine's own admission** (`door:Put`, `door:Engine`, the genesis) and four reads that answered "not yet";
+it is a run of the reads and the sweeps, and the next one, on ca1b6274, takes them in.
+
+**Decided for the part "agent"** (map `AGENT.md`, 11 probes of today's SQLite, no code yet):
+- It builds the 16 notes and the 6 functions of the graph that the engine's doors ask, the 22 that tests
+  reach. The other 5 (`query_nodes`, three counts, `traverse_k_hop`) are called by Python or by nobody and
+  stay "not yet": the issue's step 2 is for what `ask`, `present`, `edition2` and `engine` use.
+- A node's key in the store is a hash made with the content master, as `name_key` is: a node's id can
+  name a person, and keys stay after a delete. Without the content master the door is an error. The old
+  value of a changed node stays in the facts' segments until a tidying, so the part says which calls make
+  it go and shows it by looking at the bytes.
+- All its reads are on `Stop` when records are lost, as everywhere.
+- Its 35 tests all ask two functions of "blobs" first (`load_or_init_content_kem_identity`,
+  `load_content_kem_private_halves`); "blobs" writes them.
+
+**One thing "blobs" did beyond a decision, being looked at again:** in the state "records lost" its
+`has_blob` says yes for any missing blob that a takedown names, so that the delete is called for a file
+the store has no record of. The lead's doubt: such a file needs no state (a lost note of a piece makes
+one), so the rule misses the worse case; better that the backend frees the file where the takedown's
+record is written and `has_blob` keeps one meaning. Open until "blobs" answers.
+
+**For the owner, new:**
+- **The tag promises "two processes on one database"** (CHANGELOG of 63.8.0; `src/engine/agent_doors.rs:36`;
+  and since 63.x "several processes can write one SQLite file"). **The new store refuses a second
+  process**: one lock for a folder, by the contract of step 1. The tag's test for it opens both engines in
+  one process, where the new backend gives the second the same open store, so the test passes and does
+  not show this. A host on which the agent, Edge and a lens each open the same database from their own
+  process cannot move to the new store as it is. This is a question about the shape, not a fault to mend
+  in a part.
+- Five things in the agent's records of today's Persist, each RUN on SQLite (part "agent"): a record its
+  owner took away stays readable in the graph as long as the place cannot sign for the agent; of two
+  agents on one store, one that has not synced yet brings back what the other forgot, where the changelog
+  says otherwise; a cut between writing a node and noting its view leaves the node no longer following
+  its record until the host puts it again; a replaced word of a node stays in the `-wal` until something
+  else erases; `upsert_node` writes a node that is not there whatever version is expected. The new backend
+  does as SQLite does in the first three and the last, so that the side-by-side test has nothing to know.
+- On the new store nobody can list an agent's nodes while `query_nodes` is "not yet" and the keys are
+  hashes: either the agent searches by itself or a listing has to come.
 
 ## The way to a tag
 

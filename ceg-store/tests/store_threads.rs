@@ -74,6 +74,9 @@ impl Files for Watched {
     fn delete(&self, name: &str) -> Result<()> {
         self.around(name, Doing::Other, || self.0.delete(name))
     }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.around(folder, Doing::Read, || self.0.names(folder))
+    }
     fn free_space(&self) -> Result<Option<u64>> {
         self.0.free_space()
     }
