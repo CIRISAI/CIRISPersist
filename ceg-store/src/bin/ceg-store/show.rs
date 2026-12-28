@@ -3,7 +3,7 @@ use super::{
     list::{all, piece_len, space},
     raw::{AsIt, Body, Kind, Segment},
     run::Words,
-    say::{self, date, hex, short, unhex, Stop},
+    say::{self, hex, short, unhex, Stop},
     view::{guarded, place, Statement, View},
 };
 use ceg_store::{
@@ -123,7 +123,7 @@ fn statements(view: &View, found: &[&Statement], all: &[Statement], out: &mut dy
         writeln!(out, "statement {}", hex(&s.statement))?;
         writeln!(out, "  row          {}", hex(&s.row))?;
         writeln!(out, "  number       {}", s.number)?;
-        writeln!(out, "  first held   {} ({})", s.first_held, date(s.first_held))?;
+        writeln!(out, "  first held   {}", s.first_held)?;
         writeln!(out, "  record       {}", place(&name, r.at))?;
         writeln!(
             out,

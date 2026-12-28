@@ -2,7 +2,7 @@
 use super::{
     raw::{AsIt, Body, Item, Kind, Segment, What, HEADER},
     run::Words,
-    say::{date, hex, short, Stop},
+    say::{hex, short, Stop},
     view::{Statement, View},
 };
 use ceg_store::{
@@ -163,15 +163,15 @@ fn store(view: &View, facts: &dyn Index, range: Range, limit: u64, out: &mut dyn
     writeln!(out, "large pieces of bytes: {}, together {bytes} bytes", pieces.len())?;
 
     writeln!(out)?;
-    writeln!(out, "{:>8}  {:<24}  {:>9}  {:<7}  {:<64}  statement", "number", "first held", "length", "state", "row")?;
+    writeln!(out, "{:>8}  {:>20}  {:>9}  {:<7}  {:<64}  statement", "number", "first held", "length", "state", "row")?;
     let (mut left, mut shown) = (limit, 0);
     let mut asked = statements.all.iter().filter(|s| range.has(s));
     while left > 0 {
         let Some(s) = asked.next() else { break };
         let len = if s.is_erased() { "-".into() } else { s.record.body_len.to_string() };
-        let (row, id, held) = (hex(&s.row), hex(&s.statement), date(s.first_held));
+        let (row, id, held) = (hex(&s.row), hex(&s.statement), s.first_held);
         let more = if s.text_left() { "  its text is still in the file" } else { "" };
-        writeln!(out, "{:>8}  {held:<24}  {len:>9}  {:<7}  {row}  {id}{more}", s.number, s.state())?;
+        writeln!(out, "{:>8}  {held:>20}  {len:>9}  {:<7}  {row}  {id}{more}", s.number, s.state())?;
         (left, shown) = (left - 1, shown + 1);
     }
     if let Some(next) = asked.next() {
