@@ -2,18 +2,19 @@
 #![cfg(feature = "redb")]
 mod index_common;
 use ceg_store::{
-    files::{Durability, File, Files},
+    files::{Durability, File, Files, SystemFiles},
     index::{Commit, Index, MemoryIndex, RedbIndex},
     sim::{Fault, SimFile, SimFiles},
     Error, Result,
 };
 use index_common::*;
 use std::{
+    collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc, Arc, RwLock,
+        mpsc, Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const IDS: u64 = 20;
@@ -81,7 +82,7 @@ fn held() -> Held {
     let files = SimFiles::new();
     let (say, begun) = mpsc::channel();
     let (go_on, wait) = mpsc::channel();
-    let (say, wait) = (std::sync::Mutex::new(say), std::sync::Mutex::new(wait));
+    let (say, wait) = (Mutex::new(say), Mutex::new(wait));
     let armed = Arc::new(AtomicBool::new(false));
     let on = armed.clone();
     let hook: Hook = Arc::new(move || {
@@ -190,71 +191,279 @@ fn damage_found_during_a_sync_fails_the_flush() {
     }
 }
 
+/// A writer that waits longer than this for one thing is kept out: far above what it takes on a slow system.
+const TOO_LONG: Duration = Duration::from_secs(5);
+
+/// How often something was done and what it took.
+#[derive(Clone, Copy, Default)]
+struct Spent {
+    times: u32,
+    all: Duration,
+    longest: Duration,
+}
+
+impl std::fmt::Display for Spent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let each = self.all / self.times.max(1);
+        write!(f, "{} times, {each:.0?} each, the longest {:.0?}, {:.1?} in all", self.times, self.longest, self.all)
+    }
+}
+
+/// What a thread spent its time on, by name.
+#[derive(Default)]
+struct Times(BTreeMap<&'static str, Spent>);
+
+impl Times {
+    fn of<T>(&mut self, what: &'static str, f: impl FnOnce() -> T) -> T {
+        let t = Instant::now();
+        let done = f();
+        let t = t.elapsed();
+        let s = self.0.entry(what).or_default();
+        *s = Spent { times: s.times + 1, all: s.all + t, longest: s.longest.max(t) };
+        done
+    }
+    fn say(&self) {
+        self.0.iter().for_each(|(what, s)| println!("    {what}: {s}"));
+    }
+    /// What took too long.
+    fn too_long(&self) -> Vec<&str> {
+        self.0.iter().filter(|(_, s)| s.longest > TOO_LONG).map(|(what, _)| *what).collect()
+    }
+}
+
+/// std's `RwLock` with a gate before it. Without one a reader that comes back at once is in again before a writer
+/// that waited has woken: `what_waiting_costs_here` shows how long that can go on. The tests here are of the
+/// index, not of that.
+struct Gated<T> {
+    turn: Mutex<()>,
+    lock: RwLock<T>,
+}
+
+impl<T> Gated<T> {
+    fn new(x: T) -> Self {
+        Gated { turn: Mutex::new(()), lock: RwLock::new(x) }
+    }
+    fn read(&self) -> RwLockReadGuard<'_, T> {
+        let _turn = self.turn.lock().unwrap();
+        self.lock.read().unwrap()
+    }
+    /// Nobody new comes in while this waits.
+    fn write(&self) -> RwLockWriteGuard<'_, T> {
+        let _turn = self.turn.lock().unwrap();
+        self.lock.write().unwrap()
+    }
+}
+
 /// Three readers that never stop, two threads that flush, and one that adds between: every answer is the
-/// model's.
+/// model's, and the readers do not keep a writer out.
+///
+/// It goes on until enough is done or the time is up. Where each lock has to go to the system (macOS) it does
+/// less in that time, and that is no failure. A writer that waits for one thing for `TOO_LONG` is one, and so
+/// is one that has hardly done anything at the end.
 #[test]
 fn readers_that_never_stop_get_the_models_answers() {
+    const TIME: Duration = Duration::from_secs(25);
+    let (enough, too_few) = (env("FLUSHES", 400), 10);
     for (seed, cache) in [(1, 0), (2, 8 << 20)] {
         let slow: Hook = Arc::new(|| std::thread::sleep(Duration::from_micros(500)));
         let files = AtSync { files: SimFiles::new(), hook: slow };
-        let both = RwLock::new((RedbIndex::open_with_cache(files.clone(), cache).unwrap(), MemoryIndex::new()));
-        let (flushing, during, reads) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+        let both = Gated::new((RedbIndex::open_with_cache(files.clone(), cache).unwrap(), MemoryIndex::new()));
+        let (flushing, during) = (AtomicU64::new(0), AtomicU64::new(0));
         let done = AtomicBool::new(false);
         let mut m = Maker::new(seed, IDS);
         let asked = RwLock::new(m.clone());
-        std::thread::scope(|s| {
-            for reader in 0..3 {
-                let (both, asked, flushing, during, reads, done) = (&both, &asked, &flushing, &during, &reads, &done);
-                s.spawn(move || {
-                    let mut rng = Rng(seed << 8 | reader);
-                    while !done.load(Ordering::Relaxed) {
-                        let lock = both.read().unwrap();
-                        let mut ask = Maker::asking(rng.next(), &asked.read().unwrap());
-                        let before = flushing.load(Ordering::SeqCst);
-                        let (a, b) = match rng.one_in(20) {
-                            true => (everything(&lock.0, IDS), everything(&lock.1, IDS)),
-                            false => (some_reads(&lock.0, &mut ask.clone()), some_reads(&lock.1, &mut ask)),
-                        };
-                        // odd: a flush was under way, and the same one still is
-                        let within = before % 2 == 1 && flushing.load(Ordering::SeqCst) == before;
-                        same(&a.unwrap(), &b.unwrap(), format!("cache {cache}, reader {reader}"));
-                        during.fetch_add(within.into(), Ordering::Relaxed);
-                        reads.fetch_add(1, Ordering::Relaxed);
-                    }
-                });
-            }
-            for step in 0..env("FLUSHES", 400) {
-                let mut lock = both.write().unwrap();
-                for _ in 0..1 + step % 3 {
+        let (begun, mut writer, mut steps) = (Instant::now(), Times::default(), 0);
+        // they stop in the end, so that a writer that is kept out is told of
+        let stop = || done.load(Ordering::Relaxed) || begun.elapsed() > TIME + 2 * TOO_LONG;
+        let readers: Vec<Times> = std::thread::scope(|s| {
+            let readers: Vec<_> = (0..3)
+                .map(|reader| {
+                    let (both, asked, flushing, during, stop) = (&both, &asked, &flushing, &during, &stop);
+                    s.spawn(move || {
+                        let mut rng = Rng(seed << 8 | reader);
+                        let mut times = Times::default();
+                        while !stop() {
+                            let lock = times.of("waited for its turn", || both.read());
+                            let mut ask = Maker::asking(rng.next(), &asked.read().unwrap());
+                            let before = flushing.load(Ordering::SeqCst);
+                            let (a, b) = match rng.one_in(20) {
+                                true => {
+                                    (times.of("read everything", || everything(&lock.0, IDS)), everything(&lock.1, IDS))
+                                }
+                                false => (
+                                    times.of("a round of reads", || some_reads(&lock.0, &mut ask.clone())),
+                                    some_reads(&lock.1, &mut ask),
+                                ),
+                            };
+                            // odd: a flush was under way, and the same one still is
+                            let within = before % 2 == 1 && flushing.load(Ordering::SeqCst) == before;
+                            same(&a.unwrap(), &b.unwrap(), format!("cache {cache}, reader {reader}"));
+                            during.fetch_add(within.into(), Ordering::Relaxed);
+                        }
+                        times
+                    })
+                })
+                .collect();
+            while steps < enough && begun.elapsed() < TIME {
+                let mut lock = writer.of("add: waited until the readers were out", || both.write());
+                for _ in 0..1 + steps % 3 {
                     let mut c = m.commit();
-                    if step % 40 == 7 {
+                    if steps % 40 == 7 {
                         (0..50).for_each(|_| c.entries.push(m.entry()));
                     }
-                    lock.0.add(&c).unwrap();
+                    writer.of("add: alone in the index", || lock.0.add(&c)).unwrap();
                     lock.1.add(&c).unwrap();
                 }
                 *asked.write().unwrap() = m.clone();
                 drop(lock);
-                let lock = both.read().unwrap();
+                let lock = writer.of("flush: waited to begin", || both.read());
                 flushing.fetch_add(1, Ordering::SeqCst);
                 std::thread::scope(|s| {
                     let other = s.spawn(|| lock.0.flush());
-                    lock.0.flush().unwrap();
+                    writer.of("flush: beside readers", || lock.0.flush()).unwrap();
                     other.join().unwrap().unwrap();
                 });
                 flushing.fetch_add(1, Ordering::SeqCst);
-                if step % 50 == 49 {
+                if steps % 50 == 49 {
                     // it is safe now: what a dead process leaves says the same
                     let i = RedbIndex::open(SimFiles::from_disk(files.files.disk(), false)).unwrap();
                     same(&everything(&i, IDS).unwrap(), &everything(&lock.1, IDS).unwrap(), "after a flush");
                 }
+                steps += 1;
             }
             done.store(true, Ordering::Relaxed);
+            readers.into_iter().map(|r| r.join().unwrap()).collect()
         });
-        let (reads, during) = (reads.into_inner(), during.into_inner());
-        println!("cache {cache}: {reads} rounds of reads, {during} of them within one flush");
-        assert!(during > 100);
+        let during = during.into_inner();
+        println!(
+            "cache {cache}: {steps} of {enough} steps in {:.1?}, {} rows, {during} rounds of reads within one flush",
+            begun.elapsed(),
+            m.last
+        );
+        println!("  the writer");
+        writer.say();
+        for (n, times) in readers.iter().enumerate() {
+            println!("  reader {n}");
+            times.say();
+        }
+        assert_eq!(writer.too_long(), [""; 0], "readers keep the writer out");
+        assert!(steps >= too_few.min(enough) && during >= 10, "{steps} steps, {during} rounds within a flush");
     }
+}
+
+/// What waiting costs on this system, for whoever reads the output: one lock that four threads want, and an
+/// add and a flush of the index with and without readers beside them, on the simulated disk (which has a lock
+/// of its own for everything) and on the system's files (which have none).
+#[test]
+fn what_waiting_costs_here() {
+    let cpus = std::thread::available_parallelism().map_or(0, |n| n.get());
+    println!("{} {}, {cpus} processors", std::env::consts::OS, std::env::consts::ARCH);
+    for threads in [1, 4] {
+        // a short time in the lock and as short a one outside, as reading a block is
+        let (lock, times) = (Mutex::new(0u64), 20_000);
+        let work = |n: u64| (0..500).fold(n, |n, x| std::hint::black_box(n ^ x));
+        let t = Instant::now();
+        let waited: u32 = std::thread::scope(|s| {
+            let all: Vec<_> = (0..threads)
+                .map(|_| {
+                    s.spawn(|| {
+                        let mut waited = 0;
+                        for n in 0..times {
+                            let mut held = lock.try_lock().unwrap_or_else(|_| {
+                                waited += 1;
+                                lock.lock().unwrap()
+                            });
+                            *held = work(*held);
+                            drop(held);
+                            work(n);
+                        }
+                        waited
+                    })
+                })
+                .collect();
+            all.into_iter().map(|t| t.join().unwrap()).sum()
+        });
+        let each = t.elapsed() / (threads * times as u32);
+        println!("a lock that {threads} want: {each:.2?} for each time, {waited} of {} waited", threads * times as u32);
+    }
+    for readers in [1, 3] {
+        for gate in [false, true] {
+            shared_lock(readers, gate);
+        }
+    }
+    let dir = StdFiles::new("waiting").dir;
+    for cache in [0, 8 << 20] {
+        for readers in [0, 3] {
+            costs(&format!("simulated disk, cache {cache}, {readers} readers"), SimFiles::new(), cache, readers);
+            let system = SystemFiles::new(&dir).unwrap();
+            system.delete("index").unwrap();
+            costs(&format!("system's files, cache {cache}, {readers} readers"), system, cache, readers);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// How long a writer waits for std's `RwLock` alone, as it is or `Gated`, where each reader has it for 1 ms and
+/// comes back at once. As it is, that is only told: how it goes is std's and the system's matter.
+fn shared_lock(readers: usize, gate: bool) {
+    let (lock, done) = (Gated::new(()), AtomicBool::new(false));
+    let (mut writer, rounds) = (Times::default(), AtomicU64::new(0));
+    let begun = Instant::now();
+    std::thread::scope(|s| {
+        for _ in 0..readers {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) && begun.elapsed() < Duration::from_secs(3) {
+                    let _held = if gate { lock.read() } else { lock.lock.read().unwrap() };
+                    let t = Instant::now();
+                    while t.elapsed() < Duration::from_millis(1) {
+                        std::hint::spin_loop();
+                    }
+                    rounds.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
+        while begun.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(1));
+            drop(writer.of("the writer waited", || if gate { lock.write() } else { lock.lock.write().unwrap() }));
+        }
+        done.store(true, Ordering::Relaxed);
+    });
+    let how = if gate { "with a gate" } else { "as it is" };
+    println!("  a shared lock {how}, {readers} that read for 1 ms each time: {} rounds", rounds.into_inner());
+    writer.say();
+}
+
+fn costs<F: Files>(what: &str, files: F, cache: usize, readers: u64) {
+    let mut m = Maker::new(3, IDS);
+    let index = Gated::new(RedbIndex::open_with_cache(files, cache).unwrap());
+    for _ in 0..200 {
+        index.write().add(&m.commit()).unwrap();
+    }
+    let (ask, mut writer, rounds) = (m.clone(), Times::default(), AtomicU64::new(0));
+    let begun = Instant::now();
+    let stop = || begun.elapsed() > Duration::from_secs(1);
+    std::thread::scope(|s| {
+        for reader in 0..readers {
+            let (index, ask, rounds, stop) = (&index, &ask, &rounds, &stop);
+            s.spawn(move || {
+                let mut ask = Maker::asking(reader, ask);
+                while !stop() {
+                    some_reads(&*index.read(), &mut ask).unwrap();
+                    rounds.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
+        while !stop() {
+            let mut lock = writer.of("add: waited until the readers were out", || index.write());
+            writer.of("add: alone in the index", || lock.add(&m.commit())).unwrap();
+            drop(lock);
+            let lock = writer.of("flush: waited to begin", || index.read());
+            writer.of("flush", || lock.flush()).unwrap();
+        }
+    });
+    println!("  {what}: {} rounds of reads", rounds.into_inner());
+    writer.say();
+    assert_eq!(writer.too_long(), [""; 0], "{what}: readers keep the writer out");
 }
 
 /// A sync fails while others read: each answer is right or `Stopped`, and then the index has stopped.
