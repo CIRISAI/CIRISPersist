@@ -527,6 +527,7 @@ impl<F: Files> Log<F> {
             let kept = match found {
                 Found::It(h) => match self.statements.read(at) {
                     Ok((_, Body::Whole(b))) => record::encode_reading_in(&rule.read(&b), h.area()),
+                    Ok((h, Body::Erased(Some(_)))) if !self.statements.is_left(&h)? => continue,
                     // once more: a cut may have left its mark and not all of the zeros
                     Ok((_, Body::Erased(kept))) => kept.unwrap_or_default(),
                     Ok((_, Body::Damaged)) | Err(Error::Damaged { .. }) => vec![],

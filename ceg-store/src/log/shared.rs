@@ -182,6 +182,12 @@ impl<F: Files> Shared<F> {
         Err(self.damaged(at))
     }
 
+    /// Whether more is there of a record that was overwritten than what is kept of it.
+    pub fn is_left(&self, h: &Head) -> Result<bool> {
+        let b = self.bytes(h.at)?;
+        Ok(b.is_none_or(|b| h.left(b.get(h.head_len as usize..).unwrap_or_default()).is_some()))
+    }
+
     /// The bytes at a place, all from before an overwriting or all from after it. `None`: no confirmed record
     /// can be there.
     fn bytes(&self, at: At) -> Result<Option<Vec<u8>>> {
