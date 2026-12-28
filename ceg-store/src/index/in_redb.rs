@@ -8,6 +8,8 @@
 //! transaction of redb that redb does not sync; `flush` is one that it does. A synced one is in two phases and
 //! keeps redb's list of free pages, so an open after a power cut reads as little as any other.
 use super::{blocks::Blocks, rising, Commit, Fact, Index, Walk};
+#[cfg(feature = "check")]
+use super::{Line, Table};
 use crate::{
     files::Files,
     types::{At, Entry, Held, Id, Key, Number, Position, Space},
@@ -629,6 +631,75 @@ impl<F: Files> Index for RedbIndex<F> {
                 match key.value().strip_prefix(&space.to_be_bytes()) {
                     Some(key) if f(key, at_from(at.value())) == Walk::On => {}
                     _ => break,
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[cfg(feature = "check")]
+    fn lines(&self, table: Table, f: &mut dyn FnMut(Line) -> Walk) -> Result<()> {
+        let map = match table {
+            Table::Statements => STATEMENTS,
+            Table::Proofs => PROOFS,
+            Table::Facts => FACTS,
+            Table::Voices => return self.list_lines(VOICES, f, |k| Some(Line::Voice(whole(k, 32)?, last(k, 32)?))),
+            Table::Names => return self.list_lines(NAMED, f, |k| Some(Line::Name(whole(k, 32)?, last(k, 32)?))),
+            Table::Keys => return self.list_lines(KEYS, f, |k| Some(Line::Key(whole(k, 16)?, last(k, 16)?))),
+            Table::ByRow => {
+                let line = |k: &[u8]| Some(Line::ByRow(whole(k, 16)?, be(k.get(16..24)?), last(k, KEY_ROW)?));
+                return self.list_lines(BY_ROW, f, line);
+            }
+            Table::Rooms => {
+                let line = |k: &[u8]| Some(Line::Room(whole(k, 16)?, be(k.get(16..18)?) as u16, last(k, ROOM_FAMILY)?));
+                return self.list_lines(ROOMS, f, line);
+            }
+            Table::Waiting => return self.list_lines(WAITING, f, |k| Some(Line::Waiting(whole(k, 32)?, last(k, 32)?))),
+        };
+        let line = |k: &[u8], v: &[u8]| {
+            Some(match table {
+                Table::Statements if k.len() == 32 => Line::Statement(whole(k, 32)?, last(v, 0)?),
+                Table::Proofs => Line::Proof(last(k, 0)?, be(v.get(..8)?), v.get(8..)?.to_vec()),
+                Table::Facts if v.len() == 12 => Line::Fact(be(k.get(..2)?) as Space, k.get(2..)?.to_vec(), at_from(v)),
+                _ => return None,
+            })
+        };
+        self.read(|t| {
+            for entry in t.open_table(map)?.iter()? {
+                let (k, v) = entry?;
+                if f(line(k.value(), v.value()).ok_or(Fault(damaged()))?) == Walk::Stop {
+                    break;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+/// The first bytes of a key, and the number behind them: `None` if they cannot be of any entry.
+#[cfg(feature = "check")]
+fn whole<const N: usize>(key: &[u8], len: usize) -> Option<[u8; N]> {
+    key.get(..len)?.try_into().ok()
+}
+
+#[cfg(feature = "check")]
+fn last(key: &[u8], prefix: usize) -> Option<Number> {
+    let number = number_at(key, prefix);
+    (key.get(prefix..)? == numbered(&[], number)).then_some(number)
+}
+
+#[cfg(feature = "check")]
+impl<F: Files> RedbIndex<F> {
+    fn list_lines(
+        &self,
+        table: List,
+        f: &mut dyn FnMut(Line) -> Walk,
+        line: impl Fn(&[u8]) -> Option<Line>,
+    ) -> Result<()> {
+        self.read(|t| {
+            for entry in t.open_table(table)?.iter()? {
+                if f(line(entry?.0.value()).ok_or(Fault(damaged()))?) == Walk::Stop {
+                    break;
                 }
             }
             Ok(())
