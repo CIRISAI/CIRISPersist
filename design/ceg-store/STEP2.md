@@ -202,7 +202,7 @@ which SQLite looks for among the attestations.
 
 ### Which order is safe for bytes
 
-All of this is read, not run. It is a proposal to the part "blobs".
+All of this is read, not run. The lead has made it the rule for the part "blobs".
 
 **One rule covers every row of the two tables:** a blob is held if the **fact** of its row is there (its kind, size, scope,
 tier, author; what is in `federation_blobs` beside the bytes), and never because the piece is there.
@@ -233,9 +233,10 @@ transaction does that today.
 
 **What I cannot tell from reading:**
 
-- Whether the counter of reads has to outlive a restart. It orders what is evicted. As a fact it costs a sync for each read,
-  and the reads are many: `has_blob` and `get_blob` are among the most reached functions of the group. Kept in memory and
-  written now and then it costs nothing. That is another answer than SQLite's after a cut, so the lead decides.
+- Whether the counter of reads has to outlive a restart. As a fact it costs a sync for each read. **Decided by the lead:** it
+  is kept in memory and written with the next change of that blob's fact, at a close, and now and then. Within one open it
+  gives SQLite's numbers. The part "blobs" first finds everyone who reads it; if one decides an eviction or a limit by an
+  exact count, it goes back to the lead.
 - How long the walk at an open takes for a store with many files. It reads names only, but it is in the time of an open.
 - Whether anything asks for a blob's bytes in the moment between the `change` and the removal of the piece. By this rule it
   is told "not held", which is the answer it gets a moment later.
@@ -347,8 +348,8 @@ they will fail. So of the 961 tests that take an address **881 can pass on the n
 | `tests/first_start_cost.rs`: `proofs_run_again_once_after_the_rules_moved` | writes other rules beside the kept proofs with SQL |
 | `tests/piece_doors.rs`: 18 of its 20 tests | they count the rows in five tables of SQLite, to see that nothing is left. Their search through the files goes into the folder of the store and finds a text that is there, so that half can stay |
 
-Most twins need the same three things: a way for a test to put a fact below every door, to damage a held statement, and to
-count what a store holds. One module for tests beside the backend could give all three.
+What the twins need below every door is in `src/store/ceg/for_tests.rs` (`backend.for_tests()`): put, read and delete a fact,
+erase a row, put a loose piece, damage a held statement, count what the store holds.
 
 ### How far a count by tests goes
 
@@ -567,8 +568,10 @@ a caller cannot miss it. Many of them are among the 177 that step 5 takes out.
 4. Give SQLite's answer, also where it looks wrong, and write the case down. No rule about who may do what goes in here.
 5. Facts that are worked out from statements are written after them, all others before. The first line of a read is that
    what is erased is left out.
-6. You need a space for a new kind of fact: ask the lead for a line in `spaces.rs`, with its name and one sentence. You need
-   a statement found by one key more: ask the lead for it in `rule.rs`. Do not add either yourself.
+6. You need a space for a new kind of fact: ask the shell (session_01RmimP6jeuBFiQU32mE2FxR) for a line in `spaces.rs`,
+   with its name and one sentence. You need a statement found by one key more: ask the part "rows"
+   (session_01RmimP3PsvJsU5xrPyiptaP) for it in `rule.rs`. Say in your next report what you asked. The lead is asked only
+   if the owner says no, or if two parts want the same thing differently.
 7. Build with `CARGO_PROFILE_DEV_DEBUG=0` and one `target/`. While you write: `cargo check --features "sqlite ceg"`.
 8. Your tests: `CIRIS_CEG_NOT_YET=/tmp/notes cargo nextest run --no-fail-fast --features "sqlite test-anchor ceg
    ceg-under-test" --test <file> ...`. In `step2/tests/asks.tsv` you find the tests that ask for functions of your group.

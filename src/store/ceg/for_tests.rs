@@ -1,0 +1,221 @@
+//! **Tests only**: what a test may do to a store below every door. Where a test on SQLite writes a row with SQL,
+//! damages one or counts the rows of a table, its twin on this backend uses this.
+//!
+//! It is behind `ceg-under-test`, the one feature that is never part of a release, and not behind one of its own: a
+//! second such feature would be a second thing to keep out of a node's build.
+//!
+//! Nothing here goes through a function of the backend. So what a part keeps in memory (a generation, a cache) is not
+//! told of a change made here. Make it before the thing is first asked for, or open the store again.
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use ceg_store::log::Change;
+use ceg_store::store::Text;
+use ceg_store::types::Space;
+
+use super::{spaces, CegBackend};
+use crate::store::Error;
+
+/// What a store holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Statements that are not erased.
+    pub statements: usize,
+    /// The rows they are voices of.
+    pub rows: usize,
+    /// Statements that were erased: their numbers stay, their text is gone.
+    pub erased: usize,
+    /// Pieces of bytes.
+    pub pieces: usize,
+    /// Facts by the name of their space (`spaces.rs`), spaces with none left out.
+    pub facts: BTreeMap<&'static str, usize>,
+}
+
+fn space(name: &str) -> Result<Space, Error> {
+    spaces::ALL
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, space)| *space)
+        .ok_or_else(|| Error::Backend(format!("ceg: no space is called {name}")))
+}
+
+/// Below every door, for tests.
+pub struct ForTests<'a>(&'a CegBackend);
+
+impl CegBackend {
+    /// What a test may do below every door.
+    pub fn for_tests(&self) -> ForTests<'_> {
+        ForTests(self)
+    }
+}
+
+impl ForTests<'_> {
+    /// The store's folder.
+    pub fn folder(&self) -> &Path {
+        &self.0.open.path
+    }
+
+    /// Put a fact, or replace it. `space` is a name in `spaces.rs`.
+    ///
+    /// # Errors
+    /// No such space; the store's.
+    pub async fn put_fact(&self, space_name: &str, key: &[u8], value: &[u8]) -> Result<(), Error> {
+        self.change(space_name, key, Some(value)).await
+    }
+
+    /// Delete a fact.
+    ///
+    /// # Errors
+    /// No such space; the store's.
+    pub async fn delete_fact(&self, space_name: &str, key: &[u8]) -> Result<(), Error> {
+        self.change(space_name, key, None).await
+    }
+
+    async fn change(&self, name: &str, key: &[u8], value: Option<&[u8]>) -> Result<(), Error> {
+        let (space, key, value) = (space(name)?, key.to_vec(), value.map(<[u8]>::to_vec));
+        self.0
+            .store("for_tests", move |store| {
+                let value = value.as_deref();
+                let key = &key[..];
+                Ok(store.change(&[Change { space, key, value }])?)
+            })
+            .await
+    }
+
+    /// Read a fact.
+    ///
+    /// # Errors
+    /// No such space; the store's.
+    pub async fn fact(&self, space_name: &str, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let (space, key) = (space(space_name)?, key.to_vec());
+        self.0
+            .store("for_tests", move |store| Ok(store.fact(space, &key)?))
+            .await
+    }
+
+    /// Erase a row, as SQL's `DELETE` of its statements does in a test on SQLite. How many voices were erased.
+    ///
+    /// # Errors
+    /// The store's.
+    pub async fn erase_row(&self, row_id: &[u8; 32]) -> Result<usize, Error> {
+        let row = *row_id;
+        self.0
+            .store("for_tests", move |store| Ok(store.erase(&row)?))
+            .await
+    }
+
+    /// Put a piece of bytes that no fact speaks of: what a power cut leaves of a write. Its hash.
+    ///
+    /// # Errors
+    /// The store's.
+    pub async fn put_piece(&self, bytes: &[u8]) -> Result<[u8; 32], Error> {
+        use sha2::Digest as _;
+        let hash: [u8; 32] = sha2::Sha256::digest(bytes).into();
+        let bytes = bytes.to_vec();
+        self.0
+            .store("for_tests", move |store| {
+                store.put_piece(&hash, bytes.len() as u64, &mut &bytes[..])?;
+                Ok(hash)
+            })
+            .await
+    }
+
+    /// Damage a held statement in the store's file, while the store is open: one byte of its text is changed.
+    /// From then on the store calls it damaged, which this makes sure of.
+    ///
+    /// # Errors
+    /// It is not held, or it could not be damaged.
+    pub async fn damage_statement(&self, statement_id: &[u8; 32]) -> Result<(), Error> {
+        let (id, folder) = (*statement_id, self.folder().to_owned());
+        self.0
+            .store("for_tests", move |store| {
+                let failed = |what: &str| Error::Backend(format!("ceg: damage: {what}"));
+                let Some(voice) = store.statement(&id)? else {
+                    return Err(failed("the statement is not held").into());
+                };
+                let Text::Whole(text) = voice.text else {
+                    return Err(failed("the statement has no text").into());
+                };
+                // a segment that was tidied has another name with the same beginning
+                let segment = format!("log-{:08}", voice.held.at.segment);
+                for file in files_in(&folder).map_err(|e| failed(&e.to_string()))? {
+                    let name = file.file_name().unwrap_or_default().to_string_lossy();
+                    if name.starts_with(&segment) {
+                        damage(&file, voice.held.at.offset, voice.held.at.len, &text)
+                            .map_err(|e| failed(&e.to_string()))?;
+                    }
+                }
+                match store.statement(&id)?.map(|v| v.text) {
+                    Some(Text::Damaged) => Ok(()),
+                    _ => Err(failed("the store still reads it").into()),
+                }
+            })
+            .await
+    }
+
+    /// Count what the store holds. It is counted from the index and not from the files.
+    ///
+    /// # Errors
+    /// The store's.
+    pub async fn counts(&self) -> Result<Counts, Error> {
+        self.0
+            .store("for_tests", |store| {
+                let mut counts = Counts::default();
+                let mut rows = BTreeSet::new();
+                for held in store.feed(0, usize::MAX)? {
+                    if held.erased {
+                        counts.erased += 1;
+                    } else {
+                        counts.statements += 1;
+                        rows.insert(held.row);
+                    }
+                }
+                counts.rows = rows.len();
+                counts.pieces = store.pieces(&[0; 32], usize::MAX)?.len();
+                for (name, space) in spaces::ALL {
+                    let n = store.facts(*space, &[], usize::MAX)?.len();
+                    if n > 0 {
+                        counts.facts.insert(name, n);
+                    }
+                }
+                Ok(counts)
+            })
+            .await
+    }
+}
+
+/// Every file under `folder`.
+fn files_in(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let (mut files, mut folders) = (vec![], vec![folder.to_owned()]);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// Change one byte of `text` where it stands in the record at `offset`, if it is there.
+fn damage(file: &Path, offset: u32, len: u32, text: &[u8]) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(file)?;
+    let mut record = vec![0; len as usize];
+    f.seek(SeekFrom::Start(offset.into()))?;
+    if f.read_exact(&mut record).is_err() || text.is_empty() {
+        return Ok(());
+    }
+    if let Some(at) = record.windows(text.len()).position(|w| w == text) {
+        let byte = at + text.len() / 2;
+        f.seek(SeekFrom::Start(u64::from(offset) + byte as u64))?;
+        f.write_all(&[record[byte] ^ 1])?;
+    }
+    Ok(())
+}

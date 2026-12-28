@@ -142,3 +142,82 @@ async fn the_doors_for_edge_say_which_function_is_not_written() {
         assert!(said.contains("ceg: not yet: "), "{door}: {said}");
     }
 }
+
+/// What tests may do below every door (`src/store/ceg/for_tests.rs`).
+#[cfg(feature = "ceg-under-test")]
+mod below_every_door {
+    use super::*;
+    use ciris_persist::store::ceg::{for_tests::Counts, CegBackend};
+
+    fn ceg(engine: &Engine) -> &CegBackend {
+        let BackendDispatch::Ceg(b) = engine.backend() else {
+            panic!("not the CEG store")
+        };
+        b
+    }
+
+    #[tokio::test]
+    async fn a_store_is_counted() {
+        let engine = open("ceg::memory:").await.unwrap();
+        let t = ceg(&engine).for_tests();
+        assert_eq!(t.counts().await.unwrap(), Counts::default());
+        let directory = engine.federation_directory();
+        for row in statements(2) {
+            assert!(directory.put_edition2_statement(&row).await.unwrap());
+        }
+        t.put_fact("DEVICE", b"a", b"1").await.unwrap();
+        t.put_fact("DEVICE", b"b", b"2").await.unwrap();
+        t.put_fact("DEVICE", b"b", b"3").await.unwrap();
+        let counts = t.counts().await.unwrap();
+        assert_eq!((counts.statements, counts.erased, counts.pieces), (2, 0, 0));
+        assert_eq!(
+            counts.facts.into_iter().collect::<Vec<_>>(),
+            [("DEVICE", 2)]
+        );
+        assert_eq!(
+            t.fact("DEVICE", b"b").await.unwrap().as_deref(),
+            Some(&b"3"[..])
+        );
+        t.delete_fact("DEVICE", b"b").await.unwrap();
+        assert_eq!(t.fact("DEVICE", b"b").await.unwrap(), None);
+        t.put_piece(b"a piece").await.unwrap();
+        let erased = t.erase_row(&statements(1)[0].row_id.0).await.unwrap();
+        let counts = t.counts().await.unwrap();
+        assert_eq!(
+            (counts.statements, counts.erased, counts.pieces),
+            (2 - erased, erased, 1)
+        );
+        assert!(erased > 0);
+        assert!(t.put_fact("NO SUCH SPACE", b"a", b"1").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_damaged_statement_is_missing_and_the_others_are_not() {
+        let folder = tempfile::tempdir().unwrap();
+        let address = format!("ceg://{}/store", folder.path().display());
+        let rows = statements(2);
+        let (bad, good) = (rows[0].statement_id, rows[1].statement_id);
+        {
+            let engine = open(&address).await.unwrap();
+            let directory = engine.federation_directory();
+            let t = ceg(&engine).for_tests();
+            assert!(t.damage_statement(&bad).await.is_err(), "it is not held");
+            for row in &rows {
+                assert!(directory.put_edition2_statement(row).await.unwrap());
+            }
+            t.damage_statement(&bad).await.unwrap();
+            assert_eq!(directory.edition2_statement(&bad).await.unwrap(), None);
+            assert!(directory.edition2_statement(&good).await.unwrap().is_some());
+        }
+        let engine = open(&address).await.unwrap();
+        let directory = engine.federation_directory();
+        assert_eq!(directory.edition2_statement(&bad).await.unwrap(), None);
+        assert!(directory.edition2_statement(&good).await.unwrap().is_some());
+        // it is taken again when it is put again
+        assert!(directory.put_edition2_statement(&rows[0]).await.unwrap());
+        assert_eq!(
+            directory.edition2_statement(&bad).await.unwrap(),
+            Some(rows[0].bytes.clone())
+        );
+    }
+}
