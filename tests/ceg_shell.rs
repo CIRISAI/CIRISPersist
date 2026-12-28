@@ -22,29 +22,32 @@ async fn open(address: &str) -> Result<Engine, EngineError> {
     Engine::with_signer(signer, address).await
 }
 
-/// The rows of the minted cases, as many as asked for.
+/// The first rows of the minted cases, as many as asked for, with the ids the cases say they have.
 fn statements(n: usize) -> Vec<AdmittedRow> {
-    fn hex_strings(v: &serde_json::Value, out: &mut Vec<String>) {
-        match v {
-            serde_json::Value::String(s) if s.len() > 200 => out.push(s.clone()),
-            serde_json::Value::Array(a) => a.iter().for_each(|v| hex_strings(v, out)),
-            serde_json::Value::Object(o) => o.values().for_each(|v| hex_strings(v, out)),
-            _ => {}
-        }
-    }
-    let file = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/vectors/kernel_cases/keyview_minted.json"
-    );
-    let json = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-    let mut texts = vec![];
-    hex_strings(&json, &mut texts);
-    let rows: Vec<_> = texts
+    let load = |name: &str| -> serde_json::Value {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors/kernel_cases");
+        serde_json::from_slice(&std::fs::read(format!("{folder}/{name}")).unwrap()).unwrap()
+    };
+    let index = load("keyview_minted.json");
+    let pools: Vec<_> = index["pools"]
+        .as_array()
+        .unwrap()
         .iter()
-        .filter_map(|t| decode_statement(&hex::decode(t).ok()?).ok())
-        .take(n)
+        .map(|f| load(f.as_str().unwrap()))
         .collect();
-    assert_eq!(rows.len(), n, "the minted cases have too few statements");
+    let said = index["cases"][0]["statements"].as_array().unwrap();
+    let rows: Vec<_> = said
+        .iter()
+        .take(n)
+        .map(|s| {
+            let key = s["statement"].as_str().unwrap();
+            let bytes = pools.iter().find_map(|p| p[key].as_str()).unwrap();
+            let row = decode_statement(&hex::decode(bytes).unwrap()).unwrap();
+            assert_eq!(s["statement_id_hex"], hex::encode(row.statement_id));
+            row
+        })
+        .collect();
+    assert_eq!(rows.len(), n, "the case has too few statements");
     rows
 }
 

@@ -21,6 +21,8 @@ pub(crate) fn address(dsn: &str) -> Cow<'_, str> {
     SAID.call_once(|| {
         eprintln!("ciris-persist: THIS IS NOT AN SQLITE RUN: `ceg-under-test` opens the CEG store for SQLite addresses");
     });
+    // so that the count knows the tests that take an address
+    super::note("@address");
     Cow::Owned(new)
 }
 
