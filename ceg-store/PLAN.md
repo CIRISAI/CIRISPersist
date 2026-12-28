@@ -1729,11 +1729,14 @@ step that may fail**, so that the suite is not red now and then for a known reas
 - A damaged piece is not mended at a put: the doors ask `has_blob` first and never put. Listed.
 
 **For the owner, faults of today's Persist found by the parts:**
-- **A cut can lose a halt for good** ("keys and fold"; READ on 63.6.2, not run, not yet read on the
-  tag). `put_invocation` writes the statement, then "judged" (`halt.rs:662`), then the latch
-  (`halt.rs:684`). Killed between the last two, the halt is held and judged and not latched; the same
-  invocation offered again is neither new nor unjudged, so it does not latch, and `halt_in_force_with`
-  answers "no halt". The part tries it with a test and reads the tag, which adds `get_halt_latch`.
+- **A cut can lose a halt for good on 63.6.2; the tag `v63.8.0` mends it** ("keys and fold"; both RUN on
+  SQLite, the door stopped by a trigger that makes one write of `put_invocation` fail). On 63.6.2: the
+  latch write fails, and after the open the halt is held and judged and not in force, also when it is
+  offered again. On the tag the three writes are still three steps, but `read_latch` applies every held
+  halt that the latch has no record of at each read, so the halt is in force after the open. By
+  reading, an upgrade brings back a halt lost this way; an upgrade of such a file was not run, and
+  versions before 63.6.2 were not looked at. No repair in the backend is needed. (The lead told the
+  owner this first as "read, not yet run, in today's Persist", and corrected it.)
 - **A steward's purge can drop the row of a key record** ("erase"; RUN on SQLite,
   `tests/purge_key_record.rs`). `steward_purge.rs` says a purge never reaches a key, but `key:record`
   is not in the list at `migration.rs:427`. It needs a majority of the root's holders. The keys' read
@@ -1774,6 +1777,46 @@ gave the file, and nothing in the store may need it to work: it is for telling. 
 folders took 12 ms warm (part A). **Decided: no default body.** With one, a layer that wraps another and
 forgets `names` says "cannot list" without a word from the compiler; there are 25 implementations of
 `Files` in the crate. Part A takes the default out and writes the function in each.
+
+### Step 2 on the tag: 952 of 1,087 (2026-12-28, 20:40 UTC)
+
+**Part S ran the whole suite on the merged backend on the tag (`s2-shell` 0139b029): 952 of the 1,087
+tests that take an address pass.** The tag has 124 more such tests than the old base. 3,050 tests ran;
+none that takes no address fails, but for four comparisons with SQLite in the parts' own tests (three
+of "rows" at `Past`, as it had read; one of "blobs" at a seal the tag changed). S's run, not the lead's.
+Of the 135 that do not pass:
+- 92 meet a function that is not written: `load_or_init_content_kem_identity` 33 (the agent's tests;
+  behind it they ask for the notes and the graph), `stream_producer` 28, `held_blob_is_a_disclosure` 13,
+  `room_roster` 6, `removal_acks_among` 4, `put_at_rest_grant` 2, the graph's `get_node` 2, and one each
+  for four more. Most have been written since, in the parts' branches.
+- 12 test SQLite itself; 10 are in `src/ask` (step 3); 18 need twins (13, and 5 new ones in
+  `own_content` that move a row's first-held time with SQL); 2 follow from `Past` or the roster.
+- `kept_memory`: the cause is found by "rows". redb keeps up to 8 MB of the index's pages in Rust's
+  memory, where the test looks; SQLite keeps its pages in C, where it does not. Not a leak. **Decided:
+  the index's cache becomes a setting of the store** (parts C and D), default as today, and this one
+  test opens with 64 KB so that it goes on watching what Persist itself keeps.
+
+**Rules of the backend added today:**
+- `Error::Damaged` from a read of a fact is never read as "absent". Part D made `facts_lost` narrower:
+  with the index kept and a segment of the facts gone it is false, and each fact that was in the hole
+  reads as damaged.
+- The one lock, after part D's look: never take it in the rule's `read` (the store calls the rule with
+  its log held); never give `put_piece` a reader that waits for something else; no `tidy`, `check` or
+  `flush` inside it; and **a panic while it is held does not close it, so every sequence of several
+  calls under it must bear being found half done in a running process**, not only at an open.
+- **What the store's lock promises** (part D): once a change has its turn each reader goes first once
+  at most; before that nothing is bounded by design, neither in reads nor in time. The tests assert
+  that no change waits 5 s and that 80 changes together do not take 20 s; the second fails with the gate
+  taken out, the first alone does not.
+
+Checked on Linux by the lead on the tree with part D's lock tests and narrower `facts_lost`, part A's
+`Files::names` and part E's newest proof tests: **341 tests passed, 0 failed, 17 ignored**; the planted
+mistakes found; clippy; the macOS target; fmt; docs. **Box 6: 935,336 bytes, 113,240 left** (the size
+program now calls three more functions that part E's new test found missing). That test,
+`every_function_is_measured`, failed in the first run on `check` and `found_nothing`, which are behind
+the feature `check`; the lead made it leave out `src/store/check.rs`. The harness now erases single
+voices and sets proofs in batches. **The full run of `proof_cuts` takes about 5 hours and stays whole:**
+the second open is asked of every disk.
 
 ## The way to a tag
 
