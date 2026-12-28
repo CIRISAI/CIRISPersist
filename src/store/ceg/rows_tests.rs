@@ -104,17 +104,7 @@ impl Both {
 
     async fn erase(&mut self, row: RowId) {
         let moved = self.moved().await;
-        let hold = crate::federation::edition2::fold::FoldRecord {
-            row_id: row,
-            family: "f".into(),
-            tier: "local".into(),
-            replicated: false,
-            plane: "p".into(),
-            slot: "s".into(),
-            held: Some(("why".into(), "detail".into())),
-            reads: BTreeSet::new(),
-        };
-        self.sqlite.put_fold_record(&hold).await.expect("hold");
+        hold(&self.sqlite, row).await;
         let n = self.sqlite.drop_held_row(&row).await.expect("drop");
         let erased = self
             .ceg
@@ -346,6 +336,21 @@ impl Both {
             }
         }
     }
+}
+
+/// Say that the fold holds this row, so that SQLite's door drops it.
+async fn hold(sqlite: &SqliteBackend, row_id: RowId) {
+    let held = crate::federation::edition2::fold::FoldRecord {
+        row_id,
+        family: "f".into(),
+        tier: "local".into(),
+        replicated: false,
+        plane: "p".into(),
+        slot: "s".into(),
+        held: Some(("why".into(), "detail".into())),
+        reads: BTreeSet::new(),
+    };
+    sqlite.put_fold_record(&held).await.expect("hold");
 }
 
 /// A small world: chats and their names, keys, occurrences, addressed rows, an address, rows with two voices.
@@ -1052,6 +1057,203 @@ async fn a_blobs_rows_are_not_said_where_facts_were_lost() {
             said.contains("records lost") && said.contains("blob_received_under"),
             "{said}"
         );
+    }
+}
+
+/// Somebody panics between two steps, with the lock. The lock goes on to the next writer, and the same call from another
+/// thread ends the work: both backends are the same then, and nobody was told that nothing had changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_writer_that_panicked_is_finished_by_the_same_call() {
+    use super::super::held::Step;
+    use crate::federation::edition2::genesis::GenesisWrite;
+    type Failed = super::super::Failed<crate::federation::Error>;
+    let mut both = Both::new().await;
+    let one = row(1, "chat:general", "S", 1, vec![]);
+    let with = with_receipts(&one, &[receipt(1)]).expect("receipt");
+    let object = |n: u8| HeldObject {
+        object_id: RowId([40; 32]),
+        statement_id: [n; 32],
+        typ: GENESIS_BUNDLE_TYP.into(),
+        kid: [n; 32],
+        iss: "me".into(),
+        bytes: object_bytes(GENESIS_BUNDLE_TYP),
+    };
+    let genesis = |new: &[u8], out: &[u8]| GenesisWrite {
+        objects: new.iter().map(|n| object(*n)).collect(),
+        drop_voices: out.iter().map(|n| [*n; 32]).collect(),
+        ..GenesisWrite::default()
+    };
+    both.know([41; 32], RowId([40; 32]));
+    both.know([42; 32], RowId([40; 32]));
+    let (a, more) = (decoded(&one), decoded(&with));
+    both.know(a.statement_id, a.row_id);
+    let row_id = a.row_id;
+    for step in [Step::Put, Step::Merge, Step::EraseVoice, Step::Erase] {
+        if step == Step::EraseVoice {
+            for d in [&both.sqlite as &dyn FederationDirectory, &both.ceg] {
+                d.put_edition2_genesis(&genesis(&[41], &[]))
+                    .await
+                    .expect("one voice");
+            }
+        }
+        Statements {
+            store: &both.ceg.open.store,
+            state: &both.ceg.open.held,
+        }
+        .panic_at(step);
+        let before = both.moved().await[1];
+        for again in [false, true] {
+            let (ceg, a, more) = (&both.ceg, a.clone(), more.clone());
+            let write = genesis(&[42], &[41]);
+            // each try on a thread of its own, as two callers have
+            let done = std::thread::scope(|scope| {
+                let runtime = tokio::runtime::Handle::current();
+                let work = async move {
+                    match step {
+                        Step::Put => ceg.put_edition2_statement(&a).await.map(|_| ()),
+                        Step::Merge => ceg.put_edition2_statement(&more).await.map(|_| ()),
+                        Step::EraseVoice => ceg.put_edition2_genesis(&write).await.map(|_| ()),
+                        Step::Erase => {
+                            let erase = move |s: Statements| {
+                                Ok::<_, Failed>(s.erase(&mut s.lock(), &row_id)?)
+                            };
+                            ceg.statements("erase", erase).await.map(|_| ())
+                        }
+                    }
+                };
+                scope.spawn(move || runtime.block_on(work)).join()
+            });
+            assert_eq!(done.is_ok(), again, "{step:?}");
+            if again {
+                done.expect("joined").expect("the same call");
+            } else {
+                // the store has it already, and so nobody may go on with what was kept before
+                let now = both.moved().await[1];
+                assert!(
+                    now.token != before.token,
+                    "{step:?}: the generation stood still"
+                );
+            }
+        }
+        match step {
+            Step::Put => assert!(both.sqlite.put_edition2_statement(&a).await.expect("put")),
+            Step::Merge => assert!(!both
+                .sqlite
+                .put_edition2_statement(&more)
+                .await
+                .expect("put")),
+            Step::EraseVoice => {
+                let write = genesis(&[42], &[41]);
+                both.sqlite
+                    .put_edition2_genesis(&write)
+                    .await
+                    .expect("genesis");
+            }
+            Step::Erase => {
+                let sqlite = &both.sqlite;
+                hold(sqlite, row_id).await;
+                assert_eq!(sqlite.drop_held_row(&row_id).await.expect("drop"), 1);
+            }
+        }
+        both.same().await;
+    }
+    let facts = both
+        .ceg
+        .open
+        .store
+        .facts(spaces::RECEIPTS, &[], ALL)
+        .unwrap();
+    assert!(facts.is_empty(), "the receipts went with the row");
+}
+
+/// A damaged fact of merged receipts: the store opens, the statement is served as it came and at its first place, and the
+/// same receipts from a peer mend it. The other statement keeps hers.
+#[tokio::test(flavor = "multi_thread")]
+async fn damaged_receipts_leave_the_statement_as_it_came() {
+    for (index_is_kept, erased) in [(true, false), (false, false), (true, true)] {
+        let folder = tempfile::tempdir().expect("folder");
+        let rows: Vec<_> = (0..3)
+            .map(|n| row(1, "chat:general", "S", n, vec![]))
+            .collect();
+        let with = |n: usize, r: u8| with_receipts(&rows[n], &[receipt(r)]).expect("receipt");
+        let ids: Vec<Id> = rows.iter().map(|b| decoded(b).statement_id).collect();
+        {
+            let ceg = CegBackend::open(folder.path()).await.expect("open");
+            for bytes in rows.iter().cloned().chain([with(0, 0xA7), with(1, 0xB8)]) {
+                ceg.put_edition2_statement(&decoded(&bytes))
+                    .await
+                    .expect("put");
+            }
+        }
+        // one byte in the first one's receipt, in the log of facts
+        let mut found = 0;
+        for file in std::fs::read_dir(folder.path()).expect("folder") {
+            let path = file.expect("file").path();
+            if !path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("own-"))
+            {
+                continue;
+            }
+            let mut bytes = std::fs::read(&path).expect("read");
+            let at = bytes.windows(40).position(|w| w == [0xA7; 40]);
+            if let Some(at) = at {
+                bytes[at + 5] ^= 1;
+                std::fs::write(&path, bytes).expect("write");
+                found += 1;
+            }
+        }
+        assert_eq!(found, 1);
+        if !index_is_kept {
+            std::fs::remove_file(folder.path().join("index")).expect("remove");
+        }
+
+        let ceg = CegBackend::open(folder.path())
+            .await
+            .expect("one damaged fact keeps no store shut");
+        let feed = || async {
+            let page = ceg.edition2_statements_since(None, 10).await.expect("feed");
+            page.into_iter()
+                .map(|s| (s.cursor.statement_id, s.bytes))
+                .collect::<Vec<_>>()
+        };
+        let (a, b, c) = (
+            (ids[0], rows[0].clone()),
+            (ids[1], with(1, 0xB8)),
+            (ids[2], rows[2].clone()),
+        );
+        assert_eq!(
+            feed().await,
+            [a.clone(), c.clone(), b.clone()],
+            "index kept: {index_is_kept}"
+        );
+        assert_eq!(
+            ceg.edition2_statement(&ids[0]).await.expect("read"),
+            Some(a.1)
+        );
+        let offered = decoded(&with(0, 0xA7));
+        if erased {
+            // the damaged fact goes with its statement
+            let row = offered.row_id;
+            let done = ceg.statements("erase", move |s| {
+                Ok::<_, super::super::Failed<crate::federation::Error>>(
+                    s.erase(&mut s.lock(), &row)?,
+                )
+            });
+            assert_eq!(done.await.expect("erase"), 1);
+            let facts = ceg.open.store.facts(spaces::RECEIPTS, &[], ALL).unwrap();
+            assert_eq!(facts, [ids[1]]);
+            continue;
+        }
+        assert!(!ceg.put_edition2_statement(&offered).await.expect("again"));
+        assert_eq!(
+            feed().await,
+            [c.clone(), b.clone(), (ids[0], offered.bytes.clone())]
+        );
+        drop(ceg);
+        let ceg = CegBackend::open(folder.path()).await.expect("open");
+        let read = ceg.edition2_statement(&ids[0]).await.expect("read");
+        assert_eq!(read, Some(offered.bytes), "and it stays mended");
     }
 }
 

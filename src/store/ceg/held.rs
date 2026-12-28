@@ -41,6 +41,8 @@ pub(super) struct HeldState {
     /// Damaged statements that were told of, by number: each is told once.
     told: Mutex<HashSet<u64>>,
     pub(super) subjects: Mutex<super::rows::Subjects>,
+    #[cfg(test)]
+    panics: Mutex<Option<Step>>,
 }
 
 /// The largest time given to a statement, POSIX microseconds.
@@ -57,6 +59,8 @@ struct Moves {
 struct Merged {
     time: HashMap<Id, i64>,
     order: BTreeSet<(i64, Id)>,
+    /// Those whose fact cannot be read. It goes when the statement goes, or when new receipts come.
+    hurt: HashSet<Id>,
 }
 
 /// The right to write. One at a time has it. [`Statements::lock`] says what must not be done with it.
@@ -78,13 +82,18 @@ impl HeldState {
         for key in store.facts(spaces::RECEIPTS, &[], usize::MAX)? {
             let id = Id::try_from(&key[..]).ok();
             let held = id.map(|id| store.held(&id)).transpose()?.flatten();
-            let fact = store.fact(spaces::RECEIPTS, &key)?;
-            match (id, fact.as_deref().and_then(decode)) {
-                (Some(id), Some((time, _))) if held.is_some_and(|h| !h.erased) => {
-                    merged.set(id, time);
-                }
+            let Some(id) = id.filter(|_| held.is_some_and(|h| !h.erased)) else {
                 // its row was erased, and a power cut came before this went too
-                _ => gone.push(key),
+                gone.push(key);
+                continue;
+            };
+            match value(store, &id)?.as_deref().and_then(decode) {
+                Some((time, _)) => merged.set(id, time),
+                // The statement is whole. It is served as it came and at its first place: an older truth, which a peer
+                // that has the receipts mends. One damaged fact must not keep the whole store shut.
+                None => {
+                    merged.hurt.insert(id);
+                }
             }
         }
         let changes: Vec<_> = gone.iter().map(|key| delete(key)).collect();
@@ -106,6 +115,8 @@ impl HeldState {
             merged: RwLock::new(merged),
             told: Mutex::default(),
             subjects: Mutex::default(),
+            #[cfg(test)]
+            panics: Mutex::default(),
         })
     }
 
@@ -142,6 +153,7 @@ impl Merged {
     }
 
     fn remove(&mut self, id: &Id) {
+        self.hurt.remove(id);
         if let Some(time) = self.time.remove(id) {
             self.order.remove(&(time, *id));
         }
@@ -155,7 +167,7 @@ pub(super) struct Statements<'a> {
     pub(super) state: &'a HeldState,
 }
 
-impl Statements<'_> {
+impl<'a> Statements<'a> {
     /// **The one writer's lock of the backend.** Every other writer waits until it is dropped. A function takes it once,
     /// before it looks, and keeps it until its last write has returned:
     ///
@@ -173,7 +185,7 @@ impl Statements<'_> {
     /// - take it again, also not through another function of the backend: that waits for ever;
     /// - wait for anything but the store's own files: no network, no signer, no `block_on`. All other writers wait too;
     /// - keep it over an `.await`. It lives and ends in the work given to [`super::CegBackend::statements`].
-    pub(super) fn lock(&self) -> Lock<'_> {
+    pub(super) fn lock(&self) -> Lock<'a> {
         Lock(
             self.state
                 .last
@@ -189,9 +201,7 @@ impl Statements<'_> {
     pub(super) fn put(&self, lock: &mut Lock, new: &[New]) -> Result<Vec<bool>, StoreError> {
         for n in new {
             // receipts of a time before an erasure are not of the statement that comes now
-            if self.merged_time(&n.statement).is_some()
-                && self.store.held(&n.statement)?.is_none_or(|h| h.erased)
-            {
+            if self.store.held(&n.statement)?.is_none_or(|h| h.erased) {
                 self.forget_receipts(&[n.statement])?;
             }
         }
@@ -206,12 +216,13 @@ impl Statements<'_> {
                 bytes,
             })
             .collect();
-        let kept = self.store.put(&puts).inspect_err(|_| {
-            // the commit may be there
-            self.moved(new.iter().map(|n| RowId(n.row)));
-        })?;
+        // after an error or a panic the commit may be there
+        let mut moves = self.will_move(new.iter().map(|n| RowId(n.row)));
+        let kept = self.store.put(&puts)?;
+        self.may_panic(Step::Put);
         let written = new.iter().zip(&kept).filter(|(_, k)| k.new);
-        self.moved(written.map(|(n, _)| RowId(n.row)));
+        moves.rows = written.map(|(n, _)| RowId(n.row)).collect();
+        drop(moves);
         for (n, _) in new.iter().zip(&kept).filter(|(_, k)| !k.new) {
             self.merge(lock, n)?;
         }
@@ -231,20 +242,19 @@ impl Statements<'_> {
         };
         let time = lock.next();
         let value = encode(time, &receipts::receipts_of(&merged));
-        let changed = self.store.change(&[Change {
+        let _moves = self.will_move([RowId(offered.row)]);
+        self.store.change(&[Change {
             space: spaces::RECEIPTS,
             key: &offered.statement,
             value: Some(&value),
-        }]);
-        if changed.is_ok() {
-            self.state
-                .merged
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .set(offered.statement, time);
-        }
-        self.moved([RowId(offered.row)]);
-        changed
+        }])?;
+        self.may_panic(Step::Merge);
+        self.state
+            .merged
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set(offered.statement, time);
+        Ok(())
     }
 
     /// Erase a row: the text of all its voices, and the receipts that were merged into them. How many voices were
@@ -254,9 +264,10 @@ impl Statements<'_> {
     pub(super) fn erase(&self, _lock: &mut Lock, row: &RowId) -> Result<usize, StoreError> {
         let voices = self.store.voices(&row.0)?;
         let left = voices.iter().filter(|v| !v.erased).count();
-        let erased = self.store.erase(&row.0);
-        self.moved(std::iter::repeat_n(*row, left));
-        let erased = erased?;
+        let moves = self.will_move(std::iter::repeat_n(*row, left));
+        let erased = self.store.erase(&row.0)?;
+        self.may_panic(Step::Erase);
+        drop(moves);
         let ids: BTreeSet<Id> = voices.iter().map(|v| v.statement).collect();
         self.forget_receipts(&ids.into_iter().collect::<Vec<_>>())?;
         Ok(erased)
@@ -275,12 +286,14 @@ impl Statements<'_> {
         let Some(held) = objects.iter().find(|h| h.statement == *statement) else {
             return Ok(false);
         };
-        let erased = self.store.erase_voice(statement);
         // after an error a copy may be erased
-        if !matches!(erased, Ok(false)) {
-            self.moved([RowId(held.row)]);
+        let mut moves = self.will_move([RowId(held.row)]);
+        let erased = self.store.erase_voice(statement)?;
+        self.may_panic(Step::EraseVoice);
+        if !erased {
+            moves.rows.clear();
         }
-        let erased = erased?;
+        drop(moves);
         self.forget_receipts(&[*statement])?;
         Ok(erased)
     }
@@ -288,7 +301,7 @@ impl Statements<'_> {
     fn forget_receipts(&self, statements: &[Id]) -> Result<(), StoreError> {
         let had: Vec<&Id> = {
             let merged = self.state.merged();
-            let has = |id: &&Id| merged.time.contains_key(*id);
+            let has = |id: &&Id| merged.time.contains_key(*id) || merged.hurt.contains(*id);
             statements.iter().filter(has).collect()
         };
         let changes: Vec<_> = had.iter().map(|id| delete(&id[..])).collect();
@@ -300,6 +313,43 @@ impl Statements<'_> {
             .unwrap_or_else(PoisonError::into_inner);
         had.into_iter().for_each(|id| merged.remove(id));
         Ok(())
+    }
+
+    /// These rows are about to change, one change for each. The generation moves when this is dropped, so also when the
+    /// store gives an error or somebody panics: the lock goes on to the next writer then, and the commit may be there.
+    fn will_move(&self, rows: impl IntoIterator<Item = RowId>) -> WillMove<'a> {
+        WillMove {
+            statements: *self,
+            rows: rows.into_iter().collect(),
+        }
+    }
+
+    /// Where a test lets a writer panic, between two of its steps.
+    #[cfg(test)]
+    fn may_panic(&self, step: Step) {
+        let mut at = self
+            .state
+            .panics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *at == Some(step) {
+            *at = None;
+            drop(at);
+            panic!("planted at {step:?}");
+        }
+    }
+    #[cfg(not(test))]
+    #[allow(clippy::unused_self)]
+    fn may_panic(&self, _: Step) {}
+
+    /// The next writer that comes to this step panics.
+    #[cfg(test)]
+    pub(super) fn panic_at(&self, step: Step) {
+        *self
+            .state
+            .panics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(step);
     }
 
     /// Held statements of these rows changed, one change for each.
@@ -376,8 +426,7 @@ impl Statements<'_> {
         if self.merged_time(&id).is_none() {
             return Ok(Some(bytes));
         }
-        let fact = self.store.fact(spaces::RECEIPTS, &id)?;
-        let Some((_, mut all)) = fact.as_deref().and_then(decode) else {
+        let Some((_, mut all)) = value(self.store, &id)?.as_deref().and_then(decode) else {
             return Ok(Some(bytes));
         };
         // a copy that was put again after damage may have brought others
@@ -402,6 +451,41 @@ impl Statements<'_> {
         let merged = self.state.merged();
         let behind = merged.order.range((Excluded(place), Unbounded));
         behind.take(limit).copied().collect()
+    }
+}
+
+/// Moves the generation when it is dropped ([`Statements::will_move`]).
+struct WillMove<'a> {
+    statements: Statements<'a>,
+    rows: Vec<RowId>,
+}
+
+impl Drop for WillMove<'_> {
+    fn drop(&mut self) {
+        self.statements.moved(self.rows.drain(..));
+    }
+}
+
+/// What has just been done in the store, with more to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    Put,
+    Merge,
+    Erase,
+    EraseVoice,
+}
+
+/// A statement's fact of merged receipts. `None`: there is none, or it is damaged, and that is told.
+fn value(store: &CegStore, id: &Id) -> Result<Option<Vec<u8>>, StoreError> {
+    match store.fact(spaces::RECEIPTS, id) {
+        Err(StoreError::Damaged { .. }) => {
+            tracing::warn!(
+                statement = %hex::encode(id),
+                "ceg: the receipts merged into a held statement are damaged: it is served with those it came with"
+            );
+            Ok(None)
+        }
+        read => read,
     }
 }
 

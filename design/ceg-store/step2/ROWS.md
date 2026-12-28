@@ -607,3 +607,25 @@ Two new users of what is here:
   "changed", which is what an erased row gives here too.
 - An agent's records keep a **cursor of the feed on the disk** (`local_agent_record_feed`). So the feed's times have to
   be the same after an open. They are: they are in the log and in the receipts' fact (tested for an open).
+
+## 13. After a panic, and with a damaged fact
+
+**A panic with the lock** does not close it: the next writer goes on in a running process. So the generation moves when a
+guard is dropped (`WillMove` in `held.rs`), that is also after an error of the store or a panic. Without it a commit
+could be in the store while every kept answer still counts as new. What else was not done, the same call does: receipts
+are merged or forgotten on the second call too, also when it finds nothing new and nothing to erase. Tested with a panic
+between the steps of a put, a merge, a genesis and an erasure, and the second call from another thread.
+
+**A damaged fact.** The rule is that it is never read as "none". What this part does:
+
+| read | with a damaged value |
+|---|---|
+| `root_edges_carried` | an error for that key |
+| `blob_received_under` | nothing: these facts have no value, only a key |
+| merged receipts | **an exception, for the lead to confirm**: a warning in the log, and the statement is served with the receipts it came with, at its first place |
+
+Why the exception: an error for this one key would not stay with this one key. Every page of the feed that holds the
+statement, every whole scan and every reading of its row would fail, for ever, though the signed statement itself is
+whole. What is lost is something a peer adds to it, and the same receipts from a peer mend it (tested, also after an
+open). The store stays open; before, one such fact refused the open. The damaged fact is left where it is, so it is told at each open,
+and it goes with its statement.
