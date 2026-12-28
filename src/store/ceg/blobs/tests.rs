@@ -285,11 +285,6 @@ where
         }
         13 | 14 => {
             let sha = blob(rng);
-            // UNTIL `note_blob_received` ASKS FOR THE ROW and not for the piece: a blob that is kept elsewhere has none
-            let head = d.blob_head(&sha).await.unwrap();
-            if head.is_some_and(|h| h.storage_kind == "s3") {
-                return "received: left out".into();
-            }
             let row = crate::federation::edition2::names::RowId([rng.below(3) as u8; 32]);
             let got = d.note_blob_received(&sha, &row).await;
             let under = d.blob_received_under(&sha).await;
@@ -848,6 +843,39 @@ async fn a_takedown_refuses_a_write() {
     assert_eq!(below(&ceg, |s| Ok(s.pieces(&[0; 32], 9)?.len())).await, 2);
 }
 
+/// The store does not check that bytes hash to their address. The door does, before it asks a backend for anything.
+#[tokio::test]
+async fn bytes_that_are_not_the_address() {
+    let ceg = CegBackend::open_in_memory().await.unwrap();
+    let mut wrong = sha(MARK);
+    wrong[31] ^= 1;
+    let floor = crate::federation::StorageFloor::resolved(
+        crate::federation::types::cohort_scope::CryptoTier::Plaintext,
+    );
+    let put = async |at: &Sha| {
+        let body = crate::federation::BlobBody::Inline(MARK.to_vec());
+        let none = ReversedTakedowns::default();
+        crate::federation::blob_admit::store_blob_local_planned(
+            &ceg,
+            at,
+            body,
+            None,
+            "federation",
+            floor,
+            None,
+            None,
+            none,
+        )
+        .await
+    };
+    assert!(put(&wrong).await.is_err());
+    let empty = below(&ceg, |s| {
+        Ok(s.pieces(&[0; 32], 9)?.is_empty() && under(s, spaces::BLOB, &[])?.is_empty())
+    });
+    assert!(empty.await, "nothing was asked of the store");
+    put(&sha(MARK)).await.unwrap();
+}
+
 /// A row that cannot be read is there: the blob is held, a read is an error, and a delete deletes.
 #[tokio::test]
 async fn a_row_that_cannot_be_read() {
@@ -872,7 +900,7 @@ async fn links_without_their_last_part() {
         &ceg,
         spaces::DAG_CHUNK,
         at.clone(),
-        link(&chunk, STREAMS[0]),
+        named_chunk(&chunk, STREAMS[0]),
     )
     .await;
     put_fact(&ceg, spaces::DAG_OF_CHUNK, key(&[&chunk, &at]), vec![]).await;

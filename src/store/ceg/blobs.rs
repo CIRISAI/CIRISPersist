@@ -134,7 +134,7 @@ fn link(
         if there.insert(*seq) {
             let (chunk, at) = (sha_at(chunk, 0)?, key(&[manifest, &number(*seq)]));
             let back = key(&[&chunk, &at]);
-            batch.put_first(spaces::DAG_CHUNK, at, facts::link(&chunk, stream));
+            batch.put_first(spaces::DAG_CHUNK, at, facts::named_chunk(&chunk, stream));
             batch.put_first(spaces::DAG_OF_CHUNK, back, vec![]);
         }
     }

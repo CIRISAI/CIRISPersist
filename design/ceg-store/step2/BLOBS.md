@@ -169,11 +169,12 @@ called. So "a delete always removes the piece" does not help alone.
 And for a chunked file, more:
 
 - **No takedown takes away any byte of a chunked file, also with every fact there, and also on SQLite today** (ran:
-  `tests/takedown_chunked.rs`). A notice cites one digest, and the row has to name it. A chunked file's row names a stream and
-  its hidden name. So a notice that cites the manifest or a chunk is refused as `takedown_unauthorised`: no tombstone, nothing
-  deleted, nothing withheld (`takedown_of`, `src/ask/seats.rs:2106`). One that cites the hidden name is carried out and
-  reaches the name only. All bytes stay until a withdrawal of the row is held; that one takes them all. I give the same
-  answer. An earlier form of this text said that the manifest goes. That was read, and it was wrong.
+  `tests/takedown_chunked.rs`, in a public and in a private room). A notice cites one digest, and the row has to name it. A
+  chunked file's row names a stream and one hidden member. So a notice that cites the manifest or a chunk is refused as
+  `takedown_unauthorised`: no tombstone, nothing deleted, nothing withheld (`takedown_of`, `src/ask/seats.rs:2106`). One
+  that cites the hidden member is carried out and reaches that only. A steward's purge names blobs by their digests, and it
+  takes away exactly those, after its 72 hours. A withdrawal of the row takes them all. I give the same answers. An earlier
+  form of this text said that a takedown takes the manifest. That was read, and it was wrong.
 - **The links are lost and the rows are there.** A chunk's digest is in two facts, `STREAM_CHUNK` and `DAG_CHUNK`, so both must
   be lost before a withdrawal misses it. The manifest's own digest is in `DAG_OF_STREAM` alone. If that is lost, the
   manifest stays, and with it every chunk that has no `STREAM_CHUNK`.
