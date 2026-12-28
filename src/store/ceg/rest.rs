@@ -1,5 +1,7 @@
 //! Everything else: traces, hints, the halt, receipts, the queue, the reads for a lens.
 #![allow(unused_variables)] // until the last "not yet" here has gone
+mod peers;
+
 use ceg_store::log::Change;
 use ceg_store::Error as StoreError;
 use serde::{Deserialize, Serialize};
@@ -22,6 +24,36 @@ struct Halt {
 fn halt_of(store: &CegStore, accord: &str) -> Result<Option<Halt>, StoreError> {
     let fact = store.fact(spaces::HALTS, &hash(accord))?;
     fact.map(|f| decode(&f)).transpose()
+}
+
+/// Traces go to tables of their own in SQLite, which are not CEG statements. This backend has none.
+const NO_TRACES: &str =
+    "this store keeps no traces: they are not statements of the CEG (CIRISPersist#1389)";
+
+/// SQLite's bound of a sweep.
+fn limit_of(max_rows: usize) -> Result<(), crate::retention::RetentionError> {
+    i64::try_from(max_rows).map(|_| ()).map_err(|_| {
+        crate::retention::RetentionError::InvalidArgument(format!("max_rows {max_rows} > i64::MAX"))
+    })
+}
+
+impl CegBackend {
+    async fn prune<T: peers::Note + 'static>(
+        &self,
+        function: &'static str,
+        cutoff: chrono::DateTime<chrono::Utc>,
+        max_rows: usize,
+    ) -> Result<usize, crate::retention::RetentionError> {
+        limit_of(max_rows)?;
+        if max_rows == 0 {
+            return Ok(0);
+        }
+        self.statements(function, move |s| {
+            let _lock = s.lock();
+            Ok(peers::prune::<T>(s.store, cutoff, max_rows)?)
+        })
+        .await
+    }
 }
 
 fn is_json(text: &str) -> bool {
@@ -53,7 +85,8 @@ impl CegBackend {
         cutoff: chrono::DateTime<chrono::Utc>,
         max_rows: usize,
     ) -> Result<usize, crate::retention::RetentionError> {
-        not_yet("prune_announced_peers_not_seen_since")
+        self.prune::<peers::Peer>("prune_announced_peers_not_seen_since", cutoff, max_rows)
+            .await
     }
 
     pub(crate) async fn prune_transport_destinations_not_seen_since(
@@ -61,7 +94,12 @@ impl CegBackend {
         cutoff: chrono::DateTime<chrono::Utc>,
         max_rows: usize,
     ) -> Result<usize, crate::retention::RetentionError> {
-        not_yet("prune_transport_destinations_not_seen_since")
+        self.prune::<peers::Route>(
+            "prune_transport_destinations_not_seen_since",
+            cutoff,
+            max_rows,
+        )
+        .await
     }
 
     pub(crate) async fn delete_traces_older_than(
@@ -69,7 +107,9 @@ impl CegBackend {
         ts: chrono::DateTime<chrono::Utc>,
         max_rows: usize,
     ) -> Result<usize, crate::retention::RetentionError> {
-        not_yet("delete_traces_older_than")
+        // it keeps none (`insert_trace_events_batch`), so there is none to delete
+        limit_of(max_rows)?;
+        Ok(0)
     }
 }
 
@@ -80,14 +120,20 @@ impl CegBackend {
         &self,
         rows: &[crate::store::types::TraceEventRow],
     ) -> Result<crate::store::InsertReport, crate::store::Error> {
-        not_yet("insert_trace_events_batch")
+        if rows.is_empty() {
+            return Ok(crate::store::InsertReport::default());
+        }
+        Err(crate::store::Error::Backend(NO_TRACES.into()))
     }
 
     pub(crate) async fn insert_trace_llm_calls_batch(
         &self,
         rows: &[crate::store::types::TraceLlmCallRow],
     ) -> Result<usize, crate::store::Error> {
-        not_yet("insert_trace_llm_calls_batch")
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        Err(crate::store::Error::Backend(NO_TRACES.into()))
     }
 
     pub(crate) async fn run_migrations(&self) -> Result<(), crate::store::Error> {
@@ -369,41 +415,64 @@ impl CegBackend {
         &self,
         destination: &crate::federation::TransportDestination,
     ) -> Result<(), crate::federation::Error> {
-        not_yet("put_transport_destination")
+        crate::federation::transport_admit::put_transport_destination_planned(self, destination)
+            .await
     }
 
     pub(crate) async fn put_signed_transport_destination(
         &self,
         signed: &crate::federation::SignedTransportDestination,
     ) -> Result<crate::federation::TransportDestinationApplyOutcome, crate::federation::Error> {
-        not_yet("put_signed_transport_destination")
+        // as in SQLite
+        Err(crate::federation::Error::Unsupported {
+            method: "put_signed_transport_destination",
+        })
     }
 
     pub(crate) async fn list_transport_destinations_for_unfolded(
         &self,
         occurrence_key_id: &str,
     ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        not_yet("list_transport_destinations_for_unfolded")
+        let key_id = occurrence_key_id.to_owned();
+        self.store("list_transport_destinations_for_unfolded", move |store| {
+            let routes = peers::routes(store, Some(&key_id))?.into_iter();
+            routes.map(peers::Route::destination).collect()
+        })
+        .await
     }
 
     pub(crate) async fn list_signed_transport_destinations_for(
         &self,
         occurrence_key_id: &str,
     ) -> Result<Vec<crate::federation::SignedTransportDestination>, crate::federation::Error> {
-        not_yet("list_signed_transport_destinations_for")
+        // there is no signed one (`rest/peers.rs`)
+        Ok(vec![])
     }
 
     pub(crate) async fn list_all_transport_destinations_unfolded(
         &self,
     ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        not_yet("list_all_transport_destinations_unfolded")
+        self.store("list_all_transport_destinations_unfolded", |store| {
+            let routes = peers::routes(store, None)?.into_iter();
+            routes.map(peers::Route::destination).collect()
+        })
+        .await
     }
 
     pub(crate) async fn list_transport_destinations_by_destination_unfolded(
         &self,
         destination: &str,
     ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        not_yet("list_transport_destinations_by_destination_unfolded")
+        let destination = destination.to_owned();
+        self.store(
+            "list_transport_destinations_by_destination_unfolded",
+            move |store| {
+                let routes = peers::routes(store, None)?.into_iter();
+                let there = routes.filter(|r| r.destination == destination);
+                there.map(peers::Route::destination).collect()
+            },
+        )
+        .await
     }
 
     pub(crate) async fn remove_transport_destination(
@@ -412,7 +481,13 @@ impl CegBackend {
         transport_kind: &str,
         destination: &str,
     ) -> Result<bool, crate::federation::Error> {
-        not_yet("remove_transport_destination")
+        let (key_id, kind) = (occurrence_key_id.to_owned(), transport_kind.to_owned());
+        let destination = destination.to_owned();
+        self.statements("remove_transport_destination", move |s| {
+            let _lock = s.lock();
+            Ok(peers::forget_route(s.store, &key_id, &kind, &destination)?)
+        })
+        .await
     }
 
     pub(crate) async fn put_touch_claim(
@@ -499,7 +574,8 @@ impl CegBackend {
         since: Option<(chrono::DateTime<chrono::Utc>, String)>,
         limit: u32,
     ) -> Result<Vec<crate::federation::ServedTransportDestination>, crate::federation::Error> {
-        not_yet("list_signed_transport_destinations_since")
+        // there is no signed one (`rest/peers.rs`)
+        Ok(vec![])
     }
 
     pub(crate) async fn record_announced_peer(
@@ -510,13 +586,38 @@ impl CegBackend {
         claimed_identity_type: Option<&str>,
         last_seen: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), crate::federation::Error> {
-        not_yet("record_announced_peer")
+        if key_id.is_empty() || pubkey_ed25519_base64.is_empty() {
+            return Err(crate::federation::Error::InvalidArgument(
+                "record_announced_peer: key_id and pubkey_ed25519_base64 must be non-empty".into(),
+            ));
+        }
+        let peer = peers::Peer {
+            key_id: key_id.to_owned(),
+            ed25519: pubkey_ed25519_base64.to_owned(),
+            ml_dsa_65: pubkey_ml_dsa_65_base64.map(str::to_owned),
+            claimed_type: claimed_identity_type.map(str::to_owned),
+            first_seen: text(last_seen),
+            last_seen: text(last_seen),
+            announced: 1,
+            number: 0,
+        };
+        self.statements("record_announced_peer", move |s| {
+            let _lock = s.lock();
+            peers::note_peer(s.store, peer)
+        })
+        .await
     }
 
     pub(crate) async fn list_announced_peers(
         &self,
     ) -> Result<Vec<crate::federation::types::AnnouncedPeer>, crate::federation::Error> {
-        not_yet("list_announced_peers")
+        self.store("list_announced_peers", |store| {
+            let peers = peers::peers(store)?.into_iter();
+            Ok(peers
+                .map(peers::Peer::announced)
+                .collect::<Result<_, _>>()?)
+        })
+        .await
     }
 
     pub(crate) async fn get_goal(
@@ -1089,7 +1190,12 @@ impl CegBackend {
         &self,
         planned: crate::federation::transport_admit::PlannedDestination<'_>,
     ) -> Result<(), crate::federation::Error> {
-        not_yet("store_planned_destination")
+        let (destination, epoch) = (planned.destination.clone(), planned.epoch_i64);
+        self.statements("store_planned_destination", move |s| {
+            let _lock = s.lock();
+            Ok(peers::note_route(s.store, &destination, epoch)?)
+        })
+        .await
     }
 
     // EvidenceStore
