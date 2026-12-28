@@ -541,7 +541,7 @@ lists are there and always empty (section 6); and the cell "no way" for the rece
 - `put_edition2_genesis` erases the voices to drop first, one commit for each, then puts the rows and the objects in one
   commit. SQLite does all in one transaction and puts the rows before it drops, so the changed rows are the same with
   another order among them. A power cut or an error can leave some voices erased and nothing put; the same offer
-  again does the rest (run: `tests/ceg_rows_genesis.rs` at the door on SQLite, `rows_tests.rs` with a copy of the folder
+  again does the rest (run: `tests/ceg_rows_genesis.rs` at the door on SQLite, `rows/tests.rs` with a copy of the folder
   after each erasure). Only a voice of a genesis bundle is ever dropped, as in SQLite.
 - It says "not yet" by the name `put_edition2_genesis_projections` if one of the three lists that nothing fills is filled.
 
@@ -629,3 +629,19 @@ statement, every whole scan and every reading of its row would fail, for ever, t
 whole. What is lost is something a peer adds to it, and the same receipts from a peer mend it (tested, also after an
 open). The store stays open; before, one such fact refused the open. The damaged fact is left where it is, so it is told at each open,
 and it goes with its statement.
+
+## 14. Which time a statement gets
+
+Run on SQLite with a clock that stands still, goes back and goes on (`tests/ceg_rows_clock.rs`):
+
+- Only what is written takes a time: a new statement, and a merge that brings a new receipt. A statement that is held, or
+  receipts that are held, take none.
+- In one write of several, the times go up by one in the order offered, and a merge takes its own in between. A
+  statement that is new and gets a receipt later in the same write has two: the first is its first-held time, the second its
+  place.
+- The changed rows are told in the same order.
+
+The first version of the put gave a time to everything offered, and did the merges last. The part "beside" found it: with
+a clock that stands still the next new statement came one microsecond late. In a write with both kinds the order of the
+feed was another one too. Now the put looks at everything first and then writes: the new ones in one commit, the merges in
+one more.

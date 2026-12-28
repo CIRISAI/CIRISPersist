@@ -2,7 +2,7 @@
 //! `design/ceg-store/step2/ROWS.md` that were run (CIRISPersist#1389).
 //!
 //! The second backend has to give the same answers. This file pins them on SQLite as it is.
-// These are SQLite's own numbers and tables. `src/store/ceg/rows_tests.rs` asks both backends.
+// These are SQLite's own numbers and tables. `src/store/ceg/rows/tests.rs` asks both backends.
 #![cfg(all(feature = "sqlite", not(feature = "ceg-under-test")))]
 
 use ciris_persist::ask::rows::decode_statement;
