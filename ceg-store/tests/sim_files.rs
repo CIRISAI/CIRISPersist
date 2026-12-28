@@ -38,6 +38,10 @@ fn a_synced_write_stays_and_every_later_one_may_go() {
     assert!(now(&files, "a").len() > 1);
     f.sync().unwrap();
     assert_eq!(now(&files, "a"), only(b"t"));
+    // an earlier operation can be the one that is missing
+    f.truncate(0).unwrap();
+    f.write_at(b"!", 1).unwrap();
+    assert!(now(&files, "a").contains(&Some(b"t!".to_vec())), "the write without the truncate");
 }
 
 #[test]
