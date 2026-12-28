@@ -737,8 +737,12 @@ impl<F: Files> Log<F> {
         if is_old && is_new {
             let gone = if done { old } else { generation };
             if done {
-                // a process that was killed may have written the new one and not synced it
+                // Its header was written last, once all else was safe. The process that wrote it may have ended before
+                // the header was synced, or that sync failed, and a sync alone does not mend that.
                 if let Some(f) = self.files.open(&name(Kind::Statements, segment, generation), false)? {
+                    if let Some(h) = Header::read(&f)? {
+                        f.write_at(&h.encode(), 0)?;
+                    }
                     f.sync()?;
                 }
             }

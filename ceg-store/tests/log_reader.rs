@@ -1,7 +1,9 @@
 //! Reading while somebody writes: at every moment of a workload, and from many threads.
 mod log_common;
+#[cfg(any(unix, windows))]
+use ceg_store::files::SystemFiles;
 use ceg_store::{
-    files::{Durability, File, Files, SystemFiles},
+    files::{Durability, File, Files},
     log::{Change, Log, Reader, LOOSE, PIECES},
     sim::{Rng as SimRng, SimFiles},
     types::{At, Id, Number, Position, Put},
@@ -647,6 +649,7 @@ fn many_threads_in_memory() {
 }
 
 #[test]
+#[cfg(any(unix, windows))]
 fn many_threads_on_real_files() {
     let dir = std::env::temp_dir().join(format!("ceg-reader-{}", std::process::id()));
     many_threads("on real files", SystemFiles::new(&dir).unwrap(), rounds(REAL).into());
@@ -969,6 +972,7 @@ fn a_piece_removed_while_it_is_read() {
 }
 
 #[test]
+#[cfg(any(unix, windows))]
 fn a_piece_removed_while_it_is_read_on_real_files() {
     let dir = std::env::temp_dir().join(format!("ceg-piece-{}", std::process::id()));
     // as the system does it, and then so that every file open at a delete is found

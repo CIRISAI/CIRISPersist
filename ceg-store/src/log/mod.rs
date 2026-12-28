@@ -204,7 +204,8 @@ pub struct Settings {
     ///   sends again is taken as a new one. And numbers begin at 1 again;
     /// - with the facts (`own-...`) whatever was kept there reads as if it never was, and no piece is known.
     ///
-    /// Files that are there and cannot be read stay. No erasure reaches what may be in them.
+    /// Files that are there and cannot be read stay, and are never read again: the new log has another salt, also if the
+    /// same one is given. No erasure reaches what may be in them.
     ///
     /// With both logs and the index gone, and nothing else left, this is a new store, whatever is said here.
     pub begin_lost_anew: bool,

@@ -298,10 +298,14 @@ impl<F: Files> Chain<F> {
             lost.push(Damage::of(newest(kind).into(), 0, 0));
         }
         let covers_nothing = covers == Position::default();
-        let shared = Shared::new(files, kind, place.salt.unwrap_or(salt), Ends { first, last, len: HEADER }, copy);
+        // Behind files that cannot be read the salt is another one, also if the same is given again: else what is in them
+        // could be read once more, with the numbers of the log that was lost.
+        let new_salt = if place.is_there { salt ^ u64::from(last).wrapping_mul(0x9e37_79b9_7f4a_7c15) } else { salt };
+        let shared = Shared::new(files, kind, place.salt.unwrap_or(new_salt), Ends { first, last, len: HEADER }, copy);
         let mut c = Chain { shared: Arc::new(shared), size, first, last, len: HEADER, next: 1, intact: false };
         if place.salt.is_none() {
-            c.begin(last.checked_add(1).ok_or(Error::Full)?, place.size)?;
+            let n = last.checked_add(1).ok_or(Error::Full)?;
+            c.begin(n, place.size)?;
             let opened = Opened {
                 covers_ok: covers_nothing,
                 lost,
@@ -789,10 +793,10 @@ fn read_first<F: Files>(files: &F, hint: u32, newest: Option<u32>, new: bool) ->
             if files.open(&name, false)?.is_none() {
                 continue;
             }
-            // A process that was killed may have written this and not synced it. Nothing goes on its word before.
-            if let (false, Some(f)) = (safe, &f) {
-                f.sync()?;
-                safe = true;
+            // A process that ended may have written this and not synced it, or its sync failed. A sync alone does not
+            // bring to the disk what a failed one has left. So it is written again, before anything goes on its word.
+            if !std::mem::replace(&mut safe, true) {
+                write_two(files, FIRST, FIRST_MAGIC, lowest, first)?;
             }
             remove(files, &name)?;
         }
