@@ -202,3 +202,48 @@ fn a_sync_makes_safe_what_a_killed_process_wrote() {
     f.sync().unwrap();
     assert_eq!(now(&files, "a"), only(b"x"));
 }
+
+/// The other kind of host: no folder can be synced, and a name is safe when its file was synced.
+#[test]
+fn where_a_name_is_safe_with_its_file() {
+    let first = SimFiles::new().names_by_file();
+    let f = first.open("d/a", true).unwrap().unwrap();
+    assert_eq!(now(&first, "d/a"), only(b""));
+    let all = first.operations() as usize;
+    // killed after the file was made and before it was synced
+    let killed = || first.record().killed(all - 1);
+    let lost = BTreeSet::from([None, Some(vec![])]);
+    // opened to rely on it: safe, and synced once
+    let files = killed();
+    files.open("d/a", true).unwrap().unwrap();
+    assert_eq!(now(&files, "d/a"), only(b""));
+    let done = files.operations();
+    files.open("d/a", true).unwrap().unwrap();
+    assert_eq!(files.operations(), done);
+    // only read: as it was left, with no sync, and safe with the first sync of the file
+    let files = killed();
+    let done = files.operations();
+    let g = files.open("d/a", false).unwrap().unwrap();
+    assert_eq!((files.operations(), now(&files, "d/a")), (done, lost.clone()));
+    // the sync of another file, or a new one in the folder, does not help
+    files.open("d/b", true).unwrap().unwrap().sync().unwrap();
+    assert_eq!(now(&files, "d/a"), lost);
+    g.write_at(b"x", 0).unwrap();
+    g.sync().unwrap();
+    assert_eq!(now(&files, "d/a"), only(b"x"));
+    // where the first sync failed, reading tries again
+    let files = SimFiles::new().names_by_file();
+    files.fail_at(0, Fault::Sync);
+    assert!(files.open("d/a", true).is_err());
+    assert_eq!(now(&files, "d/a"), lost);
+    files.open("d/a", false).unwrap().unwrap();
+    assert_eq!(now(&files, "d/a"), only(b""));
+    // a deleted file may be back for good, but not over a new one of its name that is safe
+    f.write_at(b"old", 0).unwrap();
+    f.sync().unwrap();
+    first.delete("d/a").unwrap();
+    first.open("d/b", true).unwrap();
+    assert_eq!(now(&first, "d/a"), BTreeSet::from([None, Some(b"old".to_vec())]));
+    first.open("d/a", true).unwrap();
+    assert_eq!(now(&first, "d/a"), only(b""));
+}

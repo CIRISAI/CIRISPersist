@@ -28,6 +28,8 @@ impl Rng {
 pub struct Record {
     pub(super) start: Arc<Disk>,
     pub(super) ops: Vec<Op>,
+    /// A name is safe when its file was synced.
+    pub(super) by_file: bool,
 }
 
 impl Record {
@@ -43,8 +45,14 @@ impl Record {
 
     /// Go through it from the start. `seed` decides what a failed sync loses.
     pub fn replay(&self, seed: u64) -> Replay<'_> {
-        let mut r =
-            Replay { ops: &self.ops, done: 0, files: BTreeMap::new(), folders: BTreeMap::new(), rng: Rng(seed) };
+        let mut r = Replay {
+            ops: &self.ops,
+            by_file: self.by_file,
+            done: 0,
+            files: BTreeMap::new(),
+            folders: BTreeMap::new(),
+            rng: Rng(seed),
+        };
         for (i, (name, content)) in self.start.0.iter().enumerate() {
             r.files.insert(i, Content { safe: content.clone(), waiting: vec![] });
             let folder = r.folders.entry(folder_of(name).to_owned()).or_default();
@@ -88,10 +96,25 @@ struct Folder {
 /// A record on its way from one operation to the next.
 pub struct Replay<'a> {
     ops: &'a [Op],
+    by_file: bool,
     done: usize,
     files: BTreeMap<usize, Content>,
     folders: BTreeMap<String, Folder>,
     rng: Rng,
+}
+
+impl Folder {
+    /// This file's entry is safe now, and with it what was done to its name before.
+    fn name_is_safe(&mut self, file: usize) {
+        let Some(made) = self.waiting.iter().position(|w| w.1 == Some(file)) else { return };
+        let name = self.waiting[made].0.clone();
+        self.safe.insert(name.clone(), file);
+        let mut n = 0;
+        self.waiting.retain(|w| {
+            n += 1;
+            n > made + 1 || w.0 != name
+        });
+    }
 }
 
 fn entry(names: &mut BTreeMap<Arc<str>, usize>, (name, file): &(Arc<str>, Option<usize>)) {
@@ -177,6 +200,9 @@ impl Replay<'_> {
             }
             Op::Sync { file } | Op::SyncFailed { file } => {
                 let lost = matches!(op, Op::SyncFailed { .. });
+                if self.by_file && !lost {
+                    self.folders.values_mut().for_each(|f| f.name_is_safe(*file));
+                }
                 if let Some(c) = self.files.get_mut(file).filter(|c| !c.waiting.is_empty()) {
                     let waiting = std::mem::take(&mut c.waiting);
                     let image = Arc::make_mut(&mut c.safe);
