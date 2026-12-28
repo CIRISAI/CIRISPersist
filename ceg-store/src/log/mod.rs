@@ -78,6 +78,13 @@
 //!   One that comes back is empty, and an empty file is not a segment. A piece of bytes that is removed is
 //!   overwritten before that.
 //!
+//! # When the record of an erasure is damaged
+//!
+//! The statements it overwrote say by their marks that they are erased. In the middle of the log the walk
+//! tells the index of their rows at the place of the damage, before any voice that came later. At the end
+//! of the log, where such a commit looks like one never confirmed and is cut off, the open finds the marks
+//! and writes the record once more.
+//!
 //! # What erasing leaves
 //!
 //! The record's head (its ids, its number, when it was held) and what the rule read from the statement
@@ -207,10 +214,24 @@ impl<F: Files> Log<F> {
         let salt = settings.salt.unwrap_or_else(draw_salt);
         let (statements, a) = Chain::open(files.clone(), Kind::Statements, settings.statements, salt, covers.0)?;
         let (own, b) = Chain::open(files.clone(), Kind::Own, settings.facts, salt.rotate_left(32), covers.1)?;
-        let log = Log { files, statements, own, stopped: false, instance: Arc::default() };
+        let mut log = Log { files, statements, own, stopped: false, instance: Arc::default() };
         log.finish(&a.last)?;
         log.finish(&b.last)?;
+        if a.cut_erasure {
+            log.say_erased_again()?;
+        }
         Ok((log, Opening { index_fits: a.covers_ok && b.covers_ok, cut: a.cut + b.cut }))
+    }
+
+    /// The record of an erasure that was the last commit is damaged and cut off. If its statements are
+    /// overwritten it was confirmed: write it once more.
+    fn say_erased_again(&mut self) -> Result<()> {
+        let rows = self.unsaid(self.statements.end())?;
+        let body = record::encode_targets(&[]);
+        for row in rows {
+            self.statements.append(&[New { what: What::Erase { row }, body: &body, reserve: 0 }])?;
+        }
+        Ok(())
     }
 
     /// Do once more what the last commit asked for beside itself.

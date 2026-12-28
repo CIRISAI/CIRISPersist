@@ -8,13 +8,17 @@ use super::{
 use crate::{
     files::Files,
     index::{Commit, Fact},
-    types::{At, Entry, Number, Position, Reading, Rule},
+    types::{At, Entry, Id, Number, Position, Reading, Rule},
     Error, Result,
 };
+use std::collections::BTreeSet;
 
 impl<F: Files> Log<F> {
     /// Give `tell` every commit after the positions `from`, statements first, then own facts, and say
     /// what is damaged on the way.
+    ///
+    /// Where the record of an erasure is damaged, the statements it overwrote say that their row is erased,
+    /// and the index is told at the place of the damage. For that the log is read from its beginning once.
     ///
     /// A damaged statement is left out: it is missing until somebody sends it again. A damaged fact is
     /// told of, so that reading it says "damaged" and not "there is none".
@@ -59,6 +63,9 @@ impl<F: Files> Log<F> {
         // A record that cannot be read may have said that a segment was tidied. So after damage the index is
         // told once more where everything is that it had already.
         let (mut damage, mut told_again) = (false, false);
+        // Or that a row was erased. Then its statements say so and nothing after them does. After the first
+        // damage: the rows of which that is so up to here.
+        let mut unsaid: Option<BTreeSet<Id>> = None;
         for n in from.segment..=chain.last {
             let s = match chain.segment(n) {
                 Err(Error::Damaged { file, at }) => {
@@ -95,15 +102,30 @@ impl<F: Files> Log<F> {
                         continue;
                     }
                 };
-                if damage && !told_again {
-                    told_again = true;
-                    c.moved = self.tidied_before(chain, from.segment)?;
+                if std::mem::take(&mut damage) && chain.kind == Kind::Statements {
+                    if !std::mem::replace(&mut told_again, true) {
+                        c.moved.extend(self.tidied_before(chain, from.segment)?);
+                    }
+                    let here = Position { segment: n, offset: h.at.offset };
+                    let rows = match unsaid.replace(BTreeSet::new()) {
+                        Some(rows) => rows,
+                        None => self.unsaid(here)?,
+                    };
+                    if !rows.is_empty() {
+                        // now, for a voice that comes after this is a new one
+                        c.erased.extend(rows);
+                        tell(std::mem::take(&mut c), here)?;
+                        some = false;
+                    }
+                }
+                if let Some(rows) = &mut unsaid {
+                    note_erased(rows, &h.what, &body);
                 }
                 let (at, to) = (h.at, h.at.offset + h.at.len);
-                // Each of these is alone in its commit. If the end record before it is damaged, what came
-                // before is told of first, for the order counts.
+                // Each of these is alone in its commit. If the end record before or after it is damaged, it
+                // is told of alone all the same: the index takes a commit's entries before what it erases.
                 let alone = matches!(h.what, What::Erase { .. } | What::TidyDone { .. });
-                if alone && some {
+                if some && (alone || !c.erased.is_empty() && !matches!(h.what, What::End { .. })) {
                     tell(std::mem::take(&mut c), Position { segment: n, offset: end })?;
                 }
                 some = true;
@@ -164,5 +186,37 @@ impl<F: Files> Log<F> {
             }
         }
         Ok(places)
+    }
+
+    /// The rows that are erased, as their statements before `to` say, without a record of that before `to`.
+    /// This reads all of the log up to there.
+    ///
+    /// A voice that is whole came after the erasure of its row, if there was one: the index has long been
+    /// told of that, and must not be told again.
+    pub(super) fn unsaid(&self, to: Position) -> Result<BTreeSet<Id>> {
+        let mut rows = BTreeSet::new();
+        for n in self.statements.first..=to.segment {
+            let s = match self.statements.segment(n) {
+                Err(Error::Damaged { .. }) => continue,
+                s => s?,
+            };
+            let mut scan = self.statements.scan(&s, HEADER);
+            while let Some(item) = scan.next()? {
+                match item {
+                    Item::Record(h, _) if n == to.segment && h.at.offset >= to.offset => break,
+                    Item::Record(h, body) => note_erased(&mut rows, &h.what, &body),
+                    Item::Garbage { .. } => {}
+                }
+            }
+        }
+        Ok(rows)
+    }
+}
+
+fn note_erased(rows: &mut BTreeSet<Id>, what: &What, body: &Body) {
+    match (what, body) {
+        (What::Statement { row, .. }, Body::Erased(_)) => _ = rows.insert(*row),
+        (What::Statement { row, .. }, Body::Whole(_)) | (What::Erase { row }, _) => _ = rows.remove(row),
+        _ => {}
     }
 }

@@ -160,10 +160,18 @@ parts D and E must use:
   `give_up_piece`; `put_piece` is these in one call, `read_piece` reads a range. Step 2 puts Edge's blob
   doors on them. A piece of 4 KB as a file of its own costs 4 file syncs against 1 in the log, and at 1 MiB
   there is little in it, so step 2 decides below which size a piece lives in the log.
-- **One thing does not fit yet:** if the head of an erasure's own record is damaged and the index is made
-  again, the index says `erased: false` for that row while the log gives no bytes. Part B is repairing it in
-  `walk`. Until then trust the log's `bytes: None` over `Held.erased`.
-- **No test runs redb over `SystemFiles`** on any system: the large index tests are in memory. E adds one.
+- **A damaged erasure** (repaired by part B, `tests/log_erased.rs`): when an erasure's own record is damaged,
+  `walk` now tells the index of the erased rows in a commit of its own, also for an index that lags. Three
+  cases are left where an index made again can say `erased: false` while the log gives no bytes: the last
+  commit is an erasure and both its record and its end are damaged; a power cut between cutting off a
+  damaged last erasure and writing it again; a whole lost segment with an erasure in it (no test). In none
+  does text come back. So for D: `Log::statement` giving `bytes: None` is always the truth about a
+  statement, over `Held.erased`.
+- **No test that runs puts the log or redb on `SystemFiles`**, on any system: the large tests are in memory,
+  and only the ignored measurements open real files. E adds a run of the whole store on `SystemFiles`,
+  short enough for every system.
+- **The fork** (2026-12-28, `ceg-store/step1` at 39a86416): 71 of 71 tests pass on macOS and on Windows,
+  in about 3 min 15 s each. The 72nd, a real full disk, is Linux-only.
 - **Where syncs are not kept** (`Durability::BestEffort`) redb can panic after a cut, since old blocks with
   their old checksums look sound. D's rule there: the index is made again at open unless the store was
   closed cleanly. A drive that lies about syncs stays outside what is modelled.
