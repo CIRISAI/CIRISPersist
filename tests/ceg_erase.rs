@@ -950,7 +950,7 @@ mod ceg {
             assert_eq!(d.purge_tombstones_of(&hx(2)).await.is_ok(), !lost);
             // the state is entered at an open, and lasts
             std::mem::drop(d);
-            for_tests::say_facts_were_lost(&path).expect("said");
+            ciris_persist::store::ceg::for_tests::say_facts_were_lost(&path).expect("said");
             d = CegBackend::open(&path).await.expect("open again");
         }
     }
