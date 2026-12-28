@@ -110,7 +110,13 @@ fn store(view: &View, facts: &dyn Index, range: Range, limit: u64, out: &mut dyn
     for n in 1..=view.log.segments() {
         let found = Segment::read(&view.look, Kind::Statements, n, AsIt::Lies)?;
         let Some(Segment { name, bytes, .. }) = found else {
-            let what = if view.is_confirmed(Kind::Statements, n, HEADER) { "missing" } else { "not finished" };
+            let what = if view.is_lost(Kind::Statements) {
+                "lost"
+            } else if view.is_confirmed(Kind::Statements, n, HEADER) {
+                "missing"
+            } else {
+                "not finished"
+            };
             writeln!(out, "  {:<14}  {what}", Segment::names(Kind::Statements, n)[0])?;
             continue;
         };
