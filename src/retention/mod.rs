@@ -1373,6 +1373,46 @@ mod tests {
         let engine = Engine::with_signer(signer, "sqlite::memory:")
             .await
             .expect("construct engine");
+        // The CEG store has no table to write to: the same two routes, by the doors.
+        #[cfg(feature = "ceg")]
+        if let crate::BackendDispatch::Ceg(_) = engine.backend() {
+            let d = engine.federation_directory();
+            let day = |s: &str| s.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+            let old = day("2026-01-01T00:00:00Z");
+            let names = || async {
+                let all = d.list_all_transport_destinations_unfolded().await.unwrap();
+                let names = all.into_iter().map(|r| r.occurrence_key_id);
+                names.collect::<Vec<String>>()
+            };
+            let mut expected = names().await;
+            for (key, to, seen) in [
+                ("assert-key", "dest-assert", None),
+                ("seen-key", "dest-seen", Some(old)),
+            ] {
+                let route = crate::federation::TransportDestination {
+                    occurrence_key_id: key.into(),
+                    transport_kind: "reticulum".into(),
+                    destination: to.into(),
+                    asserted_at: old,
+                    last_seen_at: seen,
+                    transport_ed25519_pubkey_base64: None,
+                    transport_x25519_pubkey_base64: None,
+                    binding_provenance: Default::default(),
+                    epoch: 0,
+                    retired_at: None,
+                };
+                d.put_transport_destination(&route).await.unwrap();
+            }
+            let cutoff = day("2026-06-01T00:00:00Z");
+            let n = engine
+                .prune_transport_destinations_not_seen_since(cutoff, 100)
+                .await;
+            assert_eq!(n.expect("prune"), 1, "#776: the stale observation alone");
+            expected.push("assert-key".into());
+            expected.sort();
+            assert_eq!(names().await, expected, "#776");
+            return;
+        }
         let sq = engine.sqlite_backend().expect("sqlite backend");
 
         // v62.0.3 — whatever the store holds at open (v59's baked genesis
@@ -1477,6 +1517,37 @@ mod tests {
         let engine = Engine::with_signer(signer, "sqlite::memory:")
             .await
             .expect("construct engine");
+        // The CEG store has no table to write to: the same ten peers, by the door.
+        #[cfg(feature = "ceg")]
+        if let crate::BackendDispatch::Ceg(_) = engine.backend() {
+            let d = engine.federation_directory();
+            let day = |n: usize| {
+                let day = format!("2026-01-{n:02}T00:00:00Z");
+                day.parse::<chrono::DateTime<chrono::Utc>>().unwrap()
+            };
+            for i in 0..10 {
+                let (id, seen) = (format!("peer-{i}"), day(i + 1));
+                let noted = d.record_announced_peer(&id, "cHVia2V5", None, None, seen);
+                noted.await.unwrap();
+            }
+            // the last one seen comes first
+            let left = || async {
+                let all = d.list_announced_peers().await.unwrap();
+                all.into_iter().map(|p| p.key_id).collect::<Vec<_>>()
+            };
+            let from = |n: usize| {
+                let ids = (n..10).rev().map(|i| format!("peer-{i}"));
+                ids.collect::<Vec<_>>()
+            };
+            for (batch, gone, first_left) in [(3, 3, 3), (100, 2, 5), (0, 0, 5)] {
+                let n = engine
+                    .prune_announced_peers_not_seen_since(day(6), batch)
+                    .await;
+                assert_eq!(n.expect("prune"), gone, "#767: a batch of {batch}");
+                assert_eq!(left().await, from(first_left), "#767: the oldest go first");
+            }
+            return;
+        }
         let sq = engine.sqlite_backend().expect("sqlite backend");
 
         {
