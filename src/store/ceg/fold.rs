@@ -1,6 +1,103 @@
 //! Fold records and their reads, roster proposals.
 #![allow(unused_variables)] // until the last "not yet" here has gone
-use super::{not_yet, CegBackend};
+use std::collections::BTreeSet;
+
+use ceg_store::log::Change;
+use ceg_store::Error as StoreError;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+use super::{not_yet, spaces, CegBackend, CegStore};
+use crate::federation::edition2::fold::{FoldState, HeldReason, MAX_HELD_PAGE};
+use crate::federation::edition2::names::RowId;
+
+/// What the fold said of a row, as it is kept: SQLite's line in `ceg_fold_state` and its lines in `ceg_fold_reads`.
+/// It cannot be worked out from statements. `design/ceg-store/step2/KEYS.md`, section 4.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Fold {
+    family: String,
+    tier: String,
+    replicated: bool,
+    plane: String,
+    slot: String,
+    /// `None`: concluded.
+    held: Option<Hold>,
+    /// What the last evaluation read. No function that is written asks for it, and it could not be made again.
+    reads: BTreeSet<String>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Hold {
+    reason: String,
+    detail: String,
+    /// This device's clock when the row was first held for this reason, POSIX microseconds.
+    since_us: i64,
+}
+
+impl Fold {
+    fn state(self, row_id: RowId) -> FoldState {
+        let held = self.held.map(|h| HeldReason {
+            row_id,
+            family: self.family.clone(),
+            tier: self.tier.clone(),
+            replicated: self.replicated,
+            plane: self.plane.clone(),
+            reason: h.reason,
+            detail: h.detail,
+            since_us: h.since_us,
+        });
+        FoldState {
+            row_id,
+            family: self.family,
+            tier: self.tier,
+            replicated: self.replicated,
+            plane: self.plane,
+            slot: self.slot,
+            held,
+        }
+    }
+}
+
+/// The fold record of a row. **Where there is none, Persist takes a genesis bundle as concluded.**
+fn fold_of(store: &CegStore, row: &RowId) -> Result<Option<Fold>, StoreError> {
+    let fact = store.fact(spaces::FOLD, &row.0)?;
+    fact.map(|f| decode(&f)).transpose()
+}
+
+fn state_of(store: &CegStore, row: &RowId) -> Result<Option<FoldState>, StoreError> {
+    Ok(fold_of(store, row)?.map(|f| f.state(*row)))
+}
+
+/// The change that deletes a row's fold record, for whoever drops the row. It does no harm if there is none.
+pub(super) fn forget(row: &RowId) -> Change<'_> {
+    Change {
+        space: spaces::FOLD,
+        key: &row.0,
+        value: None,
+    }
+}
+
+/// The value that a write is about to replace. One that is damaged is as good as none: the write is what mends it.
+pub(super) fn before<T>(found: Result<Option<T>, StoreError>) -> Result<Option<T>, StoreError> {
+    match found {
+        Err(StoreError::Damaged { .. }) => Ok(None),
+        found => found,
+    }
+}
+
+/// A fact as it is kept, in JSON.
+pub(super) fn encode<T: Serialize>(fact: &T) -> Result<Vec<u8>, StoreError> {
+    serde_json::to_vec(fact).map_err(|_| StoreError::Invalid("a fact that cannot be written"))
+}
+
+pub(super) fn decode<T: DeserializeOwned>(fact: &[u8]) -> Result<T, StoreError> {
+    serde_json::from_slice(fact)
+        .map_err(|_| StoreError::Invalid("a fact in a form this version does not know"))
+}
+
+/// The least key after this one.
+pub(super) fn just_after(key: &[u8]) -> Vec<u8> {
+    [key, &[0]].concat()
+}
 
 impl CegBackend {
     // FederationDirectory
@@ -9,7 +106,39 @@ impl CegBackend {
         &self,
         rec: &crate::federation::edition2::fold::FoldRecord,
     ) -> Result<(), crate::federation::Error> {
-        not_yet("put_fold_record")
+        let rec = rec.clone();
+        self.statements("put_fold_record", move |s| {
+            // it looks before it writes, and who drops a held row asks this record first
+            let _lock = s.lock();
+            let there = before(fold_of(s.store, &rec.row_id))?;
+            let old = there.as_ref().and_then(|f| f.held.as_ref());
+            let held = rec.held.map(|(reason, detail)| Hold {
+                since_us: match old {
+                    Some(old) if old.reason == reason => old.since_us,
+                    _ => crate::host::clock::now().timestamp_micros(),
+                },
+                reason,
+                detail,
+            });
+            let now = Fold {
+                family: rec.family,
+                tier: rec.tier,
+                replicated: rec.replicated,
+                plane: rec.plane,
+                slot: rec.slot,
+                held,
+                reads: rec.reads,
+            };
+            if there.as_ref() != Some(&now) {
+                s.store.change(&[Change {
+                    space: spaces::FOLD,
+                    key: &rec.row_id.0,
+                    value: Some(&encode(&now)?),
+                }])?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub(crate) async fn fold_held(
@@ -17,7 +146,15 @@ impl CegBackend {
         row_id: &crate::federation::edition2::names::RowId,
     ) -> Result<Option<crate::federation::edition2::fold::HeldReason>, crate::federation::Error>
     {
-        not_yet("fold_held")
+        let (row, absence) = (*row_id, self.absence());
+        self.store("fold_held", move |store| {
+            let state = state_of(store, &row)?;
+            if state.is_none() {
+                absence.is_sure::<crate::federation::Error>("fold_held")?;
+            }
+            Ok(state.and_then(|f| f.held))
+        })
+        .await
     }
 
     pub(crate) async fn fold_held_page(
@@ -25,7 +162,31 @@ impl CegBackend {
         after: Option<&crate::federation::edition2::names::RowId>,
         limit: u32,
     ) -> Result<Vec<crate::federation::edition2::fold::HeldReason>, crate::federation::Error> {
-        not_yet("fold_held_page")
+        let (after, absence) = (after.copied(), self.absence());
+        self.store("fold_held_page", move |store| {
+            // a page with rows in it can lack one too
+            absence.is_sure::<crate::federation::Error>("fold_held_page")?;
+            let limit = limit.min(MAX_HELD_PAGE) as usize;
+            let mut from = after.map_or_else(Vec::new, |a| just_after(&a.0));
+            let mut page = vec![];
+            // Concluded rows are walked over: few rows have a record, and most of those are held.
+            while page.len() < limit {
+                let keys = store.facts(spaces::FOLD, &from, MAX_HELD_PAGE as usize)?;
+                let Some(last) = keys.last() else { break };
+                from = just_after(last);
+                for key in keys {
+                    let row = <[u8; 32]>::try_from(&key[..])
+                        .map(RowId)
+                        .map_err(|_| StoreError::Invalid("a fold record under no row"))?;
+                    page.extend(state_of(store, &row)?.and_then(|f| f.held));
+                    if page.len() == limit {
+                        break;
+                    }
+                }
+            }
+            Ok(page)
+        })
+        .await
     }
 
     pub(crate) async fn fold_dependents(
@@ -40,7 +201,15 @@ impl CegBackend {
         row_id: &crate::federation::edition2::names::RowId,
     ) -> Result<Option<crate::federation::edition2::fold::FoldState>, crate::federation::Error>
     {
-        not_yet("fold_state")
+        let (row, absence) = (*row_id, self.absence());
+        self.store("fold_state", move |store| {
+            let state = state_of(store, &row)?;
+            if state.is_none() {
+                absence.is_sure::<crate::federation::Error>("fold_state")?;
+            }
+            Ok(state)
+        })
+        .await
     }
 
     pub(crate) async fn put_fold_reason(
@@ -172,7 +341,10 @@ impl CegBackend {
         identity_key_id: &str,
     ) -> Result<Vec<crate::federation::self_roster::SelfRosterReceipt>, crate::federation::Error>
     {
-        not_yet("list_settled_edition2_roster_proposals")
+        // Nobody can write a receipt here: `note_edition2_roster_proposal` and `store_edition2_occurrence` are not
+        // written, and Persist calls neither. Who writes one of them writes this read with it, and so does the mover
+        // of step 4, for an older store can have receipts (`KEYS.md`, section 5).
+        Ok(vec![])
     }
 
     pub(crate) async fn edition2_roster_proposal(

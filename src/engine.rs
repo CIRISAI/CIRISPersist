@@ -1845,6 +1845,16 @@ impl Engine {
                 )));
             }
         }
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            if b.has_in_its_folder(&path) {
+                return Err(KVError::InvalidArgument(format!(
+                    "encrypted_kv_shares_the_engine_database: {} is inside this Engine's own \
+                     store; an encrypted key/value store is its own file",
+                    path.display()
+                )));
+            }
+        }
         crate::host::rt::dispatch_blocking(move || XChaChaKvStore::open(&path, &passphrase)).await
     }
 
@@ -10507,6 +10517,10 @@ mod tree_cache_listing_tests {
         let backend = build_backend("sqlite::memory:", crate::store::HostStoreProfile::Native)
             .await
             .expect("a backend");
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &backend {
+            return body(b.as_ref()).await;
+        }
         // With one backend compiled the pattern always matches.
         #[allow(irrefutable_let_patterns)]
         let BackendDispatch::Sqlite(b) = backend

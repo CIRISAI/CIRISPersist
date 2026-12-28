@@ -113,6 +113,10 @@ async fn slot(e: &Engine, sha: &[u8; 32], key: &str) -> Option<(String, String, 
     if let Some(b) = e.sqlite_backend() {
         return b.get_at_rest_grant_row(sha, key).await.expect("slot");
     }
+    #[cfg(feature = "ceg")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
+        return b.get_at_rest_grant_row(sha, key).await.expect("slot");
+    }
     #[cfg(feature = "postgres")]
     {
         if let Some(b) = e.postgres_backend() {

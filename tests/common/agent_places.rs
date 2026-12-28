@@ -221,6 +221,8 @@ macro_rules! on_graph {
                 let $g = SqliteGraphBackend::new(store.conn_handle());
                 $what
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg($g) => $what,
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres($g) => $what,
         }
@@ -341,6 +343,11 @@ pub async fn put_edge_unrecorded(e: &Engine, from: &str, to: &str) {
         let put = graph.upsert_edge(an_edge(from, to), false).await;
         put.expect("the edge is written");
     }
+    #[cfg(feature = "ceg")]
+    if let BackendDispatch::Ceg(graph) = e.backend() {
+        let put = graph.upsert_edge(an_edge(from, to), false).await;
+        put.expect("the edge is written");
+    }
 }
 
 async fn edges_of(e: &Engine, id: &str) -> Vec<GraphEdge> {
@@ -370,6 +377,8 @@ pub fn has<'a>(e: &'a Engine, text: &'a str) -> Step<'a, Vec<String>> {
     Box::pin(async move {
         let mut tables = match e.backend() {
             BackendDispatch::Sqlite(store) => tables_with(&store.conn_handle().lock(), text),
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(_) => panic!("ceg: this test reaches into SQLite: its tables"),
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(store) => {
                 let client = store.pool().get().await.expect("a connection");

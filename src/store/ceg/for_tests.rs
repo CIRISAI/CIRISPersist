@@ -1,0 +1,324 @@
+//! **Tests only**: what a test may do to a store below every door. Where a test on SQLite writes a row with SQL,
+//! damages one or counts the rows of a table, its twin on this backend uses this.
+//!
+//! It is behind `ceg-under-test`, the one feature that is never part of a release, and not behind one of its own: a
+//! second such feature would be a second thing to keep out of a node's build.
+//!
+//! Nothing here goes through a function of the backend. What is erased or damaged here moves the generation, as SQL's
+//! `DELETE` and `UPDATE` do. What else a part keeps in memory is not told: change a fact before it is first asked for,
+//! or open the store again.
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use ceg_store::log::Change;
+use ceg_store::store::Text;
+use ceg_store::types::Space;
+
+use super::{spaces, CegBackend};
+use crate::federation::edition2::names::RowId;
+use crate::store::Error;
+
+/// What a store holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Statements that are not erased.
+    pub statements: usize,
+    /// The rows they are voices of.
+    pub rows: usize,
+    /// Statements that were erased: their numbers stay, their text is gone.
+    pub erased: usize,
+    /// Pieces of bytes.
+    pub pieces: usize,
+    /// Facts by the name of their space (`spaces.rs`), spaces with none left out.
+    pub facts: BTreeMap<&'static str, usize>,
+}
+
+fn space(name: &str) -> Result<Space, Error> {
+    spaces::ALL
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, space)| *space)
+        .ok_or_else(|| Error::Backend(format!("ceg: no space is called {name}")))
+}
+
+/// Below every door, for tests.
+pub struct ForTests<'a>(&'a CegBackend);
+
+impl CegBackend {
+    /// What a test may do below every door.
+    pub fn for_tests(&self) -> ForTests<'_> {
+        ForTests(self)
+    }
+}
+
+impl ForTests<'_> {
+    /// The store's folder.
+    pub fn folder(&self) -> &Path {
+        &self.0.open.path
+    }
+
+    /// Put a fact, or replace it. `space` is a name in `spaces.rs`.
+    ///
+    /// # Errors
+    /// No such space; the store's.
+    pub async fn put_fact(&self, space_name: &str, key: &[u8], value: &[u8]) -> Result<(), Error> {
+        self.change(space_name, key, Some(value)).await
+    }
+
+    /// Delete a fact.
+    ///
+    /// # Errors
+    /// No such space; the store's.
+    pub async fn delete_fact(&self, space_name: &str, key: &[u8]) -> Result<(), Error> {
+        self.change(space_name, key, None).await
+    }
+
+    async fn change(&self, name: &str, key: &[u8], value: Option<&[u8]>) -> Result<(), Error> {
+        let (space, key, value) = (space(name)?, key.to_vec(), value.map(<[u8]>::to_vec));
+        self.0
+            .store("for_tests", move |store| {
+                let value = value.as_deref();
+                let key = &key[..];
+                Ok(store.change(&[Change { space, key, value }])?)
+            })
+            .await
+    }
+
+    /// Read a fact.
+    ///
+    /// # Errors
+    /// No such space; the store's.
+    pub async fn fact(&self, space_name: &str, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let (space, key) = (space(space_name)?, key.to_vec());
+        self.0
+            .store("for_tests", move |store| Ok(store.fact(space, &key)?))
+            .await
+    }
+
+    /// Erase a row, as SQL's `DELETE` of its statements does in a test on SQLite. How many voices were erased.
+    ///
+    /// # Errors
+    /// The store's.
+    pub async fn erase_row(&self, row_id: &[u8; 32]) -> Result<usize, Error> {
+        let row = RowId(*row_id);
+        self.0
+            .statements("for_tests", move |s| Ok(s.erase(&mut s.lock(), &row)?))
+            .await
+    }
+
+    /// The generation of a copy of this store that went another way since: as long, with another token, and it knows
+    /// none of the changes made before.
+    pub fn go_another_way(&self) {
+        self.0.open.held.go_another_way();
+    }
+
+    /// Forget which rows changed, as after more changes than the list holds.
+    pub fn forget_changes(&self) {
+        self.0.open.held.forget_changes();
+    }
+
+    /// Say of every proof kept with a held statement that it was run under these rules. How many there were.
+    ///
+    /// # Errors
+    /// The store's.
+    pub async fn proofs_are_of(&self, rules: &str) -> Result<usize, Error> {
+        let rules = rules.to_owned();
+        self.0
+            .store("for_tests", move |store| {
+                let number = super::rule::number_of(&[&rules]);
+                let mut had = 0;
+                for held in store.feed(0, usize::MAX)? {
+                    if store.proof(held.number)?.is_some() {
+                        store.set_proof(held.number, number, rules.as_bytes())?;
+                        had += 1;
+                    }
+                }
+                Ok(had)
+            })
+            .await
+    }
+
+    /// Put a piece of bytes that no fact speaks of: what a power cut leaves of a write. Its hash.
+    ///
+    /// # Errors
+    /// The store's.
+    pub async fn put_piece(&self, bytes: &[u8]) -> Result<[u8; 32], Error> {
+        use sha2::Digest as _;
+        let hash: [u8; 32] = sha2::Sha256::digest(bytes).into();
+        let bytes = bytes.to_vec();
+        self.0
+            .store("for_tests", move |store| {
+                store.put_piece(&hash, bytes.len() as u64, &mut &bytes[..])?;
+                Ok(hash)
+            })
+            .await
+    }
+
+    /// Damage a held statement in the store's file, while the store is open: one byte of its text is changed.
+    /// From then on the store calls it damaged, which this makes sure of.
+    ///
+    /// # Errors
+    /// It is not held, or it could not be damaged.
+    pub async fn damage_statement(&self, statement_id: &[u8; 32]) -> Result<(), Error> {
+        let (id, folder) = (*statement_id, self.folder().to_owned());
+        self.0
+            .store("for_tests", move |store| {
+                let failed = |what: &str| Error::Backend(format!("ceg: damage: {what}"));
+                let Some(voice) = store.statement(&id)? else {
+                    return Err(failed("the statement is not held").into());
+                };
+                let Text::Whole(text) = voice.text else {
+                    return Err(failed("the statement has no text").into());
+                };
+                // a segment that was tidied has another name with the same beginning
+                let segment = format!("log-{:08}", voice.held.at.segment);
+                for file in files_in(&folder).map_err(|e| failed(&e.to_string()))? {
+                    let name = file.file_name().unwrap_or_default().to_string_lossy();
+                    if name.starts_with(&segment) {
+                        damage(&file, voice.held.at.offset, voice.held.at.len, &text)
+                            .map_err(|e| failed(&e.to_string()))?;
+                    }
+                }
+                match store.statement(&id)?.map(|v| v.text) {
+                    Some(Text::Damaged) => Ok(()),
+                    _ => Err(failed("the store still reads it").into()),
+                }
+            })
+            .await
+    }
+
+    /// Damage every voice of a held row. How many there were.
+    ///
+    /// # Errors
+    /// As [`ForTests::damage_statement`].
+    pub async fn damage_row(&self, row_id: &[u8; 32]) -> Result<usize, Error> {
+        let row = *row_id;
+        let voices: Result<_, Error> = self
+            .0
+            .store("for_tests", move |store| Ok(store.voices(&row)?))
+            .await;
+        let voices = voices?;
+        for voice in &voices {
+            self.damage_statement(&voice.statement).await?;
+        }
+        // as SQL's `UPDATE` does. A disk that goes bad by itself moves nothing
+        let moved: Result<(), Error> = self
+            .0
+            .statements("for_tests", move |s| {
+                s.moved([RowId(row)]);
+                Ok(())
+            })
+            .await;
+        moved?;
+        Ok(voices.len())
+    }
+
+    /// Whether the backend is sure that a fact it does not find is not there (`lost.rs`).
+    pub fn absence_is_sure(&self) -> bool {
+        self.0.absence().sure()
+    }
+
+    /// From now on this read answers "none" where facts were lost, as if the table in `lost.rs` said so.
+    pub fn let_go_on(&self, read: &str) {
+        self.0.absence().let_go_on(read);
+    }
+
+    /// Count what the store holds. It is counted from the index and not from the files.
+    ///
+    /// # Errors
+    /// The store's.
+    pub async fn counts(&self) -> Result<Counts, Error> {
+        self.0
+            .store("for_tests", |store| {
+                let mut counts = Counts::default();
+                let mut rows = BTreeSet::new();
+                for held in store.feed(0, usize::MAX)? {
+                    if held.erased {
+                        counts.erased += 1;
+                    } else {
+                        counts.statements += 1;
+                        rows.insert(held.row);
+                    }
+                }
+                counts.rows = rows.len();
+                counts.pieces = store.pieces(&[0; 32], usize::MAX)?.len();
+                for (name, space) in spaces::ALL {
+                    let n = store.facts(*space, &[], usize::MAX)?.len();
+                    if n > 0 {
+                        counts.facts.insert(name, n);
+                    }
+                }
+                Ok(counts)
+            })
+            .await
+    }
+}
+
+/// Lose the fact with this key from the store in `folder`, which nobody has open: its record cannot be read any more, not
+/// even whose it was, and the index is gone, so that the next open has to read the log. `key` has to be long enough to be
+/// found by itself. In how many places it stood.
+///
+/// # Errors
+/// The files'.
+pub fn lose_fact(folder: &Path, key: &[u8]) -> std::io::Result<usize> {
+    let mut places = 0;
+    for file in files_in(folder)? {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        if !name.starts_with("own-") {
+            continue;
+        }
+        let mut bytes = std::fs::read(&file)?;
+        let at: Vec<usize> = (0..bytes.len().saturating_sub(key.len()))
+            .filter(|at| bytes[*at..].starts_with(key))
+            .collect();
+        places += at.len();
+        at.into_iter().for_each(|at| bytes[at] ^= 1);
+        std::fs::write(&file, bytes)?;
+    }
+    std::fs::remove_file(folder.join("index"))?;
+    Ok(places)
+}
+
+/// Say of the store in `folder`, which nobody has open, that it lost facts and nobody knows which. None is lost by this.
+///
+/// # Errors
+/// The file cannot be written.
+pub fn say_facts_were_lost(folder: &Path) -> std::io::Result<()> {
+    super::lost::say(folder)
+}
+
+/// Every file under `folder`.
+fn files_in(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let (mut files, mut folders) = (vec![], vec![folder.to_owned()]);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// Change one byte of `text` where it stands in the record at `offset`, if it is there.
+fn damage(file: &Path, offset: u32, len: u32, text: &[u8]) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(file)?;
+    let mut record = vec![0; len as usize];
+    f.seek(SeekFrom::Start(offset.into()))?;
+    if f.read_exact(&mut record).is_err() || text.is_empty() {
+        return Ok(());
+    }
+    if let Some(at) = record.windows(text.len()).position(|w| w == text) {
+        let byte = at + text.len() / 2;
+        f.seek(SeekFrom::Start(u64::from(offset) + byte as u64))?;
+        f.write_all(&[record[byte] ^ 1])?;
+    }
+    Ok(())
+}

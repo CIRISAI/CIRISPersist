@@ -1,0 +1,322 @@
+# Part "keys and fold": what this device worked out about keys and rows
+
+This is the map. The code of the eight functions is written after it. It says what SQLite answers in Persist 63.6.2 and how the new store can give the
+same. It covers the files `src/store/ceg/keys.rs` and `src/store/ceg/fold.rs`, and the reached
+functions of `rest.rs` (section 5b; no function of `audit.rs` is reached) (`ceg-store/PLAN.md`, step 2).
+
+**How to read a claim.** "Read" means read in the code and not run. "Ran" means shown on SQLite by the probe
+`tests/ceg_keys.rs`. "Counted" means noted on the mirror (section 6). A claim without a mark is read. Paths without
+a folder are in `src/federation/edition2/`.
+
+## In short
+
+- 8 of the 142 functions are reached. They need **three spaces** of facts, no key in the rule, and no new door of the store.
+- Each function is **one** `change` or only reads. None of them writes a statement.
+- `list_settled_edition2_roster_proposals` always answers "none": nothing in Persist writes such a receipt any more.
+- **The key read model must not be worked out again at an open.** That would give answers SQLite does not give (section 3).
+- **A lost fold record is dangerous, not only a gap.** A short genesis bundle without its record reads as concluded
+  (section 4). This needs a decision.
+- `put_fold_record` has to take the lock of `held.rs`, because of `drop_held_row`.
+
+## 1. The eight functions
+
+| function | SQLite reads | SQLite writes, in one transaction | in the store |
+|---|---|---|---|
+| `put_fold_record` | `ceg_fold_state` | the row's `ceg_fold_reads` deleted and written anew; its `ceg_fold_state` | `fact`, then one `change` with one fact |
+| `fold_held` | `ceg_fold_state` | | one `fact` |
+| `fold_state` | `ceg_fold_state` | | one `fact` |
+| `fold_held_page` | `ceg_fold_state` | | `facts` from `after` on, and the `fact` of each |
+| `list_settled_edition2_roster_proposals` | `ceg_roster_proposals` | | nothing: the empty list (section 5) |
+| `upsert_edition2_key_projection` | `federation_keys`, `federation_revocations` | all keys and revocations of the call, or none | the `fact`s it asks about, then one `change` with those that are new or differ |
+| `lookup_public_key` | `federation_keys` | | one `fact` |
+| `revocations_for_subject` | `federation_revocations` | | `facts` under the subject, and the `fact` of each |
+
+No statement is read or written by any of them. The callers read the statements, through the part "rows".
+
+### The spaces
+
+| space | key | value |
+|---|---|---|
+| `FOLD` | the row's id, 32 bytes | family, tier, replicated, plane, slot, what was read, and, if held: reason, detail, since when |
+| `KEYS` | SHA-256 of the key's id | what `federation_keys` has of an edition-2 key and the answer needs |
+| `REVOCATIONS` | the digest of the revoked key (32 bytes), then SHA-256 of the revocation's id. And a second fact under the hash of the id alone, with that digest as its value | what `federation_revocations` has, and its place among those of this subject |
+
+- A key holds only hashes. The detail of a hold and the reason of a revocation are text, so they are in the value.
+- `FOLD` is in order of the row's id by itself. That is the order `fold_held_page` needs.
+- What the last evaluation read is kept in the value. Only `fold_dependents` reads it, which nothing reaches. But it
+  cannot be made again later.
+- SQLite also gives each key and each revocation a place in an order of serving (`admitted_at`, `mutated_at`): the
+  clock, and always later than all before it. **Decided: it is kept**, since the clock time cannot be made again. None of the
+  functions that are written reads it. The last place given is a fact of its own in each of the two spaces, under a key of one zero byte,
+  and changes in the same commit. Who walks over one of these spaces has to pass over that key.
+
+## 2. What each read answers
+
+**`fold_held`, `fold_state`.** `None` for a row without a record. `fold_held` is also `None` for a concluded one.
+
+**`put_fold_record`** (all ran):
+
+- The same reason again keeps `since_us` and takes the new detail.
+- Another reason, or a hold after a conclusion, begins with the present time.
+- A conclusion takes reason, detail and time away. The record stays, and `fold_state` gives it.
+
+The doc of the trait says that the record of a concluded row is deleted. It is not, and `put_invocation` depends on
+that ("has this door judged the row before", `halt.rs:576`).
+
+**`fold_held_page`** (all ran): the held rows by row id, ascending. `after` is left out and need not be there.
+Concluded rows are left out and do not count towards the limit. A limit of 0 gives nothing. At most 1,000 come at once.
+The store walks over the concluded rows too. They are few: since v62 only genesis bundles and the accord's
+invocations and lifecycle rows get a record (read, and counted).
+
+**`upsert_edition2_key_projection`**:
+
+| case | SQLite's answer | |
+|---|---|---|
+| the same key with the same content | nothing is written | the answer is the same: ran. That nothing is written: read |
+| the same key with other content | replaced | ran |
+| the signer of a key's record is not held | `edition-2 projection: FOREIGN KEY constraint failed`, and nothing of the call is kept | ran |
+| that signer comes later in the same call | taken | ran |
+| the signer of a revocation is not held | `edition-2 revocation projection: FOREIGN KEY constraint failed`, nothing is kept | ran |
+| the revoked key is not held | taken | ran |
+| a revocation with an id that is held | ignored, whatever it says, also where its signer is not held | ran |
+| the subject's digest is not 64 lowercase hex digits | `... CHECK constraint failed ...` | ran |
+| the content hash is no hex | `original_content_hash hex: ...` | ran |
+| the key is held by an earlier form | `Conflict` | read. The new store never has such a key |
+
+I give the same errors, with the same words for the two about a missing signer. For the `CHECK` I give the words
+up to "failed"; SQLite adds its own text of the rule.
+
+The envelope and the signature of a key are not kept, and the answer has the short envelope with the record's row id
+(ran). For a revocation both are kept (ran).
+
+**`lookup_public_key`**: a record without evidence gives `None`, not a `null` (ran).
+
+**`revocations_for_subject`** (ran): the latest effect first. Of those with the same instant, the one that was
+written first comes first. So the value has a place, counted for each subject.
+
+**What looks odd, and what I give:**
+
+1. An instant after the year 9999 is written with a `+` and cannot be read again. SQLite then answers **the time of the
+   read** (ran), and sorts such a revocation last (ran). I give the same: I keep the same text and compare the text.
+2. SQLite ignores a second revocation with a held id also when it names another subject (ran). So does the new store: a second
+   fact, under the hash of the id alone, says to which subject the id belongs. Today no door can make that case.
+
+## 3. The key read model: which kind of fact, and why no open does it again
+
+It is worked out from held statements, so it is written **after** them. `put_statement` (`ingest.rs:1093`) does it for
+each `key:record` and `key:revocation` that is kept, by `project_key_revocations`.
+
+The rule says: write "worked out up to number N" beside it, and let an open do the rest from `feed(N)`.
+**Decided: not here. This is an exception to the plan's rule** for facts that can be worked out. Three reasons:
+
+1. **It would change answers.** `put_edition2_genesis` keeps key records and does not project them. Only a record that
+   comes through the statement door is projected. `tests/list_canonical_servers.rs` puts a seat's record through the
+   door again for that reason. The feed does not say by which door a statement came, so an open would project them all.
+2. **SQLite has the same gap.** The statement and the projection are two transactions there too. After a cut between
+   them the statement is held and the key is not in the table, in both backends.
+3. The work is above the backend: it reads statements, asks the Kernel for a key's ends, and is `async`. An open of
+   the backend would have to call up into Persist.
+
+What mends the gap, in both backends: the next kept row of that key, or the same record put again. The door answers
+"kept" for a held statement too, and then projects (`src/ask/admit.rs:907`).
+
+**What the gap costs until then:** `lookup_public_key` does not know the key. In `src/ask` one place asks it: a tree
+head with a witness whose key is missing is refused (`src/ask/chunks.rs:816`). `revocations_for` gives an empty list. No
+gate of edition 2 reads either (`projection.rs`, head).
+
+| the cut falls | what is there | what mends it |
+|---|---|---|
+| before the statement is safe | nothing | the sender offers it again |
+| after the statement, before the key's `change` | the statement, no key | as above |
+| after the key, before the revocations' `change` (a second call) | the key without the new revocation | as above |
+| inside a `change` | all of it or nothing | the store |
+
+## 4. The fold record: which kind of fact
+
+It cannot be worked out from statements by the backend: it says by which door a row came and since when it is held.
+Where it is written is decided by the callers, and the backend cannot change it. Each call is one `change`.
+
+| caller | its order | after a cut between the two | what mends it |
+|---|---|---|---|
+| a genesis bundle that is short (`genesis.rs:3465`) | the record, then the voices | a record without voices. `fold_held_page` lists it, as in SQLite | the bundle offered again |
+| a bundle that is complete now (`genesis.rs:3498`) | the voices, then the conclusion | a complete bundle that still counts as short | the bundle offered again |
+| an invocation (`halt.rs:577`, `662`) | the statement, then the record | "never judged" | the invocation offered again. It is judged as a fresh one, as in SQLite |
+| a lifecycle row (`halt.rs:1320` to `1390`) | the statement, then the record | no conclusion | the row offered again |
+
+SQLite has two transactions at each of these places, so the gaps are not new.
+
+**What is new: the record can be lost while the voices stay.** SQLite has one file and one order. The new store has two
+logs. `held_voices` (`genesis.rs:1367`) takes a bundle **without** a record as concluded, and a first bundle that is
+concluded is rooted by its own id. The code says that a bundle that never concluded must not be. So the absence of this fact
+says "trusted". It can go missing in these ways (read in `ceg-store/src/log/walk.rs`, not run):
+
+| how | what the store says |
+|---|---|
+| the value is damaged, the head is sound | `Error::Damaged` at the read. Good: the reading of the genesis fails |
+| the head of the record is damaged, and the index is made again | the open lists the damage, without a key. The read says "there is none" |
+| a segment of facts is gone, and the index is made again | the same |
+| a volume that does not keep syncs: the last facts are lost and the voices are not | nothing. Nobody can see it |
+
+**Decided, wider than this part:** the backend gets a state "records lost", which part S builds. An open that
+hears of a loss in the facts' log that names no key writes one lasting fact and is in that state. Then a read that finds no
+fact, where absence is dangerous, answers with an error that names the loss. A damaged value whose key is known stays "damaged" for that key
+alone. Each read below asks `absence.is_sure("<its name>")`. Whether it stops or goes on is one table in one file of part S, and no choice
+of this code. Until the owner answers, every read stops.
+
+| read | asks when | how often it is asked | what `Stop` costs | what `GoOn` risks |
+|---|---|---|---|---|
+| `fold_held` | nothing was found | 57,824 times in 236 tests, by far the most | nearly everything: the genesis in force cannot be read, for most bundles have no record | a short genesis bundle counts as concluded, and a first one is rooted by its own id |
+| `fold_state` | nothing was found | 42 times in 1 test | no invocation of the accord is taken in, no conclusion of a lifecycle row is read | a judged halt counts as new: it can latch again and begin its fuse anew |
+| `fold_held_page` | always | 23 times in 4 tests | the list of held rows, and what waits for a voice, cannot be shown | a held row is missing and the list looks whole |
+| `lookup_public_key` | nothing was found | 111 times in 37 tests | a key record of a new key cannot be projected if it was issued by another, and a tree head with an unknown witness gives an error in place of a refusal | little: a missing key refuses, and its record offered again brings it back |
+| `revocations_for_subject` | always | 4 times in 1 test | nobody can ask whether a key is revoked | a revoked key looks as if it were not |
+| `get_active_halt` | nothing was found | reached by 1 test | the state of the accord cannot be read, unless it is halted | a halted node goes on as if there were no halt |
+| `removal_acks_among` | one of them was not found | reached by 4 tests | the device stays silent, with an error | the device stays silent though its person has answered. The person can answer again |
+
+What writes does not ask: a fold record, a key, a halt and an answer can be written in that state. That is how the knowledge comes back,
+one fact at a time.
+
+**The fourth has no cure.** A real node's store is opened synced. On a volume that does not keep syncs the loss cannot be seen, and
+`ceg::memory:` is for tests.
+
+**The lock.** `drop_held_row` asks the record and then erases, in one SQLite transaction. So `put_fold_record` must not
+write between the two, or a row that was just concluded is erased. It also reads the old record for `since_us`. So it takes the
+lock of `held.rs` around both. `drop_held_row` itself stays "not yet" (decided),
+so nobody erases on the word of this record today. The key projection looks and then writes too, and takes the same lock.
+
+**Speed.** `fold_held` is by far the most asked function here: 57,824 calls in 236 tests (counted). The answer is nearly always
+`None`, and that is one look into the index and no read of the log.
+
+## 5. Roster proposals
+
+Only `list_settled_edition2_roster_proposals` is reached. It answered with an empty list each time (31 calls in 23 tests, counted).
+
+It cannot answer otherwise today. A receipt is written by `note_edition2_roster_proposal`, which nobody calls, and by
+`store_edition2_occurrence`, which only `put_identity_occurrence_edition2` calls, which nobody calls. On the new store both writers say "not yet". A
+genesis has a list for them that is always empty (`ROWS.md`, section 6).
+
+**Decided: it answers the empty list and reads nothing.** A read of a space that nobody can write could not be
+tested. Who writes one of the two writers writes this read with it. **For step 4:** a store from before v62 can
+have such receipts, and `current_roster_heads` (`occurrence.rs:1113`) reads them. So the mover must either carry them,
+and this read is then written with it, or say that it does not.
+
+## 5b. The group "rest"
+
+Six functions are reached. No statement is read or written by any of them.
+
+| function | SQLite | the new store |
+|---|---|---|
+| `set_active_halt` | one line for each accord. The same halt again keeps `set_at` and takes the new latch, also none. A latch that is no JSON is refused (all ran) | a fact in `HALTS`, key SHA-256 of the accord's id. The look and the write under the lock |
+| `get_active_halt` | the line | the fact |
+| `clear_active_halt` | deletes the line only if it is of that halt (ran) | the same, under the lock |
+| `removal_ack_put` | one line for each request. The first answer stays (ran for the new store; for SQLite only that a second answer changes no list) | a fact in `REMOVAL_ACKS`, key the request's row id, value the time |
+| `removal_acks_among` | those of the list that have a line (ran) | the facts |
+| `list_attestations` | a page of `federation_attestations`. Limits below 1 and above 10,000 are refused (ran) | **the empty page.** Nobody writes an attestation: each function that would is "not yet". The limits are refused with the same words |
+
+- **Kind of fact:** a halt and an answer cannot be worked out from statements. Each is one `change`. The callers decide when
+  they are written.
+- **A cut can lose a halt for good, in both backends** (read, not run). `put_invocation` writes three times: the statement, the
+  fold record "judged" (`halt.rs:662`), and then the latch (`halt.rs:684`). After a cut between the second and the third the halt is held and
+  judged and not latched. Offered again it is neither new nor unjudged, so it does not latch (`halt.rs:673`). And
+  `halt_in_force_with` answers "no halt" where there is no latch: it does not look for one that is missing. A process that is killed there
+  does the same. The new store gives the same answer, as the rule says; whoever mends it changes `put_invocation`.
+- SQLite counts a read of attestations in its statistics of reads. The empty page counts nothing.
+- `list_attestations`: for step 4 the mover has to write this read, if it carries attestations over.
+
+## 6. What was counted
+
+On the mirror, with the features `sqlite test-anchor ceg ceg-under-test`: the tests of `asks.tsv` that ask for a
+function of `fold`, or for more than one of `keys`. 275 tests ran, and
+257 passed. The 18 that failed are all on the list of those that fail on the mirror for reasons of their own (`STEP2.md`,
+"The count").
+
+| function | calls | tests | what came |
+|---|---|---|---|
+| `fold_held` | 57,824 | 236 | held 403 times, else `None` |
+| `upsert_edition2_key_projection` | 4,077 | 125 | always one key; 341 times one revocation with it, else none. No error |
+| `lookup_public_key` | 111 | 37 | a key 94 times |
+| `put_fold_record` | 48 | 18 | 38 for genesis bundles (30 held, 8 concluded), 8 for lifecycle rows, 2 for halts |
+| `fold_state` | 42 | 1 | a record 32 times |
+| `list_settled_edition2_roster_proposals` | 31 | 23 | always empty |
+| `fold_held_page` | 23 | 4 | at most one row |
+| `revocations_for_subject` | 4 | 1 | **always empty** |
+
+- So no test that takes an address sees a revocation come back. `tests/ask_scoring.rs` does, but it is built only with Postgres.
+  Until then the probe is the only check of that answer.
+- A call with a revocation always carries the key a second time, unchanged (`projection.rs`, `project_key_revocations`), and an
+  offer of a held record projects again. So I compare before I write, as SQLite does. Without that each would cost a sync. I did not
+  count how many of the 4,077 calls changed something.
+
+## 7. What I need from others
+
+| from | what | state |
+|---|---|---|
+| part S | three spaces: `FOLD`, `KEYS`, `REVOCATIONS` | there: 26, 27, 28 |
+| part S | two spaces: `HALTS`, `REMOVAL_ACKS` | 35 and 36, told |
+| part S | the helper for "records lost" | there: `CegBackend::absence`. The table of `Stop` and `GoOn` is to come |
+| part "rows" | the lock of `held.rs` | there: `CegBackend::statements`, then `lock()` |
+| part "rows" | a key in the rule | none needed |
+| part "erase" | `drop_erased_row` deletes the fact `FOLD`/row id in its `change`; it does. `purge_drop_tombstoned_row` does not, as SQLite does not. None of the three touches `KEYS` or `REVOCATIONS` | told |
+
+**One thing about erasing.** The value in `REVOCATIONS` has the whole statement of the revocation in it, as the column in
+SQLite has. If such a statement were dropped, SQLite would keep that copy, and so would I. Persist's rule is that a
+purge never reaches a key (`src/federation/steward_purge.rs`, head, "Reach"). I did not find the place in
+`src/ask/steward.rs` that checks it for a single row, and I did not try it. The part "erase" should look.
+
+## 8. Decided by the lead (2026-12-28)
+
+1. No "worked out up to N" for the key read model (section 3).
+2. The state "records lost" (section 4).
+3. The empty list for roster proposals (section 5).
+4. The place in the order of serving is kept (section 1).
+
+## 9. Could a lost fact be made again?
+
+The lead's question, for a repair after step 2. All of this is read, and nothing was tried. "Made again" means: from the held statements
+with Persist's rule. No function does it today for a fold record; for the keys the door's own function does.
+
+| fact | made from | can be made again | what is lost |
+|---|---|---|---|
+| fold record of a **genesis bundle** (`genesis.rs:1589`) | the held voices of the bundle, the bundles before it, the rows it names, and this node's anchor, which is its setting and no statement | **partly.** The verdict "short" or "valid" can be asked again with the same anchor. Tier, door, plane and slot are the same for every bundle | since when it is held. Also that it **was** concluded once: "a count once met is final", and I cannot say that the same question always gives the same answer later |
+| ... of a **halt that was judged** (`halt.rs:662`) | that this door has judged the row | **no** | everything it says. Without it the invocation, put again, counts as a fresh receipt. It can latch a halt again and begin its fuse anew |
+| ... of an **invocation held as a replay** (`halt.rs:701`) | all held invocations of the accord | **yes.** `replay_fold` runs over all of them at each arrival | since when |
+| ... of a **lifecycle row that is short** | its held voices and the roster | **yes** | since when |
+| ... of a **lifecycle row that counted** (`halt.rs:1379`) | its voices, the roster, and for a confirmation whether the halt it names was in force **then** | **partly.** A resumption: yes. A confirmation that did not apply has no record, and afterwards one cannot tell the two apart | whether a confirmation applied |
+| a **key** in `KEYS` | the held `key:record` rows of the key | **yes**, by `project_recorded_key` | the places in the order of serving, and through which door the record came: a key that came in a bundle only has no fact today and would get one |
+| a **revocation** in `REVOCATIONS` | the key's lane and the Kernel's `key_ends` | **partly.** The Kernel is asked about today's rows. SQLite never takes a revocation away again, so one that was honoured once and is not now would be missing | the places, the order among those with one instant, and which voice and receipts its copy of the statement had |
+
+**A second copy is worth most for the fold records**, above all "this halt was judged", which nothing else knows. They are few and small:
+48 were written in 275 tests. For the keys and revocations a repair is enough.
+
+## 10. Tests
+
+`tests/ceg_keys.rs` asks SQLite and the new store the same questions with the same expected answers: everything above that is marked
+"ran". Beside it, for the new store alone:
+
+- the same answers after a close and an open, and a tie that goes on behind the older ones;
+- what is there already is not written again (the files of the facts' log stay the same);
+- each place in the order of serving is later than all before it, also when the clock goes back (with `ceg-under-test`);
+- a fact with a damaged value is said to be damaged by each of the five reads, and the next write mends it.
+
+**20 breaks of the code, each caught.** Without a break the same copy passes.
+
+| break | caught by |
+|---|---|
+| `since_us` renewed for the same reason | the answers |
+| a concluded row in a page; `after` kept in; a page longer than its limit | the answers |
+| a fold record, or a key, written again though nothing changed | "not written again" |
+| a damaged fact read as none; a write that stops at one | "damaged" |
+| a key's signer, or a revocation's, not asked for; a signer that comes later in the call refused | the answers |
+| a held revocation replaced; revocations not given; those of the next subject given too | the answers |
+| ties without their place; not sorted | the answers |
+| an unreadable instant as 1970; an uppercase digest taken; `null` as evidence | the answers |
+| the keys of a refused call kept | the answers |
+
+The second round, 20 more, each caught: each of the seven reads without its question about lost records; the places in the order of
+serving by the clock alone, never remembered, or in place of the first one; a held id taken under another subject, from the store and within one
+call, and its second fact not written; for the halt the time not kept, kept for another halt, another halt cleared, a latch that is no
+JSON; the limit of the page; an answer to a removal request written over, or not given.
+
+**Not tested:** the lock, for its other side, `drop_held_row`, is not written; a power cut on this backend; `GoOn` for lost records,
+for it does not exist yet; a real loss, which part S tests. On SQLite itself nothing was broken: its version of the questions was only seen to
+pass.

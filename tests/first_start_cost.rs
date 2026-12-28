@@ -79,14 +79,22 @@ async fn proofs_run_again_once_after_the_rules_moved() {
         "{rows} statements stored in {:.1} s",
         t.elapsed().as_secs_f64()
     );
-    drop(node);
-
     // The kept proofs are of other rules, as after a release that moved them.
-    let sql = rusqlite::Connection::open(&file).expect("open");
-    let had = sql
-        .execute("UPDATE local_voice_proofs SET rules = 'verify-0.0.0/1'", [])
-        .expect("update");
-    drop(sql);
+    #[cfg(feature = "ceg-under-test")]
+    let on_ceg = match node.backend() {
+        ciris_persist::BackendDispatch::Ceg(b) => {
+            Some(b.for_tests().proofs_are_of("verify-0.0.0/1").await.unwrap())
+        }
+        _ => None,
+    };
+    #[cfg(not(feature = "ceg-under-test"))]
+    let on_ceg = None;
+    drop(node);
+    let had = on_ceg.unwrap_or_else(|| {
+        let sql = rusqlite::Connection::open(&file).expect("open");
+        sql.execute("UPDATE local_voice_proofs SET rules = 'verify-0.0.0/1'", [])
+            .expect("update")
+    });
     println!("{had} kept proofs were of other rules");
 
     std::fs::write(

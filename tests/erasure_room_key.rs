@@ -673,6 +673,10 @@ async fn body(dsn: &str, dsn_b: &str, which: Rows) {
             if let Some(b) = node.sqlite_backend() {
                 return has(b.as_ref(), &[sha]).await.unwrap()[0];
             }
+            #[cfg(feature = "ceg")]
+            if let ciris_persist::BackendDispatch::Ceg(b) = node.backend() {
+                return has(b.as_ref(), &[sha]).await.unwrap()[0];
+            }
             #[cfg(feature = "postgres")]
             if let Some(b) = node.postgres_backend() {
                 return has(b.as_ref(), &[sha]).await.unwrap()[0];

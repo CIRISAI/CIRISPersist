@@ -49,7 +49,7 @@ async fn seed_row(engine: &Engine, kind: &str, b64: Option<String>) {
                 .unwrap();
         }
         #[cfg(feature = "ceg")]
-        BackendDispatch::Ceg(_) => panic!("this reads and writes SQLite's own table"),
+        BackendDispatch::Ceg(b) => b.seed_content_master(kind, b64, descriptor).await,
     }
 }
 
@@ -92,7 +92,7 @@ async fn row_kind_if_present(engine: &Engine) -> Option<String> {
                 .unwrap()
         }
         #[cfg(feature = "ceg")]
-        BackendDispatch::Ceg(_) => panic!("this reads and writes SQLite's own table"),
+        BackendDispatch::Ceg(b) => b.content_master_kind_if_there().await,
     }
 }
 
@@ -358,6 +358,34 @@ mod i1858 {
         .await
         .expect("file-backed sqlite engine");
 
+        // On the CEG store the Engine's own is a folder, and every file in it is refused, one that is there and one
+        // that is not.
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = engine.backend() {
+            let folder = dir.path().join("engine.db.ceg");
+            for (file, in_it) in [
+                ("index", true),
+                ("new.db", true),
+                ("../engine.db.ceg/a/new.db", true),
+                ("", true),
+                ("../kv.db", false),
+                ("../engine.db.ceg.kv", false),
+            ] {
+                assert_eq!(b.has_in_its_folder(&folder.join(file)), in_it, "{file}");
+            }
+            let err = engine
+                .open_encrypted_kv(folder.join("new.db"), root(7))
+                .await
+                .err()
+                .expect("I1858: it is in the Engine's own store");
+            assert!(
+                err.to_string()
+                    .contains("encrypted_kv_shares_the_engine_database"),
+                "I1858: {err}"
+            );
+            return its_own_file_opens(&engine, dir.path()).await;
+        }
+
         // The Engine's own file is refused, before anything opens.
         let Err(err) = engine.open_encrypted_kv(&engine_db, root(7)).await else {
             panic!("I1858: the Engine's own database is refused");
@@ -370,9 +398,12 @@ mod i1858 {
         // ... including a spelling that resolves to it.
         let same = dir.path().join(".").join("engine.db");
         assert!(engine.open_encrypted_kv(&same, root(7)).await.is_err());
+        its_own_file_opens(&engine, dir.path()).await;
+    }
 
-        // Its own file opens under the caller's root and round-trips.
-        let kv_db = dir.path().join("kv.db");
+    /// Its own file opens under the caller's root and round-trips.
+    async fn its_own_file_opens(engine: &Engine, dir: &std::path::Path) {
+        let kv_db = dir.join("kv.db");
         let kv = engine
             .open_encrypted_kv(&kv_db, root(7))
             .await
