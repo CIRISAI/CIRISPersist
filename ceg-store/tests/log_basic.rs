@@ -438,3 +438,30 @@ fn a_disk_the_piece_filled() {
         }
     }
 }
+
+/// What did not fit is gone from the files at once: the log goes on behind its last commit, and neither the
+/// rest of a record nor the beginning of a new segment is left to be read later.
+#[test]
+fn nothing_is_left_of_what_did_not_fit() {
+    use ceg_store::sim::SimFiles;
+    let hash = [5; 32];
+    let mut tried_twice = 0;
+    for (fill, free) in (0..300).step_by(8).flat_map(|fill| (0..500).step_by(40).map(move |free| (2300 + fill, free))) {
+        let files = SimFiles::new();
+        let ((mut log, mut m), _) = open(&files, SETTINGS, Model::default()).unwrap();
+        m.add(&log.change(&[Change { space: 1, key: b"k", value: Some(&vec![1; fill]) }], &|_, _| Ok(None)).unwrap());
+        m.add(&log.put_piece(&hash, 5000, &mut &[2; 5000][..], &|s, k| m.fact(s, k)).unwrap());
+        files.set_free(Some(free as u64));
+        let c = log.remove_piece(&hash, &|s, k| m.fact(s, k)).unwrap();
+        // two facts are told of if there was room, and one if not
+        tried_twice += usize::from(c.facts.len() == 1);
+        m.add(&c);
+        files.set_free(None);
+        let end = m.covers.1;
+        let now = files.now();
+        assert_eq!(now[&format!("own-{:08}", end.segment)].len(), end.offset as usize, "{fill} {free}");
+        assert!(now.get(&format!("own-{:08}", end.segment + 1)).is_none_or(Vec::is_empty), "{fill} {free}");
+        same(&made_again(&log).unwrap(), &m);
+    }
+    assert!(tried_twice > 100, "{tried_twice}");
+}
