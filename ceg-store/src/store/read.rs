@@ -17,6 +17,12 @@ pub enum Text {
     /// Its row was erased.
     Erased,
     /// The record does not match its checksum. To the caller the statement is missing: put it again.
+    ///
+    /// What the statement said cannot be read any more, so here an index that was kept and one that was made again
+    /// differ. The kept one still lists the statement under its keys, among those who name a row or wait for
+    /// one, and in its room; the other has it only in the feed and among the voices of its row, if the head of
+    /// the record is sound. Put again, the statement is in every list of both under its new number, and the
+    /// kept index has the damaged copy there too. So take a statement once by its id, the highest number.
     Damaged,
 }
 

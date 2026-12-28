@@ -102,6 +102,7 @@ pub mod mistakes;
 mod pieces;
 mod read;
 
+pub use change::Kept;
 pub use pieces::PieceWriter;
 pub use read::{Text, Voice};
 
