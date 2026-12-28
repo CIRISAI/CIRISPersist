@@ -12,7 +12,10 @@ use store_common::*;
 fn cuts(mistake: Option<Mistake>) -> Report {
     let settings = Settings { mistake, ..settings() };
     let work = Work { settings, may_fail: mistake.is_some(), ..Work::new(1, 16) };
-    let r = power_cuts(&work, Plan::disks(env("CUTS", 4000))).unwrap();
+    // a store without checksums gives wrong bytes on 2 or 3 disks of 10,000 only (4 of 15,075 with these): with
+    // 4,000 none of them was among the disks drawn once the log's operations had moved (B7)
+    let disks = if mistake == Some(Mistake::NoChecksum) { 12_000 } else { 4000 };
+    let r = power_cuts(&work, Plan::disks(env("CUTS", disks))).unwrap();
     println!("{mistake:?}: {r}");
     r
 }

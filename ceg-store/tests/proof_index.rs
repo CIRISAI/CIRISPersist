@@ -64,13 +64,16 @@ impl Subject for WithoutIndex {
     }
     fn look(&self, (_, without, files, same, gone): Self::Store, _: &SimFiles, names: &[Vec<u8>]) -> Result<Seen> {
         self.1.fetch_add(1, Ordering::Relaxed);
+        let before = files.disk();
         let mut seen = match self.0.look(without, &files, names) {
             // the damage was where only a change reads. The row it was putting may be in the log
             Err(Error::Damaged { file, .. }) if !gone && file == "index" => {
                 self.2.fetch_add(1, Ordering::Relaxed);
-                let mut seen = self.0.look(self.0.open(&files)?, &files, names)?;
-                seen.found.remove(&voice_name(&id(u64::MAX)));
-                seen
+                // the next open is right, with what was changed until then
+                drop(self.0.open(&files)?);
+                // and from the beginning, with the index that this makes
+                let files = without_index(before);
+                self.0.look(self.0.open(&files)?, &files, names)?
             }
             seen => seen?,
         };

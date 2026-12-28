@@ -52,6 +52,12 @@ pub struct Seen {
     pub takes_a_new_row: bool,
 }
 
+/// What a [`Subject`] says with `Error::Invalid(..)` when an open tells of damage where there is none. It has a count
+/// of its own: the store opens.
+pub const FALSE_DAMAGE: &str = "an open that tells of damage where there is none";
+/// The same for a store that was opened, took a change, and does not open any more. It counts as not opening.
+pub const NOT_AGAIN: &str = "a store that does not open after a change";
+
 /// A store to try, and the work it does.
 pub trait Subject: Sync {
     /// The open store.
@@ -153,8 +159,12 @@ pub struct Report {
     pub second_cuts: u64,
     /// Operations in the work, or in the parts of it that were cut.
     pub operations: u64,
-    /// Opening or reading gave an error or a panic.
+    /// Opening gave an error or a panic, the first time or after a change ([`NOT_AGAIN`]).
     pub does_not_open: u64,
+    /// The store was open, and reading or changing it gave an error or a panic.
+    pub a_call_fails: u64,
+    /// The store opens and tells of damage, and there is none ([`FALSE_DAMAGE`]).
+    pub false_damage: u64,
     /// Of these, a panic. The work itself panicking counts too.
     pub panics: u64,
     /// A value that was never put under its name, a name that was never put, or one erased that nobody erased.
@@ -197,6 +207,8 @@ impl Report {
         for w in wrong {
             let n = match w {
                 Wrong::DoesNotOpen(_) => &mut self.does_not_open,
+                Wrong::CallFails(_) => &mut self.a_call_fails,
+                Wrong::FalseDamage => &mut self.false_damage,
                 Wrong::Panic => &mut self.panics,
                 Wrong::Bytes => &mut self.wrong_bytes,
                 Wrong::Missing => &mut self.missing_before_a_later_one,
@@ -221,6 +233,8 @@ impl Report {
         self.most_lost = self.most_lost.max(o.most_lost);
         for (n, more) in [
             (&mut self.does_not_open, o.does_not_open),
+            (&mut self.a_call_fails, o.a_call_fails),
+            (&mut self.false_damage, o.false_damage),
             (&mut self.panics, o.panics),
             (&mut self.wrong_bytes, o.wrong_bytes),
             (&mut self.missing_before_a_later_one, o.missing_before_a_later_one),
@@ -242,7 +256,7 @@ impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} disks ({} different, {} of a second cut) from {} operations | does not open {} (a panic {}) | wrong bytes {} | \
+            "{} disks ({} different, {} of a second cut) from {} operations | does not open {} | a call fails {} (a panic {}) | false damage {} | wrong bytes {} | \
              missing before a later one {} | half a commit {} | index wrong {} | takes no new row {} | \
              confirmed lost {} (most at once {}) | erased readable {} | erased text in a file {}",
             self.disks,
@@ -250,7 +264,9 @@ impl fmt::Display for Report {
             self.second_cuts,
             self.operations,
             self.does_not_open,
+            self.a_call_fails,
             self.panics,
+            self.false_damage,
             self.wrong_bytes,
             self.missing_before_a_later_one,
             self.half_a_commit,
@@ -267,6 +283,8 @@ impl fmt::Display for Report {
 
 enum Wrong {
     DoesNotOpen(String),
+    CallFails(String),
+    FalseDamage,
     Panic,
     Bytes,
     Missing,
@@ -282,6 +300,8 @@ impl fmt::Display for Wrong {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Wrong::DoesNotOpen(why) => return write!(f, "does not open ({why})"),
+            Wrong::CallFails(why) => return write!(f, "a call fails ({why})"),
+            Wrong::FalseDamage => "damage is told and there is none",
             Wrong::Panic => "a panic",
             Wrong::Bytes => "wrong bytes",
             Wrong::Missing => "something is missing before a later one",
@@ -487,12 +507,18 @@ impl<S: Subject> Try<'_, S> {
     ) -> Option<usize> {
         report.disks += 1;
         report.hashes.insert(hash(&files.start));
-        let seen = catch_unwind(AssertUnwindSafe(|| {
-            let store = self.subject.open(files)?;
-            self.subject.look(store, files, &self.judge.names)
-        }));
-        let (mut wrong, lost, at) = match seen {
-            Ok(Ok(seen)) => self.judge.judge(commits, &seen, &files.disk()),
+        let opened = catch_unwind(AssertUnwindSafe(|| self.subject.open(files)));
+        let (mut wrong, lost, at) = match opened {
+            Ok(Ok(store)) => {
+                match catch_unwind(AssertUnwindSafe(|| self.subject.look(store, files, &self.judge.names))) {
+                    Ok(Ok(seen)) => self.judge.judge(commits, &seen, &files.disk()),
+                    Ok(Err(Error::Invalid(NOT_AGAIN))) => (vec![Wrong::DoesNotOpen(NOT_AGAIN.into())], 0, None),
+                    Ok(Err(Error::Invalid(FALSE_DAMAGE))) => (vec![Wrong::FalseDamage], 0, None),
+                    Ok(Err(e)) => (vec![Wrong::CallFails(e.to_string())], 0, None),
+                    Err(_) => (vec![Wrong::CallFails("a panic".into()), Wrong::Panic], 0, None),
+                }
+            }
+            Ok(Err(Error::Invalid(FALSE_DAMAGE))) => (vec![Wrong::FalseDamage], 0, None),
             Ok(Err(e)) => (vec![Wrong::DoesNotOpen(e.to_string())], 0, None),
             Err(_) => (vec![Wrong::DoesNotOpen("a panic".into()), Wrong::Panic], 0, None),
         };
