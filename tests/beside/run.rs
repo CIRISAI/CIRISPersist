@@ -5,7 +5,7 @@ use super::planted::Plant;
 use super::reads::{Ans, Read};
 use super::rng::Rng;
 use super::seen::{Seen, Touch};
-use super::world::{Op, Step, World, T0};
+use super::world::{begins_with_genesis, Op, Step, World, T0};
 use ciris_persist::federation::edition2::names::RowId;
 use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,9 +28,8 @@ pub struct Setup {
 }
 
 impl Setup {
-    /// One world in four begins with the test's genesis in the store.
     pub fn genesis(&self) -> bool {
-        self.seed % 4 == 0
+        begins_with_genesis(self.seed)
     }
 }
 

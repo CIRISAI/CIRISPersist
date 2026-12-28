@@ -138,7 +138,7 @@ impl Seen {
     pub fn note(&mut self, s: &Step, t: Option<&Touch>) {
         match &s.op {
             Op::Mark => self.marks.push(s.n),
-            Op::Takedown(n) => self.notices.add(*n),
+            Op::Takedown(n) | Op::Purge(n, _) => self.notices.add(*n),
             _ => {}
         }
         let Some(t) = t else { return };

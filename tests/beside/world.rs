@@ -24,7 +24,13 @@ use ciris_persist::ask::produce::{
 };
 use ciris_persist::ask::produce::{claim_withdraw, consent_grant, counted_withdraw, ClaimScope};
 use ciris_persist::ask::produce::{consent_row, ConsentStatement, ReplicationGrant};
+use ciris_persist::ask::produce::{steward_purge_notice, PurgePlacement, StewardPurgeNotice};
+use ciris_persist::ask::steward::row_record;
 use ciris_persist::federation::edition2::emit::{draft_row, Draft};
+use ciris_persist::federation::edition2::fixture_genesis::{
+    ceremony_v2, identity_ref_of, kid_of, test_key, CeremonySpec, TestCeremonyV2, FAMILY_KEY_ID,
+    HOLDER_SEEDS,
+};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::receipts::with_receipts;
 use ciris_persist::federation::erasable::{digest_of, with_disclosures};
@@ -77,6 +83,8 @@ pub enum Op {
     TakedownSweep,
     /// `Engine::purge_finalize` for a notice.
     Finalize(RowId),
+    /// `Engine::steward_purge_execute` for a notice, over these records.
+    Purge(RowId, Vec<String>),
     /// Keep the generation and the place in the feed, for later reads.
     Mark,
     /// Close the store and open it again (a store in memory stays, and gets a
@@ -124,6 +132,7 @@ impl Step {
             Op::Kill => json!("kill"),
             Op::Takedown(r) => json!({ "takedown": r.hex() }),
             Op::Finalize(r) => json!({ "finalize": r.hex() }),
+            Op::Purge(r, sel) => json!({ "purge": r.hex(), "selection": sel }),
         };
         json!({ "n": self.n, "now_ms": self.now_ms, "what": self.what, "op": op })
     }
@@ -146,6 +155,13 @@ impl Step {
             Op::Takedown(r)
         } else if let Some(r) = row("finalize") {
             Op::Finalize(r)
+        } else if let Some(r) = row("purge") {
+            let sel = o["selection"].as_array()?.iter();
+            Op::Purge(
+                r,
+                sel.map(|x| x.as_str().map(str::to_owned))
+                    .collect::<Option<_>>()?,
+            )
         } else {
             match o.as_str()? {
                 "withdrawal_sweep" => Op::WithdrawalSweep,
@@ -258,6 +274,22 @@ pub struct World {
     /// Statements offered so far, to offer again.
     given: Vec<Vec<u8>>,
     notices: Vec<RowId>,
+    /// Steward purges: the notice and the records it names.
+    purges: Vec<(RowId, Vec<String>)>,
+    /// The bundle in force, in a world that begins with one.
+    bundle: Option<[u8; 32]>,
+}
+
+/// One world in four begins with the test's genesis in both stores.
+pub fn begins_with_genesis(seed: u64) -> bool {
+    seed % 4 == 0
+}
+
+/// The test's genesis: Persist's own fixture, with made keys, at an instant of
+/// the world (the fixture's standard one reads the wall clock).
+pub fn genesis() -> TestCeremonyV2 {
+    let t0 = u64::try_from(T0).expect("after 1970");
+    ceremony_v2(&CeremonySpec::at(t0 - 10 * 86_400_000))
 }
 
 fn t(s: &str) -> Value {
@@ -317,6 +349,8 @@ impl World {
             later: Vec::new(),
             given: Vec::new(),
             notices: Vec::new(),
+            purges: Vec::new(),
+            bundle: begins_with_genesis(seed).then(|| genesis().object_id),
         }
     }
 
@@ -367,7 +401,11 @@ impl World {
                 return ("the withdrawal sweep".into(), Op::WithdrawalSweep)
             }
             101..=103 => return ("the takedown sweep".into(), Op::TakedownSweep),
-            104..=116 if !self.notices.is_empty() => {
+            104..=106 if !self.purges.is_empty() => {
+                let (id, sel) = self.rng.of(&self.purges).clone();
+                return ("carry out a steward purge".into(), Op::Purge(id, sel));
+            }
+            107..=116 if !self.notices.is_empty() => {
                 let id = *self.rng.of(&self.notices);
                 return if self.rng.chance(50) {
                     ("carry out a takedown".into(), Op::Takedown(id))
@@ -750,6 +788,7 @@ impl World {
             75..=79 => self.make_grant(),
             80..=83 => self.make_consent(),
             84..=86 => self.make_duty(),
+            87..=89 if self.bundle.is_some() && self.rng.chance(50) => self.make_purge(),
             87..=89 => self.make_takedown(),
             90..=92 => self.make_flag(),
             93 | 94 => self.make_window(),
@@ -1367,7 +1406,13 @@ impl World {
     }
 
     fn make_withdrawal(&mut self) {
-        let Some(i) = self.a_row(&[Kind::Content, Kind::File, Kind::Claim, Kind::Counted]) else {
+        // A file is erased whole, so files are withdrawn more often.
+        let kinds: &[Kind] = if self.rng.chance(35) {
+            &[Kind::File]
+        } else {
+            &[Kind::Content, Kind::File, Kind::Claim, Kind::Counted]
+        };
+        let Some(i) = self.a_row(kinds) else {
             return;
         };
         let by = self.rows[i].author;
@@ -1581,6 +1626,58 @@ impl World {
         let id = RowId::of_statement(&st).expect("row id");
         self.notices.push(id);
         self.push(format!("a takedown notice ({basis})"), &st);
+    }
+
+    /// The holders of the genesis take some rows down everywhere.
+    fn make_purge(&mut self) {
+        let Some(bundle) = self.bundle else { return };
+        let mut sel = Vec::new();
+        for _ in 0..1 + self.rng.below(3) {
+            if let Some(i) = self.a_row(&[Kind::Content, Kind::File, Kind::Claim]) {
+                let r = row_record(&self.rows[i].id);
+                if !sel.contains(&r) {
+                    sel.push(r);
+                }
+            }
+        }
+        if sel.is_empty() {
+            return;
+        }
+        let at = self.now();
+        let pen = |seed| Pen {
+            kid: kid_of(seed),
+            iss: identity_ref_of(seed),
+        };
+        let holder =
+            |d: &Draft, seed| d.assemble(test_key(seed).sign(&d.sig_structure).expect("sign"));
+        let d = steward_purge_notice(
+            &pen(HOLDER_SEEDS[0]),
+            &StewardPurgeNotice {
+                lineage: FAMILY_KEY_ID,
+                bundle: &bundle,
+                selection: &sel,
+                selection_counts: None,
+                content_holders: &[],
+                jurisdiction: "US",
+                good_faith_statement: "made by a test",
+                claim_text: "made by a test",
+                expires_at_ms: None,
+                placement: PurgePlacement::Commons,
+                asserted_at_ms: at,
+            },
+        )
+        .expect("a purge notice");
+        let st = holder(&d, HOLDER_SEEDS[0]);
+        let id = RowId::of_statement(&st).expect("row id");
+        self.push("a steward purge notice", &st);
+        // Two of three count; one alone does not.
+        if self.rng.chance(85) {
+            let d = further_voice(&st, &pen(HOLDER_SEEDS[1])).expect("voice");
+            let st = holder(&d, HOLDER_SEEDS[1]);
+            self.push("a second holder's voice on a purge", &st);
+        }
+        self.purges.push((id, sel));
+        self.notices.push(id);
     }
 
     fn make_flag(&mut self) {

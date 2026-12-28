@@ -8,13 +8,15 @@
 
 use super::planted::{Plant, Planted};
 use super::reads::{ask, Ans, Read};
-use super::world::{Door, Op, Step, NODE_SEED};
+use super::world::{genesis as genesis_of_the_world, Door, Op, Step, NODE_SEED};
 use ciris_keyring::{Ed25519SoftwareSigner, MlDsa65SoftwareSigner};
 use ciris_persist::ask::admit::admit;
 use ciris_persist::ask::concluded::SeatsConcluded;
 use ciris_persist::ask::rows::{decode_statement, forget_kept_for_tests};
+use ciris_persist::ask::takedown::origin::LOCAL;
 use ciris_persist::engine::BackendDispatch;
-use ciris_persist::federation::edition2::fixture_genesis::install_v2_engine;
+use ciris_persist::federation::edition2::fixture_genesis::install_ceremony_v2;
+use ciris_persist::federation::edition2::genesis::set_test_reader_anchor;
 use ciris_persist::federation::edition2::ingest::{put_statement, INGEST_TIER};
 use ciris_persist::federation::edition2::store::{Generation, StatementCursor};
 use ciris_persist::federation::FederationDirectory;
@@ -152,9 +154,13 @@ impl Side {
         };
         s.connect(None).await;
         if genesis {
-            install_v2_engine(s.engine())
+            // Held already after a kill: then this only names the root again,
+            // which the process keeps in memory.
+            let c = genesis_of_the_world();
+            install_ceremony_v2(s.dir(), &c)
                 .await
                 .unwrap_or_else(|e| panic!("the test's genesis is not taken: {e}"));
+            set_test_reader_anchor(c.object_id);
         }
         s
     }
@@ -243,6 +249,10 @@ impl Side {
             Op::Takedown(n) => {
                 Ans::Text(format!("{:?}", self.engine().takedown_tombstone(n).await))
             }
+            Op::Purge(n, sel) => Ans::Text(format!(
+                "{:?}",
+                self.engine().steward_purge_execute(n, sel, LOCAL).await
+            )),
             Op::TakedownSweep => Ans::Text(format!("{:?}", self.engine().takedown_sweep().await)),
             Op::Finalize(n) => Ans::Text(format!(
                 "{:?}",

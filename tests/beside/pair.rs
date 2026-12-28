@@ -65,6 +65,8 @@ impl Proc {
         let mut child = Command::new(std::env::current_exe().expect("this test"))
             .args(["--exact", SIDE_TEST, "--ignored", "--nocapture"])
             .env(LINE, at)
+            // Persist's switch for its made genesis (feature `test-anchor`).
+            .env("CIRIS_TESTING_MODE", "true")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .spawn()
@@ -167,6 +169,7 @@ pub struct Pair {
     a: Half,
     b: Half,
     now_ms: i64,
+    genesis: bool,
 }
 
 impl Pair {
@@ -175,6 +178,7 @@ impl Pair {
             a: Half::new(&s.a, None),
             b: Half::new(&s.b, s.plant.as_ref().map(super::planted::Plant::name)),
             now_ms,
+            genesis: s.genesis(),
         };
         for h in [&mut p.a, &mut p.b] {
             h.open(now_ms, s.genesis(), &Json::Null);
@@ -217,7 +221,7 @@ impl Pair {
                 };
                 h.proc.kill();
                 h.proc = Proc::start();
-                h.open(s.now_ms, false, &marks);
+                h.open(s.now_ms, self.genesis, &marks);
             }
         }
         let m = json!({ "step": s.to_json(), "now_ms": s.now_ms });
