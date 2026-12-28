@@ -19,7 +19,7 @@ beside it, for an operation with little to lose has few.
 | 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, for a log without damage, and but for proofs, which are in the index alone. Where a statement is damaged a kept index still lists it under its keys, and one made again cannot (from part D) | `proof_index` | short: clean |
 | 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms | `proof_million` | below |
-| 6. Under 1 MB in a binary built for size | yes by both readings: 55 KB under 1,000,000 bytes, the stricter one, and 103 KB under 1,048,576 (1 MiB), which is what the test asks | `proof_size`, which also fails when `with.rs` does not call a function of the store | 944,680 bytes on 5b08ebdb (measured by the lead) |
+| 6. Under 1 MB in a binary built for size | yes by both readings: 54 KB under 1,000,000 bytes, the stricter one, and 103 KB under 1,048,576 (1 MiB), which is what the test asks | `proof_size`, which also fails when `with.rs` does not call a function of the store | 945,464 bytes on 5b612680 (measured by the lead) |
 
 ### Box 1: each kind by itself
 
@@ -229,13 +229,15 @@ On 11,903 disks that keep no syncs every store opens on 78c16078, and no later c
 failed later. After cuts alone on a disk that keeps syncs every store opened, always.
 
 **Facts that are gone, and whether the store says so** (`Opening::facts_lost`, written down for every later open). After each
-hurt above every fact and piece that was there is there, or reads as damaged, or `facts_lost` is true. Two limits:
+hurt above every fact and piece that was there is there, or reads as damaged, or `facts_lost` is true. One limit:
 
 - the last commits of the last segment, if they are damaged and the index has not seen them, **go without a word**, for they
   look like a commit that was never confirmed. Tested: 38 of about 1,900 hurts to the facts with the index gone, all of them
   there; the open says how many bytes it cut off. With the index kept: none.
-- a note found lost, with the power gone in that same open, is not told by the store. At the log's own door it is told before
-  it is mended, tested by part B with a cut after every operation (B17); the store does not use that door yet.
+
+A cut in the very open that finds the loss does not hide it: it is written down before the log mends what tells of it (B17).
+Tested by part D, and in `proof_hurt::a_cut_in_the_open_that_finds_facts_lost_does_not_hide_it` with a cut after every
+operation of that open, after 89 hurts that lose facts.
 
 It is false while a kept index still names the keys of a lost segment, for those facts read as damaged, one by one; and true
 once that index is made again, when the facts are begun anew, and when the note of how far they go is lost, also if nothing
@@ -353,7 +355,8 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 43 ways in a worktree, and asks whether a test fails
 ```
 
-A plain `cargo test` runs all of these small, in about four minutes together; `proof_mistakes` needs its feature, and what is
-ignored needs the lines above.
+A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);
+`proof_mistakes` needs its feature, and what is ignored needs the lines above.
