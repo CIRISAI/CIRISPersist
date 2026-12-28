@@ -127,6 +127,10 @@ async fn engine_world(dsn: &str, bad: impl Fn(&Engine, &str)) {
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_engine_reads_a_node_key_over_several_bundles() {
     engine_world("sqlite::memory:", |e, k| {
+        #[cfg(feature = "ceg")]
+        if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
+            return b.set_node_key_id(k);
+        }
         e.sqlite_backend().unwrap().set_node_key_id(k);
     })
     .await;

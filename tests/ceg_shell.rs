@@ -5,6 +5,9 @@
 //! with the store-level write that the door ends in.
 #![cfg(feature = "ceg")]
 
+#[path = "common/on_disk.rs"]
+mod on_disk;
+
 use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::federation::edition2::door::AdmittedRow;
 use ciris_persist::signing::LocalSigner;
@@ -189,6 +192,26 @@ mod below_every_door {
         );
         assert!(erased > 0);
         assert!(t.put_fact("NO SUCH SPACE", b"a", b"1").await.is_err());
+    }
+
+    /// The search that the tests of an erasure use (`tests/common/on_disk.rs`), on a store of this backend.
+    #[tokio::test]
+    async fn the_search_for_erased_text_looks_into_the_stores_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let address = format!("ceg://{}/node.db.ceg", folder.path().display());
+        let engine = open(&address).await.unwrap();
+        let directory = engine.federation_directory();
+        let row = statements(1).remove(0);
+        assert!(directory.put_edition2_statement(&row).await.unwrap());
+        let marks = [row.bytes.clone()];
+        assert_eq!(on_disk::found_on_disk(folder.path(), &marks).len(), 1);
+        let t = ceg(&engine).for_tests();
+        assert_eq!(t.erase_row(&row.row_id.0).await.unwrap(), 1);
+        assert_eq!(on_disk::found_on_disk(folder.path(), &marks), vec![]);
+        let nothing = tempfile::tempdir().unwrap();
+        let empty = nothing.path().to_owned();
+        let looked = std::panic::catch_unwind(|| on_disk::found_on_disk(&empty, &marks));
+        assert!(looked.is_err(), "a search that looked into no file passed");
     }
 
     #[tokio::test]
