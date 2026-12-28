@@ -104,6 +104,27 @@ pub enum Op {
     Kill,
 }
 
+impl Op {
+    /// Its kind, by name: `Mark`, `Purge`, ...
+    pub fn kind(&self) -> String {
+        format!("{self:?}")
+            .split(['(', ' '])
+            .next()
+            .unwrap_or("")
+            .to_owned()
+    }
+}
+
+/// A row nobody signed, for a test that puts rows past every door.
+pub fn unsigned_row(n: u64) -> Vec<u8> {
+    let me = node_ref();
+    let kid = thumbprint(CompositeSigningKey::from_seeds(&NODE_SEED, &NODE_SEED).public_key());
+    let m = Value::Map(vec![(t("asserted_at"), Value::Uint(n))]);
+    draft_row(&kid, &me, &me, "scores", "chat:general", &m)
+        .expect("draft")
+        .assemble(vec![0; 64])
+}
+
 /// One step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {

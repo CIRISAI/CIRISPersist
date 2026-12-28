@@ -11,6 +11,9 @@
 //! | `the_same_seed_makes_the_same_world` | the steps come from the seed and nothing else |
 //! | `a_planted_difference_is_found` | a few planted differences, each found |
 //! | `the_cases_answer_the_same` | every file in `tests/beside/cases` |
+//! | `a_store_that_begins_anew_at_an_open_is_allowed` | the one allowed difference, and no more |
+//! | `a_token_never_comes_twice` | two stores of side B's address in one process |
+//! | `the_list_of_changes_reaches_as_far` | how far back each store says what changed |
 //! | `the_long_run` (ignored) | 1,000,000 steps, many worlds on all cores |
 //! | `every_planted_difference_is_found` (ignored) | all of them, with the steps each took |
 //! | `a_case` (ignored) | the one file `BESIDE_CASE` names |
@@ -36,6 +39,8 @@ mod planted;
 mod reads;
 #[path = "beside/rng.rs"]
 mod rng;
+#[path = "beside/rules.rs"]
+mod rules;
 #[path = "beside/run.rs"]
 mod run;
 #[path = "beside/seen.rs"]
@@ -47,7 +52,9 @@ mod world;
 
 use pair::Base;
 use planted::Plant;
+use rules::LeaveOut;
 use run::{run, shorten, Case, Found, Setup, Stats, Where};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -75,6 +82,8 @@ fn setup() -> Setup {
         steps: number("BESIDE_STEPS", 600),
         handful: number("BESIDE_HANDFUL", 5),
         all_every: number("BESIDE_ALL_EVERY", 2_500),
+        leave: LeaveOut::parse(&std::env::var("BESIDE_LEAVE_OUT").unwrap_or_default())
+            .unwrap_or_else(|e| panic!("BESIDE_LEAVE_OUT: {e}")),
     }
 }
 
@@ -104,6 +113,30 @@ fn a_side() {
     });
 }
 
+/// What a run did not compare, by name and count: printed always.
+fn aside(
+    leave: &LeaveOut,
+    hidden: &BTreeMap<usize, u64>,
+    allowed: &BTreeMap<&'static str, u64>,
+    left_out: &BTreeMap<String, u64>,
+) {
+    for (i, (field, why)) in reads::HIDDEN.iter().enumerate() {
+        let n = hidden.get(&i).copied().unwrap_or(0);
+        println!("  not compared as a value, by right, {n} times: {field}. {why}");
+    }
+    let n = allowed.get(rules::AFTER_AN_OPEN).copied().unwrap_or(0);
+    println!("  allowed difference, {n} times: {}", rules::AFTER_AN_OPEN);
+    for (name, n) in left_out {
+        println!("  LEFT OUT, {n} times: {name}");
+    }
+    for name in leave
+        .names()
+        .filter(|n| !left_out.keys().any(|k| k.starts_with(*n)))
+    {
+        println!("  LEFT OUT, never met: {name}");
+    }
+}
+
 fn tell(s: &Setup, stats: &Stats, took: Duration) {
     let secs = took.as_secs_f64();
     println!(
@@ -117,10 +150,8 @@ fn tell(s: &Setup, stats: &Stats, took: Duration) {
     for (part, t) in &stats.time {
         println!("  {part:<18} {:8.2} s", t.as_secs_f64());
     }
+    aside(&s.leave, &stats.hidden, &stats.allowed, &stats.left_out);
     if std::env::var("BESIDE_TELL").is_ok() {
-        for (field, why) in reads::HIDDEN {
-            println!("  not compared: {field}: {why}");
-        }
         let mut by: Vec<_> = stats.by_read.iter().collect();
         by.sort_by_key(|(_, (_, _, t))| std::cmp::Reverse(*t));
         for (name, (n, said, t)) in by {
@@ -144,8 +175,14 @@ fn describe(s: &Setup, f: &Found) -> String {
         Where::Read(q) => format!("the read {}", q.to_json()),
     };
     let (a, b) = reads::Ans::show(&f.a, &f.b);
+    let mut why = String::new();
+    for (side, x) in [("A", &f.a), ("B", &f.b)] {
+        if let Some(name) = rules::not_yet(x) {
+            why.push_str(&format!("side {side} HAS NOT WRITTEN `{name}` YET\n"));
+        }
+    }
     format!(
-        "the two stores differ\n  A: {}\n  B: {}\n  seed {}, step {} ({}), at {} ms\n  \
+        "{why}the two stores differ\n  A: {}\n  B: {}\n  seed {}, step {} ({}), at {} ms\n  \
          in {place}\n  A answers {}\n  B answers {}",
         s.a.0, s.b.0, s.seed, f.at.n, f.at.what, f.at.now_ms, a, b,
     )
@@ -240,6 +277,8 @@ fn a_planted_difference_is_found() {
             "lose-voice",
             "leave-in-family",
             "still-generation",
+            "still-token",
+            "old-token",
         ] {
             let (stats, f) = hunt(p, 3, 1_500);
             assert!(
@@ -261,12 +300,12 @@ fn replay_file(path: &std::path::Path) {
     let s = setup();
     if let Some(p) = case.plant.clone() {
         assert!(
-            case.replay(&s.a, &s.b).is_some(),
+            case.replay(&s.a, &s.b, &s.leave).is_some(),
             "{path:?}: the difference planted ({p}) does not show"
         );
         case.plant = None;
     }
-    if let Some(f) = case.replay(&s.a, &s.b) {
+    if let Some(f) = case.replay(&s.a, &s.b, &s.leave) {
         panic!("{path:?}: {}", describe(&s, &f));
     }
 }
@@ -291,6 +330,146 @@ fn the_cases_answer_the_same() {
 fn a_case() {
     let path = std::env::var("BESIDE_CASE").expect("BESIDE_CASE names a file");
     deep(move || replay_file(path.as_ref()));
+}
+
+/// What the new store does after an open is taken, and counted by its name.
+/// The rule itself: B may say less after an open, and nothing else.
+#[test]
+fn a_store_that_begins_anew_at_an_open_is_allowed() {
+    use reads::{read, Ans, CANNOT_SAY, OLD_OPEN};
+    use rules::{compare, Verdict};
+    let q = read("changed_since", &[], &[], &[0]);
+    let t = |s: &str| Ans::Text(s.to_owned());
+    let old = |s: &str| t(&format!("{OLD_OPEN}{s}"));
+    let ok = Verdict::Allowed(rules::AFTER_AN_OPEN);
+    let is = |a: &Ans, b: &Ans| compare(Some(&q), a, b);
+    assert_eq!(is(&old("[1]"), &old(CANNOT_SAY)), ok);
+    assert_eq!(is(&old(CANNOT_SAY), &old("[1]")), Verdict::Differ);
+    assert_eq!(is(&old("[1]"), &old("[]")), Verdict::Differ);
+    assert_eq!(is(&t("(1, [1])"), &t(CANNOT_SAY)), Verdict::Differ);
+    // The same on both sides, and a failure all the same.
+    for s in [
+        "Err(ceg: not yet: a_function)",
+        rules::TOKEN_TWICE,
+        rules::ENDED,
+    ] {
+        assert_eq!(is(&t(s), &t(s)), Verdict::Differ, "{s}");
+    }
+    assert_eq!(
+        rules::not_yet(&t("Err(Backend(\"ceg: not yet: a_function\"))")),
+        Some("a_function")
+    );
+    deep(|| {
+        // Two worlds with an open early in them.
+        for (seed, steps, open) in [(17, 140, "Reopen"), (55, 80, "Kill")] {
+            let (stats, f) = hunt("begins-anew", seed, steps);
+            if let Some(f) = f {
+                panic!("seed {seed}: {}", describe(&setup(), &f));
+            }
+            assert!(stats.by_step.contains_key(open), "seed {seed}: no {open}");
+            let n = stats.allowed.get(rules::AFTER_AN_OPEN);
+            assert!(n.is_some_and(|n| *n > 0), "seed {seed}: never met");
+        }
+    });
+}
+
+// ------------------------------------------------------- the generation
+
+/// Run `body` in this process, with the world's clock.
+fn here(body: impl std::future::Future<Output = ()>) {
+    side::set_clock(world::T0);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(body);
+}
+
+/// Persist's caches find what they keep by the token alone. So a token stands
+/// for one state of one store: in two stores of one process, over a world and
+/// over an open. (SQLite keeps its token over an open, with the same state; a
+/// store of another kind has to give a new one.)
+#[test]
+fn a_token_never_comes_twice() {
+    deep(|| {
+        here(async {
+            let base = setup().b;
+            let (one, two) = (base.fresh(), base.fresh());
+            let mut stores = [
+                side::Side::open(&one.0, None, false, true).await,
+                side::Side::open(&two.0, None, false, true).await,
+            ];
+            let mut all = BTreeSet::new();
+            let mut last = [None, None];
+            let mut w = world::World::new(1);
+            for n in 0..120 {
+                let mut step = w.next();
+                if n % 40 == 39 {
+                    step.op = world::Op::Reopen;
+                }
+                side::set_clock(step.now_ms);
+                for (s, last) in stores.iter_mut().zip(&mut last) {
+                    s.act(&step).await;
+                    let g = s.dir().edition2_generation().await;
+                    let g = g.expect("a generation").expect("a generation");
+                    let opened = step.op == world::Op::Reopen;
+                    if *last == Some(g) && (!opened || base.0.starts_with("sqlite")) {
+                        continue;
+                    }
+                    assert!(all.insert(g.token), "step {n}: a token came twice");
+                    *last = Some(g);
+                }
+            }
+            assert!(all.len() > 100, "the generations moved {} times", all.len());
+        });
+    });
+}
+
+/// How many changes back each store can say what changed. Both must reach as
+/// far, to the change.
+#[test]
+fn the_list_of_changes_reaches_as_far() {
+    deep(|| {
+        here(async {
+            const PUTS: u64 = 4_200;
+            let s = setup();
+            let mut reach = Vec::new();
+            for base in [&s.a, &s.b] {
+                let at = base.fresh();
+                let store = side::Side::open(&at.0, None, false, true).await;
+                let d = store.dir();
+                let mut all = Vec::new();
+                for n in 0..PUTS {
+                    let row = world::unsigned_row(n);
+                    let row = ciris_persist::ask::rows::decode_statement(&row).expect("a row");
+                    assert!(d.put_edition2_statement(&row).await.expect("put"));
+                    all.push(d.edition2_generation().await.expect("asked").expect("one"));
+                }
+                // Every one near the edge, some of the rest.
+                let (mut far, mut over) = (0, false);
+                for (back, g) in all.iter().rev().enumerate() {
+                    if back < 4_050 && back % 131 != 0 {
+                        continue;
+                    }
+                    match d.edition2_changed_since(g).await.expect("asked") {
+                        Some((_, rows)) => {
+                            assert!(!over, "{back} back it says, and nearer it could not");
+                            assert_eq!(rows.len(), back, "one row for each change");
+                            far = back;
+                        }
+                        None => over = true,
+                    }
+                }
+                assert!(over, "{PUTS} changes back a store still says");
+                reach.push(far);
+            }
+            println!(
+                "changes back a store can say: A {}, B {}",
+                reach[0], reach[1]
+            );
+            assert_eq!(reach[0], reach[1]);
+        });
+    });
 }
 
 // ------------------------------------------------------------ many worlds
@@ -342,6 +521,7 @@ fn the_long_run() {
     }
     let t = Instant::now();
     let done = Mutex::new((0_usize, 0_u64, 0_u64));
+    let apart = Mutex::new((BTreeMap::new(), BTreeMap::new(), BTreeMap::new()));
     let bad = Mutex::new(Vec::<String>::new());
     many(&todo, |s| {
         if !bad.lock().expect("no panic").is_empty() {
@@ -354,6 +534,19 @@ fn the_long_run() {
             let r = report(s, &f, &given);
             bad.lock().expect("no panic").push(r);
             return;
+        }
+        {
+            let mut a = apart.lock().expect("no panic");
+            stats
+                .hidden
+                .iter()
+                .for_each(|(k, n)| *a.0.entry(*k).or_default() += n);
+            stats
+                .allowed
+                .iter()
+                .for_each(|(k, n)| *a.1.entry(*k).or_default() += n);
+            let left = stats.left_out.iter();
+            left.for_each(|(k, n)| *a.2.entry(k.clone()).or_default() += n);
         }
         let mut d = done.lock().expect("no panic");
         *d = (d.0 + 1, d.1 + stats.steps, d.2 + stats.reads);
@@ -372,7 +565,13 @@ fn the_long_run() {
     });
     let bad = bad.into_inner().expect("no panic");
     assert!(bad.is_empty(), "{}", bad.join("\n\n"));
-    assert_eq!(done.into_inner().expect("no panic").1, total);
+    let a = apart.into_inner().expect("no panic");
+    aside(&setup().leave, &a.0, &a.1, &a.2);
+    // Steps left out are not steps done.
+    let left =
+        |k: &String| (k.starts_with("step:") && k != "step:genesis") || k.starts_with("what:");
+    let left: u64 = a.2.iter().filter(|(k, _)| left(k)).map(|(_, n)| n).sum();
+    assert_eq!(done.into_inner().expect("no panic").1 + left, total);
 }
 
 /// Every plant, and every one again as `rare`: the steps until each is found.

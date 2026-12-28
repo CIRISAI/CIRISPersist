@@ -8,6 +8,7 @@
 
 use super::planted::{Plant, Planted};
 use super::reads::{ask, Ans, Read};
+use super::rules::TOKEN_TWICE;
 use super::world::{genesis as genesis_of_the_world, Door, Op, Step, NODE_SEED};
 use ciris_keyring::{Ed25519SoftwareSigner, MlDsa65SoftwareSigner};
 use ciris_persist::ask::admit::admit;
@@ -29,7 +30,7 @@ use std::collections::BTreeSet;
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The one clock of the process, set by the test before every step. All of
@@ -82,6 +83,8 @@ pub fn set_clock(now_ms: i64) {
 pub struct MarkAt {
     /// The step's number.
     pub n: u64,
+    /// The open of the store it was made in.
+    pub open: u64,
     pub generation: Option<Generation>,
     /// The place in the feed after everything served so far.
     pub cursor: Option<StatementCursor>,
@@ -91,6 +94,7 @@ impl MarkAt {
     fn to_json(&self) -> Json {
         json!({
             "n": self.n,
+            "open": self.open,
             "generation": self.generation.map(|g| (hex::encode(g.token), g.seq)),
             "cursor": self.cursor.map(|c| (c.admitted_us, hex::encode(c.statement_id))),
         })
@@ -104,6 +108,7 @@ impl MarkAt {
         }
         MarkAt {
             n: v["n"].as_u64().expect("a number"),
+            open: v["open"].as_u64().expect("a number"),
             generation: v["generation"].as_array().map(|g| Generation {
                 token: array(&g[0]),
                 seq: g[1].as_u64().expect("a number"),
@@ -125,6 +130,30 @@ pub struct Side {
     dir: Option<Arc<dyn FederationDirectory>>,
     planted: Option<Arc<Planted>>,
     pub marks: Vec<MarkAt>,
+    /// How often the store was closed and opened (a store in memory counts too,
+    /// so that both sides have the same number).
+    pub opens: u64,
+    /// Say to each new engine that this device holds no key of its own.
+    tell_keys: bool,
+    tokens: Mutex<Tokens>,
+}
+
+/// What a side remembers of the generations it was given.
+#[derive(Default)]
+struct Tokens {
+    /// The last one asked for in this open.
+    last: Option<Generation>,
+    /// The last token given, over the opens.
+    latest: Option<[u8; 16]>,
+    all: BTreeSet<[u8; 16]>,
+}
+
+/// From one generation to the next: did the token move, and `seq` by how much.
+pub fn moved(from: &Generation, to: &Generation) -> (bool, i128) {
+    (
+        from.token != to.token,
+        i128::from(to.seq) - i128::from(from.seq),
+    )
 }
 
 /// The node's own key: the same on both sides. It is nobody's device in the
@@ -141,7 +170,7 @@ fn node_signer() -> Arc<LocalSigner> {
 }
 
 impl Side {
-    pub async fn open(url: &str, plant: Option<Plant>, genesis: bool) -> Side {
+    pub async fn open(url: &str, plant: Option<Plant>, genesis: bool, tell_keys: bool) -> Side {
         let mut s = Side {
             url: url.to_owned(),
             signer: node_signer(),
@@ -151,6 +180,9 @@ impl Side {
             dir: None,
             planted: None,
             marks: Vec::new(),
+            opens: 0,
+            tell_keys,
+            tokens: Mutex::default(),
         };
         s.connect(None).await;
         if genesis {
@@ -181,10 +213,14 @@ impl Side {
         };
         // Told that this device holds no key of its own: a withdrawal waits
         // for good on a node that was never told.
-        engine
-            .set_local_device_keys(BTreeSet::new())
-            .await
-            .unwrap_or_else(|e| panic!("device keys: {e}"));
+        // (It runs the withdrawal sweep: a run that leaves the sweep out leaves
+        // this out.)
+        if self.tell_keys {
+            engine
+                .set_local_device_keys(BTreeSet::new())
+                .await
+                .unwrap_or_else(|e| panic!("device keys: {e}"));
+        }
         let raw = engine.federation_directory();
         self.dir = Some(match &self.plant {
             Some(p) => {
@@ -207,6 +243,54 @@ impl Side {
 
     pub fn dir(&self) -> &dyn FederationDirectory {
         self.dir.as_deref().expect("the side is open")
+    }
+
+    /// A generation was given: how it moved since the last ask of this open. A
+    /// token given before is a failure, unless it is the latest one: SQLite
+    /// keeps its token over an open.
+    pub fn asked(&self, g: Generation) -> String {
+        let mut t = self.tokens.lock().expect("no panic");
+        if !t.all.insert(g.token) && t.latest != Some(g.token) {
+            return TOKEN_TWICE.to_owned();
+        }
+        t.latest = Some(g.token);
+        let was = t.last.replace(g);
+        match was {
+            None => "the first of this open".to_owned(),
+            Some(w) => format!("{:?}", moved(&w, &g)),
+        }
+    }
+
+    /// What outlives the process of a side: it is the test's, not the store's.
+    fn memory(&self) -> Json {
+        let t = self.tokens.lock().expect("no panic");
+        json!({
+            "marks": self.marks.iter().map(MarkAt::to_json).collect::<Vec<_>>(),
+            "opens": self.opens,
+            "tokens": t.all.iter().map(hex::encode).collect::<Vec<_>>(),
+            "latest": t.latest.map(hex::encode),
+        })
+    }
+
+    fn remember(&mut self, v: &Json) {
+        let Some(marks) = v["marks"].as_array() else {
+            return;
+        };
+        let token = |v: &Json| {
+            let mut b = [0u8; 16];
+            hex::decode_to_slice(v.as_str()?, &mut b).ok()?;
+            Some(b)
+        };
+        self.marks = marks.iter().map(MarkAt::from_json).collect();
+        self.opens = v["opens"].as_u64().expect("a number");
+        let t = self.tokens.get_mut().expect("no panic");
+        t.all = v["tokens"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter_map(token)
+            .collect();
+        t.latest = token(&v["latest"]);
     }
 
     /// Do the step here; the answer as a value.
@@ -269,6 +353,8 @@ impl Side {
                 // A new process has none of the readings kept in memory.
                 forget_kept_for_tests();
                 self.connect(stays).await;
+                self.opens += 1;
+                self.tokens.get_mut().expect("no panic").last = None;
                 Ans::Text(String::new())
             }
         }
@@ -305,6 +391,7 @@ impl Side {
         };
         self.marks.push(MarkAt {
             n,
+            open: self.opens,
             generation,
             cursor,
         });
@@ -332,16 +419,14 @@ pub async fn serve(line: &mut TcpStream) {
                 .as_str()
                 .map(|p| Plant::parse(p).expect("a plant"));
             let genesis = v["genesis"].as_bool().expect("said");
-            let mut s = Side::open(url, plant, genesis).await;
-            if let Some(old) = v["marks"].as_array() {
-                s.marks = old.iter().map(MarkAt::from_json).collect();
-            }
+            let tell_keys = v["tell_keys"].as_bool().expect("said");
+            let mut s = Side::open(url, plant, genesis, tell_keys).await;
+            s.remember(&v["memory"]);
             side = Some(s);
         } else {
             let side = side.as_mut().expect("the store is open");
-            if v["marks_please"].as_bool() == Some(true) {
-                let marks: Vec<Json> = side.marks.iter().map(MarkAt::to_json).collect();
-                Ans::Text(Json::Array(marks).to_string()).put(Duration::ZERO, &mut out);
+            if v["memory_please"].as_bool() == Some(true) {
+                Ans::Text(side.memory().to_string()).put(Duration::ZERO, &mut out);
             } else if let Some(step) = Step::from_json(&v["step"]) {
                 let t = Instant::now();
                 let a = side.act(&step).await;

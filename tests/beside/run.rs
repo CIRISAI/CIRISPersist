@@ -4,6 +4,7 @@ use super::pair::{Base, Pair};
 use super::planted::Plant;
 use super::reads::{Ans, Read};
 use super::rng::Rng;
+use super::rules::LeaveOut;
 use super::seen::{Seen, Touch};
 use super::world::{begins_with_genesis, Op, Step, World, T0};
 use ciris_persist::federation::edition2::names::RowId;
@@ -25,11 +26,13 @@ pub struct Setup {
     pub handful: u64,
     /// Read everything after so many steps (and at the end).
     pub all_every: u64,
+    /// What a store cannot do yet.
+    pub leave: LeaveOut,
 }
 
 impl Setup {
     pub fn genesis(&self) -> bool {
-        begins_with_genesis(self.seed)
+        begins_with_genesis(self.seed) && !self.leave.has("step", "genesis")
     }
 }
 
@@ -66,6 +69,12 @@ pub struct Stats {
     pub by_step: BTreeMap<String, (u64, Duration)>,
     /// How many admissions, by the start of the answer and what was offered.
     pub answers: BTreeMap<String, u64>,
+    /// Values not compared, by their place in `reads::HIDDEN`: how often met.
+    pub hidden: BTreeMap<usize, u64>,
+    /// Allowed differences, by name.
+    pub allowed: BTreeMap<&'static str, u64>,
+    /// What was left out, by name.
+    pub left_out: BTreeMap<String, u64>,
     /// How often a plant changed something.
     pub fired: u64,
 }
@@ -108,11 +117,18 @@ pub fn run(s: &Setup) -> (Stats, End) {
     let mut seen = Seen::default();
     let mut given: Vec<Step> = Vec::new();
     let mut pair = Pair::open(s, T0);
+    if begins_with_genesis(s.seed) && !s.genesis() {
+        stats.left_out.insert("step:genesis".into(), 1);
+    }
     let since = Instant::now();
     for n in 0..s.steps {
         so_far(&stats, since);
         let t = Instant::now();
-        let step = world.next();
+        let (step, left) = s.leave.step(world.next());
+        if let Some(name) = left {
+            *stats.left_out.entry(name).or_default() += 1;
+        }
+        let Some(step) = step else { continue };
         let touch = match &step.op {
             Op::Admit { bytes, .. } => Touch::of(bytes),
             _ => None,
@@ -122,14 +138,14 @@ pub fn run(s: &Setup) -> (Stats, End) {
         let kind = step.what.trim_start_matches("late: ").to_owned();
         stats.spent("making the world", t);
 
-        let (a, b) = pair.act(&step, &mut stats);
+        let (a, b, differ) = pair.act(&step, &mut stats);
         stats.steps += 1;
         if !matches!(step.op, Op::Mark | Op::Reopen | Op::Kill) {
             let words = format!("{:<44} {kind}", outcome(&a));
             *stats.answers.entry(words).or_default() += 1;
         }
         stats.fired = pair.fired();
-        if a != b {
+        if differ {
             let f = Found {
                 at: step,
                 place: Where::Step,
@@ -145,9 +161,10 @@ pub fn run(s: &Setup) -> (Stats, End) {
         if rng.chance(50) {
             reads.extend(seen.any_above(&mut rng));
         }
-        if (n + 1).is_multiple_of(s.all_every) || n + 1 == s.steps {
+        if (n + 1).is_multiple_of(s.all_every) {
             reads.extend(seen.everything());
         }
+        leave_out(s, &mut reads, &mut stats);
         if let Some((i, a, b)) = pair.ask(&reads, &mut stats) {
             stats.fired = pair.fired();
             let f = Found {
@@ -159,8 +176,38 @@ pub fn run(s: &Setup) -> (Stats, End) {
             return (stats, Err(Box::new((f, given))));
         }
     }
+    // The end: read everything.
+    if let Some(step) = given.last().cloned() {
+        let mut reads = seen.everything();
+        leave_out(s, &mut reads, &mut stats);
+        if let Some((i, a, b)) = pair.ask(&reads, &mut stats) {
+            stats.fired = pair.fired();
+            let place = Where::Read(reads.swap_remove(i));
+            let f = Found {
+                at: step,
+                place,
+                a,
+                b,
+            };
+            return (stats, Err(Box::new((f, given))));
+        }
+    }
     stats.fired = pair.fired();
     (stats, Ok(()))
+}
+
+/// Take the reads out that this run does not make, and count them.
+fn leave_out(s: &Setup, reads: &mut Vec<Read>, stats: &mut Stats) {
+    reads.retain(|q| {
+        let out = s.leave.has("read", q.name);
+        if out {
+            *stats
+                .left_out
+                .entry(format!("read:{}", q.name))
+                .or_default() += 1;
+        }
+        !out
+    });
 }
 
 /// Say how far a world is, when `BESIDE_TELL` asks for it.
@@ -219,7 +266,7 @@ impl Case {
     }
 
     /// Give the steps to two new stores. The first difference, if any.
-    pub fn replay(&self, a: &Base, b: &Base) -> Option<Found> {
+    pub fn replay(&self, a: &Base, b: &Base, leave: &LeaveOut) -> Option<Found> {
         let setup = Setup {
             a: a.clone(),
             b: b.clone(),
@@ -232,12 +279,13 @@ impl Case {
             steps: 0,
             handful: 0,
             all_every: 1,
+            leave: leave.clone(),
         };
         let mut stats = Stats::default();
         let mut pair = Pair::open(&setup, T0);
         for (i, s) in self.steps.iter().enumerate() {
-            let (a, b) = pair.act(s, &mut stats);
-            if a != b {
+            let (a, b, differ) = pair.act(s, &mut stats);
+            if differ {
                 return Some(Found {
                     at: s.clone(),
                     place: Where::Step,
@@ -344,7 +392,7 @@ pub fn shorten(s: &Setup, f: &Found, given: &[Step], budget: Duration) -> Option
                 continue;
             }
             let c = case(steps.clone(), every);
-            if let Some(found) = c.replay(&s.a, &s.b) {
+            if let Some(found) = c.replay(&s.a, &s.b, &s.leave) {
                 best = Some((c, found));
                 break 'tries;
             }
@@ -369,7 +417,7 @@ pub fn shorten(s: &Setup, f: &Found, given: &[Step], budget: Duration) -> Option
             let again = if c.steps.is_empty() {
                 None
             } else {
-                c.replay(&s.a, &s.b)
+                c.replay(&s.a, &s.b, &s.leave)
             };
             if let Some(f) = again {
                 cut(&mut c, &f);

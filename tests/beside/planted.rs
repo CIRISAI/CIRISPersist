@@ -79,6 +79,14 @@ pub enum Kind {
     LeaveBySub,
     /// The generation does not move.
     StillGeneration,
+    /// The token stays the same over ONE change, while the count moves.
+    StillToken,
+    /// No fault: what the new store does by right. The generation begins anew at
+    /// each open, and the changes before it are forgotten. The test must take
+    /// it and count it (`rules::AFTER_AN_OPEN`), so it is not in [`Plant::all`].
+    BeginsAnew,
+    /// The token of ONE state is one given long before.
+    OldToken,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +116,9 @@ impl Plant {
             "leave-in-family" => Kind::LeaveInFamily,
             "leave-by-sub" => Kind::LeaveBySub,
             "still-generation" => Kind::StillGeneration,
+            "still-token" => Kind::StillToken,
+            "begins-anew" => Kind::BeginsAnew,
+            "old-token" => Kind::OldToken,
             _ => return Err(format!("no such plant: {s:?}")),
         };
         Ok(Plant { kind, rare })
@@ -125,6 +136,9 @@ impl Plant {
             Kind::LeaveInFamily => "leave-in-family".to_owned(),
             Kind::LeaveBySub => "leave-by-sub".to_owned(),
             Kind::StillGeneration => "still-generation".to_owned(),
+            Kind::StillToken => "still-token".to_owned(),
+            Kind::BeginsAnew => "begins-anew".to_owned(),
+            Kind::OldToken => "old-token".to_owned(),
         };
         if self.rare {
             format!("rare:{n}")
@@ -147,12 +161,17 @@ impl Plant {
             "leave-in-family",
             "leave-by-sub",
             "still-generation",
+            "still-token",
+            "old-token",
         ] {
             out.push(p.to_owned());
         }
         out
     }
 }
+
+/// The count at an open, and the store's generation for each token said.
+type Anew = (Option<u64>, BTreeMap<[u8; 16], Generation>);
 
 pub struct Planted {
     inner: Arc<dyn FederationDirectory>,
@@ -162,6 +181,13 @@ pub struct Planted {
     /// The rows this side was given and kept.
     seen: Mutex<BTreeMap<RowId, (String, String)>>,
     generation: Mutex<Option<Generation>>,
+    /// For `BeginsAnew`: the count at this open, and the store's generation for
+    /// each token said in it. Never carried over an open.
+    anew: Mutex<Anew>,
+    nonce: [u8; 16],
+    /// For the two that spoil one token: the tokens given, and the count of the
+    /// one state it is done at.
+    one_state: Mutex<(Vec<[u8; 16]>, Option<u64>)>,
 }
 
 impl Planted {
@@ -172,6 +198,9 @@ impl Planted {
             fired,
             seen: Mutex::default(),
             generation: Mutex::default(),
+            one_state: Mutex::default(),
+            anew: Mutex::default(),
+            nonce: *uuid::Uuid::new_v4().as_bytes(),
         }
     }
 
@@ -192,6 +221,14 @@ impl Planted {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = was;
+        *self
+            .one_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = old
+            .one_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         *self
             .generation
             .lock()
@@ -258,7 +295,10 @@ impl Planted {
     }
 
     fn changed(&self, name: &str, v: Changed) -> Changed {
-        let (g, mut rows) = v?;
+        let (mut g, mut rows) = v?;
+        if self.plant.kind == Kind::BeginsAnew {
+            g = self.anew(g);
+        }
         if let Kind::Drop(n) = &self.plant.kind {
             if n == name && !rows.is_empty() && self.hit(&format!("{rows:?}")) {
                 self.fire();
@@ -268,7 +308,73 @@ impl Planted {
         Some((g, rows))
     }
 
+    /// The generation `g` as a store says it that began anew at this open.
+    fn anew(&self, g: Generation) -> Generation {
+        let mut anew = self.anew.lock().unwrap_or_else(PoisonError::into_inner);
+        let base = *anew.0.get_or_insert(g.seq);
+        let mut token = [0u8; 16];
+        for (i, b) in token.iter_mut().enumerate() {
+            // Another token than the store's own, and another at each open.
+            *b = g.token[i] ^ self.nonce[i];
+        }
+        let said = Generation {
+            token,
+            seq: g.seq - base,
+        };
+        anew.1.insert(token, g);
+        said
+    }
+
+    /// The store's own generation for one this wrapper gave.
+    fn real(&self, from: &Generation) -> Generation {
+        if self.plant.kind != Kind::BeginsAnew {
+            return *from;
+        }
+        let anew = self.anew.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = anew.1.get(&from.token).copied();
+        known.unwrap_or(Generation {
+            token: [0xF1; 16],
+            seq: from.seq,
+        })
+    }
+
+    fn one_token(&self, v: Option<Generation>) -> Option<Generation> {
+        let g = v?;
+        let mut last = self
+            .generation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut one = self
+            .one_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let from = if self.plant.rare { 300 } else { 20 };
+        if one.1.is_none() && g.seq >= from && last.is_some_and(|l| l.token != g.token) {
+            one.1 = Some(g.seq);
+        }
+        if one.1 != Some(g.seq) {
+            if one.0.last() != Some(&g.token) {
+                one.0.push(g.token);
+            }
+            *last = v;
+            return v;
+        }
+        self.fire();
+        let token = match (&self.plant.kind, *last) {
+            (Kind::StillToken, Some(l)) => l.token,
+            // Four moves ago.
+            _ => one.0[one.0.len().saturating_sub(5)],
+        };
+        Some(Generation { token, seq: g.seq })
+    }
+
     fn generation(&self, v: Option<Generation>) -> Option<Generation> {
+        if self.plant.kind == Kind::BeginsAnew {
+            return v.map(|g| self.anew(g));
+        }
+        if matches!(self.plant.kind, Kind::StillToken | Kind::OldToken) {
+            return self.one_token(v);
+        }
         if self.plant.kind != Kind::StillGeneration {
             return v;
         }

@@ -1,5 +1,5 @@
 {
-  "every": false,
+  "every": true,
   "genesis": true,
   "plant": "lose-voice",
   "read": {

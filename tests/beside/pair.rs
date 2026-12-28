@@ -1,6 +1,7 @@
 //! The two sides from the test's end: a process for each, and a line to it.
 
 use super::reads::{Ans, Read};
+use super::rules::{compare, Verdict, ENDED};
 use super::run::{Setup, Stats};
 use super::side::{in_memory, receive, send};
 use super::world::{Op, Step};
@@ -23,7 +24,7 @@ pub struct Base(pub String);
 
 impl Base {
     /// The address of a new, empty store, and the folder to remove after it.
-    fn fresh(&self) -> (String, Option<tempfile::TempDir>) {
+    pub fn fresh(&self) -> (String, Option<tempfile::TempDir>) {
         if in_memory(&self.0) {
             return (self.0.clone(), None);
         }
@@ -133,7 +134,7 @@ impl Half {
 
     /// The answers to the last message: `n` of them.
     fn hear(&mut self, n: usize) -> Vec<(Duration, Ans)> {
-        let ended = || (Duration::ZERO, Ans::Text("THE SIDE ENDED OR HANGS".into()));
+        let ended = || (Duration::ZERO, Ans::Text(ENDED.into()));
         let m = if self.gone {
             None
         } else {
@@ -150,12 +151,13 @@ impl Half {
             .collect()
     }
 
-    fn open(&mut self, now_ms: i64, genesis: bool, marks: &Json) {
+    fn open(&mut self, now_ms: i64, genesis: bool, tell_keys: bool, memory: &Json) {
         let m = json!({
             "open": self.url,
             "plant": self.plant,
             "genesis": genesis,
-            "marks": marks,
+            "memory": memory,
+            "tell_keys": tell_keys,
             "now_ms": now_ms,
         });
         self.tell(&m);
@@ -169,6 +171,7 @@ pub struct Pair {
     b: Half,
     now_ms: i64,
     genesis: bool,
+    tell_keys: bool,
 }
 
 impl Pair {
@@ -178,9 +181,10 @@ impl Pair {
             b: Half::new(&s.b, s.plant.as_ref().map(super::planted::Plant::name)),
             now_ms,
             genesis: s.genesis(),
+            tell_keys: !s.leave.has("step", "WithdrawalSweep"),
         };
         for h in [&mut p.a, &mut p.b] {
-            h.open(now_ms, s.genesis(), &Json::Null);
+            h.open(now_ms, s.genesis(), p.tell_keys, &Json::Null);
             assert!(!h.gone, "{} does not open", h.url);
         }
         p
@@ -206,33 +210,29 @@ impl Pair {
     }
 
     /// Give the step to both.
-    pub fn act(&mut self, s: &Step, stats: &mut Stats) -> (Ans, Ans) {
+    pub fn act(&mut self, s: &Step, stats: &mut Stats) -> (Ans, Ans, bool) {
         self.now_ms = s.now_ms;
         if s.op == Op::Kill {
             for h in [&mut self.a, &mut self.b] {
                 if in_memory(&h.url) {
                     continue;
                 }
-                // The marks are the test's, not the store's: they go over.
-                h.tell(&json!({ "marks_please": true, "now_ms": s.now_ms }));
-                let marks = match h.hear(1).pop() {
+                // What the test itself remembers goes over.
+                h.tell(&json!({ "memory_please": true, "now_ms": s.now_ms }));
+                let memory = match h.hear(1).pop() {
                     Some((_, Ans::Text(t))) => serde_json::from_str(&t).unwrap_or(Json::Null),
                     _ => Json::Null,
                 };
                 h.proc.kill();
                 h.proc = Proc::start();
-                h.open(s.now_ms, self.genesis, &marks);
+                h.open(s.now_ms, self.genesis, self.tell_keys, &memory);
             }
         }
         let m = json!({ "step": s.to_json(), "now_ms": s.now_ms });
         let ((ta, a), (tb, b)) = self.both(&m, 1, stats).pop().expect("one answer");
         let kind = match &s.op {
             Op::Admit { door, .. } => format!("a statement through {door:?}"),
-            other => format!("{other:?}")
-                .split('(')
-                .next()
-                .unwrap_or("")
-                .to_owned(),
+            other => other.kind(),
         };
         if ta > stats.slowest_step.0 {
             stats.slowest_step = (ta, format!("{} {}", s.n, s.what));
@@ -242,7 +242,8 @@ impl Pair {
         e.1 += ta + tb;
         *stats.time.entry("  A, steps").or_default() += ta;
         *stats.time.entry("  B, steps").or_default() += tb;
-        (a, b)
+        let differ = compare(None, &a, &b) == Verdict::Differ;
+        (a, b, differ)
     }
 
     /// Ask both every read; the first one they answer differently.
@@ -265,8 +266,13 @@ impl Pair {
                 if ta > stats.slowest.0 {
                     stats.slowest = (ta, part[i].to_json().to_string());
                 }
-                if a != b {
-                    return Some((k * 500 + i, a, b));
+                if let Some(i) = a.hides(part[i].name) {
+                    *stats.hidden.entry(i).or_default() += 1;
+                }
+                match compare(Some(&part[i]), &a, &b) {
+                    Verdict::Same => {}
+                    Verdict::Allowed(name) => *stats.allowed.entry(name).or_default() += 1,
+                    Verdict::Differ => return Some((k * 500 + i, a, b)),
                 }
             }
         }

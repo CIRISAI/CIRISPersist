@@ -26,8 +26,9 @@ use std::time::Duration;
 pub const HIDDEN: [(&str, &str); 2] = [
     (
         "Generation::token",
-        "16 random bytes of the store. Compared instead: whether it moved since a \
-         mark, whether it is the same when asked twice, and the store's count (`seq`).",
+        "16 random bytes of the store. Compared instead, within one open: whether it \
+         moved since the last ask and since a mark, and by how much `seq` moved. Checked \
+         on each side: the same when asked twice, and no token for two states.",
     ),
     (
         "PurgeTombstone::record_ref and PurgeExecution::selection_digest, where a record \
@@ -39,9 +40,14 @@ pub const HIDDEN: [(&str, &str); 2] = [
 ];
 
 /// A read since a mark that is not there (a shortened list of steps).
-const NO_MARK: &str = "no such mark";
+pub const NO_MARK: &str = "no such mark";
 /// `edition2_changed_since` where the change log does not reach.
-const CANNOT_SAY: &str = "the store cannot say";
+pub const CANNOT_SAY: &str = "the store cannot say";
+
+/// Before the answer of a read since a mark of an earlier open.
+pub const OLD_OPEN: &str = "a mark from before an open: ";
+/// In the text that stands for a sealed envelope's address.
+const ENVELOPE: &str = "the envelope of the words of";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ans {
@@ -129,6 +135,15 @@ impl Ans {
                     && s != NO_MARK
                     && s != CANNOT_SAY
             }
+        }
+    }
+
+    /// The index in [`HIDDEN`] of a value this answer to `name` leaves out.
+    pub fn hides(&self, name: &str) -> Option<usize> {
+        match self {
+            _ if name.starts_with("changed_since") || name == "generation" => Some(0),
+            Ans::Text(s) if s.contains(ENVELOPE) => Some(1),
+            _ => None,
         }
     }
 
@@ -364,7 +379,7 @@ async fn tombstones(d: &dyn FederationDirectory, v: Vec<PurgeTombstone>) -> Stri
     for mut t in v {
         if let Some(rows) = envelope_of(d, &t).await {
             sealed = true;
-            t.record_ref = format!("the envelope of the words of {rows:?}");
+            t.record_ref = format!("{ENVELOPE} {rows:?}");
         }
         out.push(t);
     }
@@ -462,25 +477,26 @@ pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
                 .await,
         ),
         "objects" => bytes(d.edition2_objects(&q.k[0]).await),
-        "generation" => {
-            let (a, b) = (d.edition2_generation().await, d.edition2_generation().await);
-            match (a, b) {
-                (Ok(a), Ok(b)) => {
-                    let was = mark().and_then(|m| m.generation);
-                    text((
-                        ("the same when asked twice", a == b),
-                        ("the count", a.map(|g| g.seq)),
-                        (
-                            "moved since the mark",
-                            a.zip(was).map(|(a, w)| (a.token != w.token, a.seq > w.seq)),
-                        ),
-                    ))
-                }
-                (a, b) => text((a.err(), b.err())),
+        "generation" => match (d.edition2_generation().await, d.edition2_generation().await) {
+            (Ok(Some(a)), Ok(Some(b))) => {
+                let since_last = side.asked(a);
+                let since_mark = match mark() {
+                    Some(m) if m.open == side.opens => {
+                        m.generation.map(|g| super::side::moved(&g, &a))
+                    }
+                    _ => None,
+                };
+                text((
+                    ("the same when asked twice", a == b),
+                    ("since the last ask", since_last),
+                    ("since the mark", since_mark),
+                ))
             }
-        }
+            other => text(other),
+        },
         "changed_since" | "changed_since_foreign" => {
-            let Some(mut from) = mark().and_then(|m| m.generation) else {
+            let Some((mut from, open)) = mark().and_then(|m| m.generation.map(|g| (g, m.open)))
+            else {
                 return Ans::Text(NO_MARK.into());
             };
             if q.name == "changed_since_foreign" {
@@ -490,11 +506,15 @@ pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
                     seq: from.seq,
                 };
             }
-            match d.edition2_changed_since(&from).await {
-                Ok(Some((g, v))) => text((g.seq, v)),
-                Ok(None) => Ans::Text(CANNOT_SAY.into()),
-                Err(e) => Ans::Text(format!("Err({e:?})")),
-            }
+            let old = open != side.opens;
+            let s = match d.edition2_changed_since(&from).await {
+                // The count may have begun anew at the open.
+                Ok(Some((_, v))) if old => format!("{v:?}"),
+                Ok(Some((g, v))) => format!("{:?}", (g.seq.wrapping_sub(from.seq), v)),
+                Ok(None) => CANNOT_SAY.to_owned(),
+                Err(e) => format!("Err({e:?})"),
+            };
+            Ans::Text(if old { format!("{OLD_OPEN}{s}") } else { s })
         }
         "tombstoned" => text(d.purge_tombstoned("attestation", &r0().hex()).await),
         "tombstone_notices" => text(d.purge_tombstone_notices(&q.k[0], &q.k[1]).await),

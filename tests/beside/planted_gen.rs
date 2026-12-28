@@ -117,7 +117,7 @@ impl FederationDirectory for Planted {
         &self,
         from: &ciris_persist::federation::edition2::store::Generation,
     ) -> Result<ciris_persist::federation::edition2::store::Changed, Error> {
-        let v = self.inner.edition2_changed_since(from).await?;
+        let v = self.inner.edition2_changed_since(&self.real(from)).await?;
         Ok(self.changed("edition2_changed_since", v))
     }
     async fn edition2_first_held_each(

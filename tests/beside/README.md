@@ -23,6 +23,7 @@ BESIDE_B='ceg://{}/store' ...
 | `BESIDE_SEED`, `BESIDE_STEPS` | the world, and how long it is | 1, 600 (the long run 1,000,000) |
 | `BESIDE_WORLD`, `BESIDE_JOBS` | long run: steps of a world, worlds at a time | 1,000, half the cores |
 | `BESIDE_TELL` | print counts and times by read, by step and by the door's answer | |
+| `BESIDE_LEAVE_OUT` | what a store cannot do yet (below) | nothing |
 | `BESIDE_PLANT` | a planted difference around side B, by name | none |
 | `BESIDE_ONLY` | `every_planted_difference_is_found`: only names with one of these words | all |
 | `BESIDE_CASE` | the file `a_case` runs | |
@@ -47,15 +48,38 @@ of each side.
 A `mark` step keeps the generation and the place in the feed. Its answer is the whole feed since the last
 mark.
 
-## What is not compared as it stands
+## What is not compared as it stands, and what is allowed
 
-Both are in `reads::HIDDEN`, with the reason. Both are random by right.
+The lead of the work decided these. Every run prints each by name with how often it was met.
 
-1. `Generation::token`. Compared instead: whether it moved since a mark, whether it is the same when asked
-   twice, and `seq` as a number.
+Not compared as values, by right (`reads::HIDDEN`):
+
+1. `Generation::token`. Compared instead, within one open: whether it moved since the last ask (so tokens
+   move together, at every step) and since a mark, and by how much `seq` moved. Checked on each side alone:
+   the same when asked twice, and no token for two states. A test of its own, `a_token_never_comes_twice`,
+   asks two stores of one process.
 2. The address of a sealed envelope (the words of a `self` or `family` row are sealed under a random key), in
    `PurgeTombstone::record_ref` and so in `PurgeExecution::selection_digest`. Compared instead: the rows the
    envelope is of, and that the digest is the one its tombstones give.
+
+Allowed, and counted (`rules::compare`): after an open the new store cannot say what changed before it, where
+SQLite gives the rows. The other way round is a failure, and so is "cannot say" within one open where the
+other side gives rows. How far back a store says what changed is a test of its own
+(`the_list_of_changes_reaches_as_far`): SQLite reaches 4,095 changes back.
+
+Always a failure, also when both sides say it: a function that answers `ceg: not yet: <name>` (the name is
+printed), a token that came twice, a side whose process ended.
+
+## What a store cannot do yet
+
+`BESIDE_LEAVE_OUT` takes names with commas between them. Both sides get the same steps and reads, a name that
+does not exist is an error, and every run prints what was left out and how often.
+
+- `read:<name>`: a read, by its name in `reads::NAMES`;
+- `step:<kind>`: `genesis`, `Mark`, `Reopen`, `Kill`, `WithdrawalSweep` (then the engine is not told its device
+  keys either, for that runs the sweep), `Takedown`, `TakedownSweep`, `Finalize`, `Purge`;
+- `door:Ask`, `door:Put`, `door:Engine`: its statements go through the first door that is left;
+- `what:<words>`: every statement with these words in its description.
 
 ## What the test does not reach
 
@@ -127,3 +151,10 @@ The last column is the same difference in about one answer of sixteen.
 | `leave-by-sub` | 10 | where_sub | 89 |
 | `still-generation` | 1 | generation | 7 |
 | `lose-receipts` | 97 | generation | 1,985 |
+| `still-token` (over one change alone) | 12 | generation | 341 (at a later change) |
+| `old-token` (one state gets a token of four moves before) | 12 | generation | 341 (at a later change) |
+
+The two last ones were run after the others, when the rule for the generation was made stricter.
+
+`begins-anew` is no fault: it makes side B do after an open what the new store does by right, and
+`a_store_that_begins_anew_at_an_open_is_allowed` asks that the test takes it and counts it.
