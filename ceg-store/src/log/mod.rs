@@ -79,6 +79,9 @@
 //!   old one goes; otherwise the new one. What is erased meanwhile is overwritten in both.
 //!   Without a sound copy of `tidying` the open looks at every segment. If one has two files the same rule
 //!   holds, the shorter file being the new one, and the open tells of damage; the note is written again.
+//!   Where syncs are not kept a deleted file may be back at any time: so if the new file is whole, the word is
+//!   looked for in all of the log, and segments that were tidied before the one in `tidying` are looked at too.
+//!   If the old file is back and the new one lost, the open tells of damage and the index is made again.
 //!   If that word was the last commit and is damaged, it is cut off like one never confirmed. The old file
 //!   being gone shows that it was there, and it is written once more.
 //! - **A file that goes is first cut to nothing and synced**, for a deletion may be undone by a power cut.
@@ -130,7 +133,7 @@ pub use reader::Reader;
 use record::{Body, Head, Target, What};
 use std::{
     hash::{BuildHasher, Hasher},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 pub use tidy::{Tidying, Usage};
 
@@ -221,6 +224,8 @@ pub struct Log<F: Files> {
     stopped: bool,
     /// Which one it is, for the writers of pieces: they may outlive it.
     instance: Arc<()>,
+    /// The files of the pieces that are being written.
+    writers: Vec<(Id, Weak<pieces::OpenFile<F>>)>,
     /// Damage the open met beside the log itself; every walk tells of it.
     found: Vec<Damage>,
 }
@@ -238,7 +243,7 @@ impl<F: Files> Log<F> {
     /// [`Log::walk`] from `covers` brings the index up to date.
     pub fn open(files: Arc<F>, settings: Settings, covers: (Position, Position)) -> Result<(Self, Opening)> {
         let salt = settings.salt.unwrap_or_else(draw_salt);
-        let last = tidy::read_last(&*files, covers.0.segment)?;
+        let mut last = tidy::read_last(&*files, covers.0.segment)?;
         let (statements, a) =
             Chain::open(files.clone(), Kind::Statements, settings.statements, salt, covers.0, last.copy)?;
         let (own, b) = Chain::open(files.clone(), Kind::Own, settings.facts, salt.rotate_left(32), covers.1, None)?;
@@ -256,9 +261,10 @@ impl<F: Files> Log<F> {
             tidying: None,
             stopped: false,
             instance: Arc::default(),
+            writers: vec![],
             found: vec![],
         };
-        log.settle(&last, &a.last)?;
+        let fits = log.settle(&mut last, &a.last)?;
         log.finish(&a.last)?;
         log.finish(&b.last)?;
         if a.cut_erasure {
@@ -268,7 +274,7 @@ impl<F: Files> Log<F> {
             log.say_tidied_again(segment, generation)?;
         }
         log.found = last.damage;
-        Ok((log, Opening { index_fits: a.covers_ok && b.covers_ok, cut: a.cut + b.cut }))
+        Ok((log, Opening { index_fits: fits && a.covers_ok && b.covers_ok, cut: a.cut + b.cut }))
     }
 
     /// The record of an erasure that was the last commit is damaged and cut off. If its statements are

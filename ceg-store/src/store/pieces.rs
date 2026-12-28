@@ -32,6 +32,9 @@ impl Drop for Claim {
 /// It is a piece only after [`Store::finish_piece`]. If this is dropped before, what was written stays in a
 /// loose file until the piece is begun again or the store is opened again; [`Store::give_up_piece`] removes
 /// it at once.
+///
+/// It belongs to the open store that gave it. When that store is closed or dropped the log shuts the writer
+/// out: its file is closed, every call of it gives `Error::Invalid`, and the next open removes what it wrote.
 pub struct PieceWriter<F: Files> {
     writer: log::PieceWriter<LogFiles<F>>,
     claim: Option<Claim>,

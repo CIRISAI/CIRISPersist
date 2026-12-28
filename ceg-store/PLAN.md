@@ -291,15 +291,43 @@ made a put wait 7.5 s. How long a change takes (release, 4 cores, median / longe
 no reader and 0.32 to 0.43 / 8.4 to 10.2 ms with 4 readers that never stop. So the median hardly moves and
 the longest are 3 to 4 times as long; where that time goes was not profiled.
 
-**Three things part D found in the log, for part B (B4), not repaired yet:**
-1. A rare race: a segment of own facts is open while it is deleted (`own-… is open 1 times`), in about 1 of
-   25 runs of `a_segment_removed_while_it_is_read`. **So that test of step 1 can fail now and then.**
-2. The slowness the fork saw is on Linux too, under load: that test takes 0.44 s alone and 19 to 24 s when
-   four copies run at once on 4 cores. The cause is not known.
-3. Only where syncs are not kept: after a tidying and a close, a power cut brings the old file back with the
-   note intact. The log keeps the old file, deletes the new one and tells of no damage; the index has the new
-   places, so statements read as damaged though their text is there. The ignored test
-   `an_old_file_that_comes_back` in `tests/store_trouble.rs` is the smallest case.
+**Where a put's time goes with readers** (part D; release, 4 cores, one sync a put): with 4 readers at about
+900 reads a second each, puts are as fast as with none (1,868 to 2,609 a second across the runs; 3,318 in one
+run of the lead's). With 4 readers that never pause, 533 to 904 a second: a put then waits about 0.67 ms for
+a processor and 0.05 ms at the index's lock, never for the log's lock. So it is the processor (5 busy threads
+on 4 cores), not a lock, and no change of the locks is planned. About 0.9 ms of the slower run is not
+explained. `THREADS=4 RATE=1000 cargo test --release --test store_measure how_long_a_read_waits -- --ignored
+--nocapture`. **The fork's run of 677c262b:** `store_threads` 4 of 4 on macOS and Windows, nothing hung.
+
+**The fork's run of e97d5898** (2026-12-28): **green on both, and for the first time everything ran on
+Windows**: 155 of 155 tests, the six mistakes, clippy, on macOS and on Windows; the tool's tests among them.
+A sync of a file took about 1 ms on the macOS runner and 5 to 6 ms on the Windows one (0.1 ms on the
+sessions' Linux machines), and syncs were 91 to 98 % of the real-file tests' time on Windows; so the slowness
+there was the disk, which differs much from runner to runner. The Windows job took 19 of its 30 minutes, so
+the limit is 45 now. On Windows the many-threads test on real files tidied only 6 segments (53 on macOS).
+
+**Three things part D found in the log, repaired by part B** (B4, merged 2026-12-28, 168 tests together):
+1. The race (a segment of own facts open while it is deleted): `Shared::damaged` opened a segment that was
+   given up. Repaired, with a test inside the log that failed surely. The lead ran the test that failed in 1
+   run of 25 for 80 runs: none failed. Of the same kind, repaired too: whatever outlives its log (a `Reader`,
+   a `Tidying`, a `PieceWriter`) kept files open that the next open deletes. The log closes them when it is
+   dropped; after that a reader finds nothing, a `Tidying` says `Stopped`, a writer says `Invalid`. So an
+   open works with an old writer still there (the store's test and docs say so now).
+2. The slowness under load was the test: its threads gave way to threads that spin. Four copies at once take
+   0.2 s now, and 21.5 s before. A reader checks a record's checksum after it lets the lock go.
+3. An old file that comes back where syncs are not kept: with two whole files the log reads behind that
+   segment for the word "tidied". Found: the new file counts. Not found and all could be read: the old one
+   counts. Not found and something could not be read: the new one counts and the word is written again. If
+   the old file is back and the new one lost, the open tells of damage and the index is made again. Not
+   measured: what that reading costs on a large store. Only read: that a closing log waits for a `Tidying`
+   in the middle of its sync.
+
+**The fork's run of 67aa987e, Windows** (2026-12-28): green, 158 of 158 and the six mistakes.
+`readers_do_not_keep_a_writer_out` there: the longest change with four readers that never stop was a tidying,
+165 ms; a put 1 ms, an erasure 2.3 ms, a flush 0.3 ms. macOS got no runner and was run again. The tests of
+the reader now go on until they have met what they are there to show (10 segments tidied and 10 statements
+read again because of a tidying; for pieces 50 whole reads and 20 reads again), and fail after 120 s with
+words that say what was missing.
 
 **After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
 every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,

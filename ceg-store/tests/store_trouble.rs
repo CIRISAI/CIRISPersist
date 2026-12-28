@@ -492,7 +492,6 @@ mod no_sync {
     /// The gap that is left, for the lead: the same with the word still there. The log then keeps the old file,
     /// deletes the new one and tells nobody, and the index has the places of the new one.
     #[test]
-    #[ignore = "needs a change in src/log/tidy.rs: which file counts, when the index has seen the word \"tidied\""]
     fn an_old_file_that_comes_back() {
         let (disk, all) = an_old_file_is_back();
         let (s, found) = open_best(&SimFiles::from_disk(disk, false)).unwrap();
@@ -548,5 +547,116 @@ mod no_sync {
         }
         println!("{tried} disks: {opened} opened, {refused} did not");
         assert!(opened > 0);
+    }
+}
+
+/// A disk that deletes no file while somebody has it open, as some systems do.
+mod no_delete_while_open {
+    use super::*;
+    use ceg_store::{
+        files::{Durability, File},
+        sim::SimFile,
+        Result,
+    };
+    use std::{
+        collections::HashMap,
+        sync::{Mutex, PoisonError},
+    };
+
+    type Count = Arc<Mutex<HashMap<String, usize>>>;
+
+    #[derive(Clone)]
+    struct Strict(SimFiles, Count);
+    /// The file goes before it is counted as closed.
+    struct StrictFile(SimFile, String, Count);
+
+    impl Files for Strict {
+        type File = StrictFile;
+        fn open(&self, name: &str, create: bool) -> Result<Option<StrictFile>> {
+            let mut open = self.1.lock().unwrap();
+            let file = self.0.open(name, create)?;
+            Ok(file.map(|f| {
+                *open.entry(name.into()).or_default() += 1;
+                StrictFile(f, name.into(), self.1.clone())
+            }))
+        }
+        fn delete(&self, name: &str) -> Result<()> {
+            match self.1.lock().unwrap().get(name) {
+                Some(n) if *n > 0 => Err(Error::Io(std::io::Error::other(format!("{name} is open")))),
+                _ => self.0.delete(name),
+            }
+        }
+        fn free_space(&self) -> Result<Option<u64>> {
+            self.0.free_space()
+        }
+        fn durability(&self) -> Durability {
+            self.0.durability()
+        }
+    }
+
+    impl File for StrictFile {
+        fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+            self.0.read_at(buf, at)
+        }
+        fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+            self.0.write_at(buf, at)
+        }
+        fn sync(&self) -> Result<()> {
+            self.0.sync()
+        }
+        fn truncate(&self, len: u64) -> Result<()> {
+            self.0.truncate(len)
+        }
+        fn size(&self) -> Result<u64> {
+            self.0.size()
+        }
+    }
+
+    impl Drop for StrictFile {
+        fn drop(&mut self) {
+            *self.2.lock().unwrap_or_else(PoisonError::into_inner).get_mut(&self.1).unwrap() -= 1;
+        }
+    }
+
+    fn open_strict(files: &Strict) -> Result<Store<Strict, MemoryIndex, ByBytes>> {
+        Ok(Store::open(Arc::new(files.clone()), || Ok(MemoryIndex::new()), ByBytes(1), settings())?.0)
+    }
+
+    /// A writer that is still there when its store is opened again is shut out and harms nothing: the open
+    /// works, also where an open file cannot be deleted, and the old writer can write no more.
+    #[test]
+    fn a_writer_that_outlives_its_store() {
+        for closed in [true, false] {
+            let files = Strict(SimFiles::new(), Count::default());
+            let s = open_strict(&files).unwrap();
+            let b = statement(&[], &[4], 0, 0, b"text");
+            s.put(&[put(1, 1, &b)]).unwrap();
+            s.change(&[Change { space: 1, key: b"k", value: Some(b"v") }]).unwrap();
+            s.put_piece(&id(1), 5, &mut &b"whole"[..]).unwrap();
+            let mut old = s.begin_piece(&id(2), 60).unwrap();
+            old.write(&[b'x'; 30]).unwrap();
+            if closed {
+                s.close().unwrap();
+            } else {
+                drop(s);
+            }
+            for _ in 0..2 {
+                drop(open_strict(&files).unwrap());
+                assert!(matches!(old.write(&[b'x'; 10]), Err(Error::Invalid(_))));
+            }
+            drop(old);
+
+            let s = open_strict(&files).unwrap();
+            assert!(!s.is_stopped());
+            assert_eq!(s.statement(&id(101)).unwrap().unwrap().text, Text::Whole(b.clone()));
+            assert_eq!(s.fact(1, b"k").unwrap().unwrap(), b"v");
+            assert_eq!(s.read_piece(&id(1), 0, 9).unwrap().unwrap(), b"whole");
+            assert_eq!(s.pieces(&[0; 32], 9).unwrap(), [id(1)]);
+            assert!(!files.0.disk().0.values().any(|f| f.windows(10).any(|w| w == [b'x'; 10])), "the old bytes");
+            // the name can be used again
+            s.put_piece(&id(2), 3, &mut &b"new"[..]).unwrap();
+            assert_eq!(s.read_piece(&id(2), 0, 9).unwrap().unwrap(), b"new");
+            s.close().unwrap();
+        }
     }
 }

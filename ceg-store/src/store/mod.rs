@@ -205,6 +205,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     ///
     /// `index` opens the index. It is called after the store has decided whether the file `index` can be
     /// trusted, so it must not have been opened before.
+    ///
+    /// An open removes the file of every piece that was not finished. A [`PieceWriter`] of an earlier store of
+    /// this process does not stand in the way, also where a file that is open cannot be deleted: its file was
+    /// closed when that store went.
     pub fn open(
         files: Arc<F>,
         index: impl FnOnce() -> Result<I>,
@@ -307,6 +311,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Close the store: flush the index and let the lock go. Dropping the store without this loses nothing,
     /// and the next open reads more of the log. The store is closed also when this gives an error.
+    ///
+    /// A [`PieceWriter`] that is not finished then is shut out, also when the store is only dropped: every
+    /// call of it gives `Error::Invalid`, and the next [`Store::open`] removes what it wrote.
     pub fn close(self) -> Result<()> {
         let covers = {
             let mut w = self.writer()?;

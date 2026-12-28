@@ -67,8 +67,16 @@ const WHAT: [&str; 5] =
     ["puts, a sync each", "erasures", "tidying: its rows", "flushes of the index", "tidying: other rows"];
 const NOTHING: usize = 9;
 
+/// How long this thread has run, and how long it was ready and waited for a processor. Linux alone says so.
+fn processor() -> Option<(Duration, Duration)> {
+    let s = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let mut n = s.split_whitespace().map(|n| n.parse().map(Duration::from_nanos));
+    Some((n.next()?.ok()?, n.next()?.ok()?))
+}
+
 /// Four threads read rows by id, with their text, while one changes the store in four ways. How many they read
-/// and how long the longest wait was. `ROWS` is how many there are to read: 20,000 fill a segment.
+/// and how long the longest wait was. `ROWS` is how many there are to read: 20,000 fill a segment. `THREADS` is
+/// how many read, and `RATE` how many reads a second each of them makes; 0 is as many as it can.
 #[test]
 #[ignore = "a measurement"]
 fn how_long_a_read_waits() {
@@ -97,7 +105,11 @@ fn how_long_a_read_waits() {
             let (s, now, last, all) = (&s, &now, &last, &all);
             scope.spawn(move || {
                 let (mut rng, mut mine) = (Rng(100 + t), <[Vec<u32>; 5]>::default());
+                let pause = Duration::from_secs(1).checked_div(env("RATE", 0) as u32);
                 loop {
+                    if let Some(pause) = pause {
+                        std::thread::sleep(pause);
+                    }
                     let what = now.load(Ordering::Acquire);
                     if what > NOTHING {
                         break;
@@ -134,6 +146,7 @@ fn how_long_a_read_waits() {
         let mut next = rows + 64;
         let begun = Instant::now();
         let first = next;
+        let before = processor();
         during(0, &mut || {
             while begun.elapsed() < Duration::from_secs(3) {
                 let t = Instant::now();
@@ -142,7 +155,11 @@ fn how_long_a_read_waits() {
                 next += 1;
             }
         });
-        println!("{:.0} puts/s", (next - first) as f64 / 3.0);
+        let puts = (next - first) as u32;
+        println!("{:.0} puts/s", f64::from(puts) / 3.0);
+        if let (Some(a), Some(b)) = (before, processor()) {
+            println!("of a put: {:?} running, {:?} waiting for a processor", (b.0 - a.0) / puts, (b.1 - a.1) / puts);
+        }
         during(1, &mut || {
             for n in 0..500 {
                 let t = Instant::now();
