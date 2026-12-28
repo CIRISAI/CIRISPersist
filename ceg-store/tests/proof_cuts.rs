@@ -2,6 +2,7 @@
 //!
 //! `CUTS=100000 cargo test --release --test proof_cuts -- --nocapture` looks at so many disks **for each** of
 //! [`PARTS`]; `PARTS=Tidy,Erase` takes only some. What is asked of each disk is at the top of `sim/harness.rs`.
+#![cfg(feature = "redb")]
 mod store_common;
 use ceg_store::sim::{
     harness::{power_cuts_in, Plan, Report},
@@ -39,7 +40,8 @@ const PARTS: [&str; 20] = [
     "Proof",
 ];
 
-/// So many disks of a part, from as many workloads as it takes: `each` disks of one.
+/// So many disks of a part, from as many workloads as it takes: `each` disks of one. That is four or more for each
+/// operation, for the opening is cut after every fourth.
 fn cut(part: &str, disks: u64, each: u64) -> Report {
     let mut all = Report::default();
     let (mut seed, mut operations) = (0, 0);
@@ -73,7 +75,7 @@ fn a_cut_in_each_kind_of_work_loses_nothing() {
     let only = std::env::var("PARTS").unwrap_or_default();
     for part in PARTS.iter().filter(|p| only.is_empty() || only.split(',').any(|o| o == **p)) {
         let t = Instant::now();
-        let r = cut(part, cuts, (cuts / 100).max(500));
+        let r = cut(part, cuts, (cuts / 100).max(700));
         println!(
             "{part}: {} disks, {} different, {} of a second cut, from {} operations: nothing wrong ({:.0?})",
             r.disks,
@@ -84,4 +86,15 @@ fn a_cut_in_each_kind_of_work_loses_nothing() {
         );
         assert!(r.disks >= cuts && r.second_cuts > 0);
     }
+}
+
+/// Why `Files::open` must make a new file's entry safe: on a disk that never does, confirmed rows are lost. No test
+/// can show that Windows does it (`files/system.rs` syncs the new file there and not its folder), and this is what
+/// it would cost if it did not.
+#[test]
+fn a_disk_that_loses_new_files_loses_rows() {
+    let disk = || SimFiles::new().entries_are_not_safe();
+    let r = power_cuts_in(&Work::new(1, STEPS), Plan::disks(600), "a new segment", &disk).unwrap();
+    println!("{r}");
+    assert!(r.confirmed_lost > 0, "{r}");
 }
