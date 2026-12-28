@@ -308,15 +308,12 @@ where
     ))
 }
 
-async fn tombstoned<D>(dir: &D, sha: &[u8; 32]) -> Result<bool, GrantError>
+/// As the disclosure lane's: whether a tombstone keeps `sha` back from `row`.
+async fn tombstoned<D>(dir: &D, row: &RowId, sha: &[u8; 32]) -> Result<bool, GrantError>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(dir
-        .purge_tombstoned(
-            crate::federation::steward_purge::PurgePlane::Blob.as_str(),
-            &hex::encode(sha),
-        )
+    Ok(crate::ask::takedown::withheld_from(dir, row, sha)
         .await?
         .is_some())
 }
@@ -573,7 +570,7 @@ where
             continue;
         }
         for (digest, address) in seals {
-            if tombstoned(dir, &digest).await? || tombstoned(dir, &address).await? {
+            if tombstoned(dir, &row, &digest).await? || tombstoned(dir, &row, &address).await? {
                 continue;
             }
             let Some(dek) = self_dek(dir, &address).await? else {
@@ -685,7 +682,10 @@ where
     let row_hex = row.hex();
     let mut out = Vec::new();
     for (digest, address, r) in dir.list_disclosure_seals().await? {
-        if r != row_hex || tombstoned(dir, &digest).await? || tombstoned(dir, &address).await? {
+        if r != row_hex
+            || tombstoned(dir, row, &digest).await?
+            || tombstoned(dir, row, &address).await?
+        {
             continue;
         }
         let Some((alg, wrapped)) = sealed_slot(dir, &voice, &address, peer).await? else {
@@ -813,7 +813,7 @@ where
     let (mut stored, mut erased) = (Vec::new(), Vec::new());
     for (it, dek, _) in opened {
         let address: [u8; 32] = Sha256::digest(&it.envelope).into();
-        if tombstoned(dir, &it.digest).await? || tombstoned(dir, &address).await? {
+        if tombstoned(dir, row, &it.digest).await? || tombstoned(dir, row, &address).await? {
             erased.push(it.digest);
             continue;
         }
@@ -827,7 +827,7 @@ where
                 floor,
                 None,
                 None,
-                crate::ask::takedown::lifted_of(dir, &address).await?,
+                crate::ask::takedown::passed_over(dir, Some(row), &address).await?,
             )
             .await
             {

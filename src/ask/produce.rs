@@ -84,7 +84,7 @@ impl GroupKind {
     /// The `group_kind` member's text and the placement members a row of this
     /// group states: `cohort_scope` and the member that names the room
     /// (`community_id` or `family_id`).
-    fn parts(self) -> (&'static str, &'static str, &'static str) {
+    pub(crate) fn parts(self) -> (&'static str, &'static str, &'static str) {
         match self {
             GroupKind::Family => ("family", "family", "family_id"),
             GroupKind::Community => ("community", "community", "community_id"),

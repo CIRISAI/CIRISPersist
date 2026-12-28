@@ -5,7 +5,7 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [63.8.0] - 2026-12-27
+## [63.8.0] - 2026-12-28
 
 **Back the store up before the first open: the upgrade is one-way.** Migrations
 V318 and V319 run at the first open, and a store that 63.8.0 has opened does not
@@ -18,6 +18,11 @@ edges the agent keeps, and records of the host's own, are sealed rows at the
 agent's `self`: they come to every place it runs in as what a person keeps at
 `self` comes to their devices, and the owner reads them on their own devices. An
 agent in one place works as before.
+
+**It also closes two holes. Since 62.0.3 somebody with a changed app could read or
+delete words and files that were not theirs. And a device that was taken off its
+person's list could go on reading what was written in their rooms. See Security
+below, and update every node.**
 
 Each constitutional halt pauses a node by itself: none is lost behind another, and
 no later row takes one back. This release also carries all of 63.7.0, which was
@@ -90,6 +95,50 @@ What a host acts on:
   what a stolen key wrote then goes from every place.
 - **Renew the key record of every place in time.** An agent's record ends after
   at most 365 days, and what its key signs without one waits (`key_record_ended`).
+- **Take a removed device's key off in each private room too**
+  (`Engine::room_key_removal_next`). A private room keeps a list of its own, and
+  the removal from the person's list ends nothing there (CC 3.1.3.2).
+- **Do not offer a change of the device list by one device alone yet.** After one
+  that landed so, by its day and nobody's yes, the list takes no further change: no
+  other device comes off, and no new one joins. That comes with 63.9.0, which needs
+  a newer Kernel for it. Where another device agrees, all is well: the change lands
+  at once and the list goes on.
+
+### Security
+
+- **A row gives, and its withdrawal takes away, only what came to a node as that
+  row's own content** (CC 3.1.3.3, CC 2.6.1.10). The digest of a row's hidden
+  words, and the stream of a large file, are text the row's author types, and
+  whoever holds a signed row reads them off it. Until now a node took them at
+  their word. Somebody with a changed app, who shared a room or a contact with a
+  node, could state those of another person's row in a message of their own, and
+  then
+  - be given the other person's words by that node, also those of a room they are
+    not in. The words of a private room are sealed for its members: those came
+    sealed, and nobody else can open them;
+  - take their own message back, and so delete the other person's words or file on
+    that node for good, or keep words from arriving there at all.
+
+  A node now goes by its own record of which row bytes came with. That record is
+  kept since 63.5.0; for words kept before, only a row the node held no later than
+  the words counts as theirs. A withdrawal of one row marks nothing for another,
+  and a stream is cut by its producer's own row alone. `ask::blobs::may_serve`
+  asks the Kernel's custody rule as well, as the gates of Edge do.
+
+  Every version since 62.0.3 is affected. **Update every node**: a node no longer
+  does this once it is updated, and what the members of a room share is safe once
+  all their nodes are. A host has nothing to change.
+
+- **A room's key is not used again once somebody has it who may not** (CC
+  4.4.3.22). `ask::key_grants::mint_is_open` and `grantable_all` went by the
+  removals the Kernel names for a room, and those leave out a device that one
+  other device took off alone, one whose removal was approved in rows of their
+  own, and every device of a person whose first one was removed. The others went
+  on writing under a key the removed device holds. Every removal from a member's
+  list counts now. Beside it a key is closed by where it went: where its maker gave
+  it to somebody who has no place in the room now, whatever the reason, a device
+  that ended its own key among them, `mint_next` asks for the next one. A host that
+  follows `grantable_all` has nothing to change.
 
 ### Added
 
@@ -135,6 +184,16 @@ What a host acts on:
   `agent_graph_put_edge`, `agent_graph_forget_node`, `agent_graph_sync`, and for
   what is no node or edge `agent_record_put`, `agent_record_read` and
   `agent_record_forget`.
+- **`ask::seats::room_key_removal_next`**, and on `Engine`: the steps by which a
+  person's other device takes a device's key off in one private room (CC 3.1.3.2),
+  as `device_removal_next` does for the person's list. Another of their devices
+  agrees by signing the held request too (`further_voice`).
+- **`ask::seats::next_list_change`**: the heads and the rows a change of a person's
+  or a voice's list names, for the device that signs it. Use it to add a device.
+  `current_roster_heads` answers the first key's record however long the list is,
+  so an addition by any device but the first never took effect. **From the second
+  device on an addition needs another device's yes.** One device alone, after a
+  day, has the limit of the removal above: not before 63.9.0.
 - **`ask::produce`**: `self_file`, a small file at its author's own `self`;
   `OccurrenceKind::KeyOfAgent`; `config_set_citing` and `deferral_request_citing`.
   **`ask::party::seating_cites`**: the rows a key that signs as another identity
@@ -150,6 +209,13 @@ What a host acts on:
   every change of a group that held the device stops standing, those of other
   members among them. The vouches are named before all else but the key's own
   record.
+- **A removal that trusts nothing of the device no longer silences its rooms.**
+  With an empty `trusted` every change of a group made while the device was in it
+  stopped standing, for everybody. The request names the device's vouches for its
+  places itself, but none that has another act of the device behind it.
+- **A device's no counts in a private room too** (CC 3.3.6.4):
+  `ask::moderation::object_to_removal` wrote it as a vote of the room, which no
+  reading takes for an answer, so the day could go on and land over it.
 - **A second halt is no longer lost behind a first** (CC 4.2.1.1, CC 4.2.1.3;
   CIRISVerify 27.4.0). One that arrived while another stood was kept and never
   applied, so it paused nobody once the first was resumed or had lapsed, and its
@@ -176,6 +242,8 @@ What a host acts on:
 - **The owner of an agent takes back what it signed from any of their devices** (CC
   2.4.1.1 rule 5). Such a withdrawal counted only where the owner's first key had
   signed it.
+- **`BlobStorage` has a new method, `blob_first_seen_ms`.** A store of your own
+  has to say when it first held a blob.
 - **Every held statement is proved once more, when it is first read** after the
   update, since the reader of the proofs is a new one; then the proof is kept.
 - **An edge the agent puts has one id in every store.** On PostgreSQL the graph

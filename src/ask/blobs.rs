@@ -481,7 +481,7 @@ where
             },
         ));
     }
-    let lifted = crate::ask::takedown::lifted_of(dir, want).await?;
+    let lifted = crate::ask::takedown::passed_over(dir, None, want).await?;
     if dir.has_blob(want).await? {
         dir.note_blob_received(want, row).await?;
         return Ok(PutOutcome::AlreadyHeld(*want));
@@ -825,11 +825,60 @@ where
         return Ok(MayServe::Yes);
     }
     Ok(match may_receive(dir, row, peer).await? {
-        MayReceive::Yes => MayServe::Yes,
+        // v63.8.0 (CC 3.1.3.3) — the digest a file row states is text its author
+        // typed: bytes that came for another audience are given under no row
+        // that merely names them.
+        MayReceive::Yes => match custody_of(dir, peer, row, sha256).await? {
+            kblob::Custody::Allowed => MayServe::Yes,
+            kblob::Custody::Wait(w) => MayServe::Waiting(vec![w]),
+            _ => MayServe::No,
+        },
         MayReceive::No => MayServe::No,
         MayReceive::Waiting { lacks } => MayServe::Waiting(lacks),
         MayReceive::Undecided { why } => MayServe::Undecided(why),
     })
+}
+
+/// The Kernel's custody answer (`blob::custody_for`, CC 3.1.3.3) for the file row
+/// `row` and the bytes `sha256`: whether this node holds them under some row
+/// whose audience contains this one's, or by this one's author. The gate
+/// [`may_offer_blob`] asks it too.
+async fn custody_of<D>(
+    dir: &D,
+    peer: &Key,
+    row: &RowId,
+    sha256: &[u8; 32],
+) -> Result<kblob::Custody<Id>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // Boxed: the gates' reading is not laid out in every caller's future.
+    let g = Box::pin(gather(dir, sha256, &[peer], &[])).await?;
+    let received = received_under(dir, sha256).await?;
+    let files: Vec<&PRow> = g.files.iter().collect();
+    let entries = entries_of(&files, &received);
+    let unrecorded = received.is_empty() && !is_a_trace_body(dir, sha256).await?;
+    let Some(f) = files.iter().find(|f| f.id == *row) else {
+        return Ok(kblob::Custody::NotForAudience);
+    };
+    let held_under = if unrecorded {
+        kblob::HeldUnder::PreRecord
+    } else {
+        kblob::HeldUnder::Recorded(&entries)
+    };
+    Ok(g.readings(peer, |rd| {
+        kblob::custody_for(*f, held_under, &files, &Some(*sha256), rd)
+    }))
+}
+
+/// The file rows of `files` the bytes were received under. A recorded row no
+/// longer presented (withdrawn, dropped) is no entry.
+fn entries_of<'a>(files: &[&'a PRow], received: &[Id]) -> Vec<&'a PRow> {
+    files
+        .iter()
+        .copied()
+        .filter(|f| received.contains(&f.id))
+        .collect()
 }
 
 /// Whether a held withdrawal retracts `row`: the Kernel's answer over the
@@ -1786,6 +1835,82 @@ where
     }
 }
 
+/// How far this node's clock may have stepped between a row and the bytes that
+/// came with it ([`own_content`], for bytes kept before the record began).
+const OWN_CONTENT_SLACK_MS: i64 = 600_000;
+
+/// v63.8.0 — **did the bytes at `address` come to this node as the row `row`'s
+/// OWN content?** The digest of a hidden member is text the row's author typed,
+/// and every signed row shows its digests to whoever holds it: so another row
+/// may state the same one. It gets nothing by that. A row gives a peer, and its
+/// withdrawal cuts, only what came under the row itself (CC 3.1.3.3; the
+/// Kernel's custody rule: a row's own content has custody for that row alone).
+///
+/// Read from the record of the rows held bytes came under (V316), and for a
+/// sealed copy from the row its seal names (V301). A row's content was not
+/// recorded before 63.5.0: those bytes are the row's where this node held the
+/// row no later than the bytes, for a row's content is kept only once the row
+/// is. A row that states the digest later owns nothing.
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub(crate) async fn own_content<D>(
+    dir: &D,
+    row: &RowId,
+    address: &[u8; 32],
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let received = received_under(dir, address).await?;
+    if !received.is_empty() {
+        return Ok(received.contains(row));
+    }
+    let sealed_for = match dir.disclosure_seal_rows_at(address).await {
+        Ok(r) => r,
+        Err(crate::federation::Error::Unsupported { .. }) => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    if !sealed_for.is_empty() {
+        return Ok(sealed_for.contains(&row.hex()));
+    }
+    let held_us = match dir.edition2_first_held_us(row).await {
+        Ok(h) => h,
+        Err(crate::federation::Error::Unsupported { .. }) => None,
+        Err(e) => return Err(e.into()),
+    };
+    let (Some(held_us), Some(seen_ms)) = (held_us, dir.blob_first_seen_ms(address).await?) else {
+        return Ok(false);
+    };
+    Ok(held_us.div_euclid(1000) <= seen_ms.saturating_add(OWN_CONTENT_SLACK_MS))
+}
+
+/// v63.8.0 — whether the bytes at `address` also came under a row other than
+/// `row` that `node` keeps (held, and no withdrawal cuts it): the cut of `row`
+/// leaves them to it.
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub(crate) async fn also_anothers<D>(
+    dir: &D,
+    row: &RowId,
+    address: &[u8; 32],
+    node: &str,
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    for other in received_under(dir, address).await? {
+        if other != *row
+            && !dir.edition2_voices(&other).await?.is_empty()
+            && cutting_withdrawal(dir, &other, node).await?.is_none()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// v63.5.0 (CC 3.1.5, "Who erases a trace") — **drop the bodies of an agent's
 /// traces**: the blob each held trace row stating `agent_id_hash` names, less one
 /// that also came for a file. The signed rows stay, and name bytes this node no
@@ -1985,15 +2110,10 @@ where
     let files: Vec<&PRow> = g.files.iter().collect();
     let custody: Vec<&PCustody> = g.custody.iter().collect();
     // v63.4.0 (CC 3.1.3.3): the rows these bytes were received under. A
-    // recorded row no longer presented (withdrawn, dropped) is no entry; a
     // blob with a record and no such row left is offered for nothing. A blob
     // with no record is read over every held row naming it.
     let received = received_under(dir, sha256).await?;
-    let entries: Vec<&PRow> = files
-        .iter()
-        .copied()
-        .filter(|f| received.contains(&f.id))
-        .collect();
+    let entries = entries_of(&files, &received);
     let held_under = if received.is_empty() && !is_a_trace_body(dir, sha256).await? {
         kblob::HeldUnder::PreRecord
     } else {

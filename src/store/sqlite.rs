@@ -11599,6 +11599,26 @@ impl crate::federation::BlobStorage for SqliteBackend {
         .map_err(|e| crate::federation::BlobError::Backend(format!("blob_provenance: {e}")))
     }
 
+    async fn blob_first_seen_ms(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<i64>, crate::federation::BlobError> {
+        let sha = sha256.to_vec();
+        self.read(move |conn| -> Result<Option<i64>, rusqlite::Error> {
+            conn.query_row(
+                "SELECT CAST(ROUND((julianday(first_seen_at) - 2440587.5) * 86400000.0) \
+                             AS INTEGER) \
+                   FROM federation_blobs WHERE sha256 = ?1",
+                rusqlite::params![sha],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()
+            .map(Option::flatten)
+        })
+        .await
+        .map_err(|e| crate::federation::BlobError::Backend(format!("blob_first_seen_ms: {e}")))
+    }
+
     async fn blob_head(
         &self,
         sha256: &[u8; 32],

@@ -6249,7 +6249,8 @@ impl Engine {
     /// ([`Self::trusted_through_of`]), which is right only where nobody else
     /// used the device; the app shows the list and lets the person take rows
     /// out. A binding the person does not keep is ended first
-    /// (`revoke_owner_binding`). See
+    /// (`revoke_owner_binding`). The device's key in a private room is taken off
+    /// there, by [`Self::room_key_removal_next`]. See
     /// [`ask::seats::device_removal_next`](crate::ask::seats::device_removal_next).
     ///
     /// # Errors
@@ -6272,6 +6273,42 @@ impl Engine {
             person,
             target,
             device,
+            &trusted,
+            crate::host::clock::now().timestamp_millis(),
+        )
+        .await
+    }
+
+    /// v63.8.0 — **the next step of taking the room key `target` off the list
+    /// of `voice` in the private room `room`** (CC 3.1.3.2), drafted for `by`,
+    /// another room key of that voice, at this node's clock. A removal from the
+    /// person's list ([`Self::device_removal_next`]) ends nothing in a private
+    /// room, so a host asks this too, once for each such room the device had a
+    /// key in. `trusted` as there. See
+    /// [`ask::seats::room_key_removal_next`](crate::ask::seats::room_key_removal_next).
+    ///
+    /// # Errors
+    /// As [`ask::seats::room_key_removal_next`](crate::ask::seats::room_key_removal_next).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn room_key_removal_next(
+        &self,
+        room: (crate::ask::produce::GroupKind, &str),
+        voice: &crate::present::Key,
+        target: &crate::present::Key,
+        by: &crate::ask::produce::Pen,
+        trusted: Option<&[crate::federation::edition2::names::RowId]>,
+    ) -> Result<crate::ask::seats::RemovalStep, crate::ask::seats::AskError> {
+        let dir = self.federation_directory();
+        let trusted = match trusted {
+            Some(t) => t.to_vec(),
+            None => crate::ask::party::trusted_through_of(dir.as_ref(), target).await?,
+        };
+        crate::ask::seats::room_key_removal_next(
+            dir.as_ref(),
+            room,
+            voice,
+            target,
+            by,
             &trusted,
             crate::host::clock::now().timestamp_millis(),
         )
@@ -10036,7 +10073,7 @@ mod tree_cache_listing_tests {
     where
         S: BlobWriteStore + FederationDirectory,
     {
-        let lifted = crate::ask::takedown::lifted_of(store, sha)
+        let lifted = crate::ask::takedown::passed_over(store, None, sha)
             .await
             .expect("the takedown look");
         store_blob_local_planned(

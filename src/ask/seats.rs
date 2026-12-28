@@ -143,7 +143,10 @@ use ciris_verify_core::namespace_match::family_id;
 pub use counted_cites::{counted_cites, keeps_cites, CountedCites};
 pub use devices_read::{devices_of_read, gap_adding, DevicesRead};
 pub use removal_asks::{removal_requests_against, AskedRemoval, RemovalAsks};
-pub use removal_steps::{device_removal_next, device_removal_next_citing, RemovalStep};
+pub use removal_steps::{
+    device_removal_next, device_removal_next_citing, next_list_change, room_key_removal_next,
+    ListChange, RemovalStep,
+};
 pub use restart::{restart_pending, RestartError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -2985,17 +2988,7 @@ fn log_list_windows(rows: &[&PRow], c: &Concluded<'_, PRow>, law: &SeatLaw, spec
         let Some(i) = c.g.idx(&r.id).filter(|_| kind == kwindow::WinKind::Open) else {
             continue;
         };
-        let seat = match &r.seat.obj {
-            Some(Obj::Row(list)) => c.g.idx(list).and_then(|l| c.g.row(l).seat.scope.clone()),
-            _ => None,
-        };
-        let tables = |n: &String| {
-            LIST_WINDOWS
-                .iter()
-                .find(|((f, s), _)| f == n && Some(*s) == seat.as_deref())
-                .map(|(_, w)| w.clone())
-        };
-        let (answer, reason) = match kwindow::outcome(c, i, &tables, law, spec, &|_| true) {
+        let (answer, reason) = match list_window_outcome(c, i, law, spec) {
             kwindow::Outcome::None => ("none", "the kernel has no window for this change"),
             kwindow::Outcome::Open => ("open", "no landing concluded and no count is met"),
             kwindow::Outcome::Contested => ("contested", "no landing of the window stands"),
@@ -3004,6 +2997,96 @@ fn log_list_windows(rows: &[&PRow], c: &Concluded<'_, PRow>, law: &SeatLaw, spec
         };
         crate::ask::verdict_log::verdict("list_window", Some(&r.id), answer, reason, &[]);
     }
+}
+
+/// How the window of the list change at index `i` came out (`window::outcome`).
+fn list_window_outcome(
+    c: &Concluded<'_, PRow>,
+    i: usize,
+    law: &SeatLaw,
+    spec: &PersistCut<'_>,
+) -> kwindow::Outcome {
+    let seat = match &c.g.row(i).seat.obj {
+        Some(Obj::Row(list)) => c.g.idx(list).and_then(|l| c.g.row(l).seat.scope.clone()),
+        _ => None,
+    };
+    let tables = |n: &String| {
+        LIST_WINDOWS
+            .iter()
+            .find(|((f, s), _)| f == n && Some(*s) == seat.as_deref())
+            .map(|(_, w)| w.clone())
+    };
+    kwindow::outcome(c, i, &tables, law, spec, &|_| true)
+}
+
+/// The rows a mint of `room` must have in its past (CC 4.4.3.22): the crate's
+/// `seat::room_removals`, and every removal in force on the list of somebody in
+/// the room ("A device revoked from a member who stays is a removal for this
+/// purpose").
+///
+/// v63.8.0 -- the second part is the Kernel's rule, asked piece by piece as its
+/// author gave it (2026-12-28). Up to Kernel 0.16.0 `room_removals` names a
+/// removal from a list only where one row carries every signature, and finds no
+/// list whose first key, the one the room seats, was itself removed. The key
+/// taken off went on reading what the others wrote under the key it held. This
+/// part goes with the Kernel release that names them all.
+///
+/// Per request in force: the request, where its own signatures met the count;
+/// with each approval, where answers of their own met it (a mint can have the
+/// request in its past and still have gone to the key); the landing, where one
+/// key alone landed it after its day.
+pub(crate) fn room_removals_in(
+    seats: &Seats<'_, '_, PRow, PersistCut<'_>>,
+    c: &Concluded<'_, PRow>,
+    law: &SeatLaw,
+    spec: &PersistCut<'_>,
+    room: RowId,
+) -> Vec<RowId> {
+    let obj = Obj::Row(room);
+    let members = seats.roster(&obj);
+    let rows = || c.cs().iter().map(|&i| (i, c.g.row(i)));
+    let mut more: BTreeSet<RowId> = BTreeSet::new();
+    for (i, r) in rows().filter(|(_, r)| fam(r, P_OCCURRENCE_REVOCATION)) {
+        let (Some(first), Some(list)) = (text_member(r, "identity_key_id"), &r.seat.obj) else {
+            continue;
+        };
+        let of_a_member = members.contains(&first)
+            || seat::person_keys_ever(c, law, spec, &first)
+                .iter()
+                .any(|k| members.contains(k));
+        if r.seat.kind != SeatKind::Unseat || !of_a_member {
+            continue;
+        }
+        if seat::quorum_standing(c, law, spec, None, i) == seat::Quorum::Landed {
+            more.insert(r.id);
+            if seat::roster_change(seats, list, &r.id).is_some_and(|ch| ch.unseats()) {
+                continue;
+            }
+            // One approval of each key: a key counts once, however often it
+            // answers, so another answer of the same key asks for no new mint.
+            let mut yes: BTreeMap<&Key, RowId> = BTreeMap::new();
+            for (_, a) in rows() {
+                let answers = a.seat.kind == SeatKind::Answer && a.seat.answers == Some(r.id);
+                if answers && a.seat.says.as_deref() == Some("assent") {
+                    let one = yes.entry(&a.signer).or_insert(a.id);
+                    *one = (*one).min(a.id);
+                }
+            }
+            more.extend(yes.into_values());
+        } else if matches!(list_window_outcome(c, i, law, spec),
+            kwindow::Outcome::Landed(w) if w == "landed")
+        {
+            let lands = |l: &PRow| {
+                let landing = l.seat.landing.as_ref();
+                landing.is_some_and(|(of, says)| *of == r.id && says == "landed")
+            };
+            more.extend(rows().filter(|(_, l)| lands(l)).map(|(_, l)| l.id));
+        }
+    }
+    let mut out = seat::room_removals(seats, &obj);
+    more.retain(|id| !out.contains(id));
+    out.extend(more);
+    out
 }
 
 /// Whose reading a question is asked for. A required parameter of every
@@ -4094,12 +4177,19 @@ impl ConcludedRoom {
         })
     }
 
-    /// `seat::room_removals(seats, room)`.
+    /// The rows a mint of the room must have in its past: the removals of
+    /// members, and of keys of members who stay, whichever way they landed.
     #[must_use]
     pub fn removals(&self) -> &[RowId] {
         self.removals.get_or_init(|| {
-            let obj = Obj::Row(self.room);
-            self.read(|seats, _| seat::room_removals(seats, &obj))
+            let law = self.presented.law;
+            self.presented.read(|sc, spec| {
+                let reader = self.reader.as_ref();
+                let reader = reader.map_or(Reader::Everyone, Reader::Device);
+                seats_of(sc, law, spec, reader, |seats, c| {
+                    room_removals_in(seats, c, law, spec, self.room)
+                })
+            })
         })
     }
 
@@ -4383,7 +4473,7 @@ where
     Ok(cr.read(|seats, _| seat::roster_change(seats, &obj, row)))
 }
 
-/// The crate's `seat::room_removals`: the rows a writer's mint must cover.
+/// The rows a writer's mint must cover ([`ConcludedRoom::removals`]).
 /// The crate's `seat::room_removals`: the rows a writer's mint must cover.
 ///
 /// # Errors

@@ -370,7 +370,13 @@ async fn self_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Person
     let (_, payload1) = crate::federation::edition2::liveness::statement_parts(&bare1).unwrap();
     let dd = d.engine.sqlite_backend().expect("sqlite");
     assert_eq!(
-        held_disclosures(dd.as_ref(), &payload1).await.unwrap(),
+        held_disclosures(
+            dd.as_ref(),
+            &RowId::of_statement(&bare1).unwrap(),
+            &payload1
+        )
+        .await
+        .unwrap(),
         set1,
         "the seal opens to its digest on the second device"
     );

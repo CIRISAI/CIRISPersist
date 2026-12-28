@@ -16376,6 +16376,25 @@ impl crate::federation::BlobStorage for PostgresBackend {
         .transpose()
     }
 
+    async fn blob_first_seen_ms(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<i64>, crate::federation::BlobError> {
+        let be =
+            |e: String| crate::federation::BlobError::Backend(format!("blob_first_seen_ms: {e}"));
+        let client = self.get_client().await.map_err(|e| be(e.to_string()))?;
+        client
+            .query_opt(
+                "SELECT (EXTRACT(EPOCH FROM first_seen_at) * 1000)::BIGINT AS ms \
+                   FROM cirislens.federation_blobs WHERE sha256 = $1",
+                &[&sha256.to_vec()],
+            )
+            .await
+            .map_err(|e| be(e.to_string()))?
+            .map(|r| r.safe_get_with("ms", crate::federation::BlobError::Backend))
+            .transpose()
+    }
+
     async fn blob_head(
         &self,
         sha256: &[u8; 32],

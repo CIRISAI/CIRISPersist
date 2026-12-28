@@ -3486,15 +3486,15 @@ where
         (t("asserted_at"), Value::Uint(asserted_at_ms)),
         (t("cohort_scope"), t(&req.scope)),
     ];
-    let (cohort, cohort_key) = match &req.room {
-        Some((member, id)) => {
-            m.push((t(member), t(id)));
-            (req.scope.as_str(), id.as_str())
-        }
-        None => ("self", req.identity.as_str()),
-    };
-    m.push((t("cohort"), t(cohort)));
-    m.push((t("cohort_key_id"), t(cohort_key)));
+    if let Some((member, id)) = &req.room {
+        m.push((t(member), t(id)));
+    }
+    // The vote is the list's own, a voice's list in a private room as a
+    // person's: the room's members have no say in it (CC 3.1.3.2). Named after
+    // the room, as before v63.8.0, no reader counts it as an answer, and a
+    // waiting row that cites it lands the removal over the device's no.
+    m.push((t("cohort"), t("self")));
+    m.push((t("cohort_key_id"), t(&req.identity)));
     let mut refs: Vec<(Value, Value)> = vec![(t("answers"), row_ref(&request.0))];
     if let Some(h) = head {
         refs.push((t("head"), row_ref(&h.0)));

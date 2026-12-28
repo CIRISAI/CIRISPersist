@@ -8,22 +8,72 @@
 //! stands on a draft not yet signed and kept. It decides nothing about the
 //! list: who is on it, what a change names (`seat::next_change_names`) and where
 //! the count stands (`seat::quorum_standing`) are the Kernel's answers.
+//!
+//! A private room keeps a list of its own: the room keys one person speaks
+//! through there (CC 3.1.3.2). It changes the same two ways, by its own keys,
+//! and [`room_key_removal_next`] gives its steps.
 
 use super::{
     fam, identity_types, present_for, rows, text_member, AskError, Key, PRow, RowId, Seed,
     LIST_WINDOWS, P_KEY_RECORD, P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_WINDOW,
 };
 use crate::ask::moderation::{window_held_citing, window_landing, Landing, WindowAt};
-use crate::ask::produce::{evict_device, Eviction, GrantPlacement, Pen};
+use crate::ask::produce::{
+    evict_device, Eviction, GrantPlacement, GroupKind, Pen, TRUSTED_THROUGH_MAX,
+};
 use crate::ask::rows::Loaded;
 use crate::federation::edition2::emit::Draft;
 use crate::federation::edition2::index_reads::RowSelector;
+use crate::federation::edition2::occurrence::current_roster_heads;
 use crate::federation::FederationDirectory;
 use crate::present::k5::seat::{self, SeatKind};
+use crate::present::mls;
 use std::collections::BTreeSet;
 
 /// The most rows of the device a waiting row cites.
 const CITED_MAX: usize = 64;
+
+/// The list a key is taken off, and with it where the rows of the removal sit.
+#[derive(Clone, Copy, Debug)]
+enum KeyList<'a> {
+    /// A person's devices, at `self`.
+    Devices,
+    /// A voice's room keys, in their room.
+    RoomKeys(GroupKind, &'a str),
+}
+
+impl<'a> KeyList<'a> {
+    fn placement(self) -> GrantPlacement<'a> {
+        match self {
+            KeyList::Devices => GrantPlacement::SelfScope,
+            KeyList::RoomKeys(kind, room) => GrantPlacement::Group(kind, room),
+        }
+    }
+
+    fn window(self) -> WindowAt<'a> {
+        match self {
+            KeyList::Devices => WindowAt {
+                cohort_scope: "self",
+                group: None,
+            },
+            KeyList::RoomKeys(kind, room) => {
+                let (_, cohort_scope, member) = kind.parts();
+                WindowAt {
+                    cohort_scope,
+                    group: Some((member, room)),
+                }
+            }
+        }
+    }
+
+    /// The list's kind in the policy table ([`LIST_WINDOWS`]).
+    fn seat(self) -> &'static str {
+        match self {
+            KeyList::Devices => "self",
+            KeyList::RoomKeys(..) => "key",
+        }
+    }
+}
 
 /// The next step of a removal ([`device_removal_next`]). A draft is signed with
 /// the asking device's key, kept and sent; then ask again.
@@ -125,6 +175,62 @@ fn names(r: &PRow, role: &str, id: &RowId) -> bool {
     r.refs.iter().any(|n| n.role == role && n.row == *id)
 }
 
+/// `trusted`, and the leaf vouches `target` signed, the newest first, as far as
+/// a request names rows.
+///
+/// A vouch says which leaf of a group was the device's. Where a request names
+/// none, every Commit made while the device was in the group stops standing,
+/// the other members' among them, and the chats and calls of its rooms fall
+/// silent for everybody (the Kernel's reading from 0.6.20 on). So a person who
+/// trusts nothing of a stolen device names them all the same.
+///
+/// Naming a row holds good whatever the device signed in that row's past. A
+/// vouch that has more of the device's there than its record, its place on the
+/// list and other vouches is left out: whoever had the device could have put it
+/// there.
+async fn with_vouches<D>(dir: &D, target: &Key, trusted: &[RowId]) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let is_vouch = |r: &PRow| mls::is_family(r, mls::P_LEAF_VOUCH);
+    let family = ciris_verify_core::namespace_match::family_id(mls::P_LEAF_VOUCH);
+    let signed = rows::select(dir, &RowSelector::Signer(target.clone())).await?;
+    let signed: Vec<RowId> = signed.into_iter().collect();
+    let heads = rows::heads(dir, &signed).await?;
+    let mut vouches = Vec::new();
+    for id in signed.iter().filter(|id| !trusted.contains(id)) {
+        let Some(h) = heads.get(id).filter(|h| h.family == family) else {
+            continue;
+        };
+        if let Loaded::Row(v) = rows::load_row(dir, id).await? {
+            vouches.push((std::cmp::Reverse(v.asserted_at_ms), *id, &h.names));
+        }
+    }
+    vouches.sort_unstable_by_key(|(at, id, _)| (*at, *id));
+    let mut out = trusted.to_vec();
+    for (_, id, names) in vouches {
+        if out.len() >= TRUSTED_THROUGH_MAX {
+            break;
+        }
+        let below = rows::past(dir, &names.iter().copied().collect()).await?;
+        let mut plain = true;
+        for own in signed.iter().filter(|o| below.contains(o)) {
+            plain &= match rows::load_row(dir, own).await? {
+                Loaded::Row(r) => {
+                    let place = fam(&r, P_OCCURRENCE)
+                        && text_member(&r, "occurrence_key_id").as_ref() == Some(target);
+                    trusted.contains(own) || place || fam(&r, P_KEY_RECORD) || is_vouch(&r)
+                }
+                _ => false,
+            };
+        }
+        if plain {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
 /// The held rows that name `id` under `role`, presented one by one.
 async fn naming<D>(dir: &D, id: &RowId, role: &str) -> Result<Vec<PRow>, AskError>
 where
@@ -157,7 +263,15 @@ struct ListFacts {
 /// `now_ms`. `trusted` are the rows of the target the removal holds good
 /// ([`crate::Engine::trusted_through_of`], ordered by the caller: the target's
 /// own key record, the bindings the person keeps, the newest good row of each
-/// room), at most 64.
+/// room), at most 64. The device's leaf vouches need not be among them: the
+/// request names them itself, for without one the groups the device was in
+/// fall silent for everybody.
+///
+/// **Not yet: a list after such a landing.** Where this device alone took
+/// another off (`Removed { is_final: false }`), no later change of the list is
+/// read as one: no second removal lands, and no new device joins. Until the
+/// release that reads them (63.9.0) a host offers the removal only where another
+/// device agrees; then it lands by the count and the list goes on.
 ///
 /// Where both devices ask to remove each other, each request is a sign of life
 /// of its signer for the other: the day starts again, and the one that stays
@@ -207,6 +321,68 @@ pub async fn device_removal_next_citing<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    let list = KeyList::Devices;
+    removal_next(
+        dir, list, person, target, device, trusted, now_ms, cited_max,
+    )
+    .await
+}
+
+/// v63.8.0 (CC 3.1.3.2, CC 3.3.6.4) — **the next step of taking the room key
+/// `target` off the list of `voice` in the private room `room`**, signed by
+/// `by`, another room key of that voice (`iss` its own identity reference).
+///
+/// Taking a device off its person's list ends nothing in a private room: the
+/// device keeps the key it has there, is given every new content key and reads
+/// on. So a host does this too, in each private room the device had a key in,
+/// from a device that has a key of its own in that room. The room's other
+/// members have no say in it, and the person stays a member. Once it has
+/// landed, the key is in no reading of the room: a content key held so far is
+/// closed for every member ([`crate::ask::key_grants::mint_is_open`]), and the
+/// next one is not granted to it.
+///
+/// `voice` is named by its first room key there, whether or not that key is
+/// still on the list. The steps are those of [`device_removal_next`], with the
+/// rows placed in the room. At once instead of after a day: another key of the
+/// voice signs the held request too, as the voice
+/// ([`crate::ask::produce::further_voice`]), and the two are more than half of
+/// the voice's keys. A person with no other key in that room cannot do it: the
+/// members remove the voice, and the person joins again.
+///
+/// # Errors
+/// As [`device_removal_next`].
+#[allow(clippy::too_many_arguments)]
+pub async fn room_key_removal_next<D>(
+    dir: &D,
+    (kind, room): (GroupKind, &str),
+    voice: &Key,
+    target: &Key,
+    by: &Pen,
+    trusted: &[RowId],
+    now_ms: i64,
+) -> Result<RemovalStep, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let list = KeyList::RoomKeys(kind, room);
+    removal_next(dir, list, voice, target, by, trusted, now_ms, CITED_MAX).await
+}
+
+/// [`device_removal_next`] over either list.
+#[allow(clippy::too_many_arguments)]
+async fn removal_next<D>(
+    dir: &D,
+    list: KeyList<'_>,
+    person: &Key,
+    target: &Key,
+    device: &Pen,
+    trusted: &[RowId],
+    now_ms: i64,
+    cited_max: usize,
+) -> Result<RemovalStep, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let cited_max = cited_max.clamp(1, CITED_MAX);
     let own = &device.iss;
     if own == target {
@@ -223,7 +399,7 @@ where
     let at = u64::try_from(now_ms).map_err(|_| refuse("device_removal: an instant before 1970"))?;
     // The same request goes on while the list is the one it was made at.
     let heads: BTreeSet<RowId> = facts.heads.iter().map(|h| RowId(*h)).collect();
-    let ask = || {
+    let ask = |trusted: Vec<RowId>| {
         let Some((head, further)) = facts.heads.split_first() else {
             return Err(AskError::Waiting {
                 lacks: Vec::new(),
@@ -238,7 +414,7 @@ where
         let draft = evict_device(
             &as_person,
             &Eviction {
-                placement: GrantPlacement::SelfScope,
+                placement: list.placement(),
                 identity_key_id: person,
                 occurrence_key_id: target,
                 author: None,
@@ -266,7 +442,7 @@ where
                 key: key.clone(),
             });
         }
-        return ask();
+        return ask(with_vouches(dir, target, trusted).await?);
     };
     if no.contains(target) || *standing == seat::Quorum::Refused {
         return Ok(RemovalStep::Objected {
@@ -274,20 +450,22 @@ where
             by: no.clone(),
         });
     }
-    match day_step(dir, request, target, device, now_ms, at, cited_max).await? {
+    match day_step(dir, list, request, target, device, now_ms, at, cited_max).await? {
         Some(step) => Ok(step),
         // The target signed more rows over this request than a waiting row
         // cites: a new request, which the next reading follows (the newest at
         // this list). The old one stays open and changes nothing.
-        None => ask(),
+        None => ask(with_vouches(dir, target, trusted).await?),
     }
 }
 
 /// The step of the one-day path over the held `request`; `None` where the
 /// request can no longer land alone and the device asks again
 /// ([`rows_to_cite`]).
+#[allow(clippy::too_many_arguments)]
 async fn day_step<D>(
     dir: &D,
+    list: KeyList<'_>,
     request: &RowId,
     target: &Key,
     device: &Pen,
@@ -298,12 +476,9 @@ async fn day_step<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let place = WindowAt {
-        cohort_scope: "self",
-        group: None,
-    };
+    let place = list.window();
     let day_ms = LIST_WINDOWS
-        .get(&("self_roster_evict".to_owned(), "self"))
+        .get(&("self_roster_evict".to_owned(), list.seat()))
         .ok_or_else(|| refuse("device_removal: the policy table gives no window"))?
         .secs;
     let steps: Vec<PRow> = naming(dir, request, "target")
@@ -392,6 +567,134 @@ where
     }))
 }
 
+/// The proof of a voice of `person`'s list: the asking key `own`'s record and
+/// its place on the list.
+fn proof_of_voice(
+    rows: &[PRow],
+    person: &Key,
+    own: &Key,
+    concluded: impl Fn(&RowId) -> bool,
+) -> Vec<RowId> {
+    rows.iter()
+        .filter(|r| {
+            let record = fam(r, P_KEY_RECORD)
+                && r.sub == *own
+                && identity_types(r).iter().any(|t| t == "user");
+            let place = fam(r, P_OCCURRENCE)
+                && text_member(r, "identity_key_id").as_ref() == Some(person)
+                && concluded(&r.id)
+                && r.seat.to.contains(own);
+            record || place
+        })
+        .map(|r| r.id)
+        .collect()
+}
+
+/// What the next change of a person's device list names ([`next_list_change`]),
+/// as [`crate::ask::produce::Occurrence`] and [`Eviction`] take it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListChange {
+    /// `refs.head`.
+    pub head: [u8; 32],
+    /// `refs.further_heads`: the list's other heads, where changes were made side
+    /// by side.
+    pub further_heads: Vec<[u8; 32]>,
+    /// `refs.also.cites`: the answers that landed the changes so far, and the
+    /// signing key's own place on the list. A new device's key record goes beside
+    /// them.
+    pub cites: Vec<[u8; 32]>,
+}
+
+/// v63.8.0 (CC 3.3.6.4) — **what the next change of `person`'s device list names
+/// when `by` signs it**: the list's heads and the rows it cites, the Kernel's
+/// answer (`seat::next_change_names`). `by` is the signing device's own key;
+/// `off` the keys the change takes off, none for an addition. `person` may be the
+/// voice of a private room, named by its first room key: its list is read alike.
+///
+/// A change is counted over the list at the heads it names. One that names the
+/// person's first key record, as every addition did before this call, is counted
+/// over that one key, so it takes effect only where the first key signs it.
+///
+/// An addition lands with the signature of the device that asks, the new one's
+/// ([`crate::ask::produce::further_voice`]), and the yes of enough of the
+/// others to be more than half of the list
+/// ([`crate::ask::moderation::roster_vote`]); or, asked by one alone, after a
+/// day in which no other signs a no, with the limit [`device_removal_next`]
+/// states: such a list takes no later change yet. For a removal that call drafts
+/// each step itself.
+///
+/// # Errors
+/// [`AskError::Directory`] (`InvalidArgument`) where `by` is not on the list, or
+/// the person's key record is not held; [`AskError::Waiting`] where the list
+/// cannot be read yet.
+pub async fn next_list_change<D>(
+    dir: &D,
+    person: &Key,
+    by: &Key,
+    off: &[Key],
+) -> Result<ListChange, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut keys = vec![person.clone(), by.clone()];
+    keys.extend(off.iter().cloned());
+    let p = present_for(
+        dir,
+        &Seed {
+            keys,
+            ..Seed::default()
+        },
+    )
+    .await?;
+    let law = p.law();
+    let read = p.read(|c, spec| {
+        if !seat::person_keys(c, law, spec, person).contains(by) {
+            return Err(refuse(
+                "next_list_change: the signing device is not on the person's list",
+            ));
+        }
+        let list = c
+            .cs()
+            .iter()
+            .map(|&i| c.g.row(i))
+            .filter(|r| {
+                (fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION))
+                    && text_member(r, "identity_key_id").as_ref() == Some(person)
+            })
+            .find_map(|r| r.seat.obj.clone());
+        Ok(list.map(|list| {
+            let (heads, mut cites) = seat::next_change_names(c, law, spec, &list, off, Some(by));
+            cites.extend(proof_of_voice(p.rows(), person, by, |id| {
+                c.concluded_id(id)
+            }));
+            (heads, cites)
+        }))
+    })?;
+    // No second device yet: the list begins at the person's own key record.
+    let (heads, cites) = match read {
+        Some((heads, cites)) => (heads.into_iter().collect::<Vec<RowId>>(), cites),
+        None => (
+            current_roster_heads(dir, person)
+                .await
+                .map_err(producer)?
+                .map(|(h, _)| h)
+                .into_iter()
+                .collect(),
+            BTreeSet::new(),
+        ),
+    };
+    let Some((head, further)) = heads.split_first() else {
+        return Err(refuse(
+            "next_list_change: the person's key record is not held",
+        ));
+    };
+    Ok(ListChange {
+        head: head.0,
+        further_heads: further.iter().map(|h| h.0).collect(),
+        cites: cites.into_iter().map(|c| c.0).collect(),
+    })
+}
+
 async fn list_facts<D>(
     dir: &D,
     person: &Key,
@@ -437,23 +740,11 @@ where
                 "device_removal: the asking device is not on the person's list",
             ));
         }
-        let (heads, cites) =
+        let (heads, mut cites) =
             seat::next_change_names(c, law, spec, &list, std::slice::from_ref(target), Some(own));
-        let mut cites: BTreeSet<RowId> = cites;
-        // The proof of the voice: the asking key's own record and its place on
-        // the list.
-        for r in p.rows() {
-            let record = fam(r, P_KEY_RECORD)
-                && r.sub == *own
-                && identity_types(r).iter().any(|t| t == "user");
-            let place = fam(r, P_OCCURRENCE)
-                && of_person(r)
-                && c.concluded_id(&r.id)
-                && r.seat.to.contains(own);
-            if record || place {
-                cites.insert(r.id);
-            }
-        }
+        cites.extend(proof_of_voice(p.rows(), person, own, |id| {
+            c.concluded_id(id)
+        }));
         let withdrawn = |r: &PRow| {
             all.iter().any(|w| {
                 w.row_type == "withdraws"

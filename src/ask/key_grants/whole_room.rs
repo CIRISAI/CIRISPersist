@@ -22,8 +22,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     cites_of, grant_family, is_storage_failure, keys_named, mint_is_open, mint_named,
-    reading_of_answer, reading_with, shape_of, text_of, unreached_of, waiting, with_grant_views,
-    ConcludedBy, GrantReading, MintRow, CITED_GRANTS_CAP, HOLDER_MAY_FORWARD,
+    reading_of_answer, reading_with, shape_of, text_of, unreached_of, waiting, went_outside,
+    with_grant_views, wrapped_by, ConcludedBy, GrantReading, MintRow, CITED_GRANTS_CAP,
+    HOLDER_MAY_FORWARD,
 };
 use crate::ask::rows::{self, Loaded};
 use crate::ask::seats::{self, AskError, WrapTo};
@@ -31,7 +32,7 @@ use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::k5::epoch::{mint_covers, Mint};
 use crate::present::k5::key_grant::{concludes, By, KeyGrant, Sealed};
-use crate::present::k5::seat::{room_removals, Obj, Seats};
+use crate::present::k5::seat::Seats;
 use crate::present::{Key, PRow};
 
 /// The device that would sign the grants: its key, and the voice it is seated
@@ -251,7 +252,7 @@ where
             .max_by_key(|(m, _)| m.1);
         if let Some(((minter, epoch), rows)) = current.map(|(m, r)| (*m, r)) {
             if newest.get(minter).is_none_or(|n| n <= epoch) {
-                out.mint_next = is_spent(dir, &judge, minter, *epoch, rows).await?;
+                out.mint_next = is_spent(dir, &judge, minter, *epoch, rows, &wrap).await?;
             }
         }
     }
@@ -321,7 +322,7 @@ where
     if !fresh && to.iter().any(|w| !holding.contains(&w.voice)) {
         let open = match latest {
             false => false,
-            true => match judge.is_open(dir, minter, epoch).await {
+            true => match judge.is_open(dir, minter, epoch, grants, wrap).await {
                 Ok(open) => open,
                 Err(AskError::Waiting {
                     lacks,
@@ -369,17 +370,22 @@ where
 }
 
 /// Whether `minter` has written grants of its newest mint and it is closed all
-/// the same, for good: nothing of it waits or is undecided.
+/// the same, for good: somebody has its key who may not have it, or nothing of
+/// it waits or is undecided.
 async fn is_spent<D>(
     dir: &D,
     judge: &Judge<'_>,
     minter: &Key,
     epoch: u64,
     grants: &[PRow],
+    wrap: &[WrapTo],
 ) -> Result<bool, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
+    if judge.went_outside(minter, grants, wrap) {
+        return Ok(true);
+    }
     let mut written = false;
     for g in grants.iter().filter(|g| g.author.as_ref() == Some(minter)) {
         written = true;
@@ -392,7 +398,7 @@ where
     if !written {
         return Ok(false);
     }
-    match judge.is_open(dir, minter, epoch).await {
+    match judge.is_open(dir, minter, epoch, grants, wrap).await {
         Ok(open) => Ok(!open),
         Err(e) if is_storage_failure(&e) => Err(e),
         Err(_) => Ok(false),
@@ -447,7 +453,7 @@ impl Answers {
         set.read(|c, spec| {
             let removals = {
                 let seats = Seats::new(c, law, spec, None);
-                room_removals(&seats, &Obj::Row(room))
+                seats::room_removals_in(&seats, c, law, spec, room)
             };
             let past = |a: &RowId, b: &RowId| -> Result<bool, RowId> {
                 let x = c.g.idx(a).ok_or(*a)?;
@@ -561,11 +567,35 @@ impl Judge<'_> {
         }
     }
 
-    /// Whether the minter's NEWEST mint is open: it covers every removal.
-    async fn is_open<D>(&self, dir: &D, minter: &Key, epoch: u64) -> Result<bool, AskError>
+    /// [`went_outside`] over `grants`, the held rows of the mint.
+    fn went_outside(&self, minter: &Key, grants: &[PRow], wrap: &[WrapTo]) -> bool {
+        let concludes = |g: &PRow| {
+            let answer = self.all.as_ref().and_then(|a| a.grants.get(&g.id));
+            matches!(answer, Some(KeyGrant::Concludes(_)))
+        };
+        let given = grants.iter();
+        went_outside(
+            given.filter(|g| concludes(g) || wrapped_by(g, minter)),
+            wrap,
+        )
+    }
+
+    /// Whether the minter's NEWEST mint is open: it covers every removal, and
+    /// nobody has its key who may not have the room's key now.
+    async fn is_open<D>(
+        &self,
+        dir: &D,
+        minter: &Key,
+        epoch: u64,
+        grants: &[PRow],
+        wrap: &[WrapTo],
+    ) -> Result<bool, AskError>
     where
         D: FederationDirectory + ?Sized,
     {
+        if self.went_outside(minter, grants, wrap) {
+            return Ok(false);
+        }
         let of = (minter.clone(), epoch);
         match self.all.as_ref().and_then(|a| a.covers.get(&of)) {
             Some(Ok(open)) => Ok(*open),

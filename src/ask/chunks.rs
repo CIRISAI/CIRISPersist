@@ -1760,11 +1760,58 @@ where
     .map_err(BlobPlaneError::Directory)?)
 }
 
+/// v63.8.0 — **may the end of the file row `row` take the stream `sid`?** The
+/// stream a row names is text its author typed, and every member of a room reads
+/// it off the file's row. The bytes are the producer's, the signer of the head
+/// that seals the stream: the end of anybody else's row that names it takes
+/// nothing. Nor does the end of one row of the producer's while another that
+/// names the stream is kept. A head whose signature cannot be read yet: nothing
+/// is taken, and the next sweep asks again.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn takes_the_stream<D>(
+    dir: &D,
+    row: &RowId,
+    sid: &str,
+    node: &str,
+) -> Result<bool, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let Some(signer) = signer_of(dir, row).await? else {
+        return Ok(false);
+    };
+    if let Some(head) = dir.latest_stream_sth(sid).await? {
+        match head_signed_by(dir, &head, &signer).await {
+            HeadSig::Signed => {}
+            HeadSig::Waiting(why) => {
+                tracing::warn!(row = %row.hex(), why, "a withdrawn file's stream waits: its head cannot be read yet");
+                return Ok(false);
+            }
+            HeadSig::Not(why) => {
+                tracing::warn!(row = %row.hex(), why, "a withdrawn file row names a stream of another producer: nothing is cut");
+                return Ok(false);
+            }
+        }
+    }
+    for other in file_rows_of_stream(dir, sid).await? {
+        if other != *row
+            && signer_of(dir, &other).await?.as_ref() == Some(&signer)
+            && !(withdrawn(dir, &other).await?
+                && crate::ask::blobs::may_cut_at(dir, &other, node).await?)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// **Cut the chunked file `row`'s bytes once a held withdrawal retracts it**
 /// (CC 3.1.3.4; the Kernel's answer, as [`crate::ask::blobs::cut_if_withdrawn`]
 /// reads it): its manifest and every chunk the stream holds are deleted. A
 /// chunk another stream also holds at a position stays (its bytes are that
-/// stream's too). `false` when the row is not withdrawn or nothing was held.
+/// stream's too). v63.8.0: only where the stream is the row's own
+/// ([`takes_the_stream`]). `false` when the row is not withdrawn or nothing was
+/// held.
 ///
 /// # Errors
 /// [`ChunkError`] for a read or store failure.
@@ -1781,6 +1828,9 @@ where
         return Ok(false);
     };
     if !withdrawn(dir, row).await? || !crate::ask::blobs::may_cut_at(dir, row, node).await? {
+        return Ok(false);
+    }
+    if !takes_the_stream(dir, row, &sid, node).await? {
         return Ok(false);
     }
     let manifests = dir.stream_manifests(&sid).await?;
