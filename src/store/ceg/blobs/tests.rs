@@ -300,8 +300,12 @@ where
             let at = sha(&body(rng.below(3)));
             let (to, wrapped) = (rng.of(&PEOPLE), rng.of(&["w3", "w4"]));
             let (alg, row) = (rng.of(&[WRAP_ALGORITHM_V2, "another"]), rng.maybe(&["g1"]));
-            let got = match rng.below(3) {
+            let got = match rng.below(4) {
                 0 => d.put_at_rest_grant(&at, to, alg, wrapped, "self").await,
+                1 => {
+                    let stamped = d.stamp_at_rest_grant(&at, to, wrapped, "g2").await;
+                    return format!("stamp {}", say(stamped));
+                }
                 _ => {
                     d.replace_at_rest_grant(&at, to, alg, wrapped, "family", row.as_deref())
                         .await
@@ -577,6 +581,7 @@ async fn the_same_answers_as_sqlite() {
     println!("{did:?}");
     for kind in [
         "blob", "dag", "chunks", "delete", "head", "note", "touch", "seal", "grant", "received",
+        "stamp",
     ] {
         assert!(did.get(kind).is_some_and(|n| *n > 10), "{kind}: {did:?}");
     }

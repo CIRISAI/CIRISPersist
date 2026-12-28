@@ -358,6 +358,7 @@ None of them writes here (section 2).
 | `load_or_init_content_kem_identity` | makes a pair at **every** call, writes it "if there is none", and reads again | looks first; the pair is made only if there is none, outside the lock, and the one that is there wins |
 | `load_content_kem_private_halves` | the pair, its private halves opened with the content key | the same |
 | `put_at_rest_grant` | the grant, if there is none | one, or no write |
+| `stamp_at_rest_grant` | names the row of a grant that has this wrapped key and no row yet | the look; one, or no write |
 | `put_disclosure_seal` | the grant for this device, if there is none; the seal, if there is none **or its sealed bytes are not held any more** (new in v63.8.0) | one: `BLOB_GRANT`, `SEAL`, `SEAL_AT`, and the old `SEAL_AT` goes |
 | `disclosure_seal_of` | the sealed address of a digest | `SEAL` |
 | `disclosure_seal_rows_at` | the rows at a sealed address, by row id, not each once | `SEAL_AT` under the address; sorted |
@@ -438,7 +439,7 @@ I give the same answer in each case.
 
 ## 11. What is run and what is read
 
-**Written:** the 33 functions of section 6 and the six beside them. The others say "not yet". `store_planned_chunk_batch` says it for
+**Written:** the 34 functions of section 6 and the six beside them. The others say "not yet". `store_planned_chunk_batch` says it for
 a stream key and for an epoch that must be the present one.
 
 **Ran** (Linux, one machine, on v63.8.0 and the store at 7b1f6606):
@@ -451,7 +452,11 @@ a stream key and for an epoch that must be the present one.
 - Damage in the key and in the value of a row's record; a damaged and a missing piece; a file without a record; a takedown of
   each; writes beside deletes from six threads; eight callers for the first content key; no text in any key.
 - About 40 breaks of the code, each caught by the test that is for it. (31 of them on 63.6.2.)
-- **On the real backend, with every part merged:** the library and the 33 test files of this group. 1,422 tests pass, `piece_doors` and
+- **On the real backend, with part S's f0667811 merged:** the library and 48 test files that touch bytes, takedowns or seals: 1,616
+  tests pass and 27 failed. 19 ask for SQLite by name, test SQLite itself, or read its tables; 3 compare `Past` in "rows"; one is
+  `ask_room_rows::walk`; two stop at `first_row_stating` ("rows"), one at `insert_trace_events_batch`. The last one asked for
+  `stamp_at_rest_grant`, which is written since.
+- **Before that, at ac485074:** the library and the 33 test files of this group. 1,422 tests pass, `piece_doors` and
   `takedown_chunked` whole. 23 fail: 19 ask for SQLite by name, test SQLite itself, or stop at a function that is not written;
   three compare `Past` in "rows" with the tag; one is `ask_room_rows::walk`, which passes on SQLite and reads no blob.
 - A damaged value of each space; a panic in a write and in a delete; eight callers for the first key pair, and that no private half lies in

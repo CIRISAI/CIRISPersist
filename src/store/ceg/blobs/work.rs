@@ -34,38 +34,6 @@ pub(super) fn is_going(store: &CegStore, sha: &Sha) -> Result<bool> {
     Ok(noted && !is_held(store, sha)?)
 }
 
-/// Where a test lets a call panic: behind this step of this blob, once.
-#[cfg(test)]
-pub(super) mod cut {
-    use super::Sha;
-    use std::sync::{Mutex, PoisonError};
-
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    pub enum Behind {
-        /// A write has put this piece.
-        Piece,
-        /// A delete has taken the facts away.
-        Facts,
-    }
-
-    static AT: Mutex<Vec<(Behind, Sha)>> = Mutex::new(vec![]);
-
-    pub fn at(behind: Behind, sha: Sha) {
-        let mut at = AT.lock().unwrap_or_else(PoisonError::into_inner);
-        at.push((behind, sha));
-    }
-
-    pub fn here(behind: Behind, sha: &Sha) {
-        let mut at = AT.lock().unwrap_or_else(PoisonError::into_inner);
-        let found = at.iter().position(|a| *a == (behind, *sha));
-        if let Some(n) = found {
-            at.swap_remove(n);
-            drop(at);
-            panic!("a cut for a test");
-        }
-    }
-}
-
 /// Is this blob held?
 pub(in crate::store::ceg) fn is_held(store: &CegStore, sha: &Sha) -> Result<bool> {
     is_there(store, spaces::BLOB, sha)
@@ -343,4 +311,36 @@ fn loose(store: &CegStore) -> Result<Vec<Sha>> {
     }
     loose.dedup();
     Ok(loose)
+}
+
+/// Where a test lets a call panic: behind this step of this blob, once.
+#[cfg(test)]
+pub(super) mod cut {
+    use super::Sha;
+    use std::sync::{Mutex, PoisonError};
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Behind {
+        /// A write has put this piece.
+        Piece,
+        /// A delete has taken the facts away.
+        Facts,
+    }
+
+    static AT: Mutex<Vec<(Behind, Sha)>> = Mutex::new(vec![]);
+
+    pub fn at(behind: Behind, sha: Sha) {
+        let mut at = AT.lock().unwrap_or_else(PoisonError::into_inner);
+        at.push((behind, sha));
+    }
+
+    pub fn here(behind: Behind, sha: &Sha) {
+        let mut at = AT.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = at.iter().position(|a| *a == (behind, *sha));
+        if let Some(n) = found {
+            at.swap_remove(n);
+            drop(at);
+            panic!("a cut for a test");
+        }
+    }
 }

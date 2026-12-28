@@ -381,7 +381,21 @@ impl CegBackend {
         wrapped_dek: &str,
         grant_row: &str,
     ) -> Result<bool, crate::federation::BlobError> {
-        not_yet("stamp_at_rest_grant")
+        let (at, to) = (*at_rest_sha256, recipient_key_id.to_owned());
+        let (wrapped, row) = (wrapped_dek.to_owned(), grant_row.to_owned());
+        self.statements("stamp_at_rest_grant", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            let held = grant_of(store, &at, &to)?;
+            let Some(mut grant) = held.filter(|g| g.wrapped == wrapped && g.row.is_none()) else {
+                return Ok(false);
+            };
+            grant.row = Some(row);
+            let mut batch = Batch::default();
+            batch.put(spaces::BLOB_GRANT, grant_key(&at, &to), encode(&grant)?);
+            batch.write(store)?;
+            Ok(true)
+        })
+        .await
     }
 
     pub(crate) async fn get_at_rest_grant(
