@@ -2,6 +2,7 @@
 //! too large for one commit of the index, and a new rule over rows that were erased under the old one.
 mod store_common;
 use ceg_store::{
+    files::Files,
     log::Change as Fact,
     sim::SimFiles,
     store::{Store, Text},
@@ -251,4 +252,64 @@ fn proofs_after_a_cut_are_whole_and_kept_by_a_flush() {
     }
     println!("{disks} disks, on {fewer} not all of {most} proofs");
     assert!(fewer > 0 && most > 20);
+}
+
+/// A statement that was damaged and put again is there twice, and is erased in one commit for each copy. The power goes
+/// after every operation of that. As long as the statement can be read it is not erased, and erasing it again does the
+/// rest: then its text is in no file.
+#[test]
+#[cfg(feature = "redb")]
+fn a_statement_that_is_there_twice_is_erased_after_any_cut() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let bytes = statement(&[9], &[4], 1, 1, &text(&mut Rng(3), 900));
+    let twice = Put { statement: id(100), row: id(1), first_held: 1, bytes: &bytes };
+    let other = Put { statement: id(101), bytes: b"\0\0\0\0another voice", ..twice };
+    s.put(&[twice, other]).unwrap();
+    let at = s.held(&id(100)).unwrap().unwrap().at;
+    s.close().unwrap();
+    assert!(files.damage("log-00000001", u64::from(at.offset + at.len) - 300, 1));
+    let files = SimFiles::from_disk(files.disk(), true);
+    let (s, _) = open(&files).unwrap();
+    s.put(&[twice]).unwrap();
+    assert_eq!(s.statement(&id(100)).unwrap().unwrap().text, Text::Whole(bytes.clone()));
+    let begun = files.operations();
+    assert!(s.erase_voice(&id(100)).unwrap());
+    let confirmed = files.operations();
+    drop(s);
+    let record = files.record();
+    let left = |files: &SimFiles| {
+        files.disk().0.values().any(|f| f.windows(16).any(|w| bytes[8..].chunks_exact(16).any(|c| c == w)))
+    };
+    let (mut disks, mut half) = (0, 0);
+    for after in begun..=record.len() as u64 {
+        for variant in 0..12 {
+            for gone in [false, true] {
+                disks += 1;
+                let disk = record.disk(after as usize, variant, &mut Rng(after * 100 + variant));
+                let cut = SimFiles::from_disk(disk, false);
+                if gone {
+                    cut.delete("index").unwrap();
+                }
+                let place = format!("after {after}, disk {variant}, the index gone: {gone}");
+                let (s, _) = open(&cut).unwrap();
+                let read = s.statement(&id(100)).unwrap().unwrap().text;
+                if after >= confirmed {
+                    assert_eq!(read, Text::Erased, "{place}");
+                }
+                if read == Text::Erased {
+                    assert!(!left(&cut), "{place}: it reads as erased and is in a file");
+                } else {
+                    half += 1;
+                    assert!(s.erase_voice(&id(100)).unwrap(), "{place}");
+                }
+                assert_eq!(s.statement(&id(100)).unwrap().unwrap().text, Text::Erased, "{place}");
+                assert!(!left(&cut), "{place}: its text is left");
+                // the other voice of the row stays
+                assert_eq!(s.statement(&id(101)).unwrap().unwrap().text, Text::Whole(other.bytes.into()), "{place}");
+            }
+        }
+    }
+    println!("{disks} disks, on {half} it had to be erased again");
+    assert!(half > 0 && half < disks);
 }

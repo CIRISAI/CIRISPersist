@@ -78,24 +78,18 @@ impl Place for SimFiles {
     }
 }
 
-/// Open a folder that nobody has open. For up to 2 s it tries again when it is locked: another test of the same process
-/// may start a child at that moment, which has a copy of the lock until it runs its own program. To be taken out when
-/// the lock itself sees to that (part A); then the tests that use this are the check of it.
+/// Open a folder that nobody has open. If it is locked all the same, say who has it before the test fails.
 #[cfg(all(feature = "redb", any(unix, windows)))]
-pub fn open_folder_soon(folder: &std::path::Path, version: u64, settings: Settings) -> Result<(On<Folder>, Opening)> {
-    let (begun, mut tries) = (std::time::Instant::now(), 0);
-    loop {
-        match Store::open_folder(folder, ByBytes(version), settings) {
-            Err(Error::Locked) if begun.elapsed().as_secs() < 2 => tries += 1,
-            opened => {
-                if tries > 0 {
-                    println!("LOCKED for {:.1?} after its last owner had gone, {tries} tries", begun.elapsed());
-                }
-                return opened;
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
+pub fn open_folder(folder: &std::path::Path, version: u64, settings: Settings) -> Result<(On<Folder>, Opening)> {
+    let opened = Store::open_folder(folder, ByBytes(version), settings);
+    #[cfg(target_os = "linux")]
+    if matches!(opened, Err(Error::Locked)) {
+        use std::os::unix::fs::MetadataExt;
+        let inode = std::fs::metadata(folder.join("lock")).map(|m| m.ino());
+        let locks = std::fs::read_to_string("/proc/locks").unwrap_or_default();
+        println!("LOCKED: inode {inode:?}, this process is {}; /proc/locks:\n{locks}", std::process::id());
     }
+    opened
 }
 
 /// A folder of this system, opened as a caller opens it, with its lock.
@@ -108,7 +102,7 @@ impl Place for Folder {
     type Files = ceg_store::files::SystemFiles;
     type Index = EngineOn<Self::Files>;
     fn open_store(&self, version: u64, settings: Settings) -> Result<(On<Self>, Opening)> {
-        open_folder_soon(&self.0, version, settings)
+        open_folder(&self.0, version, settings)
     }
     fn delete_index(&self) -> Result<()> {
         Ok(std::fs::remove_file(self.0.join("index"))?)
@@ -377,6 +371,8 @@ pub enum Kind {
     End,
     PieceGivenUp,
     Proof,
+    /// One statement of a row that has others, if there is one.
+    EraseVoice,
     /// The index is made again since the rule is new, takes a statement, and is made again for the old rule.
     NewRule,
     Flush,
@@ -384,7 +380,7 @@ pub enum Kind {
     NoIndex,
 }
 
-pub const KINDS: [Kind; 20] = [
+pub const KINDS: [Kind; 21] = [
     Kind::Facts,
     Kind::Erase,
     Kind::PieceWhole,
@@ -402,6 +398,7 @@ pub const KINDS: [Kind; 20] = [
     Kind::TidyFacts,
     Kind::PieceGivenUp,
     Kind::Proof,
+    Kind::EraseVoice,
     Kind::NewRule,
     Kind::Flush,
     Kind::NoIndex,
@@ -625,6 +622,17 @@ impl<'a, P: Place + Clone> Run<'a, P> {
                     self.did("several voices erased", from);
                 }
             }
+            Kind::EraseVoice => {
+                let live: Vec<(Id, Id)> =
+                    self.truth.voices.iter().filter(|v| v.1 .1.is_some()).map(|(s, v)| (*s, v.0)).collect();
+                // not the first one of its row, so that a whole voice stays before it
+                let second = live.iter().rfind(|(s, row)| live.iter().any(|(t, r)| r == row && t != s));
+                let Some((statement, _)) = second.or(live.last()).copied() else { return Ok(()) };
+                let mut now = self.truth.clone();
+                now.voices.get_mut(&statement).unwrap().1 = None;
+                let changes = vec![Change::Erase(voice_name(&statement))];
+                assert!(self.commit(changes, now, |s| s.erase_voice(&statement))?);
+            }
             Kind::PieceWhole => {
                 let (hash, b) = self.piece();
                 let mut now = self.truth.clone();
@@ -815,7 +823,7 @@ pub fn same_again<F: Files, I: ceg_store::index::Index>(
 }
 
 /// A cut may leave a file that nothing reads: that shows only when what is in it is erased. So erase one row of each
-/// segment. The rows, and the texts that must be gone.
+/// segment, and then one statement alone. The rows, and the texts that must be gone.
 fn erase_some<'a, F: Files, I: ceg_store::index::Index>(
     store: &Store<F, I, ByBytes>,
     found: &'a Names,
@@ -832,6 +840,16 @@ fn erase_some<'a, F: Files, I: ceg_store::index::Index>(
             }
         }
         store.erase(row)?;
+    }
+    // and one statement alone
+    let newest = store.feed(0, usize::MAX)?.into_iter().rfind(|h| !h.erased);
+    if let Some(h) = newest {
+        if let Some(Found::Value(text)) = found.get(&voice_name(&h.statement)) {
+            gone.push(&text[..]);
+        }
+        if !store.erase_voice(&h.statement)? {
+            return Err(Error::Invalid("a statement that is held was not erased"));
+        }
     }
     Ok((rows, gone))
 }
