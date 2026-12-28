@@ -94,7 +94,7 @@ struct State {
     free: Option<u64>,
     faults: Vec<(u64, Fault)>,
     flips: Vec<(u64, u64)>,
-    /// Folders with an entry whose sync failed.
+    /// Folders with an entry that is not safe: its sync failed, or the process was killed before it.
     failed: BTreeSet<Arc<str>>,
     deletes_safe: bool,
     entries_unsafe: bool,
@@ -286,7 +286,10 @@ impl SimFiles {
 impl Record {
     /// The disk as the next process finds it when this one is killed after `after` operations: all that was
     /// written can be read, and what was not synced can still be lost.
-    pub(crate) fn killed(&self, after: usize) -> SimFiles {
+    ///
+    /// A new file's entry that is not safe yet is made safe when somebody opens a file in its folder, as
+    /// [`crate::files::SystemFiles`] syncs each folder at the first file that a process opens in it.
+    pub fn killed(&self, after: usize) -> SimFiles {
         let files = SimFiles::from_disk((*self.start).clone(), true);
         let mut s = files.state();
         for op in &self.ops[..after] {
@@ -300,6 +303,11 @@ impl Record {
                 Op::Write { file, at, bytes } => put(Arc::make_mut(&mut s.contents[*file]), *at, bytes),
                 Op::Truncate { file, len } => Arc::make_mut(&mut s.contents[*file]).resize(*len, 0),
                 Op::SyncFolder { .. } | Op::Sync { .. } | Op::SyncFailed { .. } | Op::Nothing => {}
+            }
+            match op {
+                Op::Make { name, .. } => _ = s.failed.insert(folder_of(name).into()),
+                Op::SyncFolder { folder } => _ = s.failed.remove(folder),
+                _ => {}
             }
             s.record(op.clone());
         }

@@ -8,7 +8,7 @@ use ceg_store::{
     files::Files,
     log::{self, Change as Fact},
     sim::{
-        harness::{Change, Found, Ledger, Seen, Subject},
+        harness::{Change, Found, Ledger, Seen, Subject, FALSE_DAMAGE, NOT_AGAIN},
         Disk, Rng, SimFiles,
     },
     store::{Opening, Settings, Store, Text},
@@ -637,7 +637,7 @@ impl Subject for Work {
         // but for one that is known: `proof_faults::a_process_killed_while_facts_are_tidied`
         let none = opening.damage.iter().all(|d| d.file == "own-first" && d.len == 0);
         match self.strict && !none {
-            true => Err(Error::Invalid("an open that tells of damage where there is none")),
+            true => Err(Error::Invalid(FALSE_DAMAGE)),
             false => Ok(store),
         }
     }
@@ -713,48 +713,69 @@ pub fn same_again<F: Files, I: ceg_store::index::Index>(
 }
 
 /// A cut may leave a file that nothing reads: that shows only when what is in it is erased. So erase one row of each
-/// segment, and look for its text in every file of the log. That is an error, for want of a better word.
-fn erase_after<F: Files, I: ceg_store::index::Index>(
+/// segment. The rows, and the texts that must be gone.
+fn erase_some<'a, F: Files, I: ceg_store::index::Index>(
     store: &Store<F, I, ByBytes>,
-    files: &SimFiles,
-    found: &Names,
-) -> Result<()> {
+    found: &'a Names,
+) -> Result<(Vec<Id>, Vec<&'a [u8]>)> {
     let mut rows = BTreeMap::new();
     let live = store.feed(0, usize::MAX)?.into_iter().filter(|h| !h.erased);
     live.for_each(|h| _ = rows.entry(h.at.segment).or_insert(h.row));
+    let rows: Vec<Id> = rows.into_values().collect();
     let mut gone = vec![];
-    for row in rows.into_values() {
-        for voice in store.voices(&row)? {
+    for row in &rows {
+        for voice in store.voices(row)? {
             if let Some(Found::Value(text)) = found.get(&voice_name(&voice.statement)) {
-                gone.push(text);
+                gone.push(&text[..]);
             }
         }
-        store.erase(&row)?;
+        store.erase(row)?;
     }
-    // sixteen random bytes are in no other text
-    let pieces: std::collections::HashSet<&[u8]> = gone.iter().flat_map(|t| t.rchunks_exact(16).take(8)).collect();
-    let disk = files.disk();
-    let mut logs = disk.0.iter().filter(|f| f.0.starts_with("log-"));
-    match logs.any(|(_, b)| b.windows(16).any(|w| pieces.contains(w))) {
-        true => Err(Error::Invalid("an erasure after the cut left the text in a file")),
-        false => Ok(()),
-    }
+    Ok((rows, gone))
 }
 
-/// Everything a store on this disk has, whether its index is right, and whether it takes a new row.
+/// Is something of these texts in a file of the statements?
+fn text_left(disk: &Disk, gone: &[&[u8]]) -> bool {
+    // sixteen random bytes are in no other text
+    let pieces: std::collections::HashSet<&[u8]> = gone.iter().flat_map(|t| t.rchunks_exact(16).take(8)).collect();
+    let mut logs = disk.0.iter().filter(|f| f.0.starts_with("log-"));
+    logs.any(|(_, b)| b.windows(16).any(|w| pieces.contains(w)))
+}
+
+/// Everything a store on this disk has, and whether its index is right. Then it must take one of each change: a put, a
+/// new fact and one replaced, a piece, and erasures; and open again with all of them there. `takes_a_new_row` is all of
+/// that.
 pub fn look_at<F: Files, I: ceg_store::index::Index>(
     store: Store<F, I, ByBytes>,
     files: &SimFiles,
     settings: Settings,
-    again: impl FnOnce() -> Result<Store<F, I, ByBytes>>,
+    again: impl Fn() -> Result<Store<F, I, ByBytes>>,
 ) -> Result<Seen> {
     let found = content(&store)?;
     let index_right = index_is_right(&store, files.disk(), settings)?;
     let (new, bytes) = (id(u64::MAX), statement(&[1], &[2], 1, 1, b"a new row"));
+    let old = store.facts(1, &[], 1)?;
+    let mut changes = vec![Fact { space: 1, key: b"a new fact", value: Some(b"its value") }];
+    changes.extend(old.iter().map(|key| Fact { space: 1, key, value: Some(b"another value") }));
+    let (rows, gone) = erase_some(&store, &found)?;
     store.put(&[Put { statement: new, row: new, first_held: 1, bytes: &bytes }])?;
+    store.change(&changes)?;
+    store.put_piece(&new, 5, &mut &b"bytes"[..])?;
     store.close()?;
-    let store = again()?;
-    let voice = store.statement(&new)?;
-    erase_after(&store, files, &found)?;
-    Ok(Seen { found, index_right, takes_a_new_row: voice.is_some_and(|v| v.text == Text::Whole(bytes)) })
+    let store = match again() {
+        Err(Error::Invalid(FALSE_DAMAGE)) => return Err(Error::Invalid(FALSE_DAMAGE)),
+        store => store.map_err(|_| Error::Invalid(NOT_AGAIN))?,
+    };
+    if text_left(&files.disk(), &gone) {
+        return Err(Error::Invalid("an erasure after the cut left the text in a file"));
+    }
+    let mut there = store.statement(&new)?.is_some_and(|v| v.text == Text::Whole(bytes));
+    for c in &changes {
+        there &= store.fact(c.space, c.key)?.as_deref() == c.value;
+    }
+    there &= store.read_piece(&new, 0, 99)?.as_deref() == Some(b"bytes");
+    for row in &rows {
+        there &= store.row(row)?.iter().all(|v| v.text == Text::Erased);
+    }
+    Ok(Seen { found, index_right, takes_a_new_row: there })
 }

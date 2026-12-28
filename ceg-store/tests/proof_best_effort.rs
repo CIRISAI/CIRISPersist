@@ -7,7 +7,7 @@ mod store_common;
 use ceg_store::{
     files::{Durability, File, Files},
     sim::{
-        harness::{power_cuts, power_cuts_in, Found, Ledger, Plan, Seen, Subject},
+        harness::{power_cuts, power_cuts_in, Found, Ledger, Plan, Seen, Subject, FALSE_DAMAGE},
         Disk, SimFile, SimFiles,
     },
     store::{Opening, Settings, Store},
@@ -145,7 +145,7 @@ impl Subject for LooseWork {
         }
         let (store, opening) = self.place(files).open_store(1, settings())?;
         match self.keeps && !opening.damage.is_empty() {
-            true => Err(Error::Invalid("an open that tells of damage where there is none")),
+            true => Err(Error::Invalid(FALSE_DAMAGE)),
             false => Ok(store),
         }
     }
@@ -157,8 +157,7 @@ impl Subject for LooseWork {
         if self.keeps {
             same_again(&store, files, true, &|files| self.place(files).open_store(1, settings()))?;
         }
-        let seen = look_at(store, files, settings(), || self.open(files))?;
-        Ok(seen)
+        look_at(store, files, settings(), || self.open(files))
     }
 }
 

@@ -76,9 +76,10 @@ fn cut(part: &str, disks: u64, each: u64) -> Report {
 fn a_cut_in_each_kind_of_work_loses_nothing() {
     let cuts = env("CUTS", 150);
     let only = std::env::var("PARTS").unwrap_or_default();
-    // a plain run is short: the three parts of a tidying are there by themselves, and `store_cuts.rs` has a new rule
+    // a plain run is short: a new segment is begun by a put or a batch, the three parts of a tidying are there by
+    // themselves, and `store_cuts.rs` has all of it
     let chosen = |p: &str| match only.as_str() {
-        "" => cuts > 150 || !["Tidy", "NewRule"].contains(&p),
+        "" => cuts > 150 || !["a put", "a batch", "Tidy", "NewRule"].contains(&p),
         only => only.split(',').any(|o| o == p),
     };
     for part in PARTS.iter().filter(|p| chosen(p)) {

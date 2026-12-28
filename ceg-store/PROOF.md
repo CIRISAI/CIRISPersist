@@ -8,7 +8,7 @@ beside it, for an operation with little to lose has few.
 
 - **short**: a round of about 5,000 disks for each kind, on 0550b2ae, which has step 1 at 5a73ea60. `cargo test` there:
   191 passed, 0 failed.
-- **now**: a970b043, with `flush_every` 64, the repairs of the log B5 and B6, and the new tables of the index. A plain
+- **now**: 78827684, with `flush_every` 64, the repairs of the log B5 and B6, and the new tables of the index. A plain
   run; the size is of 1770b2d0. The short round is not made on it, for the log changes once more (B7).
 - **older**: a full round on 928da91d, which has step 1 at 6bcc2181. It says nothing about the code since.
 
@@ -18,7 +18,7 @@ beside it, for an operation with little to lose has few.
 |---|---|---|---|
 | 1. Power cuts, 100,000 for each kind of record, a new segment, tidying, a new index | yes, simulated | `proof_cuts` | short: clean, 23 kinds and work with three threads; older: clean, 20 kinds with 100,000 each |
 | 2. The six mistakes are found | yes | `proof_mistakes` (feature `mistakes`) | each from each of 6 workloads, on 20 or more of about 500 disks |
-| 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | a plain run on a970b043, clean but for fault 3 below; the full run not made |
+| 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | a plain run on 78827684, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, but for proofs, which are in the index alone | `proof_index` | short: clean |
 | 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close: yes. After a kill on a machine that stays up: yes, 20 ms at the most that the index can be behind. **After a power cut or a restart: no**, about 90 ms | `proof_million` | below |
 | 6. Under 1 MB in a binary built for size | yes, with 113 KB to spare under 1,000,000 bytes | `proof_size` | 886,496 bytes on 1770b2d0 |
@@ -202,8 +202,20 @@ A store in which one file for each log holds everything, as a small node has it;
 | the only file of a log all zeros | always, both ways | |
 | the only file of a log gone | with the index; **begun anew without it** | |
 
-On 11,903 disks that keep no syncs 262 do not open, the same ones with the index and without. After cuts alone on a disk
-that keeps syncs every store opened.
+After every row was erased nothing of a text was in a file with the index kept, wherever the erasure worked. **With the
+index gone something stayed** after a wrong bit for 9 of 110 places and after a wrong sector for 29 of 65: a record whose
+head is damaged is nobody's when no index knows it. The open tells of the damage; no erasure reaches it.
+
+On 11,903 disks that keep no syncs 262 do not open, the same ones with the index and without, and 58 fail at a later call
+(fault 4). After cuts alone on a disk that keeps syncs every store opened.
+
+**After every look at a disk** the store must take a put, a new fact, a fact replaced, a piece and an erasure in every
+segment, and open again with all of them there. That is the column "takes no new row", and is asked since 78827684.
+
+**A process killed at any moment, an open, then a cut.** 114,720 disks from the kills at every operation of ten workloads,
+nothing wrong but fault 3. If the store that is opened after the kill confirms a row, a fact and a piece, they are there:
+34,458 disks. For this a file layer must do what `SystemFiles` does and `Files::open` does not say: make safe the entry
+of a file that a killed process has made. Without it 49 of those disks lose what was confirmed.
 
 ## What is not shown
 
