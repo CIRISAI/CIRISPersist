@@ -41,7 +41,9 @@
 //! Whoever has to wait for the log's or the index's lock waits its turn (`turns.rs`), so that readers which come back at
 //! once do not keep a change out as they do with std's `RwLock` alone, nor changes a read. **How long a change can wait
 //! behind reads is not bounded by design**: before it has its turn they may pass it. The longest measured was 0.43 s, on a
-//! busy Intel Mac with one reader that came back at once.
+//! busy Intel Mac with one reader that came back at once. Nor is it bounded the other way, how long a read can wait behind
+//! changes that follow each other without a pause: 32 ms was the longest measured, on Linux with twice as many busy threads
+//! as processors. Reads came through all the time.
 //!
 //! # What a read may see of a change under way
 //!
@@ -150,7 +152,7 @@ pub struct Settings {
     /// It changes no answer and nothing that is safe. With a small one more pages are read from the index's file again
     /// for each question and each change, and a change may write pages before the flush. With 100,000 rows and 64 KB instead of
     /// the 8 MB that are taken by itself, looking up a statement takes about 8 reads of the file instead of 2, and a put of one
-    /// row writes about 280 KB instead of 57. More sizes are in the words of `RedbIndex::open_with_cache`.
+    /// row writes about 280 KB instead of 57, five times as much; with 1 MB it is twice as much. More sizes are in the words of `RedbIndex::open_with_cache`.
     pub index_cache: Option<usize>,
     /// The mistake a test plants.
     #[cfg(feature = "mistakes")]
@@ -228,7 +230,9 @@ pub struct Opening {
     /// flushed since. A power cut does not do that where syncs are kept. Where they are not ([`Store::durability`])
     /// whatever was confirmed last may be gone without a word.
     pub facts_lost: bool,
-    /// Files of bytes that no fact names. There are none unless `facts_lost`, so only then an open looks for them.
+    /// Files of bytes that no fact names. An open looks for them only if `facts_lost`: a file is made after the fact that
+    /// names it is safe and goes before that does, so there is none unless that fact is lost. While an index is
+    /// kept that names it, the file is known. What `facts_lost` cannot tell of, this does not find either.
     pub unrecorded: Unrecorded,
 }
 
@@ -237,7 +241,7 @@ pub struct Opening {
 /// [`Store::remove_piece`] removes one, and putting the piece again writes it anew.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Unrecorded {
-    /// No facts are known to be lost, so there is none.
+    /// No facts are known to be lost, so nobody looked.
     #[default]
     Nothing,
     /// Facts are lost, and these files were found, in order of their hash, each with its length. There may be none.

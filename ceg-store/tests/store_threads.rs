@@ -773,12 +773,14 @@ fn readers_do_not_keep_a_writer_out() {
     (0..100).for_each(|_| work.put(&s, 10, quiet).unwrap());
     let begun = Instant::now();
     let done = AtomicBool::new(false);
-    let (mut longest, reads) = (BTreeMap::<Kind, Duration>::new(), AtomicUsize::new(0));
+    let (mut longest, reads) = (BTreeMap::<Kind, Duration>::new(), [(); 4].map(|()| AtomicUsize::new(0)));
+    let rounds = || reads.each_ref().map(|n| n.load(Ordering::Relaxed));
+    let (mut before, mut took) = ([0; 4], Duration::ZERO);
     std::thread::scope(|scope| {
-        for t in 0..4 {
-            let (s, done, reads) = (&s, &done, &reads);
+        for (t, reads) in reads.iter().enumerate() {
+            let (s, done) = (&s, &done);
             scope.spawn(move || {
-                let mut rng = Rng(t);
+                let mut rng = Rng(t as u64);
                 // they stop in the end, so that a writer that is kept out is told of
                 while !done.load(Ordering::Acquire) && begun.elapsed() < 4 * TOO_LONG {
                     let row = id(rng.below(IDS));
@@ -790,17 +792,77 @@ fn readers_do_not_keep_a_writer_out() {
                 }
             });
         }
+        // all of them are at it: a system may let a thread begin later than 60 steps take
+        while rounds().contains(&0) && begun.elapsed() < TOO_LONG {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        before = rounds();
+        let work_begun = Instant::now();
         for step in 0..60 {
             let t = Instant::now();
             work.step(&s, step, quiet).unwrap();
             let l = longest.entry(kind(step)).or_default();
             *l = t.elapsed().max(*l);
         }
+        took = work_begun.elapsed();
         done.store(true, Ordering::Release);
     });
-    println!("{reads:?} rounds of reads, the longest change of each kind: {longest:?}");
-    assert!(longest.values().all(|t| *t < TOO_LONG), "{longest:?}");
-    assert!(longest.len() == 9 && reads.load(Ordering::Relaxed) > 4);
+    println!("60 changes in {took:.1?}, the longest of each kind: {longest:?}");
+    println!("rounds of each reader before them {before:?}, and at the end {:?}", rounds());
+    assert!(!before.contains(&0), "a reader did not begin");
+    assert!(longest.len() == 9 && longest.values().all(|t| *t < TOO_LONG), "{longest:?}");
+}
+
+/// The other way: one who changes the store again and again without a pause does not keep readers out for [`TOO_LONG`].
+/// Four who ask the index, or four who need the log as a read in doubt does. How many reads get through in a second is
+/// printed, and how long one waited; neither is promised by design. **It stays green with std's `RwLock` alone too**, where
+/// the waits were seen to be longer and not long; it fails where readers wait for a pause of the writer.
+#[test]
+fn a_writer_that_never_stops_does_not_keep_readers_out() {
+    const EACH: usize = 200;
+    for has in [Has::Index, Has::Log] {
+        let s = open_with(&Watched::new(&SimFiles::from_disk(Default::default(), false)), settings()).unwrap();
+        s.put(&[Put { statement: id(1), row: id(1), first_held: 1, bytes: &statement(&[], &[], 0, 0, b"") }]).unwrap();
+        let (changes, going) = (AtomicUsize::new(0), AtomicBool::new(true));
+        let of_each: Vec<(usize, Duration)> = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while going.load(Ordering::Acquire) {
+                    let n = changes.fetch_add(1, Ordering::AcqRel);
+                    s.change(&[Fact { space: 0, key: &[n as u8 % 16], value: Some(&[7; 40]) }]).unwrap();
+                }
+            });
+            while changes.load(Ordering::Acquire) < 10 {
+                std::thread::yield_now();
+            }
+            let begun = Instant::now();
+            let readers: Vec<_> = (0..4)
+                .map(|_| {
+                    let s = &s;
+                    scope.spawn(move || {
+                        let (mut reads, mut longest) = (0, Duration::ZERO);
+                        // at least a second, and then until there are enough, or it took too long
+                        while begun.elapsed().as_secs() < 1 || reads < EACH && begun.elapsed() < ALL_TOO_LONG {
+                            let t = Instant::now();
+                            match has {
+                                Has::Index => assert!(s.held(&id(1)).unwrap().is_some()),
+                                Has::Log => assert_eq!(s.segments(), 1),
+                            }
+                            longest = longest.max(t.elapsed());
+                            reads += 1;
+                        }
+                        (reads, longest)
+                    })
+                })
+                .collect();
+            let of_each = readers.into_iter().map(|r| r.join()).collect::<Vec<_>>();
+            // first of all: whatever became of the readers
+            going.store(false, Ordering::Release);
+            println!("the {has:?}: {changes:?} changes in {:.1?}", begun.elapsed());
+            of_each.into_iter().map(|r| r.unwrap()).collect()
+        });
+        println!("    reads of each reader, and its longest: {of_each:.1?}");
+        assert!(of_each.iter().all(|(reads, longest)| *reads >= EACH && *longest < TOO_LONG), "{has:?}: {of_each:?}");
+    }
 }
 
 /// What a change had to wait for: how long it took, and how often a reader came in from its beginning to its end.
