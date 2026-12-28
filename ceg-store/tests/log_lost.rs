@@ -565,3 +565,38 @@ fn a_loss_is_told_before_it_is_written_over() {
         }
     }
 }
+
+/// A segment of facts is gone. The facts are tidied up to it and no further, whatever is given up; and all else goes on.
+#[test]
+fn facts_are_not_tidied_past_a_lost_segment() {
+    let files = Mem::default();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let set = |log: &mut Log<Mem>, m: &mut Model, key: u8, value: u8| {
+        let change = Change { space: 1, key: &[key], value: Some(&[value; 1500]) };
+        let c = log.change(&[change], &|s, k| m.fact(s, k)).unwrap();
+        m.add(&c);
+    };
+    (0..10).for_each(|key| set(&mut log, &mut m, key, 100 + key));
+    assert!(m.covers.1.segment >= 5);
+    drop(log);
+    let mut image = files.image();
+    image.remove("own-00000003").unwrap();
+    let files = Mem::from(image);
+    let (mut log, mut m) = open(&files, SETTINGS, m).unwrap().0;
+    let is_it = |e: Option<Error>| matches!(e, Some(Error::Damaged { file, at: 0 }) if file == "own-00000003");
+    assert!(is_it(log.usage_facts().err()));
+    let mut stops = 0;
+    for _ in 0..20 {
+        match log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), true) {
+            Ok(c) => m.add(&c.unwrap()),
+            e => stops += usize::from(is_it(e.err())),
+        }
+        assert!(!log.is_stopped());
+    }
+    assert!(stops >= 17, "{stops}");
+    // the one before the gap has nothing that is needed any more, and stays
+    assert!(!files.image().contains_key("own-00000001") && files.image().contains_key("own-00000002"));
+    set(&mut log, &mut m, 1, 201);
+    assert_eq!(log.fact(m.facts[&(1, vec![1])], 1, &[1]).unwrap(), [201; 1500]);
+    assert!(!files.image().values().any(|f| f.windows(64).any(|w| w == [101; 64])), "the old value is gone");
+}
