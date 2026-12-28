@@ -369,7 +369,9 @@ async fn tombstones(d: &dyn FederationDirectory, v: Vec<PurgeTombstone>) -> Stri
     format!("ordinals in order: {in_order}; {out:?}")
 }
 
-/// An execution header as a value: see [`HIDDEN`] for its digest.
+/// An execution header with its tombstones, as a value: see [`HIDDEN`] for its
+/// digest. (The id of an erasure's header is made by the node, so its
+/// tombstones are found through the header alone.)
 async fn execution(d: &dyn FederationDirectory, mut e: PurgeExecution) -> String {
     let v = match d.purge_tombstones_of(&e.notice_id).await {
         Ok(v) => v,
@@ -379,12 +381,13 @@ async fn execution(d: &dyn FederationDirectory, mut e: PurgeExecution) -> String
     for t in &v {
         sealed |= envelope_of(d, t).await.is_some();
     }
+    let of = tombstones(d, v.clone()).await;
     if sealed {
         let ids: Vec<String> = v.iter().map(PurgeTombstone::record_id).collect();
         let derived = selection_digest(&ids) == e.selection_digest;
         e.selection_digest = format!("the digest of its tombstones: {derived}");
     }
-    format!("{e:?}")
+    format!("{e:?}; {of}")
 }
 
 /// Put `q` to `side`. `now_ms` is the world's clock.

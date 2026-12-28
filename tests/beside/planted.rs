@@ -11,6 +11,7 @@
 use ciris_persist::federation::edition2::door::AdmittedRow;
 use ciris_persist::federation::edition2::index_reads::{RowHead, RowSelector};
 use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::receipts::receipts_of;
 use ciris_persist::federation::edition2::store::{Changed, Generation};
 #[allow(clippy::wildcard_imports)]
 use ciris_persist::federation::*;
@@ -70,6 +71,8 @@ pub enum Kind {
     Late(String),
     /// A put loses the second voice of a row, and says it kept it.
     LoseVoice,
+    /// A put does not take the receipts a later copy of a statement brings.
+    LoseReceipts,
     /// An erasure leaves the row found by its family.
     LeaveInFamily,
     /// An erasure leaves the row found by its `sub`.
@@ -101,6 +104,7 @@ impl Plant {
             "swap" => Kind::Swap(known(&LISTS)?),
             "late" => Kind::Late(known(&PAGES)?),
             "lose-voice" => Kind::LoseVoice,
+            "lose-receipts" => Kind::LoseReceipts,
             "leave-in-family" => Kind::LeaveInFamily,
             "leave-by-sub" => Kind::LeaveBySub,
             "still-generation" => Kind::StillGeneration,
@@ -117,6 +121,7 @@ impl Plant {
             Kind::Swap(f) => format!("swap:{f}"),
             Kind::Late(f) => format!("late:{f}"),
             Kind::LoseVoice => "lose-voice".to_owned(),
+            Kind::LoseReceipts => "lose-receipts".to_owned(),
             Kind::LeaveInFamily => "leave-in-family".to_owned(),
             Kind::LeaveBySub => "leave-by-sub".to_owned(),
             Kind::StillGeneration => "still-generation".to_owned(),
@@ -138,6 +143,7 @@ impl Plant {
         out.extend(PAGES.iter().map(|l| format!("late:{l}")));
         for p in [
             "lose-voice",
+            "lose-receipts",
             "leave-in-family",
             "leave-by-sub",
             "still-generation",
@@ -293,6 +299,18 @@ impl Planted {
                 self.fire();
                 return Ok(true);
             }
+        }
+        if self.plant.kind == Kind::LoseReceipts
+            && !receipts_of(&row.bytes).is_empty()
+            && self
+                .inner
+                .edition2_statement(&row.statement_id)
+                .await?
+                .is_some()
+            && self.hit(&format!("{:?}", row.bytes))
+        {
+            self.fire();
+            return Ok(false);
         }
         let new = self.inner.put_edition2_statement(row).await?;
         self.saw(row);

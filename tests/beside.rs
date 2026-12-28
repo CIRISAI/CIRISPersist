@@ -358,18 +358,25 @@ fn the_long_run() {
 }
 
 /// Every plant, and every one again as `rare`: the steps until each is found.
-/// `BESIDE_ONLY` keeps those with a word in their name.
+/// `BESIDE_ONLY` keeps those with one of its words (`a,b`) in their name.
 #[test]
 #[ignore = "about a hundred worlds"]
 fn every_planted_difference_is_found() {
     let most = number("BESIDE_STEPS", 100_000);
     let world = number("BESIDE_WORLD", 2_000);
-    let first = number("BESIDE_SEED", 1);
+    // Seed 4: a world that begins with a genesis.
+    let first = number("BESIDE_SEED", 4);
     let only = std::env::var("BESIDE_ONLY").unwrap_or_default();
     let mut plants = Plant::all();
-    let rare: Vec<String> = plants.iter().skip(1).map(|p| format!("rare:{p}")).collect();
+    // One world has one list of objects, so "one answer in sixteen" says
+    // nothing there.
+    let rare: Vec<String> = plants
+        .iter()
+        .filter(|p| *p != "nothing" && !p.ends_with("edition2_objects"))
+        .map(|p| format!("rare:{p}"))
+        .collect();
     plants.extend(rare);
-    plants.retain(|p| p.contains(&only));
+    plants.retain(|p| only.split(',').any(|w| p.contains(w)));
     let missed = Mutex::new(Vec::new());
     println!("| planted | steps | first seen by |\n|---|---|---|");
     many(&plants, |p| {

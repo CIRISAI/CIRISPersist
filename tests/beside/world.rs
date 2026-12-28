@@ -424,6 +424,9 @@ impl World {
             let (_, m) = self.later.remove(i);
             return self.offer(m, "late: ");
         }
+        if self.n == 8 {
+            return ("mark".into(), Op::Mark);
+        }
         match self.rng.below(1000) {
             0..=39 if !self.given.is_empty() => return self.again(),
             40..=99 if !self.persons.is_empty() => return self.refused(),
