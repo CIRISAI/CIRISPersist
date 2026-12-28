@@ -38,7 +38,7 @@ fn notices_of(store: &CegStore, sha: &Sha) -> Done<Vec<String>> {
 /// The row of this blob is missing, a takedown names it, and there are bytes of it or there may be. **SQLite cannot be in
 /// this state.** Then `has_blob` says yes, though no read gives the blob: every caller that deletes asks `has_blob` first,
 /// and a "no" would leave the bytes in their file for good (`BLOBS.md`, section 4a).
-fn is_lost_and_taken_down(store: &CegStore, absence: Absence, sha: &Sha) -> Done<bool> {
+fn is_lost_and_taken_down(store: &CegStore, absence: &Absence, sha: &Sha) -> Done<bool> {
     // where facts were lost, the store may not know of the file either; the delete does find it
     let may_be = store.has_piece(sha)? || !absence.sure();
     Ok(!is_held(store, sha)? && may_be && !notices_of(store, sha)?.is_empty())
@@ -47,7 +47,7 @@ fn is_lost_and_taken_down(store: &CegStore, absence: Absence, sha: &Sha) -> Done
 /// Refuse bytes that a standing takedown names. Under the writer's lock, which whoever writes a takedown holds too.
 fn refuse_tombstoned(
     store: &CegStore,
-    absence: Absence,
+    absence: &Absence,
     sha: &Sha,
     floor: &TombstoneFloor,
 ) -> Done<()> {
@@ -58,7 +58,7 @@ fn refuse_tombstoned(
 /// Whether a standing takedown names these bytes. Where facts were lost, "none" is not believed.
 fn refused_at_write(
     store: &CegStore,
-    absence: Absence,
+    absence: &Absence,
     sha: &Sha,
     floor: &TombstoneFloor,
 ) -> Done<Result<(), TombstonedAtWrite>> {
@@ -173,7 +173,7 @@ fn link(
 /// if none is taken nothing is written, the stream's row neither.
 fn append_chunks(
     s: &Statements,
-    absence: Absence,
+    absence: &Absence,
     batch: blob_admit::PlannedChunkBatch,
 ) -> Done<Vec<(usize, ItemAppended)>> {
     let store = s.store;
@@ -422,7 +422,7 @@ impl CegBackend {
         let absence = self.absence();
         self.statements("delete_blob", move |s| {
             let alone = s.lock();
-            let lost = is_lost_and_taken_down(s.store, absence, &sha)?;
+            let lost = is_lost_and_taken_down(s.store, &absence, &sha)?;
             let deleted = work::delete(s.store, &alone, &sha)?;
             // so that a takedown counts what it deleted
             Ok(deleted.held || (lost && deleted.bytes))
@@ -858,7 +858,7 @@ impl CegBackend {
         let sha = *sha256;
         let absence = self.absence();
         self.store("has_blob", move |store| {
-            if is_held(store, &sha)? || is_lost_and_taken_down(store, absence, &sha)? {
+            if is_held(store, &sha)? || is_lost_and_taken_down(store, &absence, &sha)? {
                 return Ok(true);
             }
             // a "no" keeps whoever deletes from calling the delete
@@ -902,7 +902,7 @@ impl CegBackend {
         }
         let absence = self.absence();
         self.statements("store_planned_chunk_batch", move |s| {
-            append_chunks(&s, absence, batch)
+            append_chunks(&s, &absence, batch)
         })
         .await
     }
@@ -983,7 +983,7 @@ impl CegBackend {
             let store = s.store;
             let mut write = Write::new(&s);
             let r = planned.row;
-            refuse_tombstoned(store, absence, &r.sha256, &planned.tombstones)?;
+            refuse_tombstoned(store, &absence, &r.sha256, &planned.tombstones)?;
             write.blob(NewBlob {
                 sha: r.sha256,
                 kind: &r.storage_kind,
@@ -1028,7 +1028,7 @@ impl CegBackend {
             let store = s.store;
             let mut write = Write::new(&s);
             for row in &planned.rows {
-                refuse_tombstoned(store, absence, &row.sha256, &planned.tombstones)?;
+                refuse_tombstoned(store, &absence, &row.sha256, &planned.tombstones)?;
             }
             let manifest = planned.manifest_sha();
             for row in planned.rows {

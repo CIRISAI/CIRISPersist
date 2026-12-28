@@ -1,6 +1,32 @@
 //! Everything else: traces, hints, the halt, receipts, the queue, the reads for a lens.
 #![allow(unused_variables)] // until the last "not yet" here has gone
-use super::{not_yet, CegBackend};
+use ceg_store::log::Change;
+use ceg_store::Error as StoreError;
+use serde::{Deserialize, Serialize};
+
+use super::fold::{before, decode, encode};
+use super::keys::{hash, instant, text};
+use super::{not_yet, spaces, CegBackend, CegStore};
+use crate::federation::types::ActiveHalt;
+
+/// The halt an accord is under, as SQLite's line in `accord_active_halt` has it. No statement says it: when it was latched
+/// and how much of its fuse has run are this device's own.
+#[derive(Serialize, Deserialize)]
+struct Halt {
+    accord: String,
+    halt: String,
+    set_at: String,
+    latch: Option<String>,
+}
+
+fn halt_of(store: &CegStore, accord: &str) -> Result<Option<Halt>, StoreError> {
+    let fact = store.fact(spaces::HALTS, &hash(accord))?;
+    fact.map(|f| decode(&f)).transpose()
+}
+
+fn is_json(text: &str) -> bool {
+    serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
+}
 
 // What the engine asks and no trait has.
 impl CegBackend {
@@ -240,14 +266,50 @@ impl CegBackend {
         active_halt_id: &str,
         latch_json: Option<&str>,
     ) -> Result<(), crate::federation::Error> {
-        not_yet("set_active_halt")
+        let (accord, halt) = (family_key_id.to_owned(), active_halt_id.to_owned());
+        let latch = latch_json.map(str::to_owned);
+        if !latch.as_deref().is_none_or(is_json) {
+            return Err(crate::federation::Error::Backend(
+                "set_active_halt: CHECK constraint failed: the latch is no JSON".into(),
+            ));
+        }
+        self.statements("set_active_halt", move |s| {
+            let _lock = s.lock();
+            // the same halt again keeps the time of its receipt
+            let old = before(halt_of(s.store, &accord))?.filter(|old| old.halt == halt);
+            let now = Halt {
+                set_at: old.map_or_else(|| text(crate::host::clock::now()), |old| old.set_at),
+                accord,
+                halt,
+                latch,
+            };
+            Ok(s.store.change(&[Change {
+                space: spaces::HALTS,
+                key: &hash(&now.accord),
+                value: Some(&encode(&now)?),
+            }])?)
+        })
+        .await
     }
 
     pub(crate) async fn get_active_halt(
         &self,
         family_key_id: &str,
     ) -> Result<Option<crate::federation::types::ActiveHalt>, crate::federation::Error> {
-        not_yet("get_active_halt")
+        let (accord, absence) = (family_key_id.to_owned(), self.absence());
+        self.store("get_active_halt", move |store| {
+            let halt = halt_of(store, &accord)?;
+            if halt.is_none() {
+                absence.is_sure::<crate::federation::Error>("get_active_halt")?;
+            }
+            Ok(halt.map(|h| ActiveHalt {
+                family_key_id: h.accord,
+                active_halt_id: h.halt,
+                set_at: instant(&h.set_at),
+                latch_json: h.latch,
+            }))
+        })
+        .await
     }
 
     pub(crate) async fn clear_active_halt(
@@ -255,7 +317,20 @@ impl CegBackend {
         family_key_id: &str,
         active_halt_id: &str,
     ) -> Result<(), crate::federation::Error> {
-        not_yet("clear_active_halt")
+        let (accord, halt) = (family_key_id.to_owned(), active_halt_id.to_owned());
+        self.statements("clear_active_halt", move |s| {
+            let _lock = s.lock();
+            // a resumption of another halt clears nothing
+            if halt_of(s.store, &accord)?.is_some_and(|h| h.halt == halt) {
+                s.store.change(&[Change {
+                    space: spaces::HALTS,
+                    key: &hash(&accord),
+                    value: None,
+                }])?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub(crate) async fn try_acquire_shared_instance(
@@ -802,7 +877,17 @@ impl CegBackend {
         limit: i64,
         scope: crate::scope::CallerScope,
     ) -> Result<crate::read::AttestationListPage, crate::read::Error> {
-        not_yet("list_attestations")
+        // Nobody writes an attestation here: each function that would is "not yet". So the page is empty whatever is asked.
+        // Who writes one of them writes this read with it, and so does the mover of step 4.
+        if !(1..=10_000).contains(&limit) {
+            return Err(crate::read::Error::InvalidArgument(format!(
+                "limit must be in [1, 10000], got {limit}"
+            )));
+        }
+        Ok(crate::read::AttestationListPage {
+            items: vec![],
+            next_cursor: None,
+        })
     }
 
     pub(crate) async fn list_attestations_for(
@@ -1036,7 +1121,20 @@ impl CegBackend {
         request: &crate::federation::edition2::names::RowId,
         at_ms: i64,
     ) -> Result<(), crate::federation::Error> {
-        not_yet("removal_ack_put")
+        let request = *request;
+        self.statements("removal_ack_put", move |s| {
+            let _lock = s.lock();
+            // the first answer stays
+            if before(s.store.fact(spaces::REMOVAL_ACKS, &request.0))?.is_none() {
+                s.store.change(&[Change {
+                    space: spaces::REMOVAL_ACKS,
+                    key: &request.0,
+                    value: Some(&encode(&at_ms)?),
+                }])?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub(crate) async fn removal_acks_among(
@@ -1046,7 +1144,19 @@ impl CegBackend {
         std::collections::BTreeSet<crate::federation::edition2::names::RowId>,
         crate::federation::Error,
     > {
-        not_yet("removal_acks_among")
+        let (requests, absence) = (requests.to_vec(), self.absence());
+        self.store("removal_acks_among", move |store| {
+            let mut answered = std::collections::BTreeSet::new();
+            for request in requests {
+                // that there is one is the answer, as in SQLite; the time is not looked at
+                match store.fact(spaces::REMOVAL_ACKS, &request.0)? {
+                    Some(_) => _ = answered.insert(request),
+                    None => absence.is_sure::<crate::federation::Error>("removal_acks_among")?,
+                }
+            }
+            Ok(answered)
+        })
+        .await
     }
 
     // MaintenanceService
@@ -1122,5 +1232,55 @@ impl CegBackend {
         family_key_id: &str,
     ) -> Result<Option<String>, crate::federation::Error> {
         not_yet("get_halt_latch")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ask::removal_ack::RemovalAckStore;
+    use crate::federation::edition2::names::RowId;
+    use crate::store::{Backend as _, SqliteBackend};
+
+    const ROWS: [RowId; 3] = [RowId([1; 32]), RowId([2; 32]), RowId([3; 32])];
+
+    /// What the store says before and after the answers to two requests, one of them answered twice.
+    async fn answers(d: &dyn RemovalAckStore) -> Vec<Vec<u8>> {
+        let mut said = vec![];
+        for (row, at) in [(None, 0), (Some(3), 30), (Some(1), 10), (Some(3), 31)] {
+            if let Some(n) = row {
+                d.removal_ack_put(&RowId([n; 32]), at).await.unwrap();
+            }
+            let answered = d.removal_acks_among(&ROWS).await.unwrap();
+            said.push(answered.iter().map(|r| r.0[0]).collect());
+        }
+        assert!(d.removal_acks_among(&[]).await.unwrap().is_empty());
+        said
+    }
+
+    #[tokio::test]
+    async fn the_answers_to_removal_requests_are_kept_as_sqlite_keeps_them() {
+        let sqlite = SqliteBackend::open_in_memory().await.unwrap();
+        sqlite.run_migrations().await.unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let want: Vec<Vec<u8>> = vec![vec![], vec![3], vec![1, 3], vec![1, 3]];
+        assert_eq!(answers(&sqlite).await, want);
+        assert_eq!(answers(&ceg).await, want);
+        // the first answer stays
+        let first = ceg.store("test", |store| {
+            Ok::<_, super::super::Failed<crate::store::Error>>(
+                store.fact(spaces::REMOVAL_ACKS, &[3; 32])?,
+            )
+        });
+        assert_eq!(first.await.unwrap().as_deref(), Some(&b"30"[..]));
+        // and then facts are lost
+        drop(ceg);
+        super::super::lost::say(folder.path()).unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let there = ceg.removal_acks_among(&[ROWS[0], ROWS[2]]).await.unwrap();
+        assert_eq!(there.len(), 2, "these are there, whatever was lost");
+        let why = ceg.removal_acks_among(&ROWS).await.unwrap_err().to_string();
+        assert!(why.contains("removal_acks_among: records lost"), "{why}");
     }
 }

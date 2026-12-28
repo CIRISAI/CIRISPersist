@@ -85,6 +85,45 @@ fn master_of(store: &CegStore) -> ceg_store::Result<Option<ContentMasterRow>> {
     }))
 }
 
+/// For the tests of the root that follows the content key.
+#[cfg(test)]
+impl CegBackend {
+    /// Write the row of the content key, as an older program or another custody left it.
+    pub(crate) async fn seed_content_master(
+        &self,
+        kind: &str,
+        key: Option<String>,
+        descriptor: String,
+    ) {
+        let row = Master {
+            kind: kind.to_owned(),
+            key: key.map(Zeroizing::new),
+            descriptor,
+            made: String::new(),
+        };
+        let value = super::blobs::facts::encode(&row).unwrap();
+        let put = self.store("seed_content_master", move |store| {
+            Ok(store.change(&[ceg_store::log::Change {
+                space: spaces::CONTENT_MASTER,
+                key: ONLY,
+                value: Some(&value),
+            }])?)
+        });
+        let put: Result<(), crate::store::Error> = put.await;
+        put.unwrap();
+    }
+
+    /// Its kind, where there is one. Nothing is made.
+    pub(crate) async fn content_master_kind_if_there(&self) -> Option<String> {
+        let row: Result<_, crate::store::Error> = self
+            .store("content_master_kind_if_there", |store| {
+                Ok(master_of(store)?)
+            })
+            .await;
+        row.unwrap().map(|row| row.key_kind)
+    }
+}
+
 impl CegBackend {
     // FederationDirectory
 

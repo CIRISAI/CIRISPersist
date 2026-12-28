@@ -198,10 +198,19 @@ one read of a fact more for each fold record. Then step 2 clears the old record 
 **Decided:** none of it is built. The function answers "not yet" and names itself if somebody calls. This page and `ROWS.md`
 keep the design. The space `ROWS_DROPPING` is there and unused.
 
-**A question of "keys and fold":** can a purge reach the statement of a revocation, of which `REVOCATIONS` keeps a copy? A steward's purge
-refuses it by its family: `key:revocation` is in `ACCOUNTABILITY_RECORD_PREFIXES` (`migration.rs:427`), and `steward::execute` asks that list for
-each row. **`key:record` is not in the list.** So a purge that names the row of a key record is not refused there, though the head of
-`steward_purge.rs` says "never a key". That is read, not tried, and it is today's Persist.
+**A purge can take a key record away.** The head of `steward_purge.rs` says a purge never reaches a key. A record id `key:...` is refused.
+But a notice can name the **row** of a `key:record`, as `attestation:<row id>`. Tried on SQLite with a counted notice of two holders
+(`tests/purge_key_record.rs`):
+
+- `steward_purge_execute` carries it out. The record is refused from then on when it is offered again, with `purge_tombstoned`.
+- After the 72 hours `purge_finalize` drops the row. No voice of the record is held any more, and it cannot come back.
+- The read model of the keys still has the key (`lookup_public_key`), since nothing takes it out of there.
+- The rows that the key signed were not looked at.
+
+The list that is asked for each row is `ACCOUNTABILITY_RECORD_PREFIXES` (`src/federation/migration.rs:427`): it has `key:revocation` and
+not `key:record`. With `key:record` put into it for a trial the purge was refused and the test failed. The same list is used in other places,
+so that is a trial and not a proposal. It needs the voices of a majority of the root's holders, so it is no way in for a stranger. It is
+today's Persist, and it is for the owner. The same test passes on the new store.
 
 ## 6. Bytes
 
@@ -235,48 +244,30 @@ it is step 3 or a repair of today's Persist.
 
 ## 7. When facts are lost
 
-**This rule would stop the node, and that has to be decided again before the helper is called anywhere.** For the reads below
-"none" is not the rare answer but the usual one: nearly nothing is ever tombstoned. While records are lost, an error in place of "none" means:
+The backend has a state "records lost" (`src/store/ceg/lost.rs`, `STEP2.md`): the log of facts lost records and nobody knows which. Each read here
+where "none" would harm asks `absence.is_sure("<its name>")` before it says "none". **What happens then is one table of part S**, `Stop`
+(an error) or `GoOn` ("none", and a count). `Stop` stands for all of them until the owner has answered.
 
-| what stands still | because it asks | since |
-|---|---|---|
-| **every row offered at the door, of whatever kind** | `purge_tombstoned` for the row's id, at the door (`src/ask/admit.rs:499`) | the first offer |
-| every write of a body | the notices of its address, in the write | the first write |
-| every new takedown, and the takedown sweep at the first held notice without a header | `purge_execution` (`takedown.rs:286`, `1142`) | the first notice after the loss, or one whose header was lost. Bytes that should be withheld are served meanwhile |
-| the cut of a person's own withdrawn rows, where a header "keep" or "delete" is not there | `own_copy::recorded` | the first one |
+| read | asked | what `Stop` costs | what `GoOn` risks |
+|---|---|---|---|
+| `purge_tombstoned` | for every offered row, for its own id (`src/ask/admit.rs:499`); for private words; for a content grant | **no row is taken in any more** | a row or bytes that were taken down come back when a peer offers them |
+| `purge_tombstone_notices` | for bytes that are to be served or kept (`takedown.rs:405`) | no bytes are served through that question | bytes that were taken down are served |
+| `purge_execution` | by the takedown sweep for each held notice; at a takedown; by `own_copy` for each withdrawal of one's own | no new takedown is carried out, and the sweep ends at the first notice without a header; one's own withdrawals wait | a person's word "keep my copy" is not found, and their own file can be cut. For a takedown "none" is good: the sweep writes the lost header and tombstone anew |
+| `purge_tombstones_of` | seldom: a finalize | that finalize waits | the finalize finds nothing to do and closes the purge, with rows and bytes still held |
+| `purge_drop_tombstoned_row`, its gate | seldom: a finalize, a cut that drops the row | that drop waits | it answers 0, and the finalize closes the purge with the text still in a file |
+| `purge_row_stub` | seldom: for a named row that is not held | what names the row cannot be read | the row reads as one never held, so what names it waits for ever |
 
-**For how long: for ever, in step 2.** `STEP2.md` says that nothing clears `RECORDS_LOST` there. A record that is still there is still
-found, and that is all that goes on. A device with one damaged record head in the log of facts would keep what it has and take
-nothing new.
+- `purge_tombstone_notices` asks also where it finds some, since each notice is looked at and one that is missing may be the one that
+  still stands. `purge_tombstones_of` asks only if it has not as many as the header says.
+- **It is not asked** in `purge_mark_finalized` (no caller looks at its answer), nor where `store_purge_execution` and `put_erasure_execution`
+  look before they write: there "none" writes the lost record anew. Nor at the gate for attestations in `drop_erased_row`: nobody writes
+  one yet, and whoever does has to come back to it.
+- `notices_of`, which the part "blobs" calls in its writes, does not ask. That is with "blobs".
+- The error must not be `Unsupported`: `admit.rs` and `withdrawals.rs` take that for "no tombstone". It is `Backend`.
 
-The harm is not equal in all of them. What I would propose:
-
-- **An error** where "none" leads to a cut or to a promise that is not kept: `purge_execution` when `own_copy` asks, `purge_tombstones_of`, the gate of
-  `purge_drop_tombstoned_row`, `purge_row_stub`. These are asked seldom, and only their own work waits.
-- **"None", with a warning in the log,** where the error stops everything: `purge_tombstoned` and `purge_tombstone_notices`. The danger is that a
-  row or a file that was taken down can come back when a peer offers it again. For a takedown the held notice is still there, and the
-  sweep would write its tombstone anew, if `purge_execution` answered it "none".
-- `purge_execution` cannot tell its two askers apart. So one of the two harms has to be taken, or the backend has to look at the header
-  that is asked for. This is for the lead, and in the first case for the owner.
-
-The backend gets a state "records lost": an open found damage in the log of facts that names no key. Where "none" would harm, a
-read answers an error then. Part S builds the helper; **no read of this file calls it yet**. The error must not be
-`Unsupported`: four callers take that for "no tombstone". `Backend` is right.
-
-| read | what "none" would do | so |
-|---|---|---|
-| `purge_tombstoned`, `purge_tombstone_notices` | "not taken down": the row or the bytes are taken in and served again | error |
-| the gate of `purge_drop_tombstoned_row` | answers 0, the row stays, **and the finalize goes on and closes the purge**: its text is still in a file | error |
-| `purge_tombstones_of` | the finalize has nothing to do and closes the purge: rows and bytes stay | error, also if the header says more records than there are tombstones |
-| `purge_execution` | two answers, below | error |
-| `purge_row_stub` | the row reads as one never held, so what names it waits for ever, and `erased` in `withdrawals.rs` says "no" | error |
-| `purge_mark_finalized` | "nothing to close"; no caller looks at it | none |
-| the looks in `store_purge_execution` and `put_erasure_execution` | the header and the tombstones are written again, which is what one wants | none |
-
-**`purge_execution` pulls both ways.** The sweep of takedowns asks it for each held notice, and "none" makes it execute the
-notice again: that writes the lost header and tombstones anew. With an error the sweep stops and nothing is mended. But
-`own_copy::recorded` asks it for a person's word "keep my copy". There "none" can lead to a cut of the person's own file, and that
-cannot be taken back. So: an error. How the state "records lost" ends is then a question for whoever builds it. **Decided by the lead: an error.** That was before the table above was made.
+Tested in `when_records_were_lost_none_is_an_error`: before the loss each read says "none", after it each is an error, and what is there is found.
+With each of the six calls taken out, and with the count of `purge_tombstones_of` not looked at, the test failed at the right read. `GoOn` is not
+tested: S's table is not there yet.
 
 ## 8. What could be made again from the log of statements
 
@@ -315,7 +306,7 @@ are nearly all of it.** The lists and the words are small enough to be kept twic
 ## 9. The tests
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
-on SQLite. On the new store the five that need no fold record pass too. Five more are there for the new store alone, two of them described at the
+on SQLite. On the new store seven of the nine pass too. Six more are there for the new store alone, three of them described at the
 end; the others are:
 
 - the two drops, without what they do to a fold record;
@@ -350,4 +341,6 @@ text erased before the facts are changed, with a second call that does nothing o
 `the_fold_record_goes_and_an_attestation_stops_the_drop` puts both facts in below every door, since no door writes them yet. It was seen to
 fail without the gate and with a record that stays.
 
-Still to come: the cases `a_purged_row` and `an_erased_row` on the new store, when `put_fold_record` and `fold_state` are written.
+With the fold records of "keys and fold" the cases `a_purged_row` and `an_erased_row` pass on the new store too, so all of the eight but
+`the_two_nobody_calls` and `headers_in_order`, whose functions stay "not yet". Two mistakes were planted once more: a purge that takes the fold
+record along, and an erasure that leaves it. Each was found by its case.

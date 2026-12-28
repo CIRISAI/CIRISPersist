@@ -48,7 +48,6 @@ One blob is one row, and its bytes are one piece. The row is the truth: a blob i
 | `SEAL` | digest | sealed address, row, made at | `disclosure_seals` |
 | `SEAL_AT` | sealed address, digest | row | its index by address |
 | `TREE_CACHE` | sha | row, own, size, last served | `file_tree_cache` |
-| `RECORDS_LOST` | one zero byte | what an open told of loss in the facts. No open removes a piece without a note then (section 4). Other parts read it too | none |
 
 - **No key of these 20 holds anything but hashes, numbers, or one zero byte.** What a producer or a person typed is hashed.
 - `STREAM_HEAD` counts down, so the newest head is the first key and one step finds it. The store reads keys upward only.
@@ -124,11 +123,9 @@ away.
 **What the open does:**
 
 1. For each note: if the blob has no row, remove the piece. If it has one again, it stays. Then delete the note.
-2. For each piece without a row and without a note: remove it, **unless the fact "records lost" is there**
-   (space `RECORDS_LOST`, key one zero byte, value what the open told). An open that tells of any damage or loss in the facts writes that fact before it
-   does anything else. Nothing clears it in step 2. A later repair does.
+2. For each piece without a row and without a note: remove it, **unless the store has lost facts** (`STEP2.md`, "Records lost").
 
-Its log line says how many loose pieces it removed, how many noted ones, and how many it kept because of that fact.
+Its log line says how many loose pieces it removed, how many noted ones, and how many it kept because of that.
 
 **Why the note.** By the plan's rule an open removes every piece without a row. Suppose that the record of a row is
 damaged and the index is made again. The key is then gone and the piece is good. The rule would delete the only copy of

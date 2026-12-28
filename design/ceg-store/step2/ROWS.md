@@ -562,7 +562,21 @@ lists are there and always empty (section 6); and the cell "no way" for the rece
 - *Bytes can be deleted that should stay.* The withdrawal of such a file row takes the words of the message with it
   (1012), and the dropping of an agent's traces takes a body that also came for a file (1819).
 
-So `blob_received_under` asks the helper of part S when it finds nothing, and does what S's table says.
+So `blob_received_under` asks the state "records lost" (`lost.rs`) and answers its error there. **It asks for every list and
+not only for an empty one.** A list with one row missing does the same harm: the bytes came under a message and under a
+file row, the message's record is lost, and the withdrawal of the file row deletes the words of the message.
+
+**What this part keeps in memory.** The last 4,096 changes take 230 KB, which are asked for at the open and not
+bit by bit; the times of merged statements; the subjects of the families that were asked for. `tests/kept_memory.rs` counts
+what an admitted row leaves in memory and fails on this backend for another reason: redb keeps up to 8 MB of the index's
+pages (`CACHE` in `ceg-store/src/index/in_redb.rs`), and the test's allocator sees them. SQLite keeps its pages too, 2 MB for
+each connection by its default, but in C, where that allocator does not look. Measured, for 150 rows into a store of 200 and of 800:
+
+| the index's cache | left by 150 rows | |
+|---|---|---|
+| 8 MB (as it is), 1 MB | 115 KB and 142 KB | grows until the cache is full |
+| 64 KB | 23 KB and 7 KB, 16 KB of it the list of changes when it grew bit by bit | |
+| none | 23 KB and 3 KB, the same | |
 
 ## 12. What the tag `v63.8.0` changes for this part
 

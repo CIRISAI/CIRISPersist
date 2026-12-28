@@ -92,8 +92,7 @@ struct OpenStore {
     _lock: ceg_store::lock::Lock,
     /// The folder of a store that is to leave nothing behind.
     folder: Option<TemporaryFolder>,
-    /// Where the store is.
-    #[cfg(feature = "ceg-under-test")]
+    /// Where the store is, as the system names it.
     path: PathBuf,
     /// Its place in the list of the open ones. The last member, for it goes when all of the above is gone.
     _place: shared::Place,
@@ -146,8 +145,8 @@ impl CegBackend {
                 tracing::warn!(damage = ?d, "ceg: a part of the log cannot be read");
             }
             // before anybody has the store, and this before the others
-            let absence = lost::at_open(&store, &found)?;
-            blobs::at_open(&store, absence)?;
+            let absence = lost::Absence::new(found.facts_lost);
+            blobs::at_open(&store, &absence)?;
             let held = held::HeldState::open(&store)?;
             Ok::<_, ceg_store::Error>(OpenStore {
                 store,
@@ -155,8 +154,7 @@ impl CegBackend {
                 absence,
                 _lock: lock,
                 folder,
-                #[cfg(feature = "ceg-under-test")]
-                path: path.to_owned(),
+                path: path.canonicalize()?,
                 _place: place,
             })
         };
@@ -167,10 +165,25 @@ impl CegBackend {
         })
     }
 
+    /// Whether `file` is, or would be, in the folder of this store, by whatever name. No other file belongs there.
+    #[cfg(feature = "encrypted-kv")]
+    pub(crate) fn has_in_its_folder(&self, file: &Path) -> bool {
+        // what is not there yet has no name by the system, but some folder above it has
+        let known = file.ancestors().find_map(|a| {
+            let a = if a.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                a
+            };
+            a.canonicalize().ok()
+        });
+        known.is_some_and(|known| known.starts_with(&self.open.path))
+    }
+
     /// Whether a fact that is not found is really not there. **Ask it wherever "none" would do harm**, right after a look
     /// that found nothing: `absence.is_sure("fold_held")?`. It can be taken along into the work on the store.
     pub(crate) fn absence(&self) -> lost::Absence {
-        self.open.absence
+        self.open.absence.clone()
     }
 
     /// **The one way to the store.** Its calls block (a write waits for a sync), so `work` runs where the SQLite

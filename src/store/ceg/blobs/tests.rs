@@ -693,6 +693,8 @@ async fn a_delete_and_one_that_was_cut() {
         let folder = tempfile::tempdir().unwrap();
         let ceg = CegBackend::open(folder.path()).await.unwrap();
         let id = sha(MARK);
+        let to_lose = b"the key of a fact that gets lost".to_vec();
+        put_fact(&ceg, spaces::DEVICE, to_lose.clone(), vec![]).await;
         ceg.store_planned_blob(plain(MARK)).await.unwrap();
         assert_eq!(files_with(folder.path(), MARK), 1);
         assert!(ceg.delete_blob(&id).await.unwrap());
@@ -705,15 +707,23 @@ async fn a_delete_and_one_that_was_cut() {
         // what a delete leaves that is cut behind its change
         put_piece(&ceg, MARK).await;
         put_fact(&ceg, spaces::BLOB_GOING, id.to_vec(), vec![]).await;
-        if kept {
-            put_fact(&ceg, spaces::RECORDS_LOST, ONLY.to_vec(), vec![]).await;
-        }
         let other = put_piece(&ceg, b"another piece, without a note").await;
         drop(ceg);
+        if kept {
+            let log = folder.path().join("own-00000001");
+            let mut facts = std::fs::read(&log).unwrap();
+            let at = facts.windows(to_lose.len()).position(|w| w == to_lose);
+            facts[at.unwrap()] ^= 1;
+            std::fs::write(&log, facts).unwrap();
+            std::fs::remove_file(folder.path().join("index")).unwrap();
+        }
         let ceg = CegBackend::open(folder.path()).await.unwrap();
         assert_eq!(files_with(folder.path(), MARK), 0);
         let there = below(&ceg, move |s| s.has_piece(&other)).await;
-        assert_eq!(there, kept, "a loose piece stays only where that is said");
+        assert_eq!(
+            there, kept,
+            "a loose piece stays only where facts were lost"
+        );
         assert_eq!(
             below(&ceg, |s| under(s, spaces::BLOB_GOING, &[]))
                 .await
@@ -801,10 +811,7 @@ async fn what_records_lost_stops() {
     for lose in [false, true] {
         let folder = tempfile::tempdir().unwrap();
         damaged_row(folder.path(), lose).await;
-        if !lose {
-            // nothing is lost: only this row cannot be read
-            std::fs::remove_dir_all(folder.path()).unwrap();
-        }
+        // if it is only the value that is damaged, this row cannot be read, and nothing is lost
         let ceg = CegBackend::open(folder.path()).await.unwrap();
         let none = sha(b"nobody has this");
         let mut chunks = planned_chunks(&mut Rng(5));
