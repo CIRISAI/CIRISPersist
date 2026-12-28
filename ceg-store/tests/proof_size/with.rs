@@ -18,7 +18,7 @@ impl Rule for Nothing {
 
 fn all(folder: &str) -> Result<usize> {
     let (s, opening) = Store::open_folder(folder, Nothing, Settings::default())?;
-    let mut n = opening.damage.len() + opening.loose + s.free_space()?.unwrap_or(0) as usize;
+    let mut n = opening.damage.len() + usize::from(opening.facts_lost) + opening.loose + s.free_space()?.unwrap_or(0) as usize;
     n += usize::from(s.is_stopped()) + s.durability() as usize;
     let (id, key) = ([n as u8; 32], [n as u8; 16]);
     s.put(&[Put { statement: id, row: id, first_held: 1, bytes: b"a statement" }])?;
@@ -27,6 +27,7 @@ fn all(folder: &str) -> Result<usize> {
     s.put_piece(&id, 3, &mut &b"abc"[..])?;
     let mut w = s.begin_piece(&id, 3)?;
     w.write(b"abc")?;
+    n += w.missing() as usize + w.hash().len();
     s.finish_piece(&mut w)?;
     s.give_up_piece(w)?;
     n += s.has_piece(&id)? as usize
@@ -44,7 +45,9 @@ fn all(folder: &str) -> Result<usize> {
     n += s.tidy(1)? as usize + s.tidy_facts(true)? as usize;
     s.set_proofs(&[(1, 1, b"p"), (2, 1, b"p")])?;
     n += s.rows_under(&[key], Some(&id), 9)?.len() + s.statements_from(&id, 9)?.len() + s.proofs(1, 0, 9)?.len();
-    n += s.newest()?.is_some() as usize;
+    if let Some(held) = s.newest()? {
+        n += (s.read(&held)?.text == Text::Damaged) as usize;
+    }
     s.flush()?;
     s.close()?;
     Ok(n)

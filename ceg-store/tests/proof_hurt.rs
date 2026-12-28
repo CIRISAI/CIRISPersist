@@ -556,3 +556,32 @@ fn a_text_in_the_index_would_be_found() {
     index[middle..middle + 48].copy_from_slice(&text[..48]);
     assert!(left(&disk, &store.truth));
 }
+
+/// A large piece, and then the log of facts is lost, where it was noted. The log is begun anew by the caller's word: the
+/// store does not know the piece any more, and its bytes are in their file. Removing the piece must reach them all the
+/// same, or the open must, for nobody else can.
+#[test]
+#[ignore = "needs a removal that reaches a piece nobody has noted (B15)"]
+fn a_piece_whose_note_is_lost_can_be_removed() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let (hash, bytes) = (id(5 << 40), text(&mut Rng(1), 3000));
+    s.put(&[Put { statement: id(100), row: id(1), first_held: 1, bytes: b"\0\0\0\0a statement" }]).unwrap();
+    s.put_piece(&hash, bytes.len() as u64, &mut &bytes[..]).unwrap();
+    s.close().unwrap();
+    let is_in = |disk: &Disk| -> Vec<String> {
+        let there = |f: &[u8]| bytes.chunks_exact(16).any(|c| f.windows(16).any(|w| w == c));
+        disk.0.iter().filter(|f| there(f.1)).map(|f| f.0.clone()).collect()
+    };
+    assert_eq!(is_in(&files.disk()).len(), 1);
+    let mut disk = without_index(files.disk()).disk();
+    disk.0.retain(|n, _| !n.starts_with("own-"));
+    let files = SimFiles::from_disk(disk, false);
+    let mut anew = settings();
+    (anew.log.begin_lost_anew, anew.log.salt) = (true, Some(8));
+    let (s, opening) = open_as(&files, 1, anew).unwrap();
+    assert!(!opening.damage.is_empty());
+    let (has, removed) = (s.has_piece(&hash).unwrap(), s.remove_piece(&hash).unwrap());
+    println!("has it: {has}; removed: {removed}; its bytes are in {:?}", is_in(&files.disk()));
+    assert!(is_in(&files.disk()).is_empty(), "the bytes of a piece are left and nobody can remove them");
+}

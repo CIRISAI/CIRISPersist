@@ -29,7 +29,7 @@
 //! threads that both come first to a folder both sync it.
 //!
 //! A delete is made safe on Unix, and may come back on Windows. The contract does not promise it.
-use super::{check_name, Durability, File, Files};
+use super::{can_be_in, check_folder, check_name, Durability, File, Files};
 use crate::{lock::Lock, Error, Result};
 use std::{
     collections::HashSet,
@@ -307,6 +307,24 @@ impl Files for SystemFiles {
             self.names().safe.remove(&path);
         }
         self.sync_folder(path.parent().unwrap_or(&self.root))
+    }
+
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        check_folder(folder)?;
+        let entries = match fs::read_dir(self.root.join(folder)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Some(vec![])),
+            entries => entries.map_err(error)?,
+        };
+        let mut names = vec![];
+        for entry in entries {
+            // one that is no UTF-8 is none of the store's
+            if let Ok(name) = entry.map_err(error)?.file_name().into_string() {
+                if can_be_in(folder, &name) {
+                    names.push(name);
+                }
+            }
+        }
+        Ok(Some(names))
     }
 
     fn free_space(&self) -> Result<Option<u64>> {

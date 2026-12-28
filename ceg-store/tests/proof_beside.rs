@@ -69,19 +69,24 @@ impl Beside {
                 let live: Vec<_> = s.feed(0, usize::MAX)?.into_iter().filter(|h| !h.erased).collect();
                 let now = at.load(SeqCst);
                 let of_it: Vec<_> = live.iter().filter(|h| h.at.segment == now).collect();
-                let Some(row) = of_it.first().copied().or(live.first()).map(|h| h.row) else {
+                let Some((row, one)) = of_it.first().copied().or(live.first()).map(|h| (h.row, h.statement)) else {
                     ledger.begin(vec![]);
                     ledger.shown(commit);
                     continue;
                 };
+                // every second time one statement alone
+                let alone = commit % 6 == 0;
                 let mut gone = vec![];
-                for (statement, v) in all.lock().unwrap().iter_mut().filter(|v| v.1.row == row && v.1.erased.is_none())
-                {
+                let goes = |s: &Id, v: &Voice| v.row == row && v.erased.is_none() && (!alone || *s == one);
+                for (statement, v) in all.lock().unwrap().iter_mut().filter(|(s, v)| goes(s, v)) {
                     v.erased = Some(commit);
                     gone.push(Change::Erase(voice_name(statement)));
                 }
                 ledger.begin(gone);
-                s.erase(&row)?;
+                match alone {
+                    true => _ = s.erase_voice(&one)?,
+                    false => _ = s.erase(&row)?,
+                }
                 let to = files.operations();
                 let touched = files.touched(from..to);
                 let wrote = |name: &str| touched.iter().any(|t| t.1 == name);
@@ -108,6 +113,12 @@ impl Beside {
                 s.put(&puts)?;
             }
             ledger.shown(commit);
+            if commit % 4 == 0 {
+                // no part of the ledger: proofs may be lost
+                let mut held = s.feed(0, usize::MAX)?;
+                held.retain(|h| !h.erased);
+                set_some_proofs(s, &held.split_off(held.len().saturating_sub(4)), commit as u64)?;
+            }
         }
         Ok(())
     }

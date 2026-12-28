@@ -1629,6 +1629,195 @@ wrote a "not yet" for each and one more arm in `src/engine/agent_doors.rs`. Part
 tag; each part reads what the tag changed in SQLite's functions of its group and runs its side-by-side
 tests on it.
 
+### The store after the tag: lost facts are told, a change of many facts is fast (2026-12-28, 20:10 UTC)
+
+- **D7, `Opening.facts_lost`.** A field, not a sum over the damage list: an open tells of a damaged record
+  only while it reads past it, so the next open would say nothing. The store writes the loss down in a
+  file `facts-lost` before the index can cover the place, before the facts are begun anew and before a
+  tidying gives a record up; it is true at every later open. It counts everything damaged in the log of
+  facts and its two notes except a value whose key was read. **Nothing takes it back**; the door for
+  that is not built, and who may say "this is repaired" is Persist at an operator's act. Tested on 6,496
+  disks (each file and note removed, cut every 96 bytes, one bit every 13 bytes, each block zeroed),
+  each opened three times, the third without its index; broken on purpose in 8 ways, each seen to fail.
+  **Limits:** the last commits of the last segment, damaged and not yet seen by the index, look like a
+  commit that was never confirmed, and go without a word (by test). A note found lost with the power
+  gone in that same open is not told (by reading; B17). On a volume that keeps no syncs nothing holds.
+- **B14.** There were two squares in a change of facts, and an open that did its overwritings again
+  synced once for each fact. All three are gone. One call of 10,000 / 40,000 / 200,000 facts: put 20 ms
+  / 87 ms / 0.7 s, replace 41 ms / 271 ms / 4.1 s (part B, whole store, optimised, one run). One call is
+  at most one commit of 1 GiB. So no caller needs parts of 4,000.
+- **B15.** `remove_piece` frees the file of that hash also when no record names it, and answers true.
+  **Decided for the rest (B15 b): tell, do not take back in.** After an open that began the facts anew or
+  tells of damage in them, the open's news names the files of bytes that have no record (how many, how
+  many bytes, their hashes). The store never removes them and never takes them back in by itself: it
+  does not know the hash function, and they may be the only copy. Needs one function of part A that
+  lists a folder and may answer "this host cannot".
+- **A damaged piece is held** (part D, tested): `put_piece` says so and mends nothing. To mend: remove,
+  then put.
+- **B16, decided: the log's header gets a number that a new kind raises, and a program refuses to open
+  a log with a higher number.** An unknown record stays and is told of since B10, but what it asks for is
+  not done by an older program: one from before B9 cuts a last record of kind 5 off as a torn end and
+  then erases the whole row. No release has gone out, so the refusal costs nothing today and cannot be
+  added later.
+- Part C's index tests ask the new reads in one step of four and take about half the time; nothing in
+  the index became slower. **The full proof runs use `STEPS=100000 CUTS=1` for `index_model` and
+  `index_cuts`.** Part B's one `Locked` was on a commit from before A5 (c611e8fd): settled.
+- Part "beside": 106 planted differences found; step kinds can be left out by name; two sides that
+  crash alike are now a failure. SQLite beside SQLite ran 94,000 steps without a difference, at 38
+  steps a second on 4 cores, so 1,000,000 steps are 5 to 7 hours. It writes steps for blobs and chunked
+  files next. Nothing has run against the new store yet.
+
+Checked on Linux by the lead on the tree with D7, B14, B15 a and part C's tests: **329 tests passed,
+0 failed, 15 ignored**; the planted mistakes found; clippy in three feature sets and for the library
+with `check` off; the macOS target; fmt; docs. **Box 6: 932,856 bytes, 115,720 left.**
+
+### Step 2: 894 of 963, and what the tag changes (2026-12-28, 20:20 UTC)
+
+**Part S merged the four parts (`s2-shell` af15ed4, on the base before the tag) and ran the whole suite:
+894 of the 963 tests that take an address pass on the new backend, 73 before; 2,885 tests ran; no test
+that takes no address fails.** S's run, not the lead's. The 69 that do not pass:
+- 25: two engines open on one folder in one process. **Decided (b):** in one process a second open gets
+  the same open store, with the same writer's lock and generation; another process is still refused.
+  SQLite allows it, so refusing would be a difference of the backend. The key is the folder as the
+  system knows it; an address that slips through must end as `Locked`, never as two stores.
+- 8: a function not yet written (`put_at_rest_grant`, `removal_acks_among`, `get_active_halt`,
+  `insert_trace_events_batch`, `list_attestations`, `record_entry`): "keys and fold".
+- 13: twins still to write. 10: in `src/ask`, step 3. 12: SQLite itself (10, and 2 that open a bare
+  SQLite backend beside the engine).
+- 1: `kept_memory`: an admitted row leaves 763 bytes in memory, the test allows 511. To "rows"; the test
+  is not loosened.
+
+**The tag changes the group of "rows" in three places the script does not show** (read by "rows"): a new
+selector `RoomRoster(group)` inside `edition2_rows_where`, on which the build stops; `Past` follows
+fewer names, which its tests would have missed until their world got such a family; and
+`first_row_stating`, a read of statements. So `s2-shell` is merged into `ceg-store/step2` only after S
+has merged the tag and "rows" has built the three.
+
+**The default in the table for lost records is `Stop` for every read.** The lead wrote `GoOn` for the two
+frequent reads to S for one minute and took it back: a node that stops can be restored, and something
+taken down that came back in has been served.
+
+**Edge measured where the time of its chunked receipt tests goes: in Persist's gate readings, not in the
+doors.** One run, 12 real stores, 4 cores: `may_receive_blob` 341 ms at the shortest and 1.6 s in the
+mean with eight receivers at work, `owed_blobs` 185 ms / 1.3 s, `may_offer_blob` 573 ms / 1.7 s; a
+chunk's begin, bytes and finish together about 0.2 s. Edge asks about ten receive-gate readings for
+each blob and an "owed" scan every 2 s. The same is seen by "beside" (single `may_receive` readings of
+3 s on fewer than 1,000 rows). **This is what step 3 is for, and the first thing it counts.** Edge
+wishes a gate answer that carries the store's mark, so that it need not ask again while nothing moved:
+a change of `ask`, the owner's. Edge does not call `sweep_candidates`: no counters of blob reads.
+
+**The fork, a5dacd70:** Windows green (273). The Intel Mac red by one test,
+`a_reader_of_bytes_that_comes_back_at_once_waits_its_turn`: 71 reads passed one waiting `remove_piece`
+in 0.40 s, the test allows 40. It is the hole of D5. D5 stands; **the tests of `store_threads` are
+changed to assert only what the lock promises (a bound in time), and the strict counts move into the
+step that may fail**, so that the suite is not red now and then for a known reason.
+
+### The tag brought an agent's graph and notes; more of today's Persist (2026-12-28, 20:30 UTC)
+
+- **Two things of the tag keep data in SQL tables of their own and have no place on the new store:**
+  the notes about an agent's records (`AgentRecordNotes`, 16 functions) and the agent's graph
+  (`GraphService`, 11 functions, feature `cirisgraph`). Part S gave them "not yet" by hand, so all of
+  `src/engine/agent_doors.rs` stops there. The script did not see them: they are no store traits. **A
+  new part "agent"** (session_01RmimP6Xp1UcFdeKRfT9kFs, `ceg-store/s2-agent`) maps them first: what a
+  test or the engine reaches, what can be worked out again from statements, and where the line to step
+  5 is, which takes the agent's tables out.
+- **One open store for a folder in one process** is built by S: 23 of the 25 tests pass with it; the
+  other two need a function that "keys and fold" has written since.
+- "keys and fold": the six reached functions of `rest.rs`; 896 of 954 in its own run on the old base.
+  "blobs": 36 functions, 31 breaks caught; the doors' 20 tests pass on the new store and 6 fail with the
+  receiver's comparison taken out. "erase": 752 of 954 with rows and keys, before S and the tag.
+- A damaged piece is not mended at a put: the doors ask `has_blob` first and never put. Listed.
+
+**For the owner, faults of today's Persist found by the parts:**
+- **A cut can lose a halt for good on 63.6.2; the tag `v63.8.0` mends it** ("keys and fold"; both RUN on
+  SQLite, the door stopped by a trigger that makes one write of `put_invocation` fail). On 63.6.2: the
+  latch write fails, and after the open the halt is held and judged and not in force, also when it is
+  offered again. On the tag the three writes are still three steps, but `read_latch` applies every held
+  halt that the latch has no record of at each read, so the halt is in force after the open. By
+  reading, an upgrade brings back a halt lost this way; an upgrade of such a file was not run, and
+  versions before 63.6.2 were not looked at. No repair in the backend is needed. (The lead told the
+  owner this first as "read, not yet run, in today's Persist", and corrected it.)
+- **A steward's purge can drop the row of a key record** ("erase"; RUN on SQLite,
+  `tests/purge_key_record.rs`). `steward_purge.rs` says a purge never reaches a key, but `key:record`
+  is not in the list at `migration.rs:427`. It needs a majority of the root's holders. The keys' read
+  model still has the key afterwards.
+- **A chunked file** ("blobs"; RUN on SQLite of 63.6.2, four cases; not yet on the tag): a duty holder's
+  notice that cites the manifest or a chunk is refused, in a public and in a private room; a steward's
+  purge that names blobs is carried out for exactly those; the author's withdrawal takes all.
+- The gate readings are slow: Edge's table above, and the world of seed 1006.
+
+### For step 3: Edge's timer, the base line of the gate readings
+
+Edge committed its timer (test code, off unless set): branch `store-doors` of emooreatx/CIRISEdge at
+7f5d4d2d, file `src/mesh/wire/blob/store_time_tests.rs`. With `CIRIS_EDGE_STORE_TIMES=1` any of the twelve
+`live_receipt_tests` prints one line for each store call the blob wire made: calls, shortest, mean and
+longest in ms. A time is the caller's, so it counts the wait beside other calls. Run it alone. The base
+line, one run of `a_chunked_file_reaches_both_devices_of_a_reader_after_its_receipts` on 4 cores, 12
+real stores on SQLite, in ms (calls / shortest / mean / longest):
+
+| call | calls | shortest | mean | longest |
+|---|---|---|---|---|
+| `may_receive_blob` | 480 | 243 | 1,271 | 2,320 |
+| `owed_blobs` | 202 | 128 | 1,026 | 2,088 |
+| `may_offer_blob` | 56 | 387 | 1,415 | 2,121 |
+| `may_serve_blob` | 460 | 51 | 391 | 923 |
+| `holders_of` | 212 | 2 | 269 | 1,658 |
+| `put` | 56 | 32 | 334 | 685 |
+| `receive_begin` + `receive_finish` | 48 each | 12 to 25 | 56 to 90 | 154 |
+| `receive_write` | 80,056 | 0 | 0 | 2.8 |
+
+Step 3 runs the same test before and after and compares these lines.
+
+### The names in a folder (part A, for B15 b)
+
+`Files::names(folder) -> Result<Option<Vec<String>>>`: the names of what is directly in a folder; `None`
+means the host cannot list. It promises one thing: a file that is there with a safe name is listed, if
+nobody changes the folder meanwhile. The list may have more, so nothing follows from a name before `open`
+gave the file, and nothing in the store may need it to work: it is for telling. 30,575 names in 256
+folders took 12 ms warm (part A). **Decided: no default body.** With one, a layer that wraps another and
+forgets `names` says "cannot list" without a word from the compiler; there are 25 implementations of
+`Files` in the crate. Part A takes the default out and writes the function in each.
+
+### Step 2 on the tag: 952 of 1,087 (2026-12-28, 20:40 UTC)
+
+**Part S ran the whole suite on the merged backend on the tag (`s2-shell` 0139b029): 952 of the 1,087
+tests that take an address pass.** The tag has 124 more such tests than the old base. 3,050 tests ran;
+none that takes no address fails, but for four comparisons with SQLite in the parts' own tests (three
+of "rows" at `Past`, as it had read; one of "blobs" at a seal the tag changed). S's run, not the lead's.
+Of the 135 that do not pass:
+- 92 meet a function that is not written: `load_or_init_content_kem_identity` 33 (the agent's tests;
+  behind it they ask for the notes and the graph), `stream_producer` 28, `held_blob_is_a_disclosure` 13,
+  `room_roster` 6, `removal_acks_among` 4, `put_at_rest_grant` 2, the graph's `get_node` 2, and one each
+  for four more. Most have been written since, in the parts' branches.
+- 12 test SQLite itself; 10 are in `src/ask` (step 3); 18 need twins (13, and 5 new ones in
+  `own_content` that move a row's first-held time with SQL); 2 follow from `Past` or the roster.
+- `kept_memory`: the cause is found by "rows". redb keeps up to 8 MB of the index's pages in Rust's
+  memory, where the test looks; SQLite keeps its pages in C, where it does not. Not a leak. **Decided:
+  the index's cache becomes a setting of the store** (parts C and D), default as today, and this one
+  test opens with 64 KB so that it goes on watching what Persist itself keeps.
+
+**Rules of the backend added today:**
+- `Error::Damaged` from a read of a fact is never read as "absent". Part D made `facts_lost` narrower:
+  with the index kept and a segment of the facts gone it is false, and each fact that was in the hole
+  reads as damaged.
+- The one lock, after part D's look: never take it in the rule's `read` (the store calls the rule with
+  its log held); never give `put_piece` a reader that waits for something else; no `tidy`, `check` or
+  `flush` inside it; and **a panic while it is held does not close it, so every sequence of several
+  calls under it must bear being found half done in a running process**, not only at an open.
+- **What the store's lock promises** (part D): once a change has its turn each reader goes first once
+  at most; before that nothing is bounded by design, neither in reads nor in time. The tests assert
+  that no change waits 5 s and that 80 changes together do not take 20 s; the second fails with the gate
+  taken out, the first alone does not.
+
+Checked on Linux by the lead on the tree with part D's lock tests and narrower `facts_lost`, part A's
+`Files::names` and part E's newest proof tests: **341 tests passed, 0 failed, 17 ignored**; the planted
+mistakes found; clippy; the macOS target; fmt; docs. **Box 6: 935,336 bytes, 113,240 left** (the size
+program now calls three more functions that part E's new test found missing). That test,
+`every_function_is_measured`, failed in the first run on `check` and `found_nothing`, which are behind
+the feature `check`; the lead made it leave out `src/store/check.rs`. The harness now erases single
+voices and sets proofs in batches. **The full run of `proof_cuts` takes about 5 hours and stays whole:**
+the second open is asked of every disk.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
