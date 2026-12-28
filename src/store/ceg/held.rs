@@ -25,7 +25,7 @@ use ceg_store::types::{Id, Put};
 use ceg_store::Error as StoreError;
 
 use super::rule::Keys;
-use super::{spaces, CegStore};
+use super::{spaces, CegBackend, CegStore};
 use crate::federation::edition2::names::RowId;
 use crate::federation::edition2::receipts;
 use crate::federation::edition2::store::{next_admitted_us, Changed, Generation};
@@ -59,7 +59,8 @@ struct Moves {
 struct Merged {
     time: HashMap<Id, i64>,
     order: BTreeSet<(i64, Id)>,
-    /// Those whose fact cannot be read. It goes when the statement goes, or when new receipts come.
+    /// Those whose fact cannot be read, found at the open or by a read since. One goes when the statement goes, or when
+    /// new receipts come.
     hurt: HashSet<Id>,
 }
 
@@ -91,9 +92,7 @@ impl HeldState {
                 Some((time, _)) => merged.set(id, time),
                 // The statement is whole. It is served as it came and at its first place: an older truth, which a peer
                 // that has the receipts mends. One damaged fact must not keep the whole store shut.
-                None => {
-                    merged.hurt.insert(id);
-                }
+                None => merged.hurts(id),
             }
         }
         let changes: Vec<_> = gone.iter().map(|key| delete(key)).collect();
@@ -150,6 +149,16 @@ impl Merged {
         self.remove(&id);
         self.time.insert(id, time);
         self.order.insert((time, id));
+    }
+
+    /// The fact of this statement cannot be read. It is told once.
+    fn hurts(&mut self, id: Id) {
+        if self.hurt.insert(id) {
+            tracing::warn!(
+                statement = %hex::encode(id),
+                "ceg: the receipts merged into a held statement are damaged: it is served with those it came with"
+            );
+        }
     }
 
     fn remove(&mut self, id: &Id) {
@@ -453,10 +462,19 @@ impl<'a> Statements<'a> {
             }
         };
         let id = voice.held.statement;
-        if self.merged_time(&id).is_none() {
+        let Some(time) = self.merged_time(&id) else {
             return Ok(Some(bytes));
-        }
+        };
         let Some((_, mut all)) = value(self.store, &id)?.as_deref().and_then(decode) else {
+            let mut merged = self
+                .state
+                .merged
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            // a writer may have mended it since, or taken it away
+            if merged.time.get(&id) == Some(&time) {
+                merged.hurts(id);
+            }
             return Ok(Some(bytes));
         };
         // a copy that was put again after damage may have brought others
@@ -505,17 +523,23 @@ pub(super) enum Step {
     EraseVoice,
 }
 
-/// A statement's fact of merged receipts. `None`: there is none, or it is damaged, and that is told.
+/// A statement's fact of merged receipts. `None`: there is none, or it is damaged.
 fn value(store: &CegStore, id: &Id) -> Result<Option<Vec<u8>>, StoreError> {
     match store.fact(spaces::RECEIPTS, id) {
-        Err(StoreError::Damaged { .. }) => {
-            tracing::warn!(
-                statement = %hex::encode(id),
-                "ceg: the receipts merged into a held statement are damaged: it is served with those it came with"
-            );
-            Ok(None)
-        }
+        Err(StoreError::Damaged { .. }) => Ok(None),
         read => read,
+    }
+}
+
+impl CegBackend {
+    /// **For a host to show**, beside [`CegBackend::records_lost`]. So many held statements are served without the
+    /// receipts that were merged into them, because the fact that has these cannot be read. 0: all is well.
+    ///
+    /// The statements are whole, and so are all their voices. It is known at the open for the facts that were damaged
+    /// then, and for others from the first read that meets them. One that gets receipts again, or is erased, is not
+    /// counted any more.
+    pub fn receipts_damaged(&self) -> usize {
+        self.open.held.merged().hurt.len()
     }
 }
 
