@@ -69,7 +69,7 @@ struct Revoked {
 /// Where a space of the two has the last place in the order of serving it gave: its text. No other key is so short.
 const LAST_PLACE: &[u8] = &[0];
 
-fn hash(id: &str) -> [u8; 32] {
+pub(super) fn hash(id: &str) -> [u8; 32] {
     Sha256::digest(id).into()
 }
 
@@ -102,12 +102,12 @@ fn subject_of(digest: &str) -> Option<[u8; 32]> {
     (lower && hex::decode_to_slice(digest, &mut subject).is_ok()).then_some(subject)
 }
 
-fn text(t: DateTime<Utc>) -> String {
+pub(super) fn text(t: DateTime<Utc>) -> String {
     t.to_rfc3339()
 }
 
 /// As SQLite's backend reads its text (`parse_rfc3339`).
-fn instant(s: &str) -> DateTime<Utc> {
+pub(super) fn instant(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s).map_or_else(|_| crate::host::clock::now(), |t| t.to_utc())
 }
 
@@ -239,11 +239,18 @@ impl Places {
     }
 }
 
-/// What one call writes: keys by the hash of their id, revocations by their fact's key.
+/// The subject of the revocation with this id, if one is held. SQLite takes an id once in the whole table, whatever
+/// subject it comes with, so each revocation has a second fact, under the hash of its id alone.
+fn subject_of_id(store: &CegStore, id: &[u8; 32]) -> Result<Option<[u8; 32]>, StoreError> {
+    let fact = before(store.fact(spaces::REVOCATIONS, id))?;
+    Ok(fact.and_then(|f| f.try_into().ok()))
+}
+
+/// What one call writes: keys and revocations by the hash of their id.
 #[derive(Default)]
 struct Written {
     keys: BTreeMap<[u8; 32], Key>,
-    revocations: BTreeMap<Vec<u8>, Revoked>,
+    revocations: BTreeMap<[u8; 32], ([u8; 32], Revoked)>,
 }
 
 impl Written {
@@ -289,12 +296,13 @@ impl Written {
             )
             .into());
         };
-        let fact = [subject, hash(&rev.revocation_id)].concat();
-        let held = revocations_of(store, &subject)?;
-        let there = before(store.fact(spaces::REVOCATIONS, &fact))?.is_some();
-        if there || self.revocations.contains_key(&fact) {
+        let id = hash(&rev.revocation_id);
+        let elsewhere = subject_of_id(store, &id)?.is_some_and(|s| s != subject);
+        let there = before(store.fact(spaces::REVOCATIONS, &[subject, id].concat()))?.is_some();
+        if elsewhere || there || self.revocations.contains_key(&id) {
             return Ok(());
         }
+        let held = revocations_of(store, &subject)?;
         for signer in [&rev.revoking_key_id, &rev.scrub_key_id] {
             if self.key(store, signer)?.is_none() {
                 return Err(backend(
@@ -303,10 +311,10 @@ impl Written {
                 .into());
             }
         }
-        let here = self.revocations.keys().filter(|k| k.starts_with(&subject));
+        let here = self.revocations.values().filter(|(s, _)| *s == subject);
         now.place = (held.len() + here.count()) as u64;
         now.admitted_at = places.next();
-        self.revocations.insert(fact, now);
+        self.revocations.insert(id, (subject, now));
         Ok(())
     }
 }
@@ -372,8 +380,10 @@ impl CegBackend {
             for (key, value) in &written.keys {
                 facts.push((spaces::KEYS, key.to_vec(), encode(value)?));
             }
-            for (key, value) in &written.revocations {
-                facts.push((spaces::REVOCATIONS, key.clone(), encode(value)?));
+            for (id, (subject, value)) in &written.revocations {
+                let key = [*subject, *id].concat();
+                facts.push((spaces::REVOCATIONS, key, encode(value)?));
+                facts.push((spaces::REVOCATIONS, id.to_vec(), subject.to_vec()));
             }
             for (space, some, places) in [
                 (spaces::KEYS, !written.keys.is_empty(), keys_at),
@@ -448,9 +458,13 @@ impl CegBackend {
         &self,
         key_id: &str,
     ) -> Result<Option<crate::federation::KeyRecord>, crate::federation::Error> {
-        let key_id = key_id.to_owned();
+        let (key_id, absence) = (key_id.to_owned(), self.absence());
         self.store("lookup_public_key", move |store| {
-            Ok(key_of(store, &key_id)?.map(Key::record).transpose()?)
+            let key = key_of(store, &key_id)?;
+            if key.is_none() {
+                absence.is_sure::<Error>("lookup_public_key")?;
+            }
+            Ok(key.map(Key::record).transpose()?)
         })
         .await
     }
@@ -656,7 +670,10 @@ impl CegBackend {
         let Some(subject) = subject_of(revoked_key_sha256_ed25519_raw) else {
             return Ok(vec![]);
         };
+        let absence = self.absence();
         self.store("revocations_for_subject", move |store| {
+            // a list with revocations in it can lack one too
+            absence.is_sure::<Error>("revocations_for_subject")?;
             let mut all: Vec<Revoked> = vec![];
             for key in revocations_of(store, &subject)? {
                 all.extend(

@@ -180,14 +180,20 @@ async fn a_signer_has_to_be_held(d: &Dir) {
     assert_eq!(held[0].effective_at, at(5));
 }
 
-/// The one known difference (`KEYS.md`, section 2): for SQLite a revocation's id counts once in the whole table. A real
-/// one names its key, so it cannot come under two.
-#[cfg(not(feature = "ceg-under-test"))]
+/// A revocation's id counts once in the whole store, whatever key it comes with.
 async fn a_held_id_under_another_subject(d: &Dir) {
     write(d, vec![], vec![revocation(31, 97, 22, at(6))])
         .await
         .unwrap();
     assert!(revoked(d, 97).await.is_empty());
+    // also where both come in one call
+    let both = [32, 32].into_iter().zip([96, 95]);
+    let both = both.map(|(n, subject)| revocation(n, subject, 22, at(6)));
+    write(d, vec![], both.collect()).await.unwrap();
+    assert_eq!(
+        (revoked(d, 96).await, revoked(d, 95).await),
+        (vec![32], vec![])
+    );
 }
 
 async fn what_is_no_hash_is_refused(d: &Dir) {
@@ -340,16 +346,86 @@ async fn fold_records(d: &Dir) {
     assert_eq!(numbers(d, None, 0).await, [0u8; 0]);
 }
 
+async fn halts(d: &Dir) {
+    let halt = |accord: &'static str| async move {
+        let h = d.get_active_halt(accord).await.unwrap();
+        h.map(|h| {
+            assert_eq!(h.family_key_id, accord);
+            (h.active_halt_id, h.latch_json, h.set_at)
+        })
+    };
+    assert_eq!(halt("accord a").await, None);
+    d.clear_active_halt("accord a", "one").await.unwrap();
+    let before = Utc::now();
+    d.set_active_halt("accord a", "one", Some(r#"{"a": 1}"#))
+        .await
+        .unwrap();
+    let (id, latch, first) = halt("accord a").await.unwrap();
+    assert_eq!(
+        (id.as_str(), latch.as_deref()),
+        ("one", Some(r#"{"a": 1}"#))
+    );
+    assert!(before <= first && first <= Utc::now());
+    // the same halt keeps its time and takes the new latch, none too
+    let wait = || tokio::time::sleep(std::time::Duration::from_millis(2));
+    wait().await;
+    d.set_active_halt("accord a", "one", None).await.unwrap();
+    assert_eq!(halt("accord a").await, Some(("one".into(), None, first)));
+    let why = d
+        .set_active_halt("accord a", "one", Some("{"))
+        .await
+        .unwrap_err();
+    let failed = "set_active_halt: CHECK constraint failed";
+    assert!(why.to_string().contains(failed), "{why}");
+    assert_eq!(halt("accord a").await, Some(("one".into(), None, first)));
+    // another halt takes its place, and only that one can be cleared
+    d.set_active_halt("accord a", "two", None).await.unwrap();
+    let (id, _, second) = halt("accord a").await.unwrap();
+    assert!(id == "two" && second > first);
+    d.clear_active_halt("accord a", "one").await.unwrap();
+    d.clear_active_halt("accord b", "two").await.unwrap();
+    assert!(halt("accord a").await.is_some());
+    assert_eq!(halt("accord b").await, None);
+    d.clear_active_halt("accord a", "two").await.unwrap();
+    assert_eq!(halt("accord a").await, None);
+    d.set_active_halt("accord c", "three", Some("3"))
+        .await
+        .unwrap();
+}
+
+async fn attestations(engine: &Engine) {
+    let ask = |limit| {
+        engine.list_attestations(
+            ciris_persist::ceg::AttestationFilter::default(),
+            None,
+            limit,
+            ciris_persist::scope::CallerScope::Unauthenticated,
+        )
+    };
+    let page = ask(10_000).await.unwrap();
+    assert!(page.items.is_empty() && page.next_cursor.is_none());
+    for limit in [0, -1, 10_001] {
+        let why = ask(limit).await.unwrap_err().to_string();
+        assert!(
+            why.contains(&format!("limit must be in [1, 10000], got {limit}")),
+            "{why}"
+        );
+    }
+}
+
 /// Everything on one store. `ties` is the order of revocations with one instant.
 async fn all(engine: &Engine, ties: &[u8]) {
     let d = engine.federation_directory();
     let d: &Dir = d.as_ref();
     keys_go_in_and_come_back(d).await;
     a_signer_has_to_be_held(d).await;
+    a_held_id_under_another_subject(d).await;
     what_is_no_hash_is_refused(d).await;
     revocations_come_in_order(d, ties).await;
     a_year_of_five_digits_reads_as_now(d).await;
     fold_records(d).await;
+    halts(d).await;
+    attestations(engine).await;
     let none = d.list_settled_edition2_roster_proposals(&id(1)).await;
     assert!(none.unwrap().is_empty());
 }
@@ -361,7 +437,6 @@ const TIES: &[u8] = &[56, 55, 57];
 async fn the_answers_of_sqlite() {
     let engine = open("sqlite::memory:").await;
     all(&engine, TIES).await;
-    a_held_id_under_another_subject(engine.federation_directory().as_ref()).await;
 }
 
 #[cfg(feature = "ceg")]
@@ -375,6 +450,7 @@ async fn the_answers_of_the_ceg_store() {
 async fn answers(engine: &Engine) -> String {
     let d = engine.federation_directory();
     let mut said = format!("{:?}", d.fold_held_page(None, 1000).await.unwrap());
+    said += &format!("{:?}", d.get_active_halt("accord c").await.unwrap());
     for n in 0..=99 {
         // the key of the far year reads as the present time
         if n != 60 {
@@ -398,7 +474,9 @@ async fn the_same_after_a_close_and_an_open() {
         all(&engine, TIES).await;
         answers(&engine).await
     };
-    assert!(before.contains("count_short") && before.contains("reason 54"));
+    assert!(
+        before.contains("count_short") && before.contains("three") && before.contains("reason 54")
+    );
     let engine = open(&address).await;
     assert_eq!(answers(&engine).await, before);
     // the order of revocations with one instant goes on behind those that were there
@@ -567,4 +645,77 @@ async fn each_place_in_the_order_of_serving_is_later_than_all_before() {
     let (admitted, changed) = of_key(1).await;
     assert_eq!(admitted, one);
     assert!(changed.unwrap() > two);
+}
+
+/// Facts were lost, and nobody knows which. No answer may rest on "there is none", and what is there is still given.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn where_records_were_lost_nothing_is_said_to_be_absent() {
+    let folder = tempfile::tempdir().unwrap();
+    let address = format!("ceg://{}/store", folder.path().display());
+    {
+        let engine = open(&address).await;
+        let d = engine.federation_directory();
+        let ended = revocation(2, 1, 1, at(5));
+        write(d.as_ref(), vec![key(1, 1)], vec![ended])
+            .await
+            .unwrap();
+        d.put_fold_record(&fold(1, Some(("count_short", "x"))))
+            .await
+            .unwrap();
+        d.set_active_halt("accord a", "one", None).await.unwrap();
+        // not lost: all of these say "none"
+        let none = RowId([2; 32]);
+        assert_eq!(d.fold_held(&none).await.unwrap(), None);
+        assert_eq!(d.fold_state(&none).await.unwrap(), None);
+        assert_eq!(numbers(d.as_ref(), None, 9).await, [1]);
+        assert!(d.lookup_public_key(&id(2)).await.unwrap().is_none());
+        assert!(revoked(d.as_ref(), 2).await.is_empty());
+        assert_eq!(d.get_active_halt("accord b").await.unwrap(), None);
+        let ciris_persist::BackendDispatch::Ceg(backend) = engine.backend() else {
+            panic!("another backend")
+        };
+        backend
+            .for_tests()
+            .put_fact("RECORDS_LOST", &[0], b"a test")
+            .await
+            .unwrap();
+    }
+    // Opened without an engine, which would ask for its own things first.
+    let backend = ciris_persist::store::ceg::CegBackend::open(folder.path().join("store"))
+        .await
+        .unwrap();
+    let d: &Dir = &backend;
+    let none = RowId([2; 32]);
+    let digest_1 = digest(1);
+    for (function, said) in [
+        ("fold_held", d.fold_held(&none).await.map(|_| ())),
+        ("fold_state", d.fold_state(&none).await.map(|_| ())),
+        (
+            "fold_held_page",
+            d.fold_held_page(None, 9).await.map(|_| ()),
+        ),
+        (
+            "lookup_public_key",
+            d.lookup_public_key(&id(2)).await.map(|_| ()),
+        ),
+        (
+            "revocations_for_subject",
+            d.revocations_for_subject(&digest_1).await.map(|_| ()),
+        ),
+        (
+            "get_active_halt",
+            d.get_active_halt("accord b").await.map(|_| ()),
+        ),
+    ] {
+        let why = refused(said);
+        assert!(why.contains(&format!("{function}: records lost")), "{why}");
+    }
+    assert!(d.fold_held(&RowId([1; 32])).await.unwrap().is_some());
+    assert!(d.fold_state(&RowId([1; 32])).await.unwrap().is_some());
+    assert!(d.lookup_public_key(&id(1)).await.unwrap().is_some());
+    assert!(d.get_active_halt("accord a").await.unwrap().is_some());
+    // and it can be written to
+    d.put_fold_record(&fold(2, None)).await.unwrap();
+    assert_eq!(d.fold_held(&none).await.unwrap(), None);
 }

@@ -67,16 +67,6 @@ fn state_of(store: &CegStore, row: &RowId) -> Result<Option<FoldState>, StoreErr
     Ok(fold_of(store, row)?.map(|f| f.state(*row)))
 }
 
-/// The change that deletes a row's fold record, for whoever drops the row. It does no harm if there is none.
-#[allow(dead_code)] // the part "erase" calls it
-pub(super) fn forget(row: &RowId) -> Change<'_> {
-    Change {
-        space: spaces::FOLD,
-        key: &row.0,
-        value: None,
-    }
-}
-
 /// The value that a write is about to replace. One that is damaged is as good as none: the write is what mends it.
 pub(super) fn before<T>(found: Result<Option<T>, StoreError>) -> Result<Option<T>, StoreError> {
     match found {
@@ -147,9 +137,13 @@ impl CegBackend {
         row_id: &crate::federation::edition2::names::RowId,
     ) -> Result<Option<crate::federation::edition2::fold::HeldReason>, crate::federation::Error>
     {
-        let row = *row_id;
+        let (row, absence) = (*row_id, self.absence());
         self.store("fold_held", move |store| {
-            Ok(state_of(store, &row)?.and_then(|f| f.held))
+            let state = state_of(store, &row)?;
+            if state.is_none() {
+                absence.is_sure::<crate::federation::Error>("fold_held")?;
+            }
+            Ok(state.and_then(|f| f.held))
         })
         .await
     }
@@ -159,8 +153,10 @@ impl CegBackend {
         after: Option<&crate::federation::edition2::names::RowId>,
         limit: u32,
     ) -> Result<Vec<crate::federation::edition2::fold::HeldReason>, crate::federation::Error> {
-        let after = after.copied();
+        let (after, absence) = (after.copied(), self.absence());
         self.store("fold_held_page", move |store| {
+            // a page with rows in it can lack one too
+            absence.is_sure::<crate::federation::Error>("fold_held_page")?;
             let limit = limit.min(MAX_HELD_PAGE) as usize;
             let mut from = after.map_or_else(Vec::new, |a| just_after(&a.0));
             let mut page = vec![];
@@ -196,9 +192,15 @@ impl CegBackend {
         row_id: &crate::federation::edition2::names::RowId,
     ) -> Result<Option<crate::federation::edition2::fold::FoldState>, crate::federation::Error>
     {
-        let row = *row_id;
-        self.store("fold_state", move |store| Ok(state_of(store, &row)?))
-            .await
+        let (row, absence) = (*row_id, self.absence());
+        self.store("fold_state", move |store| {
+            let state = state_of(store, &row)?;
+            if state.is_none() {
+                absence.is_sure::<crate::federation::Error>("fold_state")?;
+            }
+            Ok(state)
+        })
+        .await
     }
 
     pub(crate) async fn put_fold_reason(
