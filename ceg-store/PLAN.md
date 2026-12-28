@@ -2226,7 +2226,15 @@ SQLite too), 259 s.
   answers "not yet" on the new store.
 - No test was refused for a second open of one store. None of the graph, traces or audit functions is
   reached by this suite.
-- Edge runs the same commit on SQLite now, to tell what `v63.8.0` itself changes from the new store.
+- **The same commit on SQLite, same checkout and machine: 234 passed, 0 failed, 11 ignored.** So
+  `v63.8.0` itself changes nothing that this suite sees, and the six are the new store's.
+- **A gate reading costs the same on both stores** (Edge's timed test of a file in parts, two runs on
+  each, debug builds): `may_receive_blob` about 1.4 to 1.5 s for each call on SQLite and on the new
+  store, `owed_blobs` 1.2 s, `may_offer_blob` 1.4 to 1.6 s, `may_serve_blob` 0.45 s; all store time 1,358
+  and 1,450 s on SQLite, 1,451 and 1,438 s on the new store. **So where the time of a reading goes is
+  above the backend: the new store by itself will not make Edge's eight slow file tests pass.** That is
+  step 3's work (rooms kept ready) and, in part, the Kernel's. Edge tries next whether its debug builds
+  leave the rule crate and Persist unoptimised.
 
 **358 functions of the new backend still answer "not yet".** The rule so far was "written when a test
 reaches it"; Edge's run shows what that misses. Part S sorts the 358: no caller at all; called only by
