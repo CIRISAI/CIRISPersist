@@ -4,6 +4,7 @@
 mod store_common;
 use ceg_store::{
     check::{Anew, Answer, How},
+    files::{Durability, File, Files},
     index::{Index, Line, RedbIndex, Table, Walk},
     log::{Change, Log},
     sim::{Disk, Rng, SimFiles},
@@ -12,10 +13,11 @@ use ceg_store::{
     Result,
 };
 use std::{
+    collections::BTreeSet,
     mem::ManuallyDrop,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
 };
 use store_common::{env, id, random_statement, settings, ByBytes, Run, KINDS};
@@ -69,15 +71,20 @@ fn worked(seed: u64) -> SimFiles {
 
 /// Bring the index of a disk up to date with its rule, and compare it. `None`: it is not of this log, or there is none.
 fn check(disk: &Disk, rule: Option<&dyn Rule>) -> Option<(Anew, Answer)> {
+    check_of(disk, &Rules, rule)
+}
+
+/// The same for an index that was made under `by`.
+fn check_of(disk: &Disk, by: &dyn Rule, rule: Option<&dyn Rule>) -> Option<(Anew, Answer)> {
     let files = SimFiles::from_disk(disk.clone(), false);
     // never dropped: on a file that is wrong its engine may panic there, in the middle of another panic
     let mut index = ManuallyDrop::new(RedbIndex::open(files.clone()).unwrap());
     let (a, b, version) = index.covers();
     let (log, opening) = Log::open(Arc::new(files), settings().log, (a, b)).ok()?;
-    if !opening.index_fits || version != Rules.version() {
+    if !opening.index_fits || version != by.version() {
         return None;
     }
-    log.walk((a, b), &Rules, &mut |c| index.add(&c)).unwrap();
+    log.walk((a, b), by, &mut |c| index.add(&c)).unwrap();
     let (anew, mut answer) = (Anew::of(&log, rule), Answer::default());
     anew.compare(&*index, &mut answer);
     Some((anew, answer))
@@ -195,6 +202,23 @@ fn all(index: &dyn Index) -> Result<Vec<String>> {
     Ok(all)
 }
 
+/// From here on a panic of the index's engine is not printed; any other is.
+fn quiet() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let others = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !info.location().is_some_and(|l| l.file().contains("redb")) {
+                others(info);
+            }
+        }));
+    });
+}
+
+fn caught<T>(f: &dyn Fn() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(None)
+}
+
 /// One bit of the index is wrong, under a right checksum. If the index then has something else than before, the
 /// comparison with the rule finds it. Without the rule some of that is passed over.
 #[test]
@@ -205,15 +229,8 @@ fn a_wrong_bit_in_the_index() {
     let blocks = (whole.0["index"].len() / BLOCK - 3).min(1024);
     let n = env("CHECK_BITS", 6000) as usize;
     let [other, with, without, stopped] = [(); 4].map(|()| AtomicUsize::new(0));
-    // the engine may panic on such a file, and need not say so
-    let hook = Arc::new(std::panic::take_hook());
-    let others = hook.clone();
-    std::panic::set_hook(Box::new(move |info| {
-        if !info.location().is_some_and(|l| l.file().contains("redb")) {
-            others(info);
-        }
-    }));
-    let missed = std::sync::Mutex::new(vec![]);
+    quiet();
+    let missed = Mutex::new(vec![]);
     each(n, |i| {
         let mut rng = Rng(i as u64 + 5);
         let mut disk = whole.clone();
@@ -243,7 +260,6 @@ fn a_wrong_bit_in_the_index() {
         with.fetch_add(usize::from(differs && a), Ordering::Relaxed);
         without.fetch_add(usize::from(differs && b), Ordering::Relaxed);
     });
-    std::panic::set_hook(Box::new(move |info| hook(info)));
     println!(
         "{n} wrong bits in {blocks} blocks: {other:?} change what the index has, {with:?} found with the rule, \
               {without:?} without; {stopped:?} do not open, or stop the engine"
@@ -251,4 +267,136 @@ fn a_wrong_bit_in_the_index() {
     let missed = missed.into_inner().unwrap();
     assert!(missed.is_empty(), "not found with the rule: {missed:?}");
     assert!(without.into_inner() < with.into_inner() && other.into_inner() > n / 50);
+}
+
+/// Files that write down which blocks of the index were read.
+#[derive(Clone)]
+struct Watched(SimFiles, Arc<Mutex<BTreeSet<u64>>>);
+struct WatchedFile(<SimFiles as Files>::File, Option<Arc<Mutex<BTreeSet<u64>>>>);
+
+impl Files for Watched {
+    type File = WatchedFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<WatchedFile>> {
+        let read = (name == "index").then(|| self.1.clone());
+        Ok(self.0.open(name, create)?.map(|f| WatchedFile(f, read)))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.0.delete(name)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.0.free_space()
+    }
+    fn durability(&self) -> Durability {
+        self.0.durability()
+    }
+}
+impl File for WatchedFile {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        if let Some(read) = &self.1 {
+            read.lock().unwrap().extend(at / 4096..(at + buf.len() as u64).div_ceil(4096));
+        }
+        self.0.read_at(buf, at)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        self.0.write_at(buf, at)
+    }
+    fn sync(&self) -> Result<()> {
+        self.0.sync()
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        self.0.truncate(len)
+    }
+    fn size(&self) -> Result<u64> {
+        self.0.size()
+    }
+}
+
+/// The same alterations as `tool_sim::an_index_with_wrong_blocks_stops_nothing` makes: 1 to 4 bytes of a block. How many
+/// are seen with the rule, and where those lie that are not. `CHECK_BLOCKS=1500`
+#[test]
+fn where_unseen_alterations_lie() {
+    // the very index of that test, and one with the table of rows in order of their id filled
+    let files = SimFiles::new();
+    let mut run = Run::new(&files, 13, settings(), None).unwrap();
+    (0..2 * KINDS.len()).for_each(|_| run.step().unwrap());
+    drop(run);
+    alter(&files.disk(), &ByBytes(1));
+    alter(&worked(13).disk(), &Rules);
+}
+
+fn alter(whole: &Disk, by: &dyn Rule) {
+    const BLOCK: usize = 4096;
+    // which blocks are read when it is opened and all of it is compared
+    let read = Arc::<Mutex<BTreeSet<u64>>>::default();
+    {
+        let files = SimFiles::from_disk(whole.clone(), false);
+        let index = ManuallyDrop::new(RedbIndex::open(Watched(files.clone(), read.clone())).unwrap());
+        let (a, b, _) = index.covers();
+        let log = Log::open(Arc::new(files), settings().log, (a, b)).unwrap().0;
+        let mut answer = Answer::default();
+        Anew::of(&log, Some(by)).compare(&*index, &mut answer);
+        assert!(answer.differences.is_empty() && answer.broke_off.is_none());
+    }
+    let read = read.lock().unwrap().clone();
+    // with what the comparison leaves out: the bytes of proofs, and what erased statements have more than the log keeps
+    let everything = |disk: &Disk| -> Option<Vec<String>> {
+        let index = ManuallyDrop::new(RedbIndex::open(SimFiles::from_disk(disk.clone(), false)).ok()?);
+        let mut all = vec![];
+        for table in Table::ALL {
+            index
+                .lines(table, &mut |line| {
+                    all.push(format!("{line:?}"));
+                    Walk::On
+                })
+                .ok()?;
+        }
+        Some(all)
+    };
+    let original = everything(whole).unwrap();
+    let blocks = (whole.0["index"].len() / BLOCK - 3).min(1024);
+    let n = env("CHECK_BLOCKS", 600) as usize;
+    let [with, without, free, left_out, unused] = [(); 5].map(|()| AtomicUsize::new(0));
+    quiet();
+    each(n, |i| {
+        let mut rng = Rng(i as u64 + 77);
+        let mut disk = whole.clone();
+        let index = Arc::make_mut(disk.0.get_mut("index").unwrap());
+        let block = i % blocks;
+        let start = (3 + block) * BLOCK;
+        for _ in 0..1 + rng.below(4) {
+            let within = if rng.below(2) == 0 { 64 } else { BLOCK as u64 };
+            index[start + rng.below(within) as usize] = rng.next() as u8;
+        }
+        let crc = sum(block as u64 + 1, &index[start..start + BLOCK]);
+        index[2 * BLOCK + block * 4..][..4].copy_from_slice(&crc.to_le_bytes());
+        // an index that does not open, or stops its engine, is seen too
+        let seen = |rule: Option<&dyn Rule>| {
+            let found =
+                caught(&|| check_of(&disk, by, rule).map(|(_, a)| !a.differences.is_empty() || a.broke_off.is_some()));
+            found.unwrap_or(true)
+        };
+        without.fetch_add(usize::from(seen(None)), Ordering::Relaxed);
+        let at = (3 + block) as u64;
+        let count = if seen(Some(by)) {
+            &with
+        } else if read.contains(&at) {
+            // the block was read, and what the index has is the same, or it is something nobody compares
+            let same = caught(&|| everything(&disk)).is_some_and(|all| all == original);
+            if same {
+                &unused
+            } else {
+                &left_out
+            }
+        } else {
+            &free
+        };
+        count.fetch_add(1, Ordering::Relaxed);
+    });
+    println!(
+        "{n} altered blocks of {blocks}, {} of them read: {with:?} seen with the rule, {without:?} without. Of the \
+         others {free:?} lie in blocks nobody read, {unused:?} change nothing an entry has, {left_out:?} change what \
+         is not compared",
+        read.len()
+    );
+    assert!(with.into_inner() >= without.into_inner());
 }

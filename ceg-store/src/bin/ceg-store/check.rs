@@ -421,7 +421,9 @@ fn index(view: &View, anew: &Anew, faults: &mut Faults, out: &mut dyn Write) -> 
         Ok(())
     });
     writeln!(out, "index: made under version {version} of the rule, compared with the log. This tool has no rule")?;
-    let names = |is: fn(&How) -> bool| answer.parts.iter().filter(move |p| is(&p.1)).map(|p| p.0).collect::<Vec<_>>();
+    let names = |is: fn(&How) -> bool| {
+        answer.parts.iter().filter(move |p| is(&p.1)).map(|p| p.0.to_string()).collect::<Vec<_>>()
+    };
     writeln!(out, "  in full: {}", names(|h| matches!(h, How::Full)).join("; "))?;
     for (name, how) in &answer.parts {
         match how {
@@ -434,7 +436,7 @@ fn index(view: &View, anew: &Anew, faults: &mut Faults, out: &mut dyn Write) -> 
         let n = answer.left_out;
         writeln!(out, "  {n} statements are damaged in the log: of what they say the index was not checked")?;
     }
-    answer.differences.iter().take(TOLD).for_each(|d| faults.add("index", None, d));
+    answer.differences.iter().take(TOLD).for_each(|d| faults.add("index", None, d.to_string()));
     if answer.differences.len() > TOLD {
         faults.add("index", None, format!("and {} more differences", answer.differences.len() - TOLD));
     }

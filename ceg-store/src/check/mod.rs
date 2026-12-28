@@ -26,7 +26,10 @@ use crate::{
     types::{At, Entry, Held, Id, Number, Reading, Rule},
     Error, Result,
 };
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    fmt,
+};
 
 /// What the log says, read from its beginning.
 pub struct Anew {
@@ -53,14 +56,112 @@ pub enum How {
     No(&'static str),
 }
 
+/// A part of an index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// The rows themselves: number, place, ids, first held, erased.
+    Numbers,
+    /// One table.
+    Table(Table),
+    /// Each list and each entry, asked for as a caller does: the answers against the tables.
+    Asked,
+}
+
+/// Something that is not as it should be, and where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Difference {
+    /// In which part. For [`Part::Asked`] the entry says of which table.
+    pub part: Part,
+    /// Whose number, if it is of one.
+    pub number: Option<Number>,
+    /// The entry, if it is of one. Of a proof its bytes are not there, and of a fact the key is: it may be secret.
+    pub entry: Option<Line>,
+    /// What is wrong.
+    pub wrong: Wrong,
+}
+
+/// What can be wrong in an index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wrong {
+    /// It covers another part of the log than all of it.
+    End,
+    /// The log says it, and the index does not have it.
+    Missing,
+    /// The index has it, and the log does not say so.
+    TooMany,
+    /// A number with something else than in the log.
+    Other(Vec<&'static str>),
+    /// An entry with a number that is not there.
+    NoSuchNumber,
+    /// An entry with a number that is of another row or statement.
+    OfAnother,
+    /// A proof of a statement that is erased.
+    Erased,
+    /// Somebody waits for a row that is held.
+    Held,
+    /// The entries of a table are not in order, or one is there twice.
+    Order,
+    /// Asked for this entry, or for the list that begins with it, the index gives something else than its table has.
+    Asked,
+    /// The newest is not the one with the highest number.
+    Newest,
+    /// The list of all rows is not that of the rows held.
+    AllRows,
+    /// The list of all statements is not that of those that are not erased.
+    AllStatements,
+    /// The list of proofs under these rules is not that of the proofs.
+    ProofsUnder(u64),
+}
+
+impl fmt::Display for Part {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Part::Numbers => "numbers with their place, ids, time and erasure",
+            Part::Table(table) => name(*table),
+            Part::Asked => "each list as a caller asks for it",
+        })
+    }
+}
+
+impl fmt::Display for Difference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Part::Table(table) = self.part {
+            write!(f, "{}: ", name(table))?;
+        }
+        match (&self.entry, self.number) {
+            (Some(line), _) => write!(f, "{}, ", words(line))?,
+            (None, Some(n)) => write!(f, "number {n} ")?,
+            (None, None) => {}
+        }
+        f.write_str(match &self.wrong {
+            Wrong::End => "it does not end where the log does",
+            Wrong::Missing => "is missing",
+            Wrong::TooMany if self.entry.is_none() => "is not in the log: it was lost there, or the index is wrong",
+            Wrong::TooMany => "and the log does not say so",
+            Wrong::Other(what) => return write!(f, "has another {} than in the log", what.join(", ")),
+            Wrong::NoSuchNumber => "and there is no such number",
+            Wrong::OfAnother => "and that number is another's",
+            Wrong::Erased => "and it is erased",
+            Wrong::Held => "and that row is held",
+            Wrong::Order => "they are not in order, or one is there twice",
+            Wrong::Asked => "and asked for that, or for the list it begins, it gives something else",
+            Wrong::Newest => "is said to be the newest, or none is, and that is another one",
+            Wrong::AllRows => "the list of all rows is not that of the rows held",
+            Wrong::AllStatements => "the list of all statements that are not erased is another one",
+            Wrong::ProofsUnder(rules) => return write!(f, "the list of proofs under rules {rules} is another one"),
+        })
+    }
+}
+
 /// What a comparison found, as far as it came.
 #[derive(Debug, Default)]
 pub struct Answer {
     /// Each part of the index that was looked at to its end, and how it was compared. A part that is not here was not
     /// compared.
-    pub parts: Vec<(&'static str, How)>,
-    /// What is not as it should be, in words. Ids and numbers are in them, and no text, no key of a fact and no proof.
-    pub differences: Vec<String>,
+    pub parts: Vec<(Part, How)>,
+    /// What is not as it should be. In words (`to_string`) it has ids, keys of statements and numbers in it, and no
+    /// text, no key of a fact and no proof.
+    pub differences: Vec<Difference>,
     /// So many statements are damaged in the log and known to the index: see "What damage in the log changes".
     pub left_out: usize,
     /// Whether there was a rule, and the one the index was made under. If not, names, keys, rooms, rows in order and who
@@ -235,18 +336,19 @@ impl<'a> Comparison<'a> {
         Ok(Comparison { anew, index, answer, has, should, lost, hurt, by_rule })
     }
 
-    fn differs(&mut self, what: String) {
-        self.answer.differences.push(what);
+    fn differs(&mut self, part: Part, entry: Option<&Line>, wrong: Wrong) {
+        let number = entry.and_then(number);
+        self.answer.differences.push(Difference { part, number, entry: entry.cloned(), wrong });
     }
 
-    fn part(&mut self, name: &'static str, how: How) {
-        self.answer.parts.push((name, how));
+    fn part(&mut self, part: Part, how: How) {
+        self.answer.parts.push((part, how));
     }
 
     fn all(&mut self) -> Result<()> {
         let (index, anew) = (self.index.covers(), self.anew.index.covers());
         if (index.0, index.1) != (anew.0, anew.1) {
-            self.differs("it does not end where the log does".into());
+            self.differs(Part::Numbers, None, Wrong::End);
         }
         self.numbers();
         let mut tables = vec![];
@@ -260,17 +362,17 @@ impl<'a> Comparison<'a> {
         let whole = self.answer.differences.len() == before;
         for (t, lines) in &tables {
             let how = self.table(*t, lines)?;
-            self.part(name(*t), how);
+            self.part(Part::Table(*t), how);
         }
         if !whole {
-            self.part("each list as a caller asks for it", How::No("its tables point to what is not there"));
+            self.part(Part::Asked, How::No("its tables point to what is not there"));
             return Ok(());
         }
         self.ends(&tables)?;
-        for (t, lines) in &tables {
-            self.asked(*t, lines)?;
+        for (_, lines) in &tables {
+            self.asked(lines)?;
         }
-        self.part("each list as a caller asks for it", How::Partly("it gives what its table has"));
+        self.part(Part::Asked, How::Partly("it gives what its table has"));
         Ok(())
     }
 
@@ -289,29 +391,29 @@ impl<'a> Comparison<'a> {
                         (h.erased != s.erased, "word on whether it is erased"),
                     ];
                     let parts: Vec<_> = parts.iter().filter(|p| p.0).map(|p| p.1).collect();
-                    found.push(format!("number {n} has another {} than in the log", parts.join(", ")));
+                    found.push((*n, Wrong::Other(parts)));
                 }
                 None if self.lost.contains(n) => {}
-                None => found.push(format!("number {n} is not in the log: it was lost there, or the index is wrong")),
+                None => found.push((*n, Wrong::TooMany)),
             }
         }
-        found
-            .extend(self.should.keys().filter(|n| !self.has.contains_key(n)).map(|n| format!("number {n} is missing")));
-        self.answer.differences.extend(found);
-        self.part("numbers with their place, ids, time and erasure", How::Full);
+        found.extend(self.should.keys().filter(|n| !self.has.contains_key(n)).map(|n| (*n, Wrong::Missing)));
+        let of = |(n, wrong)| Difference { part: Part::Numbers, number: Some(n), entry: None, wrong };
+        self.answer.differences.extend(found.into_iter().map(of));
+        self.part(Part::Numbers, How::Full);
     }
 
     /// What must be so in a table whatever the log says: it is in order, and each number is held and is of that row or
     /// statement.
     fn shape(&mut self, table: Table, lines: &[Line]) {
         if !lines.is_sorted_by(|a, b| a < b) {
-            self.differs(format!("{} are not in order, or one is there twice", name(table)));
+            self.differs(Part::Table(table), None, Wrong::Order);
         }
         for line in lines {
             let Some(n) = number(line) else { continue };
             let right = match (self.has.get(&n), line) {
                 (None, _) => {
-                    self.differs(format!("{}, and there is no such number", words(line)));
+                    self.differs(Part::Table(table), Some(line), Wrong::NoSuchNumber);
                     continue;
                 }
                 (Some(h), Line::Voice(row, _)) => h.row == *row,
@@ -321,8 +423,8 @@ impl<'a> Comparison<'a> {
                 _ => true,
             };
             if !right {
-                let what = if table == Table::Proofs { "it is erased" } else { "that number is another's" };
-                self.differs(format!("{}, and {what}", words(line)));
+                let wrong = if table == Table::Proofs { Wrong::Erased } else { Wrong::OfAnother };
+                self.differs(Part::Table(table), Some(line), wrong);
             }
         }
     }
@@ -351,8 +453,8 @@ impl<'a> Comparison<'a> {
         let (has, should): (BTreeSet<&Line>, BTreeSet<&Line>) = (lines.iter().collect(), should.iter().collect());
         let more: Vec<&Line> = has.difference(&should).copied().filter(|l| !self.may_be_more(l)).collect();
         let less: Vec<&Line> = should.difference(&has).copied().filter(|l| !self.may_be_missing(l, lines)).collect();
-        for (these, what) in [(more, "and the log does not say so"), (less, "is missing")] {
-            these.iter().for_each(|l| self.differs(format!("{}: {}, {what}", name(table), words(l))));
+        for (these, wrong) in [(more, Wrong::TooMany), (less, Wrong::Missing)] {
+            these.iter().for_each(|l| self.differs(Part::Table(table), Some(l), wrong.clone()));
         }
         Ok(how)
     }
@@ -396,16 +498,16 @@ impl<'a> Comparison<'a> {
                 Table::Rooms => reading.room.iter().map(|(room, family)| Line::Room(*room, *family, *n)).collect(),
                 _ => vec![],
             };
-            missing.extend(lines.iter().filter(|l| !has.contains(l)).map(words));
+            missing.extend(lines.into_iter().filter(|l| !has.contains(l)));
         }
-        missing.iter().for_each(|l| self.differs(format!("{}: {l}, is missing", name(table))));
+        missing.iter().for_each(|l| self.differs(Part::Table(table), Some(l), Wrong::Missing));
     }
 
     fn waits_for_nothing_held(&mut self, lines: &[Line]) {
         let held: HashSet<Id> = self.has.values().map(|h| h.row).collect();
         for line in lines {
             if matches!(line, Line::Waiting(row, _) if held.contains(row)) {
-                self.differs(format!("{}, and that row is held", words(line)));
+                self.differs(Part::Table(Table::Waiting), Some(line), Wrong::Held);
             }
         }
     }
@@ -414,16 +516,16 @@ impl<'a> Comparison<'a> {
     fn ends(&mut self, tables: &[(Table, Vec<Line>)]) -> Result<()> {
         let newest = self.index.newest()?;
         if newest.as_ref() != self.has.values().last() {
-            let number = newest.map_or("none".into(), |h| format!("number {}", h.number));
-            self.differs(format!("it says that the newest is {number}, and that is another one"));
+            let number = newest.map(|h| h.number);
+            self.answer.differences.push(Difference { part: Part::Asked, number, entry: None, wrong: Wrong::Newest });
         }
         let rows: BTreeSet<Id> = self.has.values().map(|h| h.row).collect();
         if !ids(|f| self.index.rows_from(&[0; 32], f))?.iter().eq(&rows) {
-            self.differs("the list of all rows is not that of the voices".into());
+            self.differs(Part::Asked, None, Wrong::AllRows);
         }
         let live: BTreeSet<Id> = self.has.values().filter(|h| !h.erased).map(|h| h.statement).collect();
         if !ids(|f| self.index.statements_from(&[0; 32], f))?.iter().eq(&live) {
-            self.differs("the list of all statements that are not erased is not that of the numbers".into());
+            self.differs(Part::Asked, None, Wrong::AllStatements);
         }
         let mut proofs: BTreeMap<u64, Vec<Number>> = BTreeMap::new();
         for line in tables.iter().flat_map(|t| &t.1) {
@@ -433,14 +535,14 @@ impl<'a> Comparison<'a> {
         }
         for (rules, should) in proofs {
             if numbers(|f| self.index.proofs_under(rules, 0, f))? != should {
-                self.differs(format!("the list of proofs under rules {rules} is not that of the proofs"));
+                self.differs(Part::Asked, None, Wrong::ProofsUnder(rules));
             }
         }
         Ok(())
     }
 
     /// Ask for each list of a table by itself.
-    fn asked(&mut self, table: Table, lines: &[Line]) -> Result<()> {
+    fn asked(&mut self, lines: &[Line]) -> Result<()> {
         // lines that are one list
         let list = |a: &Line, b: &Line| match (a, b) {
             (Line::Voice(a, _), Line::Voice(b, _)) => a == b,
@@ -491,11 +593,7 @@ impl<'a> Comparison<'a> {
                 }
             };
             if !right {
-                self.differs(format!(
-                    "{}: asked for the list with {}, it gives another one",
-                    name(table),
-                    words(&lines[0])
-                ));
+                self.differs(Part::Asked, Some(&lines[0]), Wrong::Asked);
             }
         }
         Ok(())

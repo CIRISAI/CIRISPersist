@@ -181,6 +181,10 @@ fn model(damage: Vec<Damage>, rule: Option<u64>) -> (MemoryIndex, Anew) {
     (index, Anew { index: anew, damage, broke_off: None, read, rule })
 }
 
+fn words_of(answer: &Answer) -> Vec<String> {
+    answer.differences.iter().map(Difference::to_string).collect()
+}
+
 fn compare(lie: Lie, rule: Option<u64>) -> Answer {
     let (index, anew) = model(vec![], rule);
     let mut answer = Answer::default();
@@ -195,13 +199,13 @@ const RULE: Option<u64> = Some(0);
 fn an_index_that_is_right() {
     for (rule, full) in [(RULE, 8), (None, 4), (Some(1), 4)] {
         let answer = compare(Lie::None, rule);
-        assert_eq!(answer.differences, Vec::<String>::new());
+        assert_eq!(answer.differences, Vec::<Difference>::new());
         assert!(answer.broke_off.is_none() && answer.left_out == 0);
         assert_eq!(answer.by_rule, rule == RULE);
         assert_eq!(answer.parts.iter().filter(|p| p.1 == How::Full).count(), full, "{:?}", answer.parts);
         // every table, the numbers and the lists by themselves
         assert_eq!(answer.parts.len(), Table::ALL.len() + 2);
-        let how = |t| answer.parts.iter().find(|p| p.0 == name(t)).unwrap().1;
+        let how = |t| answer.parts.iter().find(|p| p.0 == Part::Table(t)).unwrap().1;
         assert!(matches!(how(Table::Proofs), How::No(_)));
         assert!(matches!(how(Table::ByRow), How::Partly(_)));
         assert_eq!(how(Table::Names) == How::Full, rule == RULE);
@@ -228,23 +232,29 @@ fn each_lie_is_told_with_the_rule() {
         for lie in [Lie::Has(t, more(t)), Lie::TurnedRound(t), Lie::Gives(t)].into_iter().chain(lacks) {
             let answer = compare(lie.clone(), RULE);
             assert!(answer.broke_off.is_none());
-            assert!(
-                answer.differences.iter().any(|d| d.contains(name(t)) || d.contains("proof")),
-                "{lie:?}: {answer:?}"
-            );
+            // the part, the entry and the kind, as others' tests will ask for them
+            let wrong = |d: &Difference| match &lie {
+                Lie::Lacks(_) => d.wrong == Wrong::Missing && d.entry.is_some(),
+                Lie::Has(_, l) if t == Table::Proofs => d.wrong == Wrong::Erased && d.entry.as_ref() == Some(l),
+                Lie::Has(_, l) => d.wrong == Wrong::TooMany && d.entry.as_ref() == Some(l) && d.number == number(l),
+                Lie::TurnedRound(_) => d.wrong == Wrong::Order,
+                _ => d.wrong == Wrong::Asked && d.entry.is_some(),
+            };
+            let part = if lie == Lie::Gives(t) { Part::Asked } else { Part::Table(t) };
+            assert!(answer.differences.iter().any(|d| d.part == part && wrong(d)), "{lie:?}: {answer:?}");
         }
     }
     for (lie, told) in [
         (Lie::AllRows, "the list of all rows"),
         (Lie::AllStatements, "the list of all statements that are not erased"),
-        (Lie::NoNewest, "it says that the newest is none"),
+        (Lie::NoNewest, "is said to be the newest, or none is"),
         (Lie::ProofsUnder, "the list of proofs under rules 7"),
         (Lie::OtherTime, "number 2 has another word on when it was first held"),
         (Lie::NumberGone, "number 4 is missing"),
         (Lie::NumberGone, "number 4 under key 05050505050505050505050505050505, and there is no such number"),
     ] {
         let answer = compare(lie.clone(), RULE);
-        assert!(answer.differences.iter().any(|d| d.contains(told)), "{lie:?}: {:?}", answer.differences);
+        assert!(words_of(&answer).iter().any(|d| d.contains(told)), "{lie:?}: {:?}", answer.differences);
     }
 }
 
@@ -316,7 +326,7 @@ fn without_the_rule() {
     empty.add(&Commit { entries: entries.to_vec(), erased: vec![[11; 32]], facts, ..Default::default() }).unwrap();
     anew.compare(&empty, &mut answer);
     for t in [Table::Names, Table::Keys, Table::Rooms] {
-        assert!(answer.differences.iter().any(|d| d.starts_with(name(t)) && d.contains("missing")), "{answer:?}");
+        assert!(words_of(&answer).iter().any(|d| d.starts_with(name(t)) && d.contains("missing")), "{answer:?}");
     }
     // not told, and not claimed: a live statement that is under another name in all of the index
     let (mut wrong, _) = model(vec![], RULE);
@@ -335,8 +345,20 @@ fn without_the_rule() {
         assert_eq!(answer.differences.len(), differences, "{answer:?}");
     }
     let answer = compare(Lie::None, None);
-    let how = answer.parts.iter().find(|p| p.0 == "names").unwrap().1;
+    let how = answer.parts.iter().find(|p| p.0 == Part::Table(Table::Names)).unwrap().1;
     assert!(matches!(how, How::Partly(_)), "{how:?}");
+}
+
+/// The words of a difference go to a terminal: no key of a fact is in them, for it may be secret.
+#[test]
+fn words_without_the_key_of_a_fact() {
+    let fact = Line::Fact(3, b"secret".to_vec(), at(9));
+    let answer = compare(Lie::Has(Table::Facts, fact.clone()), RULE);
+    let of = |d: &&Difference| d.wrong == Wrong::TooMany;
+    let d = answer.differences.iter().find(of).unwrap();
+    assert_eq!(d.entry, Some(fact));
+    assert_eq!(d.to_string(), "own facts: a fact in space 3 at 9216 of segment 1, and the log does not say so");
+    assert!(words_of(&answer).iter().all(|w| !w.contains("secret") && !w.contains(&hex(b"secret"))));
 }
 
 /// Damage in the log: the kept index knows more of that statement, and only of that one.
@@ -374,7 +396,7 @@ fn a_damaged_statement_is_left_out() {
     let mut answer = Answer::default();
     anew.compare(&index, &mut answer);
     for t in [Table::Voices, Table::Statements, Table::Names, Table::Keys, Table::ByRow, Table::Rooms, Table::Waiting] {
-        assert!(answer.differences.iter().any(|d| d.starts_with(name(t))), "{t:?}: {answer:?}");
+        assert!(words_of(&answer).iter().any(|d| d.starts_with(name(t))), "{t:?}: {answer:?}");
     }
     // and a log that was not read to its end is compared with nothing
     anew.broke_off = Some(Error::Stopped);
