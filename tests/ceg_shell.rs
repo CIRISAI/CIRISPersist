@@ -84,10 +84,6 @@ async fn a_statement_is_there_after_a_close_and_an_open() {
         let engine = open(&address).await.unwrap();
         let directory = engine.federation_directory();
         assert!(directory.put_edition2_statement(&held).await.unwrap());
-        assert!(
-            open(&address).await.is_err(),
-            "one store, two that write to it"
-        );
     }
     let engine = open(&address).await.unwrap();
     let directory = engine.federation_directory();
@@ -262,5 +258,138 @@ mod below_every_door {
             directory.edition2_statement(&bad).await.unwrap(),
             Some(rows[0].bytes.clone())
         );
+    }
+}
+
+/// Two backends of one process on one folder.
+mod shared {
+    use super::*;
+    use ceg_store::files::SystemFiles;
+    use ciris_persist::federation::FederationDirectory;
+    use ciris_persist::store::ceg::CegBackend;
+    use std::path::Path;
+
+    async fn at(folder: &Path) -> CegBackend {
+        CegBackend::open(folder).await.expect("it opens")
+    }
+
+    /// Another process opens the store, if `CEG_SHELL_FOLDER` says which. For the test below.
+    #[tokio::test]
+    #[ignore = "a helper process of the test below"]
+    async fn another_process() {
+        if let Some(folder) = std::env::var_os("CEG_SHELL_FOLDER") {
+            match CegBackend::open(folder).await {
+                Ok(_) => println!("HELPER opened"),
+                Err(e) => println!("HELPER refused: {e}"),
+            }
+        }
+    }
+
+    fn in_another_process(folder: &Path) -> String {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "shared::another_process", "--ignored"])
+            .arg("--nocapture")
+            .env("CEG_SHELL_FOLDER", folder)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let at = text.find("HELPER ").unwrap_or_else(|| panic!("{text}"));
+        text[at + 7..].lines().next().unwrap().to_owned()
+    }
+
+    /// What one writes the other reads at once, there is one generation, and one goes on when the other has gone.
+    /// When both have gone the store is closed, and another process gets it right after.
+    #[tokio::test]
+    async fn two_on_one_folder_have_one_store() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("store");
+        let rows = statements(2);
+        let (one, two) = (at(&folder).await, at(&folder).await);
+        let before = two.edition2_generation().await.unwrap();
+        assert_eq!(one.edition2_generation().await.unwrap(), before);
+        assert!(one.put_edition2_statement(&rows[0]).await.unwrap());
+        let read = two.edition2_statement(&rows[0].statement_id).await;
+        assert_eq!(read.unwrap().as_deref(), Some(&rows[0].bytes[..]));
+        let after = two.edition2_generation().await.unwrap();
+        assert_ne!(after, before, "the other's write moves it");
+        assert_eq!(one.edition2_generation().await.unwrap(), after);
+        assert!(!two.put_edition2_statement(&rows[0]).await.unwrap());
+
+        let refused = "refused: backend: ceg: open: another process holds the store";
+        assert_eq!(in_another_process(&folder), refused);
+        drop(one);
+        assert!(two.put_edition2_statement(&rows[1]).await.unwrap());
+        assert_eq!(in_another_process(&folder), refused, "one still has it");
+        drop(two);
+        assert_eq!(in_another_process(&folder), "opened");
+    }
+
+    /// The folder counts and not how it is written: a longer way, a slash at the end, a link, a relative path.
+    #[tokio::test]
+    async fn a_folder_has_one_store_by_all_its_names() {
+        // in the working directory, so that there is a relative path to it
+        let home = tempfile::tempdir_in(".").unwrap();
+        let folder = home.path().canonicalize().unwrap().join("store");
+        let one = at(&folder).await;
+        let row = statements(1).remove(0);
+        assert!(one.put_edition2_statement(&row).await.unwrap());
+        let mut names = vec![
+            folder.join("../store"),
+            Path::new(&format!("{}/", folder.display())).to_owned(),
+            Path::new(home.path().file_name().unwrap()).join("store"),
+        ];
+        #[cfg(unix)]
+        {
+            names.push(home.path().join("a link"));
+            std::os::unix::fs::symlink(&folder, names.last().unwrap()).unwrap();
+        }
+        for name in names {
+            let other = at(&name).await;
+            let read = other.edition2_statement(&row.statement_id).await;
+            assert!(read.unwrap().is_some(), "{}", name.display());
+        }
+    }
+
+    /// If somebody has the folder who is not in the list, the lock refuses. Then the folder is free for the next try.
+    #[tokio::test]
+    async fn who_is_not_in_the_list_is_kept_out_by_the_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let files = SystemFiles::new(home.path()).unwrap();
+        let lock = files.lock().unwrap();
+        for _ in 0..2 {
+            let said = CegBackend::open(home.path()).await.err();
+            let said = said.expect("it is locked").to_string();
+            assert!(said.contains("another process holds the store"), "{said}");
+        }
+        drop(lock);
+        let one = at(home.path()).await;
+        assert!(files.lock().is_err());
+        drop(one);
+        assert!(files.lock().is_ok());
+    }
+
+    /// An open at the moment when the last one goes waits for it and is not refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_open_while_the_last_one_goes() {
+        let home = tempfile::tempdir().unwrap();
+        for _ in 0..100 {
+            let one = at(home.path()).await;
+            let going = tokio::task::spawn_blocking(move || drop(one));
+            at(home.path()).await;
+            going.await.unwrap();
+        }
+    }
+
+    /// `ceg::memory:` twice is two stores, as `sqlite::memory:` is.
+    #[tokio::test]
+    async fn in_memory_each_is_its_own() {
+        let row = statements(1).remove(0);
+        for address in ["sqlite::memory:", "ceg::memory:"] {
+            let (one, two) = (open(address).await.unwrap(), open(address).await.unwrap());
+            let [one, two] = [&one, &two].map(Engine::federation_directory);
+            assert!(one.put_edition2_statement(&row).await.unwrap());
+            let read = two.edition2_statement(&row.statement_id).await;
+            assert_eq!(read.unwrap(), None, "{address}");
+        }
     }
 }

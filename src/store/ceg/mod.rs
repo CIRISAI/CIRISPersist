@@ -20,8 +20,10 @@
 //! | `sealed.rs` | the content master, the keys of rooms and streams, grants, the seals of private words |
 //! | `blobs.rs` | bytes, streams and chunks |
 //! | `rest.rs` | everything else |
+//! | `shared.rs` | one open store for a folder in this process |
 //! | `lost.rs` | the state "records lost": when "there is none" cannot be believed |
 //! | `for_tests.rs` | what a test may do below every door (feature `ceg-under-test`) |
+//! | `agent_records.rs` | the notes about an agent's records, which have no place here yet |
 //! | `graph.rs` | the agent's graph (feature `cirisgraph`), which has no place here yet |
 //! | `audit.rs` | the audit service (feature `cirisaudit`) |
 //!
@@ -39,11 +41,13 @@ mod held;
 mod lost;
 mod rule;
 mod settings;
+mod shared;
 mod spaces;
 mod traits;
 #[cfg(feature = "ceg-under-test")]
 pub(crate) mod under_test;
 
+mod agent_records;
 #[cfg(feature = "cirisaudit")]
 mod audit;
 mod blobs;
@@ -91,10 +95,13 @@ struct OpenStore {
     /// Where the store is.
     #[cfg(feature = "ceg-under-test")]
     path: PathBuf,
+    /// Its place in the list of the open ones. The last member, for it goes when all of the above is gone.
+    _place: shared::Place,
 }
 
 impl CegBackend {
-    /// Open the store in `folder`, which is made if it is not there. What a call has confirmed is safe against a
+    /// Open the store in `folder`, which is made if it is not there. If this process has it open already, this is a
+    /// second backend on the same open store, with settings of its own ([`shared`]). What a call has confirmed is safe against a
     /// power cut, where the system keeps its word about a sync.
     ///
     /// # Errors
@@ -129,25 +136,20 @@ impl CegBackend {
         durability: Durability,
         folder: Option<TemporaryFolder>,
     ) -> Result<Self, crate::store::Error> {
-        let open = || {
+        let open = |place| {
             let files = HostFiles::new(path, durability)?;
             let lock = files.lock()?;
             let index = || RedbIndex::open(HostFiles::new(path, durability)?);
             let settings = ceg_store::store::Settings::default();
             let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings)?;
+            for d in &found.damage {
+                tracing::warn!(damage = ?d, "ceg: a part of the log cannot be read");
+            }
             // before anybody has the store, and this before the others
             let absence = lost::at_open(&store, &found)?;
             blobs::at_open(&store, absence)?;
             let held = held::HeldState::open(&store)?;
-            Ok::<_, ceg_store::Error>((lock, store, absence, held, found))
-        };
-        let (lock, store, absence, held, found) =
-            open().map_err(|e| said::<crate::store::Error>("open", &e))?;
-        for d in &found.damage {
-            tracing::warn!(damage = ?d, "ceg: a part of the log cannot be read");
-        }
-        Ok(Self {
-            open: Arc::new(OpenStore {
+            Ok::<_, ceg_store::Error>(OpenStore {
                 store,
                 held,
                 absence,
@@ -155,7 +157,12 @@ impl CegBackend {
                 folder,
                 #[cfg(feature = "ceg-under-test")]
                 path: path.to_owned(),
-            }),
+                _place: place,
+            })
+        };
+        Ok(Self {
+            open: shared::store_of(path, open)
+                .map_err(|e| said::<crate::store::Error>("open", &e))?,
             settings: settings::Settings::default(),
         })
     }

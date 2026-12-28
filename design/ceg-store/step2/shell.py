@@ -90,6 +90,12 @@ SOURCES: dict[str, tuple[str, dict[str, str]]] = {
 # A trait that is there only under a feature. Its functions are in a file of their own.
 UNDER = {"AuditService": '#[cfg(feature = "cirisaudit")]'}
 
+# Traits that SQLite's backend has and this script does not write: by hand in the file named, or not wanted here.
+BY_HAND = {
+    "AgentRecordNotes": "agent_records.rs", "GraphService": "graph.rs", "DropEdge": "graph.rs",
+    "ArmBytesPause": "", "ArmEvictPause": "",  # hooks of SQLite's own tests
+}
+
 # Short names every file of Rust knows, and short names of a signature itself.
 KNOWN = {"Self", "Result", "Option", "Vec", "String", "Send", "Sync", "Some", "None", "Fn", "FnMut", "FnOnce", "Box"}
 
@@ -267,6 +273,20 @@ def functions_there() -> dict[str, list[str]]:
             elif inside and (m := re.match(r"    (?:pub(?:\(\w+\))? )?(?:async )?fn (\w+)", line)):
                 there.setdefault(m[1], []).append(str(file.relative_to(ROOT)))
     return there
+
+
+def unknown_traits() -> list[tuple[str, str]]:
+    """The traits of `SqliteBackend` that are neither in the blocks nor in BY_HAND."""
+    known = {b.path.rsplit("::", 1)[-1] for b in blocks()} | set(BY_HAND)
+    found = set()
+    for file in (ROOT / "src").rglob("*.rs"):
+        if OUT not in file.parents:
+            for m in re.finditer(r"^\s*impl(?:<[^>]*>)? ([\w:]+)(?:<[^>]*>)? for [\w:]*Sqlite\w*Backend\b",
+                                 file.read_text(), re.M):
+                name = m[1].rsplit("::", 1)[-1]
+                if name not in known:
+                    found.add((name, str(file.relative_to(ROOT))))
+    return sorted(found)
 
 
 def write_traits() -> None:
@@ -485,9 +505,12 @@ def main() -> int:
             print(f"new: {f.trait}::{f.name} (group {f.group})")
         for n, files in twice.items():
             print(f"twice: {n} in {' and '.join(files)}")
+        unknown = unknown_traits()
+        for name, where in unknown:
+            print(f"a trait that this script does not know: {name} in {where}")
         print("in no trait:", ", ".join(sorted(n for n in there if n not in wanted)) or "none")
         print(f"{len(wanted)} functions wanted, {len(missing)} new, {len(twice)} twice")
-        return 1 if missing or twice else 0
+        return 1 if missing or twice or unknown else 0
     print(__doc__)
     return 2
 
