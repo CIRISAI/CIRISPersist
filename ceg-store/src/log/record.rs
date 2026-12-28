@@ -326,7 +326,12 @@ pub(super) fn encode_reading_in(r: &Reading, room: usize) -> Vec<u8> {
     let Some(left) = room.checked_sub(1 + 16 + 2 + 4 + 4) else { return vec![] };
     let keys = r.keys.len().min(left / 16);
     let names = r.names.len().min((left - keys * 16) / 32);
-    encode_reading(&Reading { names: r.names[..names].to_vec(), keys: r.keys[..keys].to_vec(), room: r.room })
+    encode_reading(&Reading {
+        names: r.names[..names].to_vec(),
+        keys: r.keys[..keys].to_vec(),
+        room: r.room,
+        ..Reading::default()
+    })
 }
 
 pub(super) fn decode_reading(b: &[u8]) -> Option<Reading> {
@@ -341,7 +346,7 @@ pub(super) fn decode_reading(b: &[u8]) -> Option<Reading> {
     let keys = (0..n).map(|_| b.array()).collect::<Option<Vec<_>>>()?;
     let n = b.u32()?;
     let names = (0..n).map(|_| b.array()).collect::<Option<Vec<_>>>()?;
-    Some(Reading { names, keys, room: there.then_some(room) })
+    Some(Reading { names, keys, room: there.then_some(room), ..Reading::default() })
 }
 
 /// One statement an erasure overwrites.
