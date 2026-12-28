@@ -2,24 +2,26 @@
 //! and serve a part of a chunk (`src/engine/piece_doors.rs`), on SQLite in
 //! memory and in a file.
 //!
-//! Every answer is compared with the door that takes, or gives, the bytes
-//! whole. Where that door would change the state, a second node (`whole`)
-//! stands in the same state and is asked there.
+//! Every answer is compared with the way a caller keeps, or reads, a whole
+//! blob without them ([`old_way`], `ask::blobs::get`). Where that would change
+//! the state, a second node (`whole`) stands in the same state and is asked
+//! there.
 
 #![cfg(feature = "sqlite")]
 
 #[path = "common/erase_scene.rs"]
 mod erase_scene;
 
+use ciris_persist::ask::blobs::{self, PutOutcome};
 use ciris_persist::ask::chunks::{
     plan_file, ChunkError, ChunkOutcome, ManifestOutcome, PlannedFile, StreamKey,
 };
+use ciris_persist::ask::own_copy::with_device_keys;
 use ciris_persist::ask::produce::{
     file_row, ContentFacts, FileAddress, FileBody, GroupKind, RoomVoice,
 };
-use ciris_persist::engine::piece_doors::{Begun, ChunkReceiver, FileReceiver, Wrote};
+use ciris_persist::engine::piece_doors::{Begun, BlobReceiver, NotKept, Received, Wrote};
 use ciris_persist::engine::BackendDispatch;
-use ciris_persist::federation::at_rest_cascade::AT_REST_ENVELOPE_OVERHEAD;
 use ciris_persist::federation::blobs::{ChunkManifest, ChunkRef, CHUNK_MANIFEST_VERSION_STREAM};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::types::cohort_scope::CryptoTier;
@@ -231,18 +233,48 @@ async fn counts(e: &Engine) -> Vec<i64> {
         .expect("count")
 }
 
-async fn begin(e: &Engine, row: &RowId, seq: u64, len: usize) -> ChunkReceiver {
-    match e.begin_file_chunk(row, seq, len as u64).await.unwrap() {
+async fn begin(e: &Engine, row: &RowId, blob: &[u8]) -> BlobReceiver {
+    match e
+        .begin_blob(row, &sha(blob), blob.len() as u64)
+        .await
+        .unwrap()
+    {
         Begun::Receiver(r) => r,
         Begun::Refused(o) => panic!("begin: {o:?}"),
     }
 }
 
-async fn begin_file(e: &Engine, row: &RowId, len: usize) -> FileReceiver {
-    match e.begin_file_bytes(row, len as u64).await.unwrap() {
-        Begun::Receiver(r) => r,
-        Begun::Refused(o) => panic!("begin: {o:?}"),
+async fn refused(e: &Engine, row: &RowId, id: &[u8; 32], len: usize) -> NotKept {
+    let before = counts(e).await;
+    let no = match e.begin_blob(row, id, len as u64).await.unwrap() {
+        Begun::Refused(o) => o,
+        Begun::Receiver(_) => panic!("begin took it"),
+    };
+    assert_eq!(counts(e).await, before, "begin writes nothing");
+    no
+}
+
+/// How a caller keeps a whole blob without these doors.
+async fn old_way(e: &Engine, row: &RowId, bytes: &[u8]) -> Result<Received, ChunkError> {
+    let id = sha(bytes);
+    let Some(f) = blobs::file_row_of(store(e), row).await? else {
+        return Ok(Received::NotKept(NotKept::NoFileRow));
+    };
+    if let blobs::FileAddress::Digest(_) = f.address {
+        return Ok(Received::File(e.put_file_bytes(row, bytes).await?));
     }
+    let Some(list) = e.file_chunks(row, 0, 1 << 20).await? else {
+        return Ok(Received::NotKept(NotKept::NoManifest));
+    };
+    let mut out = Vec::new();
+    for c in list.iter().filter(|c| c.sha256 == id) {
+        out.push((c.seq, e.put_file_chunk(row, c.seq, bytes).await?));
+    }
+    Ok(if out.is_empty() {
+        Received::NotKept(NotKept::NotNamed)
+    } else {
+        Received::Chunk(out)
+    })
 }
 
 /// `bytes` cut in one of four ways.
@@ -266,152 +298,11 @@ fn steps(how: usize, bytes: &[u8], rng: &mut Rng) -> Vec<Vec<u8>> {
 }
 
 /// Send `parts` to `r`; each must be taken.
-async fn send(r: &mut ChunkReceiver, parts: &[Vec<u8>]) {
+async fn send(r: &mut BlobReceiver, parts: &[Vec<u8>]) {
     let mut missing = r.missing();
     for p in parts {
         missing -= p.len() as u64;
         assert_eq!(r.write(p).await.unwrap(), Wrote::Taken { missing });
-    }
-}
-
-/// Every way of cutting gets the whole door's verdict, and the same bytes
-/// are held after it. Clear and sealed.
-async fn steps_are_the_whole(dsn: String) {
-    let sc = scene(&dsn).await;
-    let mut rng = Rng(11);
-    let (e, w) = (&sc.node.engine, &sc.whole.engine);
-    let bytes = rng.bytes(100_000);
-    for (n, sealed) in [(1, false), (2, true)] {
-        let c = sc.chunked(n, &bytes, 21_000, sealed).await;
-        sc.hold_manifest(&c).await;
-        assert_eq!(c.plan.chunks.len(), 5);
-        // Twice: the second time every chunk is held.
-        for held in [false, true] {
-            for (i, chunk) in c.plan.chunks.iter().enumerate() {
-                let seq = i as u64;
-                let mut r = begin(e, &c.file.row, seq, chunk.len()).await;
-                send(&mut r, &steps(i % 4, chunk, &mut rng)).await;
-                assert_eq!(
-                    e.file_chunk(&c.file.row, seq).await.unwrap().is_some(),
-                    held,
-                    "nothing is held before finish"
-                );
-                let got = r.finish().await.unwrap();
-                let whole = w.put_file_chunk(&c.file.row, seq, chunk).await.unwrap();
-                assert_eq!(got, whole, "chunk {i}, sealed {sealed}");
-                assert_eq!(
-                    got,
-                    if held {
-                        ChunkOutcome::AlreadyHeld(sha(chunk))
-                    } else {
-                        ChunkOutcome::Stored(sha(chunk))
-                    }
-                );
-                assert_eq!(
-                    e.file_chunk(&c.file.row, seq).await.unwrap().as_ref(),
-                    Some(chunk)
-                );
-            }
-        }
-        assert!(e.file_holdings(&c.file.row).await.unwrap().unwrap().whole());
-        assert_eq!(counts(e).await, counts(w).await);
-    }
-    // A chunk of the usual size, in records of 16 KiB.
-    let big = rng.bytes(600 * 1024);
-    let c = sc.chunked(3, &big, 512 * 1024, false).await;
-    sc.hold_manifest(&c).await;
-    let mut r = begin(e, &c.file.row, 0, 512 * 1024).await;
-    send(&mut r, &steps(1, &c.plan.chunks[0], &mut rng)).await;
-    assert_eq!(
-        r.finish().await.unwrap(),
-        ChunkOutcome::Stored(sha(&c.plan.chunks[0]))
-    );
-    assert_eq!(
-        e.file_chunk(&c.file.row, 0).await.unwrap().as_ref(),
-        Some(&c.plan.chunks[0])
-    );
-}
-
-/// A wrong byte, too many, too few, an abort and a drop leave nothing held,
-/// in the tables and in the files.
-async fn nothing_is_left(dsn: String) {
-    let sc = scene(&dsn).await;
-    let e = &sc.node.engine;
-    let mark = b"PIECE-DOOR-MARK ".to_vec();
-    let bytes: Vec<u8> = mark.iter().copied().cycle().take(40_000).collect();
-    let c = sc.chunked(1, &bytes, 20_000, false).await;
-    sc.hold_manifest(&c).await;
-    let row = &c.file.row;
-    let chunk = &c.plan.chunks[0];
-    let before = counts(e).await;
-    let clean = |what: &'static str| {
-        let (before, dsn, mark) = (before.clone(), dsn.clone(), mark.clone());
-        async move {
-            assert_eq!(e.file_chunk(row, 0).await.unwrap(), None, "{what}");
-            assert_eq!(
-                e.file_holdings(row).await.unwrap().unwrap().missing().len(),
-                2,
-                "{what}"
-            );
-            assert_eq!(counts(e).await, before, "{what}: a table grew");
-            if let Some(dir) = folder(&dsn) {
-                assert_eq!(found_on_disk(&dir, &[mark]), vec![], "{what}: on disk");
-            }
-        }
-    };
-
-    for at in [0, 9_999, 19_999] {
-        let mut wrong = chunk.clone();
-        wrong[at] ^= 1;
-        let mut r = begin(e, row, 0, wrong.len()).await;
-        assert_eq!(r.write(&wrong).await.unwrap(), Wrote::Taken { missing: 0 });
-        assert_eq!(r.finish().await.unwrap(), ChunkOutcome::NotTheChunk);
-        clean("a wrong byte").await;
-    }
-
-    // One byte too many, at the end and in one step; the right bytes came
-    // first, and still it is not the chunk.
-    let mut r = begin(e, row, 0, chunk.len()).await;
-    assert_eq!(r.write(chunk).await.unwrap(), Wrote::Taken { missing: 0 });
-    assert_eq!(r.write(b"x").await.unwrap(), Wrote::TooMany);
-    assert_eq!(r.write(b"").await.unwrap(), Wrote::TooMany, "no way back");
-    assert_eq!(r.finish().await.unwrap(), ChunkOutcome::NotTheChunk);
-    clean("too many, at the end").await;
-    let mut long = chunk.clone();
-    long.push(0);
-    let mut r = begin(e, row, 0, chunk.len()).await;
-    assert_eq!(r.write(&long).await.unwrap(), Wrote::TooMany);
-    assert_eq!(r.write(chunk).await.unwrap(), Wrote::TooMany, "no way back");
-    assert_eq!(r.finish().await.unwrap(), ChunkOutcome::NotTheChunk);
-    clean("too many, in one step").await;
-
-    let mut r = begin(e, row, 0, chunk.len()).await;
-    assert_eq!(
-        r.write(&chunk[..19_999]).await.unwrap(),
-        Wrote::Taken { missing: 1 }
-    );
-    assert_eq!(r.finish().await.unwrap(), ChunkOutcome::NotTheChunk);
-    clean("too few").await;
-    let r = begin(e, row, 0, chunk.len()).await;
-    assert_eq!(r.finish().await.unwrap(), ChunkOutcome::NotTheChunk);
-    clean("none at all").await;
-
-    let mut r = begin(e, row, 0, chunk.len()).await;
-    assert_eq!(r.write(chunk).await.unwrap(), Wrote::Taken { missing: 0 });
-    r.abort().await.unwrap();
-    clean("an abort").await;
-    let mut r = begin(e, row, 0, chunk.len()).await;
-    assert_eq!(r.write(chunk).await.unwrap(), Wrote::Taken { missing: 0 });
-    drop(r);
-    clean("a drop").await;
-
-    // And after all of it the chunk is taken, and the search finds it.
-    let mut r = begin(e, row, 0, chunk.len()).await;
-    assert_eq!(r.write(chunk).await.unwrap(), Wrote::Taken { missing: 0 });
-    assert_eq!(r.finish().await.unwrap(), ChunkOutcome::Stored(sha(chunk)));
-    assert_ne!(counts(e).await, before);
-    if let Some(dir) = folder(&dsn) {
-        assert_ne!(found_on_disk(&dir, &[mark]), vec![]);
     }
 }
 
@@ -421,163 +312,384 @@ fn folder(dsn: &str) -> Option<std::path::PathBuf> {
     Some(std::path::Path::new(path).parent()?.to_path_buf())
 }
 
-/// `begin` for a chunk of `len` bytes answers what the whole door answers
-/// for `bodies` of that length, on the same node, and it writes nothing.
-async fn refused_alike(e: &Engine, row: &RowId, seq: u64, bodies: &[&[u8]], want: ChunkOutcome) {
-    let before = counts(e).await;
-    let got = match e
-        .begin_file_chunk(row, seq, bodies[0].len() as u64)
-        .await
-        .unwrap()
-    {
-        Begun::Refused(o) => o,
-        Begun::Receiver(_) => panic!("begin took what must be {want:?}"),
-    };
-    assert_eq!(got, want);
-    for b in bodies {
-        assert_eq!(e.put_file_chunk(row, seq, b).await.unwrap(), got);
+/// Every way of cutting gets the old way's verdict, and the same bytes are
+/// held after it: a clear and a sealed chunk, a chunk that stands at two
+/// positions, and a small file.
+async fn steps_are_the_whole(dsn: String) {
+    let sc = scene(&dsn).await;
+    let mut rng = Rng(11);
+    let (e, w) = (&sc.node.engine, &sc.whole.engine);
+    let bytes = rng.bytes(100_000);
+    let mut twice = bytes[..42_000].to_vec();
+    twice.copy_within(..21_000, 21_000);
+    twice.extend_from_slice(&bytes[42_000..]);
+
+    let mut blobs = Vec::new();
+    for (n, sealed, of) in [(1, false, &bytes), (2, true, &bytes), (3, false, &twice)] {
+        let c = sc.chunked(n, of, 21_000, sealed).await;
+        sc.hold_manifest(&c).await;
+        assert_eq!(c.plan.chunks.len(), 5);
+        blobs.extend(c.plan.chunks.into_iter().map(|b| (c.file.row, b)));
     }
-    assert_eq!(counts(e).await, before);
+    for at in 0..4 {
+        let b = rng.bytes(30_000);
+        blobs.push((sc.small(&b, 3000 + at).await.row, b));
+    }
+    for (i, (row, blob)) in blobs.iter().enumerate() {
+        // Twice: the second time the blob is held.
+        for again in [false, true] {
+            let held = again || e.blob(&sha(blob)).await.unwrap().is_some();
+            let mut r = begin(e, row, blob).await;
+            send(&mut r, &steps(i % 4, blob, &mut rng)).await;
+            assert_eq!(
+                e.blob(&sha(blob)).await.unwrap().is_some(),
+                held,
+                "nothing is held before finish"
+            );
+            let got = r.finish().await.unwrap();
+            assert_eq!(got, old_way(w, row, blob).await.unwrap(), "blob {i}");
+            assert!(got.held());
+            assert_eq!(e.blob(&sha(blob)).await.unwrap().as_ref(), Some(blob));
+        }
+    }
+    assert_eq!(counts(e).await, counts(w).await);
+    for (row, _) in &blobs[..15] {
+        assert!(e.file_holdings(row).await.unwrap().unwrap().whole());
+    }
+    // One id at two positions: both were asked, each once.
+    let (row, blob) = &blobs[10];
+    let mut r = begin(e, row, blob).await;
+    send(&mut r, std::slice::from_ref(blob)).await;
+    let held = ChunkOutcome::AlreadyHeld(sha(blob));
+    assert_eq!(
+        r.finish().await.unwrap(),
+        Received::Chunk(vec![(0, held.clone()), (1, held)])
+    );
+
+    // A chunk of the usual size, in records of 16 KiB.
+    let big = rng.bytes(600 * 1024);
+    let c = sc.chunked(4, &big, 512 * 1024, false).await;
+    sc.hold_manifest(&c).await;
+    let blob = &c.plan.chunks[0];
+    let mut r = begin(e, &c.file.row, blob).await;
+    send(&mut r, &steps(1, blob, &mut rng)).await;
+    assert!(r.finish().await.unwrap().held());
+    assert_eq!(
+        e.file_chunk(&c.file.row, 0).await.unwrap().as_ref(),
+        Some(blob)
+    );
 }
 
-/// Each early refusal of `begin_file_chunk`, beside the whole door's answer.
+/// A wrong byte, too many, too few, an abort and a drop leave nothing held,
+/// in the tables and in the files; for a chunk and for a small file.
+async fn nothing_is_left(dsn: String) {
+    let sc = scene(&dsn).await;
+    let e = &sc.node.engine;
+    for small in [false, true] {
+        let mark = format!("PIECE-DOOR-MARK-{small} ").into_bytes();
+        let bytes: Vec<u8> = mark.iter().copied().cycle().take(40_000).collect();
+        let (row, blob) = if small {
+            (sc.small(&bytes, 2400).await.row, bytes)
+        } else {
+            let c = sc.chunked(1, &bytes, 20_000, false).await;
+            sc.hold_manifest(&c).await;
+            (c.file.row, c.plan.chunks[0].clone())
+        };
+        let (row, blob, n) = (&row, &blob, blob.len());
+        let before = counts(e).await;
+        let clean = |what: &'static str| {
+            let (before, dsn, mark) = (before.clone(), dsn.clone(), mark.clone());
+            async move {
+                assert_eq!(e.blob(&sha(blob)).await.unwrap(), None, "{what}");
+                assert_eq!(counts(e).await, before, "{what}: a table grew");
+                if let Some(dir) = folder(&dsn) {
+                    assert_eq!(found_on_disk(&dir, &[mark]), vec![], "{what}: on disk");
+                }
+            }
+        };
+        let not = Received::NotKept(NotKept::NotTheBlob);
+        let all = Wrote::Taken { missing: 0 };
+
+        for at in [0, n / 2, n - 1] {
+            let mut wrong = blob.clone();
+            wrong[at] ^= 1;
+            let mut r = begin(e, row, blob).await;
+            assert_eq!(r.write(&wrong).await.unwrap(), all);
+            assert_eq!(r.finish().await.unwrap(), not);
+            clean("a wrong byte").await;
+        }
+
+        // One byte too many, at the end and in one step; the right bytes came
+        // first, and still it is refused.
+        let mut r = begin(e, row, blob).await;
+        assert_eq!(r.write(blob).await.unwrap(), all);
+        assert_eq!(r.write(b"x").await.unwrap(), Wrote::TooMany);
+        assert_eq!(r.write(b"").await.unwrap(), Wrote::TooMany, "no way back");
+        assert_eq!(r.finish().await.unwrap(), not);
+        clean("too many, at the end").await;
+        let mut long = blob.clone();
+        long.push(0);
+        let mut r = begin(e, row, blob).await;
+        assert_eq!(r.write(&long).await.unwrap(), Wrote::TooMany);
+        assert_eq!(r.write(blob).await.unwrap(), Wrote::TooMany, "no way back");
+        assert_eq!(r.finish().await.unwrap(), not);
+        clean("too many, in one step").await;
+
+        let mut r = begin(e, row, blob).await;
+        assert_eq!(
+            r.write(&blob[..n - 1]).await.unwrap(),
+            Wrote::Taken { missing: 1 }
+        );
+        assert_eq!(r.finish().await.unwrap(), not);
+        clean("too few").await;
+        assert_eq!(begin(e, row, blob).await.finish().await.unwrap(), not);
+        clean("none at all").await;
+        if small {
+            // Declared one too long, which nothing refuses early: the whole
+            // blob comes, and the sender did not keep its word.
+            let Begun::Receiver(mut r) = e.begin_blob(row, &sha(blob), n as u64 + 1).await.unwrap()
+            else {
+                panic!("begin")
+            };
+            assert_eq!(r.write(blob).await.unwrap(), Wrote::Taken { missing: 1 });
+            assert_eq!(r.finish().await.unwrap(), not);
+            clean("fewer than declared").await;
+        }
+
+        let mut r = begin(e, row, blob).await;
+        assert_eq!(r.write(blob).await.unwrap(), all);
+        r.abort().await.unwrap();
+        clean("an abort").await;
+        let mut r = begin(e, row, blob).await;
+        assert_eq!(r.write(blob).await.unwrap(), all);
+        drop(r);
+        clean("a drop").await;
+
+        // And after all of it the blob is taken, and the search finds it.
+        let mut r = begin(e, row, blob).await;
+        assert_eq!(r.write(blob).await.unwrap(), all);
+        assert!(r.finish().await.unwrap().held());
+        assert_ne!(counts(e).await, before);
+        if let Some(dir) = folder(&dsn) {
+            assert_ne!(found_on_disk(&dir, &[mark]), vec![]);
+        }
+    }
+}
+
+/// Each early refusal of `begin_blob`, beside the old way's answer in the
+/// same state.
 async fn begin_refuses_alike(dsn: String) {
     let sc = scene(&dsn).await;
     let e = &sc.node.engine;
-    let mut rng = Rng(5);
-    let bytes = rng.bytes(50_000);
+    let bytes = Rng(5).bytes(50_000);
     let c = sc.chunked(1, &bytes, 20_000, false).await;
     let row = &c.file.row;
-    let right = &c.plan.chunks[0][..];
-    let zeros = vec![0; right.len()];
+    let blob = &c.plan.chunks[0];
+    let (id, n) = (sha(blob), blob.len());
+    let old = |b: &'static str, want: NotKept| async move {
+        let got = old_way(e, row, blob).await.unwrap();
+        assert_eq!(got, Received::NotKept(want), "{b}");
+        assert_eq!(refused(e, row, &sha(blob), blob.len()).await, want, "{b}");
+    };
 
-    refused_alike(e, row, 0, &[right, &zeros], ChunkOutcome::NoFileRow).await;
-    let small = sc.small(&bytes[..30_000], 2400).await;
-    refused_alike(e, &small.row, 0, &[right, &zeros], ChunkOutcome::NotChunked).await;
+    old("no row", NotKept::NoFileRow).await;
     sc.hold(&c.file.statement).await;
-    refused_alike(e, row, 0, &[right, &zeros], ChunkOutcome::NoManifest).await;
+    old("no manifest", NotKept::NoManifest).await;
+    // The stream's address is no digest, manifest or not.
+    assert_eq!(refused(e, row, &[1; 32], n).await, NotKept::StreamAddress);
     e.put_file_manifest(row, &c.plan.manifest, &c.sth)
         .await
         .unwrap();
-    for seq in [3, 99, u64::MAX] {
-        refused_alike(e, row, seq, &[right, &zeros], ChunkOutcome::NotInManifest).await;
+    assert_eq!(refused(e, row, &[1; 32], n).await, NotKept::StreamAddress);
+    // Not named: other bytes, and the manifest itself.
+    for other in [&bytes[1..20_001], &c.plan.manifest[..]] {
+        assert_eq!(
+            old_way(e, row, other).await.unwrap(),
+            Received::NotKept(NotKept::NotNamed)
+        );
+        assert_eq!(
+            refused(e, row, &sha(other), other.len()).await,
+            NotKept::NotNamed
+        );
     }
-    // Other lengths, that of another chunk of the file among them.
-    for body in [&right[..19_999], &bytes[..20_001], &c.plan.chunks[2], b""] {
-        refused_alike(e, row, 0, &[body], ChunkOutcome::NotTheChunk).await;
+    // Named, with another length: no such bytes are the chunk.
+    for len in [0, 19_999, 20_001] {
+        assert_eq!(
+            e.put_file_chunk(row, 0, &bytes[..len]).await.unwrap(),
+            ChunkOutcome::NotTheChunk
+        );
+        assert_eq!(refused(e, row, &id, len).await, NotKept::OtherLength);
     }
+    // A small file's row names its digest only.
+    let small = sc.small(&bytes[..30_000], 2400).await;
+    assert_eq!(
+        old_way(e, &small.row, blob).await.unwrap(),
+        Received::File(PutOutcome::NotTheAddress)
+    );
+    assert_eq!(refused(e, &small.row, &id, n).await, NotKept::NotNamed);
 
     // Over the cap: the store's error, word for word.
-    store(e).set_inline_bytes_cap(19_999);
-    let early = e.begin_file_chunk(row, 0, 20_000).await.unwrap_err();
-    let whole = e.put_file_chunk(row, 0, right).await.unwrap_err();
-    assert_eq!(early.to_string(), whole.to_string());
-    assert!(matches!(early, ChunkError::Store(_)), "{early:?}");
-    // At the cap it is taken.
-    store(e).set_inline_bytes_cap(20_000);
-    let mut r = begin(e, row, 0, 20_000).await;
-    send(&mut r, &[right.to_vec()]).await;
-    assert_eq!(r.finish().await.unwrap(), ChunkOutcome::Stored(sha(right)));
-    // The one difference that is written down: held, and the cap lowered.
-    store(e).set_inline_bytes_cap(19_999);
-    assert!(e.begin_file_chunk(row, 0, 20_000).await.is_err());
-    assert_eq!(
-        e.put_file_chunk(row, 0, right).await.unwrap(),
-        ChunkOutcome::AlreadyHeld(sha(right))
-    );
-    store(e).set_inline_bytes_cap(1024 * 1024);
+    for (row, blob) in [(row, &blob[..]), (&small.row, &bytes[..30_000])] {
+        let (id, n) = (sha(blob), blob.len());
+        store(e).set_inline_bytes_cap(n - 1);
+        let early = e.begin_blob(row, &id, n as u64).await.unwrap_err();
+        let whole = old_way(e, row, blob).await.unwrap_err();
+        assert!(early.to_string().contains("exceeds deployment cap"));
+        assert!(
+            whole
+                .to_string()
+                .ends_with(&early.to_string()["chunks: ".len()..]),
+            "{early} / {whole}"
+        );
+        // At the cap it is taken.
+        store(e).set_inline_bytes_cap(n);
+        let mut r = begin(e, row, blob).await;
+        send(&mut r, &[blob.to_vec()]).await;
+        assert!(r.finish().await.unwrap().held());
+        // The one difference that is written down: held, and the cap lowered.
+        store(e).set_inline_bytes_cap(n - 1);
+        assert!(e.begin_blob(row, &id, n as u64).await.is_err());
+        assert!(old_way(e, row, blob).await.unwrap().held());
+        store(e).set_inline_bytes_cap(1024 * 1024);
+    }
 
-    // A sealed chunk too short to be sealed at all, as a manifest may name it.
-    let short = vec![7u8; AT_REST_ENVELOPE_OVERHEAD - 1];
-    let mut s = sc.chunked(2, &bytes, 20_000, true).await;
-    s.plan.chunks[1] = short.clone();
+    // Withdrawn: the manifest is cut with it, and the old way would wait for
+    // it without end; `put_file_chunk` says what is so.
+    sc.withdraw(&c.file).await;
+    assert_eq!(
+        old_way(e, row, blob).await.unwrap(),
+        Received::NotKept(NotKept::NoManifest)
+    );
+    assert_eq!(
+        e.put_file_chunk(row, 0, blob).await.unwrap(),
+        ChunkOutcome::Withdrawn
+    );
+    assert_eq!(refused(e, row, &id, n).await, NotKept::Withdrawn);
+}
+
+/// A manifest may name one id with two lengths. Each position answers for
+/// itself, and the blob is not held at every place.
+async fn two_lengths(dsn: String) {
+    let sc = scene(&dsn).await;
+    let mut c = sc.chunked(2, &Rng(4).bytes(60_000), 20_000, true).await;
+    let blob = c.plan.chunks[0].clone();
+    c.plan.chunks[1] = blob.clone();
+    let mut chunks: Vec<ChunkRef> = (0u64..)
+        .zip(&c.plan.chunks)
+        .map(|(i, b)| ChunkRef {
+            sha: sha(b),
+            size: b.len() as u32,
+            seq: Some(i),
+            epoch: Some(4),
+        })
+        .collect();
+    chunks[1].size -= 1;
     let m = ChunkManifest {
         v: CHUNK_MANIFEST_VERSION_STREAM,
-        total_size: s.plan.chunks.iter().map(|c| c.len() as u64).sum(),
-        chunks: (0u64..)
-            .zip(&s.plan.chunks)
-            .map(|(i, c)| ChunkRef {
-                sha: sha(c),
-                size: c.len() as u32,
-                seq: Some(i),
-                epoch: Some(4),
-            })
-            .collect(),
+        total_size: chunks.iter().map(|c| u64::from(c.size)).sum(),
+        chunks,
         chunk_tier: Some(CryptoTier::CommunityDek),
         stream_id: Some(stream(2)),
     };
-    s.plan.manifest = m.to_jcs_bytes();
-    s.plan.manifest_sha256 = sha(&s.plan.manifest);
-    s.plan.size = m.total_size;
-    let s = sc.of_plan(2, s.plan, true).await;
-    sc.hold_manifest(&s).await;
-    refused_alike(e, &s.file.row, 1, &[&short], ChunkOutcome::NotTheChunk).await;
-
-    // Withdrawn: said before the wait for a manifest, which is cut with it.
-    sc.withdraw(&c.file).await;
-    for seq in [0, 99] {
-        refused_alike(e, row, seq, &[right, &zeros], ChunkOutcome::Withdrawn).await;
-    }
+    c.plan.manifest = m.to_jcs_bytes();
+    c.plan.manifest_sha256 = sha(&c.plan.manifest);
+    c.plan.size = m.total_size;
+    let c = sc.of_plan(2, c.plan, true).await;
+    sc.hold_manifest(&c).await;
+    let mut r = begin(&sc.node.engine, &c.file.row, &blob).await;
+    send(&mut r, std::slice::from_ref(&blob)).await;
+    let got = r.finish().await.unwrap();
+    assert_eq!(
+        got,
+        old_way(&sc.whole.engine, &c.file.row, &blob).await.unwrap()
+    );
+    assert_eq!(
+        got,
+        Received::Chunk(vec![
+            (0, ChunkOutcome::Stored(sha(&blob))),
+            (1, ChunkOutcome::NotTheChunk)
+        ])
+    );
+    assert!(!got.held());
 }
 
 /// `finish` asks everything again: a row withdrawn while the bytes came
-/// keeps nothing, whether all of them came or not.
+/// keeps nothing.
 async fn withdrawn_on_the_way(dsn: String) {
     let sc = scene(&dsn).await;
-    let e = &sc.node.engine;
+    let (e, w) = (&sc.node.engine, &sc.whole.engine);
     let bytes = Rng(6).bytes(50_000);
     let c = sc.chunked(1, &bytes, 20_000, false).await;
     sc.hold_manifest(&c).await;
-    let chunk = &c.plan.chunks[0];
-    let mut all = begin(e, &c.file.row, 0, chunk.len()).await;
-    let mut some = begin(e, &c.file.row, 0, chunk.len()).await;
-    let mut over = begin(e, &c.file.row, 0, chunk.len()).await;
-    send(&mut all, std::slice::from_ref(chunk)).await;
-    send(&mut some, &[chunk[..5].to_vec()]).await;
-    assert_eq!(over.write(&bytes).await.unwrap(), Wrote::TooMany);
+    let small = sc.small(&bytes, 2400).await;
+    let blob = &c.plan.chunks[0];
+    let mut chunk = begin(e, &c.file.row, blob).await;
+    let mut wrong = begin(e, &c.file.row, blob).await;
+    let mut file = begin(e, &small.row, &bytes).await;
+    send(&mut chunk, std::slice::from_ref(blob)).await;
+    send(&mut wrong, &[vec![0; blob.len()]]).await;
+    send(&mut file, std::slice::from_ref(&bytes)).await;
     sc.withdraw(&c.file).await;
-    for r in [all, some, over] {
-        assert_eq!(r.finish().await.unwrap(), ChunkOutcome::Withdrawn);
-    }
-    assert_eq!(e.file_chunk(&c.file.row, 0).await.unwrap(), None);
-    assert_eq!(e.blob_len(&sha(chunk)).await.unwrap(), None);
+    sc.withdraw(&small).await;
+    assert_eq!(
+        chunk.finish().await.unwrap(),
+        Received::NotKept(NotKept::Withdrawn)
+    );
+    assert_eq!(
+        wrong.finish().await.unwrap(),
+        Received::NotKept(NotKept::NotTheBlob),
+        "the bytes are looked at first"
+    );
+    // A small file's row: the refusal is an error of `put_file_bytes`.
+    let got = file.finish().await.unwrap_err();
+    assert!(got.to_string().contains("row_withdrawn"), "{got}");
+    assert!(matches!(got, ChunkError::Plane(_)));
+    assert_eq!(
+        got.to_string(),
+        old_way(w, &small.row, &bytes)
+            .await
+            .unwrap_err()
+            .to_string()
+    );
+    assert_eq!(
+        e.has_blobs(&[sha(blob), sha(&bytes)]).await.unwrap(),
+        [false, false]
+    );
 }
 
-/// Two receivers for one chunk: a stalled one and one that lies keep nobody
+/// Two receivers for one blob: a stalled one and one that lies keep nobody
 /// out, the first good one is `Stored`, the next `AlreadyHeld`.
 async fn two_receivers(dsn: String) {
     let sc = scene(&dsn).await;
     let e = &sc.node.engine;
-    let bytes = Rng(7).bytes(50_000);
-    let c = sc.chunked(1, &bytes, 20_000, false).await;
+    let c = sc.chunked(1, &Rng(7).bytes(50_000), 20_000, false).await;
     sc.hold_manifest(&c).await;
     let row = &c.file.row;
-    let chunk = &c.plan.chunks[1];
-    let mut stalled = begin(e, row, 1, chunk.len()).await;
-    let mut liar = begin(e, row, 1, chunk.len()).await;
-    let mut a = begin(e, row, 1, chunk.len()).await;
-    let mut b = begin(e, row, 1, chunk.len()).await;
-    send(&mut stalled, &[chunk[..1].to_vec()]).await;
-    send(&mut liar, &[vec![0; chunk.len()]]).await;
-    for (x, y) in chunk.chunks(7_000).zip(chunk.chunks(7_000)) {
-        assert!(matches!(a.write(x).await.unwrap(), Wrote::Taken { .. }));
-        assert!(matches!(b.write(y).await.unwrap(), Wrote::Taken { .. }));
+    let blob = &c.plan.chunks[1];
+    let stored = Received::Chunk(vec![(1, ChunkOutcome::Stored(sha(blob)))]);
+    let held = Received::Chunk(vec![(1, ChunkOutcome::AlreadyHeld(sha(blob)))]);
+    let mut stalled = begin(e, row, blob).await;
+    let mut liar = begin(e, row, blob).await;
+    let mut a = begin(e, row, blob).await;
+    let mut b = begin(e, row, blob).await;
+    send(&mut stalled, &[blob[..1].to_vec()]).await;
+    send(&mut liar, &[vec![0; blob.len()]]).await;
+    for part in blob.chunks(7_000) {
+        assert!(matches!(a.write(part).await.unwrap(), Wrote::Taken { .. }));
+        assert!(matches!(b.write(part).await.unwrap(), Wrote::Taken { .. }));
     }
-    assert_eq!(b.finish().await.unwrap(), ChunkOutcome::Stored(sha(chunk)));
+    assert_eq!(b.finish().await.unwrap(), stored);
+    assert_eq!(a.finish().await.unwrap(), held);
     assert_eq!(
-        a.finish().await.unwrap(),
-        ChunkOutcome::AlreadyHeld(sha(chunk))
+        liar.finish().await.unwrap(),
+        Received::NotKept(NotKept::NotTheBlob)
     );
-    assert_eq!(liar.finish().await.unwrap(), ChunkOutcome::NotTheChunk);
-    send(&mut stalled, &[chunk[1..].to_vec()]).await;
-    assert_eq!(
-        stalled.finish().await.unwrap(),
-        ChunkOutcome::AlreadyHeld(sha(chunk))
-    );
-    assert_eq!(e.file_chunk(row, 1).await.unwrap().as_ref(), Some(chunk));
+    send(&mut stalled, &[blob[1..].to_vec()]).await;
+    assert_eq!(stalled.finish().await.unwrap(), held);
+    assert_eq!(e.file_chunk(row, 1).await.unwrap().as_ref(), Some(blob));
 }
 
-/// A part of a chunk is that part of what `file_chunk` gives, and nothing
+/// A part of a blob is that part of what `ask::blobs::get` gives, and nothing
 /// where that gives nothing.
 async fn ranges(dsn: String) {
     let sc = scene(&dsn).await;
@@ -586,80 +698,66 @@ async fn ranges(dsn: String) {
     let bytes = rng.bytes(50_000);
     let clear = sc.chunked(1, &bytes, 20_000, false).await;
     let sealed = sc.chunked(2, &bytes, 20_000, true).await;
-    assert_eq!(
-        e.file_chunk_range(&clear.file.row, 0, 0, 9).await.unwrap(),
-        None,
-        "no row"
-    );
+    let mut ids = Vec::new();
     for c in [&clear, &sealed] {
         sc.hold_manifest(c).await;
-        let row = &c.file.row;
-        assert_eq!(e.file_chunk_range(row, 1, 0, 9).await.unwrap(), None);
-        assert_eq!(
-            e.file_chunk_range(row, 1, 0, 0).await.unwrap(),
-            None,
-            "no bytes of a chunk that is not held is not an empty part"
-        );
         for (i, chunk) in c.plan.chunks.iter().enumerate() {
-            e.put_file_chunk(row, i as u64, chunk).await.unwrap();
-        }
-        for seq in [3, 99] {
-            assert_eq!(e.file_chunk_range(row, seq, 0, 9).await.unwrap(), None);
-        }
-        for i in 0..3u64 {
-            let whole = e.file_chunk(row, i).await.unwrap().expect("held");
-            let n = whole.len() as u64;
-            let mut asks = vec![
-                (0, n),
-                (0, 1),
-                (n - 1, 1),
-                (n - 1, 2),
-                (0, n + 1),
-                (0, u64::MAX),
-                (5, u64::MAX),
-                (n, 1),
-                (n, 0),
-                (n + 1, 1),
-                (u64::MAX, u64::MAX),
-                (0, 0),
-                (7, 0),
-            ];
-            asks.extend((0..60).map(|_| (rng.below(n + 100), rng.below(n + 100))));
-            for (from, len) in asks {
-                let part = e
-                    .file_chunk_range(row, i, from, len)
-                    .await
-                    .unwrap()
-                    .expect("held");
-                let a = from.min(n) as usize;
-                let z = from.saturating_add(len).min(n) as usize;
-                assert_eq!(part.bytes, whole[a..z], "chunk {i}, {len} from {from}");
-                assert_eq!(part.chunk_len, n);
+            for (from, len) in [(0, 9), (0, 0), (u64::MAX, 1)] {
+                assert_eq!(
+                    e.blob_range(&sha(chunk), from, len).await.unwrap(),
+                    None,
+                    "no bytes of a blob that is not held is not an empty part"
+                );
             }
+            e.put_file_chunk(&c.file.row, i as u64, chunk)
+                .await
+                .unwrap();
+            ids.push(sha(chunk));
         }
     }
-    // A small file is not served by position, by either door.
     let small = sc.small(&bytes, 2400).await;
     e.put_file_bytes(&small.row, &bytes).await.unwrap();
-    assert_eq!(e.file_chunk(&small.row, 0).await.unwrap(), None);
-    assert_eq!(e.file_chunk_range(&small.row, 0, 0, 9).await.unwrap(), None);
-    // Withdrawn and cut: neither door has it.
+    ids.push(sha(&bytes));
+    for id in &ids {
+        let whole = blobs::get(store(e), id).await.unwrap().expect("held");
+        let n = whole.len() as u64;
+        let mut asks = vec![
+            (0, n),
+            (0, 1),
+            (n - 1, 1),
+            (n - 1, 2),
+            (0, n + 1),
+            (0, u64::MAX),
+            (5, u64::MAX),
+            (n, 1),
+            (n, 0),
+            (n + 1, 1),
+            (u64::MAX, u64::MAX),
+            (0, 0),
+            (7, 0),
+        ];
+        asks.extend((0..60).map(|_| (rng.below(n + 100), rng.below(n + 100))));
+        for (from, len) in asks {
+            let part = e.blob_range(id, from, len).await.unwrap().expect("held");
+            let a = from.min(n) as usize;
+            let z = from.saturating_add(len).min(n) as usize;
+            assert_eq!(part.bytes, whole[a..z], "{len} from {from}");
+            assert_eq!(part.blob_len, n);
+        }
+    }
+    // Withdrawn and cut: neither has it.
     sc.withdraw(&clear.file).await;
-    assert_eq!(e.file_chunk(&clear.file.row, 0).await.unwrap(), None);
+    assert_eq!(blobs::get(store(e), &ids[0]).await.unwrap(), None);
     for (from, len) in [(0, 9), (0, 0), (u64::MAX, 1)] {
-        assert_eq!(
-            e.file_chunk_range(&clear.file.row, 0, from, len)
-                .await
-                .unwrap(),
-            None
-        );
+        assert_eq!(e.blob_range(&ids[0], from, len).await.unwrap(), None);
     }
 }
 
-/// A chunk whose bytes are the manifest of another file held here is held as
-/// that manifest. `file_chunk` serves nothing there, and so does the range:
-/// the store's own range read would give the other file's bytes.
-async fn another_files_manifest(dsn: String) {
+/// A file's clear manifest is held under its digest, and `get` gives nothing
+/// for it. The store's own range read gives bytes of the FILE there; this door
+/// gives nothing. So too for a chunk of another file that has the manifest's
+/// bytes.
+async fn a_clear_manifest(dsn: String) {
     let sc = scene(&dsn).await;
     let e = &sc.node.engine;
     let bytes = Rng(9).bytes(50_000);
@@ -671,126 +769,117 @@ async fn another_files_manifest(dsn: String) {
             .unwrap();
     }
     let m = &one.plan.manifest;
-    let mut two = m.clone();
-    two.resize(20_000, 0);
-    let two = sc.chunked(2, &two, m.len(), false).await;
-    sc.hold_manifest(&two).await;
-    let mut r = begin(e, &two.file.row, 0, m.len()).await;
-    send(&mut r, std::slice::from_ref(m)).await;
-    assert_eq!(r.finish().await.unwrap(), ChunkOutcome::Stored(sha(m)));
-
-    assert_eq!(e.file_chunk(&two.file.row, 0).await.unwrap(), None);
+    let nothing = || async {
+        assert_eq!(blobs::get(store(e), &sha(m)).await.unwrap(), None);
+        for (from, len) in [(0, 10), (0, 0), (u64::MAX, 1)] {
+            assert_eq!(e.blob_range(&sha(m), from, len).await.unwrap(), None);
+        }
+    };
+    nothing().await;
     assert_eq!(
         store(e).get_blob_range(&sha(m), 0, 9).await.unwrap(),
         Some(BlobRange::Inline(bytes[..10].to_vec())),
         "what this test is about"
     );
-    for (from, len) in [(0, 10), (0, 0), (u64::MAX, 1)] {
-        assert_eq!(
-            e.file_chunk_range(&two.file.row, 0, from, len)
-                .await
-                .unwrap(),
-            None
-        );
-    }
+    let mut two = m.clone();
+    two.resize(20_000, 0);
+    let two = sc.chunked(2, &two, m.len(), false).await;
+    sc.hold_manifest(&two).await;
+    let mut r = begin(e, &two.file.row, m).await;
+    send(&mut r, std::slice::from_ref(m)).await;
+    assert!(r.finish().await.unwrap().held());
+    assert_eq!(e.file_chunk(&two.file.row, 0).await.unwrap(), None);
+    nothing().await;
 }
 
-/// The same for a small file's bytes, beside `put_file_bytes`.
-async fn small_files(dsn: String) {
+/// The four small doors, each beside the function it stands for, on the
+/// backend and in the same state.
+async fn small_doors(dsn: String) {
     let sc = scene(&dsn).await;
-    let (e, w) = (&sc.node.engine, &sc.whole.engine);
-    let mut rng = Rng(10);
-
-    // Refused before a byte is sent.
-    let c = sc.chunked(1, &rng.bytes(50_000), 20_000, false).await;
-    for held in [false, true] {
-        if held {
-            sc.hold(&c.file.statement).await;
-        }
-        let early = match e.begin_file_bytes(&c.file.row, 9).await.unwrap() {
-            Begun::Refused(o) => o,
-            Begun::Receiver(_) => panic!("begin took it"),
-        };
-        assert_eq!(early, e.put_file_bytes(&c.file.row, &[0; 9]).await.unwrap());
+    let e = &sc.node.engine;
+    let b = store(e);
+    for cap in [1024 * 1024, 77_777] {
+        b.set_inline_bytes_cap(cap);
+        assert_eq!(e.inline_bytes_cap(), cap);
+        assert_eq!(b.inline_bytes_cap(), cap);
     }
-
-    for how in 0..4 {
-        let bytes = rng.bytes(30_000);
-        let f = sc.small(&bytes, 3000 + how as u64).await;
-        let before = counts(e).await;
-
-        // A wrong byte, too few, too many, an abort, a drop.
-        let mut wrong = bytes.clone();
-        wrong[29_999] ^= 1;
-        let mut r = begin_file(e, &f.row, wrong.len()).await;
-        assert_eq!(r.write(&wrong).await.unwrap(), Wrote::Taken { missing: 0 });
-        assert_eq!(
-            r.finish().await.unwrap(),
-            w.put_file_bytes(&f.row, &wrong).await.unwrap()
-        );
-        // The declared length is one too long: all of the file came, and the
-        // sender did not keep its word.
-        let mut r = begin_file(e, &f.row, bytes.len() + 1).await;
-        assert_eq!(r.write(&bytes).await.unwrap(), Wrote::Taken { missing: 1 });
-        assert_eq!(
-            r.finish().await.unwrap(),
-            ciris_persist::ask::blobs::PutOutcome::NotTheAddress
-        );
-        let mut r = begin_file(e, &f.row, bytes.len()).await;
-        assert_eq!(r.write(&bytes).await.unwrap(), Wrote::Taken { missing: 0 });
-        assert_eq!(r.write(&[0]).await.unwrap(), Wrote::TooMany);
-        assert_eq!(
-            r.finish().await.unwrap(),
-            ciris_persist::ask::blobs::PutOutcome::NotTheAddress
-        );
-        let mut r = begin_file(e, &f.row, bytes.len()).await;
-        assert_eq!(r.write(&bytes).await.unwrap(), Wrote::Taken { missing: 0 });
-        r.abort().await.unwrap();
-        let mut r = begin_file(e, &f.row, bytes.len()).await;
-        assert_eq!(r.write(&bytes).await.unwrap(), Wrote::Taken { missing: 0 });
-        drop(r);
-        assert_eq!(counts(e).await, before);
-        assert_eq!(e.file_bytes(&sha(&bytes)).await.unwrap(), None);
-
-        // Over the cap, word for word.
-        store(e).set_inline_bytes_cap(29_999);
-        assert_eq!(
-            e.begin_file_bytes(&f.row, 30_000)
-                .await
-                .unwrap_err()
-                .to_string(),
-            e.put_file_bytes(&f.row, &bytes)
-                .await
-                .unwrap_err()
-                .to_string()
-        );
-        store(e).set_inline_bytes_cap(1024 * 1024);
-
-        // Taken, then held already.
-        for _ in 0..2 {
-            let mut r = begin_file(e, &f.row, bytes.len()).await;
-            for p in steps(how, &bytes, &mut rng) {
-                assert!(matches!(r.write(&p).await.unwrap(), Wrote::Taken { .. }));
-            }
-            assert_eq!(r.missing(), 0);
-            assert_eq!(
-                r.finish().await.unwrap(),
-                w.put_file_bytes(&f.row, &bytes).await.unwrap()
-            );
-            assert_eq!(
-                e.file_bytes(&sha(&bytes)).await.unwrap().as_ref(),
-                Some(&bytes)
-            );
-        }
-        // Withdrawn: the bytes go, and both doors refuse alike.
-        sc.withdraw(&f).await;
-        let mut r = begin_file(e, &f.row, bytes.len()).await;
-        assert_eq!(r.write(&bytes).await.unwrap(), Wrote::Taken { missing: 0 });
-        let steps = r.finish().await.unwrap_err();
-        let whole = w.put_file_bytes(&f.row, &bytes).await.unwrap_err();
-        assert_eq!(steps.to_string(), whole.to_string());
-        assert_eq!(e.file_bytes(&sha(&bytes)).await.unwrap(), None);
+    let bytes = Rng(12).bytes(50_000);
+    let c = sc.chunked(1, &bytes, 20_000, true).await;
+    sc.hold_manifest(&c).await;
+    e.put_file_chunk(&c.file.row, 1, &c.plan.chunks[1])
+        .await
+        .unwrap();
+    let small = sc.small(&bytes, 2400).await;
+    e.put_file_bytes(&small.row, &bytes).await.unwrap();
+    let ids = [
+        sha(&c.plan.chunks[0]),
+        sha(&c.plan.chunks[1]),
+        c.plan.manifest_sha256,
+        sha(&bytes),
+        [9; 32],
+    ];
+    let has = e.has_blobs(&ids).await.unwrap();
+    assert_eq!(has, blobs::has(b, &ids).await.unwrap());
+    assert_eq!(has, [false, true, true, true, false]);
+    assert!(e.has_blobs(&[]).await.unwrap().is_empty());
+    let mut some = 0;
+    for id in &ids {
+        let got = e.blob(id).await.unwrap();
+        some += usize::from(got.is_some());
+        assert_eq!(got, blobs::get(b, id).await.unwrap());
     }
+    assert_eq!(some, 2);
+
+    // The cut, on two nodes whose device keys were never told: there the
+    // door that admits the withdrawal cuts nothing yet.
+    let n = person(0x61, &dsn.replace("node.db", "cut.db")).await;
+    let m = person(0x62, "sqlite::memory:").await;
+    let w = withdraw_chat(&sc.author, &small.statement, &sc.head).await;
+    for p in [&n, &m] {
+        for st in [&sc.author.record, &sc.founding, &small.statement] {
+            p.engine.put_edition2_statement(st, None).await.unwrap();
+        }
+        p.engine.put_file_bytes(&small.row, &bytes).await.unwrap();
+    }
+    // The two answers: the door's on `n`, the function's on `m`.
+    let both = |keys: Option<std::collections::BTreeSet<String>>| {
+        let (n, m, row) = (&n.engine, &m.engine, &small.row);
+        async move {
+            let nn = n.local_derived_key_id().await.unwrap();
+            let mm = m.local_derived_key_id().await.unwrap();
+            let door = with_device_keys(keys.clone(), n.cut_withdrawn_file_blob(row, &nn)).await;
+            let func = with_device_keys(keys, blobs::cut_if_withdrawn(store(m), row, &mm)).await;
+            assert_eq!(format!("{door:?}"), format!("{func:?}"));
+            let id = [sha(&Rng(12).bytes(50_000))];
+            let held = n.has_blobs(&id).await.unwrap();
+            assert_eq!(held, m.has_blobs(&id).await.unwrap());
+            (door.ok(), held[0])
+        }
+    };
+    assert_eq!(both(Some(Default::default())).await, (Some(false), true));
+    for p in [&n, &m] {
+        p.engine.put_edition2_statement(&w, None).await.unwrap();
+    }
+    // In no scope at all, as a caller outside Persist calls it.
+    let (nn, mm) = (
+        n.engine.local_derived_key_id().await.unwrap(),
+        m.engine.local_derived_key_id().await.unwrap(),
+    );
+    let door = n.engine.cut_withdrawn_file_blob(&small.row, &nn).await;
+    let func = blobs::cut_if_withdrawn(store(&m.engine), &small.row, &mm).await;
+    assert_eq!(format!("{door:?}"), format!("{func:?}"));
+    assert_ne!(door.ok(), Some(true), "in no scope nothing is cut");
+    let untold = both(None).await;
+    assert!(
+        untold.1 && untold.0 != Some(true),
+        "keys not told: {untold:?}"
+    );
+    assert_eq!(
+        both(Some(Default::default())).await,
+        (Some(true), false),
+        "told, and none of the author's: cut"
+    );
+    assert_eq!(both(Some(Default::default())).await, (Some(false), false));
 }
 
 /// Run a test body on a big stack, as `chunked_files` does. `on_disk`: the
@@ -836,9 +925,10 @@ both!(
     steps_are_the_whole,
     nothing_is_left,
     begin_refuses_alike,
+    two_lengths,
     withdrawn_on_the_way,
     two_receivers,
     ranges,
-    another_files_manifest,
-    small_files,
+    a_clear_manifest,
+    small_doors,
 );
