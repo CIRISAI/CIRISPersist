@@ -144,6 +144,10 @@ fn every_call(s: &Sim, truth: &Truth) -> std::result::Result<Id, String> {
     Ok(new)
 }
 
+fn is_segment(name: &str) -> bool {
+    name.strip_prefix("own-").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 fn is_last(disk: &Disk, name: &str) -> bool {
     let number = |n: &str| n.strip_prefix("own-").and_then(|n| n.parse::<u32>().ok());
     number(name).is_some() && number(name) == disk.0.keys().filter_map(|n| number(n)).max()
@@ -317,6 +321,55 @@ fn after_a_small_hurt_the_store_opens_and_every_call_works() {
     assert_eq!(counts.values().map(|c| c.text_kept).sum::<u64>(), 0, "something of an erased text is in a file");
     // nor is a fact or a piece gone without a word, but at the end of the log with the index gone
     assert_eq!(counts.values().map(|c| c.silent_kept + c.no_reason).sum::<u64>(), 0, "gone without a word");
+}
+
+/// The open that finds facts lost says so, and mends what told it. The power goes at every moment of that open: the next
+/// one says it too. After every large hurt to one file of the facts, to a note together with each segment, with the index
+/// kept and gone.
+#[test]
+fn a_cut_in_the_open_that_finds_facts_lost_does_not_hide_it() {
+    let variants = if std::env::var("FULL").is_ok() { 12 } else { 1 };
+    let (mut rng, mut hurts, mut cuts, mut silent) = (Rng(5), 0, 0, BTreeMap::<String, u64>::new());
+    for (kind, store) in stores() {
+        let small = kind != "many segments";
+        let of_facts: Vec<&String> = store.disk.0.keys().filter(|n| n.contains("own")).collect();
+        let notes = of_facts.iter().filter(|n| !is_segment(n));
+        assert!(notes.clone().count() > 0 && of_facts.iter().any(|n| is_segment(n)), "{of_facts:?}");
+        let mut cases: Vec<Vec<&String>> = of_facts.iter().map(|n| vec![*n]).collect();
+        cases.extend(notes.flat_map(|n| of_facts.iter().filter(|s| is_segment(s)).map(|s| vec![*n, *s])));
+        for (names, how) in cases.iter().flat_map(|c| [Hurt::Header, Hurt::AllZeros, Hurt::Gone].map(|h| (c, h))) {
+            let kept = names.iter().fold(store.disk.clone(), |d, n| hurt(&d, n, how, 0, &mut rng));
+            for (index, disk) in [("kept", kept.clone()), ("gone", without_index(kept).disk())] {
+                let files = SimFiles::from_disk(disk, true);
+                let mut set = settings();
+                if small {
+                    (set.log.statements, set.log.facts) = (64 << 20, 4 << 20);
+                }
+                let Ok((s, opening)) = open_as(&files, 1, set) else { continue };
+                if !opening.facts_lost {
+                    continue;
+                }
+                hurts += 1;
+                let record = files.record();
+                drop(s);
+                for after in 0..=record.len() {
+                    for variant in 0..variants {
+                        let cut = record.disk(after, variant, &mut rng);
+                        cuts += 1;
+                        let place = || format!("{kind}, {how:?} in {names:?}, index {index}, cut after {after}");
+                        let (s, opening, files) = open_any(&cut, small).unwrap_or_else(|e| panic!("{}: {e}", place()));
+                        unrecorded_is_right(&s, &files.disk(), &opening).unwrap_or_else(|e| panic!("{}: {e}", place()));
+                        if !opening.facts_lost {
+                            *silent.entry(format!("{kind}, {how:?} in {names:?}, index {index}")).or_default() += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{hurts} hurts that lose facts, {cuts} cuts in the open that finds them; silent: {silent:?}");
+    assert!(hurts > 60 && cuts > 5000, "{hurts} hurts, {cuts} cuts");
+    assert!(silent.is_empty(), "{silent:?}");
 }
 
 /// An index is a cache: whether a store opens is not for it to say.
