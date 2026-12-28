@@ -247,6 +247,23 @@ fn a_kept_index_names_what_a_lost_segment_had() {
         assert_eq!(said(&files), [false; 2]);
         is_lost_for_good(&without(&files, "index"));
 
+        // the hole given up: the index has the same keys as before, and the comparison says how many it has alone
+        let given_up = SimFiles::from_disk(files.disk(), false);
+        let (s, _) = open(&given_up).unwrap();
+        let before = facts(&s);
+        for step in 0.. {
+            if s.check().unwrap().damage.is_empty() {
+                break;
+            }
+            assert!(step < 20, "{file} is not given up");
+            s.tidy_facts(true).unwrap();
+        }
+        let alone = before.values().filter(|v| v.is_none()).count() + usize::from(s.piece_len(&id(7)).is_err());
+        let c = s.check().unwrap();
+        assert!(c.found_nothing() && c.damage.is_empty() && c.given_up == alone, "{alone} {c:?}");
+        assert_eq!(facts(&s), before);
+        drop(s);
+
         let (s, _) = open(&files).unwrap();
         for key in facts(&s).into_iter().filter(|(_, v)| v.is_none()).map(|(k, _)| k) {
             s.change(&[change(&key, Some(b"new"))]).unwrap();

@@ -222,8 +222,9 @@ pub struct Opening {
     /// written, the open gives `Error::Full`.
     ///
     /// Nothing takes it back yet. When something does: who says "this is repaired" is Persist, at an operator's act; the
-    /// store only records that it was said, when, and with what note. Before that a segment that is gone must be one that
-    /// can be given up: today [`Store::tidy_facts`] gives `Error::Damaged` there, and the hole would be found again.
+    /// store only records that it was said, when, and with what note. Before that a hole has to be given up
+    /// ([`Store::tidy_facts`]), or the next open that makes the index again finds it once more. It errs to the careful side:
+    /// what was given up counts when the index is made again also if each of its keys was written anew since.
     ///
     /// **What it cannot tell of**, for nothing says that it was there: the last commits of the last segment, if that
     /// lost its end or is damaged there, and the index has not seen them, because it is gone too or was not
