@@ -38,9 +38,8 @@ struct Told {
     erased: usize,
     facts: usize,
     moved: usize,
-    /// Moves to where the record is already, and moves of a number the index does not have.
+    /// Moves to where the record is already.
     there_already: usize,
-    not_there: usize,
 }
 
 struct Pair {
@@ -59,7 +58,6 @@ impl Pair {
         let new = |n: &Number| c.entries.iter().any(|e| e.number == *n);
         for (n, at) in c.moved.iter().filter(|m| !new(&m.0)) {
             self.told.there_already += usize::from(before.get(n).is_some_and(|h| h.at == *at));
-            self.told.not_there += usize::from(!before.contains_key(n));
         }
         self.real.add(c)?;
         self.model.add(c)
@@ -297,56 +295,109 @@ fn damage(files: &SimFiles, h: &Held, byte: u64) {
 const HEAD: u64 = 60;
 const TEXT: u64 = 125;
 
-/// After a damaged head the log tells again where everything in the tidied segments is: also what the index has
-/// there already, and what it does not have since the walk that made it left it out.
-#[test]
-fn damage_leaves_a_hole_and_moves_that_change_nothing() {
-    let mut w = Work::new(11);
-    for _ in 0..12 {
-        w.put(3);
-    }
-    // something is erased in the first segment, so that tidying gains
-    let first = held(&w.p.real)[&1];
-    let mut places = vec![];
-    w.p.real
-        .voices(&first.row, &mut |h| {
+impl Work {
+    /// Where all voices of a row are, and the erasure of it.
+    fn erase(&mut self, row: &Id) {
+        let mut places = vec![];
+        let voices = self.p.real.voices(row, &mut |h| {
             places.push(h.at);
             Walk::On
-        })
-        .unwrap();
-    let c = w.log.as_mut().unwrap().erase(&first.row, &places, &ByBytes).unwrap();
-    w.p.add(&c).unwrap();
+        });
+        voices.unwrap();
+        let c = self.log.as_mut().unwrap().erase(row, &places, &ByBytes).unwrap();
+        self.p.add(&c).unwrap();
+    }
+
+    /// Both indexes emptied and made again. How much was damaged.
+    fn make_again(&mut self) -> usize {
+        self.p.real.reset(1).unwrap();
+        self.p.model.reset(1).unwrap();
+        let damage = self.p.walk(self.log.as_ref().unwrap());
+        self.p.agree("made again");
+        damage
+    }
+
+    /// Is the end of this text in a file?
+    fn in_a_file(&self, text: &[u8]) -> bool {
+        let end = &text[text.len() - 16..];
+        self.files.disk().0.values().any(|f| f.windows(16).any(|w| w == end))
+    }
+}
+
+/// A log of some segments whose first one was tidied.
+fn tidied() -> Work {
+    let mut w = Work::new(11);
+    (0..12).for_each(|_| w.put(3));
+    // something is erased in it, so that tidying gains
+    let first = held(&w.p.real)[&1];
+    w.erase(&first.row);
     w.tidy(1);
     assert!(w.p.told.moved > 0);
+    w
+}
 
-    // one that moved is damaged, and the index is made again: that number is missing, and no other
-    let lost = *held(&w.p.real).values().find(|h| h.at.segment == 1 && !h.erased).unwrap();
-    damage(&w.files, &lost, TEXT);
-    let covers = w.p.real.covers();
-    let log = w.log.as_ref().unwrap();
-    assert!(matches!(log.statement(lost.at, &lost.statement), Err(Error::Damaged { .. })));
-    let mut want = held(&w.p.real);
-    want.remove(&lost.number);
-    w.p.real.reset(covers.2).unwrap();
-    w.p.model.reset(covers.2).unwrap();
-    assert_eq!(w.p.walk(log), 1);
-    w.p.agree("with a hole");
-    assert_eq!(held(&w.p.real), want);
-    w.flush();
+/// A statement whose text is damaged is in an index made again, with nothing read from it: it is found by its
+/// row, so that an erasure reaches what is left of the text.
+#[test]
+fn a_damaged_text_is_found_and_erased() {
+    let mut w = tidied();
+    let before = held(&w.p.real);
+    let read = |n: &Number| ByBytes.read(&w.texts[n].0);
+    let bad = *before.values().find(|h| h.at.segment == 1 && !h.erased && !read(&h.number).keys.is_empty()).unwrap();
+    let (text, key) = (w.texts[&bad.number].0.clone(), read(&bad.number).keys[0]);
+    let under = |p: &Pair| {
+        let mut there = false;
+        p.real
+            .under(&key, &mut |h| {
+                there |= h.number == bad.number;
+                Walk::On
+            })
+            .unwrap();
+        there
+    };
+    assert!(under(&w.p));
+    damage(&w.files, &bad, TEXT);
+    assert!(matches!(w.log.as_ref().unwrap().statement(bad.at, &bad.statement), Err(Error::Damaged { .. })));
 
-    // more arrives and one of it is damaged before the index was flushed
-    let next = w.log.as_ref().unwrap().next_number();
-    for _ in 0..3 {
-        w.put(3);
-    }
+    assert_eq!(w.make_again(), 1);
+    assert_eq!(held(&w.p.real), before, "every number and every place");
+    assert!(!under(&w.p), "nothing was read from it");
+
+    assert!(w.in_a_file(&text));
+    w.erase(&bad.row);
+    assert!(!w.in_a_file(&text));
+    w.p.agree("erased");
+    assert!(held(&w.p.real)[&bad.number].erased);
+    let after = held(&w.p.real);
+    w.make_again();
+    assert_eq!(held(&w.p.real), after);
+}
+
+/// A statement whose head is damaged is a hole in the numbers. Its record could have said that a segment was
+/// tidied, so the log tells once more where everything in those is, which the index has already.
+///
+/// The log makes no move for a number the index does not have. `index_model.rs` does.
+#[test]
+fn a_damaged_head_leaves_a_hole() {
+    let mut w = tidied();
+    // the index was flushed before it came
+    let bad = w.log.as_ref().unwrap().next_number();
+    (0..3).for_each(|_| w.put(3));
     let mut want = held(&w.p.real);
-    let new = want.remove(&next).unwrap();
-    // its head: it could have said that a segment was tidied
-    damage(&w.files, &new, HEAD);
+    damage(&w.files, &want.remove(&bad).unwrap(), HEAD);
     w.p.told = Told::default();
     assert_eq!(w.die_and_open(), 1);
     println!("{:?}", w.p.told);
-    assert!(w.p.told.there_already > 0 && w.p.told.not_there == 1, "{:?}", w.p.told);
+    assert!(w.p.told.there_already > 0, "{:?}", w.p.told);
     w.p.agree("told again");
     assert_eq!(held(&w.p.real), want);
+
+    // the same in one made from nothing, and numbers go on behind it
+    assert_eq!(w.make_again(), 1);
+    assert_eq!(held(&w.p.real), want);
+    let next = w.log.as_ref().unwrap().next_number();
+    w.put(1);
+    w.p.agree("one more");
+    assert_eq!(held(&w.p.real).len(), want.len() + 1);
+    assert!(held(&w.p.real).contains_key(&next));
 }
