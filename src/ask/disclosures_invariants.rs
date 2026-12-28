@@ -950,7 +950,7 @@ where
         !env.windows(note.len()).any(|w| w == note.as_bytes()),
         "the envelope carries no plain note"
     );
-    let held = held_disclosures(d, &sealed).await.unwrap();
+    let held = held_disclosures(d, &row, &sealed).await.unwrap();
     assert_eq!(held, set, "it opens to its digest");
 
     // C27: served to no peer, the row's own self included, even one the
@@ -1012,7 +1012,7 @@ where
         matches!(cut, Cut::Tombstoned { ref by, deleted: 1, .. } if *by == notice_id),
         "{cut:?}"
     );
-    assert!(held_disclosures(d, &c_sealed).await.unwrap().is_empty());
+    assert!(held_disclosures(d, &c_row, &c_sealed).await.unwrap().is_empty());
     assert!(d
         .purge_tombstoned("blob", &hex::encode(c_set.digests()[0]))
         .await
@@ -1039,7 +1039,7 @@ where
         matches!(cut, Cut::Tombstoned { deleted: 1, ref digests, .. } if digests == &vec![digest]),
         "{cut:?}"
     );
-    assert!(held_disclosures(d, &sealed).await.unwrap().is_empty());
+    assert!(held_disclosures(d, &row, &sealed).await.unwrap().is_empty());
     assert!(d.get_blob(&address).await.unwrap().is_none());
     for x in [digest, address] {
         assert!(d
@@ -1141,7 +1141,7 @@ where
         .await
         .unwrap();
     assert_eq!(
-        held_disclosures(d, &sealed).await.unwrap(),
+        held_disclosures(d, &row, &sealed).await.unwrap(),
         set,
         "withdrawal sweep: nothing is cut before the sweep runs"
     );
@@ -1149,7 +1149,7 @@ where
     let read = swept.read;
     assert!(read >= 1, "withdrawal sweep: the withdrawal is read");
     assert!(
-        held_disclosures(d, &sealed).await.unwrap().is_empty(),
+        held_disclosures(d, &row, &sealed).await.unwrap().is_empty(),
         "withdrawal sweep: the sweep cuts what the withdrawal takes"
     );
 }
@@ -1278,7 +1278,7 @@ where
         if want == WithdrawalDescent::Nothing {
             assert_eq!(cut, Cut::Stands, "{dimension}");
             assert_eq!(
-                held_disclosures(d, &sealed).await.unwrap(),
+                held_disclosures(d, &row, &sealed).await.unwrap(),
                 set,
                 "{dimension}: nothing is dropped"
             );
@@ -1308,7 +1308,7 @@ where
                 matches!(cut, Cut::Tombstoned { deleted: 1, .. }),
                 "{dimension}: {cut:?}"
             );
-            assert!(held_disclosures(d, &sealed).await.unwrap().is_empty());
+            assert!(held_disclosures(d, &row, &sealed).await.unwrap().is_empty());
         } else if want == WithdrawalDescent::Row {
             // The whole row goes with its disclosures; the withdrawal stays
             // as the record, and a re-offer is refused under the tombstone.
@@ -1323,7 +1323,7 @@ where
                 ),
                 "{dimension}: {cut:?}"
             );
-            assert!(held_disclosures(d, &sealed).await.unwrap().is_empty());
+            assert!(held_disclosures(d, &row, &sealed).await.unwrap().is_empty());
             assert!(
                 matches!(
                     crate::ask::rows::load_row(d, &row).await.unwrap(),
@@ -1366,7 +1366,7 @@ where
                 matches!(cut, Cut::Tombstoned { deleted: 1, .. }),
                 "{dimension}: {cut:?}"
             );
-            assert!(held_disclosures(d, &sealed).await.unwrap().is_empty());
+            assert!(held_disclosures(d, &row, &sealed).await.unwrap().is_empty());
             assert_eq!(
                 keep_set(d, &row, &set, Presenter::Local).await.unwrap(),
                 KeepOutcome::Withdrawn,

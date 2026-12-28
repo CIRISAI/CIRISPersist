@@ -735,6 +735,8 @@ impl CegBackend {
         if let Some(row) = held {
             return Ok(row);
         }
+        // A new key over one that was lost would lose for good what is sealed under the old one.
+        self.absence().is_sure::<BlobError>("the content master")?;
         let source = crate::host::rt::dispatch_blocking(|| content_master_key(true)).await;
         let made = crate::host::clock::now().to_rfc3339();
         let row = match source {

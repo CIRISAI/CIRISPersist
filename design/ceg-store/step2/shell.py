@@ -29,6 +29,7 @@ are the traits' own with one set of imports in place of twenty-six.
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -89,6 +90,12 @@ SOURCES: dict[str, tuple[str, dict[str, str]]] = {
 # A trait that is there only under a feature. Its functions are in a file of their own.
 UNDER = {"AuditService": '#[cfg(feature = "cirisaudit")]'}
 
+# Traits that SQLite's backend has and this script does not write: by hand in the file named, or not wanted here.
+BY_HAND = {
+    "AgentRecordNotes": "agent_records.rs", "GraphService": "graph.rs", "DropEdge": "graph.rs",
+    "ArmBytesPause": "", "ArmEvictPause": "",  # hooks of SQLite's own tests
+}
+
 # Short names every file of Rust knows, and short names of a signature itself.
 KNOWN = {"Self", "Result", "Option", "Vec", "String", "Send", "Sync", "Some", "None", "Fn", "FnMut", "FnOnce", "Box"}
 
@@ -104,7 +111,7 @@ RULES: list[tuple[str, str]] = [
     ("fold", r"::(fold_\w+|put_fold_\w+|\w*accord_skips?|\w*roster_proposals?|vote_window_first_held|\w*cosign_(receipts?|signatures|alias|aliases)"
              r"|unconclude_attestation)$"),
     ("rows", r"::(edition2_\w+|put_edition2_(statement|genesis|object)|stream_named_digests|blob_received_under"
-             r"|\w*voice_proofs|trace_id_of_blob|note_blob_received|root_edges_carried)$"),
+             r"|\w*voice_proofs|trace_id_of_blob|note_blob_received|root_edges_carried|first_row_stating)$"),
     ("erase", r"::(drop_\w+_row|purge_\w+|list_purge_\w+|put_erasure_\w+|store_purge_execution"
               r"|list_withdrawals_since|delete_traces_for_agent_id_hash)$"),
     ("audit", r"^AuditService::"),
@@ -268,6 +275,20 @@ def functions_there() -> dict[str, list[str]]:
     return there
 
 
+def unknown_traits() -> list[tuple[str, str]]:
+    """The traits of `SqliteBackend` that are neither in the blocks nor in BY_HAND."""
+    known = {b.path.rsplit("::", 1)[-1] for b in blocks()} | set(BY_HAND)
+    found = set()
+    for file in (ROOT / "src").rglob("*.rs"):
+        if OUT not in file.parents:
+            for m in re.finditer(r"^\s*impl(?:<[^>]*>)? ([\w:]+)(?:<[^>]*>)? for [\w:]*Sqlite\w*Backend\b",
+                                 file.read_text(), re.M):
+                name = m[1].rsplit("::", 1)[-1]
+                if name not in known:
+                    found.add((name, str(file.relative_to(ROOT))))
+    return sorted(found)
+
+
 def write_traits() -> None:
     text = """//! Every store trait for [`CegBackend`], each function handing over to the one of the same name in its group's
 //! file. **Made by `design/ceg-store/step2/shell.py write`: do not change it by hand.**
@@ -284,6 +305,7 @@ use super::CegBackend;
             text += f"        CegBackend::{f.inherent}(self{args}){'.await' if f.is_async else ''}\n    }}\n"
         text += "}\n"
     (OUT / "traits.rs").write_text(text)
+    subprocess.run(["rustfmt", "--edition", "2021", OUT / "traits.rs"], check=True)
 
 
 def write_stubs(missing: list[Function]) -> None:
@@ -308,6 +330,7 @@ def write_stubs(missing: list[Function]) -> None:
             text += "".join(f"    {a}\n" for a in f.attrs) + f"    {f.head(f.inherent, 'pub(crate) ')} {{\n"
             text += f'        not_yet("{f.name}")\n    }}\n\n'
         file.write_text(text.rstrip("\n") + "\n}\n")
+        subprocess.run(["rustfmt", "--edition", "2021", file], check=True)
 
 
 # What the engine asks of SQLite and not of a trait: where the new arm is not the SQLite arm with another name.
@@ -482,9 +505,12 @@ def main() -> int:
             print(f"new: {f.trait}::{f.name} (group {f.group})")
         for n, files in twice.items():
             print(f"twice: {n} in {' and '.join(files)}")
+        unknown = unknown_traits()
+        for name, where in unknown:
+            print(f"a trait that this script does not know: {name} in {where}")
         print("in no trait:", ", ".join(sorted(n for n in there if n not in wanted)) or "none")
         print(f"{len(wanted)} functions wanted, {len(missing)} new, {len(twice)} twice")
-        return 1 if missing or twice else 0
+        return 1 if missing or twice or unknown else 0
     print(__doc__)
     return 2
 

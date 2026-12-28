@@ -1122,6 +1122,7 @@ async fn accept_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
                 group: &fo.group,
                 member: &c.a.pen.iss,
                 head: &fo.row.0,
+                further_heads: &[],
                 effective_at_ms: 7_000,
                 asserted_at_ms: 7_000,
                 voice: RoomVoice::Public,
@@ -1199,6 +1200,7 @@ async fn vote_scene(c: &Cast, plan: &Plan, votes: Votes) -> Result<Scene, Fail> 
                 group: &fo.group,
                 member: &c.x.pen.iss,
                 head: &fo.row.0,
+                further_heads: &[],
                 effective_at_ms: 5_500,
                 asserted_at_ms: 5_500,
                 // the row names the newest place of the device that signs it

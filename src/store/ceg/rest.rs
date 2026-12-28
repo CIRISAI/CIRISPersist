@@ -1106,3 +1106,21 @@ impl CegBackend {
         not_yet("run_retention")
     }
 }
+
+impl CegBackend {
+    // FederationDirectory
+
+    pub(crate) async fn held_blob_is_a_disclosure(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<bool>, crate::federation::Error> {
+        not_yet("held_blob_is_a_disclosure")
+    }
+
+    pub(crate) async fn get_halt_latch(
+        &self,
+        family_key_id: &str,
+    ) -> Result<Option<String>, crate::federation::Error> {
+        not_yet("get_halt_latch")
+    }
+}

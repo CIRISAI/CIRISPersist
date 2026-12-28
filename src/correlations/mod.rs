@@ -13,7 +13,7 @@
 //!   (trace_id + span_id + parent_span_id)
 //! - `log` — structured log records (log_level + tags)
 //!
-//! The trait exposes 4 methods:
+//! The trait exposes 6 methods:
 //!
 //! - **`record_correlation`** — `correlation_id`-keyed INSERT with
 //!   `ON CONFLICT DO NOTHING`. First writer wins; subsequent writers
@@ -28,6 +28,10 @@
 //!   overwrite with NULL). Refreshes `updated_at` to NOW. Returns
 //!   `false` when the correlation doesn't exist (no error — agent
 //!   treats as "stale id, drop").
+//!
+//! - **`delete_correlation`**, **`delete_correlations`** (v63.7.0) — delete
+//!   the rows named by id, in one transaction; an id that names none is no
+//!   error.
 //!
 //! - **`query_correlations`** — cursor-paged read. Filter by any of:
 //!   `service_type`, `correlation_type`, `trace_id` (distributed-

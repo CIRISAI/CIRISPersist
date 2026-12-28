@@ -108,6 +108,12 @@ mod list_doors;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod person_doors;
 
+// v63.8.0 — an agent's durable records, and its graph over them.
+#[cfg(all(any(feature = "postgres", feature = "sqlite"), feature = "cirisgraph"))]
+mod agent_doors;
+#[cfg(all(any(feature = "postgres", feature = "sqlite"), feature = "cirisgraph"))]
+pub use agent_doors::{agent_rows_written, AgentPut, AgentRecordsError, AgentSync, GraphNodeAt};
+
 // The author's own copy: the keys this device holds and what stays.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod own_copy_doors;
@@ -2415,63 +2421,23 @@ impl Engine {
         Ok(crate::ask::produce::Pen { kid, iss })
     }
 
-    /// v63.1.0 -- **the rows that seat this node's key under the identity it
-    /// signs as** (`pen.iss`): the heads of that identity's self roster that
-    /// seat the key. A row signed as an identity by one of its keys reads for
-    /// that identity only where the seating is in the row's own causal past, so
-    /// a producer cites these (`refs.also.cites`). Empty where the pen is the
-    /// key's own reference (the key signs as itself, nothing to cite), or no
-    /// roster seats the key.
+    /// [`crate::ask::party::seating_cites`] of `pen`, over this engine's
+    /// directory.
     ///
     /// # Errors
-    /// The directory's read failures; never an empty answer in their place.
+    /// As there.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn seating_cites(
         &self,
         pen: &crate::ask::produce::Pen,
     ) -> Result<Vec<[u8; 32]>, crate::federation::Error> {
-        let own_key = ciris_verify_core::edition2::identity_ref(&pen.kid);
-        if own_key == pen.iss {
-            return Ok(Vec::new());
-        }
         let dir = self.federation_directory();
-        let read = crate::ask::seats::devices_of_read(dir.as_ref(), &pen.iss, false)
+        let on = crate::ask::party::seating_cites(dir.as_ref(), pen)
             .await
             .map_err(|e| {
                 crate::ask::wait_error::federation_error(e, "ask:seating_cites", "seating cites")
             })?;
-        // Only the gap that adds THIS key matters: another device's missing add
-        // holds nothing up.
-        if !read.devices.iter().any(|d| d.key == own_key) {
-            let gap = crate::ask::seats::gap_adding(dir.as_ref(), &read, &pen.iss, &own_key)
-                .await
-                .map_err(|e| {
-                    crate::ask::wait_error::federation_error(
-                        e,
-                        "ask:seating_cites",
-                        "seating cites",
-                    )
-                })?;
-            if !gap.is_empty() {
-                crate::ask::verdict_log::verdict(
-                    "seating_cites",
-                    None,
-                    "waits",
-                    "the row that adds the signing key is not complete yet",
-                    &gap,
-                );
-                return Err(crate::federation::Error::link_not_held(
-                    "ask:seating_cites",
-                    gap.iter().map(|r| r.hex()).collect::<Vec<_>>().join(","),
-                ));
-            }
-        }
-        Ok(read
-            .devices
-            .into_iter()
-            .find(|d| d.key == own_key)
-            .map(|d| d.roster_heads.into_iter().map(|h| h.0).collect())
-            .unwrap_or_default())
+        Ok(on.into_iter().map(|r| r.0).collect())
     }
 
     /// v63.1.0 -- **the pen a further voice over the held row `rid` signs
@@ -6392,6 +6358,130 @@ impl Engine {
         crate::ask::party::trusted_through_of(self.federation_directory().as_ref(), key).await
     }
 
+    /// v63.7.0 (CC 3.1.3.2; CIRISPersist#1381) — **the newest content rows of
+    /// `member` in `room`**, for the row that ends their stay there: a removal
+    /// or their own resignation names
+    /// [`RoomTips::to_name`](crate::ask::party::RoomTips::to_name) in
+    /// `trusted_through`. An end that names none holds none of the member's
+    /// rows good. [`Self::trusted_through_of`] is over every room of a key, and
+    /// is the one for the end of a KEY. See
+    /// [`ask::party::room_tips_of`](crate::ask::party::room_tips_of).
+    ///
+    /// # Errors
+    /// As [`ask::party::room_tips_of`](crate::ask::party::room_tips_of).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn room_tips_of(
+        &self,
+        room: &str,
+        member: &crate::present::Key,
+    ) -> Result<crate::ask::party::RoomTips, crate::ask::seats::AskError> {
+        crate::ask::party::room_tips_of(self.federation_directory().as_ref(), room, member).await
+    }
+
+    /// v63.7.0 (CC 3.4) — **say whose room keys are**, for the refusal of a peer
+    /// in private rooms ([`ask::refusal_facts`](crate::ask::refusal_facts)). It
+    /// replaces everything said before for this node, and is kept in memory
+    /// alone: a host says it at each start.
+    ///
+    /// Nothing asks it yet: the door still judges a refused peer's rows as in
+    /// 63.6.0.
+    ///
+    /// # Errors
+    /// [`Error::Unsupported`](crate::federation::Error::Unsupported) for an
+    /// engine that has no node key.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub fn set_refusal_facts(
+        &self,
+        facts: crate::ask::refusal_facts::RefusalFacts,
+    ) -> Result<(), crate::federation::Error> {
+        crate::ask::refusal_facts::set(&self.refusal_node()?, facts);
+        Ok(())
+    }
+
+    /// Add one room key to what [`Self::set_refusal_facts`] said; before it was
+    /// called this adds nothing.
+    ///
+    /// # Errors
+    /// As [`Self::set_refusal_facts`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub fn add_room_key(
+        &self,
+        key: &crate::present::Key,
+        of: crate::ask::refusal_facts::RoomKeyOf,
+    ) -> Result<(), crate::federation::Error> {
+        crate::ask::refusal_facts::add_room_key(&self.refusal_node()?, key.clone(), of);
+        Ok(())
+    }
+
+    /// Add one voice of the node's own person in the private room `room` (its
+    /// group id).
+    ///
+    /// # Errors
+    /// As [`Self::set_refusal_facts`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub fn add_voice(
+        &self,
+        room: &str,
+        voice: &crate::present::Key,
+    ) -> Result<(), crate::federation::Error> {
+        crate::ask::refusal_facts::add_voice(&self.refusal_node()?, room.to_owned(), voice.clone());
+        Ok(())
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    fn refusal_node(&self) -> Result<String, crate::federation::Error> {
+        self.federation_directory()
+            .node_key_id()
+            .ok_or(crate::federation::Error::Unsupported {
+                method: "set_refusal_facts",
+            })
+    }
+
+    /// v63.7.0 (CC 3.1.3.2; CIRISPersist#1381) — **the held content rows that are
+    /// not in their room's content**, by group id, each with why and whether
+    /// this node came to hold it only after the author's stay ended. A room
+    /// where nobody left or was removed costs one look and is not listed.
+    ///
+    /// Not to hide rows by yet: `membership:keeps` rows are not read before the
+    /// Kernel counts them, and an end that names no tip holds none of the
+    /// member's rows good. See
+    /// [`ask::seats::room_content`](crate::ask::seats::room_content).
+    ///
+    /// # Errors
+    /// As [`ask::seats::room_content::rooms_out`](crate::ask::seats::room_content::rooms_out).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn rooms_content_out(
+        &self,
+    ) -> Result<
+        std::collections::BTreeMap<String, crate::ask::seats::room_content::RoomOut>,
+        crate::ask::seats::AskError,
+    > {
+        Box::pin(crate::ask::seats::room_content::rooms_out(
+            self.federation_directory().as_ref(),
+        ))
+        .await
+    }
+
+    /// v63.7.0 (CIRISPersist#1381) — [`Self::room_tips_of`] over the rows this
+    /// node held before it held `end`: for the `membership:keeps` rows of a stay
+    /// that ended earlier, so that nothing the member signed afterwards is
+    /// vouched for. `None`: this node holds the member's rows only since the end
+    /// and cannot tell which came before. See
+    /// [`ask::party::room_tips_before`](crate::ask::party::room_tips_before).
+    ///
+    /// # Errors
+    /// As [`ask::party::room_tips_before`](crate::ask::party::room_tips_before).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn room_tips_before(
+        &self,
+        room: &str,
+        member: &crate::present::Key,
+        end: &crate::federation::edition2::names::RowId,
+    ) -> Result<Option<crate::ask::party::RoomTips>, crate::ask::seats::AskError> {
+        crate::ask::party::room_tips_before(self.federation_directory().as_ref(), room, member, end)
+            .await
+    }
+
     /// **The next step of taking `target` off `person`'s device list**
     /// (CC 3.3.6.4), drafted for `device` to sign, at this node's clock: the
     /// request, the waiting row, how long the day still runs, the landing, or
@@ -6408,7 +6498,8 @@ impl Engine {
     /// ([`Self::trusted_through_of`]), which is right only where nobody else
     /// used the device; the app shows the list and lets the person take rows
     /// out. A binding the person does not keep is ended first
-    /// (`revoke_owner_binding`). See
+    /// (`revoke_owner_binding`). The device's key in a private room is taken off
+    /// there, by [`Self::room_key_removal_next`]. See
     /// [`ask::seats::device_removal_next`](crate::ask::seats::device_removal_next).
     ///
     /// # Errors
@@ -6431,6 +6522,42 @@ impl Engine {
             person,
             target,
             device,
+            &trusted,
+            crate::host::clock::now().timestamp_millis(),
+        )
+        .await
+    }
+
+    /// v63.8.0 — **the next step of taking the room key `target` off the list
+    /// of `voice` in the private room `room`** (CC 3.1.3.2), drafted for `by`,
+    /// another room key of that voice, at this node's clock. A removal from the
+    /// person's list ([`Self::device_removal_next`]) ends nothing in a private
+    /// room, so a host asks this too, once for each such room the device had a
+    /// key in. `trusted` as there. See
+    /// [`ask::seats::room_key_removal_next`](crate::ask::seats::room_key_removal_next).
+    ///
+    /// # Errors
+    /// As [`ask::seats::room_key_removal_next`](crate::ask::seats::room_key_removal_next).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn room_key_removal_next(
+        &self,
+        room: (crate::ask::produce::GroupKind, &str),
+        voice: &crate::present::Key,
+        target: &crate::present::Key,
+        by: &crate::ask::produce::Pen,
+        trusted: Option<&[crate::federation::edition2::names::RowId]>,
+    ) -> Result<crate::ask::seats::RemovalStep, crate::ask::seats::AskError> {
+        let dir = self.federation_directory();
+        let trusted = match trusted {
+            Some(t) => t.to_vec(),
+            None => crate::ask::party::trusted_through_of(dir.as_ref(), target).await?,
+        };
+        crate::ask::seats::room_key_removal_next(
+            dir.as_ref(),
+            room,
+            voice,
+            target,
+            by,
             &trusted,
             crate::host::clock::now().timestamp_millis(),
         )
@@ -7176,7 +7303,8 @@ impl Engine {
     ///    nothing and drains nothing.
     /// 2. **Match by signing key only.** A landed row makes provable the
     ///    statements SIGNED BY the key it proves: a key record's recorded key,
-    ///    an occurrence's `occurrence_key_id`. A waiting statement is matched
+    ///    an occurrence's `occurrence_key_id`, and for an agent's record or its
+    ///    owner's binding the agent's further keys. A waiting statement is matched
     ///    on its signing key alone, never on its issuer. The chain follows:
     ///    a re-run entry that is itself a key record or an occurrence adds the
     ///    keys it proves, so a person's record landing last re-runs the
@@ -7247,12 +7375,32 @@ impl Engine {
         if !own_proven {
             return;
         }
-        let landed = crate::ask::admit::keys_proved_by(statement);
+        let landed = Self::keys_settled_by(directory.as_ref(), statement).await;
         if landed.is_empty() {
             return;
         }
-        self.drain_awaiting(landed.into_iter().collect(), None)
-            .await;
+        self.drain_awaiting(landed, None).await;
+    }
+
+    /// The keys whose waiting statements a proven `statement` can settle: the
+    /// key it proves and, where it is an agent's record or its owner's binding
+    /// (v63.8.0), the agent's further keys. A failed read of those is logged,
+    /// and the statements wait for the next landing or the boot sweep.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn keys_settled_by(
+        directory: &dyn crate::federation::FederationDirectory,
+        statement: &[u8],
+    ) -> std::collections::BTreeSet<[u8; 32]> {
+        let mut keys: std::collections::BTreeSet<_> = crate::ask::admit::keys_proved_by(statement)
+            .into_iter()
+            .collect();
+        match crate::ask::agent_keys::keys_settled_by(directory, statement).await {
+            Ok(more) => keys.extend(more),
+            Err(e) => {
+                tracing::warn!(error = %e, "an agent's further keys could not be read: what they signed waits");
+            }
+        }
+        keys
     }
 
     /// Run the steps of each waiting statement signed by a key in `keys` (of
@@ -7299,7 +7447,7 @@ impl Engine {
                     .await;
                 queue().done(a.seq);
                 drop(arriving);
-                keys.extend(crate::ask::admit::keys_proved_by(&a.statement));
+                keys.extend(Self::keys_settled_by(directory.as_ref(), &a.statement).await);
                 progressed = true;
             }
             if !progressed {
@@ -7700,8 +7848,9 @@ impl Engine {
         let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
         // This node signs as a key of a voice (a device of a person) or as its
         // own identity (an agent, a server node: no person names its key, and
-        // nothing is cited). A device's grant cites its OWN voice's roster
-        // heads, so the key's seating is in the row's causal past.
+        // nothing is cited but, by an agent's further key, the row that adds
+        // it). A device's grant cites its OWN voice's roster heads, so the
+        // key's seating is in the row's causal past.
         let signer_roster: Vec<crate::federation::edition2::names::RowId> =
             match crate::ask::seats::person_of_key(
                 directory.as_ref(),
@@ -7773,7 +7922,16 @@ impl Engine {
                         }
                     }
                 }
-                _ => Vec::new(),
+                _ => match self.seating_cites(&pen).await {
+                    Ok(on) => on
+                        .into_iter()
+                        .map(crate::federation::edition2::names::RowId)
+                        .collect(),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "content grants are not emitted: the signing key's place cannot be read");
+                        return;
+                    }
+                },
             };
         // The roster heads the grants cite carry the held answers their rows
         // stand on, so a device added by another device's assent is landed in
@@ -7794,20 +7952,23 @@ impl Engine {
                             .ok(),
                         None => None,
                     };
-                    match heads.and_then(|h| h.heads.first().copied()) {
-                        Some(h) => Some(h.0),
-                        None => {
+                    // Every head: the roster they give together seats whoever
+                    // was admitted at the same moment as another.
+                    match heads.map(|h| h.heads.iter().map(|r| r.0).collect::<Vec<_>>()) {
+                        Some(h) if !h.is_empty() => Some(h),
+                        _ => {
                             tracing::warn!(family = %f, "no roster head: content grant not emitted");
                             continue;
                         }
                     }
                 }
             };
-            let placement = match (&g.cohort, head.as_ref()) {
-                (Cohort::Family(f), Some(h)) => GrantAt::Room {
+            let placement = match (&g.cohort, head.as_deref()) {
+                (Cohort::Family(f), Some([h, further @ ..])) => GrantAt::Room {
                     kind: GroupKind::Family,
                     id: f,
                     head: h,
+                    further_heads: further,
                 },
                 _ => GrantAt::SelfScope,
             };
@@ -10280,7 +10441,7 @@ mod tree_cache_listing_tests {
     where
         S: BlobWriteStore + FederationDirectory,
     {
-        let lifted = crate::ask::takedown::lifted_of(store, sha)
+        let lifted = crate::ask::takedown::passed_over(store, None, sha)
             .await
             .expect("the takedown look");
         store_blob_local_planned(

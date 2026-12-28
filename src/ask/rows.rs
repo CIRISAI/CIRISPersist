@@ -1,7 +1,7 @@
 //! Gathering the rows an answer needs. Lane ROWS.
 
 use crate::federation::edition2::door::AdmittedRow;
-use crate::federation::edition2::index_reads::{RowHead, RowSelector};
+use crate::federation::edition2::index_reads::{is_past_name, RowHead, RowSelector};
 use crate::federation::edition2::liveness::statement_parts;
 use crate::federation::edition2::names::{names_of, Name, RowId};
 use crate::federation::edition2::receipts::statement_id_of;
@@ -405,7 +405,12 @@ where
             };
             let mut names = BTreeSet::new();
             for v in &voices {
-                names.extend(v.names.iter().map(|n| n.row));
+                names.extend(
+                    v.names
+                        .iter()
+                        .filter(|n| is_past_name(&v.family, &n.role))
+                        .map(|n| n.row),
+                );
                 names.extend(attached_digest(&v.payload));
             }
             Loaded::NotPresentable {
@@ -598,6 +603,9 @@ pub struct ScanRow {
     pub author: Option<String>,
     /// Every row id the payload names (refs, and `attached_head_digest`).
     pub names: BTreeSet<RowId>,
+    /// v63.7.0 — of `names`, the rows that are no part of its past
+    /// ([`is_past_name`]).
+    pub no_past: BTreeSet<RowId>,
     /// The identity reference of each signing key held.
     pub keys: BTreeSet<Key>,
     /// Each held statement id.
@@ -615,6 +623,9 @@ pub struct ScanRow {
     /// where it has none. A selector only: [`crate::ask::route::route_of`]
     /// reads the route.
     pub destination_hash: Option<Vec<u8>>,
+    /// v63.7.0 — the group id a membership record states
+    /// ([`crate::federation::edition2::index_reads::room_of`]).
+    pub room: Option<[u8; 32]>,
 }
 
 impl ScanRow {
@@ -663,6 +674,8 @@ pub struct Kept {
     /// generation and is asked for again: never carried to another. The
     /// [`MADE_MAX`] last asked for, the newest last.
     made: std::sync::Mutex<Vec<Made>>,
+    /// v63.8.0 — the answers of [`answered`], by question, AT this generation.
+    answers: std::sync::Mutex<BTreeMap<String, Answer>>,
 }
 
 /// A lane's key and what it built.
@@ -703,6 +716,52 @@ pub(crate) fn make_here<T: Send + Sync + 'static>(key: [u8; 32], v: &Arc<T>) {
         }
         made.push((key, v.clone()));
     });
+}
+
+/// v63.8.0 — an answer kept by [`answered`].
+type Answer = Arc<dyn std::any::Any + Send + Sync>;
+
+/// v63.8.0 — what [`answered`] runs for an answer it has not kept.
+pub(crate) type Asked<'a, T, E> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'a>>;
+
+/// The most answers one generation keeps; past it they are asked again.
+const ANSWERS_MAX: usize = 4_096;
+
+/// v63.8.0 — **the answer to `question`, kept until the store changes**: the
+/// one read at this generation, else `ask`'s. `question` spells out everything
+/// `ask` reads beside the rows held, and `ask` reads no clock and no reader.
+/// Nothing is kept of a failure, nor for a directory that keeps no generation.
+/// No lock is held while `ask` runs. Its future is boxed: the readings that
+/// keep an answer are asked from inside each other.
+pub(crate) async fn answered<'a, D, T, E>(
+    dir: &D,
+    question: String,
+    ask: impl FnOnce() -> Asked<'a, T, E> + Send,
+) -> Result<Arc<T>, E>
+where
+    D: FederationDirectory + ?Sized,
+    T: Send + Sync + 'static,
+{
+    let Some(kept) = proof_state(dir).await else {
+        return ask().await.map(Arc::new);
+    };
+    let answers = || {
+        kept.answers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let known = answers().get(&question).cloned();
+    if let Some(v) = known.and_then(|a| a.downcast::<T>().ok()) {
+        return Ok(v);
+    }
+    let v = Arc::new(ask().await?);
+    let mut a = answers();
+    if a.len() >= ANSWERS_MAX {
+        a.clear();
+    }
+    a.insert(question, v.clone());
+    Ok(v)
 }
 
 /// How many proofs are written to the store in one go.
@@ -1418,15 +1477,24 @@ impl Scan {
             Arc::new({
                 let mut names: BTreeSet<RowId> = v.names.iter().map(|n: &Name| n.row).collect();
                 names.extend(attached_digest(&v.payload));
+                let mut behind: BTreeSet<RowId> = v
+                    .names
+                    .iter()
+                    .filter(|n| is_past_name(&v.family, &n.role))
+                    .map(|n| n.row)
+                    .collect();
+                behind.extend(attached_digest(&v.payload));
                 ScanRow {
                     family: v.family.clone(),
                     sub: v.sub.clone(),
                     author: v.author.clone(),
+                    no_past: names.difference(&behind).copied().collect(),
                     names,
                     keys: BTreeSet::new(),
                     statements: BTreeSet::new(),
                     identity_key_id: text(&v.payload, "identity_key_id"),
                     occurrence_key_id: text(&v.payload, "occurrence_key_id"),
+                    room: crate::federation::edition2::index_reads::room_of(&v.family, &v.payload),
                     targets: v
                         .names
                         .iter()
@@ -1636,6 +1704,7 @@ impl Scan {
                 for_everyone: base.for_everyone.clone(),
                 unproven: ProofSet::default(),
                 made: std::sync::Mutex::default(),
+                answers: std::sync::Mutex::default(),
             }));
         }
         // v63.4.0 — the proofs an earlier run of this store wrote down.
@@ -1655,6 +1724,7 @@ impl Scan {
             for_everyone: Arc::default(),
             unproven: ProofSet::default(),
             made: std::sync::Mutex::default(),
+            answers: std::sync::Mutex::default(),
         }))
     }
 
@@ -1859,7 +1929,7 @@ impl Scan {
                 let mut queue: VecDeque<RowId> = out.iter().copied().collect();
                 while let Some(id) = queue.pop_front() {
                     if let Some(r) = self.rows.get(&id) {
-                        for n in &r.names {
+                        for n in r.names.difference(&r.no_past) {
                             if out.insert(*n) {
                                 queue.push_back(*n);
                             }
@@ -1877,6 +1947,12 @@ impl Scan {
                         .get(i)
                         .is_some_and(|r| families.contains(&r.family))
                 })
+                .collect(),
+            RowSelector::RoomRoster(group) => self
+                .rows
+                .iter()
+                .filter(|(_, r)| r.room.as_ref() == Some(group))
+                .map(|(id, _)| *id)
                 .collect(),
         }
     }
