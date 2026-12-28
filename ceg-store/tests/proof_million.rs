@@ -177,7 +177,7 @@ fn open(folder: &Path, rows: u64, size: u64, behind: u64) -> impl Fn(&str) -> u6
     move |name| said.iter().find(|s| s.0 == name).unwrap_or_else(|| panic!("nothing said of {name}")).1
 }
 
-/// Under 50 ms and under 16 MB, each time a little differently: `leave` rows are put one by one by the process
+/// Under 50 ms, and under 16 MB also after 20,000 reads, each time a little differently: `leave` rows are put one by one by the process
 /// before, and are not in the index's file when it dies.
 fn opens(what: &str, folder: &Path, held: &mut u64, size: u64, leave: u64) {
     // the first one only leaves them
@@ -196,7 +196,8 @@ fn opens(what: &str, folder: &Path, held: &mut u64, size: u64, leave: u64) {
     took.sort_unstable();
     println!("  opened in {took:?} us; at most {} KB, and {} KB after reads", most("opened_kb"), most("reads_kb"));
     assert_eq!(most("made_again"), 0);
-    assert!(most("opened_kb") < 16 << 10, "{} KB", most("opened_kb"));
+    let memory = most("opened_kb").max(most("reads_kb"));
+    assert!(memory < 16 << 10, "{memory} KB");
     // the middle one: other work on this machine makes one of them slow
     assert!(took[2] < 50_000, "{what}: {} us", took[2]);
 }
