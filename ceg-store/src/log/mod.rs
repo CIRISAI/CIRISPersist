@@ -68,6 +68,10 @@
 //! - **A commit is one write and one sync**, and is confirmed after the sync. The next one is written only
 //!   then. So at open: whatever is damaged before a whole commit was confirmed, is kept and is reported;
 //!   what follows the last whole commit was never confirmed, and is cut off.
+//! - **An open is the same the second time.** Two things would be lost to the next open, so the log itself is made
+//!   to say them. A last segment with more than a header, and without a sound one, is damaged and not half begun:
+//!   it stays as it is, and the log goes on in a new one. And if the last commit is damaged and only the index
+//!   says that it was confirmed, an empty commit goes behind it.
 //! - **What a commit asks for beside itself is done before the next commit**: overwriting an erased body
 //!   or a replaced value, removing a file. So at open it is enough to do it again for the last commit, and
 //!   only if the index has not seen that one, as it is told after all is done.
