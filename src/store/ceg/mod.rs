@@ -12,6 +12,7 @@
 //! | `settings.rs` | what a host tells a backend and it keeps in memory: its own key, its gate, its caps |
 //! | `spaces.rs` | the spaces of this device's facts, one line for each |
 //! | `rule.rs` | what a statement is found by, read from its bytes |
+//! | `held.rs` | every change of the held statements, the generation, merged receipts ([`CegBackend::statements`]) |
 //! | `rows.rs` | statements in and out, the `edition2_*` reads, heads, the generation |
 //! | `fold.rs` | fold records and their reads, roster proposals |
 //! | `erase.rs` | dropping, tombstones, purge |
@@ -32,6 +33,7 @@
 mod files;
 #[cfg(feature = "ceg-under-test")]
 pub mod for_tests;
+mod held;
 mod rule;
 mod settings;
 mod spaces;
@@ -76,6 +78,8 @@ pub struct CegBackend {
 /// An open store and what has to be let go after it, in this order.
 struct OpenStore {
     store: CegStore,
+    /// What is kept in memory for the held statements.
+    held: held::HeldState,
     /// The folder's lock.
     _lock: ceg_store::lock::Lock,
     /// The folder of a store that is to leave nothing behind.
@@ -129,15 +133,18 @@ impl CegBackend {
             let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings)?;
             // before anybody has the store
             blobs::at_open(&store, &found.damage)?;
-            Ok::<_, ceg_store::Error>((lock, store, found))
+            let held = held::HeldState::open(&store)?;
+            Ok::<_, ceg_store::Error>((lock, store, held, found))
         };
-        let (lock, store, found) = open().map_err(|e| said::<crate::store::Error>("open", &e))?;
+        let (lock, store, held, found) =
+            open().map_err(|e| said::<crate::store::Error>("open", &e))?;
         for d in &found.damage {
             tracing::warn!(damage = ?d, "ceg: a part of the log cannot be read");
         }
         Ok(Self {
             open: Arc::new(OpenStore {
                 store,
+                held,
                 _lock: lock,
                 folder,
                 #[cfg(feature = "ceg-under-test")]
@@ -163,10 +170,26 @@ impl CegBackend {
     {
         let open = Arc::clone(&self.open);
         crate::host::rt::dispatch_blocking(move || {
-            work(&open.store).map_err(|failed| match failed {
-                Failed::Store(e) => said(function, &e),
-                Failed::Own(e) => *e,
-            })
+            work(&open.store).map_err(|failed| failed.said(function))
+        })
+        .await
+    }
+
+    /// The same with what is kept beside the store for the held statements. **Whoever puts or erases a statement
+    /// comes in here**, or the generation does not move ([`held`]).
+    async fn statements<T, E, W>(&self, function: &'static str, work: W) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: BackendError + Send + 'static,
+        W: FnOnce(held::Statements) -> Result<T, Failed<E>> + Send + 'static,
+    {
+        let open = Arc::clone(&self.open);
+        crate::host::rt::dispatch_blocking(move || {
+            let statements = held::Statements {
+                store: &open.store,
+                state: &open.held,
+            };
+            work(statements).map_err(|failed| failed.said(function))
         })
         .await
     }
@@ -216,6 +239,16 @@ backend_errors!(crate::audit::Error);
 pub(crate) enum Failed<E> {
     Store(ceg_store::Error),
     Own(Box<E>),
+}
+
+impl<E: BackendError> Failed<E> {
+    /// As the function's own error, with the function's name where the store failed.
+    fn said(self, function: &str) -> E {
+        match self {
+            Self::Store(e) => said(function, &e),
+            Self::Own(e) => *e,
+        }
+    }
 }
 
 impl<E> From<ceg_store::Error> for Failed<E> {
