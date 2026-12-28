@@ -194,67 +194,89 @@ impl<'a> Statements<'a> {
         )
     }
 
-    /// Keep statements, in one commit. Which of them were new, in the order given.
+    /// Keep statements: the new ones in one commit, then the receipts that the others bring in one more. Which of them
+    /// were new, in the order given.
     ///
-    /// What is held is what [`receipts::held_bytes`] makes of the offered bytes. A statement that is held already
-    /// takes the receipts it did not have.
+    /// What is held is what [`receipts::held_bytes`] makes of the offered bytes. **Only what is written takes a time**, one
+    /// after the other in the order given, as SQLite does (`tests/ceg_rows_clock.rs`). So all is looked at first.
     pub(super) fn put(&self, lock: &mut Lock, new: &[New]) -> Result<Vec<bool>, StoreError> {
+        let mut puts: Vec<(&New, i64, Vec<u8>)> = vec![];
+        let mut merges: HashMap<Id, (i64, Vec<Vec<u8>>)> = HashMap::new();
+        // what is served of each statement, after those before it in this call
+        let mut served: HashMap<Id, Vec<u8>> = HashMap::new();
+        let (mut changed, mut said) = (vec![], vec![]);
         for n in new {
-            // receipts of a time before an erasure are not of the statement that comes now
-            if self.store.held(&n.statement)?.is_none_or(|h| h.erased) {
-                self.forget_receipts(&[n.statement])?;
-            }
+            let known = served.contains_key(&n.statement);
+            let held = match self.store.held(&n.statement)?.filter(|h| !h.erased) {
+                // one that is damaged is put again, and takes a time
+                Some(_) if !known => self.statement(&n.statement)?,
+                None if !known => {
+                    // receipts of a time before an erasure are not of the statement that comes now
+                    self.forget_receipts(&[n.statement])?;
+                    None
+                }
+                _ => served.remove(&n.statement),
+            };
+            said.push(held.is_none());
+            let now = if let Some(held) = held {
+                match receipts::merged(&held, n.bytes) {
+                    Some(merged) => {
+                        let all = receipts::receipts_of(&merged);
+                        merges.insert(n.statement, (lock.next(), all));
+                        changed.push(RowId(n.row));
+                        merged
+                    }
+                    None => held,
+                }
+            } else {
+                let bytes = receipts::held_bytes(n.bytes);
+                puts.push((n, lock.next(), bytes.clone()));
+                changed.push(RowId(n.row));
+                bytes
+            };
+            served.insert(n.statement, now);
         }
-        let bytes: Vec<Vec<u8>> = new.iter().map(|n| receipts::held_bytes(n.bytes)).collect();
-        let puts: Vec<Put> = new
+
+        // after an error or a panic a commit may be there
+        let _moves = self.will_move(changed);
+        let puts: Vec<Put> = puts
             .iter()
-            .zip(&bytes)
-            .map(|(n, bytes)| Put {
+            .map(|(n, time, bytes)| Put {
                 statement: n.statement,
                 row: n.row,
-                first_held: lock.next() as u64,
+                first_held: *time as u64,
                 bytes,
             })
             .collect();
-        // after an error or a panic the commit may be there
-        let mut moves = self.will_move(new.iter().map(|n| RowId(n.row)));
-        let kept = self.store.put(&puts)?;
-        self.may_panic(Step::Put);
-        let written = new.iter().zip(&kept).filter(|(_, k)| k.new);
-        moves.rows = written.map(|(n, _)| RowId(n.row)).collect();
-        drop(moves);
-        for (n, _) in new.iter().zip(&kept).filter(|(_, k)| !k.new) {
-            self.merge(lock, n)?;
+        if !puts.is_empty() {
+            self.store.put(&puts)?;
+            self.may_panic(Step::Put);
         }
-        Ok(kept.iter().map(|k| k.new).collect())
-    }
-
-    /// Take the receipts a later copy of a held statement brings.
-    fn merge(&self, lock: &mut Lock, offered: &New) -> Result<(), StoreError> {
-        if receipts::receipts_of(offered.bytes).is_empty() {
-            return Ok(());
+        let values: Vec<(Id, Vec<u8>)> = merges
+            .iter()
+            .map(|(id, (time, all))| (*id, encode(*time, all)))
+            .collect();
+        let changes: Vec<Change> = values
+            .iter()
+            .map(|(id, value)| Change {
+                space: spaces::RECEIPTS,
+                key: id,
+                value: Some(value),
+            })
+            .collect();
+        if !changes.is_empty() {
+            self.store.change(&changes)?;
+            self.may_panic(Step::Merge);
+            let mut state = self
+                .state
+                .merged
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            for (id, (time, _)) in merges {
+                state.set(id, time);
+            }
         }
-        let Some(held) = self.statement(&offered.statement)? else {
-            return Ok(());
-        };
-        let Some(merged) = receipts::merged(&held, offered.bytes) else {
-            return Ok(());
-        };
-        let time = lock.next();
-        let value = encode(time, &receipts::receipts_of(&merged));
-        let _moves = self.will_move([RowId(offered.row)]);
-        self.store.change(&[Change {
-            space: spaces::RECEIPTS,
-            key: &offered.statement,
-            value: Some(&value),
-        }])?;
-        self.may_panic(Step::Merge);
-        self.state
-            .merged
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .set(offered.statement, time);
-        Ok(())
+        Ok(said)
     }
 
     /// Erase a row: the text of all its voices, and the receipts that were merged into them. How many voices were

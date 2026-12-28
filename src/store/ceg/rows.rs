@@ -992,5 +992,4 @@ impl SubjectsOf {
 }
 
 #[cfg(test)]
-#[path = "rows_tests.rs"]
 mod tests;
