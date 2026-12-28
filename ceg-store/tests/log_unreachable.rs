@@ -1,11 +1,14 @@
 //! What no index can name is in no file: nobody could erase it.
 mod log_common;
 use ceg_store::{
+    index::MemoryIndex,
     log::{Change, Settings},
+    store::Store as TheStore,
     types::{Id, Position, Put},
     Error,
 };
 use log_common::*;
+use std::sync::Arc;
 
 fn text(i: u8) -> Vec<u8> {
     [&[0; 11][..], format!("the text of row {i:03}").as_bytes(), &[i; 700]].concat()
@@ -236,4 +239,39 @@ fn a_damaged_place_in_a_tidied_segment() {
         assert!(!is_there(&files.image(), 2) && is_there(&files.image(), 4));
     }
     assert!(tried);
+}
+
+/// The log of facts is lost and begun anew, so nothing says that a piece is there, but its file is. It can be removed
+/// by its hash, and also by whoever lost the word of the first try.
+#[test]
+fn a_piece_that_nothing_knows_can_be_removed() {
+    let files = Mem::default();
+    let open = |files: &Mem, begin_lost_anew| {
+        let log = Settings { begin_lost_anew, ..SETTINGS };
+        let settings = ceg_store::store::Settings { log, ..Default::default() };
+        TheStore::open(Arc::new(files.clone()), || Ok(MemoryIndex::new()), TestRule, settings)
+    };
+    let s = open(&files, false).unwrap().0;
+    for i in [1, 2] {
+        assert!(s.put_piece(&[i; 32], 712, &mut &[text(i), vec![0; 100]].concat()[..712]).unwrap());
+    }
+    drop(s);
+    let mut image = files.image();
+    image.retain(|name, _| !name.starts_with("own-") && name != "index" && name != "closed");
+    let files = Mem::from(image);
+    assert!(open(&files, false).is_err());
+    let s = open(&files, true).unwrap().0;
+    assert!(!s.has_piece(&[1; 32]).unwrap() && is_there(&files.image(), 1));
+    assert!(s.remove_piece(&[1; 32]).unwrap(), "it says that something was there");
+    assert!(!is_there(&files.image(), 1) && is_there(&files.image(), 2));
+    assert!(!s.remove_piece(&[1; 32]).unwrap() && !s.remove_piece(&[3; 32]).unwrap());
+    // put again it is a piece like any other
+    assert!(s.put_piece(&[2; 32], 3, &mut &b"new"[..]).unwrap());
+    assert_eq!(s.read_piece(&[2; 32], 0, 9).unwrap().unwrap(), b"new");
+    assert!(!is_there(&files.image(), 2));
+    // a writer that was dropped leaves a file too
+    let mut w = s.begin_piece(&[4; 32], 800).unwrap();
+    w.write(&text(4)).unwrap();
+    drop(w);
+    assert!(is_there(&files.image(), 4) && s.remove_piece(&[4; 32]).unwrap() && !is_there(&files.image(), 4));
 }
