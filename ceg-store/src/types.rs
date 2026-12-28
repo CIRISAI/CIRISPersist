@@ -40,7 +40,8 @@ pub struct Put<'a> {
     pub statement: Id,
     /// The row it is a voice of. A row signed by several people is several statements.
     pub row: Id,
-    /// When this device first held it, in milliseconds since 1970. A fact of this device.
+    /// When this device first held it: a fact of this device, and a number the caller gives. The store keeps it
+    /// and gives it back; it does not read or compare it, and does not know its unit.
     pub first_held: u64,
     /// The statement, byte for byte as it came.
     pub bytes: &'a [u8],
@@ -79,7 +80,7 @@ pub struct Entry {
     pub statement: Id,
     /// The row's id.
     pub row: Id,
-    /// When it was first held.
+    /// When it was first held, as the caller gave it.
     pub first_held: u64,
     /// Where it is.
     pub at: At,
@@ -96,7 +97,7 @@ pub struct Held {
     pub statement: Id,
     /// The row's id.
     pub row: Id,
-    /// When it was first held.
+    /// When it was first held, as the caller gave it.
     pub first_held: u64,
     /// Where it is in the log.
     pub at: At,
