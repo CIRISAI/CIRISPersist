@@ -5,7 +5,7 @@ what a power cut leaves. It covers `src/store/ceg/erase.rs`.
 
 **How to read a claim.** "Ran" means that a test in `tests/ceg_erase.rs` holds it on SQLite. Everything without that
 mark was read in the code and not run, but for the times in section 2. No power cut was tried. The
-functions of section 2 and the two drops of section 3 are written and tested on the new store (section 8). Two things of
+functions of section 2 and the two drops of section 3 are written and tested on the new store (section 9). Two things of
 `drop_erased_row` are missing: the fold record, and the gate for attestations.
 
 ## In short
@@ -19,7 +19,8 @@ functions of section 2 and the two drops of section 3 are written and tested on 
 - `Store::change` takes time with the square of the number of facts (section 2). The repair is B14 in the store.
 
 **Decided by the lead (2026-12-28):** one lock for the whole backend, the one in `held.rs`: every write that looks before it
-writes takes it, pieces are written and removed under it, and reads never take it. `drop_held_row` stays "not yet".
+writes takes it, and reads never take it. For bytes: the look and the commit are under it (finishing a piece, the change of its
+fact, a removal), while the bytes of a piece may be written before. `drop_held_row` stays "not yet".
 `purge_tombstones_of` is written. A purge stays one `change`. Attestations get a space now.
 
 ## 1. The facts
@@ -190,7 +191,7 @@ has a note and is erased does that last step first. Now take a bundle that is he
 one read of a fact more for each fold record. Then step 2 clears the old record and the note, and step 3 finds nothing.
 
 **Decided:** none of it is built. The function answers "not yet" and names itself if somebody calls. This page and `ROWS.md`
-keep the design. The space `ROWS_DROPPING` and the empty `before_put` in `erase.rs` are there and unused.
+keep the design. The space `ROWS_DROPPING` is there and unused.
 
 ## 6. Bytes
 
@@ -206,9 +207,13 @@ No function of this group touches bytes. The callers in `src/ask` do, by `delete
 piece. If the removal failed and the store went on, a second finalize would ask `has_blob`, hear "no", pass over the piece and mark
 the purge final. But a removal that fails while it overwrites or deletes the file stops the store
 (`log/pieces.rs`, `free`), so `purge_mark_finalized` is refused too, and the next open removes the piece. One way is left:
-`remove_piece` answers `Invalid` while somebody is writing the same piece, and that stops nothing. **So "blobs"
-writes and removes pieces under the one lock.** Then it cannot happen in step 2. In step 3, when a receiver writes into a piece
-over seconds, it can, and the question comes back.
+`remove_piece` answers `Invalid` while somebody is writing the same piece, and that stops nothing.
+
+**Where an erasure and a receiver meet.** The bytes of a piece are written outside the lock, for up to a minute. So a takedown can
+come while a piece is being written. Then the blob is not held yet, the tombstone is kept, and `remove_piece` says `Invalid`, which is
+no error here. The writer looks for the tombstone at its end, under the lock, and gives the piece up. What this part
+gives for it: once `store_purge_execution` or `put_erasure_execution` has returned, `notices_of` finds the tombstone, and neither
+returns with half of its set kept. A test of the crossing needs the writer, so it belongs beside the code of "blobs". It is not written.
 
 **Can the note "this piece must go" close the gap of the withdrawn small file? No, not without a change in `src/ask`.** The
 note would have to be written in `drop_erased_row`, before anybody has asked whether the piece may go. After the drop
@@ -242,7 +247,41 @@ notice again: that writes the lost header and tombstones anew. With an error the
 `own_copy::recorded` asks it for a person's word "keep my copy". There "none" can lead to a cut of the person's own file, and that
 cannot be taken back. So: an error. How the state "records lost" ends is then a question for whoever builds it.
 
-## 8. The tests
+## 8. What could be made again from the log of statements
+
+The question: if a fact is lost, is the same knowledge in a held statement? All of this is read, not run.
+
+| the fact | written for | made from | again? |
+|---|---|---|---|
+| header and tombstone | a takedown (`takedown.rs:286`) | the held notice; the clock; this device's key | **yes**, but for the instants. The sweep of takedowns does it by itself if `purge_execution` answers "none". The waiting time then begins anew |
+| header and tombstone | the members' removal of a report (`moderation.rs:1478`) | the held proposal and ballots; the address of the bytes, given by the caller | **yes** while the flagged row is held, but for the instants |
+| header | a steward's purge (`steward.rs:388`) | the held notice and its voices; the clock | yes, but for the instants |
+| **its tombstones** | the same | the list of records, given by the caller. **The notice holds only a hash of the list** | **no.** Without them nothing of the purge is withheld or deleted here. Another node that has the list can give it |
+| header, tombstones for bytes | the cut of a withdrawn row's private words (`disclosures.rs:1330`) | the held withdrawal; the digests in the withdrawn row; the sealed addresses (space `SEAL`) | **partly.** Yes while the row is held. If the row was dropped too, its digests are in its stub only |
+| tombstone for the row itself | the same, where the row is dropped | the held withdrawal, which names the row | yes |
+| **the word "keep" or "delete"** for one's own copy (`own_copy.rs`) | an answer of the person, or the rule at that moment with the keys this device had then | nothing held | **no.** A lost "keep" can lead to a cut of the person's own file |
+| **a stub** | a row dropped whole | the row's statement, which is erased | **no.** The withdrawal or notice still names the row's id, but what a rule reads of the row is gone |
+| `finalized_at` | each | the clock | no, and it costs little: the finalize runs again and finds nothing to do |
+| `PURGE_ORDER`, `TOMBSTONED`, `last` | each | the headers and `TOMBSTONES` | yes, from the other facts |
+
+**The three that are only in a fact:** a steward's list, a person's word, a stub.
+
+**Their size.** The sizes are measured as the values are written, without what the log adds for each record and without the keys (32 to 64
+bytes). The stubs were worked out for the Kernel's 442 minted statements, which are no real node's rows.
+
+| one | bytes |
+|---|---|
+| tombstone | about 300 |
+| header of a withdrawal, or of a person's word | about 730 |
+| header of a takedown or a purge | the same, and the notice's statements in hex: about 8 KB for each voice |
+| stub | middle 1.6 KB, mean 2.5 KB, one in ten over 4.8 KB. The statement itself: middle 4.1 KB |
+
+**Their number** I cannot tell: it hangs on how many rows are withdrawn, and I have no figure of that. For 1,000,000 rows, for each 1 in
+100 that is dropped whole: 10,000 stubs, about 25 MB; with a header and two or three tombstones each, about 40 MB. A person's words:
+0.7 MB for each 1,000 rows that the person withdrew or was asked about. A steward's list: 3 MB for 10,000 records. **So the stubs
+are nearly all of it.** The lists and the words are small enough to be kept twice.
+
+## 9. The tests
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
 on SQLite. On the new store the five that need no fold record pass too. Three more are there for the new store alone:
