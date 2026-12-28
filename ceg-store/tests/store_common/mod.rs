@@ -236,6 +236,21 @@ pub fn index_is_right<I: ceg_store::index::Index>(store: &Sim<I>, disk: Disk, se
     Ok(lists(store)? == lists(&again)? && content(store)? == content(&again)?)
 }
 
+/// Open the store and ask it everything: its content and its lists. A damaged index may be found out only when it
+/// is read. That is an error, once: the next open makes the index again. Whether it came to that.
+pub fn open_and_ask(files: &SimFiles) -> Result<(Sim, Opening, Names, String, bool)> {
+    let ask = || {
+        let (s, opening) = open(files)?;
+        let (names, lists) = (content(&s)?, lists(&s)?);
+        Ok((s, opening, names, lists))
+    };
+    let (all, twice) = match ask() {
+        Err(Error::Damaged { file, .. }) if file == "index" => (ask()?, true),
+        all => (all?, false),
+    };
+    Ok((all.0, all.1, all.2, all.3, twice))
+}
+
 /// What a step does beside putting statements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
