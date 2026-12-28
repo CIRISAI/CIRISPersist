@@ -9,7 +9,7 @@ use ceg_store::{
     sim::{
         harness::{
             deaths_then_an_opening, faults, faults_then_an_opening, flipped_bits, Change, Found, Ledger, Report, Seen,
-            Subject,
+            Subject, FALSE_DAMAGE,
         },
         Rng, SimFiles,
     },
@@ -17,7 +17,7 @@ use ceg_store::{
     types::Put,
     Error, Result,
 };
-use std::time::Instant;
+use std::{collections::BTreeMap, time::Instant};
 use store_common::*;
 
 fn full() -> bool {
@@ -55,6 +55,58 @@ fn a_fault_then_an_open_then_a_cut() {
 fn a_killed_process_then_an_open_then_a_cut() {
     let cuts = if full() { 9 } else { 3 };
     clean("killed, an open, a cut, an open", |seed| deaths_then_an_opening(&work(seed), cuts).unwrap());
+}
+
+/// The same, and the store that is opened after the kill **confirms something** before the power goes: a row, a fact and
+/// a piece. They are there afterwards, whatever the killed process had begun.
+#[test]
+fn a_killed_process_then_a_change_then_a_cut() {
+    let (mut disks, mut lost) = (0, BTreeMap::<String, (u64, String)>::new());
+    for seed in 1..=if full() { 5 } else { 1 } {
+        let files = SimFiles::new();
+        let mut run = Run::new(&files, seed, settings(), None).unwrap();
+        (0..if full() { 46 } else { 14 }).for_each(|_| run.step().unwrap());
+        drop(run);
+        let record = files.record();
+        for after in 0..=record.len() {
+            let files = record.killed(after);
+            let (s, _) = open(&files).unwrap();
+            let (new, bytes) = (id(1 << 60), statement(&[1], &[1], 1, 1, b"confirmed"));
+            s.put(&[Put { statement: new, row: new, first_held: 1, bytes: &bytes }]).unwrap();
+            s.change(&[Fact { space: 1, key: b"confirmed", value: Some(b"value") }]).unwrap();
+            s.put_piece(&new, 5, &mut &b"bytes"[..]).unwrap();
+            drop(s);
+            let now = files.record();
+            for variant in 0..if full() { 6 } else { 2 } {
+                disks += 1;
+                let cut = SimFiles::from_disk(now.disk(now.len(), variant, &mut Rng(variant)), false);
+                let what = match open(&cut) {
+                    Err(e) => Some(format!("does not open: {e}")),
+                    Ok((s, _)) => {
+                        let voice = s.statement(&new).unwrap().map(|v| v.text);
+                        let row = voice == Some(Text::Whole(bytes.clone()));
+                        let fact = s.fact(1, b"confirmed").ok().flatten().as_deref() == Some(b"value");
+                        let piece = s.read_piece(&new, 0, 9).ok().flatten().as_deref() == Some(b"bytes");
+                        (!row || !fact || !piece).then(|| format!("row {row}, fact {fact}, piece {piece}"))
+                    }
+                };
+                if let Some(what) = what {
+                    let made = record_name(&files, after);
+                    let l = lost
+                        .entry(what)
+                        .or_insert((0, format!("seed {seed}, killed after {after} ({made}), {variant}")));
+                    l.0 += 1;
+                }
+            }
+        }
+    }
+    println!("{disks} disks; confirmed and not there: {lost:?}");
+    assert!(lost.is_empty(), "{lost:?}");
+}
+
+/// The file of the last operation before the kill.
+fn record_name(files: &SimFiles, after: usize) -> String {
+    files.touched(after.saturating_sub(1) as u64..after as u64).pop().map_or("a folder".into(), |t| t.1)
 }
 
 /// At a moment of the work, in a read or on the disk: nothing wrong is served.
@@ -171,7 +223,7 @@ impl Subject for TidiedFacts {
         let (s, opening) = open(files)?;
         match opening.damage.is_empty() {
             true => Ok(s),
-            false => Err(Error::Invalid("an open that tells of damage where there is none")),
+            false => Err(Error::Invalid(FALSE_DAMAGE)),
         }
     }
     fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {

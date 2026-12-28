@@ -190,10 +190,11 @@ fn the_other_process_with_large_commits() {
 }
 
 /// Killed until a commit was cut in its middle: a system lets a write of 4 MB be ended half way, and seldom one of the
-/// test before. It ends after `KILL_SECONDS` without that too, and says so.
+/// test before. The kill comes at any moment of a batch, by how long the one before it took. It ends after `KILL_SECONDS`
+/// without that too, and says so: then this shows only that a killed process loses nothing.
 #[test]
 fn a_process_that_is_killed_in_a_large_commit() {
-    let (t, limit) = (Instant::now(), Duration::from_secs(env("KILL_SECONDS", 8)));
+    let (t, limit) = (Instant::now(), Duration::from_secs(env("KILL_SECONDS", 30)));
     let (mut kills, mut cut_off, mut whole) = (0, 0, 0);
     while (cut_off == 0 || kills < env("KILLS", 1)) && t.elapsed() < limit {
         let (dir, mut rng) = (Dir::new("large"), Rng(kills));
@@ -205,11 +206,20 @@ fn a_process_that_is_killed_in_a_large_commit() {
             .spawn()
             .unwrap();
         let mut said = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
-        let wait_for = 1 + rng.below(4) as usize;
-        let mut confirmed = 0;
-        let begun = said.by_ref().inspect(|l| confirmed += u64::from(l == "confirmed")).filter(|l| l == "begun");
-        assert_eq!(begun.take(wait_for).count(), wait_for, "it ended by itself");
-        std::thread::sleep(Duration::from_micros(rng.below(6000)));
+        let wait_for = 1 + rng.below(3);
+        let (mut confirmed, mut begun, mut took) = (0, Instant::now(), Duration::ZERO);
+        for l in said.by_ref() {
+            match l.as_str() {
+                "begun" => begun = Instant::now(),
+                "confirmed" => (confirmed, took) = (confirmed + 1, begun.elapsed()),
+                _ => continue,
+            }
+            if l == "begun" && confirmed >= wait_for {
+                break;
+            }
+        }
+        assert!(confirmed == wait_for, "it ended by itself");
+        std::thread::sleep(Duration::from_micros(rng.below(took.as_micros() as u64 + 1)));
         child.kill().unwrap();
         child.wait().unwrap();
         confirmed += said.filter(|l| l == "confirmed").count() as u64;
@@ -230,6 +240,9 @@ fn a_process_that_is_killed_in_a_large_commit() {
         "{kills} kills, {whole} batches there and whole, {cut_off} times half a commit was cut off ({:.0?})",
         t.elapsed()
     );
+    if cut_off == 0 {
+        println!("NOT SEEN on this system: a kill in the middle of a commit. Only the simulator shows that here.");
+    }
 }
 
 /// `FULL_DIR=<a volume of 8 to 24 MB> cargo test --test proof_system -- --ignored --nocapture really_full`

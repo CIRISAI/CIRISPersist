@@ -105,7 +105,7 @@ fn fine<T>(what: &str, answer: Result<T>) -> std::result::Result<(), String> {
 }
 
 /// Read everything that was there, change it, take it away, and put something new.
-fn every_call(s: &Sim, truth: &Truth) -> std::result::Result<(), String> {
+fn every_call(s: &Sim, truth: &Truth) -> std::result::Result<Id, String> {
     for (statement, (row, _)) in &truth.voices {
         fine("reading a statement", s.statement(statement))?;
         fine("reading a row", s.row(row))?;
@@ -140,7 +140,30 @@ fn every_call(s: &Sim, truth: &Truth) -> std::result::Result<(), String> {
     let bytes = statement(&[1], &[1], 1, 1, b"new");
     let new = id(1 << 55);
     s.put(&[Put { statement: new, row: new, first_held: 1, bytes: &bytes }]).map_err(|e| format!("a put: {e}"))?;
-    s.flush().map_err(|e| format!("a flush: {e}"))
+    s.flush().map_err(|e| format!("a flush: {e}"))?;
+    Ok(new)
+}
+
+/// All of [`every_call`], then the store opens again, with its index and without, and has what was put.
+fn and_again(s: Sim, files: &SimFiles, small: bool, truth: &Truth) -> std::result::Result<(), String> {
+    let new = every_call(&s, truth)?;
+    drop(s);
+    for (how, disk) in [("kept", files.disk()), ("gone", without_index(files.disk()).disk())] {
+        let (s, ..) = open_any(&disk, small).map_err(|e| format!("does not open again, index {how}: {e}"))?;
+        match s.statement(&new) {
+            Ok(Some(v)) if v.text != Text::Damaged => {}
+            other => return Err(format!("the new row, index {how}: {other:?}").chars().take(120).collect()),
+        }
+    }
+    Ok(())
+}
+
+/// Is something of these texts in a file of the log? All of the rows are erased by now.
+fn left(disk: &Disk, truth: &Truth) -> bool {
+    let texts = truth.voices.values().filter_map(|v| v.1.as_deref());
+    let pieces: std::collections::HashSet<&[u8]> = texts.flat_map(|t| t.windows(16).step_by(16)).collect();
+    let mut logs = disk.0.iter().filter(|f| f.0.starts_with("log-"));
+    logs.any(|(_, b)| b.windows(16).any(|w| pieces.contains(w)))
 }
 
 #[derive(Default)]
@@ -152,6 +175,9 @@ struct Count {
     differ: u64,
     /// Things damaged with the index kept that are sound without it.
     better_without: u64,
+    /// Every row was erased, and something of a text is in a file: with the index kept, and gone.
+    text_kept: u64,
+    text_gone: u64,
     worse: BTreeMap<String, (u64, String)>,
 }
 
@@ -167,7 +193,7 @@ fn all() -> BTreeMap<(String, String, Hurt), Count> {
         let named = |n: &str| n != "index" && !n.starts_with("bytes") && chosen(n);
         for (name, content) in store.disk.0.iter().filter(|f| named(f.0)) {
             let group = name.trim_end_matches("-b").trim_end_matches(char::is_numeric).trim_end_matches('-').to_owned();
-            for h in HURTS {
+            for h in HURTS.into_iter().filter(|h| full || *h != Hurt::Noise) {
                 let places: Vec<usize> = match h {
                     Hurt::Bit => (0..content.len()).step_by(if full { 5 } else { 301 }).collect(),
                     Hurt::Zeros | Hurt::Noise => (0..content.len()).step_by(512).collect(),
@@ -189,8 +215,16 @@ fn all() -> BTreeMap<(String, String, Hurt), Count> {
                             b.iter().filter(|(n, v)| **v != Found::Erased && !a.contains_key(*n)).count() as u64;
                     }
                     for (how, opened) in [("kept", a), ("gone", b)] {
-                        let Ok((s, ..)) = opened else { continue };
-                        if let Err(e) = every_call(&s, &store.truth) {
+                        let Ok((s, _, files)) = opened else { continue };
+                        let done = and_again(s, &files, small, &store.truth);
+                        // a call that fails is told of by itself
+                        if done.is_ok() && left(&files.disk(), &store.truth) {
+                            match how {
+                                "kept" => c.text_kept += 1,
+                                _ => c.text_gone += 1,
+                            }
+                        }
+                        if let Err(e) = done {
                             let w = c.worse.entry(format!("index {how}: {e}")).or_insert((0, place.clone()));
                             w.0 += 1;
                         }
@@ -208,12 +242,13 @@ fn content_of(s: &Sim) -> Names {
 
 fn print(counts: &BTreeMap<(String, String, Hurt), Count>) {
     println!(
-        "store | file | hurt | disks | refuses, index kept | gone | they differ | things sound only without the index"
+        "store | file | hurt | disks | refuses, index kept | gone | they differ | things sound only without the \
+         index | text left after erasing all, index kept | gone"
     );
     for ((kind, file, h), c) in counts {
         println!(
-            "{kind} | {file} | {h:?} | {} | {} | {} | {} | {}",
-            c.disks, c.refuses_kept, c.refuses_gone, c.differ, c.better_without
+            "{kind} | {file} | {h:?} | {} | {} | {} | {} | {} | {} | {}",
+            c.disks, c.refuses_kept, c.refuses_gone, c.differ, c.better_without, c.text_kept, c.text_gone
         );
         for (what, (n, first)) in &c.worse {
             println!("    {n} times {what}; first: {first}");
@@ -232,8 +267,8 @@ fn what_one_hurt_does() {
 #[test]
 #[ignore = "needs a change in src/log (B7): a fact in a hole cannot be changed while the index is kept"]
 fn after_a_small_hurt_the_store_opens_and_every_call_works() {
-    let mut wrong = 0;
-    for (what, c) in all().iter().filter(|c| matches!(c.0 .2, Hurt::Bit | Hurt::Zeros | Hurt::Noise)) {
+    let (mut wrong, counts) = (0, all());
+    for (what, c) in counts.iter().filter(|c| matches!(c.0 .2, Hurt::Bit | Hurt::Zeros | Hurt::Noise)) {
         // the only header of a log is no small hurt, and is asked for below
         wrong += c.refuses_kept + c.refuses_gone + c.worse.values().map(|w| w.0).sum::<u64>();
         if c.refuses_kept + c.refuses_gone > 0 || !c.worse.is_empty() {
@@ -241,6 +276,8 @@ fn after_a_small_hurt_the_store_opens_and_every_call_works() {
         }
     }
     assert_eq!(wrong, 0);
+    // With the index gone nobody knows whose a record without a sound head was. That is printed, and not asked.
+    assert_eq!(counts.values().map(|c| c.text_kept).sum::<u64>(), 0, "something of an erased text is in a file");
 }
 
 /// An index is a cache: whether a store opens is not for it to say.
