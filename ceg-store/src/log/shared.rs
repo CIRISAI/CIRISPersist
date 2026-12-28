@@ -169,38 +169,120 @@ impl<F: Files> Shared<F> {
 
     /// Read one record and check it. Only what is confirmed is found.
     pub fn read(&self, at: At) -> Result<(Head, Body)> {
-        let _reading = self.reading();
-        let ends = self.ends();
-        if at.segment < ends.first || at.segment > ends.last {
-            return Err(Error::Damaged { file: name(self.kind, at.segment, 0), at: at.offset.into() });
-        }
-        let s = self.segment(at.segment)?;
-        let damaged = || Error::Damaged { file: s.name.clone(), at: at.offset.into() };
-        if u64::from(at.offset) + u64::from(at.len) > self.end_of(&s)?.into() {
-            return Err(damaged());
-        }
         for _ in 0..2 {
-            let mut b = vec![0; at.len as usize];
-            let n = s.file.read_at(&mut b, at.offset.into())?;
-            b.truncate(n);
+            let Some(b) = self.bytes(at)? else { break };
+            // checked with the gate open: this can be long, and somebody may wait to overwrite something
             let Some(h) = record::decode(self.seal(at.segment), at.offset, &b).filter(|h| h.at == at) else { continue };
             match h.body(b.get(h.head_len as usize..).unwrap_or_default()) {
                 Body::Damaged => {}
                 body => return Ok((h, body)),
             }
         }
-        Err(damaged())
+        Err(self.damaged(at))
+    }
+
+    /// The bytes at a place, all from before an overwriting or all from after it. `None`: no confirmed record
+    /// can be there.
+    fn bytes(&self, at: At) -> Result<Option<Vec<u8>>> {
+        let _reading = self.reading();
+        let ends = self.ends();
+        if at.segment < ends.first || at.segment > ends.last {
+            return Ok(None);
+        }
+        let s = self.segment(at.segment)?;
+        if u64::from(at.offset) + u64::from(at.len) > self.end_of(&s)?.into() {
+            return Ok(None);
+        }
+        let mut b = vec![0; at.len as usize];
+        let n = s.file.read_at(&mut b, at.offset.into())?;
+        b.truncate(n);
+        Ok(Some(b))
     }
 
     /// The error for a record that is not what the index says.
     pub fn damaged(&self, at: At) -> Error {
         let _reading = self.reading();
-        let file = self.segment(at.segment).map_or_else(|_| name(self.kind, at.segment, 0), |s| s.name.clone());
+        let ends = self.ends();
+        // a segment that was given up is not opened again, not even to learn its name: it is being deleted
+        let there = (ends.first..=ends.last).contains(&at.segment);
+        let s = there.then(|| self.segment(at.segment).ok()).flatten();
+        let file = s.map_or_else(|| name(self.kind, at.segment, 0), |s| s.name.clone());
         Error::Damaged { file, at: at.offset.into() }
+    }
+
+    /// The log is closed. Whoever still has this reads nothing any more and has no file open.
+    pub fn shut(&self) {
+        let _alone = self.alone();
+        *lock(&self.ends) = Ends { first: 1, last: 0, len: 0 };
+        lock(&self.open).clear();
     }
 
     /// Everything in a segment.
     pub fn scan<'s>(&self, s: &'s Segment<F::File>, from: u32) -> Result<Scanner<'s, F::File>> {
         Ok(Scanner::new(&s.file, self.seal(s.number), from, self.end_of(s)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{log::Change, sim::SimFiles};
+
+    /// A reader found a fact overwritten, and before it says so the fact's segment is given up.
+    #[test]
+    fn a_segment_that_was_given_up_stays_closed() {
+        let files = Arc::new(SimFiles::new());
+        let settings = crate::log::Settings { facts: 2048, ..Default::default() };
+        let mut log = crate::log::Log::open(files, settings, Default::default()).unwrap().0;
+        for i in 0..5 {
+            log.change(&[Change { space: 1, key: &[i], value: Some(&[i; 900]) }], &|_, _| Ok(None)).unwrap();
+        }
+        let own = log.reader().own;
+        own.set_first(3);
+        for segment in 1..=5 {
+            let e = own.damaged(At { segment, offset: 1024, len: 100 });
+            assert!(matches!(e, Error::Damaged { file, .. } if file == format!("own-{segment:08}")));
+        }
+        let open: Vec<u32> = lock(&own.open).iter().map(|s| s.number).collect();
+        assert!(open.contains(&4) && open.iter().all(|n| *n >= 3), "{open:?}");
+        drop(log);
+        assert!(lock(&own.open).is_empty());
+    }
+
+    /// Files that remember which were opened.
+    struct Noted(SimFiles, Mutex<Vec<String>>);
+
+    impl Files for Noted {
+        type File = <SimFiles as Files>::File;
+        fn open(&self, name: &str, create: bool) -> Result<Option<Self::File>> {
+            lock(&self.1).push(name.into());
+            self.0.open(name, create)
+        }
+        fn delete(&self, name: &str) -> Result<()> {
+            self.0.delete(name)
+        }
+        fn free_space(&self) -> Result<Option<u64>> {
+            self.0.free_space()
+        }
+        fn durability(&self) -> crate::files::Durability {
+            self.0.durability()
+        }
+    }
+
+    /// Of a segment with two files the one that does not count is not opened, for it may be on its way out.
+    #[test]
+    fn the_file_that_goes_is_not_opened() {
+        let files = Noted(SimFiles::new(), Mutex::default());
+        for generation in [2, 3] {
+            let header = Header { kind: Kind::Statements, segment: 1, generation, previous_end: 0, salt: 1, next: 1 };
+            let f = files.0.open(&name(Kind::Statements, 1, generation), true).unwrap().unwrap();
+            f.write_at(&header.encode(), 0).unwrap();
+        }
+        for (copy, counts) in [(2, 3), (3, 2)] {
+            lock(&files.1).clear();
+            let s = find(&files, Kind::Statements, 1, Some((1, copy))).unwrap().unwrap();
+            assert_eq!(s.header.unwrap().generation, counts);
+            assert_eq!(*lock(&files.1), [name(Kind::Statements, 1, counts)]);
+        }
     }
 }

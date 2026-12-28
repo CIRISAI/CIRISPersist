@@ -9,7 +9,7 @@ use crate::{
 };
 use std::{
     io::Read,
-    sync::{Arc, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 /// The smallest block with a checksum of its own. There are at most 2048 of them.
@@ -45,6 +45,16 @@ impl Piece {
     }
 }
 
+/// A writer's file. The log has it too, to close it when the piece is removed or the log is closed.
+pub(super) type OpenFile<F> = Mutex<Option<<F as Files>::File>>;
+
+/// Its file was closed: the piece is done or was removed, or its log is closed.
+const NOT_OURS: Error = Error::Invalid("a writer whose file was removed, or of another log");
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A piece that is being written. Its bytes go to a file of its own, so writing them needs nothing of the
 /// log, which takes other commits meanwhile.
 ///
@@ -52,7 +62,7 @@ impl Piece {
 /// is a loose one: [`Log::remove_piece`] removes it, which the store does at open for all of them.
 pub struct PieceWriter<F: Files> {
     /// `None` once it is a piece: then it may be removed, and nobody may have it open.
-    file: Option<F::File>,
+    file: Arc<OpenFile<F>>,
     hash: Id,
     piece: Piece,
     /// The checksum of the block that is not full yet.
@@ -95,8 +105,11 @@ impl<F: Files> PieceWriter<F> {
         if bytes.is_empty() {
             return Ok(());
         }
+        let file = lock(&self.file);
+        let open = file.as_ref().ok_or(NOT_OURS)?;
         self.state = State::Broken;
-        self.file.as_ref().ok_or(Error::Stopped)?.write_at(bytes, self.at)?;
+        open.write_at(bytes, self.at)?;
+        drop(file);
         self.state = State::Written;
         while !bytes.is_empty() {
             let room = self.piece.block - self.at % self.piece.block;
@@ -117,9 +130,13 @@ impl<F: Files> PieceWriter<F> {
         match self.state {
             State::Broken => return Err(Error::Stopped),
             State::Synced => return Ok(()),
-            State::Written => self.state = State::Broken,
+            State::Written => {}
         }
-        self.file.as_ref().ok_or(Error::Stopped)?.sync()?;
+        let file = lock(&self.file);
+        let open = file.as_ref().ok_or(NOT_OURS)?;
+        self.state = State::Broken;
+        open.sync()?;
+        drop(file);
         self.state = State::Synced;
         Ok(())
     }
@@ -149,7 +166,10 @@ impl<F: Files> Log<F> {
         match self.make_file(hash) {
             Ok(file) => {
                 let crc = crc32fast::Hasher::new();
-                Ok((PieceWriter { file: Some(file), hash: *hash, piece, crc, at: 0, state, log, token }, begun))
+                let file = Arc::new(Mutex::new(Some(file)));
+                self.writers.retain(|w| w.1.strong_count() > 0);
+                self.writers.push((*hash, Arc::downgrade(&file)));
+                Ok((PieceWriter { file, hash: *hash, piece, crc, at: 0, state, log, token }, begun))
             }
             Err(e) => {
                 self.take_back(hash, &begun)?;
@@ -188,7 +208,7 @@ impl<F: Files> Log<F> {
             Change { space: LOOSE, key: &w.hash, value: None },
         ];
         let done = self.change_any(&done, current)?;
-        w.file = None;
+        *lock(&w.file) = None;
         Ok(done)
     }
 
@@ -199,7 +219,7 @@ impl<F: Files> Log<F> {
             _ => vec![],
         };
         if token != w.token {
-            return Err(Error::Invalid("a writer whose file was removed, or of another log"));
+            return Err(NOT_OURS);
         }
         Ok(())
     }
@@ -259,8 +279,16 @@ impl<F: Files> Log<F> {
         file.sync()
     }
 
+    /// Close the file of whoever still writes this piece, or any piece. The writer can do nothing more.
+    pub(super) fn close_writers(&self, hash: Option<&Id>) {
+        for (_, file) in self.writers.iter().filter(|w| hash.is_none_or(|h| *h == w.0)) {
+            file.upgrade().iter().for_each(|f| *lock(f) = None);
+        }
+    }
+
     /// Overwrite a piece's file and delete it.
     fn free(&mut self, hash: &Id) -> Result<()> {
+        self.close_writers(Some(hash));
         // whoever reads it is done after this, and nobody begins to
         let going = |hash| *self.reader.pieces.write().unwrap_or_else(PoisonError::into_inner) = hash;
         going(Some(*hash));
