@@ -35,15 +35,6 @@ fn notices_of(store: &CegStore, sha: &Sha) -> Done<Vec<String>> {
     })
 }
 
-/// The row of this blob is missing, a takedown names it, and there are bytes of it or there may be. **SQLite cannot be in
-/// this state.** Then `has_blob` says yes, though no read gives the blob: every caller that deletes asks `has_blob` first,
-/// and a "no" would leave the bytes in their file for good (`BLOBS.md`, section 4a).
-fn is_lost_and_taken_down(store: &CegStore, absence: &Absence, sha: &Sha) -> Done<bool> {
-    // where facts were lost, the store may not know of the file either; the delete does find it
-    let may_be = store.has_piece(sha)? || !absence.sure();
-    Ok(!is_held(store, sha)? && may_be && !notices_of(store, sha)?.is_empty())
-}
-
 /// Refuse bytes that a standing takedown names. Under the writer's lock, which whoever writes a takedown holds too.
 fn refuse_tombstoned(
     store: &CegStore,
@@ -419,13 +410,9 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
         let sha = *sha256;
-        let absence = self.absence();
         self.statements("delete_blob", move |s| {
             let alone = s.lock();
-            let lost = is_lost_and_taken_down(s.store, &absence, &sha)?;
-            let deleted = work::delete(s.store, &alone, &sha)?;
-            // so that a takedown counts what it deleted
-            Ok(deleted.held || (lost && deleted.bytes))
+            Ok(work::delete(s.store, &alone, &sha)?)
         })
         .await
     }
@@ -857,9 +844,22 @@ impl CegBackend {
     ) -> Result<bool, crate::federation::BlobError> {
         let sha = *sha256;
         let absence = self.absence();
-        self.store("has_blob", move |store| {
-            if is_held(store, &sha)? || is_lost_and_taken_down(store, &absence, &sha)? {
+        self.statements("has_blob", move |s| {
+            let store = s.store;
+            if is_held(store, &sha)? {
                 return Ok(true);
+            }
+            // Whoever deletes asks this first, and calls no delete after a "no". So where bytes without a row have to go,
+            // because a delete was cut or a takedown names them, they go here, and the "no" is true. The store may have no
+            // record of the file (`BLOBS.md`, section 4a). SQLite has no bytes without a row.
+            if work::is_going(store, &sha)? || !notices_of(store, &sha)?.is_empty() {
+                let _alone = s.lock();
+                // a takedown can be reversed, and then a write may have been under way
+                if is_held(store, &sha)? {
+                    return Ok(true);
+                }
+                store.remove_piece(&sha)?;
+                return Ok(false);
             }
             // a "no" keeps whoever deletes from calling the delete
             absence.is_sure::<BlobError>("has_blob")?;

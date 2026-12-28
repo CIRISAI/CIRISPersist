@@ -45,11 +45,12 @@ One blob is one row, and its bytes are one piece. The row is the truth: a blob i
 | `CHILD_ROOT` | child, root, index | nothing | its index by child |
 | `BLOB_GRANT` | sha, H(recipient) | recipient, algorithm, wrapped key, scope, grant row, made at | `federation_blob_key_grants` |
 | `CONTENT_MASTER` | one zero byte | kind, key, descriptor, made at | `federation_content_master` |
+| `CONTENT_KEM` | one zero byte | the public halves of the key pair, its private halves sealed, made at | `federation_content_kem_identity` |
 | `SEAL` | digest | sealed address, row, made at | `disclosure_seals` |
 | `SEAL_AT` | sealed address, digest | row | its index by address |
 | `TREE_CACHE` | sha | row, own, size, last served | `file_tree_cache` |
 
-- **No key of these 20 holds anything but hashes, numbers, or one zero byte.** What a producer or a person typed is hashed.
+- **No key of these 21 holds anything but hashes, numbers, or one zero byte.** What a producer or a person typed is hashed.
 - `STREAM_HEAD` counts down, so the newest head is the first key and one step finds it. The store reads keys upward only.
 - A stream id is a text that its producer chooses. That is why it is hashed in a key.
 - A list that SQLite gives in order of a text (stream id, row id) is sorted here after it is read.
@@ -61,6 +62,7 @@ One blob is one row, and its bytes are one piece. The row is the truth: a blob i
 |---|---|---|
 | the key that seals content on this device, software kind | **in plain**, base64 (`master_key_b64`) | the same bytes, **in plain**, in a fact's value |
 | the same, hardware kind | not there. Only the word "hardware" and a description | the same |
+| the private halves of the key pair for grants | sealed under the content key | the same |
 | the key of one blob, for this device or for a recipient | wrapped (`wrapped_dek`) | the same text, wrapped |
 | sealed bytes | sealed | the same, in a piece |
 | bytes of a public file | in plain | in plain, in a piece |
@@ -117,8 +119,13 @@ away.
 |---|---|---|
 | in a write, before its `change` is safe | pieces without a row and without a note. Nobody is served them | the same call finds the pieces and writes the facts; or the open removes them |
 | in a delete, before its `change` is safe | the blob, whole | the caller was told nothing. It asks again |
-| in a delete, after that | no row, a note, the piece | **the open**, before the store answers anything. The callers ask `has_blob` first, hear "no" and never call `delete_blob` again, so no later call mends it |
+| in a delete, after that | no row, a note, the piece | **the open**, before the store answers anything. In a process that goes on (a panic, or a removal that failed): the same `delete_blob`, `has_blob`, or any write of bytes |
 | while a piece is removed | the store's own case | the store's open finishes it |
+
+**A panic does not close the lock**, so the next call finds the work half done and no open comes. Between a write's pieces and
+its facts: the same write takes the pieces that are there. Between a delete's facts and its piece: the table above. Most callers
+ask `has_blob` before they delete, so `has_blob` finishes such a delete itself and then says "no". Ran, with a panic at both
+places: `a_write_that_panicked`, `a_delete_that_panicked`.
 
 **What the open does:**
 
@@ -176,15 +183,27 @@ And for a chunked file, more:
 - **The other way round:** a chunk that two files share is kept because `STREAM_OF_CHUNK` names the other one. If that fact is
   lost, a withdrawal of the first file deletes bytes of the second.
 
-**The rule, without a change in `src/ask`** (decided by the lead). `has_blob` says yes also where the row is missing and a tombstone
-for bytes names the blob, if the store knows the piece **or** the store is in the state "records lost". Then the takedown's own
-steps go on: it hears "yes", waits its window, asks again and calls `delete_blob`, which removes the bytes and says whether there
-were any. Nobody is served such a blob: `get_blob` gives nothing and the tombstone withholds it. This closes the second line
-for L2 and L3. SQLite cannot be in this state. **In the state "records lost" the "yes" stays after the delete**, since nobody can
-know whether there is a file.
+**The rule, without a change in `src/ask`.** `has_blob` means one thing: the store holds this blob. **Where it finds no row, and a
+tombstone for bytes names the blob or a delete of it was cut, it takes the lock, looks again, removes whatever file has this
+name, and says "no".** Then the "no" is true, and the purge that asked goes on to its end. This is so in the state "records lost" and
+outside it, and also for a file that the store has no record of. A blob with a row is never touched by a question, so an open
+window of a takedown keeps its bytes (ran: `a_takedown_that_waits`).
+
+- **An earlier form** let `has_blob` say "yes" for such a blob, so that the caller would call the delete. It had two faults,
+  which the lead asked about: outside the state it did not reach a file without a record, and in the state it said "yes"
+  for ever.
+- **Why not where the tombstone is written** (`purge_put_execution`, the other way the lead named): that is before the window.
+  The bytes of a held blob must stay then, so it could take away files without a row only. It would miss a row that is lost
+  between the tombstone and the end of the window. And in the state the purge would still ask `has_blob` at its end,
+  get the error, and stay open at every round.
+- **What it costs:** a question about a blob that was taken down waits for the one lock. And in the state "records lost" the first
+  question takes the file, also inside the window. If the purge is then reversed, bytes are gone whose row was lost
+  and which nobody could read. Outside the state only bytes of no blob are taken.
+- **The purge does not count such bytes** (`blobs_evicted`), for they were not held.
 
 **L3 needed the store.** `remove_piece` did not free a file it had no record of. The store's part B has repaired it (B15), and a
-delete here asks it for every blob, known or not. Ran: `bytes_that_no_record_names`.
+delete and the question above ask it for every blob, known or not. Ran: `bytes_that_no_record_names`, in the state and outside
+it, with the steps of a purge (`has_blob`, then `delete_blob`). The purge of `src/ask` itself was read and not run on such a file.
 
 **The two lines of withdrawals stay open in step 2.** No tombstone is written there, so `has_blob` has nothing to go by. The
 withdrawal itself is a statement and stays held. So a repair that makes the facts again can ask for the cut again.
@@ -193,6 +212,9 @@ withdrawal itself is a statement and stays held. So a repair that makes the fact
 file is found by anybody. It is the loss of a part of the log that makes good pieces look loose.
 
 ## 4b. Where "there is none" would harm
+
+A damaged value is another thing: its key is known, and **every read of it is an error, never "none"**. Ran, for each space of this
+part, with the index kept: `a_damaged_fact_is_never_none`. An open then deletes nothing and does not refuse the store.
 
 In the state "records lost" a read that finds no fact cannot tell "never there" from "lost". For this part (all read):
 
@@ -203,17 +225,19 @@ In the state "records lost" a read that finds no fact cannot tell "never there" 
 | loose pieces at an open | nobody's | **the owner's files are deleted** | nothing is removed |
 | `blob_received_under` (part "rows") | read over every row | the blob is offered wider than it came | the part "rows" calls the helper |
 | `load_or_init_content_master_row` | no key yet | **a new key is made over the lost one, and all that was sealed under the old one is lost for good** | the error, and never a new key |
+| `load_or_init_content_kem_identity` | no pair yet | **a new pair is made, and what others wrapped for the old one cannot be opened** | the error, and never a new pair |
 | `stream_positions_of_chunk`, `dag_manifests_of_chunk` before a cut | no other file has this chunk | bytes of a second file are deleted | the error |
 | the children of a root in `delete_blob` | no other root has the child | the same | the error |
 | `get_at_rest_grant`, `disclosure_seal_of` | not sealed for you | the words are sealed a second time; nothing leaks | "none" is right |
 | links and heads of streams, the file-tree cache | not here | it is fetched again | "none" is right |
 
 **Built** with part S's helper, `Stop` everywhere, each call seen to fail when it is taken out: the look before the three writes,
-`has_blob`, `dag_manifests_of_chunk`, `stream_positions_of_chunk`, and the content key. The children of a root have no call yet:
+`has_blob`, `dag_manifests_of_chunk`, `stream_positions_of_chunk`, the content key and the key pair. Each goes on, and is counted, if its line says
+`GoOn` (`what_records_lost_lets_go_on`). The children of a root have no call yet:
 nothing writes a child, so a delete finds none. Whoever writes `store_planned_seal` adds it.
 
 What `Stop` costs here: **a store in this state takes no new bytes and fetches none**, and a blob that it has just deleted answers
-with the error and not with "no". What `GoOn` would risk: at the look before a write, that bytes come back that were taken
+with the error and not with "no", unless a takedown names it. What `GoOn` would risk: at the look before a write, that bytes come back that were taken
 down; at `has_blob`, that a withdrawal leaves bytes; at the content key, that all sealed content is lost for good.
 
 ## 5. Bytes and a statement
@@ -331,6 +355,10 @@ None of them writes here (section 2).
 | function | SQLite, in one transaction | here |
 |---|---|---|
 | `load_or_init_content_master` | through `load_or_init_content_master_row`: reads the row; if there is none makes one, writes it "if there is none", and reads again | the same, with `CONTENT_MASTER`. The key is made outside the lock. The look and the write are under it, and the row that is there wins |
+| `load_or_init_content_kem_identity` | makes a pair at **every** call, writes it "if there is none", and reads again | looks first; the pair is made only if there is none, outside the lock, and the one that is there wins |
+| `load_content_kem_private_halves` | the pair, its private halves opened with the content key | the same |
+| `put_at_rest_grant` | the grant, if there is none | one, or no write |
+| `stamp_at_rest_grant` | names the row of a grant that has this wrapped key and no row yet | the look; one, or no write |
 | `put_disclosure_seal` | the grant for this device, if there is none; the seal, if there is none **or its sealed bytes are not held any more** (new in v63.8.0) | one: `BLOB_GRANT`, `SEAL`, `SEAL_AT`, and the old `SEAL_AT` goes |
 | `disclosure_seal_of` | the sealed address of a digest | `SEAL` |
 | `disclosure_seal_rows_at` | the rows at a sealed address, by row id, not each once | `SEAL_AT` under the address; sorted |
@@ -400,28 +428,18 @@ I give the same answer in each case.
    earlier form of this text said that it stays. The part "rows" found that.)
 6. `delete_blob` of a root removes the rooms of the root only, and not those of its children.
 
-## 9. What is open
+## 9. What is left for later
 
-- The withdrawals of section 4a under L2 and L3, for the later repair.
-- A damaged piece, for the same repair.
-- Finding a digest's place without the whole manifest: step 3, in `src/ask`.
-- `lost.rs` still counts a damaged value as loss. The lead has told part S to go by `Opening.facts_lost`.
-
-## 10. Tests to come
-
-- For each function of section 6, both backends side by side: the first call, the same call again, the call after a delete.
-- A batch of chunks with a repair, a conflict, a tombstone and one chunk twice, in one call.
-- A cut before and after each step of a write and of a delete, then an open. The bytes are searched in every file.
-- Damage in a row's record, the index made again, an open: the piece is still there. Without the check for damage this has to
-  fail.
-- A tombstone written between the look and the row: it has to wait. Without the lock this has to fail.
-- `discard_trace_blob` with a statement put at each step of section 5.
-- No text and no secret is in a key: every key of every space of this part is a whole number of hashes and numbers.
-- The 20 tests of `piece_doors`, with the twins of part S.
+- **Withdrawals under lost facts**, three (section 4a): a file kept as one blob whose row is lost; a chunk or manifest whose row or
+  whose links are lost; sealed words whose `SEAL` is lost. The withdrawal is held, so a repair of the facts can ask for the
+  cut again.
+- **A damaged piece:** it is held and every read of it is an error. The repair is to fetch it again and put it.
+- **A digest's place without the whole manifest** (section 7): step 3, in `src/ask`. The facts `DAG_OF_CHUNK` are written.
+- `discard_trace_blob` beside a statement that is put, at each step of section 5: read, no test.
 
 ## 11. What is run and what is read
 
-**Written:** the 30 functions of section 6 and the six beside them. The others say "not yet". `store_planned_chunk_batch` says it for
+**Written:** the 34 functions of section 6 and the six beside them. The others say "not yet". `store_planned_chunk_batch` says it for
 a stream key and for an epoch that must be the present one.
 
 **Ran** (Linux, one machine, on v63.8.0 and the store at 7b1f6606):
@@ -434,9 +452,15 @@ a stream key and for an epoch that must be the present one.
 - Damage in the key and in the value of a row's record; a damaged and a missing piece; a file without a record; a takedown of
   each; writes beside deletes from six threads; eight callers for the first content key; no text in any key.
 - About 40 breaks of the code, each caught by the test that is for it. (31 of them on 63.6.2.)
-- **On the real backend, with every part merged:** the library and the 33 test files of this group. 1,422 tests pass, `piece_doors` and
+- **On the real backend, with part S's f0667811 merged:** the library and 48 test files that touch bytes, takedowns or seals: 1,616
+  tests pass and 27 failed. 19 ask for SQLite by name, test SQLite itself, or read its tables; 3 compare `Past` in "rows"; one is
+  `ask_room_rows::walk`; two stop at `first_row_stating` ("rows"), one at `insert_trace_events_batch`. The last one asked for
+  `stamp_at_rest_grant`, which is written since.
+- **Before that, at ac485074:** the library and the 33 test files of this group. 1,422 tests pass, `piece_doors` and
   `takedown_chunked` whole. 23 fail: 19 ask for SQLite by name, test SQLite itself, or stop at a function that is not written;
   three compare `Past` in "rows" with the tag; one is `ask_room_rows::walk`, which passes on SQLite and reads no blob.
+- A damaged value of each space; a panic in a write and in a delete; eight callers for the first key pair, and that no private half lies in
+  a file in plain. 13 breaks more, each caught.
 - Clippy with warnings as errors, tests included.
 
 **Not run:** the whole suite. **Only read:** the look of `discard_trace_blob` beside a put, and what the host's doors say of a damaged

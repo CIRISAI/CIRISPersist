@@ -131,7 +131,7 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 | read | how often it is asked | what `Stop` costs | what `GoOn` risks |
 |---|---|---|---|
 | `the takedowns of a blob` | at every write of bytes | the store takes no new bytes and fetches none | bytes that were taken down are kept and served again |
-| `has_blob` | at every look before a fetch, and before a delete | an error in place of "no", also for a blob just deleted | a withdrawal or a takedown leaves the bytes |
+| `has_blob` | at every look before a fetch, and before a delete. Not if a takedown names the blob: then it removes what file there is, and its "no" is sure | an error in place of "no", also for a blob just deleted | a withdrawal leaves the bytes |
 | `dag_manifests_of_chunk`, `stream_positions_of_chunk` | before the bytes of a chunk are deleted. Asked for every answer | the delete stands still | bytes that a second file needs are deleted |
 | `purge_tombstoned` | **for every row offered at the door** and every write of a body | every row offered at the door is refused and every write of a body fails, for as long as the state lasts, and in step 2 nothing ends it | something that was taken down can come back when a peer offers it again. For a takedown the held notice is still there; for a steward's purge the list of its records was only in the facts |
 | `purge_tombstone_notices` | for bytes to be served or kept. Asked for every answer | those bytes are not served | bytes that were taken down are served |
@@ -148,6 +148,7 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 | `get_halt_latch` | reached by 1 test | no row of the accord is taken in, and nobody can ask for a halt | every held halt is applied anew: one that lapsed stands again, and a fuse begins anew. It errs towards the halt |
 | `removal_acks_among` | reached by 4 tests | the device stays silent, with an error | the device stays silent though its person has answered. The person can answer again |
 | `blob_received_under` | for every blob that is offered or served, at each withdrawal of a file row, and for each trace row when an agent's traces are dropped. Asked for every answer | nearly no blob is offered or served, and erasures of files and traces stand still | the words of a private message are offered under a public file row that names their digest; and a withdrawal of such a row, or a drop of traces, deletes bytes that should stay |
+| `the content KEM identity` | once at a start, if there is none | nothing can be wrapped for this device, and the agent's records stand still | a new key pair is made: what others wrapped for the old one cannot be opened, and the device counts as another writer of its agent's records |
 | `the content master` | once at a start, if there is none | no private content is opened or sealed | a new key is made, and all that was sealed under the old one is lost for good |
 
 `fold_held` alone stops nearly everything: most bundles have no fold record, and in this state each of them gives the error. So a
