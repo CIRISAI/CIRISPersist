@@ -116,3 +116,43 @@ fn a_flipped_bit_costs_one_thing_at_most() {
     println!("{nothing} times nothing was gone, {one} times one thing; {said} statements said that they are damaged");
     assert!(nothing > 100 && one > 100 && (said > 10 || !cfg!(feature = "redb")));
 }
+
+/// The power went when a new segment had its header and nothing else, which any disk can leave. The last commit of the
+/// segment before was confirmed, and the new header says so. One wrong bit in it is damage and no torn end: it is told
+/// of, and costs nothing else. The index does not cover that commit: it is gone, or was not flushed since.
+#[test]
+fn a_flipped_bit_before_an_empty_segment() {
+    for index_gone in [true, false] {
+        let files = SimFiles::new();
+        let mut set = settings();
+        set.flush_every = 1000;
+        let (s, _) = open_as(&files, 1, set).unwrap();
+        let bytes = statement(&[], &[], 0, 0, &[7; 700]);
+        let put = |n: u64| Put { statement: id(100 + n), row: id(n), first_held: 1, bytes: &bytes };
+        s.put(&[put(1)]).unwrap();
+        s.flush().unwrap();
+        s.put(&[put(2), put(3), put(4)]).unwrap();
+        let middle = s.voices(&id(3)).unwrap()[0].at;
+        // too large for what is left of the segment
+        let before = files.operations();
+        s.put(&[put(5), put(6), put(7)]).unwrap();
+        assert_eq!(s.segments(), 2);
+        let header = files.touched(before..files.operations()).iter().rfind(|t| t.1 == "log-00000002").unwrap().0 - 1;
+        drop(s);
+        // all but the last write into the new segment and its sync
+        let mut disk = files.record().disk(header as usize, 0, &mut Rng(1));
+        if index_gone {
+            disk.0.remove("index");
+        }
+        let files = SimFiles::from_disk(disk, false);
+        assert_eq!(files.disk().0["log-00000002"].len(), 1024, "only a header");
+        let there = |files: &SimFiles| {
+            let (s, opening) = open_as(&SimFiles::from_disk(files.disk(), false), 1, set).unwrap();
+            (s.feed(0, 99).unwrap().iter().map(|h| h.number).collect::<Vec<_>>(), opening.damage.len(), opening.cut)
+        };
+        assert_eq!(there(&files), (vec![1, 2, 3, 4], 0, 0));
+        assert!(files.damage("log-00000001", u64::from(middle.offset + middle.len) - 100, 3));
+        let (rows, damage, cut) = there(&files);
+        assert_eq!((rows, damage, cut), (vec![1, 2, 3, 4], 1, 0), "the index gone: {index_gone}");
+    }
+}

@@ -25,11 +25,11 @@ pub type EngineOn<F> = ceg_store::index::RedbIndex<F>;
 pub type Engine = EngineOn<SimFiles>;
 
 #[cfg(not(feature = "redb"))]
-fn engine(_: &SimFiles) -> Result<Engine> {
+pub fn engine(_: &SimFiles) -> Result<Engine> {
     Ok(Engine::new())
 }
 #[cfg(feature = "redb")]
-fn engine(files: &SimFiles) -> Result<Engine> {
+pub fn engine(files: &SimFiles) -> Result<Engine> {
     Engine::open(files.clone())
 }
 

@@ -1,0 +1,173 @@
+//! What part D said has no test (PROOF.md, "Of the store's own list"): a rule that panics, an index made again that is
+//! too large for one commit of the index, and a new rule over rows that were erased under the old one.
+mod store_common;
+use ceg_store::{
+    log::Change as Fact,
+    sim::{Rng, SimFiles},
+    store::{Settings, Store, Text},
+    types::{Put, Reading, Rule},
+    Error,
+};
+use std::{
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Arc,
+    },
+};
+use store_common::*;
+
+/// [`ByBytes`], until it is told to panic.
+struct Panics(Arc<AtomicBool>);
+impl Rule for Panics {
+    fn version(&self) -> u64 {
+        1
+    }
+    fn read(&self, bytes: &[u8]) -> Reading {
+        assert!(!self.0.load(SeqCst), "the caller's rule panics");
+        ByBytes(1).read(bytes)
+    }
+}
+
+/// In a put and in an erasure, the two changes that ask the rule. The store takes no change after that and still
+/// answers; opened again it has all that was confirmed.
+#[test]
+fn a_rule_that_panics_stops_the_store() {
+    for erasing in [false, true] {
+        let files = SimFiles::new();
+        let mut run = Run::new(&files, 3, settings(), None).unwrap();
+        (0..24).for_each(|_| run.step().unwrap());
+        let want = run.truth.names();
+        let row = run.truth.voices.values().find(|v| v.1.is_some()).unwrap().0;
+        drop(run);
+        let panics = Arc::new(AtomicBool::new(false));
+        let index = || engine(&files);
+        let (s, _) = Store::open(Arc::new(files.clone()), index, Panics(panics.clone()), settings()).unwrap();
+        panics.store(true, SeqCst);
+        let bytes = statement(&[1], &[1], 1, 1, b"new");
+        let new = Put { statement: id(1 << 50), row: id(1 << 50), first_held: 1, bytes: &bytes };
+        let done = catch_unwind(AssertUnwindSafe(|| match erasing {
+            true => s.erase(&row).map(drop),
+            false => s.put(&[new]).map(drop),
+        }));
+        assert!(done.is_err(), "the panic is the caller's: erasing {erasing}");
+        panics.store(false, SeqCst);
+        // every kind of change, and none of them does anything
+        let before = files.operations();
+        assert!(matches!(s.put(&[new]), Err(Error::Stopped)));
+        assert!(matches!(s.erase(&row), Err(Error::Stopped)));
+        assert!(matches!(s.change(&[Fact { space: 1, key: b"k", value: None }]), Err(Error::Stopped)));
+        assert!(matches!(s.flush(), Err(Error::Stopped)));
+        assert!(s.is_stopped());
+        assert_eq!(files.operations(), before);
+        // reads go on
+        let voices = s.row(&row).unwrap();
+        assert!(!voices.is_empty() && voices.iter().all(|v| v.text != Text::Damaged));
+        drop(s);
+        let (s, opening, found, _, _) = open_and_ask(&files).unwrap();
+        assert!(opening.damage.is_empty());
+        let mut left = want.clone();
+        if s.row(&row).unwrap().iter().all(|v| v.text == Text::Erased) {
+            // it may have come so far as to be in the log
+            assert!(erasing);
+            left.iter_mut()
+                .filter(|(n, _)| s.voices(&row).unwrap().iter().any(|h| voice_name(&h.statement) == **n))
+                .for_each(|(_, v)| *v = ceg_store::sim::harness::Found::Erased);
+        }
+        assert!(found == left, "erasing {erasing}");
+        s.put(&[new]).unwrap();
+    }
+}
+
+/// More statements than 64 commits of 1,024: the index is flushed in the middle of being made. The power goes at any
+/// moment of that, and the next open goes on, or begins anew, and says what an index made in one go says.
+#[test]
+#[cfg(feature = "redb")]
+fn a_cut_while_a_large_index_is_made_again() {
+    // a put of 1,024 is one commit of the index
+    const ROWS: u64 = 76 * 1024;
+    let settings = Settings { flush_every: 256, ..Settings::default() };
+    let files = SimFiles::from_disk(Default::default(), false);
+    let mut rng = Rng(5);
+    {
+        let (s, _) = open_as(&files, 1, settings).unwrap();
+        for from in (0..ROWS).step_by(1024) {
+            let all: Vec<_> = (from..from + 1024)
+                .map(|n| (n, statement(&[rng.below(200) as u8], &[rng.below(200) as u8], 1, 1, b"")))
+                .collect();
+            let puts: Vec<_> = all
+                .iter()
+                .map(|(n, b)| Put { statement: id(1 << 32 | n), row: id(n / 2), first_held: 1, bytes: b })
+                .collect();
+            s.put(&puts).unwrap();
+        }
+        // some of them in what is flushed first
+        (0..20).for_each(|n| _ = s.erase(&id(n * 1700)).unwrap());
+        s.close().unwrap();
+    }
+    let mut disk = files.disk();
+    disk.0.remove("index");
+    let files = SimFiles::from_disk(disk, true);
+    let (s, opening) = open_as(&files, 1, settings).unwrap();
+    assert!(opening.index_made_again);
+    let want = lists(&s).unwrap();
+    drop(s);
+    let record = files.record();
+    let (mut went_on, mut anew) = (0, 0);
+    let cuts = env("CUTS", 6).min(2000);
+    for n in 0..cuts {
+        // most of them in the last part, where the first flush is behind
+        let all = record.len() as u64;
+        let after = if n % 3 == 0 { rng.below(all) } else { all - 1 - rng.below(all / 10) };
+        let cut = SimFiles::from_disk(record.disk(after as usize, n, &mut rng), false);
+        let (s, opening) = open_as(&cut, 1, settings).unwrap();
+        match opening.index_made_again {
+            true => anew += 1,
+            false => went_on += 1,
+        }
+        assert!(opening.damage.is_empty(), "after {after}, disk {n}: {opening:?}");
+        assert!(lists(&s).unwrap() == want, "after {after}, disk {n}");
+    }
+    println!("{cuts} cuts in {} operations: {went_on} went on from the flush, {anew} began anew", record.len());
+    assert!(went_on > 0 && anew > 0);
+}
+
+/// Version 2 of the rule reads other keys. A row that was erased under version 1 has no text any more, so it keeps
+/// what version 1 read; every other row is where version 2 puts it.
+#[test]
+fn a_new_rule_over_rows_erased_under_the_old_one() {
+    let files = SimFiles::new();
+    let numbers = |held: Vec<ceg_store::types::Held>| held.iter().map(|h| h.number).collect::<Vec<_>>();
+    let (s, _) = open(&files).unwrap();
+    let bytes = |n: u8| statement(&[9], &[4], 2, 1, &[n; 30]);
+    let all: Vec<_> = (1..=3).map(bytes).collect();
+    for (n, b) in (1..).zip(&all) {
+        s.put(&[Put { statement: id(100 + n), row: id(n), first_held: 1, bytes: b }]).unwrap();
+    }
+    s.erase(&id(2)).unwrap();
+    assert_eq!(numbers(s.under(&key(4), 9).unwrap()), [3, 2, 1]);
+    s.close().unwrap();
+    for tidied in [false, true] {
+        let (s, opening) = open_as(&files, 2, settings()).unwrap();
+        assert!(opening.index_made_again && opening.damage.is_empty());
+        assert_eq!(numbers(s.under(&key(4), 9).unwrap()), [2], "tidied: {tidied}");
+        assert_eq!(numbers(s.under(&key(5), 9).unwrap()), [3, 1]);
+        // names and the room are read the same way
+        assert_eq!(numbers(s.namers(&id(9), 9).unwrap()), [3, 2, 1]);
+        assert_eq!(numbers(s.room(&key(2), &FAMILIES).unwrap()), [1, 2, 3]);
+        assert!(s.row(&id(2)).unwrap().iter().all(|v| v.text == Text::Erased));
+        // the same when the record was written again by a tidying
+        if !tidied {
+            let long = statement(&[], &[], 0, 0, &[1; 3000]);
+            for n in 10..14 {
+                s.put(&[Put { statement: id(100 + n), row: id(n), first_held: 1, bytes: &long }]).unwrap();
+            }
+            s.close().unwrap();
+            // back to version 1, so that version 2 makes the index again
+            let (s, _) = open(&files).unwrap();
+            assert_eq!(numbers(s.under(&key(4), 9).unwrap()), [3, 2, 1]);
+            assert!(s.tidy(1).unwrap());
+            s.close().unwrap();
+        }
+    }
+}
