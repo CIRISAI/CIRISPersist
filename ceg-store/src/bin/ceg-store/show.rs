@@ -12,7 +12,7 @@ use ceg_store::{
     types::{Held, Id, Key, Space},
     Error,
 };
-use std::io::Write;
+use std::{collections::HashSet, io::Write};
 
 pub enum Ask {
     Number(u64),
@@ -98,7 +98,12 @@ fn indexed(view: &View, out: &mut dyn Write, ask: List) -> Result<(), Stop> {
     };
     let mut found = vec![];
     let done = guarded(|| {
+        // a wrong index could go round for ever
+        let mut seen = HashSet::new();
         ask(&**index, &mut |held| {
+            if !seen.insert(held.number) {
+                return Walk::Stop;
+            }
             found.push(held);
             Walk::On
         })
@@ -137,8 +142,8 @@ fn statements(view: &View, found: &[&Statement], all: &[Statement], out: &mut dy
             writeln!(out, "  its mark     damaged")?;
         }
         match (s.state(), r.body) {
-            ("erased", Body::Erased { kept, .. }) => {
-                writeln!(out, "  state        erased, {kept} bytes kept of what the rule read from it")?;
+            ("erased", Body::Erased { kept, left: false, .. }) => {
+                writeln!(out, "  state        {}, {kept} bytes kept of what the rule read from it", s.state_and_how())?;
             }
             ("erased", _) => {
                 writeln!(
@@ -164,7 +169,7 @@ fn statements(view: &View, found: &[&Statement], all: &[Statement], out: &mut dy
     let voices: Vec<_> = all.iter().filter(|s| s.row == first.row).collect();
     writeln!(out, "voices of the row, by the log: {}", voices.len())?;
     for v in voices {
-        writeln!(out, "    {:>8}  statement {}  {}", v.number, hex(&v.statement), v.state())?;
+        writeln!(out, "    {:>8}  statement {}  {}", v.number, hex(&v.statement), v.state_and_how())?;
     }
     writeln!(out, "the row is named by, as the index has it and newest first")?;
     indexed(view, out, &mut |index, f| index.namers(&first.row, f))?;
@@ -179,6 +184,9 @@ fn by_row(view: &View, key: Key, out: &mut dyn Write) -> Result<(), Stop> {
     let mut rows = vec![];
     let done = guarded(|| {
         index.rows_under(&[key], None, &mut |row| {
+            if rows.last().is_some_and(|last| row <= last) {
+                return Walk::Stop;
+            }
             rows.push(*row);
             Walk::On
         })

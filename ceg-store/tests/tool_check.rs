@@ -10,7 +10,7 @@ use ceg_store::{
     sim::{Disk, Rng, SimFiles},
     store::Store,
     types::{Put, Reading, Rule},
-    Result,
+    Error, Result,
 };
 use std::{
     collections::BTreeSet,
@@ -69,6 +69,85 @@ fn worked(seed: u64) -> SimFiles {
     files
 }
 
+/// Files that can be taken back from the one who has them.
+struct Lent<F: Files>(Arc<Mutex<Given<F>>>);
+/// The files, and every one of them that was opened.
+type Given<F> = (Option<F>, Vec<Slot<F>>);
+type Slot<F> = Arc<Mutex<Option<<F as Files>::File>>>;
+struct LentFile<F: Files>(Slot<F>);
+
+fn gone() -> Error {
+    Error::Io(std::io::Error::other("taken back"))
+}
+
+impl<F: Files> Files for Lent<F> {
+    type File = LentFile<F>;
+    fn open(&self, name: &str, create: bool) -> Result<Option<LentFile<F>>> {
+        let mut lent = self.0.lock().unwrap();
+        let Some(file) = lent.0.as_ref().ok_or_else(gone)?.open(name, create)? else { return Ok(None) };
+        let slot = Arc::new(Mutex::new(Some(file)));
+        lent.1.push(slot.clone());
+        Ok(Some(LentFile(slot)))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.0.lock().unwrap().0.as_ref().ok_or_else(gone)?.delete(name)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.0.lock().unwrap().0.as_ref().ok_or_else(gone)?.free_space()
+    }
+    fn durability(&self) -> Durability {
+        self.0.lock().unwrap().0.as_ref().map_or(Durability::BestEffort, F::durability)
+    }
+}
+impl<F: Files> File for LentFile<F> {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        self.0.lock().unwrap().as_ref().ok_or_else(gone)?.read_at(buf, at)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        self.0.lock().unwrap().as_ref().ok_or_else(gone)?.write_at(buf, at)
+    }
+    fn sync(&self) -> Result<()> {
+        self.0.lock().unwrap().as_ref().ok_or_else(gone)?.sync()
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        self.0.lock().unwrap().as_ref().ok_or_else(gone)?.truncate(len)
+    }
+    fn size(&self) -> Result<u64> {
+        self.0.lock().unwrap().as_ref().ok_or_else(gone)?.size()
+    }
+}
+
+/// An index that may be wrong. It is never dropped: its engine may panic there, even twice, and that ends the process. So
+/// it stays in memory until the test ends; it has next to no cache, and the disk under it is taken back.
+struct Opened<F: Files>(ManuallyDrop<RedbIndex<Lent<F>>>, Lent<F>);
+
+fn opened<F: Files>(files: F) -> Result<Opened<F>> {
+    let lent = Arc::new(Mutex::new((Some(files), vec![])));
+    let index = RedbIndex::open_with_cache(Lent(lent.clone()), 0)?;
+    Ok(Opened(ManuallyDrop::new(index), Lent(lent)))
+}
+
+impl<F: Files> Drop for Opened<F> {
+    fn drop(&mut self) {
+        let mut lent = self.1 .0.lock().unwrap_or_else(|e| e.into_inner());
+        lent.0 = None;
+        for slot in lent.1.drain(..) {
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+}
+impl<F: Files> std::ops::Deref for Opened<F> {
+    type Target = RedbIndex<Lent<F>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl<F: Files> std::ops::DerefMut for Opened<F> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
 /// Bring the index of a disk up to date with its rule, and compare it. `None`: it is not of this log, or there is none.
 fn check(disk: &Disk, rule: Option<&dyn Rule>) -> Option<(Anew, Answer)> {
     check_of(disk, &Rules, rule)
@@ -77,8 +156,7 @@ fn check(disk: &Disk, rule: Option<&dyn Rule>) -> Option<(Anew, Answer)> {
 /// The same for an index that was made under `by`.
 fn check_of(disk: &Disk, by: &dyn Rule, rule: Option<&dyn Rule>) -> Option<(Anew, Answer)> {
     let files = SimFiles::from_disk(disk.clone(), false);
-    // never dropped: on a file that is wrong its engine may panic there, in the middle of another panic
-    let mut index = ManuallyDrop::new(RedbIndex::open(files.clone()).unwrap());
+    let mut index = opened(files.clone()).unwrap();
     let (a, b, version) = index.covers();
     let (log, opening) = Log::open(Arc::new(files), settings().log, (a, b)).ok()?;
     if !opening.index_fits || version != by.version() {
@@ -177,10 +255,16 @@ fn sum(block: u64, bytes: &[u8]) -> u32 {
 /// keep less of, is not there.
 fn all(index: &dyn Index) -> Result<Vec<String>> {
     let (mut all, mut erased) = (vec![], vec![]);
+    // a wrong index could go round for ever: enough is enough
+    let most = 100_000;
     index.feed(0, &mut |h| {
         all.push(format!("{h:?}"));
         erased.extend(h.erased.then_some(h.number));
-        Walk::On
+        if all.len() < most {
+            Walk::On
+        } else {
+            Walk::Stop
+        }
     })?;
     for table in Table::ALL {
         index.lines(table, &mut |line| {
@@ -196,7 +280,11 @@ fn all(index: &dyn Index) -> Result<Vec<String>> {
             if !of_erased {
                 all.push(format!("{line:?}"));
             }
-            Walk::On
+            if all.len() < most {
+                Walk::On
+            } else {
+                Walk::Stop
+            }
         })?;
     }
     Ok(all)
@@ -243,7 +331,7 @@ fn a_wrong_bit_in_the_index() {
         let caught =
             |f: &dyn Fn() -> Option<bool>| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(None);
         let differs = caught(&|| {
-            let index = ManuallyDrop::new(RedbIndex::open(SimFiles::from_disk(disk.clone(), false)).ok()?);
+            let index = opened(SimFiles::from_disk(disk.clone(), false)).ok()?;
             Some(all(&*index).ok()? != original)
         });
         let found = |rule: Option<&dyn Rule>| {
@@ -330,7 +418,7 @@ fn alter(whole: &Disk, by: &dyn Rule) {
     let read = Arc::<Mutex<BTreeSet<u64>>>::default();
     {
         let files = SimFiles::from_disk(whole.clone(), false);
-        let index = ManuallyDrop::new(RedbIndex::open(Watched(files.clone(), read.clone())).unwrap());
+        let index = opened(Watched(files.clone(), read.clone())).unwrap();
         let (a, b, _) = index.covers();
         let log = Log::open(Arc::new(files), settings().log, (a, b)).unwrap().0;
         let mut answer = Answer::default();
@@ -340,13 +428,17 @@ fn alter(whole: &Disk, by: &dyn Rule) {
     let read = read.lock().unwrap().clone();
     // with what the comparison leaves out: the bytes of proofs, and what erased statements have more than the log keeps
     let everything = |disk: &Disk| -> Option<Vec<String>> {
-        let index = ManuallyDrop::new(RedbIndex::open(SimFiles::from_disk(disk.clone(), false)).ok()?);
+        let index = opened(SimFiles::from_disk(disk.clone(), false)).ok()?;
         let mut all = vec![];
         for table in Table::ALL {
             index
                 .lines(table, &mut |line| {
                     all.push(format!("{line:?}"));
-                    Walk::On
+                    if all.len() < 100_000 {
+                        Walk::On
+                    } else {
+                        Walk::Stop
+                    }
                 })
                 .ok()?;
         }
@@ -399,4 +491,39 @@ fn alter(whole: &Disk, by: &dyn Rule) {
         read.len()
     );
     assert!(with.into_inner() >= without.into_inner());
+}
+
+/// The same wrong blocks under the sums they had, so wrong ones: before the index is opened, and under it while it is open.
+/// Nothing is caught here and the index is dropped, as in a store: `redb` never sees such a block, so nothing panics.
+#[test]
+fn a_block_with_a_wrong_sum() {
+    let whole = worked(23).disk();
+    let len = whole.0["index"].len() as u64;
+    let n = env("CHECK_SUMS", 3000) as usize;
+    let [refused, broke] = [(); 2].map(|()| AtomicUsize::new(0));
+    each(n, |i| {
+        let mut rng = Rng(i as u64 + 41);
+        let hurts: Vec<_> = (0..1 + rng.below(3)).map(|_| (rng.below(len), rng.below(8) as u8)).collect();
+        let files = SimFiles::from_disk(whole.clone(), false);
+        let hurt = || hurts.iter().for_each(|&(at, bit)| assert!(files.damage("index", at, bit)));
+        let before = i % 2 == 0;
+        if before {
+            hurt();
+        }
+        let Ok(mut index) = RedbIndex::open_with_cache(files.clone(), [0, 1 << 20][i / 2 % 2]) else { return };
+        if !before {
+            hurt();
+        }
+        let (a, b, version) = index.covers();
+        refused.fetch_add(usize::from(version == 0), Ordering::Relaxed);
+        let (log, _) = Log::open(Arc::new(files.clone()), settings().log, (a, b)).unwrap();
+        let mut answer = Answer::default();
+        Anew::of(&log, Some(&Rules)).compare(&index, &mut answer);
+        let read = all(&index);
+        let written = log.walk((a, b), &Rules, &mut |c| index.add(&c)).and_then(|_| index.flush());
+        broke
+            .fetch_add(usize::from(answer.broke_off.is_some() || read.is_err() || written.is_err()), Ordering::Relaxed);
+    });
+    println!("{n} indexes with wrong sums: {refused:?} begun anew at the open, {broke:?} gave an error later");
+    assert!(refused.into_inner() > n / 20 && broke.into_inner() > n / 20);
 }
