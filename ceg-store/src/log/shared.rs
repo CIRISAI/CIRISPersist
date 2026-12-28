@@ -260,6 +260,38 @@ mod tests {
         }
     }
 
+    /// A process is killed while it makes a segment, the next one confirms a row in it, and the power goes. The note
+    /// says which segment is the newest: when that one is lost it is told of.
+    #[test]
+    fn a_new_segment_that_was_killed_is_noted() {
+        let settings = crate::log::Settings { statements: 2048, ..Default::default() };
+        let open = |f: &SimFiles| crate::log::Log::open(Arc::new(f.clone()), settings, Default::default());
+        let put = |log: &mut crate::log::Log<SimFiles>, i: u8| {
+            let put = crate::types::Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &[i; 700] };
+            log.put(&[put], &NoRule).unwrap().entries[0].at.segment
+        };
+        let files = SimFiles::new();
+        let mut log = open(&files).unwrap().0;
+        assert_eq!(put(&mut log, 1), 1);
+        let from = files.record().len();
+        assert_eq!(put(&mut log, 2), 2);
+        drop(log);
+        let steps = files.record();
+        for after in from..=steps.len() {
+            let files = steps.killed(after);
+            let segment = put(&mut open(&files).unwrap().0, 3);
+            let record = files.record();
+            for variant in 0..12 {
+                let mut disk = record.disk(record.len(), variant, &mut crate::sim::Rng(variant));
+                let name = format!("log-{segment:08}");
+                disk.0.remove(&name).unwrap();
+                let log = open(&SimFiles::from_disk(disk, false)).unwrap().0;
+                let damage = log.walk(Default::default(), &NoRule, &mut |_| Ok(())).unwrap();
+                assert!(damage.iter().any(|d| d.file == name), "after {after}, disk {variant}: {damage:?}");
+            }
+        }
+    }
+
     /// A tidying is killed after each step, and a bit is wrong behind the segment, so nobody can say whether the log
     /// has the word that it is done. The next open takes the new file, and the power goes. The segment is there.
     #[test]
