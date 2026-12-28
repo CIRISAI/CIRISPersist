@@ -11,7 +11,7 @@
 //!
 //! | who | waits for |
 //! |---|---|
-//! | reads that ask the index alone: [`held`](Store::held), [`voices`](Store::voices), [`namers`](Store::namers), [`under`](Store::under), [`room`](Store::room), [`feed`](Store::feed), [`rows_from`](Store::rows_from), [`waiting`](Store::waiting), [`proof`](Store::proof), [`facts`](Store::facts), [`pieces`](Store::pieces), [`has_piece`](Store::has_piece) | a commit being applied to the index. Not a flush |
+//! | reads that ask the index alone: [`held`](Store::held), [`voices`](Store::voices), [`namers`](Store::namers), [`under`](Store::under), [`room`](Store::room), [`feed`](Store::feed), [`rows_from`](Store::rows_from), [`waiting`](Store::waiting), [`rows_under`](Store::rows_under), [`statements_from`](Store::statements_from), [`newest`](Store::newest), [`proof`](Store::proof), [`proofs`](Store::proofs), [`facts`](Store::facts), [`pieces`](Store::pieces), [`has_piece`](Store::has_piece) | a commit being applied to the index. Not a flush |
 //! | reads that give bytes: [`statement`](Store::statement), [`row`](Store::row), [`read`](Store::read), [`fact`](Store::fact), [`piece_len`](Store::piece_len), [`read_piece`](Store::read_piece) | the same, and in the log the writes that overwrite one record or the moment a tidied segment changes its file |
 //! | the same, where the first look is **in doubt** | the whole change under way, with its syncs |
 //! | [`usage`](Store::usage), [`usage_facts`](Store::usage_facts), [`segments`](Store::segments) | the whole change under way, and changes wait for them |

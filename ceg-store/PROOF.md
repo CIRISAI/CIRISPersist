@@ -19,7 +19,7 @@ beside it, for an operation with little to lose has few.
 | 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, for a log without damage, and but for proofs, which are in the index alone. Where a statement is damaged a kept index still lists it under its keys, and one made again cannot (from part D) | `proof_index` | short: clean |
 | 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms | `proof_million` | below |
-| 6. Under 1 MB in a binary built for size | yes, with 97 KB to spare under 1,000,000 bytes | `proof_size` | 903,464 bytes on 1531e6d1 (measured by the lead) |
+| 6. Under 1 MB in a binary built for size | yes, with 104 KB to spare under 1,000,000 bytes | `proof_size` | 895,568 bytes on 62515243 |
 
 ### Box 1: each kind by itself
 
@@ -186,17 +186,11 @@ lost by it. The ignored test `proof_faults::a_failed_sync_while_facts_are_tidied
 
 **6. No way to get rid of a text whose record nobody can name.** Open: see below.
 
-**7. Whole files that are lost.** Open here; repaired on part B's branch (B8) but for the middle with the index kept, where
-the open tells of nothing (B13). `lost_files_are_told_of_and_what_is_behind_them_is_shown` and
-`files_lost_in_the_middle_are_told_of_with_the_index_kept` (`proof_hurt`, ignored) take files from a store of 40 segments of statements and 59 of facts:
-
-| lost | the index gone | the index kept |
-|---|---|---|
-| 1, 2 or 12 at the end, statements | nothing is told; numbers are given twice | told; **numbers are given twice** |
-| the same, facts | nothing is told | right |
-| 1 or 7 in a row in the middle, either log | right | nothing is told at the open |
-| 8, 9 or 20 in a row in the middle, statements | nothing is told; what is behind them is not shown; numbers are given twice | nothing is told at the open; if the index goes later, new rows are not shown either |
-| the same, facts | nothing is told; what is behind them is not shown | nothing is told at the open |
+**7. Whole files that are lost.** Repaired (B8, 69611f7f) but for one case. `proof_hurt` takes 1, 2 or 12 files from the end
+and 1 to 20 in a row from the middle of a store of 40 segments of statements and 59 of facts. Before, 26 of 32 cases were
+wrong: nothing told, sound things behind a gap not shown, numbers given twice. Now the 22 with the index gone, or with files
+lost at the end, are right. **Open (B13): the 10 with files lost in the middle and the index kept**, where the open tells of
+nothing and all else is right. The end of the last segment cut off with the index gone is told of by nobody, and stays so.
 
 ### What one hurt does (`proof_hurt`)
 
