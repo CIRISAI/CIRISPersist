@@ -48,6 +48,11 @@ fn tame(text: &str, lines: bool) -> String {
     out
 }
 
+/// One line of words that may have bytes of a file in them, as the errors of the index's engine do.
+pub fn line(words: &dyn std::fmt::Display) -> String {
+    tame(&words.to_string(), false)
+}
+
 /// Bytes on one line: as hex, and as text where they are text.
 pub fn short(b: &[u8]) -> String {
     match std::str::from_utf8(b) {
@@ -78,6 +83,7 @@ mod tests {
     #[test]
     fn a_strangers_text_steers_nothing() {
         assert_eq!(tame("a\u{1b}[2Jb\r\n\u{202e}c", true), "a\\u{1b}[2Jb\\r\n\\u{202e}c");
+        assert_eq!(line(&"value type \0\u{1b}[2J"), "value type \\u{0}\\u{1b}[2J");
         assert_eq!(short(b"key"), "6b6579  \"key\"");
         assert_eq!(short(b"\x1b"), "1b");
         assert_eq!(unhex("0aFf"), Some(vec![10, 255]));

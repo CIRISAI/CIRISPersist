@@ -68,3 +68,52 @@ fn a_flipped_bit_serves_nothing_wrong() {
     println!("{r}");
     assert!(r.served_nothing_wrong(), "{r}");
 }
+
+/// The power goes while proofs are set, several at a time: all of them are there, or those before, and what was
+/// flushed stays.
+#[test]
+#[cfg(feature = "redb")]
+fn a_power_cut_leaves_all_proofs_of_one_call_or_none() {
+    use ceg_store::{sim::Rng, types::Put};
+    const MANY: u64 = 40;
+    let files = SimFiles::new();
+    // so seldom that only this test flushes
+    let mut seldom = settings();
+    seldom.flush_every = 1000;
+    let (s, _) = open_as(&files, 1, seldom).unwrap();
+    let b = statement(&[], &[], 0, 0, b"text");
+    let puts: Vec<_> = (0..MANY).map(|n| Put { statement: id(n), row: id(n), first_held: 1, bytes: &b }).collect();
+    s.put(&puts).unwrap();
+    s.flush().unwrap();
+    // (operations until then, rules that are safe)
+    let mut safe = vec![(files.operations(), 0)];
+    for rules in 1..=6 {
+        // long ones, so that they lie in several blocks
+        let proof = vec![rules as u8; 300];
+        s.set_proofs(&(1..=MANY).map(|n| (n, rules, &proof[..])).collect::<Vec<_>>()).unwrap();
+        if rules % 2 == 0 {
+            s.flush().unwrap();
+            safe.push((files.operations(), rules));
+        }
+    }
+    let record = files.record();
+    let (mut replay, mut seen) = (record.replay(1), std::collections::BTreeSet::new());
+    while (replay.done() as u64) < safe[0].0 && replay.step() {}
+    loop {
+        let least = safe.iter().rfind(|s| s.0 <= replay.done() as u64).map_or(0, |s| s.1);
+        for variant in 0..env("VARIANTS", 24) {
+            let disk = replay.disk(variant, &mut Rng(variant << 32 | replay.done() as u64));
+            let (s, _) = open(&SimFiles::from_disk(disk, false)).unwrap();
+            let of: Vec<u64> = (1..=MANY).map(|n| s.proof(n).unwrap().map_or(0, |p| p.0)).collect();
+            assert!(of.iter().all(|r| *r == of[0]), "after operation {}: {of:?}", replay.done());
+            assert!(of[0] >= least, "after operation {}: {} and {least} was flushed", replay.done(), of[0]);
+            assert_eq!(s.proofs(of[0], 0, usize::MAX).unwrap().len() as u64, if of[0] == 0 { 0 } else { MANY });
+            seen.insert(of[0]);
+        }
+        if !replay.step() {
+            break;
+        }
+    }
+    println!("the proofs were those of the rules {seen:?}");
+    assert!(seen.len() >= 4, "{seen:?}");
+}
