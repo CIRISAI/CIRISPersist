@@ -135,21 +135,22 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         self.tell(&mut w, &commit)
     }
 
-    /// Remove a piece. It is in no file when this returns. False: it was not held. `Error::Invalid`: somebody
+    /// Remove a piece. It is in no file when this returns. False: nothing of it was there. `Error::Invalid`: somebody
     /// is writing it.
+    ///
+    /// A file of this hash goes also if the store does not hold the piece, and the answer is true: its record may have
+    /// been lost, or its writer was dropped.
     pub fn remove_piece(&self, hash: &Id) -> Result<bool> {
         let _claim = self.claim(hash)?;
         let mut w = self.writer()?;
-        if !self.has_piece(hash)? {
+        if !self.has_piece(hash)? && !w.log.has_piece_file(hash)? {
             return Ok(false);
         }
-        let removed = w.log.remove_piece(hash, &|space, key| self.at(space, key));
-        let commit = self.done(&w, removed)?;
-        self.tell(&mut w, &commit)?;
+        self.remove_file(&mut w, hash)?;
         Ok(true)
     }
 
-    /// Remove a file that is no piece.
+    /// Remove a piece, or a file that is none.
     pub(super) fn remove_file(&self, w: &mut Writer<F>, hash: &Id) -> Result<()> {
         let removed = w.log.remove_piece(hash, &|space, key| self.at(space, key));
         let commit = self.done(w, removed)?;
