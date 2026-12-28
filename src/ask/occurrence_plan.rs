@@ -174,7 +174,11 @@ impl OwedScope {
 }
 
 fn scope_of_row(r: &PRow) -> Option<OwedScope> {
-    let p = r.payload.as_ref()?;
+    scope_stated(r.payload.as_ref()?)
+}
+
+/// The scope a row's payload states ([`OwedScope::from_members`]).
+pub(super) fn scope_stated(p: &ciris_verify_core::cde::Value) -> Option<OwedScope> {
     let text = |m: &str| p.get_text(m).and_then(|v| v.as_text());
     let group = text("family_id").or_else(|| text("community_id"));
     OwedScope::from_members(text("cohort_scope"), group, text("for_key_id"))

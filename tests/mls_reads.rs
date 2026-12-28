@@ -778,7 +778,24 @@ fn end_of(v: &[VouchEnd], id: RowId) -> Option<VouchEndHow> {
     v.iter().find(|e| e.vouch == id).map(|e| e.how)
 }
 
+/// v63.8.0 — an end of a busy device names its vouches though more than 64 newer
+/// rows of it are tips: without them every Commit whose tree held the device
+/// stops standing.
+async fn an_old_vouch_is_named(w: &Vw) {
+    let old = vouch(w, [0x71; 32], 500, 500 + 10 * DAY, 1_500, RoomVoice::Public).await;
+    let on = [&w.p.engine];
+    for i in 0..70 {
+        commit_in(&on, &w.p, &w.group, &w.head, &[], 500_000 + i).await;
+    }
+    let dir = w.p.engine.federation_directory();
+    let named = ciris_persist::ask::party::trusted_through_of(dir.as_ref(), &w.p.pen.iss).await;
+    let named = named.expect("the rows an end names");
+    assert_eq!(named.len(), 64);
+    assert!(named.contains(&old), "the vouch is among them");
+}
+
 async fn vouch_cases(dsn: &str) {
+    an_old_vouch_is_named(&world(dsn).await).await;
     let w = world(dsn).await;
     let me = w.p.pen.iss.clone();
     let l = |b: u8| [b; 32];

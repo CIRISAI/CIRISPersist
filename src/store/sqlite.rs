@@ -1521,6 +1521,8 @@ impl Backend for SqliteBackend {
         // v62.7.0 (V309; CIRISPersist#1330) — the scan columns of rows held
         // before them, before any read.
         self.backfill_scan_columns().await?;
+        // v63.7.0 (V318) — the rooms' membership records held before the index.
+        self.fill_room_rows().await?;
         // v62.0.0 (wave G0 v4; CC 2.7.3) — a re-fold interrupted between
         // taking a row out of its typed table and recording why (`refolding`)
         // is repaired before anything serves. One indexed probe when none is.
@@ -2131,6 +2133,18 @@ impl SqliteBackend {
             .map_err(|e| Error::Migration {
                 sqlstate: None,
                 detail: format!("V309 scan-column backfill: {e}"),
+            })
+    }
+
+    /// v63.7.0 (V318) — index the rooms' membership records held before it
+    /// ([`crate::federation::edition2::index_reads::fill_room_rows_sqlite`]).
+    async fn fill_room_rows(&self) -> Result<(), Error> {
+        self.write(crate::federation::edition2::index_reads::fill_room_rows_sqlite)
+            .await
+            .map(|_| ())
+            .map_err(|e| Error::Migration {
+                sqlstate: None,
+                detail: format!("V318 room-row fill: {e}"),
             })
     }
 
@@ -3050,6 +3064,54 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         }
     }
 
+    async fn held_blob_is_a_disclosure(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<bool>, crate::federation::Error> {
+        use rusqlite::OptionalExtension as _;
+        let sha = sha256.to_vec();
+        let held: Option<Option<Vec<u8>>> = self
+            .read(move |conn| -> Result<_, rusqlite::Error> {
+                conn.prepare_cached(
+                    "SELECT CASE WHEN storage_kind = 'inline' \
+                                  AND substr(bytes_inline, 1, 2) IN (x'8250', x'8350') \
+                                 THEN bytes_inline END \
+                       FROM federation_blobs WHERE sha256 = ?1",
+                )?
+                .query_row([sha], |r| r.get(0))
+                .optional()
+            })
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!("held_blob_is_a_disclosure: {e}"))
+            })?;
+        Ok(held.map(|b| b.is_some_and(|b| crate::federation::erasable::is_a_disclosure(&b))))
+    }
+
+    async fn first_row_stating(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<Option<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        use rusqlite::OptionalExtension as _;
+        let d = digest.to_vec();
+        let id: Option<Vec<u8>> = self
+            .read(move |conn| -> Result<_, rusqlite::Error> {
+                conn.query_row(
+                    "SELECT row_id FROM ceg_statements \
+                      WHERE row_type IS NOT NULL AND instr(bytes, ?1) > 0 \
+                      ORDER BY first_held_us, statement_id LIMIT 1",
+                    [d],
+                    |r| r.get(0),
+                )
+                .optional()
+            })
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("first_row_stating: {e}")))?;
+        Ok(id
+            .and_then(|v| <[u8; 32]>::try_from(v).ok())
+            .map(crate::federation::edition2::names::RowId))
+    }
+
     async fn note_blob_received(
         &self,
         sha256: &[u8; 32],
@@ -3732,7 +3794,10 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             )?;
             tx.execute(
                 "INSERT INTO disclosure_seals (digest, at_rest_sha256, row_id) \
-                 VALUES (?1, ?2, ?3) ON CONFLICT (digest) DO NOTHING",
+                 VALUES (?1, ?2, ?3) ON CONFLICT (digest) DO UPDATE \
+                    SET at_rest_sha256 = excluded.at_rest_sha256, row_id = excluded.row_id \
+                  WHERE NOT EXISTS (SELECT 1 FROM federation_blobs b \
+                                     WHERE b.sha256 = disclosure_seals.at_rest_sha256)",
                 rusqlite::params![d, a, r],
             )?;
             tx.commit()
@@ -5663,7 +5728,8 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             move |conn| -> Result<Option<crate::federation::types::ActiveHalt>, rusqlite::Error> {
                 conn.query_row(
                     "SELECT family_key_id, active_halt_id, set_at, latch_json \
-                     FROM accord_active_halt WHERE family_key_id = ?1",
+                     FROM accord_active_halt \
+                     WHERE family_key_id = ?1 AND active_halt_id <> ''",
                     [&fam],
                     sqlite_row_to_active_halt,
                 )
@@ -5672,6 +5738,24 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         )
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("get_active_halt: {e}")))
+    }
+
+    async fn get_halt_latch(
+        &self,
+        family_key_id: &str,
+    ) -> Result<Option<String>, crate::federation::Error> {
+        let fam = family_key_id.to_owned();
+        self.read(move |conn| -> Result<Option<String>, rusqlite::Error> {
+            conn.query_row(
+                "SELECT latch_json FROM accord_active_halt WHERE family_key_id = ?1",
+                [&fam],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(Option::flatten)
+        })
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("get_halt_latch: {e}")))
     }
 
     async fn clear_active_halt(
@@ -11564,6 +11648,26 @@ impl crate::federation::BlobStorage for SqliteBackend {
         )
         .await
         .map_err(|e| crate::federation::BlobError::Backend(format!("blob_provenance: {e}")))
+    }
+
+    async fn blob_first_seen_ms(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<i64>, crate::federation::BlobError> {
+        let sha = sha256.to_vec();
+        self.read(move |conn| -> Result<Option<i64>, rusqlite::Error> {
+            conn.query_row(
+                "SELECT CAST(ROUND((julianday(first_seen_at) - 2440587.5) * 86400000.0) \
+                             AS INTEGER) \
+                   FROM federation_blobs WHERE sha256 = ?1",
+                rusqlite::params![sha],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()
+            .map(Option::flatten)
+        })
+        .await
+        .map_err(|e| crate::federation::BlobError::Backend(format!("blob_first_seen_ms: {e}")))
     }
 
     async fn blob_head(
@@ -22567,6 +22671,24 @@ impl crate::federation::blob_admit::BlobFloorStore for SqliteBackend {
                 })
             })
             .collect()
+    }
+
+    async fn stream_producer(
+        &self,
+        stream_id: &str,
+    ) -> Result<Option<String>, crate::federation::BlobError> {
+        use rusqlite::OptionalExtension as _;
+        let sid = stream_id.to_owned();
+        self.read(move |conn| -> Result<_, rusqlite::Error> {
+            conn.prepare_cached(
+                "SELECT producer_key_id FROM federation_stream_sth \
+                  WHERE stream_id = ?1 ORDER BY tree_size DESC LIMIT 1",
+            )?
+            .query_row([sid], |r| r.get(0))
+            .optional()
+        })
+        .await
+        .map_err(|e| crate::federation::BlobError::Backend(format!("stream_producer: {e}")))
     }
 
     async fn store_stream_sth(

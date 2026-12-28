@@ -1274,6 +1274,16 @@ pub fn cbor_of_json(v: &serde_json::Value) -> Result<Value, Error> {
     })
 }
 
+/// v63.7.0 (CC 2.1) — the member that names the group a row of `group_kind`
+/// is placed in; its `cohort_scope` is the kind's own word.
+fn placement_member(group_kind: &str) -> &'static str {
+    if group_kind == "family" {
+        "family_id"
+    } else {
+        "community_id"
+    }
+}
+
 /// **The inverse of [`record_of_roster`]**: a typed group record as its
 /// `group:roster` payload at `version`, extending `head` (none on version
 /// 1), stated at `asserted_at_ms`. `prev_head_digest` and
@@ -1512,6 +1522,8 @@ fn roster_payload_full(
         ("group_kind", text(kind)),
         ("group", text(group)),
         ("name", text(name)),
+        ("cohort_scope", text(kind)),
+        (placement_member(kind), text(group)),
         ("version", Value::Uint(version)),
         ("members", Value::Array(members)),
         ("founded_at", ms_of("founded_at", founded_at)?),
@@ -1628,6 +1640,8 @@ pub fn membership_payload(
     p.push(("dimension", text(&format!("membership:{stage}:v1"))));
     p.push(("group_kind", text(kind)));
     p.push(("group", text(group)));
+    p.push(("cohort_scope", text(kind)));
+    p.push((placement_member(kind), text(group)));
     p.push(("member", text(member)));
     p.push(("effective_at", ms_of("effective_at", effective_at)?));
     fn removal(

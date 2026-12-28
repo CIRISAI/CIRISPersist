@@ -97,6 +97,20 @@ pub async fn add_device_at(
     concluded: bool,
     head: Option<[u8; 32]>,
 ) {
+    add_device_with(store, p, dev, at_ms, concluded, head, None).await;
+}
+
+/// [`add_device_at`] with the content keys the device states,
+/// `(x25519, ml_kem_768)`.
+pub async fn add_device_with(
+    store: &Engine,
+    p: &Person,
+    dev: &Person,
+    at_ms: u64,
+    concluded: bool,
+    head: Option<[u8; 32]>,
+    keys: Option<(&[u8], &[u8])>,
+) {
     let rec = key_record(&KeyRecord {
         key: &dev.key,
         identity_types: &["user"],
@@ -129,7 +143,7 @@ pub async fn add_device_at(
             asserted_at_ms: at_ms,
             valid_until_ms: None,
             hardware_attestation: None,
-            encryption_pubkeys: None,
+            encryption_pubkeys: keys,
             transport: None,
             dial_hints: &[],
             head: &head.0,
@@ -209,6 +223,12 @@ pub async fn table_places(dsn: &str, mark: &[u8]) -> Vec<(String, usize)> {
         .await
         .expect("connect to the node's database");
     tokio::spawn(conn);
+    places_in(&c, mark).await
+}
+
+/// [`table_places`] of the database `c` is connected to.
+#[cfg(feature = "postgres")]
+pub async fn places_in(c: &tokio_postgres::Client, mark: &[u8]) -> Vec<(String, usize)> {
     let cols = c
         .query(
             "SELECT table_schema, table_name, column_name, data_type \

@@ -1113,6 +1113,25 @@ impl crate::federation::blob_admit::BlobFloorStore for PostgresBackend {
         Ok(out)
     }
 
+    async fn stream_producer(
+        &self,
+        stream_id: &str,
+    ) -> Result<Option<String>, crate::federation::BlobError> {
+        use crate::federation::BlobError;
+        let be = |e: String| BlobError::Backend(format!("stream_producer: {e}"));
+        let client = self.get_client().await.map_err(|e| be(e.to_string()))?;
+        client
+            .query_opt(
+                "SELECT producer_key_id FROM cirislens.federation_stream_sth \
+                  WHERE stream_id = $1 ORDER BY tree_size DESC LIMIT 1",
+                &[&stream_id],
+            )
+            .await
+            .map_err(|e| be(e.to_string()))?
+            .map(|r| r.safe_get_with("producer_key_id", BlobError::Backend))
+            .transpose()
+    }
+
     async fn store_stream_sth(
         &self,
         sth: crate::federation::blob_admit::PlannedSth<'_>,
@@ -4609,6 +4628,19 @@ impl PostgresBackend {
             })
     }
 
+    /// v63.7.0 (V318) — index the rooms' membership records held before it
+    /// ([`crate::federation::edition2::index_reads::fill_room_rows_postgres`]).
+    async fn fill_room_rows(&self) -> Result<(), Error> {
+        let mut client = self.get_client().await?;
+        crate::federation::edition2::index_reads::fill_room_rows_postgres(&mut client)
+            .await
+            .map(|_| ())
+            .map_err(|e| Error::Migration {
+                sqlstate: None,
+                detail: format!("V318 room-row fill: {e}"),
+            })
+    }
+
     async fn backfill_trace_dedup_shard_keys(&self) -> Result<(), Error> {
         const BATCH: i64 = 5_000;
         loop {
@@ -5785,6 +5817,8 @@ impl Backend for PostgresBackend {
             self.backfill_trace_dedup_shard_keys().await?;
             // v62.7.0 (V309) — the scan columns, here too.
             self.backfill_scan_columns().await?;
+            // v63.7.0 (V318) — the rooms' membership records held before the index.
+            self.fill_room_rows().await?;
             // v62.0.0 (wave G0 v4) — the interrupted re-fold repair, here too.
             return Ok(());
         }
@@ -5952,6 +5986,8 @@ impl Backend for PostgresBackend {
         // v62.7.0 (V309; CIRISPersist#1330) — the scan columns of rows held
         // before them, before any read.
         self.backfill_scan_columns().await?;
+        // v63.7.0 (V318) — the rooms' membership records held before the index.
+        self.fill_room_rows().await?;
         // v62.0.0 (wave G0 v4; CC 2.7.3) — a re-fold interrupted between
         // taking a row out of its typed table and recording why (`refolding`)
         // is repaired before anything serves. One indexed probe when none is.
@@ -7428,6 +7464,64 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         }
     }
 
+    async fn held_blob_is_a_disclosure(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<bool>, crate::federation::Error> {
+        let be = |e: String| {
+            crate::federation::Error::Backend(format!("held_blob_is_a_disclosure: {e}"))
+        };
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let row = client
+            .query_opt(
+                "SELECT CASE WHEN storage_kind = 'inline' \
+                              AND substring(bytes_inline FROM 1 FOR 2) \
+                                  IN ('\\x8250'::bytea, '\\x8350'::bytea) \
+                             THEN bytes_inline END AS b \
+                   FROM cirislens.federation_blobs WHERE sha256 = $1",
+                &[&sha256.to_vec()],
+            )
+            .await
+            .map_err(|e| be(e.to_string()))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let b: Option<Vec<u8>> = row.try_get("b").map_err(|e| be(e.to_string()))?;
+        Ok(Some(b.is_some_and(|b| {
+            crate::federation::erasable::is_a_disclosure(&b)
+        })))
+    }
+
+    async fn first_row_stating(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<Option<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        let be = |e: String| crate::federation::Error::Backend(format!("first_row_stating: {e}"));
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let row = client
+            .query_opt(
+                "SELECT row_id FROM cirislens.ceg_statements \
+                  WHERE row_type IS NOT NULL AND position($1::bytea IN bytes) > 0 \
+                  ORDER BY first_held_us, statement_id LIMIT 1",
+                &[&digest.to_vec()],
+            )
+            .await
+            .map_err(|e| be(e.to_string()))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let id: Vec<u8> = row.try_get("row_id").map_err(|e| be(e.to_string()))?;
+        Ok(<[u8; 32]>::try_from(id)
+            .ok()
+            .map(crate::federation::edition2::names::RowId))
+    }
+
     async fn note_blob_received(
         &self,
         sha256: &[u8; 32],
@@ -8224,8 +8318,11 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         .await
         .map_err(be)?;
         tx.execute(
-            "INSERT INTO cirislens.disclosure_seals (digest, at_rest_sha256, row_id) \
-             VALUES ($1, $2, $3) ON CONFLICT (digest) DO NOTHING",
+            "INSERT INTO cirislens.disclosure_seals AS s (digest, at_rest_sha256, row_id) \
+             VALUES ($1, $2, $3) ON CONFLICT (digest) DO UPDATE \
+                SET at_rest_sha256 = excluded.at_rest_sha256, row_id = excluded.row_id \
+              WHERE NOT EXISTS (SELECT 1 FROM cirislens.federation_blobs b \
+                                 WHERE b.sha256 = s.at_rest_sha256)",
             &[&d, &a, &row_id],
         )
         .await
@@ -10225,12 +10322,40 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         let row_opt = client
             .query_opt(
                 "SELECT family_key_id, active_halt_id, set_at, latch_json::text AS latch_json \
-                 FROM cirislens.accord_active_halt WHERE family_key_id = $1",
+                 FROM cirislens.accord_active_halt \
+                 WHERE family_key_id = $1 AND active_halt_id <> ''",
                 &[&family_key_id],
             )
             .await
             .map_err(|e| crate::federation::Error::Backend(format!("get_active_halt: {e}")))?;
         row_opt.map(pg_row_to_active_halt).transpose()
+    }
+
+    async fn get_halt_latch(
+        &self,
+        family_key_id: &str,
+    ) -> Result<Option<String>, crate::federation::Error> {
+        let failed = |e: &dyn std::fmt::Display| {
+            crate::federation::Error::Backend(format!("get_halt_latch: {e}"))
+        };
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let row = client
+            .query_opt(
+                "SELECT latch_json::text AS latch_json \
+                 FROM cirislens.accord_active_halt WHERE family_key_id = $1",
+                &[&family_key_id],
+            )
+            .await
+            .map_err(|e| failed(&e))?;
+        match row {
+            Some(r) => r
+                .try_get::<_, Option<String>>("latch_json")
+                .map_err(|e| failed(&e)),
+            None => Ok(None),
+        }
     }
 
     async fn clear_active_halt(
@@ -16329,6 +16454,25 @@ impl crate::federation::BlobStorage for PostgresBackend {
             })
         })
         .transpose()
+    }
+
+    async fn blob_first_seen_ms(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<i64>, crate::federation::BlobError> {
+        let be =
+            |e: String| crate::federation::BlobError::Backend(format!("blob_first_seen_ms: {e}"));
+        let client = self.get_client().await.map_err(|e| be(e.to_string()))?;
+        client
+            .query_opt(
+                "SELECT (EXTRACT(EPOCH FROM first_seen_at) * 1000)::BIGINT AS ms \
+                   FROM cirislens.federation_blobs WHERE sha256 = $1",
+                &[&sha256.to_vec()],
+            )
+            .await
+            .map_err(|e| be(e.to_string()))?
+            .map(|r| r.safe_get_with("ms", crate::federation::BlobError::Backend))
+            .transpose()
     }
 
     async fn blob_head(

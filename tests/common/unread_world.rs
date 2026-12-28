@@ -433,6 +433,7 @@ impl World {
             group: &self.group,
             member: &member.pen.iss,
             head: &self.head.0,
+            further_heads: &[],
             effective_at_ms: at,
             asserted_at_ms: at,
             voice: RoomVoice::Public,
