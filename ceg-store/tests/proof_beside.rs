@@ -116,6 +116,7 @@ impl Beside {
     fn read(&self, s: &Sim, ledger: &Ledger, all: &Mutex<BTreeMap<Id, Voice>>, seen: &mut usize) -> Result<()> {
         for held in s.feed(0, usize::MAX)? {
             let read = s.read(&held)?.text;
+            self.reads.fetch_add(1, SeqCst);
             let all = all.lock().unwrap();
             let v = &all[&held.statement];
             let commit = match read {
@@ -140,7 +141,6 @@ impl Beside {
                 self.early.fetch_add(ledger.shown(commit).into(), SeqCst);
             }
         }
-        self.reads.fetch_add(1, SeqCst);
         Ok(())
     }
 }
@@ -148,7 +148,7 @@ impl Beside {
 impl Subject for Beside {
     type Store = Sim;
     fn open(&self, files: &SimFiles) -> Result<Sim> {
-        Ok(open(files)?.0)
+        Work::strict(1, 1).open(files)
     }
     fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
         let s = open(files)?.0;
@@ -189,7 +189,7 @@ impl Subject for Beside {
         })
     }
     fn look(&self, store: Sim, files: &SimFiles, names: &[Vec<u8>]) -> Result<Seen> {
-        Work::new(1, 1).look(store, files, names)
+        Work::strict(1, 1).look(store, files, names)
     }
 }
 
@@ -205,7 +205,7 @@ fn cut(part: Option<&str>, disks: u64) {
     let (mut all, mut seed) = (Report::default(), 0);
     let (mut tidied, mut both, mut reads, mut early) = (0, 0, 0, 0);
     // until the threads have met
-    while all.disks < disks || tidied == 0 || all.second_cuts == 0 || part.is_some() && both == 0 {
+    while all.disks < disks || tidied == 0 || reads == 0 || all.second_cuts == 0 || part.is_some() && both == 0 {
         seed += 1;
         assert!(seed < 10_000, "too few");
         let (b, plan) = (Beside::new(seed, changes), Plan { seed, ..Plan::disks(each) });
@@ -233,13 +233,12 @@ fn cut(part: Option<&str>, disks: u64) {
     }
     println!(
         "{}: {} disks, {} of a second cut, from {} operations of {seed} workloads: nothing wrong; {tidied} segments \
-         tidied, {both} erasures in both files, {reads} times all was read, {early} commits seen before they were confirmed",
+         tidied, {both} erasures in both files, {reads} statements read, {early} commits seen before they were confirmed",
         part.unwrap_or("all of it"),
         all.disks,
         all.second_cuts,
         all.operations
     );
-    assert!(all.second_cuts > 0 && reads > 0);
 }
 
 #[test]

@@ -7,14 +7,14 @@ mod store_common;
 use ceg_store::{
     files::{Durability, File, Files},
     sim::{
-        harness::{power_cuts, power_cuts_in, Found, Ledger, Plan, Seen, Subject},
-        SimFile, SimFiles,
+        harness::{power_cuts, power_cuts_in, Ledger, Plan, Seen, Subject},
+        Disk, SimFile, SimFiles,
     },
     store::{Opening, Settings, Store},
     types::Put,
-    Result,
+    Error, Result,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use store_common::*;
 
 /// It says that it promises nothing. `keeps`: and still keeps what is synced.
@@ -82,9 +82,27 @@ impl Place for Loose {
 struct LooseWork {
     seed: u64,
     keeps: bool,
+    /// Disks on which a second open was not as the first, and the first such.
+    other: Mutex<(u64, String)>,
 }
 
 impl LooseWork {
+    fn new(seed: u64, keeps: bool) -> Self {
+        LooseWork { seed, keeps, other: Mutex::default() }
+    }
+    /// Without an index both times, as it is there after every end that was no close.
+    fn open_twice(&self, disk: Disk) {
+        let files = without_index(disk);
+        let open = |files: &SimFiles| self.place(files).open_store(1, settings());
+        // one that does not open is counted by the harness
+        let Ok((store, _)) = open(&files) else { return };
+        let Err(e) = same_again(&store, &files, true, &open) else { return };
+        let mut other = self.other.lock().unwrap();
+        other.0 += 1;
+        if other.0 == 1 {
+            other.1 = e.to_string();
+        }
+    }
     fn place(&self, files: &SimFiles) -> Loose {
         Loose { files: files.clone(), keeps: self.keeps }
     }
@@ -93,18 +111,24 @@ impl LooseWork {
 impl Subject for LooseWork {
     type Store = On<Loose>;
     fn open(&self, files: &SimFiles) -> Result<Self::Store> {
-        Ok(self.place(files).open_store(1, settings())?.0)
+        if !self.keeps {
+            self.open_twice(files.disk());
+        }
+        let (store, opening) = self.place(files).open_store(1, settings())?;
+        match self.keeps && !opening.damage.is_empty() {
+            true => Err(Error::Invalid("an open that tells of damage where there is none")),
+            false => Ok(store),
+        }
     }
     fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
         let mut run = Run::new(&self.place(files), self.seed, settings(), Some(ledger))?;
         (0..2 * KINDS.len() + 6).try_for_each(|_| run.step())
     }
     fn look(&self, store: Self::Store, files: &SimFiles, _: &[Vec<u8>]) -> Result<Seen> {
-        let mut seen = look_at(store, files, settings(), || self.open(files))?;
-        if !self.keeps {
-            // A damaged row can be called erased there: see the last test. No text is served, so it counts as lost.
-            seen.found.retain(|_, found| *found != Found::Erased);
+        if self.keeps {
+            same_again(&store, files, true, &|files| self.place(files).open_store(1, settings()))?;
         }
+        let seen = look_at(store, files, settings(), || self.open(files))?;
         Ok(seen)
     }
 }
@@ -120,7 +144,7 @@ fn a_first_look_costs_nothing_where_syncs_are_kept() {
         while disks < cuts {
             seed += 1;
             let (work, plan) = (
-                LooseWork { seed, keeps: true },
+                LooseWork::new(seed, true),
                 Plan { seed, ..Plan::disks((cuts / 20).max(if part.is_some() { 700 } else { 5000 })) },
             );
             let r = match part {
@@ -140,16 +164,32 @@ fn a_first_look_costs_nothing_where_syncs_are_kept() {
 /// was not put there, and nothing panics.
 #[test]
 fn where_syncs_are_not_kept_nothing_wrong_is_served() {
+    without_syncs();
+}
+
+/// On the same disks. It is a harder question than on a disk that keeps syncs: there is much damage.
+#[test]
+#[ignore = "needs a change in src/log: see a_second_open_finds_what_the_first_one_found"]
+fn where_syncs_are_not_kept_a_second_open_is_as_the_first() {
+    let (others, disks) = without_syncs();
+    assert_eq!(others, 0, "of {disks} disks");
+}
+
+/// On how many disks a second open was not as the first, and of how many.
+fn without_syncs() -> (u64, u64) {
+    let mut all = (0, 0);
     for seed in 1..=env("CUTS", 700).div_ceil(2000) {
-        let r = power_cuts(
-            &LooseWork { seed, keeps: false },
-            Plan { seed, ..Plan::disks(if env("CUTS", 700) > 700 { 2000 } else { 10 }) },
-        )
-        .unwrap();
+        let work = LooseWork::new(seed, false);
+        let r =
+            power_cuts(&work, Plan { seed, ..Plan::disks(if env("CUTS", 700) > 700 { 2000 } else { 10 }) }).unwrap();
         println!("seed {seed}: {r}");
         assert_eq!((r.panics, r.wrong_bytes), (0, 0), "{r}");
         assert!(r.confirmed_lost > 0, "the disk kept everything: {r}");
+        let (others, first) = work.other.into_inner().unwrap();
+        println!("  on {others} a second open was not as the first {first}");
+        all = (all.0 + others, all.1 + r.disks);
     }
+    all
 }
 
 /// A segment that was tidied has lost its end, at the end of a commit, and the index is gone. Two statements are
