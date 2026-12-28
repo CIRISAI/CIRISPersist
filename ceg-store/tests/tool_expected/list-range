@@ -1,0 +1,23 @@
+segments of statements: 4
+  log-00000001-b          1776 bytes,         1776 needed
+  log-00000002           13472 bytes,        13472 needed
+  log-00000003            2000 bytes,         1848 needed
+  log-00000004            1128 bytes,         1024 needed
+segments of own facts
+  own-00000001            1304 bytes, 1 values in it
+  own-00000002            1280 bytes, 0 values in it
+  own-00000003            1448 bytes, 1 values in it
+  own-00000004            1176 bytes, 0 values in it
+  own-00000005            1280 bytes, 1 values in it
+statements: 5
+rows: 4, of them with an erased voice: 1
+own facts by space
+  3      1 facts, 80 bytes with their records
+  4      1 facts, 368 bytes with their records
+large pieces of bytes: 1, together 100000 bytes
+
+  number  first held                   length  state    row                                                               statement
+       2  2023-11-14T22:13:20.102Z          -  erased   0000000000000001abababababababababababababababababababababababab  0000000000000066abababababababababababababababababababababababab
+       3  2023-11-14T22:13:20.103Z         23  held     0000000000000002abababababababababababababababababababababababab  0000000000000067abababababababababababababababababababababababab
+2 shown, 2 more: --from 4, or a larger --limit
+exit 0

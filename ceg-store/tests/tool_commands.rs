@@ -1,0 +1,569 @@
+//! Every command of the tool, on stores made here with the store itself.
+#![cfg(all(feature = "redb", any(unix, windows)))]
+mod store_common;
+mod tool_common;
+use ceg_store::{
+    files::SystemFiles,
+    index::RedbIndex,
+    log::{self, Change, Log},
+    store::{Settings, Store},
+    types::{Id, Position, Put, Space},
+    Error,
+};
+use std::{io::Read, path::Path, process::Stdio};
+use store_common::{id, key, statement, ByBytes};
+use tool_common::*;
+
+type Real = Store<SystemFiles, RedbIndex<SystemFiles>, ByBytes>;
+
+// the settings have one field more with the feature "mistakes"
+#[allow(clippy::field_reassign_with_default)]
+fn open(folder: &Folder) -> Real {
+    let mut settings = Settings::default();
+    settings.log = log::Settings { statements: 2100, facts: 1400, salt: Some(7) };
+    Store::open_folder(&folder.0, ByBytes(1), settings).unwrap().0
+}
+
+fn put(store: &Real, statement: u64, row: u64, bytes: &[u8]) {
+    let first_held = 1_700_000_000_000 + statement;
+    store.put(&[Put { statement: id(statement), row: id(row), first_held, bytes }]).unwrap();
+}
+
+fn fact(store: &Real, space: Space, key: &[u8], value: Option<&[u8]>) {
+    store.change(&[Change { space, key, value }]).unwrap();
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+const SECRET: &[u8] = b"a private key";
+
+/// Five statements of four rows, one of them erased and its segment tidied; facts of which some are gone; a piece.
+fn fill(store: &Real) {
+    put(store, 101, 1, &statement(&[2], &[4], 1, 0, b"the first voice"));
+    put(store, 102, 1, &statement(&[], &[4], 0, 0, &[b'v'; 300]));
+    put(store, 103, 2, &statement(&[1, 3], &[], 0, 0, "a line\nand \u{e9}\u{1b}[2J".as_bytes()));
+    fact(store, 3, b"a", Some(b"an old private key"));
+    fact(store, 3, b"a", Some(SECRET));
+    fact(store, 3, b"gone", Some(b"deleted soon"));
+    fact(store, 3, b"gone", None);
+    fact(store, 4, &[0, 1], Some(&[5; 300]));
+    store.put_piece(&id(200), 100_000, &mut &[7; 100_000][..]).unwrap();
+    put(store, 104, 3, &[0xFF; 300]);
+    store.erase(&id(1)).unwrap();
+    put(store, 105, 4, &statement(&[2], &[5], 0, 0, &[b'x'; 500]));
+    assert!(store.tidy(1).unwrap());
+}
+
+/// Close a store and give a copy of its folder. A process that another test begins at this moment shares the
+/// lock of the store that was closed until it has become the tool, and nobody has the copy's.
+fn close(folder: &Folder, store: Real) -> Folder {
+    store.close().unwrap();
+    Folder::of(&folder.files())
+}
+
+fn closed() -> Folder {
+    let folder = Folder::new();
+    let store = open(&folder);
+    fill(&store);
+    close(&folder, store)
+}
+
+/// Compare with the words in `tests/tool_expected`. With `TOOL_EXPECTED=write` they are written: read them then.
+fn expect(name: &str, said: &Said) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tool_expected").join(name);
+    let now = format!("{}{}exit {}\n", said.out, said.err, said.code);
+    if std::env::var("TOOL_EXPECTED").is_ok_and(|v| v == "write") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &now).unwrap();
+    }
+    let expected = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+    assert!(now == expected, "{name}: expected\n{expected}\nand it is\n{now}");
+}
+
+#[test]
+fn every_command_on_a_sound_store() {
+    let folder = closed();
+    let (one, two) = (hex(&id(101)), hex(&id(2)));
+    for (name, command, words) in [
+        ("list", "list", &[][..]),
+        ("list-range", "list", &["--from", "2", "--to", "5", "--limit", "2"]),
+        ("list-facts", "list", &["--facts", "3"]),
+        ("list-pieces", "list", &["--pieces"]),
+        ("show-number", "show", &["3"]),
+        ("show-erased", "show", &[&one]),
+        ("show-row", "show", &[&two]),
+        ("show-binary", "show", &["4"]),
+        ("show-not-held", "show", &["99"]),
+        ("show-unknown", "show", &[&hex(&id(77))]),
+        ("show-key", "show", &["--key", &hex(&key(4))]),
+        ("show-fact", "show", &["--fact", "3", "text:a"]),
+        ("show-fact-bytes", "show", &["--fact", "3", "61", "--print-the-secret-value"]),
+        ("show-no-fact", "show", &["--fact", "3", "text:gone"]),
+        ("show-piece", "show", &["--piece", &hex(&id(200))]),
+        ("check", "check", &[]),
+        ("export", "export", &[]),
+        ("export-range", "export", &["--from", "2", "--to", "3"]),
+    ] {
+        expect(name, &folder.run(command, words));
+    }
+}
+
+/// The export is read back, and is what was put.
+#[test]
+fn an_export_is_the_statements() {
+    let folder = closed();
+    let export = read_export(&folder.run("export", &[]).out).unwrap();
+    let states: Vec<_> = export.lines.iter().map(|l| (l.number, l.state.clone())).collect();
+    let expected = [
+        State::Erased,
+        State::Erased,
+        State::Held(statement(&[1, 3], &[], 0, 0, "a line\nand \u{e9}\u{1b}[2J".as_bytes())),
+        State::Held(vec![0xFF; 300]),
+        State::Held(statement(&[2], &[5], 0, 0, &[b'x'; 500])),
+    ];
+    assert_eq!(states, (1..).zip(expected).collect::<Vec<_>>());
+    let third = &export.lines[2];
+    assert_eq!((&third.row, &third.statement), (&id(2).to_vec(), &id(103).to_vec()));
+    assert_eq!((third.first_held, export.unreadable), (1_700_000_000_103, 0));
+
+    let part = read_export(&folder.run("export", &["--from", "4", "--to", "4"]).out).unwrap();
+    assert_eq!((part.from, part.to), (4, Some(4)));
+    assert_eq!(part.lines, export.lines[3..4]);
+    // a part of an export is not taken for the whole
+    let text = folder.run("export", &[]).out;
+    let whole: Vec<_> = text.lines().collect();
+    assert!((0..whole.len()).all(|n| read_export(&whole[..n].join("\n")).is_none()));
+    let without: Vec<_> = whole.iter().enumerate().filter(|(i, _)| *i != 2).map(|(_, l)| *l).collect();
+    assert!(read_export(&without.join("\n")).is_none());
+}
+
+/// A secret is printed when it is asked for by name, and else by no command.
+#[test]
+fn a_secret_is_not_printed() {
+    let folder = closed();
+    let asked = folder.run("show", &["--fact", "3", "text:a", "--print-the-secret-value"]);
+    let secret = [String::from_utf8(SECRET.to_vec()).unwrap(), hex(SECRET)];
+    assert!(secret.iter().all(|s| asked.out.contains(s)), "{asked:?}");
+    for (command, words) in [
+        ("list", &[][..]),
+        ("list", &["--facts", "3"]),
+        ("show", &["--fact", "3", "text:a"]),
+        ("check", &[]),
+        ("export", &[]),
+    ] {
+        let said = folder.run(command, words);
+        assert!(!secret.iter().any(|s| said.out.contains(s) || said.err.contains(s)), "{command} {words:?}");
+    }
+}
+
+/// While a store is open the tool reads nothing; while the tool looks no store opens, and another tool does.
+#[test]
+fn the_lock() {
+    let folder = Folder::new();
+    let store = open(&folder);
+    fill(&store);
+    for command in ["list", "check", "export"] {
+        let said = folder.run_only(command, &[]);
+        assert_eq!((said.code, &said.out[..]), (2, ""), "{command}: {said:?}");
+        assert!(said.err.contains("another process holds this store"), "{said:?}");
+    }
+    assert_eq!(folder.run_only("show", &["1"]).code, 2);
+    // more than a pipe holds, so that the export waits for its reader in the middle
+    put(&store, 106, 6, &vec![b'y'; 1 << 20]);
+    let folder = close(&folder, store);
+
+    let mut export = folder.command("export", &[]).stderr(Stdio::null()).spawn().unwrap();
+    let mut out = export.stdout.take().unwrap();
+    let mut begin = [0; 10];
+    out.read_exact(&mut begin).unwrap();
+    let opened = Store::open_folder(&folder.0, ByBytes(1), Settings::default());
+    assert!(matches!(opened, Err(Error::Locked)));
+    assert_eq!(folder.run_only("check", &[]).code, 0);
+    let mut rest = String::new();
+    out.read_to_string(&mut rest).unwrap();
+    assert_eq!(export.wait().unwrap().code(), Some(0));
+    assert_eq!(read_export(&(String::from_utf8_lossy(&begin).to_string() + &rest)).unwrap().lines.len(), 6);
+    open(&folder).close().unwrap();
+}
+
+/// A store without its lock file: a copy. The tool makes none, and says it.
+#[test]
+fn no_lock_file() {
+    let mut files = closed().files();
+    files.remove("lock");
+    let folder = Folder::of(&files);
+    let said = folder.run("check", &[]);
+    assert!(said.code == 0 && said.out.contains("there is no lock file"), "{said:?}");
+}
+
+/// The files of a store whose process was killed: what is on the disk while it is open.
+fn killed(work: impl FnOnce(&Real)) -> Folder {
+    let folder = Folder::new();
+    let store = open(&folder);
+    fill(&store);
+    store.flush().unwrap();
+    work(&store);
+    let copy = Folder::of(&folder.files());
+    drop(store);
+    copy
+}
+
+#[test]
+fn a_store_that_was_not_closed() {
+    let folder = killed(|store| {
+        put(store, 107, 7, &statement(&[2], &[4], 0, 0, b"after the flush"));
+        fact(store, 3, b"a", Some(b"another secret"));
+    });
+    let check = folder.run("check", &[]);
+    assert!(check.code == 0 && check.out.contains("the store was not closed"), "{check:?}");
+    assert!(!check.out.contains("needs recovery"), "{check:?}");
+    assert_eq!(read_export(&folder.run("export", &[]).out).unwrap().lines.len(), 6);
+    // the statement is there, and the index has not heard of it
+    let show = folder.run("show", &["6"]);
+    assert!(show.code == 0 && show.out.contains("after the flush"), "{show:?}");
+    assert_eq!(folder.run("show", &["--fact", "3", "text:a"]).code, 0);
+}
+
+/// Half a commit at the end of both logs: it was never confirmed, and the tool leaves it there.
+#[test]
+fn an_unfinished_end() {
+    let mut files = closed().files();
+    let next = killed(|s| put(s, 108, 8, &statement(&[], &[], 0, 0, b"half of this"))).files();
+    let log = "log-00000004";
+    let (now, longer) = (files[log].len(), &next[log]);
+    assert_eq!(files[log], longer[..now]);
+    let half = longer[..now + 150].to_vec();
+    files.insert(log.into(), half);
+    let folder = Folder::of(&files);
+    for command in ["list", "check"] {
+        let said = folder.run(command, &[]);
+        assert_eq!(said.code, 0, "{said:?}");
+        assert!(said.out.contains("needs recovery and is shown as it lies"), "{said:?}");
+        assert!(said.out.contains(&format!("cut 150 bytes off {log} at {now}")), "{said:?}");
+    }
+    let export = folder.run("export", &[]);
+    assert_eq!(read_export(&export.out).unwrap().lines.len(), 5);
+    assert!(export.code == 0 && export.err.contains("needs recovery"), "{export:?}");
+}
+
+/// The power went after the record of an erasure and before the text was overwritten.
+#[test]
+fn an_unfinished_erasure() {
+    const TEXT: &str = "this text was to go";
+    let bytes = statement(&[1], &[4], 0, 0, TEXT.as_bytes());
+    let before = killed(|s| put(s, 109, 9, &bytes)).files();
+    let mut files = killed(|s| {
+        put(s, 109, 9, &bytes);
+        s.erase(&id(9)).unwrap();
+    })
+    .files();
+    let log = "log-00000004";
+    let after = files.get_mut(log).unwrap();
+    after[..before[log].len()].copy_from_slice(&before[log]);
+    let folder = Folder::of(&files);
+
+    let list = folder.run("list", &[]);
+    assert!(list.out.contains("its text is still in the file"), "{list:?}");
+    assert!(list.out.contains(&format!("write in {log}")), "{list:?}");
+    let show = folder.run("show", &["6"]);
+    assert!(show.out.contains("the erasure was not finished"), "{show:?}");
+    let export = folder.run("export", &[]);
+    assert_eq!(read_export(&export.out).unwrap().lines[5].state, State::Erased);
+    let check = folder.run("check", &[]);
+    assert_eq!(check.code, 0, "{check:?}");
+    for said in [list, show, export, check] {
+        let all = said.out + &said.err;
+        assert!(!all.contains(TEXT) && !all.contains(&hex(TEXT.as_bytes())), "{all}");
+    }
+    assert!(folder.read(log).windows(TEXT.len()).any(|w| w == TEXT.as_bytes()), "it is still there");
+}
+
+/// Where these bytes are in a file.
+fn find(b: &[u8], what: &[u8]) -> usize {
+    b.windows(what.len()).position(|w| w == what).unwrap()
+}
+
+/// Damage a store that was closed, and look at it.
+fn damaged(name: &str, at: impl FnOnce(&[u8]) -> usize) -> Folder {
+    let mut files = closed().files();
+    let b = files.get_mut(name).unwrap();
+    let at = at(b);
+    b[at] ^= 4;
+    Folder::of(&files)
+}
+
+#[test]
+fn a_damaged_statement() {
+    // the text of number 3, in the tidied segment
+    let folder = damaged("log-00000001-b", |b| find(b, b"a line\n"));
+    let check = folder.run("check", &[]);
+    assert_eq!(check.code, 1);
+    let told = format!("DAMAGED log-00000001-b at 1504, 216 bytes: the text of statement 3, {}", hex(&id(103)));
+    assert!(check.out.contains(&told), "{}", check.out);
+    assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{}", check.out);
+    let list = folder.run("list", &[]);
+    assert!(list.out.contains("damaged: 1 statements, and 0 places"), "{}", list.out);
+    let line = list.out.lines().find(|l| l.contains(&hex(&id(103)))).unwrap();
+    assert!(line.contains("  damaged  ") && line.trim_start().starts_with("3 "), "{line}");
+    let show = folder.run("show", &["3"]);
+    assert!(show.code == 1 && show.out.contains("damaged: its bytes do not match"), "{show:?}");
+    let export = folder.run("export", &[]);
+    assert_eq!(export.code, 1);
+    let export = read_export(&export.out).unwrap();
+    assert_eq!((export.lines.len(), &export.lines[2].state), (5, &State::Damaged));
+}
+
+#[test]
+fn a_damaged_head() {
+    let folder = damaged("log-00000001-b", |b| find(b, &id(103)));
+    let check = folder.run("check", &[]);
+    assert_eq!(check.code, 1);
+    assert!(check.out.contains("DAMAGED log-00000001-b at 1504, 216 bytes: no record can be read here"), "{check:?}");
+    assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{}", check.out);
+    let export = folder.run("export", &[]);
+    let read = read_export(&export.out).unwrap();
+    assert_eq!((export.code, read.lines.len(), read.unreadable), (1, 4, 1));
+    assert_eq!(folder.run("show", &["3"]).code, 1);
+}
+
+/// The log's own reader does not tell of these.
+#[test]
+fn damage_only_the_tool_looks_for() {
+    let header = damaged("log-00000002", |_| 512 + 20).run("check", &[]);
+    assert!(header.code == 1 && header.out.contains("one of the two copies of its header"), "{header:?}");
+    // the erasure's record: the row, then how many places it has
+    let place = |b: &[u8]| find(b, &[&id(1)[..], &2u32.to_le_bytes()].concat()) + 32;
+    let erasure = damaged("log-00000003", place).run("check", &[]);
+    assert!(erasure.code == 1 && erasure.out.contains("in the erasure of row"), "{erasure:?}");
+}
+
+#[test]
+fn damaged_facts_and_pieces() {
+    let folder = damaged("own-00000001", |b| find(b, SECRET));
+    let check = folder.run("check", &[]);
+    assert!(check.code == 1 && check.out.contains("the value of a fact in space 3\n"), "{check:?}");
+    let show = folder.run("show", &["--fact", "3", "text:a", "--print-the-secret-value"]);
+    assert!(show.code == 1 && !show.out.contains("private"), "{show:?}");
+    assert!(folder.run("list", &["--facts", "3"]).out.contains("damaged"));
+
+    let piece = format!("bytes/00/{}", hex(&id(200)));
+    let check = damaged(&piece, |_| 70_000).run("check", &[]);
+    assert!(check.code == 1 && check.out.contains(&format!("DAMAGED {piece} at 65536: a block")), "{check:?}");
+    assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{}", check.out);
+
+    let mut files = closed().files();
+    files.get_mut(&piece).unwrap().truncate(50_000);
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(check.code == 1 && check.out.contains(&format!("DAMAGED {piece} at 50000")), "{check:?}");
+    files.remove(&piece);
+    let folder = Folder::of(&files);
+    let check = folder.run("check", &[]);
+    assert!(check.code == 1 && check.out.contains("a piece whose file is missing"), "{check:?}");
+    assert!(folder.run("show", &["--piece", &hex(&id(200))]).out.contains("it is not there"));
+}
+
+/// Everything but who names whom is there without an index, whether it is gone or damaged.
+#[test]
+fn no_index() {
+    let sound = closed();
+    let export = sound.run("export", &[]).out;
+    let mut files = sound.files();
+    files.remove("index");
+    let gone = Folder::of(&files);
+    let check = gone.run("check", &[]);
+    assert!(check.code == 0 && check.out.contains("index: there is none"), "{check:?}");
+    files.insert("index".into(), vec![9; 40_000]);
+    let wrong = Folder::of(&files);
+    let check = wrong.run("check", &[]);
+    assert!(check.code == 1 && check.out.contains("DAMAGED index: it does not open"), "{check:?}");
+    // every block, old or new, that knows this statement
+    let mut index = sound.read("index");
+    let places: Vec<_> = (0..index.len() - 32).filter(|i| index[*i..*i + 32] == id(103)).collect();
+    places.iter().for_each(|i| index[*i] ^= 4);
+    files.insert("index".into(), index);
+    let block = Folder::of(&files);
+    let check = block.run("check", &[]);
+    assert!(check.code == 1 && check.out.contains("DAMAGED index"), "{check:?}");
+    for folder in [gone, wrong, block] {
+        assert_eq!(folder.run("export", &[]).out, export);
+        assert_eq!(folder.run("list", &[]).code, 0);
+        let show = folder.run("show", &["3"]);
+        assert!(show.code == 0 && show.out.contains("not known: "), "{show:?}");
+    }
+}
+
+/// An index of the same place in the log that says something else.
+#[test]
+fn an_index_that_is_wrong() {
+    let other = |text: &[u8], row: u64, key: &[u8]| {
+        let folder = Folder::new();
+        let store = open(&folder);
+        put(&store, 101, row, text);
+        put(&store, 102, 2, b"the last");
+        fact(&store, 3, key, Some(b"value"));
+        store.close().unwrap();
+        folder.files()
+    };
+    let right = other(b"a text", 1, b"a");
+    for (wrong, told) in [
+        (other(b"a text", 5, b"a"), "number 1 has another row"),
+        (other(b"a text", 5, b"a"), "has other voices than in the log"),
+        (other(b"a text", 1, b"b"), "own facts in space 3: 1 are not as in the log, and 1 are missing"),
+    ] {
+        let mut files = right.clone();
+        files.insert("index".into(), wrong["index"].clone());
+        let check = Folder::of(&files).run("check", &[]);
+        assert!(check.code == 1 && check.out.contains(told), "{told}: {check:?}");
+    }
+    // an index that has more than the log
+    let mut files = closed().files();
+    files.get_mut("log-00000004").unwrap().truncate(1024);
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(check.code == 1 && check.out.contains("the log lost its end"), "{check:?}");
+}
+
+/// The log of own facts is gone: a store would not open, and the statements are still shown.
+#[test]
+fn lost_files() {
+    let mut files = closed().files();
+    files.retain(|name, _| !name.starts_with("own-"));
+    let folder = Folder::of(&files);
+    let check = folder.run("check", &[]);
+    assert!(check.code == 1 && check.out.contains("DAMAGED own-00000001 at 0"), "{check:?}");
+    assert_eq!(read_export(&folder.run("export", &[]).out).unwrap().lines.len(), 5);
+
+    // a file that ends too early is seen by what the next one says of it
+    let mut files = closed().files();
+    files.get_mut("log-00000003").unwrap().truncate(1024);
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(check.code == 1 && check.out.contains("DAMAGED log-00000003 at 1024, 976 bytes"), "{check:?}");
+
+    let mut files = closed().files();
+    files.remove("log-00000002");
+    let folder = Folder::of(&files);
+    let check = folder.run("check", &[]);
+    assert!(check.code == 1 && check.out.contains("DAMAGED log-00000002 at 0"), "{check:?}");
+    let export = folder.run("export", &[]);
+    assert_eq!((export.code, read_export(&export.out).unwrap().unreadable), (1, 1));
+    assert!(folder.run("list", &[]).out.contains("log-00000002    missing"));
+}
+
+/// The process is killed after each step of a tidying, before the log says that it is done.
+#[test]
+fn an_unfinished_tidying() {
+    let sound = closed();
+    let export = sound.run("export", &[]).out;
+    let (old, new) = ("log-00000003", "log-00000003-b");
+    let after = |steps: usize| {
+        let folder = Folder::of(&sound.files());
+        let files = std::sync::Arc::new(SystemFiles::new(&folder.0).unwrap());
+        let mut log = Log::open(files, log::Settings::default(), <(Position, Position)>::default()).unwrap().0;
+        let covers = log.covers().0;
+        let mut tidying = log.begin_tidy(3, covers).unwrap();
+        let more = (0..steps).fold(true, |_, _| tidying.step().unwrap());
+        (Folder::of(&folder.files()), more)
+    };
+    let (mut steps, mut begun, mut more) = (0, 0, true);
+    while more {
+        let folder;
+        (folder, more) = after(steps);
+        let is_there = folder.0.join(new).exists();
+        begun += usize::from(is_there);
+        for command in ["list", "check"] {
+            let said = folder.run(command, &[]);
+            assert_eq!(said.code, 0, "{steps} steps: {said:?}");
+            let told = said.out.contains(&format!("  remove {new}: a tidying was interrupted"));
+            assert_eq!(told, is_there, "{steps} steps: {said:?}");
+        }
+        let list = folder.run("list", &[]).out;
+        assert!(list.contains(&format!("  {old}  ")) && !list.contains(&format!("  {new}  ")), "{list}");
+        assert_eq!(folder.run("export", &[]).out, export, "{steps} steps");
+        steps += 1;
+    }
+    assert!(begun > 2, "{begun} of {steps} steps have the new file");
+
+    // the new file is finished, and the note that it does not count yet is damaged
+    let mut files = after(steps - 1).0.files();
+    files.get_mut("tidying").unwrap()[9] ^= 1;
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(check.code == 0 && check.out.contains("tidying has not two sound copies"), "{check:?}");
+    files.get_mut("tidying").unwrap()[512 + 9] ^= 1;
+    let check = Folder::of(&files).run("check", &[]);
+    // the open settles it (the word "tidied" is not in the log, so the old file counts) and tells of the damage
+    assert!(check.code == 1 && check.out.contains("DAMAGED tidying at 0"), "{check:?}");
+    assert!(check.out.contains(&format!("  remove {new}: a tidying was interrupted")), "{check:?}");
+    // the same damage when nothing is left of the old file is harmless
+    let mut files = sound.files();
+    files.get_mut("tidying").unwrap().fill(0);
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(check.code == 0 && check.out.contains("tidying has not two sound copies"), "{check:?}");
+}
+
+#[test]
+fn wrong_words() {
+    let folder = closed();
+    for (command, words) in [
+        ("list", &["--from"][..]),
+        ("list", &["--from", "x"]),
+        ("list", &["more"]),
+        ("list", &["--facts", "65535"]),
+        ("show", &[]),
+        ("show", &["12ab"]),
+        ("show", &["--fact", "3"]),
+        ("show", &["--fact", "3", "xyz"]),
+        ("show", &["1", "2"]),
+        ("check", &["--repair"]),
+        ("export", &["--limit", "3"]),
+        ("repair", &[]),
+    ] {
+        let said = folder.run(command, words);
+        assert_eq!((said.code, &said.out[..]), (2, ""), "{command} {words:?}: {said:?}");
+        assert!(said.err.starts_with("ceg-store: "), "{said:?}");
+    }
+    let empty = Folder::new();
+    assert_eq!(empty.run("list", &[]).code, 2);
+    assert!(empty.files().is_empty());
+    let nowhere = Folder(empty.0.join("nowhere"));
+    assert_eq!(nowhere.run_only("list", &[]).code, 2);
+    assert!(!nowhere.0.exists());
+    assert_eq!(said(tool().arg("help").output().unwrap()).code, 0);
+    assert_eq!(said(tool().output().unwrap()).code, 2);
+}
+
+#[test]
+fn ids_are_read_as_ids() {
+    // an id of digits alone is an id, not a number
+    let folder = Folder::new();
+    let store = open(&folder);
+    let digits: Id = [0x12; 32];
+    store.put(&[Put { statement: digits, row: digits, first_held: 0, bytes: b"" }]).unwrap();
+    let folder = close(&folder, store);
+    let show = folder.run("show", &[&hex(&digits)]);
+    assert!(show.code == 0 && show.out.contains("number       1"), "{show:?}");
+}
+
+/// How long each command takes. `ROWS=n cargo test --release --test tool_commands how_long -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement"]
+fn how_long_it_takes() {
+    let folder = Folder::new();
+    let store = Store::open_folder(&folder.0, ByBytes(1), Settings::default()).unwrap().0;
+    let rows = store_common::env("ROWS", 100_000);
+    for batch in 0..rows / 1000 {
+        let all: Vec<_> = (batch * 1000..(batch + 1) * 1000)
+            .map(|n| (id(n), statement(&[n as u8], &[n as u8], 1, 0, &[n as u8; 1000])))
+            .collect();
+        let puts = all.iter().map(|(id, bytes)| Put { statement: *id, row: *id, first_held: 1, bytes });
+        store.put(&puts.collect::<Vec<_>>()).unwrap();
+    }
+    store.close().unwrap();
+    for (command, words) in [("list", &[][..]), ("show", &["7"]), ("check", &[]), ("export", &[])] {
+        let begin = std::time::Instant::now();
+        let mut child = folder.command(command, words).spawn().unwrap();
+        let n = std::io::copy(&mut child.stdout.take().unwrap(), &mut std::io::sink()).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+        println!("{command}: {:?}, {n} bytes written", begin.elapsed());
+    }
+}

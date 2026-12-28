@@ -223,9 +223,26 @@ B2's last two pieces are merged (2026-12-28), 118 tests together. For D2:
   it is (from reading). The index's rule that such a move is harmless stays.
 - Only read: Windows, where a reader can have a segment's old file open while it is deleted.
 
-Part G, the tool, is done on `ceg-store/g-tool` and not merged yet: it reads the log's format itself
-(`src/bin/ceg-store/raw.rs`), and after B2 two of its tests fail (the sizes it expects, and a wrong bit in the
-new file `tidying` that `check` does not look at). It follows, then it is merged.
+Part G, the tool, is merged (2026-12-28), 143 tests together: the binary `ceg-store` with `list`, `show`,
+`check` and `export` (`src/bin/ceg-store/`, `tests/tool_*`). It never changes a store, and it refuses a store
+that another process holds. It reads the log's format a second time (`raw.rs`), so a change of the format
+must be followed there; its tests fail when it is not. What it cannot do is in its report: `check` cannot
+compare names, keys and rooms (the tool has no rule), and an index that a power cut left just begun looks
+like a damaged one.
+
+**A fault in the tidying in steps, found by part G and repaired by part B** (B3, merged 2026-12-28, 148
+tests together; `tests/log_tidying.rs`). With both copies of the note `tidying` lost and two files for a
+segment, an open took the new file while the index had the old places, and `erase` left text in both files.
+Part B found two more of the kind that need no lost note (a wrong bit in the last word "tidied"; a damaged
+head in the new file with an index from before). Now: the word "tidied" in the log decides which file counts;
+without a note the open looks at every segment, tells of damage where one has two files, and writes the note
+again; `erase` with an old place in a tidied segment looks for the row there, and overwrites what has no sound
+head in that segment. Left, and told of by the walk: a record whose head is damaged with an index made from
+nothing; nobody knows whose it is, so `erase` does not reach it. A file that goes is cut to nothing and
+synced before it is deleted; its old blocks on the disk are not overwritten. The look without a note costs
+about 3.4 us a segment at every open of a store that was never tidied. For D, from reading: on
+`Durability::BestEffort` the store opens the log once before the real open, and that first open settles and
+mends the note, so its damage is told to nobody.
 
 **After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
 every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,

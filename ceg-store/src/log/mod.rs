@@ -77,6 +77,10 @@
 //!   with a header is whole. The log's word that it is done (kind 6) makes it the segment, and the old file is
 //!   removed before the next commit. At open: if both files are there and that word is the last commit, the
 //!   old one goes; otherwise the new one. What is erased meanwhile is overwritten in both.
+//!   Without a sound copy of `tidying` the open looks at every segment. If one has two files the same rule
+//!   holds, the shorter file being the new one, and the open tells of damage; the note is written again.
+//!   If that word was the last commit and is damaged, it is cut off like one never confirmed. The old file
+//!   being gone shows that it was there, and it is written once more.
 //! - **A file that goes is first cut to nothing and synced**, for a deletion may be undone by a power cut.
 //!   One that comes back is empty, and an empty file is not a segment. A piece of bytes that is removed is
 //!   overwritten before that.
@@ -213,6 +217,8 @@ pub struct Log<F: Files> {
     stopped: bool,
     /// Which one it is, for the writers of pieces: they may outlive it.
     instance: Arc<()>,
+    /// Damage the open met beside the log itself; every walk tells of it.
+    found: Vec<Damage>,
 }
 
 /// Bits nobody outside this process knows. On `wasm32-unknown-unknown` the standard library has none to
@@ -228,20 +234,31 @@ impl<F: Files> Log<F> {
     /// [`Log::walk`] from `covers` brings the index up to date.
     pub fn open(files: Arc<F>, settings: Settings, covers: (Position, Position)) -> Result<(Self, Opening)> {
         let salt = settings.salt.unwrap_or_else(draw_salt);
-        let copy = tidy::read_note(&*files)?;
-        let (statements, a) = Chain::open(files.clone(), Kind::Statements, settings.statements, salt, covers.0, copy)?;
+        let last = tidy::read_last(&*files, covers.0.segment)?;
+        let (statements, a) =
+            Chain::open(files.clone(), Kind::Statements, settings.statements, salt, covers.0, last.copy)?;
         let (own, b) = Chain::open(files.clone(), Kind::Own, settings.facts, salt.rotate_left(32), covers.1, None)?;
         let reader = Reader { files: files.clone(), statements: statements.shared.clone(), own: own.shared.clone() };
-        let mut log = Log { files, statements, own, reader, tidying: None, stopped: false, instance: Arc::default() };
-        if let Some((segment, generation)) = copy {
-            let done = a.last.iter().any(|(h, _)| h.what == What::TidyDone { segment, generation });
-            log.settle_copy(segment, generation, done)?;
-        }
+        let mut log = Log {
+            files,
+            statements,
+            own,
+            reader,
+            tidying: None,
+            stopped: false,
+            instance: Arc::default(),
+            found: vec![],
+        };
+        log.settle(&last, &a.last)?;
         log.finish(&a.last)?;
         log.finish(&b.last)?;
         if a.cut_erasure {
             log.say_erased_again()?;
         }
+        if let (true, Some((segment, generation))) = (a.cut_tidying, last.copy) {
+            log.say_tidied_again(segment, generation)?;
+        }
+        log.found = last.damage;
         Ok((log, Opening { index_fits: a.covers_ok && b.covers_ok, cut: a.cut + b.cut }))
     }
 
@@ -346,21 +363,35 @@ impl<F: Files> Log<F> {
     /// Erase a row: overwrite every statement of it. `places` are those of **all** its voices, as the
     /// index has them. When this returns their text is in no file, whatever happens then. The store
     /// may keep why it was erased as a fact of its own.
+    ///
+    /// A place may be the one from before its segment was tidied, if the record's head was damaged later. Then
+    /// what is left of the row is looked for in that segment, and what there has no sound head goes with it:
+    /// nobody can read it, and it may be this row's.
     pub fn erase(&mut self, row: &Id, places: &[At], rule: &dyn Rule) -> Result<Commit> {
         self.ready()?;
         let mut targets: Vec<Target> = vec![];
-        for at in places {
-            let kept = match self.statements.look(*at, &|w| is_voice(w, row))? {
-                Found::It(h) => match self.statements.read(*at) {
+        let mut places: Vec<_> = places.iter().map(|at| (*at, false)).collect();
+        while let Some((at, strayed)) = places.pop() {
+            if targets.iter().any(|t| t.at == at) {
+                continue;
+            }
+            let kept = match self.statements.look(at, &|w| is_voice(w, row))? {
+                Found::It(h) => match self.statements.read(at) {
                     Ok((_, Body::Whole(b))) => record::encode_reading_in(&rule.read(&b), h.area()),
                     Ok((_, Body::Erased(_))) => continue,
                     Ok((_, Body::Damaged)) | Err(Error::Damaged { .. }) => vec![],
                     Err(e) => return Err(e),
                 },
                 Found::Unsound => vec![],
-                Found::Other => return Err(Error::Invalid("an erasure of a place where the row is not")),
+                Found::Other if strayed => continue,
+                Found::Other => {
+                    let found = self.strayed(at.segment, row)?;
+                    let found = found.ok_or(Error::Invalid("an erasure of a place where the row is not"))?;
+                    places.extend(found.into_iter().map(|at| (at, true)));
+                    continue;
+                }
             };
-            targets.push(Target { at: *at, kept });
+            targets.push(Target { at, kept });
         }
         let body = record::encode_targets(&targets);
         let new = [New { what: What::Erase { row: *row }, body: &body, reserve: 0 }];

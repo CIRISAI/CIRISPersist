@@ -1,0 +1,5 @@
+{"format":"ceg-store export","version":1,"from":2,"to":3}
+{"number":2,"row":"0000000000000001abababababababababababababababababababababababab","statement":"0000000000000066abababababababababababababababababababababababab","first_held":1700000000102,"state":"erased"}
+{"number":3,"row":"0000000000000002abababababababababababababababababababababababab","statement":"0000000000000067abababababababababababababababababababababababab","first_held":1700000000103,"state":"held","bytes":"02010300000061206c696e650a616e6420c3a91b5b324a"}
+{"end":true,"held":1,"erased":1,"damaged":0,"unreadable_places":0}
+exit 0
