@@ -42,10 +42,10 @@ fn note(row: u64, name: u64, by: u64) -> Note {
     Note {
         row: RowId(id(row)),
         name_key: id(1_000 + name),
-        name: (row % 4 != 0).then(|| format!("graph/node/LOCAL/user/Quagga-{name}")),
+        name: (!row.is_multiple_of(4)).then(|| format!("graph/node/LOCAL/user/Quagga-{name}")),
         by: writer(by),
         seen,
-        origin: (row % 3 != 0).then(|| Origin {
+        origin: (!row.is_multiple_of(3)).then(|| Origin {
             since_ms: 5 + row,
             store: writer(by).store,
         }),
@@ -333,7 +333,7 @@ async fn the_answers() {
     assert_eq!(owed, held);
     both!(p, agent_record_granted(&first.row, &set)).unwrap();
     let owed = both!(p, agent_records_to_grant(a, &by, &set, 9)).unwrap();
-    assert_eq!(owed, [second.clone()]);
+    assert_eq!(owed, std::slice::from_ref(&second));
 
     let address = id(2_000);
     let to = PERSIST_SELF_RECIPIENT;
@@ -676,7 +676,10 @@ async fn a_damaged_fact_is_never_none() {
     damage(folder.path(), "Quagga-1");
     let new = CegBackend::open(folder.path()).await.unwrap();
     new.agent_record_gone(&hurt.row, None).await.unwrap();
-    assert_eq!(new.agent_records_noted(a).await.unwrap(), [whole.clone()]);
+    assert_eq!(
+        new.agent_records_noted(a).await.unwrap(),
+        std::slice::from_ref(&whole)
+    );
     assert_eq!(new.agent_record_writers(a).await.unwrap(), [whole.by]);
     let of_notes = [
         spaces::AGENT_NOTES,
