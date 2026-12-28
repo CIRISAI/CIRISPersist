@@ -5,10 +5,39 @@
 //!
 //! The tables are those of the design (README §3.3). `covers`, `add`, `flush` and `reset` are how it
 //! follows the log, not answers.
+//!
+//! # What both versions do alike
+//!
+//! - A commit is applied in this order: `entries`, `erased`, `facts`, `moved`. Numbers go up by one from 1.
+//! - A row in `erased` that is not held changes nothing. A voice that comes after the erasure is a new one,
+//!   and is not erased.
+//! - A statement that comes twice gets two numbers, and `statement` answers with the first.
+//! - A name, key or family given twice counts once.
+//! - A row waits for every row it names that is not held yet, itself not counted, and stops waiting when
+//!   that row comes. An erased row is held. `waiting` is in order of arrival.
+//! - An erased row's proofs go with it, and it takes no new one. A new statement's number has none.
+//! - A move or a proof for a number that was never given is `Error::Invalid`, and nothing is applied.
+//!
+//! # After an error
+//!
+//! After any error but `Error::Invalid` an index stops: every call but `reset` gives `Error::Stopped`.
+//! Open it again: it is at the last `flush` that worked, and the log says the rest. That holds on a full disk
+//! too, where rows are still found: `add` needs the disk only when its cache is full. If what was read did
+//! not match its checksum, or a sync failed, the file is emptied and the next open begins a new one.
 use crate::{
     types::{Entry, Held, Id, Key, Number, Position, Space},
     Result,
 };
+
+#[cfg(feature = "redb")]
+mod blocks;
+#[cfg(feature = "redb")]
+pub mod in_redb;
+pub mod memory;
+
+#[cfg(feature = "redb")]
+pub use in_redb::RedbIndex;
+pub use memory::MemoryIndex;
 
 /// What walking a list should do next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

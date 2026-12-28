@@ -1,0 +1,524 @@
+//! What the index's tests share: a disk in memory that records, cuts and fails; the same over `std::fs`;
+//! random commits; and everything an index says, as text to compare.
+#![allow(dead_code)]
+use ceg_store::{
+    files::{Durability, File, Files},
+    index::{Commit, Fact, Index, Walk},
+    types::{At, Entry, Id, Key, Number, Position, Reading},
+    Error, Result,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    io::{Read, Seek, SeekFrom, Write as _},
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+/// splitmix64: the same numbers on every system.
+#[derive(Clone)]
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    /// Below `n`.
+    pub fn to(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    pub fn one_in(&mut self, n: u64) -> bool {
+        self.to(n) == 0
+    }
+}
+
+pub fn env(name: &str, or: u64) -> u64 {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
+}
+
+// ---------------------------------------------------------------------------------------------- disks
+
+/// One operation that changed the disk.
+#[derive(Clone, Debug)]
+pub enum Op {
+    Create(String),
+    Delete(String),
+    Write(String, u64, Vec<u8>),
+    Truncate(String, u64),
+    Sync(String),
+}
+
+/// What fails, at the read, write or sync with this number; a full disk stays full.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fault {
+    /// Nothing more fits: a write that makes the file longer fails.
+    Full,
+    /// A write arrives in part and fails.
+    Short,
+    /// A sync fails.
+    Sync,
+    /// A read fails.
+    Read,
+    /// One bit of what is read is wrong, once.
+    Flip(u64),
+}
+
+impl Fault {
+    /// The place of what it hits in `Disk::count`.
+    pub fn kind(self) -> usize {
+        match self {
+            Fault::Read | Fault::Flip(_) => 0,
+            Fault::Full | Fault::Short => 1,
+            Fault::Sync => 2,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Disk {
+    pub files: BTreeMap<String, Vec<u8>>,
+    pub ops: Vec<Op>,
+    pub record: bool,
+    /// Reads, writes, syncs.
+    pub count: [u64; 3],
+    pub fault: Option<(u64, Fault)>,
+    /// The fault happened.
+    pub hit: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct MemFiles(pub Arc<Mutex<Disk>>);
+
+impl MemFiles {
+    pub fn with(files: BTreeMap<String, Vec<u8>>) -> Self {
+        MemFiles(Arc::new(Mutex::new(Disk { files, ..Disk::default() })))
+    }
+    pub fn recording() -> Self {
+        let m = Self::default();
+        m.disk().record = true;
+        m
+    }
+    pub fn disk(&self) -> MutexGuard<'_, Disk> {
+        self.0.lock().unwrap()
+    }
+}
+
+pub struct MemFile(MemFiles, String);
+
+impl Disk {
+    fn note(&mut self, op: impl FnOnce() -> Op) {
+        if self.record {
+            self.ops.push(op());
+        }
+    }
+    /// Count one operation of a kind; the fault, if it is due.
+    fn step(&mut self, kind: usize) -> Option<Fault> {
+        self.count[kind] += 1;
+        let now = self.count[kind];
+        let due = |(at, f): &(u64, Fault)| f.kind() == kind && (now == *at || *f == Fault::Full && now > *at);
+        self.fault.filter(due).map(|f| f.1)
+    }
+    pub fn apply(&mut self, op: &Op) {
+        match op {
+            Op::Create(n) => _ = self.files.entry(n.clone()).or_default(),
+            Op::Delete(n) => _ = self.files.remove(n),
+            Op::Write(n, at, b) => {
+                let Some(f) = self.files.get_mut(n) else { return };
+                let end = *at as usize + b.len();
+                if f.len() < end {
+                    f.resize(end, 0);
+                }
+                f[*at as usize..end].copy_from_slice(b);
+            }
+            Op::Truncate(n, len) => {
+                if let Some(f) = self.files.get_mut(n) {
+                    f.resize(*len as usize, 0);
+                }
+            }
+            Op::Sync(_) => {}
+        }
+    }
+    fn run(&mut self, op: Op) {
+        self.apply(&op);
+        self.note(|| op);
+    }
+}
+
+impl Files for MemFiles {
+    type File = MemFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<MemFile>> {
+        let mut d = self.disk();
+        if !d.files.contains_key(name) {
+            if !create {
+                return Ok(None);
+            }
+            d.run(Op::Create(name.into()));
+        }
+        Ok(Some(MemFile(self.clone(), name.into())))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.disk().run(Op::Delete(name.into()));
+        Ok(())
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        Ok(None)
+    }
+    fn durability(&self) -> Durability {
+        Durability::Synced
+    }
+}
+
+impl File for MemFile {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        let mut d = self.0.disk();
+        let fault = d.step(0);
+        let f = d.files.get(&self.1).ok_or(Error::Io(std::io::ErrorKind::NotFound.into()))?;
+        let from = f.get((at as usize).min(f.len())..).unwrap_or_default();
+        let n = from.len().min(buf.len());
+        buf[..n].copy_from_slice(&from[..n]);
+        match fault {
+            Some(Fault::Read) => {
+                d.hit = true;
+                return Err(Error::Io(std::io::Error::other("a read that fails")));
+            }
+            Some(Fault::Flip(bit)) if n > 0 => {
+                buf[(bit / 8) as usize % n] ^= 1 << (bit % 8);
+                d.hit = true;
+            }
+            _ => {}
+        }
+        Ok(n)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        let mut d = self.0.disk();
+        let write = |b: &[u8]| Op::Write(self.1.clone(), at, b.to_vec());
+        match d.step(1) {
+            Some(Fault::Full) if at as usize + buf.len() > d.files.get(&self.1).map_or(0, Vec::len) => {
+                d.hit = true;
+                d.run(write(&buf[..buf.len() / 3]));
+                Err(Error::Full)
+            }
+            Some(Fault::Short) => {
+                d.hit = true;
+                d.run(write(&buf[..buf.len() / 2]));
+                Err(Error::Io(std::io::ErrorKind::WriteZero.into()))
+            }
+            _ => {
+                d.run(write(buf));
+                Ok(())
+            }
+        }
+    }
+    fn sync(&self) -> Result<()> {
+        let mut d = self.0.disk();
+        if d.step(2) == Some(Fault::Sync) {
+            d.hit = true;
+            return Err(Error::Io(std::io::Error::other("a sync that fails")));
+        }
+        d.note(|| Op::Sync(self.1.clone()));
+        Ok(())
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        let mut d = self.0.disk();
+        d.run(Op::Truncate(self.1.clone(), len));
+        Ok(())
+    }
+    fn size(&self) -> Result<u64> {
+        Ok(self.0.disk().files.get(&self.1).map_or(0, Vec::len) as u64)
+    }
+}
+
+/// `Files` over a folder, plainly, and counting: for the tests here only.
+#[derive(Clone)]
+pub struct StdFiles {
+    pub dir: PathBuf,
+    /// Bytes read, bytes written, syncs.
+    pub io: Arc<Mutex<[u64; 3]>>,
+}
+
+impl StdFiles {
+    pub fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("ceg-index-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Self::at(dir)
+    }
+    pub fn at(dir: PathBuf) -> Self {
+        std::fs::create_dir_all(&dir).unwrap();
+        StdFiles { dir, io: Arc::default() }
+    }
+    pub fn io(&self) -> [u64; 3] {
+        *self.io.lock().unwrap()
+    }
+}
+
+pub struct StdFile(Mutex<std::fs::File>, StdFiles);
+
+impl Files for StdFiles {
+    type File = StdFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<StdFile>> {
+        let path = self.dir.join(name);
+        match std::fs::OpenOptions::new().read(true).write(true).create(create).truncate(false).open(path) {
+            Ok(f) => Ok(Some(StdFile(Mutex::new(f), self.clone()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        match std::fs::remove_file(self.dir.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        Ok(None)
+    }
+    fn durability(&self) -> Durability {
+        Durability::Synced
+    }
+}
+
+impl File for StdFile {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        let mut f = self.0.lock().unwrap();
+        f.seek(SeekFrom::Start(at))?;
+        let mut n = 0;
+        while n < buf.len() {
+            match f.read(&mut buf[n..])? {
+                0 => break,
+                m => n += m,
+            }
+        }
+        self.1.io.lock().unwrap()[0] += n as u64;
+        Ok(n)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        let mut f = self.0.lock().unwrap();
+        f.seek(SeekFrom::Start(at))?;
+        f.write_all(buf)?;
+        self.1.io.lock().unwrap()[1] += buf.len() as u64;
+        Ok(())
+    }
+    fn sync(&self) -> Result<()> {
+        self.1.io.lock().unwrap()[2] += 1;
+        Ok(self.0.lock().unwrap().sync_data()?)
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        Ok(self.0.lock().unwrap().set_len(len)?)
+    }
+    fn size(&self) -> Result<u64> {
+        Ok(self.0.lock().unwrap().metadata()?.len())
+    }
+}
+
+// ------------------------------------------------------------------------------------- random commits
+
+/// Few ids, keys and rooms, so that everything meets everything.
+pub fn id(n: u64) -> Id {
+    let mut r = Rng(n);
+    let mut id = [0; 32];
+    id.chunks_mut(8).for_each(|c| c.copy_from_slice(&r.next().to_be_bytes()));
+    // neighbours that share all but the last byte, and the two ends
+    match n % 16 {
+        0 => [0; 32],
+        1 => [0xFF; 32],
+        2 => join_last(id, 0),
+        3 => {
+            let mut r = Rng(n - 1);
+            id.chunks_mut(8).for_each(|c| c.copy_from_slice(&r.next().to_be_bytes()));
+            join_last(id, 1)
+        }
+        _ => id,
+    }
+}
+
+fn join_last(mut id: Id, last: u8) -> Id {
+    id[31] = last;
+    id
+}
+
+pub fn key(n: u64) -> Key {
+    match n {
+        0 => [0; 16],
+        1 => [0xFF; 16],
+        n => {
+            let mut k = [7; 16];
+            k[15] = n as u8;
+            k
+        }
+    }
+}
+
+pub const FAMILIES: [u16; 5] = [0, 1, 7, 256, u16::MAX];
+
+#[derive(Clone)]
+pub struct Maker {
+    pub rng: Rng,
+    /// How many different rows there are to be named, held and erased.
+    pub ids: u64,
+    pub held: Number,
+    at: u32,
+    statements: u64,
+}
+
+impl Maker {
+    pub fn new(seed: u64, ids: u64) -> Self {
+        Maker { rng: Rng(seed), ids, held: 0, at: 0, statements: 0 }
+    }
+    /// One that asks about what `other` made.
+    pub fn asking(seed: u64, other: &Maker) -> Self {
+        Maker { rng: Rng(seed), ..other.clone() }
+    }
+    pub fn at(&mut self) -> At {
+        self.at += 1;
+        At { segment: self.at >> 8, offset: self.at << 4, len: 100 + self.rng.to(9000) as u32 }
+    }
+    pub fn id(&mut self) -> Id {
+        id(self.rng.to(self.ids))
+    }
+    fn many<T>(&mut self, up_to: u64, mut f: impl FnMut(&mut Self) -> T) -> Vec<T> {
+        (0..self.rng.to(up_to + 1)).map(|_| f(self)).collect()
+    }
+    pub fn fact_key(&mut self) -> Vec<u8> {
+        self.many(3, |m| [0, 1, 0xFF][m.rng.to(3) as usize])
+    }
+    pub fn space(&mut self) -> u16 {
+        [0, 1, 255, 256, u16::MAX][self.rng.to(5) as usize]
+    }
+    pub fn entry(&mut self) -> Entry {
+        self.statements += 1;
+        // now and then a statement that was there before
+        let statement = if self.rng.one_in(20) { self.rng.to(self.statements) } else { self.statements };
+        Entry {
+            statement: id(1 << 40 | statement << 4 | 5),
+            row: self.id(),
+            first_held: self.rng.next(),
+            at: self.at(),
+            reading: Reading {
+                names: self.many(3, Self::id),
+                keys: self.many(3, |m| key(m.rng.to(6))),
+                room: (!self.rng.one_in(3)).then(|| (key(self.rng.to(4)), FAMILIES[self.rng.to(5) as usize])),
+            },
+        }
+    }
+    pub fn commit(&mut self) -> Commit {
+        let entries = if self.rng.one_in(4) { vec![] } else { self.many(4, Self::entry) };
+        self.held += entries.len() as Number;
+        let erased = if self.rng.one_in(5) { self.many(2, Self::id) } else { vec![] };
+        let moved =
+            if self.held > 0 && self.rng.one_in(6) { self.many(4, |m| (1 + m.rng.to(m.held), m.at())) } else { vec![] };
+        let facts = if self.rng.one_in(3) {
+            self.many(4, |m| {
+                let (space, key) = (m.space(), m.fact_key());
+                if m.rng.one_in(3) {
+                    Fact::Deleted(space, key)
+                } else {
+                    Fact::Put(space, key, m.at())
+                }
+            })
+        } else {
+            vec![]
+        };
+        // each commit has a position of its own: it is how a test knows which one an index is at
+        self.at += 1;
+        let covers = Position { segment: 1 + (self.at >> 8), offset: self.at };
+        Commit { entries, erased, facts, moved, covers, covers_facts: Position { segment: self.at, offset: 9 } }
+    }
+}
+
+// ------------------------------------------------------------------------------------ what it says
+
+/// Collect what a walk gives, up to `limit`.
+fn list<T: std::fmt::Debug>(
+    out: &mut String,
+    limit: usize,
+    walk: impl FnOnce(&mut dyn FnMut(T) -> Walk) -> Result<()>,
+) -> Result<()> {
+    let mut n = 0;
+    walk(&mut |x| {
+        n += 1;
+        write!(out, " {x:?}").unwrap();
+        if n >= limit {
+            Walk::Stop
+        } else {
+            Walk::On
+        }
+    })?;
+    out.push('\n');
+    Ok(())
+}
+
+/// Every read of the index once, for arguments chosen by `m`.
+pub fn some_reads(i: &dyn Index, m: &mut Maker) -> Result<String> {
+    let mut s = format!("{:?}\n", i.covers());
+    let limit = [1, 2, 5, usize::MAX][m.rng.to(4) as usize];
+    let after = match m.rng.to(20) {
+        0 => Number::MAX,
+        1 => 0,
+        _ => (m.held + 1).saturating_sub(m.rng.to(12)),
+    };
+    list(&mut s, limit, |f| i.feed(after, f))?;
+    let (a, b, c, d) = (m.id(), m.id(), m.id(), m.id());
+    list(&mut s, limit, |f| i.voices(&a, f))?;
+    list(&mut s, limit, |f| i.rows_from(&b, &mut |r| f(*r)))?;
+    let statement = 1 << 40 | m.rng.to(m.statements + 2) << 4 | 5;
+    writeln!(s, "{:?}", i.statement(&id(statement))?).unwrap();
+    list(&mut s, limit, |f| i.namers(&c, f))?;
+    list(&mut s, limit, |f| i.waiting(&d, f))?;
+    let (k, room) = (key(m.rng.to(6)), key(m.rng.to(4)));
+    list(&mut s, limit, |f| i.under(&k, f))?;
+    let families = m.many(5, |m| FAMILIES[m.rng.to(5) as usize]);
+    list(&mut s, limit, |f| i.room(&room, &families, f))?;
+    let n = m.rng.to(m.held + 2);
+    writeln!(s, "{:?}", i.proof(n)?).unwrap();
+    let (space, key) = (m.space(), m.fact_key());
+    writeln!(s, "{:?}", i.fact(space, &key)?).unwrap();
+    list(&mut s, limit, |f| i.facts(space, &key, &mut |k, at| f((k.to_vec(), at))))?;
+    Ok(s)
+}
+
+/// Everything the index says, for rows made by a `Maker` with this many ids.
+pub fn everything(i: &dyn Index, ids: u64) -> Result<String> {
+    let all = usize::MAX;
+    let mut s = format!("{:?}\n", i.covers());
+    let (mut statements, mut held) = (BTreeSet::new(), 0);
+    list(&mut s, all, |f| {
+        i.feed(0, &mut |h| {
+            statements.insert(h.statement);
+            held += 1;
+            f(h)
+        })
+    })?;
+    list(&mut s, all, |f| i.rows_from(&[0; 32], &mut |r| f(*r)))?;
+    for x in 0..ids {
+        write!(s, "row {x}").unwrap();
+        list(&mut s, all, |f| i.voices(&id(x), f))?;
+        list(&mut s, all, |f| i.namers(&id(x), f))?;
+        list(&mut s, all, |f| i.waiting(&id(x), f))?;
+    }
+    for x in statements {
+        writeln!(s, "{:?}", i.statement(&x)?.map(|h| h.number)).unwrap();
+    }
+    for k in 0..6 {
+        list(&mut s, all, |f| i.under(&key(k), f))?;
+        list(&mut s, all, |f| i.room(&key(k), &FAMILIES, f))?;
+    }
+    for n in 0..held + 2 {
+        writeln!(s, "{:?}", i.proof(n)?).unwrap();
+    }
+    for space in [0, 1, 2, 255, 256, u16::MAX] {
+        list(&mut s, all, |f| i.facts(space, &[], &mut |k, at| f((k.to_vec(), at))))?;
+    }
+    Ok(s)
+}
+
+/// The first line that differs, for a message one can read.
+#[track_caller]
+pub fn same(a: &str, b: &str, what: impl std::fmt::Display) {
+    if a != b {
+        let d = a.lines().zip(b.lines()).enumerate().find(|(_, (a, b))| a != b);
+        panic!("{what}: line {d:#?} differs");
+    }
+}

@@ -116,6 +116,30 @@ Each part adds its own `pub mod` line to `src/lib.rs` and nothing else there.
 
 Step 1 is done when every box of the issue's step 1 is ticked by a test that has been seen to fail.
 
+### What wave 1 found, for wave 2
+
+Parts A and C are merged (2026-12-28). Their reports say, and parts D and E must use:
+
+- **The index stops after any error but `Invalid`.** Every call but `reset` then gives `Stopped`. Open it
+  again: it is at its last flush that worked, and the log is read from `covers`. After a failed sync or a
+  wrong checksum its file is emptied and the next open begins at position 0.
+- **Flush the index seldom.** At 1,000,000 entries one entry costs 334 KB written if each is flushed, 69 KB at
+  every 64 and 55 KB at every 256. The log is the truth, so D flushes the index after many commits and at
+  close, never for each commit. The index file is about 1.1 KB an entry.
+- **Size is tight.** The index (redb and the checksums under it) adds 811 KB of the 1 MB. E measures the
+  whole crate with `fs4` and says what to cut if it is over.
+- **Opening** with 1,000,000 entries took 1.4 ms and under 14 MB in part C's measurement; E measures the
+  whole store.
+- **Flipped bits:** ask `served_nothing_wrong()` of the harness's `flipped_bits`, not `clean()`: a damaged end
+  of the log looks like a power cut.
+- **A lock is shared by a process made with fork and no exec.**
+- **Not shown by any test yet:** that a new file's folder entry survives a power cut on Windows (the file
+  layer makes no call for it there and still says `Synced`); `Error::Full` from a real full disk on macOS
+  and Windows; `Durability::BestEffort`; that redb's long repair is refused at open. E either tests each or
+  makes the code claim less.
+- Part C's power cuts ran on a small simulated disk of its own. E runs the index on part A's `SimFiles` and
+  harness, with the log.
+
 ## Steps 2 to 5
 
 They start from the tag `v63.8.0` once it is out, and after Postgres has left (#1390). `src/ask` is left

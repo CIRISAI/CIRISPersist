@@ -1,0 +1,302 @@
+//! redb's file over the file layer: the only way redb reaches a disk.
+//!
+//! redb trusts a file that was closed cleanly, and its documentation says that it may panic on one that was
+//! altered. Nothing in this crate may panic on what it reads, so every block is checked here before redb sees
+//! it: redb is only ever given what redb wrote, or an error.
+//!
+//! # The file
+//!
+//! ```text
+//! head A [4096] · head B [4096] · then groups of: sums [4096] · 1024 blocks of redb's file, [4096] each
+//! head: magic [8] · sequence u64 · length of redb's file u64 · crc32 u32 · zeros u32 · redb's own head [480]
+//! sums: a crc32 for each block of the group, made over the block's number and its bytes; 0: never written
+//! ```
+//!
+//! redb's first block holds its own head (320 bytes), written in place. It lives in ours instead.
+//!
+//! # What makes it safe
+//!
+//! - A sync writes the changed sums and the head with the next sequence number, into the place of the head
+//!   before last, and then syncs the file once. So there is always one whole head from a finished sync, and
+//!   redb's head and its file's length change together or not at all.
+//! - redb never writes over a block that its last safe commit can reach, and with its two-phase commit it
+//!   names new blocks only after a sync of them. So a block or a sum that a power cut tore is one nobody
+//!   reads. A sums block is written in place, but the sums of all other blocks in it stay the same bytes.
+//! - A file whose bytes do not match, or whose sync failed, is emptied (`spoil`): the index costs seconds
+//!   to make again, and what a disk holds after a failed sync is not known.
+use crate::{files::File, Error, Result};
+use std::{
+    collections::BTreeMap,
+    fmt, io,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
+
+const BLOCK: usize = 4096;
+const GROUP: u64 = 1024;
+const MAGIC: &[u8; 8] = b"cegidx\x00\x01";
+const HEAD: usize = 512;
+const OURS: usize = 32;
+const THEIRS: usize = HEAD - OURS;
+
+/// A block of redb's file: its group, its place in the group, and where it lies. Block 0 is in the heads.
+fn place(block: u64) -> (u64, usize, u64) {
+    let (group, i) = ((block - 1) / GROUP, (block - 1) % GROUP);
+    (group, i as usize, sums_at(group) + BLOCK as u64 * (1 + i))
+}
+
+fn sums_at(group: u64) -> u64 {
+    BLOCK as u64 * (2 + group * (GROUP + 1))
+}
+
+fn sum(block: u64, bytes: &[u8]) -> u32 {
+    let mut h = crc32fast::Hasher::new();
+    h.update(&block.to_le_bytes());
+    h.update(bytes);
+    // 0 means never written, and one flipped bit must not make a sum into it
+    match h.finalize() {
+        c if c.count_ones() < 2 => !c,
+        c => c,
+    }
+}
+
+fn le(b: &[u8]) -> u64 {
+    b.iter().rev().fold(0, |n, x| n << 8 | u64::from(*x))
+}
+
+struct Group {
+    sums: Box<[u8; BLOCK]>,
+    changed: bool,
+}
+
+impl Group {
+    fn get(&self, i: usize) -> u32 {
+        le(&self.sums[i * 4..i * 4 + 4]) as u32
+    }
+    fn set(&mut self, i: usize, sum: u32) {
+        self.sums[i * 4..i * 4 + 4].copy_from_slice(&sum.to_le_bytes());
+        self.changed = true;
+    }
+}
+
+struct State {
+    /// The length of redb's file.
+    len: u64,
+    sequence: u64,
+    head: [u8; THEIRS],
+    /// The sums read so far: 4 KB of memory for 4 MB of the index.
+    groups: BTreeMap<u64, Group>,
+    changed: bool,
+    spoiled: bool,
+}
+
+/// redb's storage over one file of the file layer.
+pub(super) struct Blocks<F: File> {
+    file: F,
+    name: &'static str,
+    state: Mutex<State>,
+}
+
+impl<F: File> fmt::Debug for Blocks<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+impl<F: File> Blocks<F> {
+    /// Take the newest whole head. An empty file is a new one; a file with no whole head is damaged.
+    pub(super) fn open(file: F, name: &'static str) -> Result<Self> {
+        let mut state =
+            State { len: 0, sequence: 0, head: [0; THEIRS], groups: BTreeMap::new(), changed: false, spoiled: false };
+        if file.size()? > 0 {
+            // a process may have died between a head's write and its sync
+            file.sync()?;
+            for slot in 0..2 {
+                let mut b = [0; HEAD];
+                file.read_at(&mut b, slot * BLOCK as u64)?;
+                let sequence = le(&b[8..16]);
+                if b[..8] == MAGIC[..] && head_sum(&b) == le(&b[24..28]) as u32 && sequence > state.sequence {
+                    state.sequence = sequence;
+                    state.len = le(&b[16..24]);
+                    state.head.copy_from_slice(&b[OURS..]);
+                }
+            }
+            if state.sequence == 0 {
+                return Err(Error::Damaged { file: name.into(), at: 0 });
+            }
+        }
+        Ok(Blocks { file, name, state: Mutex::new(state) })
+    }
+
+    fn state(&self) -> Result<MutexGuard<'_, State>> {
+        let s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if s.spoiled {
+            return Err(Error::Stopped);
+        }
+        Ok(s)
+    }
+
+    /// Nothing in this file is to be trusted again: the next open finds it empty and begins a new one.
+    fn spoil(&self, s: &mut State) {
+        s.spoiled = true;
+        let _ = self.file.truncate(0);
+        let _ = self.file.sync();
+    }
+
+    fn group<'a>(&self, s: &'a mut State, group: u64) -> Result<&'a mut Group> {
+        use std::collections::btree_map::Entry;
+        Ok(match s.groups.entry(group) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                let mut sums = Box::new([0; BLOCK]);
+                self.file.read_at(&mut sums[..], sums_at(group))?;
+                e.insert(Group { sums, changed: false })
+            }
+        })
+    }
+
+    /// Read one whole block and check it.
+    fn read_block(&self, s: &mut State, block: u64, out: &mut [u8]) -> Result<()> {
+        let (group, i, at) = place(block);
+        let want = self.group(s, group)?.get(i);
+        let n = self.file.read_at(out, at)?;
+        if n != BLOCK || want != sum(block, out) {
+            self.spoil(s);
+            return Err(Error::Damaged { file: self.name.into(), at });
+        }
+        Ok(())
+    }
+
+    fn read(&self, mut offset: u64, mut out: &mut [u8]) -> Result<()> {
+        let s = &mut *self.state()?;
+        if offset.checked_add(out.len() as u64).is_none_or(|end| end > s.len) {
+            return Err(Error::Io(io::ErrorKind::UnexpectedEof.into()));
+        }
+        while !out.is_empty() {
+            let (block, from) = (offset / BLOCK as u64, (offset % BLOCK as u64) as usize);
+            let n = out.len().min(BLOCK - from);
+            let (now, rest) = out.split_at_mut(n);
+            if block == 0 {
+                for (o, b) in now.iter_mut().zip(s.head.iter().chain(std::iter::repeat(&0)).skip(from)) {
+                    *o = *b;
+                }
+            } else if n == BLOCK {
+                self.read_block(s, block, now)?;
+            } else {
+                let mut b = [0; BLOCK];
+                self.read_block(s, block, &mut b)?;
+                now.copy_from_slice(&b[from..from + n]);
+            }
+            offset += n as u64;
+            out = rest;
+        }
+        Ok(())
+    }
+
+    fn write(&self, offset: u64, data: &[u8]) -> Result<()> {
+        let s = &mut *self.state()?;
+        if offset.checked_add(data.len() as u64).is_none_or(|end| end > s.len) {
+            return Err(Error::Invalid("the index's engine wrote past its file"));
+        }
+        if offset < BLOCK as u64 {
+            let from = offset as usize;
+            let Some(head) = s.head.get_mut(from..from + data.len()) else {
+                return Err(Error::Invalid("the index's engine has a longer head than expected"));
+            };
+            head.copy_from_slice(data);
+            s.changed = true;
+            return Ok(());
+        }
+        // redb writes whole pages of this size, and only its head in place
+        if !offset.is_multiple_of(BLOCK as u64) || !data.len().is_multiple_of(BLOCK) {
+            return Err(Error::Invalid("the index's engine wrote a part of a block"));
+        }
+        for (block, bytes) in (offset / BLOCK as u64..).zip(data.chunks_exact(BLOCK)) {
+            let (group, i, at) = place(block);
+            self.group(s, group)?.set(i, sum(block, bytes));
+            s.changed = true;
+            self.file.write_at(bytes, at)?;
+        }
+        Ok(())
+    }
+
+    /// The file itself grows when a block is written. When redb's file gets shorter, ours does.
+    fn set_len(&self, len: u64) -> Result<()> {
+        let s = &mut *self.state()?;
+        if !len.is_multiple_of(BLOCK as u64) {
+            return Err(Error::Invalid("the index's engine set a length that is not whole blocks"));
+        }
+        if len < s.len {
+            let end = match len / BLOCK as u64 {
+                0 | 1 => sums_at(0),
+                blocks => place(blocks - 1).2 + BLOCK as u64,
+            };
+            // sums of blocks that are gone may stay: a block is written again before it is read
+            s.groups.retain(|g, _| sums_at(*g) < end);
+            if self.file.size()? > end {
+                self.file.truncate(end)?;
+            }
+        }
+        s.changed |= len != s.len;
+        s.len = len;
+        Ok(())
+    }
+
+    fn sync(&self) -> Result<()> {
+        let s = &mut *self.state()?;
+        if !s.changed {
+            return Ok(());
+        }
+        for (group, g) in s.groups.iter_mut().filter(|(_, g)| g.changed) {
+            self.file.write_at(&g.sums[..], sums_at(*group))?;
+            g.changed = false;
+        }
+        s.sequence += 1;
+        let mut b = [0; HEAD];
+        b[..8].copy_from_slice(MAGIC);
+        b[8..16].copy_from_slice(&s.sequence.to_le_bytes());
+        b[16..24].copy_from_slice(&s.len.to_le_bytes());
+        b[OURS..].copy_from_slice(&s.head);
+        let c = head_sum(&b);
+        b[24..28].copy_from_slice(&c.to_le_bytes());
+        self.file.write_at(&b, s.sequence % 2 * BLOCK as u64)?;
+        if let Err(e) = self.file.sync() {
+            self.spoil(s);
+            return Err(e);
+        }
+        s.changed = false;
+        Ok(())
+    }
+}
+
+fn head_sum(b: &[u8; HEAD]) -> u32 {
+    let mut h = crc32fast::Hasher::new();
+    h.update(&b[..24]);
+    h.update(&b[28..]);
+    h.finalize()
+}
+
+/// This crate's error, carried through redb. `in_redb` takes it out again.
+fn carry(e: Error) -> io::Error {
+    match e {
+        Error::Io(e) => e,
+        e => io::Error::other(e),
+    }
+}
+
+impl<F: File> redb::StorageBackend for Blocks<F> {
+    fn len(&self) -> io::Result<u64> {
+        self.state().map(|s| s.len).map_err(carry)
+    }
+    fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+        self.read(offset, out).map_err(carry)
+    }
+    fn set_len(&self, len: u64) -> io::Result<()> {
+        self.set_len(len).map_err(carry)
+    }
+    fn sync_data(&self) -> io::Result<()> {
+        self.sync().map_err(carry)
+    }
+    fn write(&self, offset: u64, data: &[u8]) -> io::Result<()> {
+        self.write(offset, data).map_err(carry)
+    }
+}

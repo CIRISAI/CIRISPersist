@@ -1,0 +1,173 @@
+//! The index in redb says what the model says, after every one of many random steps.
+#![cfg(feature = "redb")]
+mod index_common;
+use ceg_store::index::{Commit, Index, MemoryIndex, RedbIndex};
+use index_common::*;
+
+const IDS: u64 = 40;
+
+/// `steps` random steps on both, with every read compared after each.
+fn compare<F: ceg_store::files::Files + Clone>(files: F, seed: u64, steps: u64, cache: usize) {
+    let mut m = Maker::new(seed, IDS);
+    let mut real = RedbIndex::open_with_cache(files.clone(), cache).unwrap();
+    let mut model = MemoryIndex::new();
+    let mut count = [0; 6];
+    for step in 0..steps {
+        let kind = match m.rng.to(400) {
+            0 if m.held > 300 => 0,
+            1..=8 => 1,
+            9..=60 => 2,
+            61..=100 => 3,
+            101..=105 => 4,
+            _ => 5,
+        };
+        count[kind] += 1;
+        match kind {
+            0 => {
+                let version = m.rng.next();
+                real.reset(version).unwrap();
+                model.reset(version).unwrap();
+                m.held = 0;
+            }
+            1 => {
+                // closed and opened: nothing is lost by it, flushed or not
+                same(&everything(&real, IDS).unwrap(), &everything(&model, IDS).unwrap(), format!("step {step}"));
+                drop(real);
+                real = RedbIndex::open_with_cache(files.clone(), cache).unwrap();
+                same(&everything(&real, IDS).unwrap(), &everything(&model, IDS).unwrap(), format!("reopened, {step}"));
+            }
+            2 => real.flush().unwrap(),
+            3 => {
+                let (n, rules, len) = (m.rng.to(m.held + 2), m.rng.next(), m.rng.to(300) as usize);
+                let proof = vec![n as u8; len];
+                let (a, b) = (real.set_proof(n, rules, &proof), model.set_proof(n, rules, &proof));
+                assert_eq!(format!("{a:?}"), format!("{b:?}"));
+                assert_eq!(a.is_ok(), n >= 1 && n <= m.held);
+            }
+            4 => {
+                // refused whole, and the index goes on
+                let held = m.held;
+                let mut bad = m.commit();
+                bad.moved.push((m.held + 1, m.at()));
+                m.held = held;
+                assert!(matches!(real.add(&bad), Err(ceg_store::Error::Invalid(_))));
+                assert!(matches!(model.add(&bad), Err(ceg_store::Error::Invalid(_))));
+            }
+            _ => {
+                let commit = m.commit();
+                real.add(&commit).unwrap();
+                model.add(&commit).unwrap();
+            }
+        }
+        // the same questions to both
+        let mut ask = Maker::asking(m.rng.next(), &m);
+        let a = some_reads(&real, &mut ask.clone()).unwrap();
+        let b = some_reads(&model, &mut ask).unwrap();
+        same(&a, &b, format!("seed {seed}, step {step}"));
+    }
+    same(&everything(&real, IDS).unwrap(), &everything(&model, IDS).unwrap(), "at the end");
+    println!("seed {seed}: resets, reopened, flushes, proofs, refused, commits: {count:?}");
+    assert!(steps < 5000 || count.iter().all(|c| *c > 0));
+}
+
+/// 100,000 steps in all, in four threads.
+#[test]
+fn says_what_the_model_says() {
+    let steps = env("STEPS", 100_000) / 4;
+    std::thread::scope(|s| {
+        for seed in 0..4 {
+            // a cache of nothing sends every page through the file layer
+            s.spawn(move || compare(MemFiles::default(), seed, steps, if seed % 2 == 0 { 0 } else { 8 << 20 }));
+        }
+    });
+}
+
+#[test]
+fn says_it_over_the_systems_files_too() {
+    let files = StdFiles::new("model");
+    compare(files.clone(), 77, 500, 8 << 20);
+    std::fs::remove_dir_all(files.dir).unwrap();
+}
+
+/// The points of the two versions' common rules, by hand, so that both cannot be wrong alike.
+#[test]
+fn does_what_it_promises() {
+    promises(&mut MemoryIndex::new());
+    promises(&mut RedbIndex::open(MemFiles::default()).unwrap());
+}
+
+fn promises(i: &mut dyn Index) {
+    use ceg_store::{
+        index::Walk,
+        types::{At, Entry, Position, Reading},
+    };
+    let at = |offset| At { segment: 1, offset, len: 10 };
+    let entry = |statement: u8, row: u8, names: &[u8], room| Entry {
+        statement: [statement; 32],
+        row: [row; 32],
+        first_held: 5,
+        at: at(u32::from(statement)),
+        reading: Reading {
+            names: names.iter().map(|n| [*n; 32]).collect(),
+            keys: vec![[1; 16], [1; 16]],
+            room: Some(([9; 16], room)),
+        },
+    };
+    fn numbers(walk: impl FnOnce(&mut dyn FnMut(ceg_store::types::Held) -> Walk) -> ceg_store::Result<()>) -> Vec<u64> {
+        let mut v = vec![];
+        walk(&mut |h| {
+            v.push(h.number);
+            Walk::On
+        })
+        .unwrap();
+        v
+    }
+    assert_eq!(i.covers(), (Position::default(), Position::default(), 0));
+    i.add(&Commit {
+        // 1 names a row that is missing, one that comes later in the same commit, and itself
+        entries: vec![
+            entry(1, 10, &[50, 11, 10, 50], 3),
+            entry(2, 11, &[10], 1),
+            entry(3, 10, &[], 3),
+            entry(1, 12, &[50], 2),
+        ],
+        covers: Position { segment: 1, offset: 40 },
+        ..Commit::default()
+    })
+    .unwrap();
+    assert_eq!(i.covers().0, Position { segment: 1, offset: 40 });
+    assert_eq!(numbers(|f| i.feed(1, f)), [2, 3, 4]);
+    assert_eq!(numbers(|f| i.voices(&[10; 32], f)), [1, 3]);
+    assert_eq!(numbers(|f| i.namers(&[50; 32], f)), [4, 1], "newest first, and once");
+    assert_eq!(numbers(|f| i.under(&[1; 16], f)), [4, 3, 2, 1]);
+    assert_eq!(numbers(|f| i.room(&[9; 16], &[3, 1, 3], f)), [1, 2, 3], "in order of arrival, and once");
+    assert_eq!(numbers(|f| i.waiting(&[50; 32], f)), [1, 4]);
+    assert_eq!(numbers(|f| i.waiting(&[11; 32], f)), [0; 0]);
+    assert_eq!(numbers(|f| i.waiting(&[10; 32], f)), [0; 0]);
+    assert_eq!(i.statement(&[1; 32]).unwrap().unwrap().number, 1, "the first of two");
+
+    i.set_proof(1, 7, b"proof").unwrap();
+    i.set_proof(2, 7, b"proof").unwrap();
+    i.add(&Commit {
+        entries: vec![entry(5, 50, &[], 3)],
+        erased: vec![[10; 32], [99; 32]],
+        moved: vec![(3, at(77)), (5, at(78))],
+        ..Commit::default()
+    })
+    .unwrap();
+    i.set_proof(3, 7, b"proof").unwrap();
+    assert_eq!(numbers(|f| i.waiting(&[50; 32], f)), [0; 0], "it came");
+    assert_eq!(numbers(|f| i.namers(&[50; 32], f)), [4, 1], "and is named still");
+    assert_eq!([1, 2, 3].map(|n| i.proof(n).unwrap().is_some()), [false, true, false], "erased rows have none");
+    assert_eq!(i.proof(2).unwrap().unwrap(), (7, b"proof".to_vec()));
+    i.add(&Commit { entries: vec![entry(6, 10, &[99], 3)], ..Commit::default() }).unwrap();
+    let mut said = vec![];
+    i.feed(0, &mut |h| {
+        said.push((h.erased, h.at.offset));
+        Walk::On
+    })
+    .unwrap();
+    assert_eq!(said, [(true, 1), (false, 2), (true, 77), (false, 1), (false, 78), (false, 6)]);
+    assert_eq!(numbers(|f| i.room(&[9; 16], &[3], f)), [1, 3, 5, 6], "erased rows keep their places");
+    assert_eq!(numbers(|f| i.waiting(&[99; 32], f)), [6], "erasing what is not held does not hold it");
+}
