@@ -64,6 +64,20 @@ pub trait Files: Send + Sync + 'static {
     fn open(&self, name: &str, create: bool) -> Result<Option<Self::File>>;
     /// Delete a file. Deleting one that is not there is not an error. A power cut may bring it back.
     fn delete(&self, name: &str) -> Result<()>;
+    /// The names of what is directly in this folder, files and folders alike, each without the folder's name and in
+    /// no order. `""` is the store's own folder. One that is not there has nothing in it. `None`: this host cannot
+    /// list, which is what a layer says that does not write this function. **One that wraps another has to pass it on.**
+    ///
+    /// It promises one thing: a file that is there with a safe name is in the list, if nobody makes or deletes
+    /// anything in the folder meanwhile. The list may have more: names that are not safe, files that were deleted and
+    /// are back after a power cut, folders with nothing in them, and names that are none of the store's. So nothing
+    /// follows from a name before [`Files::open`] gave the file. Names that `open` would refuse are left out.
+    ///
+    /// Nothing in the store may need it to work: it is for telling of files that no record names.
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        let _ = folder;
+        Ok(None)
+    }
     /// Free bytes on the volume, if the host says.
     fn free_space(&self) -> Result<Option<u64>>;
     /// What a sync promises here.
