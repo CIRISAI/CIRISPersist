@@ -54,6 +54,7 @@ impl Faults {
             return;
         }
         let what = match (&d.statement, d.at) {
+            _ if d.file == TIDYING.0 => "no sound note of the last tidying, and a segment with two files".into(),
             (Some(id), _) => format!("statement {} does not match its checksum", hex(id)),
             (None, 0) if d.len == 0 => "the file is missing".into(),
             (None, _) => "bytes that are missing or do not match their checksum".into(),
@@ -84,7 +85,7 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
         records(view, kind, &mut faults, out)?;
     }
     own_first(view, &mut faults, out)?;
-    tidying(view, &mut faults, out)?;
+    two_files(view, &mut faults)?;
     if let Some(e) = &view.trouble {
         let e = match e {
             Error::Damaged { file, at } => Error::Damaged { file: file.clone(), at: *at },
@@ -243,21 +244,17 @@ fn own_first(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<()
     Ok(())
 }
 
-/// The note that says which segment was tidied last, and under which name. It stays when that is done.
+/// A segment with two files that the next open leaves there.
 ///
-/// A log that cannot read it does without, and that is harmless as long as each segment has one file. If a new
-/// file was begun and the log had not said that it is done, nothing removes either of the two. Which one counts
-/// goes by their headers: a new one that was finished is taken, and no index is told what moved. The one that does
-/// not count keeps its text whatever is erased from now on.
-fn tidying(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
-    // also after a power cut while it was first written, or written anew
-    if matches!(copies(&view.look, TIDYING).map_err(Error::Io)?, Some((0 | 1, _))) {
-        writeln!(out, "note: tidying has not two sound copies, as a power cut may leave it")?;
-    }
+/// The open settles the segment that its note `tidying` names, and without a sound note it looks at every segment
+/// and tells of damage where one has two files ([`Faults::add_new`] says it here). With a sound note it does not look
+/// at the others. No tidying leaves two files there, but whoever copies files into a store can, and what
+/// is in the file that does not count is reached by no erasure.
+fn two_files(view: &View, faults: &mut Faults) -> Result<(), Stop> {
     for n in 1..=view.log.segments() {
         if Segment::has_two(&view.look, n)? {
             let [a, b] = [0, 1].map(|i| Segment::names(Kind::Statements, n)[i].clone());
-            faults.add(&b, None, format!("{a} is there too, and no note says which of them counts"));
+            faults.add(&b, None, format!("{a} is there too, and an open leaves both"));
         }
     }
     Ok(())

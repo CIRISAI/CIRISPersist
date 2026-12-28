@@ -1,7 +1,7 @@
 //! A store, opened to be looked at.
 use super::{
     look::{Change, Look},
-    raw::{AsIt, Body, Item, Kind, Record, Segment, What, HEADER},
+    raw::{copies, AsIt, Body, Item, Kind, Record, Segment, What, HEADER, TIDYING},
     say::Stop,
 };
 use ceg_store::{
@@ -295,6 +295,10 @@ impl View {
                 writeln!(out, "note: the store was not closed: its index ends before the log does")?;
             }
             Found::There(_) => {}
+        }
+        // damage, or a power cut while it was written. The open does without, and writes it again
+        if matches!(copies(&self.look, TIDYING).map_err(Error::Io)?, Some((0 | 1, _))) {
+            writeln!(out, "note: tidying has not two sound copies, as a power cut may leave it")?;
         }
         let mut loose = 0;
         if let Some(facts) = facts {
