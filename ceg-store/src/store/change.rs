@@ -1,0 +1,142 @@
+//! Changing the store: always the log first, synced, then the index.
+use super::{Store, Text, Writer};
+use crate::{
+    files::Files,
+    index::Index,
+    log::Change,
+    types::{At, Id, Number, Put, Rule, Space},
+    Error, Result,
+};
+use std::collections::HashMap;
+
+impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
+    /// Where a fact is now. For the log, which asks while it is being changed.
+    pub(super) fn at(&self, space: Space, key: &[u8]) -> Result<Option<At>> {
+        self.asked(self.index().fact(space, key))
+    }
+
+    /// Keep statements in one commit: all of them or none. They are safe when this returns.
+    ///
+    /// The number of each, in the order given. A statement that is held already and can be read is not
+    /// written again and keeps its number. One that was erased is kept anew: whether it may be is the
+    /// caller's to decide.
+    pub fn put(&self, puts: &[Put]) -> Result<Vec<Number>> {
+        let mut w = self.writer()?;
+        let mut numbers: HashMap<Id, Number> = HashMap::with_capacity(puts.len());
+        let mut new = Vec::with_capacity(puts.len());
+        let mut next = w.log.next_number();
+        for p in puts {
+            if numbers.contains_key(&p.statement) {
+                continue;
+            }
+            let there = self.best(&w, &p.statement)?.filter(|v| matches!(v.text, Text::Whole(_)));
+            let number = there.map_or(next, |v| v.held.number);
+            if number == next {
+                new.push(*p);
+                next += 1;
+            }
+            numbers.insert(p.statement, number);
+        }
+        if !new.is_empty() {
+            self.keep(&mut w, &new)?;
+        }
+        Ok(puts.iter().filter_map(|p| numbers.get(&p.statement).copied()).collect())
+    }
+
+    fn keep(&self, w: &mut Writer<F>, new: &[Put]) -> Result<()> {
+        #[cfg(feature = "mistakes")]
+        if let Some(done) = self.keep_wrongly(w, new) {
+            return done;
+        }
+        let kept = w.log.put(new, &self.rule);
+        let commit = self.done(w, kept)?;
+        self.tell(w, &commit)
+    }
+
+    /// Erase a row: the text of **all** its voices. When this returns it is in no file of the store, and a
+    /// power cut in the middle does not bring it back. The row keeps its numbers and its place in every list.
+    ///
+    /// How many voices were erased; 0 if none was left to erase. Why it was erased is a fact the caller may
+    /// keep, and a piece of bytes that a statement stood for is removed by itself.
+    pub fn erase(&self, row: &Id) -> Result<usize> {
+        let mut w = self.writer()?;
+        let voices = self.voices(row)?;
+        let left = voices.iter().filter(|v| !v.erased).count();
+        if left > 0 {
+            let places: Vec<At> = voices.iter().map(|v| v.at).collect();
+            self.overwrite(&mut w, row, &places)?;
+        }
+        Ok(left)
+    }
+
+    fn overwrite(&self, w: &mut Writer<F>, row: &Id, places: &[At]) -> Result<()> {
+        #[cfg(feature = "mistakes")]
+        if let Some(done) = self.overwrite_wrongly(w, row, places) {
+            return done;
+        }
+        let erased = w.log.erase(row, places, &self.rule);
+        let commit = self.done(w, erased)?;
+        self.tell(w, &commit)
+    }
+
+    /// Change this device's own facts in one commit: all of them or none. They are safe when this returns,
+    /// and a value that was replaced or deleted is in no file. If a key is there twice, the last one counts.
+    ///
+    /// The statements are another log: a statement and a fact cannot be kept in one commit.
+    pub fn change(&self, changes: &[Change]) -> Result<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let mut w = self.writer()?;
+        let changed = w.log.change(changes, &|space, key| self.at(space, key));
+        let commit = self.done(&w, changed)?;
+        self.tell(&mut w, &commit)
+    }
+
+    /// Keep the proof of a statement, made under this version of the rules. It is in the index alone: it may
+    /// be lost, and is made once more then. An erased row takes none.
+    pub fn set_proof(&self, number: Number, rules: u64, proof: &[u8]) -> Result<()> {
+        let mut w = self.writer()?;
+        let set = self.index.write().unwrap_or_else(std::sync::PoisonError::into_inner).set_proof(number, rules, proof);
+        self.asked(set)?;
+        self.count(&mut w)
+    }
+
+    /// Write a segment of statements anew without the room of erased texts. False: there is nothing to gain.
+    ///
+    /// Everybody who wants bytes waits meanwhile. A segment with damage in it is left as it is
+    /// (`Error::Damaged`).
+    pub fn tidy(&self, segment: u32) -> Result<bool> {
+        let mut w = self.writer()?;
+        if segment >= w.log.segments() {
+            return Err(Error::Invalid("tidying a segment that is still in use"));
+        }
+        if w.flushed.0.segment <= segment {
+            self.flush_index(&mut w)?;
+        }
+        let safe = w.flushed.0;
+        let tidied = w.log.tidy(segment, safe);
+        let Some(commit) = self.done(&w, tidied)? else { return Ok(false) };
+        self.tell(&mut w, &commit)?;
+        Ok(true)
+    }
+
+    /// One step of tidying this device's own facts, from the oldest segment on. False: there is nothing more
+    /// to do. A step writes facts again also if all of them are needed, so ask [`Store::usage_facts`] first
+    /// and go on until enough is gained.
+    ///
+    /// A damaged record stops this with `Error::Damaged`, for it may have been a fact that is needed. With
+    /// `give_up_damaged` it is deleted with its segment.
+    pub fn tidy_facts(&self, give_up_damaged: bool) -> Result<bool> {
+        let mut w = self.writer()?;
+        // what is needed no more goes only as far as the index is safe without it
+        if w.flushed != w.log.covers() {
+            self.flush_index(&mut w)?;
+        }
+        let safe = w.flushed.1;
+        let tidied = w.log.tidy_facts(safe, &|space, key| self.at(space, key), give_up_damaged);
+        let Some(commit) = self.done(&w, tidied)? else { return Ok(false) };
+        self.tell(&mut w, &commit)?;
+        Ok(true)
+    }
+}
