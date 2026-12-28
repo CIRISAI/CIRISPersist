@@ -507,6 +507,23 @@ async fn a_damaged_row_does_not_keep_a_healthy_device_silent() {
         "the request against the signing key itself silences"
     );
     // damage the request's statement on disk
+    #[cfg(feature = "ceg-under-test")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = store.backend() {
+        assert_eq!(b.for_tests().damage_row(&bad.0).await.unwrap(), 1);
+        assert_eq!(
+            store.may_sign_by_itself(&dk).await.expect("no error"),
+            Silence::Free,
+            "the damaged row is missing, not an error and not a silence"
+        );
+        // Here it is not "a row that cannot be read", which on SQLite keeps the whole list from being read. It is
+        // missing, as if it had never come, until a peer offers it again. So the list is read, and a later request counts.
+        let _ = request(store, &p, &p, &d, &add_d, &cites, 4_000).await;
+        assert!(
+            silent(&store.may_sign_by_itself(&dk).await.expect("no error")),
+            "a later request silences"
+        );
+        return;
+    }
     let raw = rusqlite::Connection::open(&path).unwrap();
     let n = raw
         .execute(

@@ -625,7 +625,7 @@ on_sqlite!(
     headers_in_order,
 );
 
-/// The cases that ask nothing of the statements' reads.
+/// The cases on the new store: all but those of functions that stay "not yet".
 #[cfg(feature = "ceg")]
 mod ceg {
     use ciris_persist::store::ceg::CegBackend;
@@ -640,6 +640,8 @@ mod ceg {
         )*};
     }
     on_ceg!(
+        a_purged_row,
+        an_erased_row,
         headers_and_tombstones,
         a_refused_header_leaves_nothing,
         many_of_each,
@@ -867,6 +869,90 @@ mod ceg {
         // the record of a row that is not held goes too
         assert_eq!(d.drop_erased_row(&never, &by, "s").await.expect("drop"), 0);
         assert_eq!(facts.fact("FOLD", &never.0).await.expect("fact"), None);
+    }
+
+    /// Each read that finds nothing: its name, and whether it says "none" (true) or that records were lost (false).
+    #[cfg(feature = "ceg-under-test")]
+    async fn says_none(d: &CegBackend, held: &super::RowId) -> Vec<(&'static str, bool)> {
+        use super::*;
+        fn said<T>(answer: Result<T, Error>, none: impl Fn(&T) -> bool) -> bool {
+            match answer {
+                Ok(v) => {
+                    assert!(none(&v), "it found something");
+                    true
+                }
+                Err(Error::Backend(e)) if e.contains("records lost") => false,
+                Err(e) => panic!("another error: {e:?}"),
+            }
+        }
+        let notice = hx(1);
+        let drop = d.purge_drop_tombstoned_row(&held.0, "blob", "x", &notice, Some("s"));
+        vec![
+            (
+                "tombstoned",
+                said(d.purge_tombstoned("blob", "x").await, Option::is_none),
+            ),
+            (
+                "notices",
+                said(d.purge_tombstone_notices("blob", "x").await, Vec::is_empty),
+            ),
+            (
+                "tombstones of",
+                said(d.purge_tombstones_of(&hx(8)).await, Vec::is_empty),
+            ),
+            (
+                "execution",
+                said(d.purge_execution(&hx(8)).await, Option::is_none),
+            ),
+            (
+                "stub",
+                said(d.purge_row_stub(&hx(8)).await, Option::is_none),
+            ),
+            ("drop", said(drop.await, |n| *n == 0)),
+        ]
+    }
+
+    /// A store that has lost facts and does not know which: "there is none" is an error, and what is there is found.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn when_records_were_lost_none_is_an_error() {
+        use super::*;
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = home.path().join("store");
+        let mut d = CegBackend::open(&path).await.expect("open");
+        let row = put(&d, &statement(1, 1, &[])).await;
+        let one = |n, record| [tomb(n, 0, PurgePlane::Blob, record)];
+        d.put_erasure_execution(&header(1, 1), &one(1, "b"))
+            .await
+            .expect("put");
+        // the header of this one says more tombstones than there are
+        d.put_erasure_execution(&header(2, 2), &one(2, "c"))
+            .await
+            .expect("put");
+        let (dropped, notice) = (RowId([0x55; 32]), hx(1));
+        let drop = d.purge_drop_tombstoned_row(&dropped.0, "blob", "b", &notice, Some("s"));
+        drop.await.expect("the stub is kept");
+
+        for lost in [false, true] {
+            assert_eq!(d.for_tests().absence_is_sure(), !lost);
+            for (read, none) in says_none(&d, &row).await {
+                assert_eq!(none, !lost, "{read}");
+            }
+            assert_eq!((voices(&d, &row).await, voices(&d, &dropped).await), (1, 0));
+            // what is there is found
+            let first = d.purge_tombstoned("blob", "b").await.expect("found");
+            assert_eq!(first, Some(hx(1)));
+            assert!(header_of(&d, 1).await.is_some());
+            assert_eq!(records_of(&d, 1).await.len(), 1);
+            assert_eq!(stub(&d, &dropped).await, Some("s".into()));
+            // but a list that may lack something is not given
+            assert_eq!(d.purge_tombstone_notices("blob", "b").await.is_ok(), !lost);
+            assert_eq!(d.purge_tombstones_of(&hx(2)).await.is_ok(), !lost);
+            // the state is entered at an open, and lasts
+            std::mem::drop(d);
+            ciris_persist::store::ceg::for_tests::say_facts_were_lost(&path).expect("said");
+            d = CegBackend::open(&path).await.expect("open again");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

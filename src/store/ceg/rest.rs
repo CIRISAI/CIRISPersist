@@ -1225,7 +1225,7 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<bool>, crate::federation::Error> {
-        not_yet("held_blob_is_a_disclosure")
+        super::blobs::is_a_disclosure(self, *sha256).await
     }
 
     pub(crate) async fn get_halt_latch(
@@ -1276,23 +1276,82 @@ mod tests {
         let want: Vec<Vec<u8>> = vec![vec![], vec![3], vec![1, 3], vec![1, 3]];
         assert_eq!(answers(&sqlite).await, want);
         assert_eq!(answers(&ceg).await, want);
-        // the first answer stays, and facts were lost
+        // the first answer stays
         let first = ceg.store("test", |store| {
-            store.change(&[Change {
-                space: spaces::RECORDS_LOST,
-                key: &[0],
-                value: Some(b"a test"),
-            }])?;
             Ok::<_, super::super::Failed<crate::store::Error>>(
                 store.fact(spaces::REMOVAL_ACKS, &[3; 32])?,
             )
         });
         assert_eq!(first.await.unwrap().as_deref(), Some(&b"30"[..]));
+        // and then facts are lost
         drop(ceg);
+        super::super::lost::say(folder.path()).unwrap();
         let ceg = CegBackend::open(folder.path()).await.unwrap();
         let there = ceg.removal_acks_among(&[ROWS[0], ROWS[2]]).await.unwrap();
         assert_eq!(there.len(), 2, "these are there, whatever was lost");
         let why = ceg.removal_acks_among(&ROWS).await.unwrap_err().to_string();
         assert!(why.contains("removal_acks_among: records lost"), "{why}");
+    }
+
+    /// The reads of `fold.rs`, `keys.rs` and this file that must not say "none" lightly.
+    #[cfg(feature = "ceg-under-test")]
+    const READS: [&str; 8] = [
+        "fold_held",
+        "fold_state",
+        "fold_held_page",
+        "lookup_public_key",
+        "revocations_for_subject",
+        "get_active_halt",
+        "get_halt_latch",
+        "removal_acks_among",
+    ];
+
+    /// Whether this read, on a store that has none of it, says "none".
+    #[cfg(feature = "ceg-under-test")]
+    async fn says_none(ceg: &CegBackend, read: &str) -> Result<bool, crate::federation::Error> {
+        let row = &ROWS[0];
+        Ok(match read {
+            "fold_held" => ceg.fold_held(row).await?.is_none(),
+            "fold_state" => ceg.fold_state(row).await?.is_none(),
+            "fold_held_page" => ceg.fold_held_page(None, 9).await?.is_empty(),
+            "lookup_public_key" => ceg.lookup_public_key("a").await?.is_none(),
+            "revocations_for_subject" => {
+                let digest = "ab".repeat(32);
+                ceg.revocations_for_subject(&digest).await?.is_empty()
+            }
+            "get_active_halt" => ceg.get_active_halt("a").await?.is_none(),
+            "get_halt_latch" => ceg.get_halt_latch("a").await?.is_none(),
+            "removal_acks_among" => ceg.removal_acks_among(&[*row]).await?.is_empty(),
+            other => panic!("{other}"),
+        })
+    }
+
+    /// `Stop` is an error, `GoOn` is "none" and is counted, for the one read that is let go on; and where nothing was
+    /// lost nothing is counted.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test]
+    async fn each_read_stops_or_goes_on_where_records_were_lost() {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        for read in READS {
+            assert!(says_none(&ceg, read).await.unwrap(), "{read}");
+        }
+        assert_eq!(ceg.absence().unsure(), 0);
+        drop(ceg);
+        super::super::lost::say(folder.path()).unwrap();
+        for read in READS {
+            let ceg = CegBackend::open(folder.path()).await.unwrap();
+            let why = says_none(&ceg, read).await.unwrap_err().to_string();
+            assert!(why.contains(&format!("{read}: records lost")), "{why}");
+            assert_eq!(ceg.absence().unsure(), 0, "{read}");
+            ceg.absence().let_go_on(read);
+            for n in 1..=2 {
+                assert!(says_none(&ceg, read).await.unwrap(), "{read}");
+                assert_eq!(ceg.absence().unsure(), n, "{read}");
+            }
+            for other in READS.into_iter().filter(|other| *other != read) {
+                assert!(says_none(&ceg, other).await.is_err(), "{read}, {other}");
+            }
+        }
     }
 }

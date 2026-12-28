@@ -94,6 +94,10 @@ UNDER = {"AuditService": '#[cfg(feature = "cirisaudit")]'}
 BY_HAND = {
     "AgentRecordNotes": "agent_records.rs", "GraphService": "graph.rs", "DropEdge": "graph.rs",
     "ArmBytesPause": "", "ArmEvictPause": "",  # hooks of SQLite's own tests
+    # Services over SQLite's connection that only Python's layer uses, and with `ceg` there is no Python.
+    **dict.fromkeys(("CorrelationService", "CreationCeremonyService", "DeferralReportService", "IncidentService",
+                     "LegacyMigrationService", "MaintenanceLockService", "SecretsService", "ServiceTokenRevocationService",
+                     "TaskService", "TelemetryService", "ThoughtService", "TicketService", "WaCertService"), ""),
 }
 
 # Short names every file of Rust knows, and short names of a signature itself.

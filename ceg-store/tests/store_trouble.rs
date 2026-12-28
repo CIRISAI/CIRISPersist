@@ -6,7 +6,7 @@ use ceg_store::{
     log::Change,
     sim::{Fault, Rng, SimFiles},
     store::{Store, Text},
-    types::{Held, Put},
+    types::{Held, Id, Put},
     Error,
 };
 use std::sync::Arc;
@@ -764,6 +764,56 @@ mod no_delete_while_open {
             s.put_piece(&id(2), 3, &mut &b"new"[..]).unwrap();
             assert_eq!(s.read_piece(&id(2), 0, 9).unwrap().unwrap(), b"new");
             s.close().unwrap();
+        }
+    }
+}
+
+/// A piece that is damaged is held: putting it again says so, reads nothing and mends nothing. Removing it first does.
+#[test]
+fn a_damaged_piece_is_mended_by_removing_it_first() {
+    let name = |h: &Id| format!("bytes/{:02x}/{}", h[0], h.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    for what in ["its file", "its file is gone", "its record"] {
+        for index in [true, false] {
+            let (files, hash) = (SimFiles::new(), id(7));
+            let (s, _) = open(&files).unwrap();
+            assert!(s.put_piece(&hash, 5, &mut &b"piece"[..]).unwrap());
+            // the last commit of a log would look like one that was never confirmed
+            s.change(&[Change { space: 1, key: b"last", value: Some(b"v") }]).unwrap();
+            s.close().unwrap();
+            match what {
+                "its file" => assert!(files.damage(&name(&hash), 2, 1)),
+                "its file is gone" => files.delete(&name(&hash)).unwrap(),
+                _ => {
+                    // the checksum in the record's value, 4 bytes behind the two lengths
+                    let log = files.disk().0["own-00000001"].to_vec();
+                    let value = [5u64.to_le_bytes(), (64u64 << 10).to_le_bytes()].concat();
+                    let at = log.windows(16).position(|w| w == value).unwrap() as u64;
+                    assert!(files.damage("own-00000001", at + 17, 1));
+                }
+            }
+            if !index {
+                files.delete("index").unwrap();
+            }
+            let (s, opening) = open(&files).unwrap();
+            assert!(!opening.facts_lost, "{what}: its key is known");
+            let damaged = || matches!(s.read_piece(&hash, 0, 9), Err(Error::Damaged { .. }));
+            assert!(s.has_piece(&hash).unwrap() && damaged(), "{what}");
+            // nothing is asked of whoever has the bytes
+            struct Nobody;
+            impl std::io::Read for Nobody {
+                fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                    panic!("it was read");
+                }
+            }
+            assert!(!s.put_piece(&hash, 5, &mut Nobody).unwrap() && damaged(), "{what}");
+            assert!(matches!(s.begin_piece(&hash, 5), Err(Error::Invalid(_))));
+
+            assert!(s.remove_piece(&hash).unwrap() && !s.has_piece(&hash).unwrap());
+            assert!(s.put_piece(&hash, 5, &mut &b"piece"[..]).unwrap());
+            assert_eq!(s.read_piece(&hash, 0, 9).unwrap().unwrap(), b"piece");
+            drop(s);
+            let (s, _) = open(&files).unwrap();
+            assert_eq!(s.read_piece(&hash, 0, 9).unwrap().unwrap(), b"piece", "{what}");
         }
     }
 }

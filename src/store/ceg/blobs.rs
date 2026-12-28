@@ -35,17 +35,19 @@ fn notices_of(store: &CegStore, sha: &Sha) -> Done<Vec<String>> {
     })
 }
 
-/// The row of this blob is lost, its piece is there, and a takedown names it. **SQLite cannot be in this state.** Then
-/// `has_blob` says yes, though no read gives the blob: every caller that deletes asks `has_blob` first, and a "no"
-/// would leave the bytes in their file for good (`BLOBS.md`, section 4a).
-fn is_lost_and_taken_down(store: &CegStore, sha: &Sha) -> Done<bool> {
-    Ok(!is_held(store, sha)? && store.has_piece(sha)? && !notices_of(store, sha)?.is_empty())
+/// The row of this blob is missing, a takedown names it, and there are bytes of it or there may be. **SQLite cannot be in
+/// this state.** Then `has_blob` says yes, though no read gives the blob: every caller that deletes asks `has_blob` first,
+/// and a "no" would leave the bytes in their file for good (`BLOBS.md`, section 4a).
+fn is_lost_and_taken_down(store: &CegStore, absence: &Absence, sha: &Sha) -> Done<bool> {
+    // where facts were lost, the store may not know of the file either; the delete does find it
+    let may_be = store.has_piece(sha)? || !absence.sure();
+    Ok(!is_held(store, sha)? && may_be && !notices_of(store, sha)?.is_empty())
 }
 
 /// Refuse bytes that a standing takedown names. Under the writer's lock, which whoever writes a takedown holds too.
 fn refuse_tombstoned(
     store: &CegStore,
-    absence: Absence,
+    absence: &Absence,
     sha: &Sha,
     floor: &TombstoneFloor,
 ) -> Done<()> {
@@ -56,7 +58,7 @@ fn refuse_tombstoned(
 /// Whether a standing takedown names these bytes. Where facts were lost, "none" is not believed.
 fn refused_at_write(
     store: &CegStore,
-    absence: Absence,
+    absence: &Absence,
     sha: &Sha,
     floor: &TombstoneFloor,
 ) -> Done<Result<(), TombstonedAtWrite>> {
@@ -156,12 +158,11 @@ fn link(
         if there.insert(*seq) {
             let (chunk, at) = (sha_at(chunk, 0)?, key(&[manifest, &number(*seq)]));
             let back = key(&[&chunk, &at]);
-            batch.put_first(spaces::DAG_CHUNK, at, facts::link_value(&chunk, stream));
-            batch.put_first(spaces::DAG_OF_CHUNK, back, vec![]);
+            batch.put(spaces::DAG_CHUNK, at, facts::link_value(&chunk, stream));
+            batch.put(spaces::DAG_OF_CHUNK, back, vec![]);
         }
     }
     if there.len() > before {
-        // the word that they count
         let at = key(&[&hash(stream), manifest]);
         batch.put(spaces::DAG_OF_STREAM, at, vec![]);
     }
@@ -172,7 +173,7 @@ fn link(
 /// if none is taken nothing is written, the stream's row neither.
 fn append_chunks(
     s: &Statements,
-    absence: Absence,
+    absence: &Absence,
     batch: blob_admit::PlannedChunkBatch,
 ) -> Done<Vec<(usize, ItemAppended)>> {
     let store = s.store;
@@ -418,11 +419,13 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
         let sha = *sha256;
+        let absence = self.absence();
         self.statements("delete_blob", move |s| {
             let alone = s.lock();
+            let lost = is_lost_and_taken_down(s.store, &absence, &sha)?;
+            let deleted = work::delete(s.store, &alone, &sha)?;
             // so that a takedown counts what it deleted
-            let lost = is_lost_and_taken_down(s.store, &sha)?;
-            Ok(work::delete(s.store, &alone, &sha)? || lost)
+            Ok(deleted.held || (lost && deleted.bytes))
         })
         .await
     }
@@ -855,7 +858,7 @@ impl CegBackend {
         let sha = *sha256;
         let absence = self.absence();
         self.store("has_blob", move |store| {
-            if is_held(store, &sha)? || is_lost_and_taken_down(store, &sha)? {
+            if is_held(store, &sha)? || is_lost_and_taken_down(store, &absence, &sha)? {
                 return Ok(true);
             }
             // a "no" keeps whoever deletes from calling the delete
@@ -899,7 +902,7 @@ impl CegBackend {
         }
         let absence = self.absence();
         self.statements("store_planned_chunk_batch", move |s| {
-            append_chunks(&s, absence, batch)
+            append_chunks(&s, &absence, batch)
         })
         .await
     }
@@ -980,7 +983,7 @@ impl CegBackend {
             let store = s.store;
             let mut write = Write::new(&s);
             let r = planned.row;
-            refuse_tombstoned(store, absence, &r.sha256, &planned.tombstones)?;
+            refuse_tombstoned(store, &absence, &r.sha256, &planned.tombstones)?;
             write.blob(NewBlob {
                 sha: r.sha256,
                 kind: &r.storage_kind,
@@ -1025,7 +1028,7 @@ impl CegBackend {
             let store = s.store;
             let mut write = Write::new(&s);
             for row in &planned.rows {
-                refuse_tombstoned(store, absence, &row.sha256, &planned.tombstones)?;
+                refuse_tombstoned(store, &absence, &row.sha256, &planned.tombstones)?;
             }
             let manifest = planned.manifest_sha();
             for row in planned.rows {
@@ -1189,7 +1192,15 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<i64>, crate::federation::BlobError> {
-        not_yet("blob_first_seen_ms")
+        let sha = *sha256;
+        self.store("blob_first_seen_ms", move |store| {
+            // SQLite reads the system's clock for this, and here it is the host's, as for every other time
+            let row = work::row_of(store, &sha)?;
+            Ok(row
+                .and_then(|r| chrono::DateTime::parse_from_rfc3339(&r.first_seen).ok())
+                .map(|at| at.timestamp_millis()))
+        })
+        .await
     }
 
     // BlobFloorStore
@@ -1198,6 +1209,35 @@ impl CegBackend {
         &self,
         stream_id: &str,
     ) -> Result<Option<String>, crate::federation::BlobError> {
-        not_yet("stream_producer")
+        let id = hash(stream_id);
+        self.store("stream_producer", move |store| {
+            Ok(head_of(store, &id)?.map(|head| head.producer))
+        })
+        .await
     }
+}
+
+/// `held_blob_is_a_disclosure`, which the script put among the rest.
+pub(super) async fn is_a_disclosure(
+    ceg: &CegBackend,
+    sha: Sha,
+) -> Result<Option<bool>, crate::federation::Error> {
+    ceg.statements("held_blob_is_a_disclosure", move |s| {
+        let Some(row) = work::row_of(s.store, &sha)? else {
+            return Ok(None);
+        };
+        let Some(len) = row.piece.filter(|_| row.kind == "inline") else {
+            return Ok(Some(false));
+        };
+        // most blobs are none, and show it in two bytes: a list of two or three that begins with 16 bytes
+        let Some(begins) = work::read(&s, &sha, 0, len.min(2))? else {
+            return Ok(None);
+        };
+        if ![[0x82, 0x50], [0x83, 0x50]].iter().any(|b| begins == b) {
+            return Ok(Some(false));
+        }
+        let bytes = work::read(&s, &sha, 0, len)?;
+        Ok(bytes.map(|b| crate::federation::erasable::is_a_disclosure(&b)))
+    })
+    .await
 }
