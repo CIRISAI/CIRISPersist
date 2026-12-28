@@ -431,7 +431,10 @@ round, short (about 5,000 disks for each of 23 kinds of work, on step1 at 027278
   is no flush at the end of an open. What the index writes for each row: 55 KB at `flush_every` 256, 59 at
   128, 69 at 64, 86 at 32, 111 at 16. **Decided by the lead (2026-12-28): `flush_every` is 64 by default.**
   A program killed on a machine that stays up then opens in about 22 ms at most, for a quarter more written
-  to the index; after a power cut or a restart it is about 105 ms at most, and that is said openly. A host
+  to the index; after a power cut or a restart it is about 105 ms at most, and that is said openly. **The
+  owner accepted that (2026-12-28): about 105 ms for an open after a power cut or a restart is acceptable.**
+  So box 5 reads: under 50 ms after a close, and after a kill on a machine that stays up; about 105 ms at
+  the most after a power cut or a restart, accepted. A host
   that calls `Store::flush` when it has nothing to do leaves few such rows (step 2: Persist's layer). Not
   begun, and only if 105 ms is too slow for somebody: the rows that are not in the index kept in memory over
   redb until the next flush (about 20 to 40 ms cold by part E's estimate; new code in the most delicate
@@ -577,6 +580,19 @@ round, short (about 5,000 disks for each of 23 kinds of work, on step1 at 027278
   the list, files gone at the END of the log with the index gone, which an interrupted copy gives. What
   it cannot close: the end of the last segment cut off with the index gone. A larger gap was not taken:
   it makes the case rarer and does not end it. The format changes with it, and no store exists yet.
+- **How it compares with today's Persist: not measured yet** (asked by the owner, 2026-12-28). All numbers
+  in this plan are the new store's. A session of its own measures Persist 63.6.2 with SQLite on one machine
+  beside the new store: an open of 1,000,000 rows after a close, after a kill and after a power cut, the
+  memory, the size on the disk, puts and reads a second, and what each adds to a binary built for size. Its
+  program is to be in `ceg-store/measure-today/` on a branch of its own.
+- **The contract of `Files` has a sentence more, from part A (A2, not merged yet):** a file that `open`
+  gives has a safe name, whoever made it. `SystemFiles` did not keep that in two places (a second thread
+  could be given a file before its name was safe; on Windows a file that was found was never synced).
+  Part A's repairs held one lock during every sync and, on Windows, synced every file a process first
+  opens and remembered its path, so a node that serves many pieces would sync each once and keep every
+  path. Sent back (A3): only who finds the very name that is being made waits; on Windows only a found
+  file that is opened to be written is synced, on the assumption already made there that a sync of the
+  file makes its name safe.
 - **Keeping the news of what an open found: not now.** Part B tried it: a fact in a space of the log's own
   for each piece of news, 1,088 bytes, about 150 bytes and one sync at an open that found something. It
   needs a call that says "seen", a reserved space, and changes in the store and the tool, and a power cut
