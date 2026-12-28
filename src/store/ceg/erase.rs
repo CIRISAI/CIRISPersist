@@ -150,6 +150,47 @@ fn newest_place(store: &CegStore) -> Answer<Option<DateTime<Utc>>> {
     }
 }
 
+/// The headers behind this place, in order of the place and then of the notice's id, at most `limit`. The place is cut
+/// to microseconds as SQLite cuts it, and the id is any text, compared with the ids as hex.
+fn headers_since(
+    store: &CegStore,
+    since: Option<&(DateTime<Utc>, String)>,
+    limit: usize,
+) -> Answer<Vec<PurgeExecution>> {
+    let since = since.map(|(at, id)| {
+        let at = u64::try_from(at.timestamp_micros()).unwrap_or_default();
+        (at.to_be_bytes(), id.as_str())
+    });
+    let mut from = since.map_or(Vec::new(), |(at, _)| at.to_vec());
+    let mut found = Vec::new();
+    while found.len() < limit {
+        let page = store.facts(PURGE_ORDER, &from, PAGE)?;
+        for key in &page {
+            let Some((at, notice)) = key.split_first_chunk::<8>() else {
+                return refused("a key of the order of purge headers has another length");
+            };
+            if since.is_some_and(|(s, id)| *at == s && hex::encode(notice).as_str() <= id) {
+                continue;
+            }
+            if found.len() == limit {
+                break;
+            }
+            match read(store, PURGE_NOTICES, notice)? {
+                Some(header) => found.push(header),
+                None => return refused("a purge header that its order names is not there"),
+            }
+        }
+        match page.last() {
+            Some(last) if page.len() == PAGE => {
+                from.clone_from(last);
+                from.push(0);
+            }
+            _ => break,
+        }
+    }
+    Ok(found)
+}
+
 /// What one [`CegStore::change`] is to do. It owns its keys and values.
 #[derive(Default)]
 struct Changes(Vec<(Space, Vec<u8>, Option<Vec<u8>>)>);
@@ -548,7 +589,13 @@ impl CegBackend {
         limit: u32,
     ) -> Result<Vec<crate::federation::steward_purge::PurgeExecution>, crate::federation::Error>
     {
-        not_yet("list_purge_executions_since")
+        let absence = self.absence();
+        self.store("list_purge_executions_since", move |store| {
+            // a peer that is given a page with a gap goes on behind it, and never hears of the one that is missing
+            absence.is_sure::<Error>("list_purge_executions_since")?;
+            headers_since(store, since.as_ref(), limit as usize)
+        })
+        .await
     }
 
     pub(crate) async fn purge_delete_tombstoned_attestation(

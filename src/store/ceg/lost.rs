@@ -36,6 +36,7 @@ const READS: &[(&str, InState)] = &[
     ("get_active_halt", Stop),
     ("get_halt_latch", Stop),
     ("has_blob", Stop),
+    ("list_purge_executions_since", Stop),
     ("lookup_public_key", Stop),
     ("purge_drop_tombstoned_row", Stop),
     ("purge_execution", Stop),

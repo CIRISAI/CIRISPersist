@@ -40,7 +40,7 @@ fact, a removal), while the bytes of a piece may be written before. `drop_held_r
   lowercase hex, which is the same order.
 - "As which one it was kept" is needed because SQLite gives two tombstones with one ordinal in the order of arrival (ran).
 - The store has no "last key of a space". So the newest place is a fact of its own, changed in the same commit.
-- `PURGE_ORDER` is read only by `list_purge_executions_since`, which stays "not yet". It is written from the first day,
+- `PURGE_ORDER` is read only by `list_purge_executions_since`, which was written later, when the side-by-side test asked for it. It is written from the first day,
   since it could not be filled in later without reading every header.
 
 ## 2. Tombstones and headers: facts only
@@ -170,7 +170,6 @@ In the store:
 |---|---|
 | `drop_held_row` | no caller (section 5) |
 | `purge_delete_tombstoned_statements` | no caller. One `erase` when somebody needs it |
-| `list_purge_executions_since` | `Engine::list_purge_bundles_since` is its caller, and no test asks that. A host may. The facts for it are there |
 | `purge_delete_tombstoned_trace` | a steward's purge calls it for the plane `trace`. This backend keeps no traces yet |
 | `purge_delete_tombstoned_attestation`, `purge_scan_attestations`, `list_withdrawals_since` | they read attestations, and this backend writes none yet. The first has no caller |
 | `purge_trace_ids_for_llm_model`, `purge_trace_ids_signed_by`, `purge_trace_row_counts`, `delete_traces_for_agent_id_hash` | they read traces |
@@ -309,7 +308,7 @@ are nearly all of it.** The lists and the words are small enough to be kept twic
 ## 9. The tests
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
-on SQLite. On the new store seven of the nine pass too. Six more are there for the new store alone, three of them described at the
+on SQLite. On the new store eight of the nine pass too. Six more are there for the new store alone, three of them described at the
 end; the others are:
 
 - the two drops, without what they do to a fold record;
@@ -345,7 +344,7 @@ text erased before the facts are changed, with a second call that does nothing o
 fail without the gate and with a record that stays.
 
 With the fold records of "keys and fold" the cases `a_purged_row` and `an_erased_row` pass on the new store too, so all of the eight but
-`the_two_nobody_calls` and `headers_in_order`, whose functions stay "not yet". Two mistakes were planted once more: a purge that takes the fold
+`the_two_nobody_calls`, whose functions stay "not yet" (`headers_in_order` came later, below). Two mistakes were planted once more: a purge that takes the fold
 record along, and an erasure that leaves it. Each was found by its case.
 
 The two later tests, `receipts_that_outlive_their_row_go_at_the_next_open` and `a_read_that_may_go_on_says_none`, were seen to fail with an open
@@ -364,3 +363,8 @@ call from another task finishes the drop, for both drops, and other writes go on
 
 Both were seen to fail: with "damaged" read as "none", with a damaged stub that stops the drop, with a damaged `last` that stops a header, and
 with a second call that does nothing once there is a stub.
+
+**`list_purge_executions_since`** was written when the side-by-side test asked for it. It walks `PURGE_ORDER` from the place that is given and
+reads each header. `headers_in_order` holds SQLite's answers for both: the place is cut to microseconds, the id is compared as text also where
+it is no id, and every size of a page gives the same walk over 603 headers. While records are lost it stops: a peer that was given a page
+with a gap would go on behind it. Five mistakes were planted, each found.

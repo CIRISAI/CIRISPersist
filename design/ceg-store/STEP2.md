@@ -136,6 +136,7 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 | `dag_manifests_of_chunk`, `stream_positions_of_chunk` | before the bytes of a chunk are deleted. Asked for every answer | the delete stands still | bytes that a second file needs are deleted |
 | `purge_tombstoned` | **for every row offered at the door** and every write of a body | every row offered at the door is refused and every write of a body fails, for as long as the state lasts, and in step 2 nothing ends it | something that was taken down can come back when a peer offers it again. For a takedown the held notice is still there; for a steward's purge the list of its records was only in the facts |
 | `purge_tombstone_notices` | for bytes to be served or kept. Asked for every answer | those bytes are not served | bytes that were taken down are served |
+| `list_purge_executions_since` | when a peer is served this node's tombstones | no tombstone is served | a page has a gap, the peer goes on behind it and never hears of that takedown |
 | `purge_execution` | by the sweep of takedowns, at each takedown, and for a person's own withdrawals | no new takedown, and own withdrawals wait | a person's "keep my copy" is not found, and their file can be cut |
 | `purge_tombstones_of` | seldom, by a finalize | that finalize waits | the finalize closes the purge with everything still held |
 | `purge_drop_tombstoned_row` | seldom | that drop waits | the same, with the text still in a file |
