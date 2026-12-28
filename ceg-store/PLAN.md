@@ -613,19 +613,36 @@ round, short (about 5,000 disks for each of 23 kinds of work, on step1 at 027278
   the list, files gone at the END of the log with the index gone, which an interrupted copy gives. What
   it cannot close: the end of the last segment cut off with the index gone. A larger gap was not taken:
   it makes the case rarer and does not end it. The format changes with it, and no store exists yet.
-- **How it compares with today's Persist: not measured yet** (asked by the owner, 2026-12-28). All numbers
-  in this plan are the new store's. A session of its own measures Persist 63.6.2 with SQLite on one machine
-  beside the new store: an open of 1,000,000 rows after a close, after a kill and after a power cut, the
-  memory, the size on the disk, puts and reads a second, and what each adds to a binary built for size. Its
-  program is to be in `ceg-store/measure-today/` on a branch of its own.
-  - **Its first findings (2026-12-28; one run each, the machine not quiet; the table is still to come):**
-    today's Persist opens through its public API without a Kernel or a network, and reads rows the program
-    signs itself as proven. Its default is WAL with `synchronous=NORMAL`, read in the code and answered by
-    the running store: **a put there is not on the disk when it returns**, where the new store syncs each
-    one. Filling it is slow: with 1,000 rows to a transaction, 650,000 rows of 4,500 bytes took 23 minutes
-    and a row cost about 5 ms by the end. The new store took 58 s for 1,000,000 rows in batches of 1,000.
-    On a Linux desktop Persist uses the system's SQLite library, so its size in a binary is given both
-    with SQLite inside and without.
+- **How it compares with today's Persist: measured** (asked by the owner, 2026-12-28; by a session of
+  its own, with its programs and scripts in `ceg-store/measure-today/`, branch `ceg-store/measure-today`).
+  Persist 63.6.2 with the system's SQLite 3.45.1 and the new store at 366a4d3d, on one virtual machine
+  with 4 processors, ext4 on a virtual disk, 1,000,000 rows of 4,500 bytes made up there. Opens are the
+  middle of five, speeds the middle of three. The lead has not run these programs.
+
+  | | today's Persist | the new store |
+  |---|---|---|
+  | open after a close, cache dropped | 38.9 ms | 9.6 ms |
+  | open after a kill, cache kept | 32.8 ms | 13.4 ms |
+  | open after a kill, cache dropped | 52.4 ms | 71.9 ms |
+  | most memory at the open | 21 to 27 MB | 4.7 MB closed, 13.3 MB killed |
+  | most memory after 20,000 reads | 320 to 343 MB, about 40 of it allocated | 14.2 MB |
+  | on the disk | 6,568 MB | 5,766 MB |
+  | puts a second, 1 thread / 4 | 219 / 178, not on the disk when they return | 1,350 / 965, on the disk |
+  | puts a second on the disk (`synchronous = FULL`) | 155 / 178 | as above |
+  | reads a second by row id, 1 thread / 4 | 20,576 / 62,130 | 94,719 / 134,660 |
+  | added to a binary built for size | 13,968,256 bytes; the SQLite backend alone 2,210,552 | 892,048 bytes |
+
+  - **The two are not the same thing.** Persist's engine also verifies and answers what rows mean; the new
+    store keeps bytes. The SQLite backend alone is the nearer relative, and step 2 puts Persist's meaning
+    on top of the new store, which will cost some of this.
+  - **Today a put is not on the disk when it returns** (WAL with `synchronous = NORMAL`: 4,000 puts made
+    383 syncs). A power cut can take the last rows there; that is read, not tested.
+  - **Today's open does not grow with the rows** (20,000 rows: 40.4 ms). The one line where today is
+    faster is the open after a kill with a cold cache, where the new store reads the end of its log.
+  - One put in a hundred takes 150 to 190 ms today; taken for the WAL's checkpoint, not looked into.
+  - Filling today's store with 1,000 rows to a transaction: 650,000 rows in 23 minutes, then stopped. The
+    new store: 58 s for 1,000,000.
+  - Not measured: a power cut, a phone, Postgres. The size with SQLite built in: 15,034,408 bytes.
 - **The contract of `Files` has a sentence more, from part A (A3, merged 2026-12-28):** a file that `open`
   gives has a safe name, whoever made it. `SystemFiles` did not keep that in two places: a second thread
   could be given a file before its name was safe, and on Windows a file that was found was never synced.
@@ -753,6 +770,14 @@ statements in order of their id, the newest entry, and proofs by rules with `set
 build an order by bytes the caller gives, and the lead agrees: those bytes would be text of a statement
 in the index's file, redb leaves freed bytes in its file, and an erasure could not take them out for
 certain. So the distinct texts of a family stay with the caller, as `ROWS.md` section 3 has it.
+- **What of the caller's bytes lies in plain in the index's file,** and can stay in redb's freed pages
+  after a removal (part C, read in the code): the key of an own fact (up to 4,096 bytes; its value was
+  never there), and the bytes of a proof. So a caller puts nothing into a fact's key that has to be gone
+  after a delete, and a proof does not quote its statement. Persist's layer keeps to both by its plan
+  (hashes and ids as keys; a proof is the text of the rules). The store's words must say it.
+- **Merged** (2026-12-28). Checked by the lead after the merge: 255 passed, 0 failed, 15 ignored; the
+  planted mistakes found; clippy, the macOS target, fmt and docs clean; **898,160 bytes** for box 6. The
+  new reads are compared with the model inside tests that were there; the store has no doors on them yet.
 - Cost, by part C, 1,000,000 entries with two such keys a statement: 94 bytes a statement more in pages
   (+16%), +26% written at a flush, the open after a kill 5.5 ms in place of 2.1. Format 3.
 - 127,719 power cuts with all counts 0; 9 planted mistakes, each seen to fail. Not run on macOS, Windows.
@@ -772,11 +797,18 @@ can take it again and again before the writer has woken.
   to sleep looks the same. The thread test now prints three stages for the longest change of each kind,
   and how long a thread that only sleeps was held up, so the next run on the fork tells the machine from
   the hole. A test for the repair is in `src/turns.rs`, ignored, and fails today.
-- **D5:** a strict queue in place of the `Mutex` (a counter, a `Mutex` and a `Condvar`). In part D's trial
-  it let at most 9 reads pass, and cost 35 to 45% of the writes with 8 busy threads beside. It is built on
-  a branch of its own and measured; a lighter way (a flag that readers look at before they take the
-  `Mutex`) is tried first. The lead decides on the merge when the numbers and the Mac's next run are in.
-  The log's locks use `Turns` too.
+- **D5, decided: the lock stays as it is, and the hole is a known limit.** Part D built two repairs on
+  `ceg-store/d-turns` (not merged, kept): a middle way (a reader that sees a writer coming sleeps until
+  one writer has come in) and a strict queue. Both close the hole; the test for it passes with both.
+  Puts a second with `store_measure`, 4 processors, three runs each, old / middle / queue: without
+  readers and with 1 reader the same within the noise, idle and with 8 busy threads beside; with 8 busy
+  threads and 4 readers about 465 / 280 / 205. So the middle way costs about 40% of the puts there and
+  the queue about 55%, and the longest put gets 7 ms shorter at best (31 ms to 24 ms). Reads are the
+  same with all three.
+- It opens again only if a real machine shows the hole: a long wait for the log with many reads while a
+  thread that only sleeps was hardly held up. Reads meanwhile alone do not prove it (the middle way still
+  showed 17 and 25 during one put on a busy machine). The fork's workflow prints the count inside the
+  lock on each system, in a step that may fail.
 - A tidying lets hundreds of reads by on every system. That is within what the gate allows: one tidying
   after the other over all segments, each taking the log at its beginning and its end.
 
