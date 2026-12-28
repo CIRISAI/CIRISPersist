@@ -5,11 +5,8 @@
 //! What an unfinished erasure left half overwritten, and what follows the last whole commit, is no damage: the log
 //! is judged as the next open will have it, and what that would do is told.
 //!
-//! An index that ends before the log is brought up to date first, in memory, as the next open would do it. Then
-//! both must say the same: every number with its statement, row, place and when it was first held; the voices of each
-//! row; which statement is found under which id, asked one by one and read as a list; the newest; every own fact. Of
-//! names, keys and rooms there is only what an erasure kept to compare, for the tool does not have the rule, and of
-//! the rows in order of their id not even that. The log knows nothing of proofs: two ways to read them must agree.
+//! An index that ends before the log is brought up to date first, in memory, as the next open would do it. How far
+//! it can be compared without the Kernel's rule is said by [`ceg_store::check`], which does it.
 use super::{
     list::all,
     look::Change,
@@ -18,17 +15,13 @@ use super::{
     view::{guarded, Found, NoRule, View},
 };
 use ceg_store::{
-    index::{Index, MemoryIndex, Walk},
+    check::{Anew, Answer, How},
+    index::{Index, MemoryIndex},
     log::{Damage, LOOSE, PIECES},
-    types::{self, At, Held, Id, Number},
+    types::{Id, Number},
     Error,
 };
-use std::{
-    collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap, HashSet},
-    fs,
-    hash::Hash,
-    io::Write,
-};
+use std::{collections::HashSet, fs, io::Write};
 
 /// So many differences of the index are told one by one.
 const TOLD: usize = 20;
@@ -110,26 +103,26 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
         faults.add_error(e, "log")?;
     }
     // the log as it reads itself, into an index in memory
-    let mut model = MemoryIndex::new();
-    let mut kept: Vec<types::Entry> = vec![];
-    let walked = view.log.walk(Default::default(), &NoRule, &mut |commit| {
-        kept.extend(commit.entries.iter().filter(|e| e.reading != Default::default()).cloned());
-        model.add(&commit)
-    });
-    let damage = match walked {
-        Ok(damage) => damage,
-        Err(e) => {
-            faults.add_error(e, "log")?;
-            vec![]
+    let mut anew = Anew::of(&view.log, None);
+    match anew.broke_off.take() {
+        Some(Error::Damaged { file, at }) => {
+            faults.add_error(Error::Damaged { file, at }, "log")?;
+            anew.broke_off = Some(Error::Invalid("damaged"));
         }
-    };
-    damage.iter().for_each(|d| faults.add_new(d));
+        Some(Error::Invalid(what)) => {
+            faults.add("log", None, what);
+            anew.broke_off = Some(Error::Invalid(what));
+        }
+        Some(e) => return Err(e.into()),
+        None => {}
+    }
+    anew.damage.iter().for_each(|d| faults.add_new(d));
 
-    pieces(view, &model, &mut faults, out)?;
-    index(view, &model, &kept, &damage, &mut faults, out)?;
+    pieces(view, &anew.index, &mut faults, out)?;
+    index(view, &anew, &mut faults, out)?;
 
     writeln!(out, "not checked: signatures, and whether an id is the hash of its bytes")?;
-    view.notes(Some(&model), out)?;
+    view.notes(Some(&anew.index), out)?;
     if view.changes.iter().any(|(_, c)| matches!(c, Change::Cut { .. })) && view.index().is_none() {
         writeln!(out, "note: without an index damage to the last commit looks like one that was never confirmed")?;
     }
@@ -144,7 +137,7 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
         0 if matches!(view.index, Found::OtherFormat(_)) => {
             writeln!(out, "what was checked is sound. The index was not checked")?;
         }
-        0 => writeln!(out, "all is sound")?,
+        0 => writeln!(out, "what was checked is sound")?,
         n => writeln!(out, "NOT SOUND: {n} faults")?,
     }
     Ok(i32::from(!faults.0.is_empty()))
@@ -390,15 +383,8 @@ fn strays(look: &super::look::Look, known: &HashSet<Vec<u8>>) -> std::io::Result
     Ok(n)
 }
 
-/// Compare the index with the model.
-fn index(
-    view: &View,
-    model: &MemoryIndex,
-    kept: &[types::Entry],
-    damage: &[Damage],
-    faults: &mut Faults,
-    out: &mut dyn Write,
-) -> Result<(), Stop> {
+/// Compare the index with one made again from the log. The library does it, here without the rule.
+fn index(view: &View, anew: &Anew, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
     let index = match &view.index {
         // it is a cache, and one that is not there costs seconds
         Found::Missing => return Ok(writeln!(out, "index: there is none, so nothing was compared")?),
@@ -413,7 +399,7 @@ fn index(
             return Ok(writeln!(out, "index: it does not open, so nothing was compared")?);
         }
         // it is not the index's fault, and the log tells of what is lost
-        Found::OfAnotherLog if !damage.is_empty() || !view.lost.is_empty() => {
+        Found::OfAnotherLog if !anew.damage.is_empty() || !view.lost.is_empty() => {
             return Ok(writeln!(out, "index: it covers more than is left of the log, so nothing was compared")?);
         }
         Found::OfAnotherLog => {
@@ -422,415 +408,44 @@ fn index(
         }
         Found::There(index) => index,
     };
+    if anew.broke_off.is_some() {
+        return Ok(writeln!(out, "index: the log could not be read to its end, so nothing was compared")?);
+    }
     let (a, b, version) = view.covers;
+    let mut answer = Answer::default();
     // it is written to in memory only
     let mut index = index.borrow_mut();
     let done = guarded(|| {
         view.log.walk((a, b), &NoRule, &mut |commit| index.add(&commit))?;
-        differences(&**index, model, kept, damage)
+        anew.compare(&**index, &mut answer);
+        Ok(())
     });
-    match done {
-        Ok(all) => {
-            let entries = count(model)?;
-            writeln!(
-                out,
-                "index: made under version {version} of the rule, compared with {entries} statements of the log"
-            )?;
-            writeln!(
-                out,
-                "  compared: numbers, places, rows, statements, the newest, own facts, and what erasures kept"
-            )?;
-            writeln!(out, "  not compared: names, keys, rooms and rows in order of their id, for this tool does not have the Kernel's rule")?;
-            writeln!(out, "  proofs: compared with each other only, for the log knows nothing of them")?;
-            all.iter().take(TOLD).for_each(|d| faults.add("index", None, d));
-            if all.len() > TOLD {
-                faults.add("index", None, format!("and {} more differences", all.len() - TOLD));
-            }
+    writeln!(out, "index: made under version {version} of the rule, compared with the log. This tool has no rule")?;
+    let names = |is: fn(&How) -> bool| answer.parts.iter().filter(move |p| is(&p.1)).map(|p| p.0).collect::<Vec<_>>();
+    writeln!(out, "  in full: {}", names(|h| matches!(h, How::Full)).join("; "))?;
+    for (name, how) in &answer.parts {
+        match how {
+            How::Full => {}
+            How::Partly(so_far) => writeln!(out, "  {name}: {so_far}")?,
+            How::No(why) => writeln!(out, "  {name}: not compared, for {why}")?,
         }
-        Err(e) => {
-            writeln!(out, "index: it could not be read to its end")?;
-            match e {
-                Error::Damaged { file, at } => {
-                    faults.add(&file, Some((at, 0)), "a block that does not match its checksum")
-                }
-                e => faults.add("index", None, e.to_string()),
+    }
+    if answer.left_out > 0 {
+        let n = answer.left_out;
+        writeln!(out, "  {n} statements are damaged in the log: of what they say the index was not checked")?;
+    }
+    answer.differences.iter().take(TOLD).for_each(|d| faults.add("index", None, d));
+    if answer.differences.len() > TOLD {
+        faults.add("index", None, format!("and {} more differences", answer.differences.len() - TOLD));
+    }
+    if let Some(e) = done.err().or(answer.broke_off) {
+        writeln!(out, "  and what is not named here was not compared, for the index could not be read to its end")?;
+        match e {
+            Error::Damaged { file, at } => {
+                faults.add(&file, Some((at, 0)), "a block that does not match its checksum, or an entry that is none");
             }
+            e => faults.add("index", None, e.to_string()),
         }
     }
     Ok(())
-}
-
-fn count(index: &dyn Index) -> Result<usize, Error> {
-    let mut n = 0;
-    index.feed(0, &mut |_| {
-        n += 1;
-        Walk::On
-    })?;
-    Ok(n)
-}
-
-/// The numbers of a walk.
-fn numbers(walk: impl FnOnce(&mut dyn FnMut(Held) -> Walk) -> Result<(), Error>) -> Result<BTreeSet<Number>, Error> {
-    let mut all = BTreeSet::new();
-    walk(&mut |held| {
-        all.insert(held.number);
-        Walk::On
-    })?;
-    Ok(all)
-}
-
-/// Whether a number is in a list of the index. Each list is read once.
-fn has_number<K: Eq + Hash>(
-    read: &mut HashMap<K, BTreeSet<Number>>,
-    list: K,
-    number: Number,
-    walk: impl FnOnce(&mut dyn FnMut(Held) -> Walk) -> Result<(), Error>,
-) -> Result<bool, Error> {
-    Ok(match read.entry(list) {
-        Entry::Occupied(numbers) => numbers.get().contains(&number),
-        Entry::Vacant(e) => e.insert(numbers(walk)?).contains(&number),
-    })
-}
-
-/// The statements that are not erased, as the index lists them.
-fn live(index: &dyn Index) -> Result<Vec<Id>, Error> {
-    let mut all = vec![];
-    index.statements_from(&[0; 32], &mut |id| {
-        all.push(*id);
-        Walk::On
-    })?;
-    Ok(all)
-}
-
-fn feed(index: &dyn Index) -> Result<BTreeMap<Number, Held>, Error> {
-    let mut all = BTreeMap::new();
-    index.feed(0, &mut |held| {
-        all.insert(held.number, held);
-        Walk::On
-    })?;
-    Ok(all)
-}
-
-/// Whether something is damaged where this record is: then an index made again does not have it.
-fn is_damaged(damage: &[Damage], kind: Kind, at: At) -> bool {
-    let names = Segment::names(kind, at.segment);
-    let from = u64::from(at.offset);
-    damage.iter().filter(|d| names.contains(&d.file)).any(|d| {
-        // no length: all of the segment is missing
-        d.len == 0 || d.at < from + u64::from(at.len) && from < d.at + d.len
-    })
-}
-
-fn differences(
-    index: &dyn Index,
-    model: &MemoryIndex,
-    kept: &[types::Entry],
-    damage: &[Damage],
-) -> Result<Vec<String>, Error> {
-    let mut all = vec![];
-    if (index.covers().0, index.covers().1) != (model.covers().0, model.covers().1) {
-        all.push("it does not end where the log does".to_owned());
-    }
-    let (has, should) = (feed(index)?, feed(model)?);
-    // what is damaged in the log is told already, and the index may still know of it
-    let known =
-        |n: &Number| has.get(n).is_some_and(|h| is_damaged(damage, Kind::Statements, h.at)) && !should.contains_key(n);
-    for (n, h) in &has {
-        match should.get(n) {
-            Some(s) if s == h => {}
-            Some(s) => {
-                let parts = [
-                    (h.at != s.at, "place"),
-                    (h.statement != s.statement, "statement"),
-                    (h.row != s.row, "row"),
-                    (h.first_held != s.first_held, "word on when it was first held"),
-                    (h.erased != s.erased, "word on whether it is erased"),
-                ];
-                let parts: Vec<_> = parts.iter().filter(|p| p.0).map(|p| p.1).collect();
-                all.push(format!("number {n} has another {} than in the log", parts.join(", ")));
-            }
-            None if known(n) => {}
-            None => all.push(format!("number {n} is not in the log: it was lost there, or the index is wrong")),
-        }
-    }
-    for n in should.keys().filter(|n| !has.contains_key(n)) {
-        all.push(format!("number {n} is missing"));
-    }
-
-    let mut rows = BTreeSet::new();
-    index.rows_from(&[0; 32], &mut |row| {
-        rows.insert(*row);
-        Walk::On
-    })?;
-    rows.extend(should.values().map(|h| h.row));
-    for row in &rows {
-        let mut voices = numbers(|f| index.voices(row, f))?;
-        voices.retain(|n| !known(n));
-        if voices != numbers(|f| model.voices(row, f))? {
-            all.push(format!("row {} has other voices than in the log", hex(row)));
-        }
-        // read for its checksums, too: who names it cannot be compared
-        numbers(|f| index.namers(row, f))?;
-        let waits = !numbers(|f| index.waiting(row, f))?.is_empty();
-        if waits && !voices.is_empty() {
-            all.push(format!("row {} is held, and somebody still waits for it", hex(row)));
-        }
-    }
-    let ids: BTreeSet<Id> = has.values().chain(should.values()).map(|h| h.statement).collect();
-    for id in &ids {
-        let (h, s) = (index.statement(id)?.map(|h| h.number), model.statement(id)?.map(|h| h.number));
-        if h != s && !h.is_some_and(|n| known(&n)) {
-            all.push(format!("statement {} is found under another number than in the log", hex(id)));
-        }
-    }
-    // the same table read from end to end: here is also what no number leads to
-    let (live, should_live) = (live(index)?, live(model)?);
-    if !live.is_sorted_by(|a, b| a < b) {
-        all.push("the statements are not in order of their ids, or one is there twice".into());
-    }
-    let (live, should_live): (BTreeSet<_>, BTreeSet<_>) =
-        (live.into_iter().collect(), should_live.into_iter().collect());
-    let lost: HashSet<Id> = has.values().filter(|h| known(&h.number)).map(|h| h.statement).collect();
-    for id in live.symmetric_difference(&should_live).filter(|id| !lost.contains(*id)) {
-        let what = if live.contains(id) { "is" } else { "is not" };
-        all.push(format!("statement {} {what} among those not erased, unlike in the log", hex(id)));
-    }
-    let newest = index.newest()?;
-    if newest != model.newest()? && !newest.is_some_and(|h| known(&h.number)) {
-        let number = newest.map_or("none".into(), |h| format!("number {}", h.number));
-        all.push(format!("it says that the newest is {number}, and that is another one"));
-    }
-
-    let mut proofs: BTreeMap<u64, BTreeSet<Number>> = BTreeMap::new();
-    for (n, held) in &has {
-        let Some((rules, _)) = index.proof(*n)? else { continue };
-        proofs.entry(rules).or_default().insert(*n);
-        if held.erased {
-            all.push(format!("number {n} is erased and has a proof"));
-        }
-    }
-    for (rules, one_by_one) in &proofs {
-        let listed = numbers(|f| index.proofs_under(*rules, 0, f))?;
-        for n in listed.symmetric_difference(one_by_one) {
-            let what = if listed.contains(n) { "is" } else { "is not" };
-            all.push(format!("number {n} {what} in the list of proofs under rules {rules}, unlike its own proof says"));
-        }
-    }
-    for space in 0..=u16::MAX {
-        let mut has = BTreeMap::new();
-        index.facts(space, &[], &mut |key, at| {
-            has.insert(key.to_vec(), at);
-            Walk::On
-        })?;
-        let should: BTreeMap<Vec<u8>, At> = super::list::all(model, space)?.into_iter().collect();
-        // it may still know of a fact whose record is damaged, and that is told already
-        has.retain(|key, at| should.contains_key(key) || !is_damaged(damage, Kind::Own, *at));
-        if has != should {
-            let wrong = has.iter().filter(|(k, at)| should.get(*k) != Some(at)).count();
-            let missing = should.keys().filter(|k| !has.contains_key(*k)).count();
-            all.push(format!("own facts in space {space}: {wrong} are not as in the log, and {missing} are missing"));
-        }
-    }
-
-    // an erased statement's record keeps what the rule read from it
-    let (mut named, mut under, mut rooms) = (HashMap::new(), HashMap::new(), HashMap::new());
-    for e in kept {
-        let mut lacks = false;
-        for name in &e.reading.names {
-            lacks |= !has_number(&mut named, *name, e.number, |f| index.namers(name, f))?;
-        }
-        for key in &e.reading.keys {
-            lacks |= !has_number(&mut under, *key, e.number, |f| index.under(key, f))?;
-        }
-        if let Some((room, family)) = e.reading.room {
-            lacks |= !has_number(&mut rooms, (room, family), e.number, |f| index.room(&room, &[family], f))?;
-        }
-        if lacks {
-            all.push(format!("number {} is not under every name, key and room its record kept", e.number));
-        }
-    }
-    Ok(all)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ceg_store::{
-        index::{Commit, Fact},
-        types::{Key, Position, Reading, Space},
-        Result,
-    };
-
-    /// What an index can say that is not so.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Lie {
-        None,
-        LacksAStatement,
-        HasAnotherStatement,
-        ListsAnErased,
-        WrongOrder,
-        ListedTwice,
-        AnotherNewest,
-        NoNewest,
-        LacksAProof,
-        ProofUnderOtherRules,
-        ProofOfAnErased,
-        LacksAVoice,
-        LacksAName,
-        LacksAKey,
-        LacksARoom,
-        StillWaits,
-        LacksAFact,
-    }
-
-    /// The model, but for one lie.
-    struct Lying(MemoryIndex, Lie);
-
-    type Each<'a> = &'a mut dyn FnMut(Held) -> Walk;
-
-    impl Lying {
-        fn without(&self, lie: Lie, n: Number, f: Each, walk: impl FnOnce(Each) -> Result<()>) -> Result<()> {
-            walk(&mut |h| if self.1 == lie && h.number == n { Walk::On } else { f(h) })
-        }
-    }
-
-    impl Index for Lying {
-        fn covers(&self) -> (Position, Position, u64) {
-            self.0.covers()
-        }
-        fn add(&mut self, c: &Commit) -> Result<()> {
-            self.0.add(c)
-        }
-        fn flush(&self) -> Result<()> {
-            self.0.flush()
-        }
-        fn reset(&mut self, rule: u64) -> Result<()> {
-            self.0.reset(rule)
-        }
-        fn feed(&self, after: Number, f: Each) -> Result<()> {
-            self.0.feed(after, f)
-        }
-        fn voices(&self, row: &Id, f: Each) -> Result<()> {
-            self.without(Lie::LacksAVoice, 2, f, |f| self.0.voices(row, f))
-        }
-        fn rows_from(&self, from: &Id, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()> {
-            self.0.rows_from(from, f)
-        }
-        fn statement(&self, id: &Id) -> Result<Option<Held>> {
-            self.0.statement(id)
-        }
-        fn statements_from(&self, from: &Id, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()> {
-            let mut all = vec![];
-            self.0.statements_from(from, &mut |id| {
-                all.push(*id);
-                Walk::On
-            })?;
-            match self.1 {
-                Lie::LacksAStatement => _ = all.pop(),
-                Lie::HasAnotherStatement => all.push([99; 32]),
-                Lie::ListsAnErased => all.insert(0, [1; 32]),
-                Lie::WrongOrder => all.reverse(),
-                Lie::ListedTwice => all.push(all[all.len() - 1]),
-                _ => {}
-            }
-            all.iter().for_each(|id| _ = f(id));
-            Ok(())
-        }
-        fn newest(&self) -> Result<Option<Held>> {
-            match self.1 {
-                Lie::NoNewest => Ok(None),
-                Lie::AnotherNewest => self.0.statement(&[3; 32]),
-                _ => self.0.newest(),
-            }
-        }
-        fn namers(&self, named: &Id, f: Each) -> Result<()> {
-            self.without(Lie::LacksAName, 1, f, |f| self.0.namers(named, f))
-        }
-        fn under(&self, key: &Key, f: Each) -> Result<()> {
-            self.without(Lie::LacksAKey, 1, f, |f| self.0.under(key, f))
-        }
-        fn rows_under(&self, k: &[Key], after: Option<&Id>, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()> {
-            self.0.rows_under(k, after, f)
-        }
-        fn room(&self, room: &Key, families: &[u16], f: Each) -> Result<()> {
-            self.without(Lie::LacksARoom, 1, f, |f| self.0.room(room, families, f))
-        }
-        fn waiting(&self, missing: &Id, f: Each) -> Result<()> {
-            if let (Lie::StillWaits, Some(h)) = (self.1, self.0.newest()?) {
-                f(h);
-            }
-            self.0.waiting(missing, f)
-        }
-        fn proof(&self, n: Number) -> Result<Option<(u64, Vec<u8>)>> {
-            match (self.1, n) {
-                (Lie::ProofUnderOtherRules, 3) => Ok(Some((8, vec![]))),
-                (Lie::ProofOfAnErased, 1) => Ok(Some((7, vec![]))),
-                _ => self.0.proof(n),
-            }
-        }
-        fn set_proofs(&mut self, proofs: &[(Number, u64, &[u8])]) -> Result<()> {
-            self.0.set_proofs(proofs)
-        }
-        fn proofs_under(&self, rules: u64, after: Number, f: Each) -> Result<()> {
-            self.without(Lie::LacksAProof, 3, f, |f| self.0.proofs_under(rules, after, f))
-        }
-        fn fact(&self, space: Space, key: &[u8]) -> Result<Option<At>> {
-            self.0.fact(space, key)
-        }
-        fn facts(&self, space: Space, from: &[u8], f: &mut dyn FnMut(&[u8], At) -> Walk) -> Result<()> {
-            match self.1 {
-                Lie::LacksAFact => Ok(()),
-                _ => self.0.facts(space, from, f),
-            }
-        }
-    }
-
-    #[test]
-    fn each_lie_of_an_index_is_told() {
-        let at = |n: u8| At { segment: 1, offset: 1024 * u32::from(n), len: 200 };
-        // statement n of row 10 + n, but 2 and 3 are of one row; 1 is erased and kept what it named
-        let entry = |n: u8, reading| types::Entry {
-            number: n.into(),
-            statement: [n; 32],
-            row: [if n == 3 { 12 } else { 10 + n }; 32],
-            first_held: 1,
-            at: at(n),
-            reading,
-        };
-        let reading =
-            Reading { names: vec![[14; 32]], keys: vec![[5; 16]], room: Some(([6; 16], 1)), ..Default::default() };
-        let kept = [entry(1, reading.clone())];
-        let mut entries = vec![entry(1, reading)];
-        entries.extend((2..=4).map(|n| entry(n, Reading::default())));
-        let facts = vec![Fact::Put(1, b"a".to_vec(), at(9))];
-        let commit = Commit { entries, erased: vec![[11; 32]], facts, ..Default::default() };
-        let mut model = MemoryIndex::new();
-        model.add(&commit).unwrap();
-        model.set_proofs(&[(2, 7, b"a"), (3, 7, b"b")]).unwrap();
-        for (lie, told) in [
-            (Lie::None, ""),
-            (Lie::LacksAStatement, "is not among those not erased"),
-            (Lie::HasAnotherStatement, "statement 6363"),
-            (Lie::ListsAnErased, "statement 0101"),
-            (Lie::WrongOrder, "not in order of their ids"),
-            (Lie::ListedTwice, "or one is there twice"),
-            (Lie::AnotherNewest, "it says that the newest is number 3"),
-            (Lie::NoNewest, "it says that the newest is none"),
-            (Lie::LacksAProof, "number 3 is not in the list of proofs under rules 7"),
-            (Lie::ProofUnderOtherRules, "number 3 is in the list of proofs under rules 7"),
-            (Lie::ProofOfAnErased, "number 1 is erased and has a proof"),
-            (Lie::LacksAVoice, "has other voices than in the log"),
-            (Lie::LacksAName, "number 1 is not under every name"),
-            (Lie::LacksAKey, "number 1 is not under every name"),
-            (Lie::LacksARoom, "number 1 is not under every name"),
-            (Lie::StillWaits, "somebody still waits for it"),
-            (Lie::LacksAFact, "own facts in space 1: 0 are not as in the log, and 1 are missing"),
-        ] {
-            let all = differences(&Lying(model.clone(), lie), &model, &kept, &[]).unwrap();
-            match lie {
-                Lie::None => assert_eq!(all, Vec::<String>::new()),
-                _ => assert!(all.iter().any(|d| d.contains(told)), "{lie:?}: {all:?}"),
-            }
-        }
-    }
 }
