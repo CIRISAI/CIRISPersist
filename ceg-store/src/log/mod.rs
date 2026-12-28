@@ -136,11 +136,13 @@
 //! `newest-log` and `newest-own`: the number of the newest segment of each, twice, at 0 and at 512, as in `own-first`:
 //!
 //! ```text
-//! "cegnewst" · the first segment u32 · the newest u32 · crc u32 of the 16 bytes before
+//! "cegnewst" · kind u32 (0 statements, 1 own facts) · segment u32 · crc u32 of the 16 bytes before
 //! ```
 //!
-//! The first one is 1, but for a log that was begun anew behind the files of one that was lost: those are removed, and
-//! again if they come back. For the facts `own-first` says it.
+//! `own-first` says where the facts begin, once their first segments are given up: "cegfirst" · the lowest number that
+//! may still be there u32 · the first segment u32 · crc u32, twice too. `log-first` is the same for the statements, and
+//! is there only if their log was begun anew behind the files of one that was lost. What is before the first segment
+//! is removed, and again at each open if it comes back.
 //!
 //! Written once the header of that segment is safe and before anything is written behind it. So it is never ahead of
 //! what was there, and behind by one segment at most, which has no commit yet: an open looks at the next 8 numbers too.
@@ -317,11 +319,11 @@ impl<F: Files> Log<F> {
     /// [`Log::walk`] from `covers` brings the index up to date.
     pub fn open(files: Arc<F>, settings: Settings, covers: (Position, Position)) -> Result<(Self, Opening)> {
         let salt = settings.salt.unwrap_or_else(draw_salt);
-        let newest = chain::read_newest(&*files, Kind::Statements)?.0.map_or(0, |n| n.0);
+        let newest = chain::read_newest(&*files, Kind::Statements)?.0.unwrap_or(0);
         let mut last = tidy::read_last(&*files, covers.0.segment.max(newest))?;
         // All that says whether something is lost is asked before anything is written.
         let mut noted = false;
-        for note in [chain::FIRST, tidy::NOTE] {
+        for note in [chain::first_note(Kind::Own), chain::first_note(Kind::Statements), tidy::NOTE] {
             noted |= files.open(note, false)?.map_or(Ok(0), |f| f.size())? > 0;
         }
         let mut a = Place::find(&*files, Kind::Statements, covers.0.segment, last.copy, false)?;

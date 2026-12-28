@@ -474,7 +474,7 @@ fn begun_anew_with_the_same_salt() {
     let mut s = open(&files, word, Model::default()).unwrap().0;
     assert!(s.1.rows.is_empty() && s.1.facts.is_empty());
     let left: Vec<_> = files.image().into_keys().collect();
-    assert_eq!(left, ["log-00000002", "newest-log", "newest-own", "own-00000002", "own-first"]);
+    assert_eq!(left, ["log-00000002", "log-first", "newest-log", "newest-own", "own-00000002", "own-first"]);
     (11..14).for_each(|i| put(&mut s, i, i));
     drop(s);
     let (s, _) = open(&files, word, Model::default()).unwrap();

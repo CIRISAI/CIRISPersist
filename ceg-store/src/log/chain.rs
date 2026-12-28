@@ -55,12 +55,8 @@ pub(super) struct Place {
 impl Place {
     /// The place where a chain is, of which the index has seen `hint`. `new`: nothing else says that there was one.
     pub fn find<F: Files>(files: &F, kind: Kind, hint: u32, copy: Option<(u32, u32)>, new: bool) -> Result<Place> {
-        let (noted, both) = read_newest(files, kind)?;
-        let newest = noted.map(|n| n.0);
-        let (first, mend) = match kind {
-            Kind::Own => read_first(files, hint, newest, new && !is_said(files, newest))?,
-            Kind::Statements => (noted.map_or(1, |n| n.1), false),
-        };
+        let (newest, both) = read_newest(files, kind)?;
+        let (first, mend) = read_first(files, kind, hint, newest, new && !is_said(files, newest))?;
         let there = |n: u32| Ok::<_, Error>(find(files, kind, n, copy)?.is_some());
         let mut last = if hint >= first && there(hint)? { hint } else { first - 1 };
         last = last.max(newest.unwrap_or(0));
@@ -291,8 +287,8 @@ impl<F: Files> Chain<F> {
         let Place { kind, first, last, .. } = *place;
         let mut lost = vec![];
         if place.mend {
-            write_two(&*files, FIRST, FIRST_MAGIC, first - 1, first)?;
-            lost.push(Damage::of(FIRST.into(), 0, 0));
+            write_two(&*files, first_note(kind), FIRST_MAGIC, first - 1, first)?;
+            lost.push(Damage::of(first_note(kind).into(), 0, 0));
         }
         if place.newest.is_none() && place.has_some() && place.salt.is_some() {
             // it is written again below
@@ -311,13 +307,10 @@ impl<F: Files> Chain<F> {
                 // before that, if a cut comes now or brings something back.
                 (c.first, c.last) = (n, last);
                 c.set_first(n);
-                match kind {
-                    Kind::Statements => c.note(n)?,
-                    Kind::Own => write_two(&*c.files, FIRST, FIRST_MAGIC, first, n)?,
-                }
+                write_two(&*c.files, first_note(kind), FIRST_MAGIC, first, n)?;
             }
             c.begin(n, 0)?;
-            c.clear(first..n)?;
+            clear(&*c.files, kind, first..n)?;
             let opened = Opened {
                 covers_ok: covers_nothing,
                 lost,
@@ -327,9 +320,6 @@ impl<F: Files> Chain<F> {
                 last: vec![],
             };
             return Ok((c, opened));
-        }
-        if kind == Kind::Statements {
-            c.clear(1..first)?;
         }
         let covers_ok = covers_nothing || c.is_place(covers)?;
         let s = match c.segment(last) {
@@ -571,18 +561,8 @@ impl<F: Files> Chain<F> {
         Ok(())
     }
 
-    /// Remove what is there of a log that was lost.
-    fn clear(&self, segments: std::ops::Range<u32>) -> Result<()> {
-        for n in segments {
-            for generation in 0..if self.kind == Kind::Statements { 2 } else { 1 } {
-                remove(&*self.files, &name(self.kind, n, generation))?;
-            }
-        }
-        Ok(())
-    }
-
     fn note(&self, newest_one: u32) -> Result<()> {
-        write_two(&*self.files, newest(self.kind), NEWEST_MAGIC, self.first, newest_one)
+        write_two(&*self.files, newest(self.kind), NEWEST_MAGIC, self.kind as u32, newest_one)
     }
 
     /// Write one commit and sync it. Where its records are.
@@ -747,7 +727,7 @@ impl<F: Files> Chain<F> {
     /// Delete every segment before `first`. Nothing in them is needed any more, and the index has all of
     /// what took their place.
     pub fn drop_before(&mut self, first: u32) -> Result<()> {
-        write_two(&*self.files, FIRST, FIRST_MAGIC, self.first, first)?;
+        write_two(&*self.files, first_note(self.kind), FIRST_MAGIC, self.first, first)?;
         self.set_first(first);
         for n in self.first..first {
             remove(&*self.files, &name(self.kind, n, 0))?;
@@ -757,8 +737,24 @@ impl<F: Files> Chain<F> {
     }
 }
 
-/// Which segment of the own facts is the first one. Once it is there, there was more than one.
-pub(super) const FIRST: &str = "own-first";
+/// Which segment of a log is the first one. Once it is there, there was more than one. The statements have it only if
+/// their log was begun anew behind one that was lost.
+pub(super) fn first_note(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Statements => "log-first",
+        Kind::Own => "own-first",
+    }
+}
+
+/// Remove these segments, whichever of their files are there.
+fn clear<F: Files>(files: &F, kind: Kind, segments: std::ops::Range<u32>) -> Result<()> {
+    for n in segments {
+        for generation in 0..if kind == Kind::Statements { 2 } else { 1 } {
+            remove(files, &name(kind, n, generation))?;
+        }
+    }
+    Ok(())
+}
 
 /// The number of the newest segment, noted outside the segments: how far the log goes, whatever is lost of it. A
 /// file of its own for each log, so that one hurt costs one of them, and none of what the other notes say.
@@ -777,10 +773,11 @@ pub(super) fn is_said<F: Files>(files: &F, newest: Option<u32>) -> bool {
     newest.unwrap_or(0) > u32::from(files.durability() == Durability::BestEffort)
 }
 
-/// What is noted there, and the first segment, if there is a sound copy of it; and whether both copies say so.
-pub(super) fn read_newest<F: Files>(files: &F, kind: Kind) -> Result<Two> {
+/// What is noted there, if there is a sound copy of it, and whether both copies say it.
+pub(super) fn read_newest<F: Files>(files: &F, kind: Kind) -> Result<(Option<u32>, bool)> {
     let f = files.open(newest(kind), false)?;
-    read_two(f.as_ref(), NEWEST_MAGIC, &|first, n| first > 0 && first <= n)
+    let (found, both) = read_two(f.as_ref(), NEWEST_MAGIC, &|a, n| a == kind as u32 && n > 0)?;
+    Ok((found.map(|(n, _)| n), both))
 }
 
 /// Two numbers with a checksum, twice, in two sectors.
@@ -817,28 +814,29 @@ fn read_two<F: File>(f: Option<&F>, magic: [u8; 8], sound: &dyn Fn(u32, u32) -> 
     let [a, b] = slots;
     Ok((a.max(b), a == b))
 }
-pub(super) type Two = (Option<(u32, u32)>, bool);
+type Two = (Option<(u32, u32)>, bool);
 
-/// The first segment of the own facts; those before it are deleted (again: a deletion may not have
+/// The first segment of a log; those before it are deleted (again: a deletion may not have
 /// outlived a power cut). `true`: that was not known, and what is there tells.
-fn read_first<F: Files>(files: &F, hint: u32, newest: Option<u32>, new: bool) -> Result<(u32, bool)> {
-    let f = files.open(FIRST, false)?;
+fn read_first<F: Files>(files: &F, kind: Kind, hint: u32, newest: Option<u32>, new: bool) -> Result<(u32, bool)> {
+    let note = first_note(kind);
+    let f = files.open(note, false)?;
     let (found, _) = read_two(f.as_ref(), FIRST_MAGIC, &|lowest, first| lowest > 0 && lowest < first)?;
     if let Some((first, lowest)) = found {
-        let mut safe = false;
+        // A process that ended may have written this and not synced it, or its sync failed. A sync alone does not bring
+        // to the disk what a failed one has left. So it is written again, before anything goes on its word.
         for n in lowest..first {
-            let name = name(Kind::Own, n, 0);
-            if files.open(&name, false)?.is_none() {
-                continue;
+            let there = |generation| Ok::<_, Error>(files.open(&name(kind, n, generation), false)?.is_some());
+            if there(0)? || kind == Kind::Statements && there(1)? {
+                write_two(files, note, FIRST_MAGIC, lowest, first)?;
+                clear(files, kind, lowest..first)?;
+                break;
             }
-            // A process that ended may have written this and not synced it, or its sync failed. A sync alone does not
-            // bring to the disk what a failed one has left. So it is written again, before anything goes on its word.
-            if !std::mem::replace(&mut safe, true) {
-                write_two(files, FIRST, FIRST_MAGIC, lowest, first)?;
-            }
-            remove(files, &name)?;
         }
         return Ok((first, false));
+    }
+    if kind == Kind::Statements {
+        return Ok((1, false));
     }
     // Nothing is deleted before both copies are safe. So if the first segment of all is there, no copy was ever
     // needed; and a log that is new has none.

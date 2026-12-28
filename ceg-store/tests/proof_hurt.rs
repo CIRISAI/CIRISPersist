@@ -457,7 +457,7 @@ fn after_the_loss(whole: &Disk, truth: &Truth, statements: bool, from: u32, many
     }
     let new = Put { statement: id(3 << 55), row: id(3 << 55), first_held: 1, bytes: &statement(&[], &[], 0, 0, b"n") };
     match s.put(&[new]) {
-        Ok(n) if n[0] <= last => wrong.push("a number is given twice".to_owned()),
+        Ok(n) if n[0].number <= last => wrong.push("a number is given twice".to_owned()),
         Ok(_) => {}
         Err(e) => wrong.push(format!("a put: {e}")),
     }
