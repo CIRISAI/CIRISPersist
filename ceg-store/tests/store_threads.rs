@@ -813,6 +813,60 @@ fn readers_do_not_keep_a_writer_out() {
     assert!(longest.len() == 9 && longest.values().all(|t| *t < TOO_LONG), "{longest:?}");
 }
 
+/// When each reader began and when its first reads came back, beside changes that do not wait for it. **Nothing is asked of
+/// the order**: it is printed, to tell a reader that the system let run late from one that the store kept waiting. Twice on
+/// Windows 60 such changes were done before any of four readers had finished a round. That count was 0, and a reader
+/// that the store keeps waiting is counted when the changes end: so none of the four had even begun. Then "ran at" here is
+/// later than the changes.
+#[test]
+fn when_readers_get_in_beside_changes() {
+    for run in 1..=5 {
+        let s = open_watched(&Watched::new(&SimFiles::new())).unwrap();
+        let mut work = Work::new(9);
+        let quiet = &mut |_: &Truth, _: Doubt, _: Changes| {};
+        (0..100).for_each(|_| work.put(&s, 10, quiet).unwrap());
+        let done = AtomicBool::new(false);
+        let begun = Instant::now();
+        let (changes, readers) = std::thread::scope(|scope| {
+            let readers: Vec<_> = (0..4)
+                .map(|t| {
+                    let (s, done) = (&s, &done);
+                    scope.spawn(move || {
+                        // it runs; it has asked the index; the bytes of a row; a long list
+                        let mut at = [begun.elapsed(); 4];
+                        s.held(&id(1000)).unwrap();
+                        at[1] = begun.elapsed();
+                        s.row(&id(t)).unwrap();
+                        at[2] = begun.elapsed();
+                        s.feed(0, usize::MAX).unwrap();
+                        at[3] = begun.elapsed();
+                        let (mut reads, mut longest) = (3, Duration::ZERO);
+                        while !done.load(Ordering::Acquire) {
+                            let t = Instant::now();
+                            s.feed(0, usize::MAX).unwrap();
+                            longest = longest.max(t.elapsed());
+                            reads += 1;
+                        }
+                        (at, reads, longest)
+                    })
+                })
+                .collect();
+            let first = begun.elapsed();
+            (0..60).for_each(|step| work.step(&s, step, quiet).unwrap());
+            let changes = (first, begun.elapsed());
+            done.store(true, Ordering::Release);
+            (changes, readers.into_iter().map(|r| r.join().unwrap()).collect::<Vec<_>>())
+        });
+        println!("run {run}: 60 changes from {:.1?} to {:.1?}", changes.0, changes.1);
+        for ([ran, index, bytes, list], reads, longest) in readers {
+            println!(
+                "    a reader ran at {ran:.1?}, had the index at {index:.1?}, a row's bytes at {bytes:.1?}, a list at \
+                 {list:.1?}; {reads} reads in all, the longest later one {longest:.1?}"
+            );
+        }
+    }
+}
+
 /// The other way: one who changes the store again and again without a pause does not keep readers out for [`TOO_LONG`].
 /// Four who ask the index, or four who need the log as a read in doubt does. How many reads get through in a second is
 /// printed, and how long one waited; neither is promised by design. **It stays green with std's `RwLock` alone too**, where
