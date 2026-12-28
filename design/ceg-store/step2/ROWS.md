@@ -410,44 +410,9 @@ Nor can a stub, once the text is gone.
 - `purge_delete_tombstoned_statements`: one `erase`.
 - `drop_held_row` **is not mended by either order.** Its door asks the fold record whether the row is held. If that
   goes first, a cut leaves a statement that the sweep never finds again. If the text goes first, the sweep skips the
-  row, since it has no first-held time (`fold.rs:1829`), and the record stays "held" for ever. An open cannot simply
-  delete the records of rows that are not held: `purge_drop_tombstoned_row` leaves such records, and a short bundle's
-  record is written before its voices. **Decided: a note**, below.
-
-**The note of `drop_held_row`.** One fact in a space of its own: key = the row's id, no value. The whole call is under
-the lock of `held.rs`, so no put and no other deletion comes between its steps.
-
-0. Ask the door's question as today: the fold record says "held", and no attestation row stands under the id. If not,
-   answer 0 and write nothing.
-1. `change`: put the note.
-2. `erase(R)`. Then tell the generation, once for each voice.
-3. `change`: delete the fold state, the fold reads, the merged receipts of R's statements, and the note.
-
-The answer is the number of voices that step 2 erased. The ids of R's statements for step 3 come from the index, which
-keeps an erased row's voices.
-
-What a cut leaves, and what an open does with it:
-
-| the cut falls | what is there | the open |
-|---|---|---|
-| before step 1 is safe | the row, its records, no note | nothing. The sweep asks again, as after a cut in SQLite |
-| after step 1, before the erasure is safe | the row, its records, the note | asks the question of step 0 again. Yes: steps 2 and 3. No: it deletes the note alone |
-| after step 2, before step 3 is safe | the row erased, its records, the note | the row has no voice left that is not erased: step 3 |
-
-- After step 3 nothing is left to do. A cut inside step 2 is the store's: an open of the store finishes the erasure
-  or shows none of it, so it is the second case or the third.
-- Every step can be done twice, so a cut while an open finishes a note is one of the same cases.
-- An open finishes the notes **before it answers anything**, and after the store has finished its own erasures.
-- Why the second case asks again: after a power cut the answer is always yes, since nothing has run in between. But
-  a note can also stay after an error that did not stop the store, for instance a full disk at step 2. The process goes on,
-  and the fold may conclude the row before the next open. A concluded row must not be erased for an old note.
-- For the same reason **a put of a row that has a note does step 3 first** if the row is erased, and deletes the note
-  if it is not. Otherwise the next open would take the new statement for the old one and erase it.
-- A fold record written for a row with a note needs nothing: the question of step 0 reads it.
-
-Tests for "erase": a cut after each step, and inside the finishing; the case of the error, then a conclusion, then an open;
-the case of the error, then a put, then an open; and that no text is in any file after the open. Taking out the second
-question of step 0 must make one of them fail, and so must taking out the look at the note in the put.
+  row, since it has no first-held time (`fold.rs:1829`), and the record stays "held" for ever. **Decided: it stays "not
+  yet".** Only `lapse_short_counted_rows` calls it, and nothing calls that. A note that an open finishes was
+  planned here and is in this file's history (78c5275); part "erase" found a case in which it loses a fold record.
 
 **A stub beside a row that is still held** is new: SQLite never shows it. It lasts from the first commit to the
 second, or after a cut until the call comes again. It changes no answer: each of the six readers of a stub asks for
@@ -563,3 +528,25 @@ and nothing else.
 
 Two lines of `STEP2.md` that this map corrects: `put_edition2_genesis` writes no projection and no occurrences today, the
 lists are there and always empty (section 6); and the cell "no way" for the receipts and for the generation.
+
+## 11. What the code does beyond this map (`rule.rs`, `rows.rs`, `held.rs`)
+
+- **One writer's lock for the whole backend**, `Statements::lock` in `held.rs`. Every write that looks first takes it;
+  reads never do. Its words in the code say what must not be done while it is held. This part never asks for another
+  lock while it has it.
+- `edition2_rows_naming` with another role than `target` reads the namers' texts each time. The memory for a generation
+  that section 3 speaks of is not built; it waits for a figure that asks for it.
+- A store that never held a statement answers "cannot say" at its first change, as SQLite does (tested). After an open
+  with statements in it the backend can say what changed since the open.
+- `put_edition2_genesis` says "not yet" by the name `erase_voice` if voices are to be dropped, and by
+  `put_edition2_genesis_projections` if one of the three lists that nothing fills is filled.
+
+**If the log of facts is lost, is the absence of a fact dangerous?**
+
+| fact | when absent | dangerous |
+|---|---|---|
+| merged receipts | the statement is served with the receipts it came with, at its first place in the feed. An older truth. Peers bring the receipts again | no |
+| edges carried over an upgrade | the edge is judged by the gate: it attaches only an anchored head. The node trusts less than it did, never more. But no peer brings the fact again | no, but it is worth a line in the log |
+| under which rows a blob was received | "held before the record began": the blob is then read over **every** held row that names it (`V316`), so it can be offered to somebody whom the row it came under does not reach | **yes** |
+
+So `blob_received_under` is to ask the helper of part S for "records lost" when it finds nothing.

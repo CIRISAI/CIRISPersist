@@ -3,8 +3,10 @@
 //! **Whoever puts or erases a statement does it here** ([`CegBackend::statements`]). The store alone does not move
 //! the generation, and Persist would go on serving what it kept.
 //!
-//! - **One lock around every change** ([`Statements::lock`]). A new statement's time is the clock or one more than the
-//!   last, so the times rise with the store's numbers, and the feed's cursor rests on that.
+//! - **One lock for every writer of the backend** ([`Statements::lock`]), as SQLite has one writer. Whatever looks
+//!   before it writes takes it first: a put of statements, a fold record, a tombstone, a blob. Reads never take it.
+//! - **A new statement's time** is the clock or one more than the last, so the times rise with the store's numbers, and
+//!   the feed's cursor rests on that.
 //! - **The generation**: a random token that is new at each change of a held statement (a new one, a merge of
 //!   receipts, an erasure) and at nothing else, a count of these changes, and the last 4,096 changed rows. It is in
 //!   memory and begins anew at each open. It moves **after** the store's commit: a reader may hold rows newer than
@@ -56,7 +58,7 @@ struct Merged {
     order: BTreeSet<(i64, Id)>,
 }
 
-/// The right to change held statements. One at a time has it.
+/// The right to write. One at a time has it. [`Statements::lock`] says what must not be done with it.
 pub(super) struct Lock<'a>(MutexGuard<'a, Last>);
 
 /// A statement to keep.
@@ -137,7 +139,23 @@ pub(super) struct Statements<'a> {
 }
 
 impl Statements<'_> {
-    /// Keep every other change of held statements out until it is dropped.
+    /// **The one writer's lock of the backend.** Every other writer waits until it is dropped. A function takes it once,
+    /// before it looks, and keeps it until its last write has returned:
+    ///
+    /// ```ignore
+    /// self.statements("put_fold_record", move |s| {
+    ///     let mut lock = s.lock();
+    ///     let old = s.store.fact(SPACE, &key)?;
+    ///     // `s.put(&mut lock, ..)` and `s.erase(&mut lock, ..)` take the lock along
+    ///     s.store.change(&changes)?;
+    ///     Ok(())
+    /// })
+    /// ```
+    ///
+    /// While it is held, **never**:
+    /// - take it again, also not through another function of the backend: that waits for ever;
+    /// - wait for anything but the store's own files: no network, no signer, no `block_on`. All other writers wait too;
+    /// - keep it over an `.await`. It lives and ends in the work given to [`super::CegBackend::statements`].
     pub(super) fn lock(&self) -> Lock<'_> {
         Lock(
             self.state
@@ -153,7 +171,6 @@ impl Statements<'_> {
     /// takes the receipts it did not have.
     pub(super) fn put(&self, lock: &mut Lock, new: &[New]) -> Result<Vec<bool>, StoreError> {
         for n in new {
-            super::erase::before_put(self, lock, &RowId(n.row))?;
             // receipts of a time before an erasure are not of the statement that comes now
             if self.merged_time(&n.statement).is_some()
                 && self.store.held(&n.statement)?.is_none_or(|h| h.erased)

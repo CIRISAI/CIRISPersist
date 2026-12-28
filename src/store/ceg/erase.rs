@@ -2,18 +2,6 @@
 #![allow(unused_variables)] // until the last "not yet" here has gone
 use super::{not_yet, CegBackend};
 
-/// Before a statement of this row is put: finish a note that the row is being dropped (`drop_held_row`), or the next
-/// open would take the new statement for the old one. `design/ceg-store/step2/ROWS.md`, section 6.
-///
-/// FOR THE PART "ERASE": nobody writes such a note yet, so there is nothing to finish.
-pub(super) fn before_put(
-    _statements: &super::held::Statements,
-    _lock: &mut super::held::Lock,
-    _row: &crate::federation::edition2::names::RowId,
-) -> Result<(), ceg_store::Error> {
-    Ok(())
-}
-
 impl CegBackend {
     // Backend
 
