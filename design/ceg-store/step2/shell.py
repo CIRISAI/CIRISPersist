@@ -10,6 +10,12 @@ file, and in a group's file only what is missing there: it never changes a funct
     python3 design/ceg-store/step2/shell.py list     # trait, function, group; one line each
     python3 design/ceg-store/step2/shell.py engine   # in src/engine.rs and src/engine/: a third arm after each
                                                      # SQLite arm that has none
+    python3 design/ceg-store/step2/shell.py mirror COPY   # in a COPY of the repository, never here: every function
+                                                     # notes its call and hands it to an SQLite backend
+
+A shell where nothing is written stops each test at its first function, so it cannot say what comes after. The mirror
+can: a test goes its whole way, and every function it reaches is noted. It also tests the frame itself (the blocks, the
+arms, the addresses, the switch), since a test that passes on SQLite has to pass through it too.
 
 After the traits have changed (a move onto a new tag): `check` names the new functions, `write` adds them, and
 `cargo fmt` lays them out.
@@ -347,6 +353,95 @@ def write_engine() -> int:
     return 0
 
 
+# How the mirror asks SQLite for what is in no trait, or in a trait of a service.
+ASK = {
+    "MaintenanceService": "&crate::maintenance::sqlite::SqliteMaintenanceBackend::new(self.mirror.conn_handle())",
+    "AuditService": "&crate::audit::sqlite::SqliteAuditBackend::new(self.mirror.conn_handle())",
+}
+ENGINE_ONLY = {
+    "pinned_blob_bytes": "self.mirror.pinned_blob_bytes(media_types)",
+    "storage_summary": "crate::retention::sqlite::storage_summary_sqlite(&self.mirror)",
+    "storage_summary_with_table_bytes": "crate::retention::sqlite::storage_summary_sqlite_with(&self.mirror, true)",
+    "store_space": "crate::maintenance::sqlite::store_space(&self.mirror)",
+    "prune_announced_peers_not_seen_since":
+        "crate::retention::sqlite::prune_announced_peers_not_seen_since_sqlite(&self.mirror, cutoff, max_rows)",
+    "prune_transport_destinations_not_seen_since":
+        "crate::retention::sqlite::prune_transport_destinations_not_seen_since_sqlite(&self.mirror, cutoff, max_rows)",
+    "delete_traces_older_than": "crate::retention::sqlite::delete_traces_older_than_sqlite(&self.mirror, ts, max_rows)",
+    "archive_audit_range": "crate::retention::sqlite::archive_audit_range_sqlite(&self.mirror, from_ts, to_ts)",
+    "lookup_audit_archive": "crate::retention::sqlite::lookup_audit_archive_sqlite(&self.mirror, archive_id)",
+}
+
+
+def write_mirror(copy: Path) -> int:
+    copy = copy.resolve()
+    if copy == ROOT or not (copy / "src/store/ceg/mod.rs").exists():
+        fail("mirror needs another copy of the repository: git worktree add <folder>")
+    out = copy / "src/store/ceg"
+    bodies = {}
+    for b in blocks():
+        for f in b.functions:
+            whom = ASK.get(b.trait, "&*self.mirror")
+            args = "".join(f", {n}" for n, _ in f.params)
+            whose = {"MaintenanceService": "crate::maintenance::sqlite::SqliteMaintenanceBackend",
+                     "AuditService": "crate::audit::sqlite::SqliteAuditBackend"}.get(b.trait, "crate::store::SqliteBackend")
+            bodies.setdefault(f.inherent, f"<{whose} as {b.path}>::{f.name}({whom}{args}).await")
+    bodies |= {n: f"{ask}.await" for n, ask in ENGINE_ONLY.items()}
+    for group in GROUPS:
+        # each body, written or "not yet", gives way
+        lines, new, i = (OUT / f"{group}.rs").read_text().split("\n"), [], 0
+        while i < len(lines):
+            new.append(lines[i])
+            if m := re.match(r"    pub\(crate\) async fn (\w+)", lines[i]):
+                while not lines[i].endswith("{"):
+                    i += 1
+                    new.append(lines[i])
+                while lines[i] != "    }":
+                    i += 1
+                new += [f'        super::note("{m[1]}");', f"        {bodies[m[1]]}", "    }"]
+            i += 1
+        (out / f"{group}.rs").write_text("\n".join(new))
+    text = (OUT / "mod.rs").read_text()
+    for old, new in [
+        ("    settings: settings::Settings,\n}", "    settings: settings::Settings,\n    mirror: Arc<crate::store::SqliteBackend>,\n}"),
+        ("        crate::host::rt::dispatch_blocking(move || { Self::open_now(&folder, Durability::Synced, None) })\n"
+         "            .await",
+         '        let file = folder.to_string_lossy().trim_end_matches(".ceg").to_owned();\n'
+         "        let mut it = Self::open_in_memory().await?;\n"
+         "        it.mirror = Arc::new(crate::store::SqliteBackend::open(file).await?);\n"
+         "        crate::store::Backend::run_migrations(&*it.mirror).await?;\n"
+         "        Ok(it)"),
+        ("        crate::host::rt::dispatch_blocking(|| {\n            let folder = TemporaryFolder::new();",
+         "        let mirror = Arc::new(crate::store::SqliteBackend::open_in_memory().await?);\n"
+         "        crate::store::Backend::run_migrations(&*mirror).await?;\n"
+         "        crate::host::rt::dispatch_blocking(move || {\n            let folder = TemporaryFolder::new();"),
+        ("Self::open_now(&path, Durability::BestEffort, Some(folder))",
+         "Self::open_now(&path, Durability::BestEffort, Some(folder), mirror)"),
+        ("        folder: Option<TemporaryFolder>,\n    ) ->",
+         "        folder: Option<TemporaryFolder>,\n        mirror: Arc<crate::store::SqliteBackend>,\n    ) ->"),
+        ("            settings: settings::Settings::default(),\n", "            settings: settings::Settings::default(),\n            mirror,\n"),
+    ]:
+        # however rustfmt has laid it out
+        anyhow = r"\s*".join(re.escape(t) for t in re.findall(r"\w+|[^\w\s]", old))
+        if len(re.findall(anyhow, text)) != 1:
+            fail(f"mirror: mod.rs has changed, and this is not in it once: {old}")
+        text = re.sub(anyhow, lambda _: new.strip(), text)
+    (out / "mod.rs").write_text(text)
+    # what a host sets, it sets in both
+    text = (OUT / "settings.rs").read_text()
+    text = re.sub(r"(    pub fn (set_\w+)\(&self, (\w+): ([^{]*?)\) \{\n)",
+                  lambda m: f"{m[1]}        " + (f"let {m[3]}: String = {m[3]}.into();\n        " if "impl Into" in m[4] else "")
+                  + f"self.mirror.{m[2]}({m[3]}.clone());\n", text)
+    text = text.replace("Some(self.settings.peer_write_quota.observe())",
+                        "crate::federation::FederationDirectory::peer_quota_observation(&*self.mirror)")
+    text = re.sub(r"(fn admission_cx\(&self\)[^{]*\{\n).*?\n    \}\n",
+                  r"\1        crate::federation::attestation_admit::AttestationStore::admission_cx(&*self.mirror)\n    }\n",
+                  text, flags=re.S)
+    (out / "settings.rs").write_text(text)
+    print(f"{len(bodies)} functions hand over to SQLite in {copy}")
+    return 0
+
+
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     wanted, there = functions_wanted(), functions_there()
@@ -364,6 +459,8 @@ def main() -> int:
         write_stubs(missing)
         print(f"{len(wanted)} functions, {len(missing)} new")
         return 0
+    if mode == "mirror" and len(sys.argv) == 3:
+        return write_mirror(Path(sys.argv[2]))
     if mode == "engine":
         return write_engine()
     if mode == "check":
