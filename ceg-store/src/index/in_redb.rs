@@ -16,7 +16,7 @@ use crate::{
 use redb::{Builder, Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition};
 use std::{
     cmp::Reverse,
-    collections::BinaryHeap,
+    collections::{BTreeSet, BinaryHeap},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -37,6 +37,8 @@ const STATEMENTS: Map = TableDefinition::new("statements");
 const NAMED: List = TableDefinition::new("named");
 /// Key, number.
 const KEYS: List = TableDefinition::new("keys");
+/// Key, the first 8 bytes of the row id, number: `Reading::by_row`. The rest of the id is with the number.
+const BY_ROW: List = TableDefinition::new("by row");
 /// Room, family, number: beside the other keys, since the store does not know which of them is a room.
 const ROOMS: List = TableDefinition::new("rooms");
 /// Missing row id, number.
@@ -231,6 +233,7 @@ impl<F: Files> RedbIndex<F> {
             t.open_table(STATEMENTS)?;
             t.open_table(NAMED)?;
             t.open_table(KEYS)?;
+            t.open_table(BY_ROW)?;
             t.open_table(ROOMS)?;
             t.open_table(WAITING)?;
             t.open_table(PROOFS)?;
@@ -292,6 +295,7 @@ fn apply(db: &Database, commit: &Commit, mut meta: Meta) -> Done<Meta> {
             let mut statements = t.open_table(STATEMENTS)?;
             let mut named = t.open_table(NAMED)?;
             let mut keys = t.open_table(KEYS)?;
+            let mut by_row = t.open_table(BY_ROW)?;
             let mut rooms = t.open_table(ROOMS)?;
             let mut waiting = t.open_table(WAITING)?;
             for e in &commit.entries {
@@ -313,6 +317,9 @@ fn apply(db: &Database, commit: &Commit, mut meta: Meta) -> Done<Meta> {
                 }
                 for key in &e.reading.keys {
                     keys.insert(&numbered(key, number)[..], ())?;
+                }
+                for key in &e.reading.by_row {
+                    by_row.insert(&numbered(&key_row(key, row_begins(&row)), number)[..], ())?;
                 }
                 if let Some((room, family)) = &e.reading.room {
                     rooms.insert(&numbered(&room_family(room, *family), number)[..], ())?;
@@ -356,6 +363,18 @@ fn apply(db: &Database, commit: &Commit, mut meta: Meta) -> Done<Meta> {
     }
     t.commit()?;
     Ok(meta)
+}
+
+/// The length of what is before the number in `BY_ROW`.
+const KEY_ROW: usize = 24;
+
+fn key_row(key: &Key, begins: u64) -> [u8; KEY_ROW] {
+    join(&[key, &begins.to_be_bytes()])
+}
+
+/// The first 8 bytes of a row id: they sort as the id does, but two ids can have the same.
+fn row_begins(row: &Id) -> u64 {
+    be(&row[..8])
 }
 
 /// The length of what is before the number in `ROOMS`.
@@ -448,12 +467,76 @@ impl<F: Files> Index for RedbIndex<F> {
         })
     }
 
+    fn statements_from(&self, from: &Id, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()> {
+        self.read(|t| {
+            let (rows, voices) = (t.open_table(ROWS)?, t.open_table(VOICES)?);
+            for entry in t.open_table(STATEMENTS)?.range(&from[..]..)? {
+                let (id, number) = entry?;
+                let id: Id = join(&[id.value()]);
+                let first = held(&rows, number_at(number.value(), 0))?;
+                let mut live = !first.erased;
+                if !live {
+                    // the first of its numbers is erased: it may have been put again
+                    for key in voices.range(&first.row[..]..&behind(&first.row)[..])? {
+                        let held = held(&rows, number_at(key?.0.value(), first.row.len()))?;
+                        live |= held.statement == id && !held.erased;
+                    }
+                }
+                if live && f(&id) == Walk::Stop {
+                    break;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn newest(&self) -> Result<Option<Held>> {
+        self.read(|t| find(&t.open_table(ROWS)?, self.meta.last))
+    }
+
     fn namers(&self, named: &Id, f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
         self.listed(NAMED, named, true, f)
     }
 
     fn under(&self, key: &Key, f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
         self.listed(KEYS, key, true, f)
+    }
+
+    /// One walk for each key, side by side. Entries whose row ids begin alike are taken together, for only the
+    /// whole ids say their order.
+    fn rows_under(&self, keys: &[Key], after: Option<&Id>, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()> {
+        self.read(|t| {
+            let (rows, by_row) = (t.open_table(ROWS)?, t.open_table(BY_ROW)?);
+            let entry = |key: &[u8]| (be(key.get(16..KEY_ROW).unwrap_or_default()), number_at(key, KEY_ROW));
+            let mut walks = Vec::with_capacity(keys.len());
+            let mut next = BinaryHeap::with_capacity(keys.len());
+            for key in keys {
+                let from = key_row(key, after.map_or(0, row_begins));
+                let mut walk = by_row.range(&from[..]..&behind(&key_row(key, u64::MAX))[..])?;
+                if let Some(e) = walk.next() {
+                    next.push(Reverse((entry(e?.0.value()), walks.len())));
+                    walks.push(walk);
+                }
+            }
+            let mut alike = BTreeSet::new();
+            while let Some(Reverse(((begins, number), i))) = next.pop() {
+                if let Some(e) = walks[i].next() {
+                    next.push(Reverse((entry(e?.0.value()), i)));
+                }
+                let held = held(&rows, number)?;
+                if !held.erased && after.is_none_or(|a| held.row > *a) {
+                    alike.insert(held.row);
+                }
+                if next.peek().is_none_or(|n| n.0 .0 .0 != begins) {
+                    for row in std::mem::take(&mut alike) {
+                        if f(&row) == Walk::Stop {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 
     /// One walk for each family, side by side, always taking the smallest number next.
@@ -496,22 +579,43 @@ impl<F: Files> Index for RedbIndex<F> {
         })
     }
 
-    fn set_proof(&mut self, number: Number, rules: u64, proof: &[u8]) -> Result<()> {
-        let Some(row) = self.read(|t| find(&t.open_table(ROWS)?, number))? else {
+    fn set_proofs(&mut self, proofs: &[(Number, u64, &[u8])]) -> Result<()> {
+        let live = self.read(|t| {
+            let rows = t.open_table(ROWS)?;
+            proofs.iter().map(|p| Ok(find(&rows, p.0)?.map(|h| !h.erased))).collect::<Done<Option<Vec<bool>>>>()
+        })?;
+        let Some(live) = live else {
             return Err(Error::Invalid("a proof for a number the index does not have"));
         };
-        if row.erased {
-            return Ok(());
-        }
         self.with(|db| {
             let mut t = db.begin_write()?;
             t.set_durability(Durability::None)?;
-            t.open_table(PROOFS)?.insert(&numbered(&[], number)[..], &[&rules.to_be_bytes(), proof].concat()[..])?;
+            {
+                let mut table = t.open_table(PROOFS)?;
+                for ((number, rules, proof), _) in proofs.iter().zip(live).filter(|p| p.1) {
+                    table.insert(&numbered(&[], *number)[..], &[&rules.to_be_bytes(), *proof].concat()[..])?;
+                }
+            }
             t.commit()?;
             Ok(())
         })?;
         self.unsafe_yet.store(true, Ordering::Release);
         Ok(())
+    }
+
+    fn proofs_under(&self, rules: u64, after: Number, f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
+        let Some(from) = after.checked_add(1) else { return Ok(()) };
+        self.read(|t| {
+            let rows = t.open_table(ROWS)?;
+            for proof in t.open_table(PROOFS)?.range(&numbered(&[], from)[..]..)? {
+                let (number, proof) = proof?;
+                let under = proof.value().starts_with(&rules.to_be_bytes());
+                if under && f(held(&rows, number_at(number.value(), 0))?) == Walk::Stop {
+                    break;
+                }
+            }
+            Ok(())
+        })
     }
 
     fn fact(&self, space: Space, key: &[u8]) -> Result<Option<At>> {
