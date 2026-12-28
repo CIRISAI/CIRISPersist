@@ -28,8 +28,16 @@ use InState::Stop;
 /// **Each read that asks, and what it does.** A read that is not here stops, and a test says that it is missing.
 /// What each costs and risks is in `STEP2.md`, "Records lost". `Stop` everywhere is the lead's choice until the owner answers.
 const READS: &[(&str, InState)] = &[
+    ("blob_received_under", Stop),
     ("dag_manifests_of_chunk", Stop),
+    ("fold_held", Stop),
+    ("fold_held_page", Stop),
+    ("fold_state", Stop),
+    ("get_active_halt", Stop),
     ("has_blob", Stop),
+    ("lookup_public_key", Stop),
+    ("removal_acks_among", Stop),
+    ("revocations_for_subject", Stop),
     ("stream_positions_of_chunk", Stop),
     ("the content master", Stop),
     ("the takedowns of a blob", Stop),
@@ -126,6 +134,16 @@ impl Absence {
     pub(super) fn let_go_on(&self, read: &str) {
         self.went_on().insert(read.to_owned());
     }
+}
+
+/// For tests: from the next open on, the store in `folder` says that it lost facts.
+///
+/// # Errors
+/// The file cannot be written.
+#[cfg(any(test, feature = "ceg-under-test"))]
+pub(super) fn say(folder: &std::path::Path) -> std::io::Result<()> {
+    // the store's own file for this. A test sees that an open reads it
+    std::fs::write(folder.join("facts-lost"), b"")
 }
 
 #[cfg(test)]

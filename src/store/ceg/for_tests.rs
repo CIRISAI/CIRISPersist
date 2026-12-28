@@ -279,6 +279,14 @@ pub fn lose_fact(folder: &Path, key: &[u8]) -> std::io::Result<usize> {
     Ok(places)
 }
 
+/// Say of the store in `folder`, which nobody has open, that it lost facts and nobody knows which. None is lost by this.
+///
+/// # Errors
+/// The file cannot be written.
+pub fn say_facts_were_lost(folder: &Path) -> std::io::Result<()> {
+    super::lost::say(folder)
+}
+
 /// Every file under `folder`.
 fn files_in(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
     let (mut files, mut folders) = (vec![], vec![folder.to_owned()]);

@@ -80,7 +80,8 @@ spaces! {
     FOLD = 26;
     /// The read model of a key, worked out from its held records. Key: a hash of the key's id.
     KEYS = 27;
-    /// The read model of the revocations of a key. Key: the digest of the revoked key, a hash of the revocation's id.
+    /// The read model of the revocations of a key. Key: the digest of the revoked key, then SHA-256 of the revocation's
+    /// id. And under that second hash alone: the digest, so that an id counts once.
     REVOCATIONS = 28;
 
     // ---- the part "erase" (ERASE.md, section 1)

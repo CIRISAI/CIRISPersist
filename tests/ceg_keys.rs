@@ -672,15 +672,9 @@ async fn where_records_were_lost_nothing_is_said_to_be_absent() {
         assert!(d.lookup_public_key(&id(2)).await.unwrap().is_none());
         assert!(revoked(d.as_ref(), 2).await.is_empty());
         assert_eq!(d.get_active_halt("accord b").await.unwrap(), None);
-        let ciris_persist::BackendDispatch::Ceg(backend) = engine.backend() else {
-            panic!("another backend")
-        };
-        backend
-            .for_tests()
-            .put_fact("RECORDS_LOST", &[0], b"a test")
-            .await
-            .unwrap();
     }
+    ciris_persist::store::ceg::for_tests::say_facts_were_lost(&folder.path().join("store"))
+        .unwrap();
     // Opened without an engine, which would ask for its own things first.
     let backend = ciris_persist::store::ceg::CegBackend::open(folder.path().join("store"))
         .await

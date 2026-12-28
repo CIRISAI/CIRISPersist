@@ -1267,19 +1267,16 @@ mod tests {
         let want: Vec<Vec<u8>> = vec![vec![], vec![3], vec![1, 3], vec![1, 3]];
         assert_eq!(answers(&sqlite).await, want);
         assert_eq!(answers(&ceg).await, want);
-        // the first answer stays, and facts were lost
+        // the first answer stays
         let first = ceg.store("test", |store| {
-            store.change(&[Change {
-                space: spaces::RECORDS_LOST,
-                key: &[0],
-                value: Some(b"a test"),
-            }])?;
             Ok::<_, super::super::Failed<crate::store::Error>>(
                 store.fact(spaces::REMOVAL_ACKS, &[3; 32])?,
             )
         });
         assert_eq!(first.await.unwrap().as_deref(), Some(&b"30"[..]));
+        // and then facts are lost
         drop(ceg);
+        super::super::lost::say(folder.path()).unwrap();
         let ceg = CegBackend::open(folder.path()).await.unwrap();
         let there = ceg.removal_acks_among(&[ROWS[0], ROWS[2]]).await.unwrap();
         assert_eq!(there.len(), 2, "these are there, whatever was lost");

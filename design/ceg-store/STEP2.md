@@ -118,9 +118,22 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 | `has_blob` | at every look before a fetch, and before a delete | an error in place of "no", also for a blob just deleted | a withdrawal or a takedown leaves the bytes |
 | `dag_manifests_of_chunk`, `stream_positions_of_chunk` | before the bytes of a chunk are deleted. Asked for every answer | the delete stands still | bytes that a second file needs are deleted |
 | `purge_tombstoned`, `purge_tombstone_notices` | **for every row offered at the door** and every write of a body | every row offered at the door is refused and every write of a body fails, for as long as the state lasts, and in step 2 nothing ends it | something that was taken down can come back when a peer offers it again. For a takedown the held notice is still there; for a steward's purge the list of its records was only in the facts |
+| `fold_held` | 57,824 times in 236 tests, by far the most | nearly everything: the genesis in force cannot be read, for most bundles have no record | a short genesis bundle counts as concluded, and a first one is rooted by its own id |
+| `fold_state` | 42 times in 1 test | no invocation of the accord is taken in, no conclusion of a lifecycle row is read | a judged halt counts as new: it can latch again and begin its fuse anew |
+| `fold_held_page` | 23 times in 4 tests. Asked for every answer | the list of held rows, and what waits for a voice, cannot be shown | a held row is missing and the list looks whole |
+| `lookup_public_key` | 111 times in 37 tests | a key record of a new key cannot be projected if it was issued by another, and a tree head with an unknown witness gives an error in place of a refusal | little: a missing key refuses, and its record offered again brings it back |
+| `revocations_for_subject` | 4 times in 1 test. Asked for every answer | nobody can ask whether a key is revoked | a revoked key looks as if it were not |
+| `get_active_halt` | reached by 1 test | the state of the accord cannot be read, unless it is halted | a halted node goes on as if there were no halt |
+| `removal_acks_among` | reached by 4 tests | the device stays silent, with an error | the device stays silent though its person has answered. The person can answer again |
+| `blob_received_under` | for every blob that is offered or served, at each withdrawal of a file row, and for each trace row when an agent's traces are dropped. Asked for every answer | nearly no blob is offered or served, and erasures of files and traces stand still | the words of a private message are offered under a public file row that names their digest; and a withdrawal of such a row, or a drop of traces, deletes bytes that should stay |
 | `the content master` | once at a start, if there is none | no private content is opened or sealed | a new key is made, and all that was sealed under the old one is lost for good |
 
-For who writes a test: `for_tests().let_go_on("<read>")` makes one read go on, and `for_tests::lose_fact(folder, key)` loses a fact.
+`fold_held` alone stops nearly everything: most bundles have no fold record, and in this state each of them gives the error. So a
+node in this state does not run, whatever is decided about the other reads.
+
+The two reads of the part "erase" (`purge_…`) have no call yet, and so no line in `READS`.
+
+For who writes a test: `for_tests::say_facts_were_lost(folder)` puts a closed store into the state and loses nothing, `for_tests().let_go_on("<read>")` makes one read go on, and `for_tests::lose_fact(folder, key)` loses a fact.
 
 - Tested: the state is entered when a fact's key is damaged, is there after a close and an open, and is not entered when only a
   value is damaged. `Stop` and `GoOn` for one read. The table against the sources.

@@ -373,8 +373,8 @@ mod i1858 {
             ] {
                 assert_eq!(b.has_in_its_folder(&folder.join(file)), in_it, "{file}");
             }
-            let own = engine.open_encrypted_kv(&folder.join("new.db"), root(7));
-            let err = own
+            let err = engine
+                .open_encrypted_kv(folder.join("new.db"), root(7))
                 .await
                 .err()
                 .expect("I1858: it is in the Engine's own store");
