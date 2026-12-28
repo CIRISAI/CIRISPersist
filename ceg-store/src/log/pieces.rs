@@ -7,22 +7,25 @@ use crate::{
     types::{At, Id},
     Error, Result,
 };
-use std::{io::Read, sync::Arc};
+use std::{
+    io::Read,
+    sync::{Arc, PoisonError},
+};
 
 /// The smallest block with a checksum of its own. There are at most 2048 of them.
 const BLOCK: u64 = 64 << 10;
 
 /// The name of a piece's file: `bytes/`, a folder by the first byte of its hash, and the hash in hex.
-fn name(hash: &Id) -> String {
+pub(super) fn name(hash: &Id) -> String {
     let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
     format!("bytes/{:02x}/{hex}", hash[0])
 }
 
 /// What the log knows of a piece.
-struct Piece {
-    len: u64,
-    block: u64,
-    crcs: Vec<u32>,
+pub(super) struct Piece {
+    pub len: u64,
+    pub block: u64,
+    pub crcs: Vec<u32>,
 }
 
 impl Piece {
@@ -33,7 +36,7 @@ impl Piece {
         b
     }
 
-    fn decode(b: &[u8]) -> Option<Piece> {
+    pub fn decode(b: &[u8]) -> Option<Piece> {
         let mut b = Bytes(b);
         let (len, block) = (b.u64()?, b.u64()?);
         let crcs: Vec<u32> = std::iter::from_fn(|| b.u32()).collect();
@@ -48,7 +51,8 @@ impl Piece {
 /// It is a piece only after [`Log::finish_piece`]. If this is dropped before, or the power goes, the file
 /// is a loose one: [`Log::remove_piece`] removes it, which the store does at open for all of them.
 pub struct PieceWriter<F: Files> {
-    file: F::File,
+    /// `None` once it is a piece: then it may be removed, and nobody may have it open.
+    file: Option<F::File>,
     hash: Id,
     piece: Piece,
     /// The checksum of the block that is not full yet.
@@ -92,7 +96,7 @@ impl<F: Files> PieceWriter<F> {
             return Ok(());
         }
         self.state = State::Broken;
-        self.file.write_at(bytes, self.at)?;
+        self.file.as_ref().ok_or(Error::Stopped)?.write_at(bytes, self.at)?;
         self.state = State::Written;
         while !bytes.is_empty() {
             let room = self.piece.block - self.at % self.piece.block;
@@ -115,7 +119,7 @@ impl<F: Files> PieceWriter<F> {
             State::Synced => return Ok(()),
             State::Written => self.state = State::Broken,
         }
-        self.file.sync()?;
+        self.file.as_ref().ok_or(Error::Stopped)?.sync()?;
         self.state = State::Synced;
         Ok(())
     }
@@ -145,7 +149,7 @@ impl<F: Files> Log<F> {
         match self.make_file(hash) {
             Ok(file) => {
                 let crc = crc32fast::Hasher::new();
-                Ok((PieceWriter { file, hash: *hash, piece, crc, at: 0, state, log, token }, begun))
+                Ok((PieceWriter { file: Some(file), hash: *hash, piece, crc, at: 0, state, log, token }, begun))
             }
             Err(e) => {
                 self.take_back(hash, &begun)?;
@@ -183,7 +187,9 @@ impl<F: Files> Log<F> {
             Change { space: PIECES, key: &w.hash, value: Some(&value) },
             Change { space: LOOSE, key: &w.hash, value: None },
         ];
-        self.change_any(&done, current)
+        let done = self.change_any(&done, current)?;
+        w.file = None;
+        Ok(done)
     }
 
     /// Whether this writer's file is still the one the log knows under its hash.
@@ -239,49 +245,6 @@ impl<F: Files> Log<F> {
         Ok(Commit { facts: begun.facts.into_iter().chain(done.facts).collect(), ..done })
     }
 
-    /// How long a piece is. `at` is what the index has for it: `index.fact(PIECES, hash)`.
-    pub fn piece_len(&self, at: At, hash: &Id) -> Result<u64> {
-        Ok(self.piece(at, hash)?.len)
-    }
-
-    fn piece(&self, at: At, hash: &Id) -> Result<Piece> {
-        let value = self.fact(at, PIECES, hash)?;
-        Piece::decode(&value).ok_or_else(|| Error::Damaged { file: name(hash), at: 0 })
-    }
-
-    /// Up to `len` bytes of a piece from `from` on, checked block by block.
-    pub fn read_piece(&self, at: At, hash: &Id, from: u64, len: usize) -> Result<Vec<u8>> {
-        let piece = self.piece(at, hash)?;
-        let end = from.saturating_add(len as u64).min(piece.len);
-        let mut out = vec![];
-        if from >= end {
-            return Ok(out);
-        }
-        let damaged = |at| Error::Damaged { file: name(hash), at };
-        let file = self.files.open(&name(hash), false)?.ok_or_else(|| damaged(0))?;
-        if file.size()? < piece.len {
-            return Err(damaged(file.size()?));
-        }
-        for i in from / piece.block..end.div_ceil(piece.block) {
-            let start = i * piece.block;
-            let mut b = vec![0; piece.block.min(piece.len - start) as usize];
-            let mut sound = false;
-            for _ in 0..2 {
-                let n = file.read_at(&mut b, start)?;
-                sound = n == b.len() && piece.crcs.get(i as usize) == Some(&crc32fast::hash(&b));
-                if sound {
-                    break;
-                }
-            }
-            if !sound {
-                return Err(damaged(start));
-            }
-            let part = from.saturating_sub(start) as usize..(end - start).min(b.len() as u64) as usize;
-            out.extend(b.get(part).unwrap_or_default());
-        }
-        Ok(out)
-    }
-
     /// Zeros over all of a piece's file, before it is cut to nothing: a file system that keeps its blocks in
     /// place has the bytes nowhere then.
     fn overwrite(&self, hash: &Id) -> Result<()> {
@@ -298,7 +261,11 @@ impl<F: Files> Log<F> {
 
     /// Overwrite a piece's file and delete it.
     fn free(&mut self, hash: &Id) -> Result<()> {
+        // whoever reads it is done after this, and nobody begins to
+        let going = |hash| *self.reader.pieces.write().unwrap_or_else(PoisonError::into_inner) = hash;
+        going(Some(*hash));
         let freed = self.overwrite(hash).and_then(|()| chain::remove(&*self.files, &name(hash)));
+        going(None);
         self.or_stop(freed)
     }
 

@@ -30,7 +30,7 @@ impl<F: Files> Log<F> {
         rule: &dyn Rule,
         tell: &mut dyn FnMut(Commit) -> Result<()>,
     ) -> Result<Vec<Damage>> {
-        let mut damaged = vec![];
+        let mut damaged = self.found.clone();
         let (covers_facts, mut told) = (from.1, from);
         self.walk_chain(&self.statements, from.0, rule, &mut damaged, &mut |c, covers| {
             told.0 = covers;
@@ -84,12 +84,13 @@ impl<F: Files> Log<F> {
                     damaged.push(Damage { file, at: size.into(), len, statement: None });
                 }
             }
-            before = s.header.filter(|h| h.generation == 0).map(|_| (s.name.clone(), chain.end_of(&s)));
+            let end = chain.end_of(&s)?;
+            before = s.header.filter(|h| h.generation == 0).map(|_| (s.name.clone(), end));
             if s.header.is_none() {
                 damaged.push(Damage { file: s.name.clone(), at: 0, len: HEADER.into(), statement: None });
             }
             let start = if n == from.segment { from.offset } else { HEADER };
-            let mut scan = chain.scan(&s, start);
+            let mut scan = chain.scan(&s, start)?;
             let (mut c, mut some, mut end) = (Commit::default(), false, start);
             while let Some(item) = scan.next()? {
                 let mut note = |at: u32, to: u32, statement| {
@@ -158,7 +159,6 @@ impl<F: Files> Log<F> {
                     }
                     What::Delete { space, key, .. } => c.facts.push(Fact::Deleted(space, key)),
                     What::Erase { row } => c.erased.push(row),
-                    What::TidyBegin { .. } => {}
                     What::TidyDone { segment, .. } => {
                         // a walk that went through that segment has told of the new places already
                         if from.segment > segment {
@@ -203,7 +203,7 @@ impl<F: Files> Log<F> {
                 Err(Error::Damaged { .. }) => continue,
                 s => s?,
             };
-            let mut scan = self.statements.scan(&s, HEADER);
+            let mut scan = self.statements.scan(&s, HEADER)?;
             while let Some(item) = scan.next()? {
                 match item {
                     Item::Record(h, _) if n == to.segment && h.at.offset >= to.offset => break,

@@ -1,0 +1,14 @@
+statement 0000000000000065abababababababababababababababababababababababab
+  row          0000000000000001abababababababababababababababababababababababab
+  number       1
+  first held   1700000000101 (2023-11-14T22:13:20.101Z)
+  record       log-00000001-b at 1024, 200 bytes
+  its head     120 bytes, then a body of 0, checksum ffffffff
+  state        erased, 75 bytes kept of what the rule read from it
+voices of the row, by the log: 2
+           1  statement 0000000000000065abababababababababababababababababababababababab  erased
+           2  statement 0000000000000066abababababababababababababababababababababababab  erased
+the row is named by, as the index has it and newest first
+           3  row 0000000000000002abababababababababababababababababababababababab  statement 0000000000000067abababababababababababababababababababababababab
+what it names and its keys: not known here. Only the Kernel's rule reads them from a statement
+exit 0

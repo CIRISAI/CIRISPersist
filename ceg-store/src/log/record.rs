@@ -30,7 +30,6 @@ pub(super) enum What {
     Put { space: Space, key: Vec<u8>, old: Option<At> },
     Delete { space: Space, key: Vec<u8>, old: Option<At> },
     Erase { row: Id },
-    TidyBegin { segment: u32, generation: u32 },
     TidyDone { segment: u32, generation: u32 },
     End { start: u32, records: u32, next: Number },
 }
@@ -114,7 +113,6 @@ impl What {
             What::Put { .. } => 2,
             What::Delete { .. } => 3,
             What::Erase { .. } => 4,
-            What::TidyBegin { .. } => 5,
             What::TidyDone { .. } => 6,
             What::End { .. } => 7,
         }
@@ -125,7 +123,7 @@ impl What {
             What::Statement { .. } => 80,
             What::Put { key, .. } | What::Delete { key, .. } => 16 + key.len(),
             What::Erase { .. } => 32,
-            What::TidyBegin { .. } | What::TidyDone { .. } => 8,
+            What::TidyDone { .. } => 8,
             What::End { .. } => 16,
         }
     }
@@ -145,7 +143,7 @@ impl What {
                 out.extend(key);
             }
             What::Erase { row } => out.extend(row),
-            What::TidyBegin { segment, generation } | What::TidyDone { segment, generation } => {
+            What::TidyDone { segment, generation } => {
                 out.extend(segment.to_le_bytes());
                 out.extend(generation.to_le_bytes());
             }
@@ -171,7 +169,6 @@ impl What {
                 }
             }
             4 => What::Erase { row: b.array()? },
-            5 => What::TidyBegin { segment: b.u32()?, generation: b.u32()? },
             6 => What::TidyDone { segment: b.u32()?, generation: b.u32()? },
             7 => What::End { start: b.u32()?, records: b.u32()?, next: b.u64()? },
             _ => return None,

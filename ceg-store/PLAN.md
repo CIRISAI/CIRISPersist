@@ -207,6 +207,108 @@ row whose only statement is damaged now counts as held, so rows that name it are
 of it is the damage list of the opening and `Text::Damaged`. Asking a peer for it again is for step 2, from
 that list.
 
+B2's last two pieces are merged (2026-12-28), 118 tests together. For D2:
+
+- `log.reader()` gives a `Reader` (it can be cloned, for any thread): `statement`, `fact`, `piece_len`,
+  `read_piece`, as on `Log`. **After any error of a reader, take the log's lock, ask the index again and read
+  again**: the place may be an old one (a fact replaced, a segment tidied, a piece removed), and a reader
+  cannot tell that from damage. What is said under the lock is so. A reader sees a commit as soon as it is
+  synced, before the index is told. Do not use a reader after its log is closed.
+- `log.begin_tidy(segment, flushed)` gives a `Tidying`; `t.step()` is called without the log until it gives
+  false (about 1 MiB a step); then `log.finish_tidy(&mut t)`, or `log.give_up_tidy(t)` after an error. The log
+  is held in `finish_tidy` for one record and its sync, cutting the old file, a second sync and the delete.
+  One tidying at a time. On the disk there is a new small file `tidying`; record kind 5 is gone.
+- `Store::empty` in `src/store/pieces.rs` is not needed any more: the log frees a piece that filled the disk.
+- `Commit::moved` cannot name a number that an index made again does not have, for any damage that stays as
+  it is (from reading). The index's rule that such a move is harmless stays.
+- Only read: Windows, where a reader can have a segment's old file open while it is deleted.
+
+Part G, the tool, is merged (2026-12-28), 143 tests together: the binary `ceg-store` with `list`, `show`,
+`check` and `export` (`src/bin/ceg-store/`, `tests/tool_*`). It never changes a store, and it refuses a store
+that another process holds. It reads the log's format a second time (`raw.rs`), so a change of the format
+must be followed there; its tests fail when it is not. What it cannot do is in its report: `check` cannot
+compare names, keys and rooms (the tool has no rule), and an index that a power cut left just begun looks
+like a damaged one.
+
+**A fault in the tidying in steps, found by part G and repaired by part B** (B3, merged 2026-12-28, 148
+tests together; `tests/log_tidying.rs`). With both copies of the note `tidying` lost and two files for a
+segment, an open took the new file while the index had the old places, and `erase` left text in both files.
+Part B found two more of the kind that need no lost note (a wrong bit in the last word "tidied"; a damaged
+head in the new file with an index from before). Now: the word "tidied" in the log decides which file counts;
+without a note the open looks at every segment, tells of damage where one has two files, and writes the note
+again; `erase` with an old place in a tidied segment looks for the row there, and overwrites what has no sound
+head in that segment. Left, and told of by the walk: a record whose head is damaged with an index made from
+nothing; nobody knows whose it is, so `erase` does not reach it. A file that goes is cut to nothing and
+synced before it is deleted; its old blocks on the disk are not overwritten. The look without a note costs
+about 3.4 us a segment at every open of a store that was never tidied. For D, from reading: on
+`Durability::BestEffort` the store opens the log once before the real open, and that first open settles and
+mends the note, so its damage is told to nobody.
+
+**No file of the log is open while it is deleted** (part B, merged 2026-12-28, 152 tests together). The fork
+session saw from the source that a reader of a piece could have its file open during a removal; part B found
+two more such places (a finished `PieceWriter` kept its file; a reader looking for a segment opened both
+names). Without POSIX deletes (older Windows, some file systems) the name would stay and making it again
+would be refused. Now a piece's file is open only under a lock of its reader's own, a removal waits for the
+reads of pieces under way, a finished writer lets its file go, and a reader opens the file that does not
+count only if there is no other. The test `a_piece_removed_while_it_is_read_on_real_files` also runs over
+a file layer that refuses to delete an open file, so this is checked on every system. For D: `Store::empty`
+in `src/store/pieces.rs` opens a piece's file itself; nobody has checked whether it can be open at a delete.
+
+The tool follows (part G, merged 2026-12-28, 153 tests together): `which_file_of_a_segment_counts` runs 20
+states of a segment's files and the note. One state is left that the log does not settle, and it is not
+repaired: a sound note that names another segment, while a second segment has two files. An open leaves both,
+and no erasure reaches the text in the file that does not count. From reading, no tidying, power cut or
+single wrong bit makes it; copying files into a store by hand can. `check` tells of it as damage.
+
+**D2 is merged** (2026-12-28, 156 tests together; `tests/store_threads.rs`). Reads of bytes use the log's
+reader and do not wait for a change's write and sync, a tidying's steps or a flush of the index. Where a read
+still waits for a sync: for the very thing that is being changed or moved (the row being erased, the fact
+replaced, the piece removed, rows of a segment whose tidying is being finished, what `tidy_facts` moves); and
+when the index's file grows, since redb syncs inside `add` then (it grows by doubling, so seldom). A proof is
+in the index alone: seen at once, safe only after a flush. `tidy_facts` still holds the log throughout.
+Part D's numbers (release, ext4, 4 cores, 4 threads reading rows by id): reads during puts 10,000 to 12,500
+a second before and 253,000 to 292,000 after; the longest wait of a read during puts 21 to 50 ms before and
+4 to 6 ms after, during a tidying of that segment about 220 ms before and 35 to 40 ms after. **The cost:**
+puts fell from about 2,700 a second to 960 to 1,490 with 4 readers that never pause (5 busy threads on 4
+cores; not profiled), and are the same with no reader.
+
+**The fork's run of ddd17e1b** (2026-12-28): macOS 151 of 151 and the six mistakes; **Windows red**, 145
+passed and 3 failed, all three in the tool's test helper and not in the tool. The helper copied the folder of
+an open store, and on Windows nobody can read a file that is locked (`LockFileEx`), not even the same process
+through another handle. The helper takes `lock` as empty now. **For the design: on Windows a copy or backup of
+an open store's folder will fail on `lock`**; a backup skips that file (it never has a byte in it), or uses
+the tool's `export`. Removing a piece while it is read passed on real Windows files, also over the layer that
+refuses to delete an open file. Two real-file tests of `log_reader` were very slow on Windows in that run
+(136 s and 142 s, the second was 16 s the run before); they ran side by side and nobody knows yet whether it
+is the tests, the log's new locks or the runner's disk. The workflow now runs every test file and every step
+also after a failure.
+
+**D2's second part is merged** (2026-12-28, 158 tests together). Damage that the first look on
+`Durability::BestEffort` mends is in the opening's damage list, and the index is made again then.
+`readers_do_not_keep_a_writer_out` (`tests/store_threads.rs`): with four readers that hold the index nearly
+all the time no change may take 5 s; here the longest is about 0.2 s, and an unfair lock put in on purpose
+made a put wait 7.5 s. How long a change takes (release, 4 cores, median / longest): a put 0.29 / 2.8 ms with
+no reader and 0.32 to 0.43 / 8.4 to 10.2 ms with 4 readers that never stop. So the median hardly moves and
+the longest are 3 to 4 times as long; where that time goes was not profiled.
+
+**Three things part D found in the log, for part B (B4), not repaired yet:**
+1. A rare race: a segment of own facts is open while it is deleted (`own-… is open 1 times`), in about 1 of
+   25 runs of `a_segment_removed_while_it_is_read`. **So that test of step 1 can fail now and then.**
+2. The slowness the fork saw is on Linux too, under load: that test takes 0.44 s alone and 19 to 24 s when
+   four copies run at once on 4 cores. The cause is not known.
+3. Only where syncs are not kept: after a tidying and a close, a power cut brings the old file back with the
+   note intact. The log keeps the old file, deletes the new one and tells of no damage; the index has the new
+   places, so statements read as damaged though their text is there. The ignored test
+   `an_old_file_that_comes_back` in `tests/store_trouble.rs` is the smallest case.
+
+**After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
+every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,
+and lists what an open would do); the records one by one with their state; `RedbIndex::look` with the reason
+an index did not open; number to names, keys and room in the index; `SystemFiles::read_only` and a shared
+lock that makes no file. And three kinds of damage that the walk does not tell of: the body of an erasure's
+record, one of the two copies of a header, the mark over a whole body. Not begun: none of it is one of the
+issue's boxes, and it would change the log under D2 and E.
+
 What part E proves, each by a test that was seen to fail (the boxes of the issue's step 1):
 
 - The power-cut simulator over the whole store, for every kind of record, a new segment, tidying and a new

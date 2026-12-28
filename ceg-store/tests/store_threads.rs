@@ -1,0 +1,821 @@
+//! Reading while the store is changed. At every file operation of a change, before and after it, somebody asks
+//! for everything there is: nobody waits who need not, every answer is the one before the change or the one after
+//! it, and what is new in an answer is there after a power cut at that very moment.
+mod store_common;
+use ceg_store::{
+    files::{Durability, File, Files},
+    log::Change as Fact,
+    sim::{
+        harness::{faults, power_cuts, Change, Ledger, Plan, Seen, Subject},
+        Rng, SimFile, SimFiles,
+    },
+    store::{Settings, Store, Text},
+    types::{Id, Put},
+    Result,
+};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc, Arc, Mutex, PoisonError,
+    },
+    time::{Duration, Instant},
+};
+use store_common::*;
+
+// ---- a disk that somebody watches ----
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Doing {
+    /// Somebody changing the store reads.
+    Read,
+    Append,
+    Overwrite,
+    Sync,
+    Other,
+}
+
+type Hook = Arc<dyn Fn(&str, Doing) + Send + Sync>;
+
+/// The simulated disk, which says what is done to it before it is done and after. Not what a looker reads.
+#[derive(Clone)]
+struct Watched(SimFiles, Arc<Mutex<Option<Hook>>>);
+struct WatchedFile(SimFile, Arc<str>, Watched);
+
+thread_local!(static LOOKS: Cell<bool> = const { Cell::new(false) });
+
+impl Watched {
+    fn new(files: &SimFiles) -> Self {
+        Watched(files.clone(), Arc::default())
+    }
+    fn watch(&self, hook: Option<Hook>) {
+        *self.1.lock().unwrap() = hook;
+    }
+    fn around<T>(&self, name: &str, doing: Doing, f: impl FnOnce() -> T) -> T {
+        let hook = self.1.lock().unwrap().clone().filter(|_| !LOOKS.get());
+        let Some(hook) = hook else { return f() };
+        hook(name, doing);
+        let done = f();
+        hook(name, doing);
+        done
+    }
+}
+
+impl Files for Watched {
+    type File = WatchedFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<WatchedFile>> {
+        let file = match create {
+            true => self.around(name, Doing::Other, || self.0.open(name, create)),
+            false => self.0.open(name, create),
+        };
+        Ok(file?.map(|f| WatchedFile(f, name.into(), self.clone())))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.around(name, Doing::Other, || self.0.delete(name))
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.0.free_space()
+    }
+    fn durability(&self) -> Durability {
+        Durability::Synced
+    }
+}
+
+impl File for WatchedFile {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        // a segment's header is read when its file is opened, and nobody else opens one meanwhile
+        if at < 1024 {
+            return self.0.read_at(buf, at);
+        }
+        self.2.around(&self.1, Doing::Read, || self.0.read_at(buf, at))
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        let doing = if at < self.0.size()? { Doing::Overwrite } else { Doing::Append };
+        self.2.around(&self.1, doing, || self.0.write_at(buf, at))
+    }
+    fn sync(&self) -> Result<()> {
+        self.2.around(&self.1, Doing::Sync, || self.0.sync())
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        self.2.around(&self.1, Doing::Other, || self.0.truncate(len))
+    }
+    fn size(&self) -> Result<u64> {
+        self.0.size()
+    }
+}
+
+#[cfg(feature = "redb")]
+type Index = ceg_store::index::RedbIndex<Watched>;
+#[cfg(not(feature = "redb"))]
+type Index = ceg_store::index::MemoryIndex;
+type S = Store<Watched, Index, ByBytes>;
+
+fn open_watched(files: &Watched) -> Result<S> {
+    open_with(files, settings())
+}
+
+fn open_with(files: &Watched, settings: Settings) -> Result<S> {
+    #[cfg(feature = "redb")]
+    let index = || Index::open(files.clone());
+    #[cfg(not(feature = "redb"))]
+    let index = || Ok(Index::new());
+    Ok(Store::open(Arc::new(files.clone()), index, ByBytes(1), settings)?.0)
+}
+
+// ---- what can be asked ----
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Item {
+    Statement(Id),
+    Row(Id),
+    Fact(Vec<u8>),
+    Piece(Id),
+    /// How many statements there are.
+    Count,
+}
+
+/// For each part of the answer its bytes, or `None` for what is erased.
+type Answer = Vec<Option<Vec<u8>>>;
+
+const SPACE: u16 = 1;
+
+fn ask<I: ceg_store::index::Index, F: Files>(s: &Store<F, I, ByBytes>, item: &Item) -> Answer {
+    let text = |text| match text {
+        Text::Whole(b) => Some(b),
+        Text::Erased => None,
+        Text::Damaged => panic!("{item:?} is damaged"),
+    };
+    match item {
+        Item::Statement(id) => s.statement(id).unwrap().map(|v| text(v.text)).into_iter().collect(),
+        Item::Row(id) => s.row(id).unwrap().into_iter().map(|v| text(v.text)).collect(),
+        Item::Fact(key) => s.fact(SPACE, key).unwrap().map(Some).into_iter().collect(),
+        Item::Piece(hash) => s.read_piece(hash, 0, usize::MAX).unwrap().map(Some).into_iter().collect(),
+        Item::Count => s.feed(0, usize::MAX).unwrap().iter().map(|_| None).collect(),
+    }
+}
+
+/// What it should be. Statements are numbered as they come.
+fn wanted(t: &Truth, item: &Item) -> Answer {
+    match item {
+        Item::Statement(id) => t.voices.get(id).map(|v| v.1.clone()).into_iter().collect(),
+        Item::Row(id) => t.voices.values().filter(|v| v.0 == *id).map(|v| v.1.clone()).collect(),
+        Item::Fact(key) => t.facts.get(&(SPACE, key.clone())).cloned().map(Some).into_iter().collect(),
+        Item::Piece(hash) => t.pieces.get(hash).cloned().map(Some).into_iter().collect(),
+        Item::Count => t.voices.iter().map(|_| None).collect(),
+    }
+}
+
+// ---- the changes ----
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Put,
+    Erase,
+    Facts,
+    Piece,
+    PieceRemoved,
+    Tidy,
+    TidyFacts,
+    Flush,
+}
+
+/// Puts, and between them each of the others in turn.
+fn kind(step: usize) -> Kind {
+    const ALL: [Kind; 10] = [
+        Kind::Facts,
+        Kind::Erase,
+        Kind::Piece,
+        Kind::Tidy,
+        Kind::Facts,
+        Kind::Flush,
+        Kind::Erase,
+        Kind::TidyFacts,
+        Kind::PieceRemoved,
+        Kind::Tidy,
+    ];
+    if step.is_multiple_of(2) {
+        Kind::Put
+    } else {
+        ALL[step / 2 % ALL.len()]
+    }
+}
+
+/// What a read may be in doubt about, and so wait for.
+#[derive(Clone, Default)]
+struct Doubt {
+    items: BTreeSet<Item>,
+    /// Only after the log has said that the tidying of this file is done: a sync of another segment, the last one.
+    after_tidying: Option<String>,
+}
+
+struct Work {
+    truth: Truth,
+    rng: Rng,
+}
+
+type Changes = Vec<Change>;
+
+impl Work {
+    fn new(seed: u64) -> Self {
+        Work { truth: Truth::default(), rng: Rng(seed) }
+    }
+
+    fn put(&mut self, s: &S, how_many: u64, begin: &mut dyn FnMut(&Truth, Doubt, Changes)) -> Result<()> {
+        let mut now = self.truth.clone();
+        let mut puts = vec![];
+        for _ in 0..how_many {
+            let statement = id(1 << 32 | now.voices.len() as u64);
+            let (row, bytes) = (id(self.rng.below(IDS)), random_statement(&mut self.rng));
+            now.voices.insert(statement, (row, Some(bytes.clone())));
+            puts.push((statement, row, bytes));
+        }
+        let changes = puts.iter().map(|p| Change::Put(voice_name(&p.0), p.2.clone())).collect();
+        // nobody waits for what is only added
+        begin(&now, Doubt::default(), changes);
+        self.truth = now;
+        let puts: Vec<_> = puts.iter().map(|p| Put { statement: p.0, row: p.1, first_held: 1, bytes: &p.2 }).collect();
+        s.put(&puts).map(drop)
+    }
+
+    fn erase(&mut self, s: &S, row: Id, begin: &mut dyn FnMut(&Truth, Doubt, Changes)) -> Result<()> {
+        let (mut now, mut changes) = (self.truth.clone(), vec![]);
+        for (id, v) in now.voices.iter_mut().filter(|v| v.1 .0 == row && v.1 .1.is_some()) {
+            v.1 = None;
+            changes.push(Change::Erase(voice_name(id)));
+        }
+        let half = Doubt { items: [Item::Row(row)].into(), ..Doubt::default() };
+        begin(&now, half, changes);
+        self.truth = now;
+        s.erase(&row).map(drop)
+    }
+
+    fn facts(&mut self, s: &S, begin: &mut dyn FnMut(&Truth, Doubt, Changes)) -> Result<()> {
+        let mut now = self.truth.clone();
+        let (mut facts, mut changes) = (vec![], vec![]);
+        for n in 0..1 + self.rng.below(2) as u8 {
+            let key = vec![b'k', 2 * n + self.rng.below(2) as u8];
+            let there = now.facts.contains_key(&(SPACE, key.clone()));
+            let len = 20 + self.rng.below(700);
+            let value = (!there || self.rng.below(3) > 0).then(|| text(&mut self.rng, len));
+            match &value {
+                Some(v) => {
+                    now.facts.insert((SPACE, key.clone()), v.clone());
+                    changes.push(Change::Put(fact_name(SPACE, &key), v.clone()));
+                }
+                None => {
+                    now.facts.remove(&(SPACE, key.clone()));
+                    changes.push(Change::Delete(fact_name(SPACE, &key)));
+                }
+            }
+            facts.push((key, value));
+        }
+        let items = facts.iter().map(|f| Item::Fact(f.0.clone())).collect();
+        begin(&now, Doubt { items, ..Doubt::default() }, changes);
+        self.truth = now;
+        let facts: Vec<_> = facts.iter().map(|(key, v)| Fact { space: SPACE, key, value: v.as_deref() }).collect();
+        s.change(&facts)
+    }
+
+    fn piece(&mut self, s: &S, begin: &mut dyn FnMut(&Truth, Doubt, Changes)) -> Result<()> {
+        let len = 1 + self.rng.below(2500);
+        let (hash, b) = (id(2 << 32 | self.rng.below(1 << 30)), text(&mut self.rng, len));
+        let mut now = self.truth.clone();
+        now.pieces.insert(hash, b.clone());
+        begin(&now, Doubt::default(), vec![Change::Put(piece_name(&hash), b.clone())]);
+        self.truth = now;
+        s.put_piece(&hash, len, &mut &b[..]).map(drop)
+    }
+
+    /// One change. `begin` is told what will be so after it before the store is asked, and what may wait.
+    fn step(&mut self, s: &S, step: usize, begin: &mut dyn FnMut(&Truth, Doubt, Changes)) -> Result<()> {
+        match kind(step) {
+            Kind::Put => self.put(s, [1, 3, 2][step / 2 % 3], begin),
+            Kind::Erase => {
+                let live = || self.truth.voices.values().filter(|v| v.1.is_some()).map(|v| v.0);
+                // one with several voices, if there is one
+                let row = live().find(|r| live().filter(|x| x == r).count() > 1).or(live().next());
+                row.map_or(Ok(()), |row| self.erase(s, row, begin))
+            }
+            Kind::Facts => self.facts(s, begin),
+            Kind::Piece => self.piece(s, begin),
+            Kind::PieceRemoved => {
+                let Some(hash) = self.truth.pieces.keys().next().copied() else { return Ok(()) };
+                let mut now = self.truth.clone();
+                now.pieces.remove(&hash);
+                let doubt = Doubt { items: [Item::Piece(hash)].into(), ..Doubt::default() };
+                begin(&now, doubt, vec![Change::Delete(piece_name(&hash))]);
+                self.truth = now;
+                s.remove_piece(&hash).map(drop)
+            }
+            Kind::Tidy => {
+                for segment in 1..s.segments() {
+                    begin(&self.truth, moves(s, segment), vec![]);
+                    s.tidy(segment)?;
+                }
+                Ok(())
+            }
+            Kind::TidyFacts => {
+                // what the log knows of a piece is a fact too
+                let facts = self.truth.facts.keys().map(|f| Item::Fact(f.1.clone()));
+                let items = facts.chain(self.truth.pieces.keys().map(|p| Item::Piece(*p))).collect();
+                begin(&self.truth, Doubt { items, ..Doubt::default() }, vec![]);
+                s.tidy_facts(false).map(drop)
+            }
+            Kind::Flush => {
+                begin(&self.truth, Doubt::default(), vec![]);
+                s.flush()
+            }
+        }
+    }
+}
+
+/// What a tidying of this segment moves.
+fn moves(s: &S, segment: u32) -> Doubt {
+    let held = s.feed(0, usize::MAX).unwrap().into_iter().filter(|h| h.at.segment == segment);
+    let items = held.flat_map(|h| [Item::Statement(h.statement), Item::Row(h.row)]).collect();
+    Doubt { items, after_tidying: Some(format!("log-{segment:08}")) }
+}
+
+// ---- looking at every moment ----
+
+/// An answer: when it was given (in operations of the disk), or `None` if it had to wait for its change.
+struct Got {
+    item: Item,
+    answer: Answer,
+    at: Option<u64>,
+}
+
+/// What the lookers and the one who changes the store have in common.
+struct Look {
+    files: SimFiles,
+    items: Mutex<Vec<Item>>,
+    doubt: Mutex<Doubt>,
+    /// Asked and not answered yet.
+    open: Mutex<BTreeSet<Item>>,
+    /// The lookers go when this does.
+    tasks: Mutex<Option<mpsc::Sender<Item>>>,
+    answers: Mutex<mpsc::Receiver<(Item, Answer)>>,
+    got: Mutex<Vec<Got>>,
+    moments: Mutex<BTreeMap<(Kind, Doing), usize>>,
+    kind: Mutex<Kind>,
+    /// Somebody waited who need not: there is no sense in going on.
+    failed: Mutex<Option<String>>,
+}
+
+impl Look {
+    fn moment(&self, file: &str, doing: Doing) {
+        let log = file.starts_with("log-") || file.starts_with("own-");
+        // Readers are kept out while a record is overwritten, and while the index is told of a commit, which is
+        // when redb writes. In a flush nothing but the sync itself is looked at.
+        if doing == Doing::Overwrite && log || file == "index" && doing != Doing::Sync {
+            return;
+        }
+        let kind = *self.kind.lock().unwrap();
+        // the places where a read of the writer's says something: between the voices of a row
+        if doing == Doing::Read && !(log && kind == Kind::Erase) || self.failed.lock().unwrap().is_some() {
+            return;
+        }
+        let mut doubt = {
+            let mut d = self.doubt.lock().unwrap();
+            let other = |tidied: &String| file.starts_with("log-") && !file.starts_with(tidied);
+            if doing == Doing::Sync && d.after_tidying.as_ref().is_some_and(other) {
+                d.after_tidying = None;
+            }
+            match d.after_tidying {
+                Some(_) => BTreeSet::new(),
+                None => d.items.clone(),
+            }
+        };
+        if file == "index" && kind != Kind::Flush {
+            // redb syncs its file also when it has to grow, in the middle of an `add`: that keeps everyone out
+            doubt.extend(self.items.lock().unwrap().iter().cloned());
+        }
+        *self.moments.lock().unwrap().entry((kind, doing)).or_default() += 1;
+        let answers = self.answers.lock().unwrap();
+        // what waited until now
+        while let Ok((item, answer)) = answers.try_recv() {
+            self.answered(item, answer, None);
+        }
+        let ask: Vec<Item> = {
+            let mut open = self.open.lock().unwrap();
+            let ask = self.items.lock().unwrap().iter().filter(|i| !open.contains(*i)).cloned().collect();
+            open.extend(Vec::clone(&ask));
+            ask
+        };
+        let tasks = self.tasks.lock().unwrap().clone().unwrap();
+        ask.iter().for_each(|i| tasks.send(i.clone()).unwrap());
+        loop {
+            let sure = self.open.lock().unwrap().iter().any(|i| !doubt.contains(i));
+            let doubtful = !self.open.lock().unwrap().is_empty();
+            if !sure && !doubtful {
+                return;
+            }
+            let patience = if sure { 5000 } else { 2 };
+            match answers.recv_timeout(Duration::from_millis(patience)) {
+                Ok((item, answer)) => self.answered(item, answer, Some(self.files.operations())),
+                Err(_) if sure => {
+                    let open = self.open.lock().unwrap().clone();
+                    let waits = open.iter().find(|i| !doubt.contains(i));
+                    *self.failed.lock().unwrap() = Some(format!("{kind:?}: {waits:?} waits at {doing:?} of {file}"));
+                    return;
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    fn answered(&self, item: Item, answer: Answer, at: Option<u64>) {
+        self.open.lock().unwrap().remove(&item);
+        self.got.lock().unwrap().push(Got { item, answer, at });
+    }
+
+    /// The change is done: whoever waited for it has an answer now.
+    fn settle(&self) {
+        let answers = self.answers.lock().unwrap();
+        while !self.open.lock().unwrap().is_empty() {
+            let (item, answer) = answers.recv_timeout(Duration::from_secs(20)).expect("somebody waits for ever");
+            self.answered(item, answer, None);
+        }
+    }
+}
+
+/// Lets the lookers go, also when a check fails: a failed test must end.
+struct LetGo<'a>(&'a Look);
+
+impl Drop for LetGo<'_> {
+    fn drop(&mut self) {
+        *self.0.tasks.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+const LOOKERS: usize = 48;
+
+#[test]
+fn at_every_moment_of_a_change() {
+    let (mut moments, mut new, mut waited) = (BTreeMap::new(), 0, BTreeMap::<Kind, usize>::new());
+    for seed in 1..=env("SEEDS", 3) {
+        let disk = SimFiles::new();
+        let files = Watched::new(&disk);
+        let s = open_watched(&files).unwrap();
+        let mut work = Work::new(seed);
+        let (tasks, asked) = mpsc::channel::<Item>();
+        let (answer, answers) = mpsc::channel();
+        let asked = Mutex::new(asked);
+        let look = Arc::new(Look {
+            files: disk.clone(),
+            items: Mutex::default(),
+            doubt: Mutex::default(),
+            open: Mutex::default(),
+            tasks: Mutex::new(Some(tasks)),
+            answers: Mutex::new(answers),
+            got: Mutex::default(),
+            moments: Mutex::default(),
+            kind: Mutex::new(Kind::Put),
+            failed: Mutex::default(),
+        });
+        // what was seen for the first time, and when
+        let mut news: Vec<(u64, Item, Answer)> = vec![];
+        std::thread::scope(|scope| {
+            for _ in 0..LOOKERS {
+                let (s, asked, answer) = (&s, &asked, answer.clone());
+                scope.spawn(move || {
+                    LOOKS.set(true);
+                    loop {
+                        let next = asked.lock().unwrap().recv();
+                        let Ok(item) = next else { break };
+                        let said = ask(s, &item);
+                        if answer.send((item, said)).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            let _let_go = LetGo(&look);
+            let watcher = look.clone();
+            let hook: Hook = Arc::new(move |file, doing| watcher.moment(file, doing));
+            for step in 0..46 {
+                let before = work.truth.clone();
+                *look.kind.lock().unwrap() = kind(step);
+                let mut begin = |now: &Truth, doubt: Doubt, _: Changes| {
+                    let mut items: BTreeSet<Item> = [Item::Count].into();
+                    for t in [&before, now] {
+                        items.extend(t.voices.iter().flat_map(|(s, v)| [Item::Statement(*s), Item::Row(v.0)]));
+                        items.extend(t.facts.keys().map(|f| Item::Fact(f.1.clone())));
+                        items.extend(t.pieces.keys().map(|p| Item::Piece(*p)));
+                    }
+                    *look.items.lock().unwrap() = items.into_iter().collect();
+                    *look.doubt.lock().unwrap() = doubt;
+                    files.watch(Some(hook.clone()));
+                };
+                work.step(&s, step, &mut begin).unwrap();
+                files.watch(None);
+                look.settle();
+                if look.failed.lock().unwrap().is_some() {
+                    break;
+                }
+                for got in std::mem::take(&mut *look.got.lock().unwrap()) {
+                    let (was, is) = (wanted(&before, &got.item), wanted(&work.truth, &got.item));
+                    let what = format!("seed {seed}, step {step}, {:?}: {:?}", kind(step), got.item);
+                    assert!(got.answer == was || got.answer == is, "{what}: neither before nor after");
+                    match got.at {
+                        None => *waited.entry(kind(step)).or_default() += 1,
+                        Some(at) if got.answer != was => news.push((at, got.item, got.answer)),
+                        Some(_) => {}
+                    }
+                }
+            }
+        });
+        if let Some(why) = &*look.failed.lock().unwrap() {
+            panic!("seed {seed}: {why}");
+        }
+        for (k, n) in &*look.moments.lock().unwrap() {
+            *moments.entry(*k).or_insert(0) += n;
+        }
+        // the power goes at the moment of each of these answers
+        news.sort();
+        news.dedup_by(|a, b| (&a.1, &a.2) == (&b.1, &b.2) && a.0 == b.0);
+        let record = disk.record();
+        let mut replay = record.replay(seed);
+        for (at, item, answer) in &news {
+            while (replay.done() as u64) < *at && replay.step() {}
+            for variant in 0..4 {
+                let files = SimFiles::from_disk(replay.disk(variant, &mut Rng(variant)), false);
+                let (s, _) = open(&files).unwrap();
+                assert_eq!(ask(&s, item), *answer, "seed {seed}: {item:?} was seen at operation {at} and is not safe");
+            }
+        }
+        new += news.len();
+    }
+    println!("{moments:?}\n{new} times something new was seen; waited: {waited:?}");
+    for (kind, doing) in [
+        (Kind::Put, Doing::Append),
+        (Kind::Put, Doing::Sync),
+        (Kind::Erase, Doing::Read),
+        (Kind::Erase, Doing::Sync),
+        (Kind::Facts, Doing::Sync),
+        (Kind::Piece, Doing::Sync),
+        (Kind::PieceRemoved, Doing::Sync),
+        (Kind::Tidy, Doing::Append),
+        (Kind::Tidy, Doing::Sync),
+        (Kind::TidyFacts, Doing::Sync),
+    ] {
+        assert!(moments.contains_key(&(kind, doing)), "no {doing:?} in {kind:?}");
+    }
+    assert!(!cfg!(feature = "redb") || moments.contains_key(&(Kind::Flush, Doing::Sync)));
+    assert!(new > 20);
+    // the doubt is there, and only where the store says so
+    for kind in [Kind::Erase, Kind::Facts, Kind::PieceRemoved, Kind::Tidy] {
+        assert!(waited.contains_key(&kind), "nobody was ever in doubt about {kind:?}");
+    }
+    assert!(!waited.contains_key(&Kind::Flush), "{waited:?}");
+}
+
+// ---- changes while a segment is tidied, and the power goes ----
+
+/// Work in which a segment is tidied, and the store changed in the middle of it: a row with a voice in that
+/// segment is erased, statements are put and facts changed. It is the same every time.
+struct Meanwhile {
+    seed: u64,
+    rounds: usize,
+}
+
+impl Meanwhile {
+    /// Tidy a segment and do `f` while its new file is written and not synced yet. False: it did not come to that.
+    fn tidy(files: &Watched, s: &S, segment: u32, f: impl FnOnce() -> Result<()>) -> Result<bool> {
+        let (say, said) = mpsc::channel::<bool>();
+        let (go, wait) = mpsc::channel::<()>();
+        let (reached, wait) = (say.clone(), Mutex::new(wait));
+        let name = format!("log-{segment:08}");
+        let (first, written) = (AtomicBool::new(true), AtomicBool::new(false));
+        files.watch(Some(Arc::new(move |file, doing| {
+            if !file.starts_with(&name) || doing == Doing::Read {
+                return;
+            }
+            // Only the sync of what was just written. After a step that failed the new file is cut to nothing and
+            // synced: the log is held for that, so nobody may stop there.
+            let written = written.swap(doing == Doing::Append, Ordering::SeqCst);
+            if doing == Doing::Sync && written && first.swap(false, Ordering::SeqCst) {
+                reached.send(true).unwrap();
+                _ = wait.lock().unwrap().recv();
+            }
+        })));
+        std::thread::scope(|scope| {
+            let tidying = scope.spawn(move || {
+                let done = s.tidy(segment);
+                _ = say.send(false);
+                done
+            });
+            let there = said.recv().unwrap();
+            files.watch(None);
+            let did = if there { f() } else { Ok(()) };
+            _ = go.send(());
+            let tidied = tidying.join().unwrap();
+            did.and(tidied).map(|_| there)
+        })
+    }
+
+    fn all(&self, files: &SimFiles, ledger: Option<&Ledger>, did: &AtomicUsize) -> Result<Truth> {
+        let files = Watched::new(files);
+        let mut s = open_watched(&files)?;
+        let mut work = Work::new(self.seed);
+        let mut begin = |_: &Truth, _: Doubt, changes: Changes| {
+            if let Some(l) = ledger {
+                l.begin(changes);
+            }
+        };
+        let confirm = || ledger.map_or((), Ledger::confirm);
+        for round in 0..self.rounds {
+            for _ in 0..3 {
+                work.put(&s, 3, &mut begin)?;
+                confirm();
+            }
+            work.facts(&s, &mut begin)?;
+            confirm();
+            for segment in 1..s.segments() {
+                let live = |segment: Option<u32>| {
+                    let held = s.feed(0, usize::MAX).unwrap();
+                    held.into_iter().find(|h| !h.erased && segment.is_none_or(|n| h.at.segment == n)).map(|h| h.row)
+                };
+                // something to gain, and something copied by the time it is erased
+                let Some(row) = live(Some(segment)) else { continue };
+                work.erase(&s, row, &mut begin)?;
+                confirm();
+                let there = Self::tidy(&files, &s, segment, || {
+                    if let Some(row) = live(Some(segment)).or(live(None)) {
+                        work.erase(&s, row, &mut begin)?;
+                        confirm();
+                    }
+                    work.put(&s, 2, &mut begin)?;
+                    confirm();
+                    work.facts(&s, &mut begin)?;
+                    confirm();
+                    Ok(())
+                })?;
+                did.fetch_add(there.into(), Ordering::Relaxed);
+            }
+            if round == self.rounds / 2 {
+                s.close()?;
+                s = open_watched(&files)?;
+            }
+        }
+        Ok(work.truth)
+    }
+}
+
+impl Subject for Meanwhile {
+    type Store = Sim;
+    fn open(&self, files: &SimFiles) -> Result<Sim> {
+        Ok(open(files)?.0)
+    }
+    fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
+        self.all(files, Some(ledger), &AtomicUsize::new(0)).map(drop)
+    }
+    fn look(&self, store: Sim, files: &SimFiles, names: &[Vec<u8>]) -> Result<Seen> {
+        store_common::Work::new(1, 1).look(store, files, names)
+    }
+}
+
+/// What is erased while its segment is written anew is in neither file, whenever the power goes.
+#[test]
+fn a_power_cut_while_a_segment_is_tidied_and_the_store_changed() {
+    let (files, did) = (SimFiles::new(), AtomicUsize::new(0));
+    let truth = Meanwhile { seed: 1, rounds: 5 }.all(&files, None, &did).unwrap();
+    let (s, _) = open(&files).unwrap();
+    assert_eq!(content(&s).unwrap(), truth.names());
+    assert!(did.load(Ordering::Relaxed) > 5, "{did:?} times something was done meanwhile");
+    for seed in 1..=2 {
+        let r =
+            power_cuts(&Meanwhile { seed, rounds: 3 }, Plan { seed, ..Plan::disks(env("CUTS", 8000) / 2) }).unwrap();
+        println!("{r}");
+        assert!(r.clean(), "seed {seed}: {r}");
+    }
+}
+
+/// After a full disk, a short write or a failed sync, whoever of the two it hits.
+#[test]
+fn a_fault_while_a_segment_is_tidied_and_the_store_changed() {
+    let r = faults(&Meanwhile { seed: 3, rounds: 2 }, 1).unwrap();
+    println!("{r}");
+    assert!(r.clean(), "{r}");
+}
+
+/// Readers that never stop do not keep a writer out. How long is too long is far above what it takes, on a slow
+/// system too: a lock that lets readers in for ever would keep it out until they stop.
+#[test]
+fn readers_do_not_keep_a_writer_out() {
+    const TOO_LONG: Duration = Duration::from_secs(5);
+    let files = Watched::new(&SimFiles::new());
+    let s = open_watched(&files).unwrap();
+    let mut work = Work::new(9);
+    let quiet = &mut |_: &Truth, _: Doubt, _: Changes| {};
+    (0..100).for_each(|_| work.put(&s, 10, quiet).unwrap());
+    let begun = Instant::now();
+    let done = AtomicBool::new(false);
+    let (mut longest, reads) = (BTreeMap::<Kind, Duration>::new(), AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for t in 0..4 {
+            let (s, done, reads) = (&s, &done, &reads);
+            scope.spawn(move || {
+                let mut rng = Rng(t);
+                // they stop in the end, so that a writer that is kept out is told of
+                while !done.load(Ordering::Acquire) && begun.elapsed() < 4 * TOO_LONG {
+                    let row = id(rng.below(IDS));
+                    _ = (s.row(&row).unwrap(), s.voices(&row).unwrap(), s.fact(SPACE, b"k\0").unwrap());
+                    s.pieces(&[0; 32], 2).unwrap().iter().for_each(|p| _ = s.read_piece(p, 0, 9).unwrap());
+                    // long ones, so that at almost every moment one of the four has the index
+                    (0..20).for_each(|_| _ = s.feed(0, usize::MAX).unwrap());
+                    reads.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
+        for step in 0..60 {
+            let t = Instant::now();
+            work.step(&s, step, quiet).unwrap();
+            let l = longest.entry(kind(step)).or_default();
+            *l = t.elapsed().max(*l);
+        }
+        done.store(true, Ordering::Release);
+    });
+    println!("{reads:?} rounds of reads, the longest change of each kind: {longest:?}");
+    assert!(longest.values().all(|t| *t < TOO_LONG), "{longest:?}");
+    assert!(longest.len() == 8 && reads.load(Ordering::Relaxed) > 4);
+}
+
+/// Two tidy, two change and two read, all at once and as fast as they can.
+#[test]
+fn everything_at_once() {
+    let disk = SimFiles::new();
+    let files = Watched::new(&disk);
+    // a segment has more of them than the index is told of at once
+    let mut settings = settings();
+    settings.log.statements = 64 << 10;
+    let s = open_with(&files, settings).unwrap();
+    let mut rng = Rng(4);
+    let texts: Vec<Vec<u8>> = (0..1800).map(|n| statement(&[], &[n as u8 % 5], 1, 1, &text(&mut rng, 24))).collect();
+    let row = |n: usize| id((n % 300) as u64);
+    let (done, tidied) = (AtomicBool::new(false), AtomicUsize::new(0));
+    let erased = Mutex::new(BTreeSet::new());
+    std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..2)
+            .map(|t| {
+                let (s, texts, erased) = (&s, &texts, &erased);
+                scope.spawn(move || {
+                    for n in (t..texts.len()).step_by(2) {
+                        let put = Put { statement: id(1000 + n as u64), row: row(n), first_held: 1, bytes: &texts[n] };
+                        s.put(&[put]).unwrap();
+                        s.change(&[Fact { space: 1, key: &[t as u8], value: Some(&[n as u8; 200]) }]).unwrap();
+                        if n % 7 == 0 {
+                            let gone = s.voices(&row(n / 2)).unwrap();
+                            s.erase(&row(n / 2)).unwrap();
+                            erased.lock().unwrap().extend(gone.iter().map(|h| h.number));
+                        }
+                    }
+                })
+            })
+            .collect();
+        for _ in 0..2 {
+            scope.spawn(|| {
+                while !done.load(Ordering::Acquire) {
+                    for n in 1..s.segments() {
+                        tidied.fetch_add(s.tidy(n).unwrap().into(), Ordering::Relaxed);
+                    }
+                    s.tidy_facts(false).unwrap();
+                }
+            });
+        }
+        for t in 0..2 {
+            let (s, texts, erased, done) = (&s, &texts, &erased, &done);
+            scope.spawn(move || {
+                let mut rng = Rng(70 + t);
+                while !done.load(Ordering::Acquire) {
+                    let gone = erased.lock().unwrap().clone();
+                    for h in s.feed(rng.below(1800), 40).unwrap() {
+                        let n = u64::from_be_bytes(h.statement[..8].try_into().unwrap()) as usize - 1000;
+                        match s.read(&h).unwrap().text {
+                            Text::Whole(b) => assert!(b == texts[n] && !gone.contains(&h.number), "erased or another"),
+                            Text::Erased => {}
+                            Text::Damaged => panic!("{n} is damaged"),
+                        }
+                    }
+                    // erased as one: whatever is live came after what is not
+                    let voices = s.row(&id(rng.below(300))).unwrap();
+                    let live = voices.iter().position(|v| v.text != Text::Erased).unwrap_or(voices.len());
+                    assert!(voices[live..].iter().all(|v| matches!(v.text, Text::Whole(_))), "half erased");
+                    if let Some(v) = s.fact(1, &[t as u8]).unwrap() {
+                        assert!(v.len() == 200 && v.iter().all(|b| *b == v[0]));
+                    }
+                }
+            });
+        }
+        let ends: Vec<_> = writers.into_iter().map(|w| w.join()).collect();
+        done.store(true, Ordering::Release);
+        ends.into_iter().for_each(|e| e.unwrap());
+    });
+    println!("{tidied:?} times a segment was tidied");
+    assert!(tidied.load(Ordering::Relaxed) > 5);
+    assert_eq!(s.feed(0, usize::MAX).unwrap().len(), texts.len());
+    s.close().unwrap();
+    let (s, _) = open(&disk).unwrap();
+    assert!(index_is_right(&s, disk.disk(), settings).unwrap());
+}

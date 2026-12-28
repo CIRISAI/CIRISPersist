@@ -35,6 +35,12 @@ fn check(files: &Mem, work: &Work, k: usize, rng: &mut Rng) -> usize {
         panic!("{}: {t}", say("text is left"));
     }
     same(&made_again(&store.0).unwrap(), &store.1);
+    let two = files
+        .image()
+        .iter()
+        .filter(|(n, f)| n.ends_with("-b") && !f.is_empty())
+        .any(|(n, _)| files.image().get(&n.replace("-b", "")).is_some_and(|f| !f.is_empty()));
+    assert!(!two, "{}", say("a segment has two files"));
     which
 }
 

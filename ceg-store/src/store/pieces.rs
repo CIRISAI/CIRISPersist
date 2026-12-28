@@ -1,10 +1,10 @@
 //! Large pieces of bytes, one file each.
 use super::{LogFiles, Store, Writer};
 use crate::{
-    files::{File, Files},
+    files::Files,
     index::Index,
     log::{self, PIECES},
-    types::{Id, Rule},
+    types::{At, Id, Rule},
     Error, Result,
 };
 use std::{
@@ -53,12 +53,6 @@ impl<F: Files> PieceWriter<F> {
     pub fn write(&mut self, bytes: &[u8]) -> Result<()> {
         self.writer.write(bytes)
     }
-}
-
-/// The name of a piece's file, as the contract has it.
-fn name(hash: &Id) -> String {
-    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-    format!("bytes/{:02x}/{hex}", hash[0])
 }
 
 impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
@@ -130,13 +124,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Give up a piece that is being written: nothing of it is left when this returns.
     pub fn give_up_piece(&self, piece: PieceWriter<F>) -> Result<()> {
-        let PieceWriter { writer, claim } = piece;
+        // nobody begins it again before it is gone
+        let PieceWriter { writer, claim: _claim } = piece;
         let mut w = self.writer()?;
-        // another store, or this one before it was closed and opened again: its file is somebody else's now
-        if !claim.as_ref().is_some_and(|c| Arc::ptr_eq(&c.writing, &self.writing)) {
-            return Err(Error::Invalid("a writer whose piece was finished, or of another store"));
-        }
-        self.empty(writer.hash())?;
         let given_up = w.log.give_up_piece(writer, &|space, key| self.at(space, key));
         let commit = self.done(&w, given_up)?;
         self.tell(&mut w, &commit)
@@ -158,43 +148,26 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Remove a file that is no piece.
     pub(super) fn remove_file(&self, w: &mut Writer<F>, hash: &Id) -> Result<()> {
-        self.empty(hash)?;
         let removed = w.log.remove_piece(hash, &|space, key| self.at(space, key));
         let commit = self.done(w, removed)?;
         self.tell(w, &commit)
     }
 
-    /// Overwrite and cut to nothing the file of a piece the log knows for a loose one. The log does it too, but
-    /// writes a record first, and for that there may be no room until this file has given its own back.
-    fn empty(&self, hash: &Id) -> Result<()> {
-        let Some(file) = self.files.open(&name(hash), false)? else { return Ok(()) };
-        let (size, zeros) = (file.size()?, vec![0; PART]);
-        if size == 0 {
-            return Ok(());
-        }
-        let mut at = 0;
-        while at < size {
-            let n = (size - at).min(PART as u64);
-            file.write_at(zeros.get(..n as usize).unwrap_or_default(), at)?;
-            at += n;
-        }
-        file.sync()?;
-        file.truncate(0)?;
-        file.sync()
-    }
-
     /// How long a piece is. `None`: it is not held.
     pub fn piece_len(&self, hash: &Id) -> Result<Option<u64>> {
-        let w = self.reader();
-        let Some(at) = self.at(PIECES, hash)? else { return Ok(None) };
-        w.log.piece_len(at, hash).map(Some).map_err(|e| self.damage(e))
+        self.piece(hash, |at| self.reader.piece_len(at, hash))
     }
 
     /// Up to `len` bytes of a piece from `from` on, checked block by block. `None`: it is not held.
     pub fn read_piece(&self, hash: &Id, from: u64, len: usize) -> Result<Option<Vec<u8>>> {
-        let w = self.reader();
-        let Some(at) = self.at(PIECES, hash)? else { return Ok(None) };
-        w.log.read_piece(at, hash, from, len).map(Some).map_err(|e| self.damage(e))
+        self.piece(hash, |at| self.reader.read_piece(at, hash, from, len))
+    }
+
+    fn piece<T>(&self, hash: &Id, read: impl Fn(At) -> Result<T>) -> Result<Option<T>> {
+        self.together(|during| {
+            let Some(at) = self.at(PIECES, hash)? else { return Ok(Some(None)) };
+            Ok(self.told(during, read(at))?.map(Some))
+        })
     }
 
     /// The hashes of the pieces held, in order from `from` on, itself among them.

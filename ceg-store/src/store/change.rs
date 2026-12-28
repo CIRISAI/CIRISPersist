@@ -1,13 +1,16 @@
 //! Changing the store: always the log first, synced, then the index.
-use super::{Store, Text, Writer};
+use super::{read::During, Store, Text, Writer};
 use crate::{
     files::Files,
-    index::Index,
+    index::{Commit, Index},
     log::Change,
     types::{At, Id, Number, Put, Rule, Space},
     Error, Result,
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::PoisonError};
+
+/// The index is told of so many moved statements at once.
+const MOVES: usize = 256;
 
 impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// Where a fact is now. For the log, which asks while it is being changed.
@@ -29,7 +32,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             if numbers.contains_key(&p.statement) {
                 continue;
             }
-            let there = self.best(&w, &p.statement)?.filter(|v| matches!(v.text, Text::Whole(_)));
+            let there =
+                self.best(During::Nothing, &p.statement)?.flatten().filter(|v| matches!(v.text, Text::Whole(_)));
             let number = there.map_or(next, |v| v.held.number);
             if number == next {
                 new.push(*p);
@@ -97,26 +101,51 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// be lost, and is made once more then. An erased row takes none.
     pub fn set_proof(&self, number: Number, rules: u64, proof: &[u8]) -> Result<()> {
         let mut w = self.writer()?;
-        let set = self.index.write().unwrap_or_else(std::sync::PoisonError::into_inner).set_proof(number, rules, proof);
+        let set = self.index.write().unwrap_or_else(PoisonError::into_inner).set_proof(number, rules, proof);
         self.asked(set)?;
         self.count(&mut w)
     }
 
     /// Write a segment of statements anew without the room of erased texts. False: there is nothing to gain.
     ///
-    /// Everybody who wants bytes waits meanwhile. A segment with damage in it is left as it is
-    /// (`Error::Damaged`).
+    /// The store goes on meanwhile, in reading and in changing: it is held only at the beginning (where the
+    /// index may have to be flushed) and at the end. A segment with damage in it is left as it is
+    /// (`Error::Damaged`). After an error that did not stop the store nothing has changed.
     pub fn tidy(&self, segment: u32) -> Result<bool> {
+        let _one = self.tidying.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut t = {
+            let mut w = self.writer()?;
+            if segment >= w.log.segments() {
+                return Err(Error::Invalid("tidying a segment that is still in use"));
+            }
+            if w.flushed.0.segment <= segment {
+                self.flush_index(&mut w)?;
+            }
+            let safe = w.flushed.0;
+            let begun = w.log.begin_tidy(segment, safe);
+            self.done(&w, begun)?
+        };
+        let steps = loop {
+            match t.step() {
+                Ok(true) if self.is_stopped() => break Err(Error::Stopped),
+                Ok(true) => {}
+                done => break done,
+            }
+        };
         let mut w = self.writer()?;
-        if segment >= w.log.segments() {
-            return Err(Error::Invalid("tidying a segment that is still in use"));
+        if let Err(e) = steps {
+            let given_up = w.log.give_up_tidy(t);
+            self.done(&w, given_up)?;
+            return Err(e);
         }
-        if w.flushed.0.segment <= segment {
-            self.flush_index(&mut w)?;
+        let tidied = w.log.finish_tidy(&mut t);
+        let Some(mut commit) = self.done(&w, tidied)? else { return Ok(false) };
+        // Every read waits while a commit is applied, so not all moves at once. Until the last part the index
+        // covers what it covered: should it be read again from there, it is told of all of them once more.
+        let (covers, covers_facts, _) = self.index().covers();
+        for moved in std::mem::take(&mut commit.moved).chunks(MOVES) {
+            self.add(&Commit { moved: moved.to_vec(), covers, covers_facts, ..Commit::default() })?;
         }
-        let safe = w.flushed.0;
-        let tidied = w.log.tidy(segment, safe);
-        let Some(commit) = self.done(&w, tidied)? else { return Ok(false) };
         self.tell(&mut w, &commit)?;
         Ok(true)
     }

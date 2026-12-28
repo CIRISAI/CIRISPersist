@@ -6,31 +6,53 @@
 //!
 //! # What may be called from several threads
 //!
-//! Everything, on one `&Store`: it is `Sync` where its files, index and rule are. There are two locks, always
-//! taken in this order: the log's, then the index's.
+//! Everything, on one `&Store`: it is `Sync` where its files, index and rule are. Reads never wait for each
+//! other, and **no read waits for a sync**, but in the two cases below.
 //!
 //! | who | waits for |
 //! |---|---|
-//! | reads that ask the index alone: [`held`](Store::held), [`voices`](Store::voices), [`namers`](Store::namers), [`under`](Store::under), [`room`](Store::room), [`feed`](Store::feed), [`rows_from`](Store::rows_from), [`waiting`](Store::waiting), [`proof`](Store::proof), [`facts`](Store::facts), [`pieces`](Store::pieces) | a commit being applied to the index, and a flush of it. **Not** the log's sync |
-//! | reads that give bytes: [`statement`](Store::statement), [`row`](Store::row), [`read`](Store::read), [`fact`](Store::fact), [`piece_len`](Store::piece_len), [`read_piece`](Store::read_piece), and what counts them | **the whole change under way**: the log's write and sync, and for [`tidy`](Store::tidy) the writing of a whole segment |
-//! | changes | each other, and the reads of bytes under way |
+//! | reads that ask the index alone: [`held`](Store::held), [`voices`](Store::voices), [`namers`](Store::namers), [`under`](Store::under), [`room`](Store::room), [`feed`](Store::feed), [`rows_from`](Store::rows_from), [`waiting`](Store::waiting), [`proof`](Store::proof), [`facts`](Store::facts), [`pieces`](Store::pieces), [`has_piece`](Store::has_piece) | a commit being applied to the index. Not a flush |
+//! | reads that give bytes: [`statement`](Store::statement), [`row`](Store::row), [`read`](Store::read), [`fact`](Store::fact), [`piece_len`](Store::piece_len), [`read_piece`](Store::read_piece) | the same, and in the log the writes that overwrite one record or the moment a tidied segment changes its file |
+//! | the same, where the first look is **in doubt** | the whole change under way, with its syncs |
+//! | [`usage`](Store::usage), [`usage_facts`](Store::usage_facts), [`segments`](Store::segments) | the whole change under way, and changes wait for them |
+//! | changes, a flush among them | each other, and reads that are under way: of the index before a commit is applied to it, of any piece's bytes before a piece is removed. A tidying of a segment only for its beginning and its end; a second tidying for the first |
 //! | [`PieceWriter`]'s own `write` and `sync` | nobody: they work on a file of their own |
 //!
-//! Reads never wait for each other. So many threads can read while one writes, but whoever wants bytes waits
-//! for a sync that has begun. The lower parts make it so, and this is what would have to change there:
+//! **In doubt** is a read of the very thing that is being changed or was just moved: the row being erased (some
+//! of its voices are overwritten and others not yet), the fact being replaced, the piece being removed, a
+//! statement whose segment was tidied since the index was asked, a fact or a piece whose record
+//! [`tidy_facts`](Store::tidy_facts) is moving. The log's reader says "damaged" there, for it cannot know
+//! better. So the changes are kept out, the index is asked again, and what is read then is so. What is really
+//! damaged is read twice each time.
 //!
-//! - `Log::put` and all other changes take `&mut self`, so nobody can read through the same `Log` meanwhile.
-//!   The log would have to give out a reader of its own (the open segments and where each ends), which goes on
-//!   while a commit is written behind that end. What overwrites or moves (erasing, a replaced fact, tidying)
-//!   would still need everybody out for its last step.
-//! - `Index::flush` takes `&self` and reads can go on during it, but the store still holds the index's lock
-//!   alone for it, so every read waits for the sync of the index.
-//! - `Log::tidy` is one call for a whole segment. In steps, as a piece of bytes is written, it would hold the
-//!   log only for its two records.
+//! The other case is **the index's file growing**: redb syncs it then, in the middle of a commit that is applied,
+//! and every read waits. The file grows by doubling, so this is seldom, and seldomer as it gets larger.
 //!
 //! No read calls the caller back while a lock is held, so nothing called from a caller's loop can wait for
 //! itself. That is why lists are given as a `Vec`, with a limit where they can be long. The [`Rule`] is called
 //! with the log held and must not ask the store.
+//!
+//! The locks, in the order in which they are taken: one for whoever tidies; the log's, alone for a change and
+//! shared by reads in doubt; the index's, alone only while a commit is applied. A flush holds the index's
+//! shared. It is done with the log held alone, so no commit can wait for the index meanwhile, behind which new
+//! reads would have to wait too.
+//!
+//! # What a read may see of a change under way
+//!
+//! A read finds things through the index, and the index is told of a commit after the log has synced it. So
+//! nothing is seen that a power cut at that moment would take back:
+//!
+//! - **What was put** (a statement, a fact's new value, a piece) is not seen until it is safe, although the
+//!   log's reader would find it a moment earlier: nobody knows its place before.
+//! - **What was erased** can be seen as erased a moment before the index says so. The log overwrites a text only
+//!   after the record of the erasure is synced, and an open after a power cut does the rest. A row is seen as
+//!   erased whole or not at all.
+//! - **What was replaced, deleted or removed** is seen as it was until the index is told, or the read is in doubt
+//!   and waits for it.
+//! - **What was moved** is the same bytes in either place, and the new place is told after it is safe.
+//!
+//! A proof is the exception: it is in the index alone, is seen at once, and is safe after the next flush. It is
+//! only a cache.
 //!
 //! # After an error
 //!
@@ -57,7 +79,7 @@
 use crate::{
     files::{Durability, File, Files},
     index::{Commit, Index, Walk},
-    log::{self, Damage, Log, LOOSE, PIECES},
+    log::{self, Damage, Log, Reader, LOOSE, PIECES},
     types::{Id, Position, Rule, Space},
     Error, Result,
 };
@@ -147,7 +169,11 @@ pub struct Store<F: Files, I, R> {
     files: Arc<F>,
     rule: R,
     settings: Settings,
+    /// Held by whoever tidies a segment, for all of it.
+    tidying: Mutex<()>,
     log: RwLock<Writer<F>>,
+    /// Reads the log while it is changed.
+    reader: Reader<LogFiles<F>>,
     index: RwLock<I>,
     stopped: AtomicBool,
     /// The pieces that are being written or removed.
@@ -190,7 +216,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         #[cfg(feature = "mistakes")]
         let log_files = Arc::new(LogFiles::new(files.clone(), settings.mistake));
 
-        distrust(&*files, &log_files, settings.log)?;
+        let mended = distrust(&*files, &log_files, settings.log, &rule)?;
         let mut index = index()?;
         let (a, b, version) = index.covers();
         let (log, found) = Log::open(log_files.clone(), settings.log, (a, b))?;
@@ -216,11 +242,18 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             (from, walked.since, opening.index_made_again) = (log.covers(), 0, true);
         }
         opening.damage = walked.damage;
+        for damage in mended {
+            if !opening.damage.contains(&damage) {
+                opening.damage.push(damage);
+            }
+        }
 
         let store = Store {
             files,
             rule,
             settings,
+            tidying: Mutex::default(),
+            reader: log.reader(),
             log: RwLock::new(Writer { log, since: walked.since, flushed: from }),
             index: RwLock::new(index),
             stopped: AtomicBool::new(false),
@@ -280,10 +313,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             self.flush_index(&mut w)?;
             w.log.covers()
         };
-        let Store { files, log, index, lock, .. } = self;
+        let Store { files, log, reader, index, lock, .. } = self;
         // the index writes once more when it goes
         drop(index);
-        drop(log);
+        drop((log, reader));
         let done = match files.durability() {
             Durability::Synced => Ok(()),
             Durability::BestEffort => write_closed(&*files, covers),
@@ -327,13 +360,17 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Tell the index of a commit the log has synced, and flush it if it is time.
     fn tell(&self, w: &mut Writer<F>, commit: &Commit) -> Result<()> {
+        self.add(commit)?;
+        self.count(w)
+    }
+
+    fn add(&self, commit: &Commit) -> Result<()> {
         let told = self.index.write().unwrap_or_else(PoisonError::into_inner).add(commit);
         if told.is_err() {
             // whatever the error: the log has something the index does not know
             self.stopped.store(true, Ordering::Release);
         }
-        told?;
-        self.count(w)
+        told
     }
 
     fn count(&self, w: &mut Writer<F>) -> Result<()> {
@@ -346,35 +383,48 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     fn flush_index(&self, w: &mut Writer<F>) -> Result<()> {
         let covers = w.log.covers();
-        let mut index = self.index.write().unwrap_or_else(PoisonError::into_inner);
-        let (a, b, _) = index.covers();
-        let flushed = if (a, b) == covers {
-            index.flush()
-        } else {
+        let (a, b, _) = self.index().covers();
+        if (a, b) != covers {
             // the log took back what it had begun: there is nothing in it for the index but the position
             let nothing = Commit { covers: covers.0, covers_facts: covers.1, ..Commit::default() };
-            index.add(&nothing).and_then(|()| index.flush())
-        };
-        drop(index);
-        self.asked(flushed)?;
+            self.add(&nothing)?;
+        }
+        // shared: reads go on, and nobody can want it alone, for that takes the log which is held here
+        self.asked(self.index().flush())?;
         (w.since, w.flushed) = (0, covers);
         Ok(())
     }
 }
 
 /// On a disk that does not keep syncs: delete an index the store was not closed with, before anybody reads it.
-fn distrust<F: Files>(files: &F, log_files: &Arc<LogFiles<F>>, settings: log::Settings) -> Result<()> {
+///
+/// For that the log is opened once before it is opened for good. What it finds damaged and mends then is not
+/// found again, so it is given back here.
+fn distrust<F: Files>(
+    files: &F,
+    log_files: &Arc<LogFiles<F>>,
+    settings: log::Settings,
+    rule: &dyn Rule,
+) -> Result<Vec<Damage>> {
     let closed = take_closed(files)?;
     // the system's files know what a sync promises only once a file that is there was opened
     if files.open(INDEX, false)?.is_none() || files.durability() == Durability::Synced {
-        return Ok(());
+        return Ok(vec![]);
     }
-    // the log may have gone on after that close, or have lost its end
-    let same = |covers| Log::open(log_files.clone(), settings, covers).is_ok_and(|(log, _)| log.covers() == covers);
-    if !closed.is_some_and(same) {
+    let (mut same, mut mended) = (false, vec![]);
+    if let Some(covers) = closed {
+        if let Ok((log, _)) = Log::open(log_files.clone(), settings, covers) {
+            // the log may have gone on after that close, or have lost its end
+            same = log.covers() == covers;
+            // from its end on there is nothing to read: what is left is what opening found
+            mended = log.walk(log.covers(), rule, &mut |_| Ok(()))?;
+        }
+    }
+    // after damage it is not sure either that the index has the places of the files that were kept
+    if !same || !mended.is_empty() {
         files.delete(INDEX)?;
     }
-    Ok(())
+    Ok(mended)
 }
 
 fn write_closed<F: Files>(files: &F, covers: (Position, Position)) -> Result<()> {

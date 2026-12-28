@@ -31,16 +31,20 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: toolchain
         run: rustup toolchain install 1.97.0 --profile minimal --component clippy --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ceg-store
+      # every test file runs, also after one has failed, and so do the steps after this one:
+      # one run shows all that fails on a system
       - name: test
-        run: cargo test
+        run: cargo test --no-fail-fast -- --show-output
       # the six deliberate mistakes: each must be found, and a plain `cargo test` does not build them
       - name: the six mistakes
+        if: ${{ !cancelled() }}
         run: cargo test --features mistakes --test store_mistakes
       - name: clippy
+        if: ${{ !cancelled() }}
         run: cargo clippy --all-targets -- -D warnings

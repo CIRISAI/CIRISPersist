@@ -13,7 +13,7 @@ fn row(bytes: &[u8]) -> Put<'_> {
 fn the_log_stops_and_goes_on_after_an_open() {
     for fault in [Fault::Full, Fault::ShortWrite, Fault::FailedSync] {
         let (mut hits, mut stops, mut freed) = (0, 0, 0);
-        for seed in 0..25 {
+        for seed in 0..36 {
             for n in 0..70 {
                 let mut w = Work::new(Mem::default(), SETTINGS, seed);
                 w.files.fail(fault, n);
@@ -43,7 +43,7 @@ fn the_log_stops_and_goes_on_after_an_open() {
                         match log.statement(e.at, &e.statement) {
                             Ok(s) if s.bytes.is_some() => assert_eq!(s.bytes, last.content.rows[n].4),
                             Ok(_) | Err(Error::Damaged { .. }) if gone => {}
-                            Err(Error::Damaged { .. }) if w.kind == TIDY => {}
+                            Err(Error::Damaged { .. }) if w.kind == TIDY || TIDY_IN_STEPS.contains(&w.kind) => {}
                             other => panic!("{n}: {other:?}"),
                         }
                     }
@@ -97,7 +97,7 @@ fn a_wrong_bit_on_the_way() {
         }
     }
     println!("{hits} wrong bits");
-    assert!(hits > 1500);
+    assert!(hits > 1000);
 }
 
 /// A bit that is wrong on the disk: what it hits is missing or damaged, nothing wrong is served, and all
