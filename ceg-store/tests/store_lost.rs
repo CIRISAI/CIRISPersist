@@ -241,6 +241,8 @@ fn a_kept_index_names_what_a_lost_segment_had() {
             all += found.values().filter(|v| v.is_none()).count();
             // the piece's record, in the lists of pieces
             assert_eq!(s.pieces(&[0; 32], 9).unwrap(), [id(7)]);
+            let c = s.check().unwrap();
+            assert!(c.found_nothing() && c.given_up == 0 && !c.damage.is_empty(), "{c:?}");
         }
         assert_eq!(said(&files), [false; 2]);
         is_lost_for_good(&without(&files, "index"));
@@ -398,6 +400,9 @@ fn what_a_tidying_gives_up_is_said() {
         assert!(!opening.facts_lost && opening.damage.is_empty(), "{opening:?}");
         let found = facts(&s);
         assert!(found.len() == keys.len() && found.values().filter(|v| v.is_none()).count() == 1);
+        // and the comparison does not call that index wrong
+        let c = s.check().unwrap();
+        assert!(c.found_nothing() && c.given_up == 1, "{c:?}");
     }
     let files = without(&files, "index");
     let (s, opening) = open(&files).unwrap();
