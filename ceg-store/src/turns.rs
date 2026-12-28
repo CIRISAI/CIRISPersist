@@ -14,12 +14,15 @@
 //! somebody a turn, never more.
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    LockResult, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
+    Condvar, LockResult, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
 };
 
 pub(crate) struct Turns<T> {
-    /// Writers that have not come in yet.
+    /// Writers that have not come in yet. Taken back only with `came_in` held.
     coming: AtomicUsize,
+    /// How many writers have come in, for the readers that wait for one to.
+    came_in: Mutex<usize>,
+    one_came_in: Condvar,
     /// Held by the one who waits at `lock`.
     turn: Mutex<()>,
     lock: RwLock<T>,
@@ -31,6 +34,8 @@ impl<T> Turns<T> {
     pub fn new(it: T) -> Self {
         Turns {
             coming: AtomicUsize::new(0),
+            came_in: Mutex::new(0),
+            one_came_in: Condvar::new(),
             turn: Mutex::new(()),
             lock: RwLock::new(it),
             #[cfg(test)]
@@ -51,11 +56,21 @@ impl<T> Turns<T> {
                 Err(TryLockError::WouldBlock) => {}
             }
         }
+        self.let_one_in();
         let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
         let it = self.lock.read().unwrap_or_else(PoisonError::into_inner);
         #[cfg(test)]
         self.count.read();
         it
+    }
+
+    /// If a writer is coming, wait until one has come in. Only one: the next has to wait for this reader.
+    fn let_one_in(&self) {
+        let mut came_in = self.came_in.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = *came_in;
+        while *came_in == before && self.coming.load(Ordering::Relaxed) > 0 {
+            came_in = self.one_came_in.wait(came_in).unwrap_or_else(PoisonError::into_inner);
+        }
     }
 
     /// To change. An error: another writer panicked.
@@ -69,7 +84,12 @@ impl<T> Turns<T> {
         let it = self.lock.write();
         #[cfg(test)]
         self.count.wrote(comes, its_turn);
-        self.coming.fetch_sub(1, Ordering::Relaxed);
+        {
+            let mut came_in = self.came_in.lock().unwrap_or_else(PoisonError::into_inner);
+            *came_in = came_in.wrapping_add(1);
+            self.coming.fetch_sub(1, Ordering::Relaxed);
+        }
+        self.one_came_in.notify_all();
         drop(turn);
         it
     }
@@ -144,7 +164,6 @@ mod tests {
 
     /// And until it has its turn: the read each has begun, and the one with which each may be ahead of it.
     #[test]
-    #[ignore = "a Mutex does not keep an order: readers that hardly hold the lock pass a writer that waits for its turn"]
     fn before_its_turn_a_writer_lets_each_reader_in_twice() {
         for readers in [1, 3] {
             for us in [0, 20, 250] {

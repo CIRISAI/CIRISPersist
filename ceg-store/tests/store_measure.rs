@@ -82,7 +82,7 @@ fn processor() -> Option<(Duration, Duration)> {
 
 /// Four threads read rows by id, with their text, while one changes the store in four ways. How many they read
 /// and how long the longest wait was. `ROWS` is how many there are to read: 20,000 fill a segment. `THREADS` is
-/// how many read, and `RATE` how many reads a second each of them makes; 0 is as many as it can.
+/// how many read, `BUSY` how many threads want nothing but a processor, and `RATE` how many reads a second each of them makes; 0 is as many as it can.
 #[test]
 #[ignore = "a measurement"]
 fn how_long_a_read_waits() {
@@ -107,6 +107,14 @@ fn how_long_a_read_waits() {
     // what the one who changes the store waited for a put, an erasure and a flush
     let mut changes: [Vec<Duration>; 3] = Default::default();
     std::thread::scope(|scope| {
+        // somebody else who wants the processors
+        for _ in 0..env("BUSY", 0) {
+            scope.spawn(|| {
+                while now.load(Ordering::Relaxed) <= NOTHING {
+                    std::hint::spin_loop();
+                }
+            });
+        }
         for t in 0..env("THREADS", 4) {
             let (s, now, last, all) = (&s, &now, &last, &all);
             scope.spawn(move || {
