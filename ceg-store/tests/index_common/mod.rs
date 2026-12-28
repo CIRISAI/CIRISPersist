@@ -163,6 +163,10 @@ impl Files for MemFiles {
         self.disk().run(Op::Delete(name.into()));
         Ok(())
     }
+    // no test asks this one
+    fn names(&self, _: &str) -> Result<Option<Vec<String>>> {
+        Ok(None)
+    }
     fn free_space(&self) -> Result<Option<u64>> {
         Ok(None)
     }
@@ -271,6 +275,10 @@ impl Files for StdFiles {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
+    }
+    // no test asks this one
+    fn names(&self, _: &str) -> Result<Option<Vec<String>>> {
+        Ok(None)
     }
     fn free_space(&self) -> Result<Option<u64>> {
         Ok(None)

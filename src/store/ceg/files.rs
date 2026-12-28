@@ -45,6 +45,10 @@ impl Files for HostFiles {
         self.files.delete(name)
     }
 
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.files.names(folder)
+    }
+
     fn free_space(&self) -> Result<Option<u64>> {
         self.files.free_space()
     }

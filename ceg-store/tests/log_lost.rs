@@ -337,6 +337,9 @@ impl Files for Loose {
     fn delete(&self, name: &str) -> ceg_store::Result<()> {
         self.0.delete(name)
     }
+    fn names(&self, folder: &str) -> ceg_store::Result<Option<Vec<String>>> {
+        self.0.names(folder)
+    }
     fn free_space(&self) -> ceg_store::Result<Option<u64>> {
         Ok(None)
     }

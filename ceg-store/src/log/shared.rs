@@ -435,6 +435,14 @@ mod tests {
         assert!(lock(&own.open).is_empty());
     }
 
+    #[test]
+    fn noted_files_list_what_the_files_in_them_list() {
+        let files = Noted(SimFiles::new(), Mutex::default());
+        files.open("bytes/ab/one", true).unwrap().unwrap();
+        assert_eq!(files.names("bytes/ab").unwrap(), Some(vec!["one".to_owned()]));
+        assert_eq!(files.names("bytes").unwrap(), files.0.names("bytes").unwrap());
+    }
+
     /// Files that remember which were opened.
     struct Noted(SimFiles, Mutex<Vec<String>>);
 
@@ -446,6 +454,9 @@ mod tests {
         }
         fn delete(&self, name: &str) -> Result<()> {
             self.0.delete(name)
+        }
+        fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+            self.0.names(folder)
         }
         fn free_space(&self) -> Result<Option<u64>> {
             self.0.free_space()
