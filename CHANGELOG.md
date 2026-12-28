@@ -7,13 +7,22 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [63.8.0] - unreleased
 
+**Back the store up before the first open: the upgrade is one-way.** Migrations
+V318 and V319 run at the first open, and a store that 63.8.0 has opened does not
+open in an earlier version.
+
 **Summary.** An agent can run in several places, each with its own store and its
 own key, and keep one memory (CIRISAgent#840). The agent's owner adds a key for
 each further place, and what that key signs counts as the agent's. The nodes and
 edges the agent keeps, and records of the host's own, are sealed rows at the
 agent's `self`: they come to every place it runs in as what a person keeps at
-`self` comes to their devices. An agent in one place works as before. The pin
-moves to CIRISVerify 27.4.0. Migration V319 adds four local tables.
+`self` comes to their devices, and the owner reads them on their own devices. An
+agent in one place works as before.
+
+Each constitutional halt pauses a node by itself: none is lost behind another, and
+no later row takes one back. This release also carries all of 63.7.0, which was
+not published by itself; its section is below. The pins are CIRISVerify 27.4.0 and
+CIRISKernel 0.12.3.
 
 What a host acts on:
 - **The update can pause agents once, for up to the halt fuse (24 hours unless the
@@ -62,6 +71,13 @@ What a host acts on:
   `owner_agent_record_withdraw`. They need the device's content keys stated on its
   `identity:occurrence` row, as for the person's own files. `sealed` counts the
   versions held that have no key here yet: the agent gives it with its next sync.
+- **An agent needs its owner on record** before it writes records or gets a second
+  key: an owner binding of the AGENT's key, not only of its node's. Without one
+  `not_ready` says `agent_without_owner` and the graph works as before.
+- **Moving an existing graph takes time**: each node and edge is a signed row of its
+  own. Do it in the background, in small portions, with the second key added first.
+  Two processes that each moved the graph before that come right too, and the
+  second withdraws what it wrote.
 - **Two processes on one database** have a key each, so they are two agents on one
   graph until the owner adds one key to the other. Neither undoes what the other
   did, and what one forgets the other forgets with its next sync. Only as one
@@ -161,9 +177,9 @@ What a host acts on:
   gives. `agent_graph_put_edge` maps them as the migration of an older graph does
   (CIRISPersist#73), on SQLite too.
 
-## [63.7.0] - unreleased
+## [63.7.0] - not published by itself, part of 63.8.0
 
-**Summary.** In progress. The pin moves to Kernel 0.12.3. One migration, V318.
+**Summary.** The pin moves to Kernel 0.12.3. One migration, V318.
 
 ### Added
 
