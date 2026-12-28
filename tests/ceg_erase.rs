@@ -955,6 +955,93 @@ mod ceg {
         }
     }
 
+    /// Where a read may go on although facts were lost it says "none". The others still stop.
+    /// That it is counted is tested in `lost.rs`: nobody outside can read the count yet.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_read_that_may_go_on_says_none() {
+        use super::*;
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = home.path().join("store");
+        let d = CegBackend::open(&path).await.expect("open");
+        let row = put(&d, &statement(1, 1, &[])).await;
+        std::mem::drop(d);
+        ciris_persist::store::ceg::for_tests::say_facts_were_lost(&path).expect("said");
+        let d = CegBackend::open(&path).await.expect("open again");
+        // as in `says_none`
+        let reads = [
+            "purge_tombstoned",
+            "purge_tombstone_notices",
+            "purge_tombstones_of",
+            "purge_execution",
+            "purge_row_stub",
+            "purge_drop_tombstoned_row",
+        ];
+        for on in 0..=reads.len() {
+            for (at, (read, none)) in says_none(&d, &row).await.into_iter().enumerate() {
+                assert_eq!(none, at < on, "{read}, with {on} that go on");
+            }
+            if let Some(next) = reads.get(on) {
+                d.for_tests().let_go_on(next);
+            }
+        }
+        assert_eq!(voices(&d, &row).await, 1);
+    }
+
+    #[cfg(feature = "ceg-under-test")]
+    async fn receipts_kept(d: &CegBackend) -> Option<usize> {
+        let counts = d.for_tests().counts().await.expect("counts");
+        counts.facts.get("RECEIPTS").copied()
+    }
+
+    /// The machine dies inside the erasure of a row: its text has gone, and the receipts that were merged into it have
+    /// not. The next open takes them away, and they are in no file.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn receipts_that_outlive_their_row_go_at_the_next_open() {
+        use super::on_disk::found_on_disk;
+        use super::*;
+        use ciris_persist::federation::edition2::receipts::with_receipts;
+        use ciris_verify_core::cde;
+        let mark = vec![0xa7; 64];
+        // the smallest thing the store takes for a receipt
+        let proofs = Value::Map(vec![(
+            Value::int(-1),
+            Value::Array(vec![Value::Bytes(vec![7])]),
+        )]);
+        let receipt = cde::encode(&Value::Tag(
+            18,
+            Box::new(Value::Array(vec![
+                Value::Bytes(vec![0xa0]),
+                Value::Map(vec![(Value::int(396), proofs)]),
+                Value::Null,
+                Value::Bytes(mark.clone()),
+            ])),
+        ));
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = |name: &str| home.path().join(name);
+        let hits = |name: &str| found_on_disk(&path(name), std::slice::from_ref(&mark)).len();
+        let d = CegBackend::open(path("store")).await.expect("open");
+        let bytes = statement(1, 1, &[]);
+        let row = put(&d, &bytes).await;
+        let later = decode_statement(&with_receipts(&bytes, &[receipt]).expect("receipts"));
+        let new = d.put_edition2_statement(&later.expect("decode")).await;
+        assert!(!new.expect("put"), "the statement is held already");
+        assert_eq!((receipts_kept(&d).await, hits("store")), (Some(1), 1));
+        // the first of the two calls that erase a row, and no more
+        assert_eq!(d.erase_only_the_text(&row).await.expect("erase"), 1);
+        copy(&path("store"), &path("cut"));
+        assert_eq!(hits("cut"), 1, "this is the half that a cut leaves");
+
+        let d = CegBackend::open(path("cut")).await.expect("open the copy");
+        assert_eq!((receipts_kept(&d).await, hits("cut")), (None, 0));
+        assert_eq!(voices(&d, &row).await, 0);
+        // put again the statement comes without them
+        assert_eq!(put(&d, &bytes).await, row);
+        let served = d.edition2_voices(&row).await.expect("voices");
+        assert_eq!(served, [bytes]);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn they_are_there_after_a_close_and_an_open() {
         use super::*;
