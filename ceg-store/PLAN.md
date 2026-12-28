@@ -564,8 +564,11 @@ round, short (about 5,000 disks for each of 23 kinds of work, on step1 at 027278
   writes in memory, so it may say the word); the log's own locks (the last point of B7); from reading
   only, with the first 9 or more segments of statements lost an open without the index refuses and one
   with it does not; and an erased row whose record nobody can name any more (its head is damaged and the
-  index was made again) stays in the file until the segment is tidied: after one wrong bit at 9 of 110
-  places and after one wrong sector at 29 of 65 in part E's count. The open tells of that damage.
+  index was made again) stays in the file: after one wrong bit at 9 of 110 places and after one wrong
+  sector at 29 of 65 in part E's count. The open tells of that damage. **It stays for good today** (part
+  E, tested after B7, 60 of 60 texts): `Store::tidy` says Damaged and leaves such a segment, and the last
+  segment cannot be tidied at all. An earlier line here said "until the segment is tidied"; that was
+  wrong. It breaks the promise that an erased text is in no file. To part B as B10.
 - **Part E's harness after B7** (merged with it): after every look at a disk the store must take a put,
   a new fact, a fact replaced, a piece and an erasure in each segment, and open again with them there;
   "does not open" means only that, with "a call fails" and "false damage" beside it; "killed, opened, then
@@ -597,14 +600,23 @@ round, short (about 5,000 disks for each of 23 kinds of work, on step1 at 027278
   beside the new store: an open of 1,000,000 rows after a close, after a kill and after a power cut, the
   memory, the size on the disk, puts and reads a second, and what each adds to a binary built for size. Its
   program is to be in `ceg-store/measure-today/` on a branch of its own.
-- **The contract of `Files` has a sentence more, from part A (A2, not merged yet):** a file that `open`
-  gives has a safe name, whoever made it. `SystemFiles` did not keep that in two places (a second thread
-  could be given a file before its name was safe; on Windows a file that was found was never synced).
-  Part A's repairs held one lock during every sync and, on Windows, synced every file a process first
-  opens and remembered its path, so a node that serves many pieces would sync each once and keep every
-  path. Sent back (A3): only who finds the very name that is being made waits; on Windows only a found
-  file that is opened to be written is synced, on the assumption already made there that a sync of the
-  file makes its name safe.
+- **The contract of `Files` has a sentence more, from part A (A3, merged 2026-12-28):** a file that `open`
+  gives has a safe name, whoever made it. `SystemFiles` did not keep that in two places: a second thread
+  could be given a file before its name was safe, and on Windows a file that was found was never synced.
+  The first repair (A2) held one lock during every sync and was sent back. As merged: a name that is being
+  made is marked, and only who finds that very name waits; no lock is held during a sync. On a host that
+  cannot sync a folder (Windows) a file is synced when made, a found file once in a process when it is
+  opened with `create`, and a found file that is only read is given as it is. The contract says so, for
+  such hosts only.
+  - Measured by part A (ext4; two threads read 5,000 pieces while a third makes and syncs new ones):
+    432,000 reads a second before A2, 198,000 to 227,000 with A2's lock, 394,000 to 433,000 now.
+  - Tested by part A: 17 breaks of the code, 16 caught, and the 17th was no mistake. A copy of the whole
+    suite in which every simulated disk is of the new kind (`SimFiles::names_by_file()`): no loss.
+  - Read only: that the Windows rule loses nothing confirmed. It rests on the assumption that a sync of a
+    file makes its name safe there. Nothing of A3 has run on macOS or Windows yet.
+  - Checked by the lead on Linux after the merge: 245 passed, 0 failed, 14 ignored; the planted mistakes
+    found; clippy, fmt and docs clean. **Box 6: 903,464 bytes** (892,048 before A3), so 145,112 are left
+    under 1 MB, and wave 4 will take some of them.
 - **Keeping the news of what an open found: not now.** Part B tried it: a fact in a space of the log's own
   for each piece of news, 1,088 bytes, about 150 bytes and one sync at an open that found something. It
   needs a call that says "seen", a reserved space, and changes in the store and the tool, and a power cut
@@ -624,6 +636,47 @@ round, short (about 5,000 disks for each of 23 kinds of work, on step1 at 027278
 - Under 1 MB added to a binary built for size, measured for the whole crate; if it is over, say what to cut.
 - A short run of the whole store on `SystemFiles`, for every system the fork runs; a real process killed.
 - What the code claims and no test shows (the list above): each gets a test, or the code claims less.
+
+### Part E's round after B7, and what goes to part B after B8
+
+On 978b678e, short round (about 5,000 disks for each of 23 kinds of work): clean. Of 11,903 disks that keep
+no syncs, 15 do not open (262 before B7) and none fails at a later call (58 before). All 15 open with
+`begin_lost_anew`, tell what is lost, take every kind of change, and open again without the word.
+
+- **B10, erased text that no erasure reaches.** See above. Two ways are put to part B: bytes that a walk
+  reaches by no record are written over with zeros when the walk finds them; or `tidy` learns to give up
+  damage, the last segment becomes tidyable, and an erasure tidies a segment with known damage before it
+  answers. The lead leans to the first, since it needs nothing from the caller.
+- **B11, a sync that failed, and then the process ends.** The next open syncs `own-first` and that
+  succeeds, but on Linux a sync after a failed one does not write what the failed one left. After a power
+  cut the file is empty and the open tells of damage that is none (19 of 14,074 disks; nothing lost). It
+  has to be written again and then synced. Part B reads every place where an open makes something safe by
+  a sync alone and says for each whether it can lose what was confirmed.
+- **B12.** With `begin_lost_anew` and the same salt given in the settings, old records are read again
+  behind the new log and a put is refused.
+- Not done by part E: the breakages of the code were not run again on B7 and D3. They come with the full
+  runs.
+
+### What step 2 needs from the store (wave 4, begun 2026-12-28)
+
+The part "rows" of step 2 read every way today's Persist keeps and finds a statement
+(`design/ceg-store/step2/ROWS.md`, branch `ceg-store/s2-rows`). Every list Persist answers is in order of a
+hash, and some are paged; the store's lists are in order of arrival. So the store grows before its format
+is final, which is the gain of starting step 2 early. **The full proof runs of step 1 wait for this.**
+
+| what | why | who |
+|---|---|---|
+| a key with an order the rule gives: `Reading` gets pairs of a key and bytes to sort by; a page under several such keys, after given bytes | three reads of a person's rows are paged by row id (12 ms a page at 20,000 rows without it, growing with the square); the names of a family in order | C5, then D4 |
+| `erase_voice(statement)`: the text of one voice | Persist deletes single voices of a bundle while the others stay; a fact that hides one would leave its text in a file | C5 (`Commit`), B9 (the log), D4 (the door) |
+| `statements_from`: statement ids in order of hash | the pages of `edition2_statement_ids_since` | C5, D4 |
+| `newest`: the entry with the highest number | the next first-held time; a cursor's place in the feed | C5, D4 |
+| `proofs` by the rules' version, and several set in one commit | `voice_proofs` wants all of one version at start | C5, D4 |
+| `put` says which statements were new | the trait answers it, and the generation moves only then | D4 |
+| `Put::first_held` is a number the caller gives, not milliseconds | Persist's is in microseconds, and the last digits decide an order | D4 (words), G (the tool prints a date today) |
+
+Order: part C pushes the change to `index::Commit` first; part B builds the log's side after B8; part D
+builds the doors on both. Part E's harness learns the new kinds of work after that, and the tool the new
+record. Box 5 and box 6 still bind and are measured at each merge.
 
 ### The tool after B7 (G2) is merged
 
@@ -719,8 +772,18 @@ Three surveys by the lead's read-only agents. The counts are by a script over na
   at most 16,384 bytes in order; a blob of at most 1 MiB + 4096 bytes. A receive belongs to a pull and stays
   open over a gap of seconds when a stream is cut. An abort is common and has to be cheap. After a power cut
   Edge begins that blob again from byte 0.
-- **Open:** Edge's receive is keyed by the blob's id, and Persist's receiving doors by a row. Edge's session
-  was asked how its adapter gets from one to the other. The arguments of `begin` are fixed after that.
+- **How Edge's adapter keeps a blob today** (its `adopt_blobs(row, items)`, read by Edge's session). It has
+  the row, the blob's id and the bytes. A row whose bytes are kept inline: `put_file_bytes(row, bytes)`. A
+  chunked row: it reads the whole list of chunks (`file_chunks(row, 0, 1 << 20)`) to find every position
+  that names the digest, and calls `put_file_chunk(row, seq, bytes)` for each. A manifest arrives as Edge's
+  own bundle of manifest and head and goes to `put_file_manifest`. To serve, it has the id alone:
+  `ask::blobs::get`, the stored bytes by digest.
+- **The key of a receive, decided from that (2026-12-28):** `begin` takes the row, the blob's id and the
+  declared length. One door for inline bytes and for a chunk. At `finish` Persist hashes what came and
+  refuses bytes that are not the declared id, then finds the place itself: inline, or every position the
+  manifest names the digest at. So the read of the whole chunk list leaves Edge. The manifest does not go
+  through this door; it stays on `put_file_manifest`. The range door is keyed by the blob's id alone and
+  gives that part of what `ask::blobs::get` gives, and nothing where that gives nothing.
 
 ### What the lead decided
 
@@ -750,8 +813,16 @@ Three surveys by the lead's read-only agents. The counts are by a script over na
    - What changes and is not a statement (fold records, tombstones, purge executions, hints, the halt,
      grants and keys) is a fact of this device: `Store::change`, each kind in a `Space` of its own. The
      spaces are listed in `src/store/ceg/spaces.rs`, one line for each, kept by the shell's owner.
-   - The generation is the store's own count of commits, and "changed since" is `feed`. Nothing more is
-     kept for them.
+   - ~~The generation is the store's own count of commits, and "changed since" is `feed`.~~ **Changed after
+     the map of reads:** SQLite's counter moves for a new voice, a deletion and a merge of receipts, and
+     not for a statement put again nor for a fact. `feed` shows only the first, and a count of commits
+     would move for every fact and every tidying and throw away kept answers each time. So the backend
+     keeps the token and the last 4,096 changed rows in memory. They begin anew at each open, and a reader
+     with an older token is told "cannot say", which today's callers handle.
+   - **The bytes of a held statement can change.** Receipts are in the unsigned header; when a later copy
+     brings new ones SQLite writes the held bytes again and moves the statement in the feed. The store
+     keeps the first bytes. So the merged receipts and the new place are one fact, put together with the
+     log's bytes at a read. An erasure of the row takes that fact away in the same call.
    - Bytes are pieces: files named by their SHA-256. Small ones may go into the log later, if the four
      syncs of a small file (0.77 ms against 0.15 ms, measured in step 1) show in a real figure.
    - An erasure is `Store::erase`, and `remove_piece` for bytes. After it returns the text is in no file.
@@ -764,17 +835,56 @@ Three surveys by the lead's read-only agents. The counts are by a script over na
    one and the part writes the case down. An example: `put_attestation` answers "unsupported" in both
    backends today, and `edition2/typed.rs:801` calls it.
 8. **The doors for Edge get their agreed shape now, and their inside in step 3.** Receive in steps is
-   `begin` (the row, the chunk's number, the declared length), `write` in order, `finish` with today's
+   `begin` (the row, the blob's id, the declared length), `write` in order, `finish` with today's
    verdict, `abort`. In step 2 the inside gathers the bytes in memory, at most the declared length and at
-   most today's cap, and hands them whole to today's `put_chunk` at `finish`, because the checks are in
-   `src/ask`. So nothing is kept before the checks pass, on either backend, and Edge does not change a
-   second time when the inside becomes a writer into a piece. Serve by range is a new door of the engine
-   that never serves what `file_chunk` would not. Both are built on SQLite first, in a new file
+   most today's cap, and hands them whole to today's doors (`put_file_bytes`, `put_file_chunk`) at
+   `finish`, because the checks are in `src/ask`. So nothing is kept before the checks pass, on either
+   backend, and Edge does not change a second time when the inside becomes a writer into a piece. Serve by range is a new door of the engine
+   that never serves what today's read by digest would not. Both are built on SQLite first, in a new file
    `src/engine/piece_doors.rs`, and run on the new backend when its blobs are in. `put_file_chunk` and
    `file_chunk` stay beside them.
 9. **Not in step 2:** Postgres; the Python surface; the about 300 tests that open SQLite directly (they are
    listed with what each one tests, for step 5); anything in `src/ask`; rooms kept ready (step 3); a `Files`
    for a node built for `wasm32`, which its host would have to give.
+
+### What the map of reads found (part "rows", 2026-12-28), and what was decided on it
+
+- Every list is in order of row id or statement id, except the feed, and `after` is always left out of
+  the page. An erased row answers as if it had never been held. `RowSelector` has 10 kinds; 26 was the
+  number of cases in `tests/scan_index.rs`.
+- A usual statement goes under 4 keys, one about somebody else under 6. No read of step 2 uses the
+  store's `room`. **For step 3:** a row of a "follows" family names no room in its bytes, so a room's rows
+  cannot come from the rule alone.
+- **A damaged record** has no like in SQLite. Decided: the statement is missing in reads that give bytes
+  or heads, a put writes it again (the store does that already, with a new number), and the backend writes
+  one warning line with the statement's id.
+- **`edition2_rows_naming` after `purge_delete_tombstoned_statements`** still answers a deleted row in
+  SQLite, because that function leaves the names. Nothing calls it. Decided: not copied; written down.
+- **SQLite trusts the fields a caller gives; the new store reads the bytes.** A test that puts an object
+  with made-up bytes will differ. Such tests are listed when the count shows them, and decided one by one.
+- For the part "erase": a stub kept as a fact has to be written before the text goes;
+  `purge_drop_tombstoned_row` leaves the fold record today where the two `drop_` functions delete it.
+- For the part "keys": whether offering a genesis again mends the key read model after a power cut
+  between the statements and the facts.
+- Asked of part D: what one commit for statements and facts together would cost, since they are two logs.
+
+### The doors for Edge, first round (part P, 2026-12-28; branch `ceg-store/s2-doors`, not merged yet)
+
+Built on SQLite in `src/engine/piece_doors.rs`, with two touched lines in `src/engine.rs`: a receiver for
+a chunk by its number, one for a file's inline bytes, and a range of a chunk. 16 tests pass (8 in memory,
+8 on a file); 19 breaks of the doors, each caught by a test. After each failure the tables' row counts
+are compared and the files are searched for the bytes.
+
+- **Found:** `get_blob_range` alone would serve the bytes of another file where a chunk's bytes are that
+  file's clear manifest, and `file_chunk` gives nothing there. A test shows it. The door asks the blob's
+  kind first. Nothing calls `get_blob_range` today. The part "blobs" must keep this answer.
+- Decided by part P and kept: two receivers for one blob are allowed, since a refusal would let one
+  stalled sender keep a chunk from everybody; Edge limits their number and their time.
+- **Second round, under way:** the one door Edge calls, keyed by the blob's id; "deferred" at `begin` when
+  no manifest is held, with a time to ask again, as Edge's session asked; "not named" and "already held"
+  at `begin`; the four small doors. Then the merge, and `design/ceg-store/EDGE_DOORS.md` goes to Edge.
+- On SQLite a range read loads the file row and writes a counter each time: 32 of each for 512 KiB read in
+  steps of 16 KiB. Edge can read larger parts.
 
 ### The parts
 
