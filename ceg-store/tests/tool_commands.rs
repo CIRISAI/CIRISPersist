@@ -596,6 +596,110 @@ fn a_lost_header() {
     }
 }
 
+/// How far each log goes, by its note and by its files.
+#[test]
+fn the_notes_of_the_newest_segments() {
+    let sound = closed();
+    let export = sound.run("export", &[]).out;
+    let line = "newest segment of the log of ";
+    let look = |files: &std::collections::BTreeMap<String, Vec<u8>>| {
+        let folder = Folder::of(files);
+        let check = folder.run("check", &[]);
+        assert!(check.code < 2, "{check:?}");
+        (check, folder)
+    };
+    for (name, log, newest) in [("newest-log", "statements", 4), ("newest-own", "own facts", 5)] {
+        let has = |said: &Said, words: String| assert!(said.out.contains(&words), "{words}: {said:?}");
+        // one copy damaged; both; the file gone; the note of the other log
+        let mut files = sound.files();
+        files.get_mut(name).unwrap()[13] ^= 1;
+        let (check, _) = look(&files);
+        has(&check, format!("{line}{log}: {newest}, as noted\n"));
+        has(&check, format!("note: {name} has not two sound copies"));
+        assert_eq!(check.code, 0, "{check:?}");
+        files.get_mut(name).unwrap()[512 + 13] ^= 1;
+        let both = files.clone();
+        files.remove(name);
+        let gone = files.clone();
+        let other = if name == "newest-log" { "newest-own" } else { "newest-log" };
+        files.insert(name.into(), files[other].clone());
+        for files in [both, gone, files] {
+            let (check, folder) = look(&files);
+            has(&check, format!("{line}{log}: not noted, and the files end at {newest}\n"));
+            has(&check, format!("DAMAGED {name} at 0"));
+            if !files.contains_key(name) {
+                has(&check, format!("DAMAGED {name} at 0: no sound note of the newest segment of this log\n"));
+            }
+            assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+            assert_eq!(folder.run("export", &[]).out, export);
+        }
+        // the newest segment is gone, with the index, which would know it too
+        let segment = format!("{}-{newest:08}", if log == "statements" { "log" } else { "own" });
+        let mut files = sound.files();
+        files.remove(&segment).unwrap();
+        files.remove("index").unwrap();
+        let (check, _) = look(&files);
+        has(&check, format!("{line}{log}: {newest} is noted, and the files end at {}\n", newest - 1));
+        has(&check, format!("DAMAGED {segment} at 0: the file is missing\n"));
+        assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+    }
+}
+
+/// A new segment was begun and not noted yet. That is no damage while nothing is in it.
+#[test]
+fn a_note_that_is_one_behind() {
+    let sound = closed();
+    let files = |more: usize| {
+        let mut files = sound.files();
+        // the note as it was one segment before
+        let mut note = [&b"cegnewst"[..], &0u32.to_le_bytes(), &3u32.to_le_bytes()].concat();
+        note.extend(crc32fast::hash(&note).to_le_bytes());
+        let first = note.clone();
+        note.resize(512, 0);
+        note.extend(first);
+        files.insert("newest-log".into(), note);
+        files.get_mut("log-00000004").unwrap().truncate(1024 + more);
+        files.remove("index");
+        Folder::of(&files).run("check", &[])
+    };
+    let check = files(0);
+    assert!(check.out.contains("newest segment of the log of statements: 4, and 3 is noted\n"), "{check:?}");
+    assert_eq!(check.code, 0, "{check:?}");
+    let check = files(104);
+    let told = "DAMAGED newest-log at 8, 8 bytes: it does not know of log-00000004";
+    assert!(check.code == 1 && check.out.contains(told), "{check:?}");
+    assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+}
+
+/// The note is lost, and so are more segments in a row than the log looks for. It ends before them, and the tool, which can
+/// list the folder, names what is behind.
+#[test]
+fn segments_behind_the_end_of_the_log() {
+    let folder = Folder::new();
+    let store = open(&folder);
+    (0..14).for_each(|n| put(&store, 100 + n, n, &statement(&[], &[], 0, 0, &[b'z'; 900])));
+    let mut files = close(&folder, store).files();
+    let last = files.keys().filter(|n| n.starts_with("log-")).count();
+    assert!(last > 12, "{last}");
+    files.remove("newest-log").unwrap();
+    files.remove("index").unwrap();
+    (2..last).for_each(|n| _ = files.remove(&format!("log-{n:08}")).unwrap());
+    let name = format!("log-{last:08}");
+    // what a power cut leaves of a segment that was never finished, and files that are none
+    files.insert("log-00000099".into(), vec![0; 700]);
+    files.insert("log-0000009".into(), vec![1; 3000]);
+    files.insert("log-00000098.old".into(), vec![1; 3000]);
+    let folder = Folder::of(&files);
+    let check = folder.run("check", &[]);
+    let told =
+        format!("DAMAGED {name}: the log of statements ends before this segment, so nobody sees what is in it\n");
+    assert!(check.code == 1 && check.out.contains(&told), "{check:?}");
+    assert_eq!(check.out.matches("ends before this segment").count(), 1, "{check:?}");
+    let note = "note: 1 files of segments lie behind the end of their log, and are not shown";
+    assert!(folder.run("list", &[]).out.contains(note));
+    assert!(folder.run("export", &[]).err.contains(note));
+}
+
 #[test]
 fn lost_files() {
     // a file that ends too early is seen by what the next one says of it

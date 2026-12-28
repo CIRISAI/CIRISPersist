@@ -1,7 +1,7 @@
 //! A store, opened to be looked at.
 use super::{
     look::{Change, Look},
-    raw::{copies, AsIt, Body, Item, Kind, Record, Segment, What, HEADER, OWN_FIRST, TIDYING},
+    raw::{note, AsIt, Body, Item, Kind, Record, Segment, What, HEADER, SMALL, TIDYING},
     say::Stop,
 };
 use ceg_store::{
@@ -129,7 +129,7 @@ fn lock(folder: &Path) -> Result<Option<fs::File>> {
 /// What says that there is a store in a folder.
 #[derive(PartialEq, Eq)]
 enum Signs {
-    /// A file of a log, or one of the two small files that a log needs only once it is not new.
+    /// A file of a log, or one of the small files that say something about one.
     Files,
     /// A file named `index`, which others have too: it must say that it is a store's.
     OnlyIndex,
@@ -142,7 +142,7 @@ fn signs(folder: &Path) -> io::Result<Signs> {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let small = [OWN_FIRST.0, TIDYING.0].contains(&&*name) && entry.metadata()?.len() > 0;
+        let small = SMALL.iter().any(|s| s.0 == name) && entry.metadata()?.len() > 0;
         if small || name.starts_with("log-0") || name.starts_with("own-0") {
             return Ok(Signs::Files);
         }
@@ -234,6 +234,31 @@ impl View {
             Ok(())
         })?;
         Ok(file.filter(|_| !sound))
+    }
+
+    /// The segments of a log that have a file on the disk, in order.
+    pub fn files(&self, kind: Kind) -> Result<Vec<(u32, String)>> {
+        let (mut all, as_it_lies) = (vec![], Look::new(self.look.root()));
+        for entry in fs::read_dir(self.look.root())? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            let Some((_, n)) = Segment::of_name(&name).filter(|s| s.0 == kind) else { continue };
+            if Segment::is_one(&as_it_lies, &name, kind, n)? && !self.look.is_deleted(&name) {
+                all.push((n, name));
+            }
+        }
+        all.sort();
+        Ok(all)
+    }
+
+    /// Segments behind the end of their log. The log cannot list its files: it looks for the next few numbers, and
+    /// at its note of the newest one. So it does not see what is behind a wide gap if that note is lost.
+    pub fn beyond(&self) -> Result<Vec<(Kind, String)>> {
+        let mut all = vec![];
+        for kind in [Kind::Statements, Kind::Own] {
+            let files = self.files(kind)?.into_iter().filter(|f| f.0 > self.end(kind).segment);
+            all.extend(files.map(|(_, name)| (kind, name)));
+        }
+        Ok(all)
     }
 
     pub fn is_lost(&self, kind: Kind) -> bool {
@@ -368,8 +393,13 @@ impl View {
             Found::There(_) => {}
         }
         // damage, or a power cut while it was written. The open does without, and writes it again
-        if matches!(copies(&self.look, TIDYING).map_err(Error::Io)?, Some((0 | 1, _))) {
+        if note(&self.look, TIDYING).map_err(Error::Io)?.is_some_and(|n| n.sound.len() < 2) {
             writeln!(out, "note: tidying has not two sound copies, as a power cut may leave it")?;
+        }
+        let beyond = self.beyond()?;
+        if !beyond.is_empty() {
+            let n = beyond.len();
+            writeln!(out, "note: {n} files of segments lie behind the end of their log, and are not shown. See check")?;
         }
         let mut loose = 0;
         if let Some(facts) = facts {
