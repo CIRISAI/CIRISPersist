@@ -15,9 +15,12 @@ pub(super) use work::{at_open, is_held};
 use work::{NewBlob, Write};
 
 use super::held::Statements;
+use super::lost::Absence;
 use super::{spaces, CegStore, Failed};
 use crate::federation::blob_admit::{self, HeldStream, ItemAppended, StreamClaimWrite};
-use crate::federation::steward_purge::{refuse_tombstoned_at_write, TombstoneFloor};
+use crate::federation::steward_purge::{
+    refuse_tombstoned_at_write, TombstoneFloor, TombstonedAtWrite,
+};
 use crate::federation::types::cohort_scope::CryptoTier;
 use crate::federation::{BlobBody, BlobError, BlobRange, StreamChunkRef};
 
@@ -40,11 +43,31 @@ fn is_lost_and_taken_down(store: &CegStore, sha: &Sha) -> Done<bool> {
 }
 
 /// Refuse bytes that a standing takedown names. Under the writer's lock, which whoever writes a takedown holds too.
-fn refuse_tombstoned(store: &CegStore, sha: &Sha, floor: &TombstoneFloor) -> Done<()> {
-    if floor.plane() {
-        refuse_tombstoned_at_write(sha, notices_of(store, sha)?, floor).map_err(BlobError::from)?;
-    }
+fn refuse_tombstoned(
+    store: &CegStore,
+    absence: Absence,
+    sha: &Sha,
+    floor: &TombstoneFloor,
+) -> Done<()> {
+    refused_at_write(store, absence, sha, floor)?.map_err(BlobError::from)?;
     Ok(())
+}
+
+/// Whether a standing takedown names these bytes. Where facts were lost, "none" is not believed.
+fn refused_at_write(
+    store: &CegStore,
+    absence: Absence,
+    sha: &Sha,
+    floor: &TombstoneFloor,
+) -> Done<Result<(), TombstonedAtWrite>> {
+    if !floor.plane() {
+        return Ok(Ok(()));
+    }
+    let notices = notices_of(store, sha)?;
+    if notices.is_empty() {
+        absence.is_sure::<BlobError>("the takedowns of a blob")?;
+    }
+    Ok(refuse_tombstoned_at_write(sha, notices, floor))
 }
 
 fn tier_of(function: &str, tier: &str) -> Result<CryptoTier, BlobError> {
@@ -149,6 +172,7 @@ fn link(
 /// if none is taken nothing is written, the stream's row neither.
 fn append_chunks(
     s: &Statements,
+    absence: Absence,
     batch: blob_admit::PlannedChunkBatch,
 ) -> Done<Vec<(usize, ItemAppended)>> {
     let store = s.store;
@@ -194,10 +218,7 @@ fn append_chunks(
         let floor = &batch.tombstones;
         let verdict = if batch.bind_as_declared && place.is_some() && !repair {
             ItemAppended::SeqConflict
-        } else if let Err(t) = match floor.plane() {
-            true => refuse_tombstoned_at_write(&sha, notices_of(store, &sha)?, floor),
-            false => Ok(()),
-        } {
+        } else if let Err(t) = refused_at_write(store, absence, &sha, floor)? {
             ItemAppended::Purged(t.notice_id)
         } else if repair {
             ItemAppended::Ok
@@ -342,7 +363,10 @@ impl CegBackend {
         chunk_sha256: &[u8; 32],
     ) -> Result<Vec<[u8; 32]>, crate::federation::Error> {
         let sha = *chunk_sha256;
+        let absence = self.absence();
         self.store("dag_manifests_of_chunk", move |store| {
+            // asked before bytes are deleted, and a list does not show what it lacks
+            absence.is_sure::<crate::federation::Error>("dag_manifests_of_chunk")?;
             let mut manifests = BTreeSet::new();
             manifests.extend(facts::links_to(store, &sha)?.into_iter().map(|l| l.0));
             for k in under(store, spaces::CHILD_ROOT, &sha)? {
@@ -599,7 +623,10 @@ impl CegBackend {
     ) -> Result<Vec<(String, crate::federation::StreamChunkRef)>, crate::federation::BlobError>
     {
         let sha = *chunk_sha;
+        let absence = self.absence();
         self.store("stream_positions_of_chunk", move |store| {
+            // asked before bytes are deleted, and a list does not show what it lacks
+            absence.is_sure::<BlobError>("stream_positions_of_chunk")?;
             let mut places = vec![];
             for k in under(store, spaces::STREAM_OF_CHUNK, &sha)? {
                 let Some(stream) = store.fact(spaces::STREAM_OF_CHUNK, &k)? else {
@@ -826,8 +853,14 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
         let sha = *sha256;
+        let absence = self.absence();
         self.store("has_blob", move |store| {
-            Ok(is_held(store, &sha)? || is_lost_and_taken_down(store, &sha)?)
+            if is_held(store, &sha)? || is_lost_and_taken_down(store, &sha)? {
+                return Ok(true);
+            }
+            // a "no" keeps whoever deletes from calling the delete
+            absence.is_sure::<BlobError>("has_blob")?;
+            Ok(false)
         })
         .await
     }
@@ -864,8 +897,9 @@ impl CegBackend {
         {
             return not_yet("store_planned_chunk_batch");
         }
+        let absence = self.absence();
         self.statements("store_planned_chunk_batch", move |s| {
-            append_chunks(&s, batch)
+            append_chunks(&s, absence, batch)
         })
         .await
     }
@@ -941,11 +975,12 @@ impl CegBackend {
         &self,
         planned: crate::federation::blob_admit::PlannedBlob,
     ) -> Result<(), crate::federation::BlobError> {
+        let absence = self.absence();
         self.statements("store_planned_blob", move |s| {
             let store = s.store;
             let mut write = Write::new(&s);
             let r = planned.row;
-            refuse_tombstoned(store, &r.sha256, &planned.tombstones)?;
+            refuse_tombstoned(store, absence, &r.sha256, &planned.tombstones)?;
             write.blob(NewBlob {
                 sha: r.sha256,
                 kind: &r.storage_kind,
@@ -985,11 +1020,12 @@ impl CegBackend {
         &self,
         planned: crate::federation::blob_admit::PlannedDag,
     ) -> Result<(), crate::federation::BlobError> {
+        let absence = self.absence();
         self.statements("store_planned_dag", move |s| {
             let store = s.store;
             let mut write = Write::new(&s);
             for row in &planned.rows {
-                refuse_tombstoned(store, &row.sha256, &planned.tombstones)?;
+                refuse_tombstoned(store, absence, &row.sha256, &planned.tombstones)?;
             }
             let manifest = planned.manifest_sha();
             for row in planned.rows {

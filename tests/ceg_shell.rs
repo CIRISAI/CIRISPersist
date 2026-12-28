@@ -138,7 +138,10 @@ async fn the_doors_for_edge_reach_this_backend() {
 #[cfg(feature = "ceg-under-test")]
 mod below_every_door {
     use super::*;
-    use ciris_persist::store::ceg::{for_tests::Counts, CegBackend};
+    use ciris_persist::store::ceg::{
+        for_tests::{self, Counts},
+        CegBackend,
+    };
 
     fn ceg(engine: &Engine) -> &CegBackend {
         let BackendDispatch::Ceg(b) = engine.backend() else {
@@ -199,6 +202,36 @@ mod below_every_door {
         let empty = nothing.path().to_owned();
         let looked = std::panic::catch_unwind(|| on_disk::found_on_disk(&empty, &marks));
         assert!(looked.is_err(), "a search that looked into no file passed");
+    }
+
+    /// Facts that are lost make "there is none" unsure, and it stays so.
+    #[tokio::test]
+    async fn a_store_that_lost_facts_says_so_and_goes_on_saying_so() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("store");
+        let address = format!("ceg://{}", folder.display());
+        let row = statements(1).remove(0);
+        let (kept, lost) = ([0xA1; 32], [0xB2; 32]);
+        for _ in 0..2 {
+            let engine = open(&address).await.unwrap();
+            let t = ceg(&engine).for_tests();
+            assert!(t.absence_is_sure(), "nothing is lost");
+            t.put_fact("DEVICE", &kept, b"1").await.unwrap();
+            t.put_fact("DEVICE", &lost, b"2").await.unwrap();
+            let directory = engine.federation_directory();
+            directory.put_edition2_statement(&row).await.unwrap();
+        }
+        assert!(for_tests::lose_fact(&folder, &lost).unwrap() > 0);
+        for again in ["the first open", "a later one"] {
+            let engine = open(&address).await.unwrap();
+            let t = ceg(&engine).for_tests();
+            assert_eq!(t.fact("DEVICE", &lost).await.unwrap(), None, "{again}");
+            assert!(t.fact("DEVICE", &kept).await.unwrap().is_some(), "{again}");
+            assert!(!t.absence_is_sure(), "{again}: a fact was lost");
+            let directory = engine.federation_directory();
+            let held = directory.edition2_statement(&row.statement_id).await;
+            assert!(held.unwrap().is_some(), "{again}: the statements stay");
+        }
     }
 
     #[tokio::test]

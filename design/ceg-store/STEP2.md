@@ -80,13 +80,30 @@ There is **one** writer's lock, `held::Statements::lock` in `held.rs`, and so th
 writer too.
 
 - **Every write that looks before it writes takes it**, before it looks, and holds it until its last step has returned: a
-  put of statements, a fold record, a tombstone, a blob. Pieces are written and removed under it.
+  put of statements, a fold record, a tombstone, a blob. In step 2 the bytes of a blob are written under it too. (Edge's
+  receivers gather in memory until `finish`. Writing the bytes outside the lock is step 3.)
 - **A read never takes it.**
 - While it is held: never take it again (that waits for ever), never wait for a signer or the network, never keep it over an
   `.await`. The words at `lock` say the same with an example.
 
-The cost: a put waits while a blob of up to 1 MiB is written and synced. That is accepted for step 2. **To be measured** when
+So a put can wait while a blob of up to 1 MiB is written and synced. That is accepted for step 2. **To be measured** when
 blobs are in.
+
+## Records lost
+
+In SQLite one file holds everything. Here the statements can stay while this device's own facts are lost, and then "there is
+none" can do harm: a row without a fold record counts as concluded, a blob without a tombstone as not taken down.
+
+- An open that is told of loss in the log of facts writes one fact, `RECORDS_LOST`, before all else. It lasts; nothing clears it
+  in step 2. A repair is a later piece.
+- **A part asks `self.absence().is_sure("<function>")?`** where "none" would do harm, right after a look that found nothing, or
+  for every answer where a list could lack something. `self.absence()` is a small value and can be taken into the work on
+  the store. The error is the type's `Backend`.
+- An open removes no piece that has no note while it is not sure (`absence.sure()`).
+- The backend counts all damage in the files of the facts as loss, also where only a value is damaged and its key is known.
+  That is on the safe side: an error in place of "none". The store will say more (its D7).
+- Tested: a fact whose record cannot be read any more, after an open that has to read the log again. The state is there, stays
+  after a close and an open, and the statements are still read. With the loss not written down the test fails.
 
 ## The script
 

@@ -2,11 +2,11 @@
 //! its piece is. So a write puts the pieces first and then the facts, and a delete takes the facts away first.
 use std::collections::{BTreeSet, HashMap};
 
-use ceg_store::log::Damage;
 use ceg_store::{Error, Result};
 
 use super::facts::*;
 use crate::store::ceg::held::{Lock, Statements};
+use crate::store::ceg::lost::Absence;
 use crate::store::ceg::{spaces, CegStore};
 
 /// Before a change of facts about bytes: finish what the notes in `BLOB_GOING` ask for, and take them away with that
@@ -221,14 +221,13 @@ pub(super) fn delete(store: &CegStore, _alone: &Lock, sha: &Sha) -> Result<bool>
 /// (`BLOB_GOING`) and no row, which finishes a delete that was cut, and the loose ones, which a write left that was
 /// cut.
 ///
-/// A piece is loose if it has neither a row nor a note. **After damage in the facts nobody can tell a loose piece from one
-/// whose row was lost.** So an open that is told of damage there writes that down for good (`RECORDS_LOST`), and from
-/// then on no open removes one.
+/// A piece is loose if it has neither a row nor a note. **After facts were lost nobody can tell a loose piece from one
+/// whose row was lost.** So a store in the state "records lost" ([`Absence`]) keeps its loose pieces.
 ///
 /// # Errors
 /// Those of the store. Not that the disk is full: the store is open then, and the next open does the rest.
-pub(in crate::store::ceg) fn at_open(store: &CegStore, damage: &[Damage]) -> Result<()> {
-    match clear(store, damage) {
+pub(in crate::store::ceg) fn at_open(store: &CegStore, absence: Absence) -> Result<()> {
+    match clear(store, absence) {
         Err(Error::Full) => {
             tracing::warn!("ceg: the disk is full, and bytes that have to go are still in a file");
             Ok(())
@@ -237,19 +236,8 @@ pub(in crate::store::ceg) fn at_open(store: &CegStore, damage: &[Damage]) -> Res
     }
 }
 
-fn clear(store: &CegStore, damage: &[Damage]) -> Result<()> {
-    let mut kept = is_there(store, spaces::RECORDS_LOST, ONLY)?;
-    // the files of the facts are `own-...`, and the note about them is `newest-own`
-    if !kept && damage.iter().any(|d| d.file.contains("own")) {
-        let mut batch = Batch::default();
-        batch.put(
-            spaces::RECORDS_LOST,
-            ONLY.to_vec(),
-            format!("{damage:?}").into_bytes(),
-        );
-        batch.write(store)?;
-        kept = true;
-    }
+fn clear(store: &CegStore, absence: Absence) -> Result<()> {
+    let kept = !absence.sure();
     let mut noted = 0;
     let notes = under(store, spaces::BLOB_GOING, &[])?;
     for note in &notes {
