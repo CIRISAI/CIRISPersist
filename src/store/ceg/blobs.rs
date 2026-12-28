@@ -25,20 +25,18 @@ use crate::federation::{BlobBody, BlobError, BlobRange, StreamChunkRef};
 type Done<T, E = BlobError> = Result<T, Failed<E>>;
 
 /// The takedowns that name this blob, in order, each once, as they are now.
-///
-/// The part "erase" keeps them. **Until it does there are none**, and it connects its own look here.
-fn notices_of(store: &CegStore, sha: &Sha) -> ceg_store::Result<Vec<String>> {
-    #[cfg(test)]
-    if let Some(notice) = store.fact(spaces::DEVICE, &tests::a_takedown_of(sha))? {
-        return Ok(vec![String::from_utf8_lossy(&notice).into_owned()]);
-    }
-    Ok(vec![])
+fn notices_of(store: &CegStore, sha: &Sha) -> Done<Vec<String>> {
+    let plane = crate::federation::steward_purge::PurgePlane::Blob.as_str();
+    super::erase::notices_of(store, plane, &hex::encode(sha), usize::MAX).map_err(|e| match e {
+        Failed::Store(e) => Failed::Store(e),
+        Failed::Own(e) => BlobError::Backend(e.to_string()).into(),
+    })
 }
 
 /// The row of this blob is lost, its piece is there, and a takedown names it. **SQLite cannot be in this state.** Then
 /// `has_blob` says yes, though no read gives the blob: every caller that deletes asks `has_blob` first, and a "no"
 /// would leave the bytes in their file for good (`BLOBS.md`, section 4a).
-fn is_lost_and_taken_down(store: &CegStore, sha: &Sha) -> ceg_store::Result<bool> {
+fn is_lost_and_taken_down(store: &CegStore, sha: &Sha) -> Done<bool> {
     Ok(!is_held(store, sha)? && store.has_piece(sha)? && !notices_of(store, sha)?.is_empty())
 }
 
@@ -293,7 +291,17 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<(), crate::store::Error> {
-        not_yet("discard_trace_blob")
+        let (sha, bytes) = (*sha256, Arc::clone(&self.bytes));
+        self.statements("discard_trace_blob", move |s| {
+            // A statement that is put waits for this lock. It is seen here, or it comes after the bytes have gone, and
+            // then its door stores them again.
+            let alone = s.lock();
+            if !s.states_digest(&sha)? {
+                work::delete(s.store, &alone, &bytes, &sha)?;
+            }
+            Ok::<_, Failed<crate::store::Error>>(())
+        })
+        .await
     }
 
     pub(crate) async fn store_trace_blob(

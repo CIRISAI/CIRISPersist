@@ -247,6 +247,10 @@ pub(super) fn delete(store: &CegStore, _alone: &Lock, bytes: &Bytes, sha: &Sha) 
                 batch.delete(space, sha.to_vec());
             }
         }
+        // under which rows it was received is said of the blob that is held, and goes with it
+        for received in under(store, spaces::BLOBS_RECEIVED, &sha)? {
+            batch.delete(spaces::BLOBS_RECEIVED, received);
+        }
         if store.has_piece(&sha)? {
             batch.put(spaces::BLOB_GOING, sha.to_vec(), vec![]);
             pieces.push(sha);
