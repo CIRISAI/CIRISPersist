@@ -398,6 +398,11 @@ At 76eb4fbb every test that takes no address passes, and **no test stops at a mi
 | they are in `src/ask` and get their arm in step 3 | 10: `content_grants_invariants` 6, `disclosures_invariants` 4 |
 | **tables that step 5 takes out**: traces and the audit, which this backend does not keep | 4 in `src/retention`: `archive_audit_range_preserves_chain`, `archive_audit_range_rejects_multi_tenant`, `backfill_moves_admission_but_not_the_producer_timestamp_606`, `delete_traces_older_than_caps_rows` |
 
+**The tables that step 5 takes out.** This backend keeps neither trace rows (`trace_events`, `trace_llm_calls`) nor the audit's
+entries. A trace that comes in a batch is a statement: the statement and its bytes are kept, and the answer is "taken", with 0 rows
+inserted. This node's own trace, `keep_trace_local`, has no statement and is refused by name before anything is done.
+`record_entry` is an error, "this store keeps no audit". A host can ask with `Engine::keeps_tables()` (KEYS.md, section 5d).
+
 That does not say that the backend is done. 358 functions still answer "not yet"; no test that takes an address reaches them. Edge's
 own suite may.
 
