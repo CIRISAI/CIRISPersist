@@ -642,7 +642,22 @@ round, short (about 5,000 disks for each of 23 kinds of work, on step1 at 027278
   - One put in a hundred takes 150 to 190 ms today; taken for the WAL's checkpoint, not looked into.
   - Filling today's store with 1,000 rows to a transaction: 650,000 rows in 23 minutes, then stopped. The
     new store: 58 s for 1,000,000.
-  - Not measured: a power cut, a phone, Postgres. The size with SQLite built in: 15,034,408 bytes.
+  - Not measured: a power cut, a phone, Postgres. The size with SQLite built in: 15,034,408 bytes; with
+    the features `host` and `postgres` 16,734,656.
+  - **Where the new store's open after a kill goes, with the cache dropped** (seen with strace, 63 rows
+    not in the index): about 84 ms on that day's disk, of which about 50 ms is waiting for about 1,170
+    reads of single 4 KB blocks of the INDEX, one after another, 18 for each missed row. The log's end is
+    85 reads and 10 ms; B8's notes are 12 small reads, 0.6 ms. With the cache kept the same open is 10
+    to 12 ms. Today's Persist reads more bytes there (its WAL, 4 MB from beginning to end) and waits
+    less. So the cost is the index taking in the rows it missed, row by row. Part C is asked whether a
+    cheap way is in sight; nothing is owed, since the owner accepted about 105 ms for this case.
+  - **What a power cut can take from today's Persist** (counted, no cut was made): the WAL is synced
+    only at a checkpoint, at 1,000 pages, so every 29 to 33 puts of rows of this size. After a put the
+    last 15 rows on average were behind the last sync, 32 at most. It is a bound of pages, not of time:
+    if nothing more is put, the last rows stay unsynced until the system writes them out by itself. The
+    new store: none, by its contract, and its simulator tests that.
+  - The speeds of the table came after the opens, on stores that had grown by up to 100,000 rows; that
+    holds for both, more for today's.
 - **The contract of `Files` has a sentence more, from part A (A3, merged 2026-12-28):** a file that `open`
   gives has a safe name, whoever made it. `SystemFiles` did not keep that in two places: a second thread
   could be given a file before its name was safe, and on Windows a file that was found was never synced.
@@ -750,18 +765,45 @@ Windows: 238 passed, 1 failed. `files::system::tests::no_entry_is_left_unsafe` a
 a new file is synced; on Windows the file layer now syncs the file itself, as it was meant to. So the test
 is older than the change, by the fork session's reading of the source. To part A (A4): the test says what
 is expected in both ways and both run on Linux; and whether a sync at each open with `create` of a file
-this process made is meant. Both Macs got no runner within 15 minutes, so A3 has not run on macOS yet.
+this process made is meant. **Repaired (A4):** the test runs for both kinds of host on every system and
+says what is owed when a file is made, opened again, deleted, and found by another process; five breaks,
+each caught on Linux. The extra sync is meant: one more for each name and process, not one for each
+open, because remembering every made file would grow with the pieces.
+Both Macs got no runner within 15 minutes, so A3 has not run on macOS yet.
 The tool's comparisons byte for byte hold on Windows (24 and 4 tests).
 
-### A lock that nobody holds, for a moment (found by part C, 2026-12-28; not repaired yet)
+### Where `ceg-store/step1` stands for the fork's next run (2026-12-28, evening)
+
+One commit holds: A3 with its test repaired (A4), the lock that is let go by saying so (A5), the file
+layer's 9 KB less, B8 with the tool's notes, part D's `put` that says what was new and its thread test
+in three stages, C5 (format 3), part E's tests, and the measuring session's folder. Checked by the lead
+on Linux: **260 tests passed, 0 failed, 20 ignored**; the planted mistakes found (6 and 7); clippy in
+three feature sets, the macOS target without redb, fmt and docs clean; **898,216 bytes** for box 6.
+None of it has run on macOS, and on Windows only what was in 1531e6d1.
+
+Still to come before part E's full proof runs: B9 (the record of one erased voice) with its door and the
+tool's record, B10, B11, B12, B13, the doors on C5's reads, and the check that takes a rule.
+
+### A lock that nobody holds, for a moment (found by part C, repaired by part A, 2026-12-28)
 
 `proof_system::the_workload_in_a_folder_of_the_system` failed once with `Locked` at an open right after a
 close: 1 of 25 runs of the whole file, 0 of 12 with one test at a time. Part C's reading, not shown: other
 tests start child processes meanwhile, and a child holds a copy of the lock's file between fork and exec.
 So a program with several threads that starts a child in one and opens a store again in another can be
-told `Locked` though no other process has the store. To part A (A5): a test that shows it and measures
-how long the lock stays held; then a bounded wait before `Locked` on Unix (not more than 100 ms in all),
-or a lock's file that a child never has. Until then part E's test tries its open again.
+told `Locked` though no other process has the store.
+- **Shown by part A:** a new test (`tests/sim_lock.rs`: three threads start children, one takes and drops
+  the lock, for 3 s) failed on the old lock in 3 of 3 runs: `Locked` right after a drop about 3,600 times
+  in 2.2 million takes, held for 1.4 ms at the longest. `proof_system` failed in 3 of 52 runs there.
+- **Repaired without a clock (A5):** the lock was let go only by closing its file, and on Unix it stays
+  held while any copy of that file is open. An explicit unlock counts for all copies at once. The lock
+  now unlocks when it is dropped, and only the process that took it does so, since a forked child that
+  dropped its copy would else unlock its parent's store. After it: `Locked` 0 times in 3 runs of about
+  2 million takes; `proof_system` 0 of 105. Cost: one system call at a close, 136 bytes.
+- What stays: a process that is KILLED while it starts a child leaves the lock held until that child's
+  own program begins. The next try works. No waiting was built for it.
+- Windows: read, not run. A child gets a handle only if it was made inheritable; but Microsoft says of
+  a closed file's lock that how soon it is let go "depends upon available system resources", and advises
+  to unlock. So the same repair is right there, and the new test runs on all three systems in the fork.
 
 ### C5, decided: the index holds no text, not even a part of one
 
@@ -770,11 +812,13 @@ statements in order of their id, the newest entry, and proofs by rules with `set
 build an order by bytes the caller gives, and the lead agrees: those bytes would be text of a statement
 in the index's file, redb leaves freed bytes in its file, and an erasure could not take them out for
 certain. So the distinct texts of a family stay with the caller, as `ROWS.md` section 3 has it.
-- **What of the caller's bytes lies in plain in the index's file,** and can stay in redb's freed pages
-  after a removal (part C, read in the code): the key of an own fact (up to 4,096 bytes; its value was
-  never there), and the bytes of a proof. So a caller puts nothing into a fact's key that has to be gone
-  after a delete, and a proof does not quote its statement. Persist's layer keeps to both by its plan
-  (hashes and ids as keys; a proof is the text of the rules). The store's words must say it.
+- **What of the caller's bytes stays in plain in the files after a removal** (parts C and D; a test of
+  part D looks through the files): the KEY of an own fact, in the index's file and in the log of facts,
+  where it is in the record's head and in the record of the delete until `tidy_facts` drops that
+  segment (its value is gone when `change` returns); and the bytes of a proof, in the index's file. So
+  a caller puts nothing into a fact's key that has to be gone some day, and a proof does not quote its
+  statement. Persist's layer keeps to both by its plan (ids and hashes as keys; a proof is the text of
+  the rules). The words of `change`, `set_proof` and `erase` say it.
 - **Merged** (2026-12-28). Checked by the lead after the merge: 255 passed, 0 failed, 15 ignored; the
   planted mistakes found; clippy, the macOS target, fmt and docs clean; **898,160 bytes** for box 6. The
   new reads are compared with the model inside tests that were there; the store has no doors on them yet.
@@ -782,7 +826,7 @@ certain. So the distinct texts of a family stay with the caller, as `ROWS.md` se
   (+16%), +26% written at a flush, the open after a kill 5.5 ms in place of 2.1. Format 3.
 - 127,719 power cuts with all counts 0; 9 planted mistakes, each seen to fail. Not run on macOS, Windows.
 
-### A hole in the locks' gate, found by part D (2026-12-28; not repaired yet)
+### A hole in the locks' gate, found by part D (2026-12-28; a known limit, see D5 below)
 
 `Turns` makes a writer wait twice: for its turn, at a `Mutex` in front, and then for the `RwLock`. Once it
 has its turn each reader gets in once at most, and that holds. But on the way to its turn readers go
@@ -864,6 +908,39 @@ promise, because an open that keeps its index does not read the log and would no
 - **Not built now:** part B's proposal to try each bit of a damaged head the other way round before
   giving it up (about 1,000 tries, only where there is damage), which would bring back a head with one
   wrong bit. A lost statement is "missing, put it again" for Persist and its peers send it again.
+
+### The tool and format 3, and a check that takes a rule (decided 2026-12-28)
+
+Part G read C5: without a rule the tool cannot compare the new table by row with the log, as it cannot
+compare names, keys and rooms today; `check` says "not compared" for them.
+- The tool: a sound head of another format is a note and exit 0, and says plainly that the index was not
+  checked; for an older format "the next open makes a new one", for a newer one "use a newer tool".
+  `check` compares `statements_from` and `newest` with the log in full, and holds proofs against
+  themselves. `show` says of a statement whether it has a proof and under which rules, and gives the
+  rows under a key in order of their id; `list --by-id` goes by the log.
+- **A check that takes a rule, behind a feature `check` of the library that is off by default** (so box 6
+  pays nothing): part G moves the tool's comparison into the library (`src/check/`) as a function that
+  takes a `Rule`; part C adds a walk over whole tables to `Index` (C6), without which the comparison
+  finds an entry that is missing and not one too many. Persist's layer calls it in step 2 with its rule,
+  in tests and after the long side-by-side runs. Its answer says which tables it compared in full, which
+  one way and which not at all.
+
+### The side-by-side test, first report (part "beside", 2026-12-28)
+
+`tests/beside.rs` on `ceg-store/s2-beside`: a world of random admissions into two stores, every read
+compared. Each store has a process of its own, because Persist keeps readings in memory for the whole
+process and two stores in one pushed each other's out. The clock is given everywhere, and one seed gives
+keys, names, nonces and salts. A close can be a kill of the process.
+- First worlds on SQLite in memory against SQLite in a file: 1,500 to 2,000 steps without a difference,
+  about 40 reads a step on each side, 30 to 45 steps a second for one world. Not yet: the planted
+  differences, the long run.
+- **Two values are not compared as values, by right, and the test names and counts them:** the
+  generation's random token, and the address of a sealed envelope (sealed under a random key; it shows in
+  a tombstone's reference and so in a purge's digest). Compared instead: whether the token moved and is
+  the same when asked twice; the rows the envelope is of, and that the digest is the one its tombstones
+  give.
+- At 30 to 45 steps a second a world of 1,000,000 steps takes 6 to 9 hours. How the last pass target of
+  step 2 is run is decided when the part reports its long run.
 
 ### The tool after B7 (G2) is merged
 
@@ -1005,7 +1082,14 @@ Three surveys by the lead's read-only agents. The counts are by a script over na
      not for a statement put again nor for a fact. `feed` shows only the first, and a count of commits
      would move for every fact and every tidying and throw away kept answers each time. So the backend
      keeps the token and the last 4,096 changed rows in memory. They begin anew at each open, and a reader
-     with an older token is told "cannot say", which today's callers handle.
+     with an older token is told "cannot say", which today's callers handle. **The token is a new random
+     one at each move**, never the same twice in one store or in two stores of one process: Persist's
+     caches find what they keep by the token alone and never look at the count (`Scan::kept`,
+     `src/ask/rows.rs:1529`), and SQLite makes a new one at each move too. (The lead first wrote "one for
+     each open"; the part "rows" caught it. With that, the first cached answer would have been served
+     until the next open.) The side-by-side test compares whether the tokens change together and the
+     count's movement within one open as a number, and counts "after an open the new store cannot say"
+     under a name of its own: the one difference allowed there.
    - **The bytes of a held statement can change.** Receipts are in the unsigned header; when a later copy
      brings new ones SQLite writes the held bytes again and moves the statement in the feed. The store
      keeps the first bytes. So the merged receipts and the new place are one fact, put together with the
@@ -1106,6 +1190,18 @@ are compared and the files are searched for the bytes.
   doors are in no tag, and a tag is the owner's to ask for.
 - For the part "blobs": `begin_blob` reads the whole list of a row's chunks at the beginning and again at
   `finish` to find the digest's positions. The new backend wants an index by digest there.
+- **Edge on the doors, its steps 1 and 2 of four** (its branch `store-doors`, Persist pinned at
+  5a806bfa; reported by Edge's session, not run by the lead): the adapter names no backend any more, and
+  `adopt_blobs` goes through `begin_blob`, `write`, `finish`. Edge's `store_port::` suite: 224 passed,
+  0 failed, 11 ignored; 194 more through the adapter pass. Six chunked-file tests that need a live peer
+  do not reach their 45 s limit, on the tag as well, so they are not laid on the doors; Edge times them.
+  **Four verdicts differ from the tag**, each with a test of Edge's: a chunk of a withdrawn chunked file
+  whose manifest this node never held is refused by name, where the tag deferred it without end; a named
+  digest offered with another length is refused before the bytes; a chunk the manifest names at two
+  places is kept at both by one adopt; a digest the manifest does not name is refused at `begin`.
+- Open with Edge: what `cut_withdrawn_file_chunks` answers at a room member's node. Through the door for
+  one blob a chunked file's manifest answers "false" there, which is the wrong door answering. If the
+  right door does not cut there either, it is today's rule in `src/ask` and a question for the owner.
 - On SQLite a range read loads the file row and writes a counter each time: 32 of each for 512 KiB read in
   steps of 16 KiB. Edge can read larger parts.
 

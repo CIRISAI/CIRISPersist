@@ -76,6 +76,34 @@ fn damage_is_missing_until_it_is_put_again() {
     assert!(!files.disk().0.values().any(|f| f.windows(20).any(|w| w == [b'x'; 20])));
 }
 
+/// What a delete and an erasure leave behind, as the docs of `change` and `set_proof` say it. Should this fail
+/// because less is left, the docs can promise more.
+#[test]
+#[cfg(feature = "redb")]
+fn a_deleted_value_is_gone_and_its_key_is_not() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let is_in = |what: &[u8]| -> Vec<String> {
+        let there = |f: &[u8]| f.windows(what.len()).any(|w| w == what);
+        files.disk().0.iter().filter(|(_, f)| there(f)).map(|(name, _)| name.clone()).collect()
+    };
+    let (key, value, proof) = (b"the key of a fact", b"the value of a fact", b"the proof of a statement");
+    let change = |value| s.change(&[Change { space: 1, key, value }]).unwrap();
+    change(Some(value));
+    s.put(&[put(1, 1, &statement(&[], &[4], 0, 0, b"the text"))]).unwrap();
+    s.set_proof(1, 1, proof).unwrap();
+    s.flush().unwrap();
+    assert_eq!((is_in(key), is_in(value)), (vec!["index".into(), "own-00000001".into()], vec!["own-00000001".into()]));
+    assert_eq!((is_in(proof), is_in(b"the text")), (vec!["index".into()], vec!["log-00000001".into()]));
+    change(None);
+    s.erase(&id(1)).unwrap();
+    s.flush().unwrap();
+    assert_eq!((is_in(value), is_in(b"the text")), (vec![], vec![]));
+    assert_eq!((is_in(key), is_in(proof)), (vec!["index".into(), "own-00000001".into()], vec!["index".into()]));
+    // no read gives them any more
+    assert_eq!((s.fact(1, key).unwrap(), s.proof(1).unwrap()), (None, None));
+}
+
 /// "Missing, put it again", step by step, as every read shows it: a statement with a name, a key and a room is
 /// damaged and then put again, and the same is asked of an index made again.
 #[test]
