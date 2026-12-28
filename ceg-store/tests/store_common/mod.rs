@@ -44,6 +44,10 @@ pub trait Place {
     fn delete_index(&self) -> Result<()>;
     /// Operations so far, where somebody counts them.
     fn operations(&self) -> u64;
+    /// Which file each of them was done to.
+    fn touched(&self, _: std::ops::Range<u64>) -> Vec<(u64, String)> {
+        vec![]
+    }
 }
 pub type On<P> = Store<<P as Place>::Files, <P as Place>::Index, ByBytes>;
 
@@ -58,6 +62,9 @@ impl Place for SimFiles {
     }
     fn operations(&self) -> u64 {
         SimFiles::operations(self)
+    }
+    fn touched(&self, operations: std::ops::Range<u64>) -> Vec<(u64, String)> {
+        SimFiles::touched(self, operations)
     }
 }
 
@@ -230,7 +237,11 @@ pub fn lists<F: Files, I: ceg_store::index::Index>(store: &Store<F, I, ByBytes>)
 }
 
 /// Does the index say what one made from nothing says? That one works on a copy of the disk.
-pub fn index_is_right<I: ceg_store::index::Index>(store: &Sim<I>, disk: Disk, settings: Settings) -> Result<bool> {
+pub fn index_is_right<F: Files, I: ceg_store::index::Index>(
+    store: &Store<F, I, ByBytes>,
+    disk: Disk,
+    settings: Settings,
+) -> Result<bool> {
     let files = Arc::new(SimFiles::from_disk(disk, false));
     let (again, _) = Store::open(files, || Ok(ceg_store::index::MemoryIndex::new()), ByBytes(1), settings)?;
     Ok(lists(store)? == lists(&again)? && content(store)? == content(&again)?)
@@ -423,6 +434,22 @@ impl<'a, P: Place + Clone> Run<'a, P> {
         Ok(opening)
     }
 
+    /// A segment was tidied since `from`: the note that says so, the copying, and the end, which begins with the
+    /// word in the log.
+    fn did_tidy(&mut self, from: u64) {
+        let touched = self.files.touched(from..self.files.operations());
+        let Some(note) = touched.iter().rposition(|t| t.1 == "tidying") else { return };
+        let begins = touched.iter().find(|t| t.1 == "tidying").map_or(0, |t| t.0);
+        let Some((copy, new)) = touched.get(note + 1) else { return };
+        let ends = touched[note + 1..].iter().find(|t| t.1 != *new).map_or(from, |t| t.0);
+        if let Some(l) = self.ledger {
+            l.part("a tidying's note", begins..*copy);
+            l.part("a tidying copies", *copy..ends);
+        }
+        *self.did.entry("a tidying copies".into()).or_default() += (ends - copy) as usize;
+        self.did("a tidying ends", ends);
+    }
+
     fn piece(&mut self) -> (Id, Vec<u8>) {
         let len = 1 + self.rng.below(2500);
         (id(2 << 32 | self.rng.below(1 << 30)), text(&mut self.rng, len))
@@ -542,7 +569,11 @@ impl<'a, P: Place + Clone> Run<'a, P> {
             Kind::Tidy => {
                 did = false;
                 for segment in 1..self.store().segments() {
-                    did |= self.store().tidy(segment)?;
+                    let from = self.files.operations();
+                    if self.store().tidy(segment)? {
+                        did = true;
+                        self.did_tidy(from);
+                    }
                 }
             }
             Kind::TidyFacts => {
@@ -612,12 +643,22 @@ impl Subject for Work {
     }
 
     fn look(&self, store: Sim, files: &SimFiles, _: &[Vec<u8>]) -> Result<Seen> {
-        let found = content(&store)?;
-        let index_right = index_is_right(&store, files.disk(), self.settings)?;
-        let (new, bytes) = (id(u64::MAX), statement(&[1], &[2], 1, 1, b"a new row"));
-        store.put(&[Put { statement: new, row: new, first_held: 1, bytes: &bytes }])?;
-        store.close()?;
-        let voice = self.open(files)?.statement(&new)?;
-        Ok(Seen { found, index_right, takes_a_new_row: voice.is_some_and(|v| v.text == Text::Whole(bytes)) })
+        look_at(store, files, self.settings, || self.open(files))
     }
+}
+
+/// Everything a store on this disk has, whether its index is right, and whether it takes a new row.
+pub fn look_at<F: Files, I: ceg_store::index::Index>(
+    store: Store<F, I, ByBytes>,
+    files: &SimFiles,
+    settings: Settings,
+    again: impl FnOnce() -> Result<Store<F, I, ByBytes>>,
+) -> Result<Seen> {
+    let found = content(&store)?;
+    let index_right = index_is_right(&store, files.disk(), settings)?;
+    let (new, bytes) = (id(u64::MAX), statement(&[1], &[2], 1, 1, b"a new row"));
+    store.put(&[Put { statement: new, row: new, first_held: 1, bytes: &bytes }])?;
+    store.close()?;
+    let voice = again()?.statement(&new)?;
+    Ok(Seen { found, index_right, takes_a_new_row: voice.is_some_and(|v| v.text == Text::Whole(bytes)) })
 }

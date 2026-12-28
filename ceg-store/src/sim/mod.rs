@@ -243,6 +243,29 @@ impl SimFiles {
         self.state().count
     }
 
+    /// The file that each of these operations was done to, as [`SimFiles::operations`] counts them. For a disk
+    /// that records; a folder's sync and what failed are left out.
+    pub fn touched(&self, operations: std::ops::Range<u64>) -> Vec<(u64, String)> {
+        let s = self.state();
+        let mut names: Vec<&str> = self.start.0.keys().map(String::as_str).collect();
+        let mut touched = vec![];
+        for (n, op) in (0..operations.end).zip(&s.ops) {
+            let name = match op {
+                Op::Make { name, .. } => {
+                    names.push(name);
+                    Some(&**name)
+                }
+                Op::Delete { name } => Some(&**name),
+                Op::Write { file, .. } | Op::Truncate { file, .. } | Op::Sync { file } | Op::SyncFailed { file } => {
+                    names.get(*file).copied()
+                }
+                Op::SyncFolder { .. } | Op::Nothing => None,
+            };
+            touched.extend(name.filter(|_| operations.contains(&n)).map(|name| (n, name.to_owned())));
+        }
+        touched
+    }
+
     /// Reads so far that gave at least one byte.
     pub fn reads(&self) -> u64 {
         self.state().reads

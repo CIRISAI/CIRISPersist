@@ -17,7 +17,7 @@ const STEPS: usize = 2 * KINDS.len() + 6;
 /// What the workload names. The records of the log: a statement (a put, a batch), a fact put and deleted, an
 /// erasure, the two of a tidying, and the end of a commit, which is in each. The index is new in the last three
 /// but one: a new rule makes it again twice, `NoIndex` once.
-const PARTS: [&str; 20] = [
+const PARTS: [&str; 23] = [
     "a put",
     "a batch",
     "a new segment",
@@ -31,6 +31,9 @@ const PARTS: [&str; 20] = [
     "PieceGivenUp",
     "PieceRemoved",
     "Tidy",
+    "a tidying's note",
+    "a tidying copies",
+    "a tidying ends",
     "TidyFacts",
     "Flush",
     "Close",

@@ -59,7 +59,8 @@ pub trait Subject: Sync {
     /// Open the store on this disk. An error or a panic counts as "does not open".
     fn open(&self, files: &SimFiles) -> Result<Self::Store>;
     /// The work. It opens the store itself, tells the ledger of each commit, and simply returns at the end.
-    /// It must do the same every time. With a fault it returns the first error it gets.
+    /// It should do the same every time, so that a run can be made again; with threads of its own it cannot, and
+    /// then each cut is still judged by the record it is cut from. With a fault it returns the first error it gets.
     fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()>;
     /// Read everything, then try a new row, then close. `names` are all the ledger knows of.
     fn look(&self, store: Self::Store, files: &SimFiles, names: &[Vec<u8>]) -> Result<Seen>;
@@ -100,6 +101,19 @@ impl Ledger {
     pub fn confirm(&self) {
         let at = self.files.operations();
         self.book().confirmed.push(at);
+    }
+
+    /// Commit `n`, counted from 1, can be seen by a reader, or was confirmed: whichever comes first counts. For work
+    /// on several threads, where a reader may act on a commit before its writer has the word. Instead of
+    /// [`Ledger::confirm`], not beside it. Whether this was the first word of it.
+    pub fn shown(&self, n: usize) -> bool {
+        let mut book = self.book();
+        let at = self.files.operations();
+        let first = book.confirmed.len() < n;
+        while book.confirmed.len() < n {
+            book.confirmed.push(at);
+        }
+        first
     }
 
     /// Say what some operations were (as [`SimFiles::operations`] counted before them and after them):
