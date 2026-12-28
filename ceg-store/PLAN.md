@@ -260,6 +260,18 @@ repaired: a sound note that names another segment, while a second segment has tw
 and no erasure reaches the text in the file that does not count. From reading, no tidying, power cut or
 single wrong bit makes it; copying files into a store by hand can. `check` tells of it as damage.
 
+**D2 is merged** (2026-12-28, 156 tests together; `tests/store_threads.rs`). Reads of bytes use the log's
+reader and do not wait for a change's write and sync, a tidying's steps or a flush of the index. Where a read
+still waits for a sync: for the very thing that is being changed or moved (the row being erased, the fact
+replaced, the piece removed, rows of a segment whose tidying is being finished, what `tidy_facts` moves); and
+when the index's file grows, since redb syncs inside `add` then (it grows by doubling, so seldom). A proof is
+in the index alone: seen at once, safe only after a flush. `tidy_facts` still holds the log throughout.
+Part D's numbers (release, ext4, 4 cores, 4 threads reading rows by id): reads during puts 10,000 to 12,500
+a second before and 253,000 to 292,000 after; the longest wait of a read during puts 21 to 50 ms before and
+4 to 6 ms after, during a tidying of that segment about 220 ms before and 35 to 40 ms after. **The cost:**
+puts fell from about 2,700 a second to 960 to 1,490 with 4 readers that never pause (5 busy threads on 4
+cores; not profiled), and are the same with no reader.
+
 **After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
 every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,
 and lists what an open would do); the records one by one with their state; `RedbIndex::look` with the reason

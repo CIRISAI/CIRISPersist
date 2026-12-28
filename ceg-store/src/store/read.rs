@@ -29,6 +29,15 @@ pub struct Voice {
     pub text: Text,
 }
 
+/// When a read is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum During {
+    /// Somebody may be changing the store.
+    Changes,
+    /// Every change is kept out, or this is the one who changes it.
+    Nothing,
+}
+
 /// The first of a walk, not more than `limit`.
 fn first<T>(limit: usize, walk: impl FnOnce(&mut dyn FnMut(T) -> Walk) -> Result<()>) -> Result<Vec<T>> {
     let mut all = vec![];
@@ -46,9 +55,30 @@ fn first<T>(limit: usize, walk: impl FnOnce(&mut dyn FnMut(T) -> Walk) -> Result
 }
 
 impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
-    /// The log, to read bytes. It is taken before the index: then what the index says is where the log has it.
-    pub(super) fn reader(&self) -> RwLockReadGuard<'_, Writer<F>> {
+    /// Keep every change out.
+    pub(super) fn no_changes(&self) -> RwLockReadGuard<'_, Writer<F>> {
         self.log.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Read what the index and the log have to say together. `read` is first called while changes go on and gives
+    /// `None` where it is in doubt; then once more with every change kept out, where it is never in doubt.
+    pub(super) fn together<T>(&self, read: impl Fn(During) -> Result<Option<T>>) -> Result<T> {
+        if let Some(it) = read(During::Changes)? {
+            return Ok(it);
+        }
+        let _kept_out = self.no_changes();
+        read(During::Nothing)?.ok_or(Error::Stopped)
+    }
+
+    /// What the log's reader said. An error during changes is a doubt: the place may be an old one.
+    pub(super) fn told<T>(&self, during: During, said: Result<T>) -> Result<Option<T>> {
+        match (said, during) {
+            (Ok(it), _) => Ok(Some(it)),
+            (Err(_), During::Changes) => Ok(None),
+            // a stopped store cannot tell damage from what the step that failed did
+            (Err(Error::Damaged { .. }), _) if self.is_stopped() => Err(Error::Stopped),
+            (Err(e), _) => Err(e),
+        }
     }
 
     /// Ask the index for a list.
@@ -56,30 +86,25 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         self.asked(first(limit, |f| walk(&self.index(), f)))
     }
 
-    /// A stopped store cannot tell damage from what the step that failed did.
-    pub(super) fn damage(&self, e: Error) -> Error {
-        match e {
-            Error::Damaged { .. } if self.is_stopped() => Error::Stopped,
-            e => e,
-        }
-    }
-
-    /// The text of a statement whose place is known to be right.
-    fn voice(&self, w: &Writer<F>, held: Held) -> Result<Voice> {
+    /// The text of what the index has just said.
+    fn voice(&self, during: During, held: Held) -> Result<Option<Voice>> {
         if held.erased {
-            return Ok(Voice { held, text: Text::Erased });
+            return Ok(Some(Voice { held, text: Text::Erased }));
         }
-        match w.log.statement(held.at, &held.statement) {
+        let damaged = Ok(Some(Voice { held, text: Text::Damaged }));
+        match self.told(during, self.reader.statement(held.at, &held.statement)) {
             // another record has its place: not what the index was told of
-            Ok(s) if (s.number, s.row) != (held.number, held.row) => Ok(Voice { held, text: Text::Damaged }),
-            Ok(s) => Ok(match s.bytes {
+            Ok(Some(s)) if (s.number, s.row) != (held.number, held.row) => match during {
+                During::Changes => Ok(None),
+                During::Nothing => damaged,
+            },
+            Ok(Some(s)) => Ok(Some(match s.bytes {
                 Some(b) => Voice { held, text: Text::Whole(b) },
                 None => Voice { held: Held { erased: true, ..held }, text: Text::Erased },
-            }),
-            Err(e) => match self.damage(e) {
-                Error::Damaged { .. } => Ok(Voice { held, text: Text::Damaged }),
-                e => Err(e),
-            },
+            })),
+            Ok(None) => Ok(None),
+            Err(Error::Damaged { .. }) => damaged,
+            Err(e) => Err(e),
         }
     }
 
@@ -99,17 +124,19 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     }
 
     /// The copy of a statement that can be read, or else the newest.
-    pub(super) fn best(&self, w: &Writer<F>, id: &Id) -> Result<Option<Voice>> {
+    ///
+    /// The outer `None` is a doubt.
+    pub(super) fn best(&self, during: During, id: &Id) -> Result<Option<Option<Voice>>> {
         let mut best = None;
         for held in self.copies(id)? {
-            let voice = self.voice(w, held)?;
+            let Some(voice) = self.voice(during, held)? else { return Ok(None) };
             let whole = matches!(voice.text, Text::Whole(_));
             best = Some(voice);
             if whole {
                 break;
             }
         }
-        Ok(best)
+        Ok(Some(best))
     }
 
     /// Is this statement held? The index alone is asked: it does not know whether the record is still sound.
@@ -120,23 +147,36 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// One statement by its id.
     pub fn statement(&self, id: &Id) -> Result<Option<Voice>> {
-        self.best(&self.reader(), id)
+        self.together(|during| self.best(during, id))
     }
 
     /// A row: all of its voices, in order of arrival. Empty: it is not held.
     pub fn row(&self, row: &Id) -> Result<Vec<Voice>> {
-        let w = self.reader();
-        self.voices(row)?.into_iter().map(|held| self.voice(&w, held)).collect()
+        self.together(|during| {
+            let held = self.voices(row)?;
+            // the log has overwritten this one, and the index was not told of it yet
+            let mut ahead = false;
+            let mut voices = Vec::with_capacity(held.len());
+            for held in held {
+                let Some(voice) = self.voice(during, held)? else { return Ok(None) };
+                ahead |= voice.held.erased && !held.erased;
+                voices.push(voice);
+            }
+            // a row is erased as one: not some of it here and the rest a moment later
+            let half = ahead && voices.iter().any(|v| !v.held.erased);
+            Ok((during == During::Nothing || !half).then_some(voices))
+        })
     }
 
     /// The text of what a list gave. It may have been erased or moved since.
     pub fn read(&self, held: &Held) -> Result<Voice> {
-        let w = self.reader();
-        let now = self.list(1, |i, f| i.feed(held.number.saturating_sub(1), f))?;
-        match now.first() {
-            Some(now) if (now.number, now.statement) == (held.number, held.statement) => self.voice(&w, *now),
-            _ => Err(Error::Invalid("a statement that this store does not hold")),
-        }
+        self.together(|during| {
+            let now = self.list(1, |i, f| i.feed(held.number.saturating_sub(1), f))?;
+            match now.first() {
+                Some(now) if (now.number, now.statement) == (held.number, held.statement) => self.voice(during, *now),
+                _ => Err(Error::Invalid("a statement that this store does not hold")),
+            }
+        })
     }
 
     /// A row's voices, in order of arrival, without their text.
@@ -182,9 +222,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// One of this device's own facts. `Error::Damaged`: there is one, and it cannot be read.
     pub fn fact(&self, space: Space, key: &[u8]) -> Result<Option<Vec<u8>>> {
         callers(space)?;
-        let w = self.reader();
-        let Some(at) = self.asked(self.index().fact(space, key))? else { return Ok(None) };
-        w.log.fact(at, space, key).map(Some).map_err(|e| self.damage(e))
+        self.together(|during| {
+            let Some(at) = self.at(space, key)? else { return Ok(Some(None)) };
+            Ok(self.told(during, self.reader.fact(at, space, key))?.map(Some))
+        })
     }
 
     /// The keys of a space from `from` on, in order.
@@ -199,16 +240,18 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// How many segments of statements there are. All but the last can be tidied.
     pub fn segments(&self) -> u32 {
-        self.reader().log.segments()
+        self.no_changes().log.segments()
     }
 
     /// How much of a segment of statements is needed. This reads the segment.
     pub fn usage(&self, segment: u32) -> Result<Usage> {
-        self.reader().log.usage(segment).map_err(|e| self.damage(e))
+        let w = self.no_changes();
+        self.told(During::Nothing, w.log.usage(segment))?.ok_or(Error::Stopped)
     }
 
     /// How much of this device's own facts is needed. This reads all of them.
     pub fn usage_facts(&self) -> Result<Usage> {
-        self.reader().log.usage_facts().map_err(|e| self.damage(e))
+        let w = self.no_changes();
+        self.told(During::Nothing, w.log.usage_facts())?.ok_or(Error::Stopped)
     }
 }
