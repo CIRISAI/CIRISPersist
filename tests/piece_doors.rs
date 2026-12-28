@@ -532,7 +532,7 @@ async fn withdrawn_on_the_way(dsn: String) {
     let mut all = begin(e, &c.file.row, 0, chunk.len()).await;
     let mut some = begin(e, &c.file.row, 0, chunk.len()).await;
     let mut over = begin(e, &c.file.row, 0, chunk.len()).await;
-    send(&mut all, &[chunk.clone()]).await;
+    send(&mut all, std::slice::from_ref(chunk)).await;
     send(&mut some, &[chunk[..5].to_vec()]).await;
     assert_eq!(over.write(&bytes).await.unwrap(), Wrote::TooMany);
     sc.withdraw(&c.file).await;
@@ -676,7 +676,7 @@ async fn another_files_manifest(dsn: String) {
     let two = sc.chunked(2, &two, m.len(), false).await;
     sc.hold_manifest(&two).await;
     let mut r = begin(e, &two.file.row, 0, m.len()).await;
-    send(&mut r, &[m.clone()]).await;
+    send(&mut r, std::slice::from_ref(m)).await;
     assert_eq!(r.finish().await.unwrap(), ChunkOutcome::Stored(sha(m)));
 
     assert_eq!(e.file_chunk(&two.file.row, 0).await.unwrap(), None);
