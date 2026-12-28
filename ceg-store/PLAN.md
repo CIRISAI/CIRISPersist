@@ -335,6 +335,16 @@ stop the longest change was a tidying, 0.73 s on macOS and 0.19 s on Windows. Th
 segments on Windows. Noted and not looked into: the tool's tests take 15 to 59 s on Windows from run to run
 (4 to 5 s on macOS), lost in a few pauses of 7 to 16 s; the guess is the runner starting child processes.
 
+**The fork's runs of 250590ab and 1770b2d0** (2026-12-28): **Windows green both times, with part E's
+`proof_*` tests for the first time**: 187 of 187 and then 199 of 199 tests, 13 of 13 of the two mistake
+tests, clippy. A process really killed there 12 times: 569 commits confirmed, all there, and no kill left
+half a commit, so that says nothing yet about one cut off. **macOS has no result for these**: four times
+the job got no runner and was cancelled with no step run (GitHub's arm64 Macs were all taken; since 09:35
+UTC 3 jobs of 4), and once the lead's own next push cut off one that had a runner. So the `proof_*` tests
+have not run on macOS. Rule since: a job that has a runner is never cut off. The Windows job took 32
+minutes of its 45 on a slow runner (23 on another). The workflow now has a second macOS job on the Intel
+runners, which are another pool, and 75 minutes.
+
 **Part E's tests are merged** (2026-12-28; `tests/proof_*`, additions to `src/sim/`, `PROOF.md`): 190 tests
 of all parts together here in 9 min 20 s, and 13 more with `--features mistakes` (`store_mistakes`,
 `proof_mistakes`). PROOF.md says what is shown of each of the issue's six boxes and what is not. Its first
