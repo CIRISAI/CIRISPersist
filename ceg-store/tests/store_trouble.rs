@@ -75,8 +75,8 @@ fn damage_is_missing_until_it_is_put_again() {
     assert!(!files.disk().0.values().any(|f| f.windows(20).any(|w| w == [b'x'; 20])));
 }
 
-/// The gap that is left, for the lead: an index made again does not know a statement whose text is damaged,
-/// so erasing its row does not reach what is left of that text. The log knows whose it is: its head is sound.
+/// An index made again knows a statement whose text is damaged, since the log's walk tells of it when its head
+/// is sound. So erasing its row reaches what is left of that text.
 #[test]
 fn erasing_reaches_a_damaged_statement_the_index_never_saw() {
     let files = SimFiles::new();

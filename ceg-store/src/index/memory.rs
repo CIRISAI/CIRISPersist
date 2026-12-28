@@ -89,7 +89,7 @@ impl Index for MemoryIndex {
         Ok(())
     }
 
-    fn flush(&mut self) -> Result<()> {
+    fn flush(&self) -> Result<()> {
         Ok(())
     }
 
