@@ -174,3 +174,25 @@ fn a_new_rule_over_rows_erased_under_the_old_one() {
         }
     }
 }
+
+/// What an erased statement leaves in the files: the names and keys that the rule read from it, in the log and in the
+/// index, so that the row keeps its place in every list. Whoever guesses what a key was made from can see that an
+/// erased row had it. Its text is in no file. Should this fail because less is left, PROOF.md can promise more.
+#[test]
+#[cfg(feature = "redb")]
+fn names_and_keys_of_an_erased_row_stay() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let bytes = statement(&[9], &[4], 3, 1, b"the text of a statement");
+    s.put(&[Put { statement: id(100), row: id(1), first_held: 1, bytes: &bytes }]).unwrap();
+    s.erase(&id(1)).unwrap();
+    s.close().unwrap();
+    let disk = files.disk();
+    let is_in = |what: &[u8]| -> Vec<&str> {
+        disk.0.iter().filter(|f| f.1.windows(what.len()).any(|w| w == what)).map(|f| &f.0[..]).collect()
+    };
+    for left in [&id(9)[..], &key(4), &key(3)] {
+        assert_eq!(is_in(left), ["index", "log-00000001"]);
+    }
+    assert!(is_in(b"the text of a statement").is_empty());
+}
