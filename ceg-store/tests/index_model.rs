@@ -69,6 +69,8 @@ fn compare<F: ceg_store::files::Files + Clone>(files: F, seed: u64, steps: u64, 
         same(&a, &b, format!("seed {seed}, step {step}"));
     }
     same(&everything(&real, IDS).unwrap(), &everything(&model, IDS).unwrap(), "at the end");
+    #[cfg(feature = "check")]
+    assert_eq!(lines(&real).unwrap(), lines(&model).unwrap(), "every entry, those of erased statements too");
     println!("seed {seed}: resets, reopened, flushes, proofs, refused, commits: {count:?}");
     assert!(steps < 5000 || count.iter().all(|c| *c > 0));
 }
@@ -323,6 +325,60 @@ fn lists_in_order(i: &mut dyn Index) {
     assert_eq!(under(1, u64::MAX), [0; 0]);
 }
 
+/// A walk over whole tables, by hand: every entry, also those of erased statements, and nothing else.
+#[test]
+#[cfg(all(feature = "redb", feature = "check"))]
+fn whole_tables() {
+    use ceg_store::{
+        index::{Fact, Line, Table},
+        types::{At, Entry, Reading},
+    };
+    let at = At { segment: 1, offset: 2, len: 3 };
+    let entry =
+        |number, row, reading| Entry { number, statement: [row; 32], row: [row; 32], first_held: 0, at, reading };
+    // 300 is behind 7 in number and in the file, though its first byte is less
+    let reading = Reading {
+        names: vec![[9; 32], [7; 32]],
+        keys: vec![[2; 16], [1; 16]],
+        by_row: vec![[3; 16]],
+        room: Some(([4; 16], 0x0102)),
+    };
+    let commit = Commit {
+        entries: vec![entry(7, 7, reading.clone()), entry(300, 8, reading)],
+        erased: vec![[8; 32]],
+        facts: vec![Fact::Put(5, b"k".to_vec(), at), Fact::Put(5, vec![], at), Fact::Put(1, vec![0xFF], at)],
+        ..Commit::default()
+    };
+    let both = |k| [(k, 7), (k, 300)];
+    let want = [
+        vec![Line::Voice([7; 32], 7), Line::Voice([8; 32], 300)],
+        vec![Line::Statement([7; 32], 7), Line::Statement([8; 32], 300)],
+        both([7; 32]).into_iter().chain(both([9; 32])).map(|(k, n)| Line::Name(k, n)).collect(),
+        both([1; 32]).into_iter().chain(both([2; 32])).map(|(k, n)| Line::Key([k[0]; 16], n)).collect(),
+        vec![Line::ByRow([3; 16], 0x0707_0707_0707_0707, 7), Line::ByRow([3; 16], 0x0808_0808_0808_0808, 300)],
+        both([4; 32]).map(|(k, n)| Line::Room([k[0]; 16], 0x0102, n)).to_vec(),
+        // 7 names itself, and 300 comes when 7 is there
+        both([9; 32]).map(|(k, n)| Line::Waiting(k, n)).to_vec(),
+        vec![Line::Proof(7, 6, b"proof".to_vec())],
+        vec![Line::Fact(1, vec![0xFF], at), Line::Fact(5, vec![], at), Line::Fact(5, b"k".to_vec(), at)],
+    ];
+    let mut real = RedbIndex::open(MemFiles::default()).unwrap();
+    let mut model = MemoryIndex::new();
+    for i in [&mut real as &mut dyn Index, &mut model] {
+        i.add(&commit).unwrap();
+        i.set_proof(7, 6, b"proof").unwrap();
+        for (table, want) in Table::ALL.into_iter().zip(&want) {
+            let mut got = vec![];
+            i.lines(table, &mut |line| {
+                got.push(line);
+                ceg_store::index::Walk::On
+            })
+            .unwrap();
+            assert_eq!(got, *want, "{table:?}");
+        }
+    }
+}
+
 /// An index whose file says another format is not read: a new one begins in its place.
 #[test]
 #[cfg(feature = "redb")]
@@ -350,6 +406,7 @@ fn another_format_is_thrown_away() {
         MemFiles::with([("index".to_string(), b)].into())
     };
     let format = now[7];
+    assert_eq!(format, ceg_store::index::FORMAT);
     same(&everything(&RedbIndex::open(with(format)).unwrap(), IDS).unwrap(), &said, "this format");
     let nothing = everything(&MemoryIndex::new(), IDS).unwrap();
     for other in [format - 1, format + 1] {

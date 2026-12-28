@@ -41,7 +41,7 @@ fn all(folder: &str) -> Result<usize> {
     n += s.fact(1, b"k")?.map_or(0, |v| v.len()) + s.read_piece(&id, 0, 9)?.map_or(0, |v| v.len());
     n += s.piece_len(&id)?.unwrap_or(0) as usize + s.segments() as usize;
     n += s.usage(1)?.whole as usize + s.usage_facts()?.whole as usize;
-    n += s.erase(&id)? + s.remove_piece(&id)? as usize;
+    n += s.erase_voice(&id)? as usize + s.erase(&id)? + s.remove_piece(&id)? as usize;
     n += s.tidy(1)? as usize + s.tidy_facts(true)? as usize;
     s.set_proofs(&[(1, 1, b"p"), (2, 1, b"p")])?;
     n += s.rows_under(&[key], Some(&id), 9)?.len() + s.statements_from(&id, 9)?.len() + s.proofs(1, 0, 9)?.len();

@@ -383,7 +383,6 @@ fn a_lost_log_is_begun_anew_when_the_caller_says_so() {
 /// The way out where the index is gone and a record's head is damaged, so that no erasure reaches its text: a tidying
 /// of the segment that gives it up. The text is then in no file.
 #[test]
-#[ignore = "needs a tidying of statements that gives up what is damaged, as `tidy_facts` can"]
 fn a_tidying_removes_what_no_erasure_reaches() {
     let (mut before, mut after, mut said) = (0, 0, BTreeMap::<String, u64>::new());
     let (_, store) = stores().into_iter().next().unwrap();
@@ -518,7 +517,6 @@ fn lost_files_are_told_of_and_what_is_behind_them_is_shown() {
 
 /// The index has seen what was in them, so the open has no need of them, and says nothing.
 #[test]
-#[ignore = "needs an open that asks for each file of a log (B13)"]
 fn files_lost_in_the_middle_are_told_of_with_the_index_kept() {
     assert_eq!(lost_files(|at_the_end, gone| !at_the_end && !gone), 0);
 }
@@ -526,7 +524,6 @@ fn files_lost_in_the_middle_are_told_of_with_the_index_kept() {
 /// A log begun anew leaves nothing of the lost one: here the header of its only file is there no more and the other log
 /// is gone, so nobody has the salt, and the records are sound for nobody.
 #[test]
-#[ignore = "needs a log begun anew that writes over the files of the old one (B10)"]
 fn a_log_begun_anew_leaves_no_text_of_the_old_one() {
     let (_, store) = stores().into_iter().nth(1).unwrap();
     let mut anew = settings();

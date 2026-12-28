@@ -9,7 +9,6 @@ use ceg_store::{
     types::{At, Id, Number, Space},
     Result,
 };
-use std::{io, io::Read};
 
 /// Where the first record of a segment begins.
 pub const HEADER: u32 = 1024;
@@ -42,22 +41,43 @@ pub struct Header {
 /// What a record says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum What {
-    Statement { number: Number, first_held: u64, statement: Id, row: Id },
-    Put { space: Space },
+    Statement {
+        number: Number,
+        first_held: u64,
+        statement: Id,
+        row: Id,
+    },
+    Put {
+        space: Space,
+    },
     Delete,
-    Erase { row: Id },
+    Erase {
+        row: Id,
+    },
+    /// One voice of a row, and the others stay.
+    EraseVoice {
+        number: Number,
+        row: Id,
+    },
     Tidied,
-    End { start: u32, records: u32 },
+    End {
+        start: u32,
+        records: u32,
+    },
+    /// A sound record of a kind this tool does not know: a newer program wrote it.
+    Other(u8),
 }
 
 /// What is behind a record's head. Its bytes are not here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Body {
     Whole,
-    /// Overwritten. So many bytes are kept of what the rule read; `sound`: they match their checksum.
+    /// Overwritten. So many bytes are kept of what the rule read; `sound`: they match their checksum; `left`: there is
+    /// more behind them than zeros, so the overwriting was cut short.
     Erased {
         kept: u32,
         sound: bool,
+        left: bool,
     },
     Damaged,
 }
@@ -281,7 +301,11 @@ impl Segment {
         let erased = state == 1 && mark_crc == crc(&[b"mark", &self.place(salt, at), &mark[..12]]);
         let matches = |len: u32, sum: u32| area.get(..len as usize).is_some_and(|b| crc(&[b]) == sum);
         let body = match erased {
-            true => Body::Erased { kept, sound: matches(kept, kept_crc) },
+            true => {
+                let sound = matches(kept, kept_crc);
+                let rest = area.get(if sound { kept as usize } else { 0 }..).unwrap_or_default();
+                Body::Erased { kept, sound, left: rest.iter().any(|b| *b != 0) }
+            }
             false if matches(body_len, body_crc) => Body::Whole,
             false => Body::Damaged,
         };
@@ -298,19 +322,23 @@ impl Segment {
             2 => What::Put { space: f.u16()? },
             3 => What::Delete,
             4 => What::Erase { row: f.array()? },
+            5 => What::EraseVoice { number: f.u64()?, row: f.array()? },
             6 => What::Tidied,
             7 => What::End { start: f.u32()?, records: f.u32()? },
-            _ => return None,
+            0 => return None,
+            _ => What::Other(kind),
         })
     }
 }
 
 /// The small files that are written twice, in two sectors, and what they begin with. Two numbers follow.
 pub const OWN_FIRST: (&str, &[u8; 8]) = ("own-first", b"cegfirst");
+/// There only if the log of statements was begun anew behind one that was lost.
+pub const LOG_FIRST: (&str, &[u8; 8]) = ("log-first", b"cegfirst");
 pub const TIDYING: (&str, &[u8; 8]) = ("tidying", b"cegtidy1");
 /// How far each log goes: which log, and the number of its newest segment.
 pub const NEWEST: [(&str, &[u8; 8]); 2] = [("newest-log", b"cegnewst"), ("newest-own", b"cegnewst")];
-pub const SMALL: [(&str, &[u8; 8]); 4] = [OWN_FIRST, TIDYING, NEWEST[0], NEWEST[1]];
+pub const SMALL: [(&str, &[u8; 8]); 5] = [OWN_FIRST, LOG_FIRST, TIDYING, NEWEST[0], NEWEST[1]];
 
 /// What such a file says.
 pub struct Note {
@@ -319,11 +347,16 @@ pub struct Note {
     pub len: usize,
 }
 
-/// Read one; `None`: it is not there.
-pub fn note(look: &Look, (name, magic): (&str, &[u8; 8])) -> io::Result<Option<Note>> {
-    let Some(file) = look.on_disk(name)? else { return Ok(None) };
-    let mut b = vec![];
-    file.take(COPY as u64 + 20).read_to_end(&mut b)?;
+/// Read one as it lies on the disk; `None`: it is not there.
+pub fn note(look: &Look, file: (&str, &[u8; 8])) -> Result<Option<Note>> {
+    note_in(&Look::new(look.root()), file)
+}
+
+fn note_in(look: &Look, (name, magic): (&str, &[u8; 8])) -> Result<Option<Note>> {
+    let Some(file) = look.open(name, false)? else { return Ok(None) };
+    let mut b = vec![0; COPY + 20];
+    let len = file.read_at(&mut b, 0)?;
+    b.truncate(len);
     let read = |at: usize| {
         let b = b.get(at..at + 20)?;
         let mut r = Bytes(&b[8..]);
@@ -332,11 +365,15 @@ pub fn note(look: &Look, (name, magic): (&str, &[u8; 8])) -> io::Result<Option<N
         let is_its_own = NEWEST.iter().position(|n| n.0 == name).is_none_or(|kind| numbers.0 as usize == kind);
         (b[..8] == *magic && b[16..] == crc(&[&b[..16]]).to_le_bytes() && is_its_own).then_some(numbers)
     };
-    Ok(Some(Note { sound: [0, COPY].into_iter().filter_map(read).collect(), len: b.len() }))
+    Ok(Some(Note { sound: [0, COPY].into_iter().filter_map(read).collect(), len }))
 }
 
-/// The format of an index this tool can read: the last byte of what its heads begin with.
-pub const FORMAT: u8 = 3;
+/// The first segment of a log, as the log found it: those before it are given up.
+pub fn first(look: &Look, kind: Kind) -> Result<u32> {
+    let file = if kind == Kind::Own { OWN_FIRST } else { LOG_FIRST };
+    let note = note_in(look, file)?.map(|n| n.sound).unwrap_or_default();
+    Ok(note.into_iter().filter(|(lowest, first)| lowest < first).map(|n| n.1).max().unwrap_or(1))
+}
 
 /// The format of the index by its newest sound head. There are two, at 0 and at 4096, as `src/index/blocks.rs` has
 /// it: "cegidx", 0, the format · sequence u64 · length u64 · crc u32 of the 512 bytes without it · 0 u32 · the rest.

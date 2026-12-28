@@ -49,11 +49,13 @@ pub(super) struct Scanner<'a, F: File> {
     win: Window<'a, F>,
     seal: Seal,
     at: u32,
+    /// Where records that say that they were overwritten still have text: see [`Chain::fill`](super::chain::Chain::fill).
+    pub left: Vec<(u32, u32)>,
 }
 
 impl<'a, F: File> Scanner<'a, F> {
     pub fn new(file: &'a F, seal: Seal, from: u32, to: u32) -> Self {
-        Scanner { win: Window { file, end: to.into(), at: 0, buf: vec![] }, seal, at: from }
+        Scanner { win: Window { file, end: to.into(), at: 0, buf: vec![] }, seal, at: from, left: vec![] }
     }
 
     fn head(&mut self, at: u32) -> Result<Option<Head>> {
@@ -84,6 +86,10 @@ impl<'a, F: File> Scanner<'a, F> {
         }
         if let Some((h, body)) = found {
             self.at = at + h.at.len;
+            if matches!(body, Body::Erased(_)) {
+                let area = self.win.get(u64::from(at) + u64::from(h.head_len), h.area())?;
+                self.left.extend(area.and_then(|area| h.left(area)));
+            }
             return Ok(Some(Item::Record(h, body)));
         }
         let (mut to, mut zero) = (at, true);

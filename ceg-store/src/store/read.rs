@@ -116,7 +116,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// The voices of a row that are this statement, oldest first. More than one: it was put again after it
     /// was erased or damaged.
-    fn copies(&self, id: &Id) -> Result<Vec<Held>> {
+    pub(super) fn copies(&self, id: &Id) -> Result<Vec<Held>> {
         let index = self.index();
         let Some(one) = self.asked(index.statement(id))? else { return Ok(vec![]) };
         let mut copies = vec![];
