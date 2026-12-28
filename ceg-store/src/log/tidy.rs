@@ -186,12 +186,13 @@ impl<F: Files> Tidying<F> {
                 let file = held.state.file.clone().ok_or(Error::Stopped)?;
                 // nobody waits for these syncs: an erasure may come between them, and syncs for itself
                 held.state.stage = Stage::Copied;
+                let header = Header { end: held.state.at.to, ..self.copy.header };
                 let syncing = self.copy.syncing.lock().unwrap_or_else(PoisonError::into_inner);
                 drop(held);
                 let done = || {
                     file.sync()?;
                     // last, so that a file with a header is a whole one
-                    file.write_at(&self.copy.header.encode(), 0)?;
+                    file.write_at(&header.encode(), 0)?;
                     file.sync()
                 };
                 let done = done();

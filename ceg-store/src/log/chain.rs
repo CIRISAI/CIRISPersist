@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     files::{File, Files},
+    log::Damage,
     types::{At, Number, Position},
     Error, Result,
 };
@@ -30,6 +31,16 @@ pub(super) enum Kind {
     Own,
 }
 
+/// Whether there must have been a chain before this open, by what else there is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Was {
+    /// No: all is new.
+    New,
+    /// The first open of all may have been cut short before it, and otherwise it was there.
+    Maybe,
+    There,
+}
+
 /// What a segment says about itself, twice, in two sectors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Header {
@@ -42,6 +53,8 @@ pub(super) struct Header {
     pub salt: u64,
     /// The next statement's number when it was begun.
     pub next: Number,
+    /// Where it ends, if it was tidied: it does not grow after that. 0: it does not say.
+    pub end: u32,
 }
 
 impl Header {
@@ -52,7 +65,7 @@ impl Header {
         }
         h.extend(self.salt.to_le_bytes());
         h.extend(self.next.to_le_bytes());
-        h.extend([0; 4]);
+        h.extend(self.end.to_le_bytes());
         h.extend(crc32fast::hash(&h).to_le_bytes());
         debug_assert_eq!(h.len(), HEADER_LEN);
         let mut out = h.clone();
@@ -74,8 +87,8 @@ impl Header {
             _ => return None,
         };
         let (segment, generation, previous_end) = (r.u32()?, r.u32()?, r.u32()?);
-        let (salt, next, _) = (r.u64()?, r.u64()?, r.u32()?);
-        let h = Header { kind, segment, generation, previous_end, salt, next };
+        let (salt, next, end) = (r.u64()?, r.u64()?, r.u32()?);
+        let h = Header { kind, segment, generation, previous_end, salt, next, end };
         (r.u32()? == crc32fast::hash(body)).then_some(h)
     }
 
@@ -115,6 +128,10 @@ pub(super) enum Found {
 pub(super) struct Opened {
     /// Where the index may go on: false if there is no such place.
     pub covers_ok: bool,
+    /// There was no log, and one was begun.
+    pub begun: bool,
+    /// What is gone, as far as the index or the other files say.
+    pub lost: Option<Damage>,
     /// Bytes after the last whole commit, now cut off.
     pub cut: u64,
     /// What was cut off may have been the confirmed record of an erasure, with one place damaged.
@@ -180,8 +197,12 @@ impl<F: Files> Chain<F> {
         salt: u64,
         covers: Position,
         copy: Option<(u32, u32)>,
+        was: Was,
     ) -> Result<(Self, Opened)> {
-        let first = if kind == Kind::Own { read_first(&*files, covers.segment)? } else { 1 };
+        let (first, mut lost) = match kind {
+            Kind::Own => read_first(&*files, covers.segment, was)?,
+            Kind::Statements => (1, None),
+        };
         let there = |n: u32| Ok::<_, Error>(find(&*files, kind, n, copy)?.is_some());
         let mut last = if covers.segment >= first && there(covers.segment)? { covers.segment } else { 0 };
         if last == 0 {
@@ -205,10 +226,28 @@ impl<F: Files> Chain<F> {
                 return Err(Error::Damaged { file: name(kind, first, 0), at: 0 });
             }
             c.begin(first, 0)?;
-            return Ok((c, Opened { covers_ok: true, cut: 0, cut_erasure: false, cut_tidying: false, last: vec![] }));
+            if was == Was::There {
+                lost = lost.or(Some(Damage { file: name(kind, first, 0), at: 0, len: 0, statement: None }));
+            }
+            let opened = Opened {
+                covers_ok: true,
+                begun: true,
+                lost,
+                cut: 0,
+                cut_erasure: false,
+                cut_tidying: false,
+                last: vec![],
+            };
+            return Ok((c, opened));
         }
         let s = c.segment(last)?;
         let covers_ok = covers_nothing || c.is_place(covers)?;
+        if covers.segment > last {
+            lost = lost.or(Some(Damage { file: name(kind, covers.segment, 0), at: 0, len: 0, statement: None }));
+        } else if covers.segment == last && covers.offset > s.size {
+            let (file, at, len) = (s.name.clone(), s.size.into(), (covers.offset - s.size).into());
+            lost = lost.or(Some(Damage { file, at, len, statement: None }));
+        }
 
         // where to read from, and what is confirmed whatever is read there
         let here = covers_ok && covers.segment == last;
@@ -284,7 +323,7 @@ impl<F: Files> Chain<F> {
             // the end record of a confirmed commit is damaged: a new one, so that the commit always counts
             c.append(&[])?;
         }
-        Ok((c, Opened { covers_ok, cut: cut.into(), cut_erasure, cut_tidying, last: found }))
+        Ok((c, Opened { covers_ok, begun: false, lost, cut: cut.into(), cut_erasure, cut_tidying, last: found }))
     }
 
     /// Whether what begins here and does not count is a commit of one erasure in which something is damaged,
@@ -387,7 +426,7 @@ impl<F: Files> Chain<F> {
     fn begin(&mut self, n: u32, previous_end: u32) -> Result<()> {
         let name = name(self.kind, n, 0);
         let (kind, salt, next) = (self.kind, self.salt, self.next);
-        let header = Header { kind, segment: n, generation: 0, previous_end, salt, next };
+        let header = Header { kind, segment: n, generation: 0, previous_end, salt, next, end: 0 };
         let file = self.files.open(&name, true)?.ok_or(Error::Invalid("a file layer that makes no file"))?;
         if file.size()? > 0 {
             file.truncate(0)?;
@@ -559,9 +598,10 @@ fn write_first<F: Files>(files: &F, lowest: u32, first: u32) -> Result<()> {
 
 /// The first segment of the own facts; those before it are deleted (again: a deletion may not have
 /// outlived a power cut).
-fn read_first<F: Files>(files: &F, hint: u32) -> Result<u32> {
-    let Some(f) = files.open(FIRST, false)? else { return Ok(1) };
+fn read_first<F: Files>(files: &F, hint: u32, was: Was) -> Result<(u32, Option<Damage>)> {
+    let f = files.open(FIRST, false)?;
     let read = |at: usize| {
+        let Some(f) = &f else { return Ok(None) };
         let mut b = [0; 20];
         let n = f.read_at(&mut b, at as u64)?;
         let mut r = Bytes(b.get(..n).unwrap_or_default());
@@ -571,35 +611,44 @@ fn read_first<F: Files>(files: &F, hint: u32) -> Result<u32> {
             let sound = magic == FIRST_MAGIC && crc == crc32fast::hash(&b[..16]) && lowest > 0 && lowest < first;
             sound.then_some((first, lowest))
         };
-        Ok::<_, Error>((slot(), n))
+        Ok::<_, Error>(slot())
     };
     let mut found = None;
     for at in [0, COPY, 0, COPY] {
-        found = found.max(read(at)?.0);
+        found = found.max(read(at)?);
     }
     if let Some((first, lowest)) = found {
         for n in lowest..first {
             remove(files, &format!("own-{n:08}"))?;
         }
-        return Ok(first);
+        return Ok((first, None));
     }
-    if f.size()? <= COPY as u64 {
-        // the first copy was never finished, and nothing is deleted before both are
-        return Ok(1);
+    // Nothing is deleted before both copies are safe. So if the first segment of all is there, no copy was ever
+    // needed; and a log that is new has none.
+    let there = |n: u32| Ok::<_, Error>(find(files, Kind::Own, n, None)?.is_some());
+    if was == Was::New || there(1)? {
+        return Ok((1, None));
     }
-    // both copies are damaged: what is there tells
-    let there = |n: u32| files.open(&format!("own-{n:08}"), false).map(|f| f.is_some());
+    // it is lost or damaged: what is there tells
+    let mut first = 0;
     if hint > 0 && there(hint)? {
-        let mut n = hint;
-        while n > 1 && there(n - 1)? {
-            n -= 1;
+        first = hint;
+        while first > 1 && there(first - 1)? {
+            first -= 1;
         }
-        return Ok(n);
     }
-    for n in 1..1 << 16 {
+    for n in 2..1 << 16 {
+        if first > 0 {
+            break;
+        }
         if there(n)? {
-            return Ok(n);
+            first = n;
         }
     }
-    Err(Error::Damaged { file: FIRST.into(), at: 0 })
+    if first == 0 {
+        // no segment at all: whoever begins a new one tells of that
+        return Ok((1, None));
+    }
+    write_first(files, first - 1, first)?;
+    Ok((first, Some(Damage { file: FIRST.into(), at: 0, len: 0, statement: None })))
 }
