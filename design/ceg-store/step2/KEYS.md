@@ -397,6 +397,9 @@ without its limit, or the newest first; a retired route pruned, or listed; anoth
 whose key is held listed; a route replaced by the time alone, or by the same assertion; one forgotten that leads elsewhere; routes not
 in order; a damaged note replaced (two), or stopping a prune; trace rows taken without a word.
 
+The sixth round, 5 more, each caught: the two prunes in the tests of `src/retention/mod.rs` (the newest first; a route that was only asserted); an error at the
+insert of trace rows, which is the first form; this node's own trace taken without a word; and "yes" to the host that asks for trace rows.
+
 **Not tested:** the lock, for its other side, `drop_held_row`, is not written; a power cut on this backend;
 a real loss, which part S tests. `key_walk_needed` passes on the new store as it is written (16 minutes).
 On SQLite itself nothing was broken: its version of the questions was only seen to
