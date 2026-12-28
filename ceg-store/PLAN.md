@@ -401,6 +401,18 @@ tests, clippy; 36 minutes on a slow runner. Part C's test prints there: on std's
 beside 3 readers waited 3 ms each time and 41 ms at the most, with the gate 0.9 ms and 12 ms. So Windows
 shows the same in small. The Macs had no runner at first; the Intel one is running.
 
+**The fork's run of 43e746a5, macOS on Intel** (2026-12-28): green, 206 of 206 tests, 13 of 13 of the
+mistake tests, clippy; 46 minutes. `macos-15` on arm64 got no runner again. So this commit is green on
+Windows and on the Intel Mac. **Part C's cause is confirmed on a real Mac:** on std's bare `RwLock` a writer
+beside 1 reader waited 16 ms each time and 391 ms at the most, beside 3 readers 35 ms and 238 ms; with the
+gate 0.66 ms and 7 ms, and 0.83 ms and 8 ms. The file `index_threads` took 50.7 s there (514 and 670 s in
+its old form). One thing to know: `readers_that_never_stop_get_the_models_answers` was stopped by its own
+limit of 25 s there, at 324 and 347 of 400 steps, and passed. With the gate an add waited 53 to 57 ms each
+time behind three readers that each read everything for 40 to 100 ms: fair turns behind long reads, by the
+fork session's reading. Part C has the numbers and says so if it reads them otherwise. The store's old
+locks, on the same Mac: a put waited 0.37 s and a tidying 1.4 s at the longest beside readers. No kill
+landed in the middle of a commit there either (12 and 22 kills).
+
 **Part E's tests are merged** (2026-12-28; `tests/proof_*`, additions to `src/sim/`, `PROOF.md`): 190 tests
 of all parts together here in 9 min 20 s, and 13 more with `--features mistakes` (`store_mistakes`,
 `proof_mistakes`). PROOF.md says what is shown of each of the issue's six boxes and what is not. Its first
@@ -684,6 +696,31 @@ Three surveys by the lead's read-only agents. The counts are by a script over na
   `src/ask/chunks.rs` (`put_chunk`), which takes the bytes whole too. `get_blob_range` is in the trait and
   nothing calls it. Each range read and each `has_blob` is a write there (a counter). An erasure is a
   `DELETE` with `secure_delete=ON` and a cut WAL. `adopt_blobs` is a name of Edge's port, not of Persist.
+
+### What Edge's session said about its suite (2026-12-28; it measured the first point and read the rest)
+
+- **The suite.** In the root of CIRISEdge: `cargo test --lib --features "transport-reticulum mesh-harness
+  test-anchor" store_port::`. 235 tests, 224 passed and 11 ignored, 267 s after the build, on 4 cores. 211
+  of them go through the adapter over a real Engine. The adapter is driven from other tests too, so the
+  whole proof is the whole library suite, about 15 minutes. Eight tests (`live_receipt_tests`) fail there
+  today for a cause nobody has traced, before and after any of this work.
+- **A build of Persist from a branch.** Edge names Persist by a git tag, with the features `sqlite`,
+  `encrypted-kv`, `host`, and `test-anchor` for tests. A `[patch]` to a path does it. Cargo refuses a patch
+  to the same git source, so a path, or a branch in another repository. The Kernel comes in through Persist.
+  CIRISVerify is pinned at v27.0.0 there: if step 2 moved Persist's CIRISVerify, the signer types would not
+  meet. Step 2 moves no dependency of that kind.
+- **How it chooses a store.** By an address that Persist parses, in nine places: `sqlite:///<path>` and
+  `sqlite::memory:`. With `ceg-under-test` (decision 3) none of the nine has to change.
+- **One place looks at the backend.** `with_backend!` in Edge's `store_port/persist/blobs.rs:481` takes
+  `BackendDispatch::Sqlite` and answers "unavailable" for any other, for four things: `inline_bytes_cap()`,
+  and `ask::blobs::get`, `has`, `cut_if_withdrawn`. **Decided: Persist gets an Engine door for each of the
+  four (part P), so that Edge stops looking at the backend.** They work on SQLite today.
+- **What Edge has when it receives.** The blob's id and its whole length, before the first byte. Records of
+  at most 16,384 bytes in order; a blob of at most 1 MiB + 4096 bytes. A receive belongs to a pull and stays
+  open over a gap of seconds when a stream is cut. An abort is common and has to be cheap. After a power cut
+  Edge begins that blob again from byte 0.
+- **Open:** Edge's receive is keyed by the blob's id, and Persist's receiving doors by a row. Edge's session
+  was asked how its adapter gets from one to the other. The arguments of `begin` are fixed after that.
 
 ### What the lead decided
 
