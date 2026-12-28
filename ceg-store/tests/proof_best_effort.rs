@@ -190,15 +190,9 @@ fn a_first_look_costs_nothing_where_syncs_are_kept() {
 }
 
 /// The disk is as bad as its word. Much can be lost, and what is erased can be back. But no text is served that
-/// was not put there, and nothing panics.
+/// was not put there, nothing panics, a second open is as the first, and the index does not decide whether it opens.
 #[test]
 fn where_syncs_are_not_kept_nothing_wrong_is_served() {
-    without_syncs();
-}
-
-/// On the same disks. It is a harder question than on a disk that keeps syncs: there is much damage.
-#[test]
-fn where_syncs_are_not_kept_a_second_open_is_as_the_first() {
     let (others, disks) = without_syncs();
     assert_eq!(others, 0, "of {disks} disks");
 }
@@ -213,7 +207,9 @@ fn without_syncs() -> (u64, u64) {
         println!("seed {seed}: {r}");
         assert_eq!((r.panics, r.wrong_bytes), (0, 0), "{r}");
         assert!(r.confirmed_lost > 0, "the disk kept everything: {r}");
-        println!("  {:?}", work.index.into_inner().unwrap());
+        let index = work.index.into_inner().unwrap();
+        println!("  {index:?}");
+        assert_eq!(index.differ, 0);
         let (others, first) = work.other.into_inner().unwrap();
         println!("  on {others} a second open was not as the first {first}");
         all = (all.0 + others, all.1 + r.disks);

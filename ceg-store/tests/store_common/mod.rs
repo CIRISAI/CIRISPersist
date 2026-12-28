@@ -662,11 +662,11 @@ impl Subject for Work {
     }
 }
 
-/// In a plain run one of four, and always the same ones; with `CUTS` or `FULL` every one.
+/// In a plain run about one of sixteen, and always the same ones; with `CUTS` or `FULL` every one.
 fn every_so_often(disk: &Disk) -> bool {
     static ALL: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| ["CUTS", "FULL"].iter().any(|v| std::env::var(v).is_ok()));
-    *ALL || disk.0.values().map(|b| b.len() as u64 / 8).sum::<u64>().is_multiple_of(4)
+    *ALL || disk.0.values().map(|b| b.len() as u64 / 8).sum::<u64>().is_multiple_of(16)
 }
 
 pub fn without_index(mut disk: Disk) -> SimFiles {
