@@ -576,6 +576,18 @@ async fn outside_a_scope(s: u8, dsn_n: &str, scan: Scan) {
     let cut = if let Some(b) = sc.n.engine.sqlite_backend() {
         cut_if_withdrawn(b.as_ref(), &row, &node, chrono::Utc::now()).await
     } else {
+        #[cfg(feature = "ceg")]
+        if let ciris_persist::BackendDispatch::Ceg(b) = sc.n.engine.backend() {
+            let cut = cut_if_withdrawn(b.as_ref(), &row, &node, chrono::Utc::now()).await;
+            let cut = cut.expect("the cut is asked");
+            assert!(
+                !matches!(cut, Cut::Dropped { .. } | Cut::Tombstoned { .. }),
+                "outside a key scope nothing is deleted: {cut:?}"
+            );
+            let (_, after) = scan.count(mark.as_bytes()).await;
+            assert!(after > 0, "outside a key scope the copy stays: {cut:?}");
+            return;
+        }
         #[cfg(feature = "postgres")]
         {
             let b = sc.n.engine.postgres_backend().expect("postgres");

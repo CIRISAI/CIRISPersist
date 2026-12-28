@@ -459,6 +459,16 @@ async fn every_read_answers_as_sqlite_does() {
     let rows = world(&mut both).await;
     both.same().await;
 
+    // what a held row states of a digest: two files at the first, one at the second, none at the third
+    let mut stated = vec![];
+    for n in 0..3u8 {
+        let asked = both.ceg.statements("states", move |s| {
+            Ok::<_, super::super::Failed<crate::federation::Error>>(s.states_digest(&[n; 32])?)
+        });
+        stated.push(asked.await.expect("read"));
+    }
+    assert_eq!(stated, [true, true, false]);
+
     // erased: a message, a row with three voices, one that others name; then one of them once more
     let three = *rows.last().expect("rows");
     // the one row about its subject
@@ -702,7 +712,7 @@ async fn a_damaged_statement_is_missing_until_it_is_put_again() {
     assert_eq!(changed, [row_id]);
     assert_eq!(
         ceg.edition2_voices(&row_id).await.expect("read"),
-        [hurt.bytes.clone()]
+        std::slice::from_ref(&hurt.bytes)
     );
     assert_eq!(
         ids(&feed(None).await),

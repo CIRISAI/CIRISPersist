@@ -14,6 +14,9 @@
 
 #![cfg(feature = "sqlite")]
 
+#[path = "common/on_disk.rs"]
+mod on_disk;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     file_row, found_room, further_voice, reconsideration, takedown_notice, ContentFacts,
@@ -157,6 +160,10 @@ async fn holds(e: &Engine, sha: &[u8; 32]) -> bool {
     if let Some(b) = e.sqlite_backend() {
         return has(b.as_ref(), &[*sha]).await.unwrap()[0];
     }
+    #[cfg(feature = "ceg")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
+        return has(b.as_ref(), &[*sha]).await.unwrap()[0];
+    }
     #[cfg(feature = "postgres")]
     if let Some(b) = e.postgres_backend() {
         return has(b.as_ref(), &[*sha]).await.unwrap()[0];
@@ -210,14 +217,16 @@ fn on_disk(seed: u8, mark: &[u8]) -> Vec<String> {
     let Some(home) = HOME.get() else {
         return Vec::new();
     };
+    // the store, its -wal and -shm; on the CEG store the folder `node-..db.ceg`
     let prefix = format!("node-{seed:02x}.db");
-    std::fs::read_dir(home)
+    let of_node: Vec<_> = std::fs::read_dir(home)
         .unwrap()
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
-        .filter(|e| std::fs::read(e.path()).is_ok_and(|b| b.windows(mark.len()).any(|w| w == mark)))
-        .map(|e| e.path().display().to_string())
-        .collect()
+        .map(|e| e.path())
+        .collect();
+    let hits = on_disk::search(&of_node, &[mark.to_vec()]).hits;
+    hits.into_iter().map(|(file, _)| file).collect()
 }
 
 // ------------------------------------------------------------------ the scenario

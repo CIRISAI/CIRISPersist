@@ -111,6 +111,10 @@ async fn slot(e: &Engine, sha: &[u8; 32], key: &str) -> Option<(String, String)>
     if let Some(b) = e.sqlite_backend() {
         return b.get_at_rest_grant(sha, key).await.expect("slot");
     }
+    #[cfg(feature = "ceg")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
+        return b.get_at_rest_grant(sha, key).await.expect("slot");
+    }
     #[cfg(feature = "postgres")]
     {
         if let Some(b) = e.postgres_backend() {
@@ -124,6 +128,13 @@ async fn slot(e: &Engine, sha: &[u8; 32], key: &str) -> Option<(String, String)>
 async fn occupy(e: &Engine, sha: &[u8; 32], key: &str, wrap: &str) {
     use ciris_persist::federation::BlobStorage;
     if let Some(b) = e.sqlite_backend() {
+        return b
+            .put_at_rest_grant(sha, key, ALG, wrap, "self")
+            .await
+            .expect("occupy");
+    }
+    #[cfg(feature = "ceg")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
         return b
             .put_at_rest_grant(sha, key, ALG, wrap, "self")
             .await
@@ -998,6 +1009,12 @@ async fn sealed(e: &Engine, voice: &str, sha: &[u8; 32], key: &str) -> Option<(S
             .await
             .expect("sealed");
     }
+    #[cfg(feature = "ceg")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
+        return sealed_slot(b.as_ref(), voice, sha, key)
+            .await
+            .expect("sealed");
+    }
     #[cfg(feature = "postgres")]
     {
         if let Some(b) = e.postgres_backend() {
@@ -1019,6 +1036,10 @@ async fn slot_row(
     if let Some(b) = e.sqlite_backend() {
         return b.get_at_rest_grant_row(sha, key).await.expect("slot");
     }
+    #[cfg(feature = "ceg")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
+        return b.get_at_rest_grant_row(sha, key).await.expect("slot");
+    }
     #[cfg(feature = "postgres")]
     {
         if let Some(b) = e.postgres_backend() {
@@ -1033,6 +1054,13 @@ async fn slot_row(
 async fn unprovenanced(e: &Engine, sha: &[u8; 32], key: &str, wrap: &str) {
     use ciris_persist::federation::BlobStorage;
     if let Some(b) = e.sqlite_backend() {
+        return b
+            .replace_at_rest_grant(sha, key, ALG, wrap, "self", None)
+            .await
+            .expect("seed");
+    }
+    #[cfg(feature = "ceg")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
         return b
             .replace_at_rest_grant(sha, key, ALG, wrap, "self", None)
             .await
@@ -1058,6 +1086,10 @@ async fn viewer_read(
 ) -> Result<Vec<u8>, ciris_persist::federation::BlobError> {
     use ciris_persist::federation::at_rest_cascade::orchestrate::read_for_viewer;
     if let Some(b) = e.sqlite_backend() {
+        return read_for_viewer(b.as_ref(), sha, key).await;
+    }
+    #[cfg(feature = "ceg")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
         return read_for_viewer(b.as_ref(), sha, key).await;
     }
     #[cfg(feature = "postgres")]

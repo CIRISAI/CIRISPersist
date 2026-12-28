@@ -10346,6 +10346,10 @@ mod tree_cache_listing_tests {
         let backend = build_backend("sqlite::memory:", crate::store::HostStoreProfile::Native)
             .await
             .expect("a backend");
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &backend {
+            return body(b.as_ref()).await;
+        }
         // With one backend compiled the pattern always matches.
         #[allow(irrefutable_let_patterns)]
         let BackendDispatch::Sqlite(b) = backend
