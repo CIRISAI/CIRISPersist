@@ -35,6 +35,16 @@ pub fn engine(files: &SimFiles) -> Result<Engine> {
 
 pub type Sim<I = Engine> = Store<SimFiles, I, ByBytes>;
 
+/// An empty disk of one of three hosts: a delete is safe at once, as on Unix; it is not; and names are safe with
+/// their files, as on Windows.
+pub fn any_disk(n: u64) -> SimFiles {
+    match n % 3 {
+        0 => SimFiles::new().deletes_are_safe(),
+        1 => SimFiles::new(),
+        _ => SimFiles::new().names_by_file(),
+    }
+}
+
 /// Where a store can be: the simulated disk, or a folder of this system.
 pub trait Place {
     type Files: Files;

@@ -62,8 +62,8 @@ fn a_killed_process_then_an_open_then_a_cut() {
 #[test]
 fn a_killed_process_then_a_change_then_a_cut() {
     let (mut disks, mut lost) = (0, BTreeMap::<String, (u64, String)>::new());
-    for seed in 1..=if full() { 5 } else { 1 } {
-        let files = SimFiles::new();
+    for seed in 1..=if full() { 6 } else { 2 } {
+        let files = any_disk(seed + 1);
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
         (0..if full() { 46 } else { 14 }).for_each(|_| run.step().unwrap());
         drop(run);

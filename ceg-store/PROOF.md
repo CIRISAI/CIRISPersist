@@ -19,7 +19,7 @@ beside it, for an operation with little to lose has few.
 | 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, but for proofs, which are in the index alone | `proof_index` | short: clean |
 | 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms | `proof_million` | below |
-| 6. Under 1 MB in a binary built for size | yes, with 108 KB to spare under 1,000,000 bytes | `proof_size` | 891,600 bytes on 978b678e |
+| 6. Under 1 MB in a binary built for size | yes, with 97 KB to spare under 1,000,000 bytes | `proof_size` | 903,464 bytes on 1531e6d1 (measured by the lead) |
 
 ### Box 1: each kind by itself
 
@@ -65,6 +65,9 @@ And in the short round, also with nothing wrong:
 
 Asked of each disk too (in a plain run of one of sixteen, in a longer one of all):
 
+- **Three hosts take turns** in the cuts, with the threads and after a kill: a delete is safe at once, as on Unix; it is not;
+  and a name is safe with its file, as `SystemFiles` takes Windows to be (`SimFiles::names_by_file`, part A). A round of
+  2,600 disks for each kind, on 1531e6d1: nothing wrong. That Windows is so is read, not shown.
 - **An open after a cut tells of no damage**, for there is none. With one exception that is known, the third fault below.
 - **An open is the same the second time**, with the index kept and with it gone: the same rows, facts, pieces and lists,
   nothing cut off, the same damage told. On disks that keep syncs nothing was found, nor with one wrong bit (900 bits in
@@ -220,8 +223,8 @@ segment, and open again with all of them there. That is the column "takes no new
 
 **A process killed at any moment, an open, then a cut.** 114,720 disks from the kills at every operation of ten workloads,
 nothing wrong. If the store that is opened after the kill confirms a row, a fact and a piece, they are there:
-34,458 disks. For this a file layer must do what `SystemFiles` does and `Files::open` does not say: make safe the entry
-of a file that a killed process has made. Without it 49 of those disks lose what was confirmed.
+42,012 disks, on all three hosts. For this a file layer must make safe the entry of a file that a killed process has made, as the contract of
+`Files::open` says since. Without it 49 of 34,458 disks lost what was confirmed.
 
 ## What is not shown
 
