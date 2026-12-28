@@ -73,6 +73,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Keep a piece of `len` bytes under its hash, which is not checked. It is safe when this returns.
     /// False: it is held already, and nothing was read. The store goes on while the bytes come.
+    ///
+    /// One that is damaged is held too, so this does not mend it: [`Store::remove_piece`] first, then this. Between
+    /// the two it is not there.
     pub fn put_piece(&self, hash: &Id, len: u64, from: &mut dyn Read) -> Result<bool> {
         if self.has_piece(hash)? {
             return Ok(false);

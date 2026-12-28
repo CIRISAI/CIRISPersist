@@ -100,6 +100,7 @@ use std::{
 mod change;
 #[cfg(feature = "check")]
 mod check;
+mod lost;
 #[cfg(feature = "mistakes")]
 pub mod mistakes;
 mod pieces;
@@ -168,6 +169,26 @@ pub struct Opening {
     pub damage: Vec<Damage>,
     /// Files of pieces that were being written or removed, now gone.
     pub loose: usize,
+    /// The log of this device's own facts lost records, in this open or before it, and nobody knows whose. **Then a
+    /// fact, or a piece, that is not found may have been there.** It counts:
+    ///
+    /// - a segment of facts that is gone or lost its end, and one whose header is damaged;
+    /// - a record of which the key cannot be read, or whose kind this program does not know;
+    /// - the note where the facts begin, or that how far they go, if it is lost (it is written again);
+    /// - the facts begun anew ([`log::Settings::begin_lost_anew`]);
+    /// - damaged records given up by [`Store::tidy_facts`]: from the next open on.
+    ///
+    /// Not a damaged value whose key can be read: reading that fact says "damaged". Nor damage in the statements.
+    ///
+    /// It stays true at every later open: the store writes it down in a file `facts-lost`, before the index can go past
+    /// the place, and never takes it back. It may be true where the index still knows all keys. If the disk is so
+    /// full that this cannot be written, the open gives `Error::Full`.
+    ///
+    /// **What it cannot tell of**, for nothing says that it was there: the last commits of the last segment, if that
+    /// lost its end or is damaged there, and the index has not seen them, because it is gone too or was not
+    /// flushed since. A power cut does not do that where syncs are kept. Where they are not ([`Store::durability`])
+    /// whatever was confirmed last may be gone without a word.
+    pub facts_lost: bool,
 }
 
 /// What only one at a time may change.
@@ -240,19 +261,31 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         let mended = distrust(&*files, &log_files, settings.log, &rule)?;
         let mut index = index()?;
         let (a, b, version) = index.covers();
-        let (log, found) = Log::open(log_files.clone(), settings.log, (a, b))?;
+        let (log, found) = open_log(&log_files, settings.log, (a, b))?;
         let mut opening = Opening { cut: found.cut, ..Opening::default() };
 
         let mut from = (a, b);
         let nothing = <(Position, Position)>::default();
         let mut walked = None;
-        if found.index_fits && version == rule.version() {
+        // before the index is told of anything: once it covers a place, no open tells of damage there
+        let fits = found.index_fits && version == rule.version();
+        opening.facts_lost = lost::is_said(&*files)?
+            || mended.iter().any(lost::is_of_facts)
+            || lost::is_lost(&log, &rule, if fits { b } else { nothing.1 })?;
+        if opening.facts_lost {
+            lost::say(&*files)?;
+        }
+        if fits {
             // an index that cannot be brought up to date is made again: it is only a cache
             walked = follow(&log, &mut index, &rule, from).ok();
         }
         let mut walked = match walked {
             Some(it) => it,
             None => {
+                if fits && !opening.facts_lost && lost::is_lost(&log, &rule, nothing.1)? {
+                    lost::say(&*files)?;
+                    opening.facts_lost = true;
+                }
                 index.reset(rule.version())?;
                 from = nothing;
                 follow(&log, &mut index, &rule, from)?
@@ -430,6 +463,22 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     }
 }
 
+/// Open the log. If the facts are to be begun anew, that they are lost is written down first: afterwards nothing says it.
+fn open_log<F: Files>(
+    files: &Arc<F>,
+    settings: log::Settings,
+    covers: (Position, Position),
+) -> Result<(Log<F>, log::Opening)> {
+    if settings.begin_lost_anew {
+        match Log::open(files.clone(), log::Settings { begin_lost_anew: false, ..settings }, covers) {
+            Err(Error::Damaged { file, .. }) if file.starts_with("own-") => lost::say(&**files)?,
+            Err(Error::Damaged { .. }) => {}
+            opened => return opened,
+        }
+    }
+    Log::open(files.clone(), settings, covers)
+}
+
 /// On a disk that does not keep syncs: delete an index the store was not closed with, before anybody reads it.
 ///
 /// For that the log is opened once before it is opened for good. What it finds damaged and mends then is not
@@ -447,7 +496,7 @@ fn distrust<F: Files>(
     }
     let (mut same, mut mended) = (false, vec![]);
     if let Some(covers) = closed {
-        match Log::open(log_files.clone(), settings, covers) {
+        match open_log(log_files, settings, covers) {
             Ok((log, _)) => {
                 // the log may have gone on after that close, or have lost its end
                 same = log.covers() == covers;
