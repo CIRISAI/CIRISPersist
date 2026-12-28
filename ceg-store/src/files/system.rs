@@ -7,34 +7,64 @@
 //! drive's cache) and `FlushFileBuffers` on Windows. So a sync reaches the medium on each, as far as the drive
 //! tells the truth. Where a volume does not know `F_FULLFSYNC` (some network drives) the sync fails, and says so.
 //!
-//! # Folder entries
+//! # When a name is safe
 //!
-//! On Unix a new file can be lost although its content was synced, when the folder that lists it was not.
-//! So a folder is synced after a file is made or deleted in it, and a new folder's own folder too. A process
-//! that died in between leaves files nobody has made safe: the first use of a folder therefore syncs it and
-//! every folder above it up to the store's. A volume that cannot sync a folder makes this `BestEffort`.
+//! [`Files::open`] says what is owed: a file's name, and those of the folders it is in, are safe before `open`
+//! gives the file, whoever made it. Here:
 //!
-//! On Windows a folder cannot be synced this way. The new file itself is synced, which on NTFS writes the
-//! journal with the entry in it; a delete may come back after a power cut.
+//! - **On Unix** a name is in its folder, and syncing the file does not promise to keep it. So a folder is
+//!   synced after a file or a folder is made in it. A process that was killed in between leaves names nobody has
+//!   made safe: the first file that a process opens in a folder syncs that folder and every one above it up to
+//!   the store's. A volume that cannot sync a folder makes this `BestEffort`.
+//! - **On Windows** `std` has no way to sync a folder, and Microsoft documents none. The file itself is synced
+//!   instead: when it is made, and when a process opens one that was there with `create`, the first time. One
+//!   that is opened without `create` is given as it is, as the contract allows such a host: reading a piece costs
+//!   no sync. **Known:** the documentation says that metadata is cached and that `FlushFileBuffers` on the file
+//!   writes it. **Assumed:** that this holds for its name and for the folders above it. It says nothing of
+//!   names. No test here cuts the power of a Windows machine, so [`SystemFiles::durability`] says `Synced`
+//!   there on that assumption.
+//!
+//! Nothing waits for a sync but who needs it: a name that is being made is marked, and only who finds that very
+//! name waits until it is safe. The syncs themselves, those of the first open in a folder too, hold no lock; two
+//! threads that both come first to a folder both sync it.
+//!
+//! A delete is made safe on Unix, and may come back on Windows. The contract does not promise it.
 use super::{check_name, Durability, File, Files};
 use crate::{lock::Lock, Error, Result};
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex, MutexGuard, PoisonError,
+        Condvar, Mutex, MutexGuard, PoisonError,
     },
 };
 
 /// A folder of the system's files.
 pub struct SystemFiles {
     root: PathBuf,
-    /// The folders whose entries, and those of every folder above them, are safe.
-    safe: Mutex<HashSet<PathBuf>>,
+    names: Mutex<Names>,
+    /// A name is no longer being made.
+    made: Condvar,
+    /// Folders cannot be synced, so each file is: Windows.
+    by_file: bool,
     /// A folder could not be synced here.
     unsynced: AtomicBool,
+}
+
+/// What is known of names. Never held during a sync.
+#[derive(Default)]
+struct Names {
+    /// The folders in which every name is safe that is not in `making`, and their own names too. With `by_file`
+    /// the files that were found and synced.
+    safe: HashSet<PathBuf>,
+    /// Names that are being made, each by one thread.
+    making: BTreeSet<PathBuf>,
+    /// With `by_file`: files that this process made and could not sync.
+    failed: BTreeSet<PathBuf>,
+    /// How many syncs of a folder failed. Who began before the last of them cannot say that a folder is safe.
+    failures: u64,
 }
 
 /// One of the system's files.
@@ -61,6 +91,8 @@ fn step(_what: &'static str, _path: &Path) {
 #[cfg(unix)]
 fn sync_folder(folder: &Path) -> io::Result<bool> {
     step("sync", folder);
+    #[cfg(test)]
+    tests::slow(folder);
     match fs::File::open(folder)?.sync_all() {
         Err(e) if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => Ok(false),
         done => done.map(|()| true),
@@ -76,7 +108,13 @@ impl SystemFiles {
     /// The files of this folder, which is made if it is not there. It takes no lock: see [`crate::lock`].
     pub fn new(root: impl Into<PathBuf>) -> Result<Self> {
         let root = std::path::absolute(root.into()).map_err(error)?;
-        let s = SystemFiles { root, safe: Default::default(), unsynced: AtomicBool::new(false) };
+        let s = SystemFiles {
+            root,
+            names: Default::default(),
+            made: Condvar::new(),
+            by_file: cfg!(windows),
+            unsynced: AtomicBool::new(false),
+        };
         s.make_folder(&s.root)?;
         // a process that died after making the folder may have left its entry unsafe; one we may not
         // sync (on a phone the folder above can be closed to us) is not ours, and was there before
@@ -91,11 +129,17 @@ impl SystemFiles {
         Lock::take(&self.root)
     }
 
-    fn safe(&self) -> MutexGuard<'_, HashSet<PathBuf>> {
-        self.safe.lock().unwrap_or_else(PoisonError::into_inner)
+    fn names(&self) -> MutexGuard<'_, Names> {
+        self.names.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Sync a folder's entries. After a failure they are not known to be safe, and the next use tries again.
+    /// What is known, once nobody is making this name.
+    fn not_making(&self, path: &Path) -> MutexGuard<'_, Names> {
+        let wait = |n: &mut Names| n.making.contains(path);
+        self.made.wait_while(self.names(), wait).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sync a folder's entries. After a failure no folder is known to be safe, and the next use tries again.
     fn sync_folder(&self, folder: &Path) -> Result<()> {
         match sync_folder(folder) {
             Ok(true) => Ok(()),
@@ -104,7 +148,11 @@ impl SystemFiles {
                 Ok(())
             }
             Err(e) => {
-                self.safe().clear();
+                let mut names = self.names();
+                names.failures += 1;
+                if !self.by_file {
+                    names.safe.clear();
+                }
                 Err(error(e))
             }
         }
@@ -125,16 +173,88 @@ impl SystemFiles {
         self.sync_folder(above)
     }
 
-    /// Make safe what an earlier process may have left: the entries of this folder and of those above it.
-    fn make_safe(&self, folder: &Path) -> Result<()> {
-        if self.safe().contains(folder) {
-            return Ok(());
-        }
+    /// Make safe every name in this folder that is there now, and those of the folders above it. An earlier
+    /// process may have been killed before it did.
+    fn make_folder_safe(&self, folder: &Path) -> Result<()> {
+        let failures = {
+            let names = self.names();
+            if names.safe.contains(folder) {
+                return Ok(());
+            }
+            names.failures
+        };
         for f in folder.ancestors().take_while(|f| f.starts_with(&self.root)) {
             self.sync_folder(f)?;
         }
-        self.safe().insert(folder.to_owned());
+        let mut names = self.names();
+        // a file made meanwhile whose sync failed is one that these syncs may not have seen
+        if names.failures == failures {
+            names.safe.insert(folder.to_owned());
+        }
         Ok(())
+    }
+
+    fn sync_file(&self, file: &fs::File, path: &Path) -> Result<()> {
+        step("sync", path);
+        let done = file.sync_all().map_err(error);
+        let mut names = self.names();
+        match done {
+            Ok(()) => _ = names.failed.remove(path),
+            Err(_) => _ = names.failed.insert(path.to_owned()),
+        }
+        done
+    }
+
+    /// A file that was there: its name is safe when this returns, or as [`Files`] allows where folders cannot be
+    /// synced.
+    fn found(&self, file: &fs::File, path: &Path, folder: &Path, create: bool) -> Result<()> {
+        let names = self.not_making(path);
+        if !self.by_file {
+            let safe = names.safe.contains(folder);
+            drop(names);
+            return if safe { Ok(()) } else { self.make_folder_safe(folder) };
+        }
+        let to_do = names.failed.contains(path) || create && !names.safe.contains(path);
+        drop(names);
+        if to_do {
+            self.sync_file(file, path)?;
+            if create {
+                self.names().safe.insert(path.to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// A file that was not there. The name is marked before there is a file, so nobody finds it unmarked.
+    fn make(&self, path: &Path, folder: &Path) -> Result<fs::File> {
+        self.not_making(path).making.insert(path.to_owned());
+        let _mark = Mark { files: self, path };
+        self.make_folder(folder)?;
+        step("file", path);
+        let how = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path);
+        let file = how.map_err(error)?;
+        if self.by_file {
+            self.sync_file(&file, path)?;
+        } else if self.names().safe.contains(folder) {
+            // those above are safe already
+            self.sync_folder(folder)?;
+        } else {
+            self.make_folder_safe(folder)?;
+        }
+        Ok(file)
+    }
+}
+
+/// A name is being made as long as this is there.
+struct Mark<'a> {
+    files: &'a SystemFiles,
+    path: &'a Path,
+}
+
+impl Drop for Mark<'_> {
+    fn drop(&mut self) {
+        self.files.names().making.remove(self.path);
+        self.files.made.notify_all();
     }
 }
 
@@ -145,29 +265,15 @@ impl Files for SystemFiles {
         check_name(name)?;
         let path = self.root.join(name);
         let folder = path.parent().unwrap_or(&self.root);
-        let how = || {
-            let mut o = fs::OpenOptions::new();
-            o.read(true).write(true);
-            o
-        };
-        match how().open(&path) {
+        match fs::OpenOptions::new().read(true).write(true).open(&path) {
             Ok(f) => {
-                self.make_safe(folder)?;
-                return Ok(Some(SystemFile(f)));
+                self.found(&f, &path, folder, create)?;
+                Ok(Some(SystemFile(f)))
             }
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(error(e)),
-            Err(_) if !create => return Ok(None),
-            Err(_) => {}
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(error(e)),
+            Err(_) if !create => Ok(None),
+            Err(_) => Ok(Some(SystemFile(self.make(&path, folder)?))),
         }
-        self.make_folder(folder)?;
-        self.make_safe(folder)?;
-        step("file", &path);
-        let f = how().create(true).truncate(false).open(&path).map_err(error)?;
-        if cfg!(windows) {
-            f.sync_all().map_err(error)?;
-        }
-        self.sync_folder(folder)?;
-        Ok(Some(SystemFile(f)))
     }
 
     /// The delete is safe when this returns, except on Windows. The contract does not promise that, so
@@ -180,6 +286,10 @@ impl Files for SystemFiles {
             done => done.map_err(error)?,
         }
         step("delete", &path);
+        if self.by_file {
+            // A later file of this name is another one. What is in `failed` stays: it may be of that one already.
+            self.names().safe.remove(&path);
+        }
         self.sync_folder(path.parent().unwrap_or(&self.root))
     }
 
@@ -296,6 +406,70 @@ mod tests {
         again.open("bytes/ab/cd", false).unwrap().unwrap();
         let synced: Vec<_> = all_safe().into_iter().map(|s| s.1).collect();
         assert_eq!(synced, [root.join("bytes/ab"), root.join("bytes"), root]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Folders whose sync takes long, and whether it is done.
+    #[cfg(unix)]
+    static SLOW: Mutex<Option<(PathBuf, bool)>> = Mutex::new(None);
+
+    #[cfg(unix)]
+    pub(super) fn slow(folder: &Path) {
+        let is = |s: &Option<(PathBuf, bool)>| s.as_ref().is_some_and(|s| s.0 == folder);
+        if is(&SLOW.lock().unwrap()) {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            SLOW.lock().unwrap().as_mut().unwrap().1 = true;
+        }
+    }
+
+    /// One thread makes a file; another finds it at once, and must not have it before its name is safe.
+    #[cfg(unix)]
+    #[test]
+    fn who_finds_a_file_waits_until_its_name_is_safe() {
+        let dir = std::env::temp_dir().join(format!("ceg-waits-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let files = SystemFiles::new(&dir).unwrap();
+        // the folder is known to be safe
+        files.open("d/a", true).unwrap().unwrap();
+        files.open("e", true).unwrap().unwrap();
+        *SLOW.lock().unwrap() = Some((files.root.join("d"), false));
+        std::thread::scope(|s| {
+            s.spawn(|| files.open("d/b", true).unwrap().unwrap());
+            while !files.root.join("d/b").exists() {}
+            // another file of the folder is nobody's to wait for, nor is a delete
+            files.open("d/a", false).unwrap().unwrap();
+            files.delete("e").unwrap();
+            assert!(!SLOW.lock().unwrap().as_ref().unwrap().1, "who opens another file waited");
+            files.open("d/b", false).unwrap().unwrap();
+            assert!(SLOW.lock().unwrap().as_ref().unwrap().1, "given before its folder was synced");
+        });
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What Windows does, on any system: each file is synced when it is made, and when a process that means to
+    /// rely on it first finds it. Reading costs no sync and is not remembered.
+    #[test]
+    fn where_folders_cannot_be_synced_each_file_is() {
+        let dir = std::env::temp_dir().join(format!("ceg-by-file-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let new = || SystemFiles { by_file: true, ..SystemFiles::new(&dir).unwrap() };
+        let (files, path) = (new(), std::path::absolute(&dir).unwrap().join("d").join("a"));
+        let synced = || STEPS.with(|s| s.take()).into_iter().filter(|s| *s == ("sync", path.clone())).count();
+        let open = |f: &SystemFiles, create| f.open("d/a", create).unwrap().map(drop).is_some();
+        assert!(open(&files, true) && synced() == 1, "made");
+        assert!(open(&files, false) && synced() == 0, "only found");
+        assert!(files.names().safe.is_empty(), "a file made here is remembered");
+        files.delete("d/a").unwrap();
+        assert!(!open(&files, false) && open(&files, true) && synced() == 1, "made again");
+        let other = new();
+        STEPS.with(|s| s.take());
+        assert!(open(&other, false) && open(&other, false) && synced() == 0, "found by another process and read");
+        assert!(other.names().safe.is_empty(), "a file that is only read is remembered");
+        assert!(open(&other, true) && synced() == 1, "found by another process and relied on");
+        assert!(open(&other, true) && open(&other, false) && synced() == 0, "known");
+        // one this process made and could not sync is nobody's to rely on until it is
+        other.names().failed.insert(path.clone());
+        assert!(open(&other, false) && synced() == 1 && other.names().failed.is_empty(), "the sync had failed");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

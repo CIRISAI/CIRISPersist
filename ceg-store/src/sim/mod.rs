@@ -94,10 +94,14 @@ struct State {
     free: Option<u64>,
     faults: Vec<(u64, Fault)>,
     flips: Vec<(u64, u64)>,
-    /// Folders with an entry that is not safe: its sync failed, or the process was killed before it.
+    /// Folders with an entry that is not safe: its sync failed, or the process was killed before it. With
+    /// `by_file` the files whose sync failed when they were made.
     failed: BTreeSet<Arc<str>>,
     deletes_safe: bool,
     entries_unsafe: bool,
+    by_file: bool,
+    /// With `by_file`: the files that were there and were opened with `create`.
+    relied_on: BTreeSet<usize>,
 }
 
 /// The simulated disk. A clone is the same disk.
@@ -159,6 +163,21 @@ impl State {
         if let Some(free) = &mut self.free {
             *free += bytes;
         }
+    }
+
+    /// Sync a file for its name.
+    fn sync_name(&mut self, name: &str, file: usize) -> Result<()> {
+        if self.entries_unsafe {
+            return Ok(());
+        }
+        if self.due(Fault::Sync) {
+            self.record(Op::SyncFailed { file });
+            self.failed.insert(name.into());
+            return Err(failed("the sync of a new file failed"));
+        }
+        self.record(Op::Sync { file });
+        self.failed.remove(name);
+        Ok(())
     }
 
     fn sync_folder(&mut self, folder: &str) -> Result<()> {
@@ -232,6 +251,14 @@ impl SimFiles {
         self
     }
 
+    /// A host that cannot sync a folder, as [`crate::files::SystemFiles`] takes Windows to be: a name is safe when
+    /// its file was synced. A file is synced when it is made, and one that was there when it is first opened with
+    /// `create`; without, it is given as it is ([`Files`]). A deleted file may always be back.
+    pub fn names_by_file(self) -> Self {
+        self.state().by_file = true;
+        self
+    }
+
     /// A disk that breaks the promise of [`Files::open`]: no new file's entry is ever made safe.
     pub fn entries_are_not_safe(self) -> Self {
         self.state().entries_unsafe = true;
@@ -273,7 +300,8 @@ impl SimFiles {
 
     /// What was done so far, to cut the power in.
     pub fn record(&self) -> Record {
-        Record { start: self.start.clone(), ops: self.state().ops.clone() }
+        let s = self.state();
+        Record { start: self.start.clone(), ops: s.ops.clone(), by_file: s.by_file }
     }
 
     /// What a process reads now, safe or not: what is left when the process dies and the system does not.
@@ -292,6 +320,7 @@ impl Record {
     pub fn killed(&self, after: usize) -> SimFiles {
         let files = SimFiles::from_disk((*self.start).clone(), true);
         let mut s = files.state();
+        s.by_file = self.by_file;
         for op in &self.ops[..after] {
             match op {
                 Op::Make { name, file } => {
@@ -305,7 +334,7 @@ impl Record {
                 Op::SyncFolder { .. } | Op::Sync { .. } | Op::SyncFailed { .. } | Op::Nothing => {}
             }
             match op {
-                Op::Make { name, .. } => _ = s.failed.insert(folder_of(name).into()),
+                Op::Make { name, .. } if !self.by_file => _ = s.failed.insert(folder_of(name).into()),
                 Op::SyncFolder { folder } => _ = s.failed.remove(folder),
                 _ => {}
             }
@@ -326,7 +355,14 @@ impl Files for SimFiles {
         let file = match s.names.get(name) {
             Some(file) => {
                 let file = *file;
-                if s.failed.contains(folder) {
+                if s.by_file {
+                    if s.failed.contains(name) || create && !s.relied_on.contains(&file) {
+                        s.sync_name(name, file)?;
+                    }
+                    if create {
+                        s.relied_on.insert(file);
+                    }
+                } else if s.failed.contains(folder) {
                     s.sync_folder(folder)?;
                 }
                 file
@@ -349,7 +385,10 @@ impl Files for SimFiles {
                 s.contents.push(Default::default());
                 s.names.insert(name.into(), file);
                 s.record(Op::Make { name: name.into(), file });
-                s.sync_folder(folder)?;
+                match s.by_file {
+                    true => s.sync_name(name, file)?,
+                    false => s.sync_folder(folder)?,
+                }
                 file
             }
         };
@@ -363,7 +402,7 @@ impl Files for SimFiles {
         let len = s.contents[file].len() as u64;
         s.give_back(len);
         s.record(Op::Delete { name: name.into() });
-        match s.deletes_safe {
+        match s.deletes_safe && !s.by_file {
             true => s.sync_folder(folder_of(name)),
             false => Ok(()),
         }
