@@ -25,8 +25,8 @@ jobs:
         # step run), and the Intel ones are another pool. Either one shows what the system does with files.
         os: [macos-15, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
-    # a slow Windows runner took 32 minutes for what another did in 23
-    timeout-minutes: 75
+    # a slow Windows runner took 32 minutes for what another did in 23, and the Intel Mac 60
+    timeout-minutes: 120
     defaults:
       run:
         working-directory: ceg-store
