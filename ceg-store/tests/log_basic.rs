@@ -14,7 +14,7 @@ fn random_steps() {
     let mut seen = BTreeMap::new();
     for seed in 0..60 {
         let mut w = Work::new(Mem::default(), SETTINGS, seed);
-        for _ in 0..80 {
+        for _ in 0..120 {
             *seen.entry(w.step().unwrap()).or_insert(0) += 1;
             w.check();
         }
@@ -31,6 +31,10 @@ fn random_steps() {
         "finish piece",
         "give up piece",
         "tidy",
+        "begin tidying",
+        "tidying step",
+        "finish tidying",
+        "tidy facts",
         "tidy facts",
         "open again",
     ] {

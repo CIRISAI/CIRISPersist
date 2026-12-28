@@ -4,7 +4,7 @@
 use ceg_store::{
     files::{check_name, Durability, File, Files},
     index::{Commit, Fact},
-    log::{Change, Damage, Log, PieceWriter, Settings, LOOSE, PIECES},
+    log::{Change, Damage, Log, PieceWriter, Settings, Tidying, LOOSE, PIECES},
     sim::SimFiles,
     types::{At, Entry, Id, Key, Number, Position, Put, Reading, Rule, Space},
     Error, Result,
@@ -161,7 +161,8 @@ impl File for MemFile {
     fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
         let mut s = self.0 .0.lock().unwrap();
         let wrong = s.now(Fault::WrongBit);
-        let f = &s.files[&self.1];
+        // a file that was deleted is empty to those who have it open
+        let Some(f) = s.files.get(&self.1) else { return Ok(0) };
         let from = (at as usize).min(f.len());
         let n = buf.len().min(f.len() - from);
         buf[..n].copy_from_slice(&f[from..from + n]);
@@ -200,7 +201,7 @@ impl File for MemFile {
         Ok(())
     }
     fn size(&self) -> Result<u64> {
-        Ok(self.0 .0.lock().unwrap().files[&self.1].len() as u64)
+        Ok(self.0 .0.lock().unwrap().files.get(&self.1).map_or(0, |f| f.len() as u64))
     }
 }
 
@@ -462,6 +463,14 @@ pub fn left_over(files: &Image, c: &Content) -> Option<String> {
     None
 }
 
+/// Every segment has one file, but the one that is being tidied. A tidying that was dropped may leave its own
+/// until the next one or the next open.
+pub fn one_file_each(files: &Image) {
+    let there = |n: &String| files.get(n).is_some_and(|f| !f.is_empty());
+    let both = files.keys().filter(|n| n.ends_with("-b") && there(n) && there(&n.replace("-b", ""))).count();
+    assert!(both <= 1, "{both} segments have two files");
+}
+
 // ---- the workload ----
 
 /// A step's end: after which operation, what is there, and what the index was told.
@@ -476,6 +485,9 @@ pub struct Mark {
 
 /// The kind of a step that tidies a segment of statements.
 pub const TIDY: usize = 17;
+/// And those that do it in steps.
+pub const TIDY_IN_STEPS: std::ops::RangeInclusive<usize> = TIDY_IN_STEPS_FROM..=33;
+const TIDY_IN_STEPS_FROM: usize = 24;
 /// The kind of a step that removes a piece.
 pub const REMOVE: usize = 16;
 
@@ -514,6 +526,10 @@ pub struct Work<'a, F: TestDisk = Mem> {
     pub store: Option<Store<F>>,
     /// A piece that is being written, all its bytes, and how many are.
     pub writer: Option<(PieceWriter<F>, Vec<u8>, usize)>,
+    /// A segment that is being tidied in steps.
+    pub tidying: Option<Tidying<F>>,
+    /// The log is not closed and opened again on the way.
+    pub stay_open: bool,
     pub before: Option<Before<'a>>,
     pub flush: Option<Flush<'a>>,
     pub marks: Vec<Mark>,
@@ -533,6 +549,8 @@ impl<F: TestDisk> Work<'_, F> {
             settings,
             store: None,
             writer: None,
+            tidying: None,
+            stay_open: false,
             before: None,
             flush: None,
             marks: vec![first],
@@ -561,7 +579,7 @@ impl<F: TestDisk> Work<'_, F> {
 
     /// One step. On an error `now` is what it would have been.
     pub fn step(&mut self) -> Result<&'static str> {
-        let kind = if self.store.is_none() { 99 } else { self.rng.below(24) };
+        let kind = if self.store.is_none() { 99 } else { self.rng.below(34) };
         self.kind = kind;
         let r = self.do_step(kind);
         if let Ok(what) = &r {
@@ -585,7 +603,7 @@ impl<F: TestDisk> Work<'_, F> {
     fn do_step(&mut self, kind: usize) -> Result<&'static str> {
         let rng = &mut self.rng;
         if kind == 99 {
-            self.writer = None;
+            (self.writer, self.tidying) = (None, None);
             let model = self.marks.last().unwrap().model.clone();
             self.store = Some(open(&self.files, self.settings, model)?.0);
             return Ok("open");
@@ -669,7 +687,7 @@ impl<F: TestDisk> Work<'_, F> {
                 self.flushed = latest;
                 self.flush.iter().try_for_each(|f| f(latest))?;
                 let last = log.segments().min(m.covers.0.segment);
-                if last < 2 {
+                if last < 2 || self.tidying.is_some() {
                     return Ok("nothing");
                 }
                 let segment = 1 + rng.below(last as usize - 1) as u32;
@@ -708,10 +726,43 @@ impl<F: TestDisk> Work<'_, F> {
                     ("finish piece", log.finish_piece(&mut w, &current)?)
                 }
             },
+            // a segment tidied in steps, with other steps between them
+            TIDY_IN_STEPS_FROM..=33 => match self.tidying.take() {
+                None => {
+                    self.flushed = latest;
+                    self.flush.iter().try_for_each(|f| f(latest))?;
+                    let last = log.segments().min(m.covers.0.segment);
+                    if last < 2 {
+                        return Ok("nothing");
+                    }
+                    let segment = 1 + rng.below(last as usize - 1) as u32;
+                    self.tidying = Some(log.begin_tidy(segment, m.covers.0)?);
+                    return Ok("begin tidying");
+                }
+                Some(t) if rng.below(40) == 0 => {
+                    if rng.coin() {
+                        log.give_up_tidy(t)?;
+                        return Ok("give up tidying");
+                    }
+                    return Ok("drop a tidying");
+                }
+                Some(mut t) => match t.step()? {
+                    true => {
+                        self.tidying = Some(t);
+                        return Ok("tidying step");
+                    }
+                    false => match log.finish_tidy(&mut t)? {
+                        Some(c) => ("finish tidying", c),
+                        None => return Ok("nothing"),
+                    },
+                },
+            },
+            _ if self.stay_open => return Ok("nothing"),
             _ => {
                 // a close and an open, with an index that may lag behind
                 let (from, model) = (self.flushed, self.marks.len());
                 let model = self.marks[from + rng.below(model - from)].model.clone();
+                self.tidying = None;
                 (self.store, self.writer) = (None, None);
                 self.store = Some(open(&self.files, self.settings, model)?.0);
                 return Ok("open again");
@@ -732,5 +783,6 @@ impl<F: TestDisk> Work<'_, F> {
         assert_eq!(left_over(&self.files.now(), &now), None, "after {:?}", self.marks.last().unwrap().what);
         let again = made_again(&store.0).unwrap();
         same(&again, &store.1);
+        one_file_each(&self.files.now());
     }
 }
