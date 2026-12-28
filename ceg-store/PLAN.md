@@ -2029,6 +2029,32 @@ at once on that Windows (Server 2025). **Neither Mac got a runner this time**, t
 **The tool** (part G) ends with one sentence for a log written by a newer program, lists the files of
 bytes that no record names, and will say when the store itself has written down that facts were lost.
 
+Merged and checked by the lead on Linux after this (part B's tidying past a gone segment, part G's note
+about lost facts): **361 tests passed, 0 failed, 20 ignored**; the library with `mistakes` 26 passed; the
+planted mistakes found; clippy; the macOS target; fmt; docs. **Box 6: 945,496 bytes, 103,080 left.** A
+tidying with `true` now gives up a segment of facts that is gone; `facts-indexed` is written before the
+segment is given up, shown by a test with a cut between the two. The tool found and mended a fault of
+its own: on a store that had given a damaged fact up it called the index damaged, though that index is
+right and is the only trace of the key.
+
+### The Kernel problems: which are the Kernel's, and the one that is a DoS (2026-12-28, 22:15 UTC)
+
+The owner asked the lead to open issues for the Kernel's problems. Of the three findings that looked like
+they might be the Kernel's, only one is:
+- **The chunked-file takedown is PERSIST'S, not the Kernel's** (part "blobs", run and read). `takedown_of`
+  (`src/ask/seats.rs:2140`) matches the notice's hash only against `body.digest` and the row's blind
+  digests, so a chunked row (a `stream_id`, no `digest`) gives an empty `of()` and the Kernel concludes
+  nothing. Letting `takedown_of` give the target without the digest check made the Kernel hold the notice
+  in force in both rooms. 0.13 to 0.16.1 do not change it. A Persist bug, a Persist repair in `src/ask`.
+  No Kernel issue.
+- **The halt lost by a cut is Persist's and already mended in v63.8.0.** No Kernel issue.
+- **A Kernel performance problem IS the Kernel's** (found by part "beside" on the pinned ciris-kernel).
+  It is a denial-of-service risk, so its trigger, its scaling and its reproduction are deliberately kept
+  out of this file and every pushed file. **The owner asked for an accurate private report to fix it**;
+  that report is handed to the owner directly and pushed nowhere. The Kernel's own changelog shows an
+  active line of work on this class, so part of the fix may already be in a later Kernel version than the
+  one Persist pins; the report says what to check.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
@@ -2053,6 +2079,17 @@ for, and both start the organisation's CI.
 
 No date: the comparison of 1,000,000 steps against the new store has not begun, and what it finds
 decides the rest.
+
+**The matched release, proposed with the Edge session** (nothing decided; numbers and tags are the
+owner's). Order both agree on: CIRISVerify; Persist tag A (the doors on SQLite); tag B (the new store
+behind a feature); both release candidates together; the two majors on one day. Persist's major is steps
+3 to 5; step 3 is in it, so Edge's gate for the eight slow receipt tests hangs on the major, and step 3
+alone may not meet it, since one cause of slow readings is the Kernel (above). A store moves by a
+conversion the host runs, not in place. Step 2 changes no signature; step 3 changes `src/ask` and the
+lead gives Edge the list first. Edge opens no store of its own and opens no second process on one store;
+the host is the only place a second opener could be. For tag A: the doors must be no slower than the
+tag's adopt for a chunked file, which needs the receiver to keep what `begin_blob` found so `finish` does
+not read the chunk list again (Edge measured ~14% when begin and finish are apart; level when in a row).
 
 ### The tests in `src/ask` wait for step 3
 
