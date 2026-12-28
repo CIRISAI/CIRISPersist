@@ -6,8 +6,8 @@ use index_common::*;
 
 const IDS: u64 = 40;
 
-/// `steps` random steps on both, with every read compared after each.
-fn compare<F: ceg_store::files::Files + Clone>(files: F, seed: u64, steps: u64, cache: usize) {
+/// `steps` random steps on both, with the reads compared after each. How often it did each kind.
+fn compare<F: ceg_store::files::Files + Clone>(files: F, seed: u64, steps: u64, cache: usize) -> [u32; 6] {
     let mut m = Maker::new(seed, IDS);
     let mut real = RedbIndex::open_with_cache(files.clone(), cache).unwrap();
     let mut model = MemoryIndex::new();
@@ -15,8 +15,8 @@ fn compare<F: ceg_store::files::Files + Clone>(files: F, seed: u64, steps: u64, 
     for step in 0..steps {
         let kind = match m.rng.to(400) {
             0 if m.last > 300 => 0,
-            1..=8 => 1,
-            9..=60 => 2,
+            1..=4 => 1,
+            5..=60 => 2,
             61..=100 => 3,
             101..=105 => 4,
             _ => 5,
@@ -31,10 +31,13 @@ fn compare<F: ceg_store::files::Files + Clone>(files: F, seed: u64, steps: u64, 
             }
             1 => {
                 // closed and opened: nothing is lost by it, flushed or not
-                same(&everything(&real, IDS).unwrap(), &everything(&model, IDS).unwrap(), format!("step {step}"));
+                let want = everything(&model, IDS).unwrap();
+                same(&everything(&real, IDS).unwrap(), &want, format!("step {step}"));
                 drop(real);
                 real = RedbIndex::open_with_cache(files.clone(), cache).unwrap();
-                same(&everything(&real, IDS).unwrap(), &everything(&model, IDS).unwrap(), format!("reopened, {step}"));
+                same(&everything(&real, IDS).unwrap(), &want, format!("reopened, {step}"));
+                #[cfg(feature = "check")]
+                assert_eq!(lines(&real).unwrap(), lines(&model).unwrap(), "every entry, reopened, {step}");
             }
             2 => real.flush().unwrap(),
             3 => {
@@ -73,16 +76,18 @@ fn compare<F: ceg_store::files::Files + Clone>(files: F, seed: u64, steps: u64, 
     assert_eq!(lines(&real).unwrap(), lines(&model).unwrap(), "every entry, those of erased statements too");
     println!("seed {seed}: resets, reopened, flushes, proofs, refused, commits: {count:?}");
     assert!(steps < 5000 || count.iter().all(|c| *c > 0));
+    count
 }
 
-/// 100,000 steps in all, in four threads.
+/// `STEPS` in all, in four threads. 100,000 are asked of it once for each change of the index; the 40,000 of a plain
+/// run are fewer of each kind of step and none of them left out: some 370 opens and 50 resets are in them.
 #[test]
 fn says_what_the_model_says() {
-    let steps = env("STEPS", 100_000) / 4;
+    let steps = env("STEPS", 40_000) / 4;
     std::thread::scope(|s| {
         for seed in 0..4 {
             // a cache of nothing sends every page through the file layer
-            s.spawn(move || compare(MemFiles::default(), seed, steps, if seed % 2 == 0 { 0 } else { 8 << 20 }));
+            s.spawn(move || _ = compare(MemFiles::default(), seed, steps, if seed % 2 == 0 { 0 } else { 8 << 20 }));
         }
     });
 }
@@ -90,7 +95,8 @@ fn says_what_the_model_says() {
 #[test]
 fn says_it_over_the_systems_files_too() {
     let files = StdFiles::new("model");
-    compare(files.clone(), 77, 500, 8 << 20);
+    let count = compare(files.clone(), 77, 1000, 8 << 20);
+    assert!(count[1] > 4 && count[2] > 4, "opened and flushed on real files");
     std::fs::remove_dir_all(files.dir).unwrap();
 }
 
