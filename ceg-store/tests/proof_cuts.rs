@@ -57,7 +57,7 @@ fn cut(part: &str, disks: u64, each: u64) -> Report {
             0 => SimFiles::new().deletes_are_safe(),
             _ => SimFiles::new(),
         };
-        let r = match power_cuts_in(&Work::new(1000 + seed, STEPS), plan, part, &disk) {
+        let r = match power_cuts_in(&Work::strict(1000 + seed, STEPS), plan, part, &disk) {
             // not every workload deletes a fact
             Err(ceg_store::Error::Invalid("the work has no such part")) => continue,
             r => r.unwrap(),
