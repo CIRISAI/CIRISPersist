@@ -578,9 +578,16 @@ each connection by its default, but in C, where that allocator does not look. Me
 | 64 KB | 23 KB and 7 KB, 16 KB of it the list of changes when it grew bit by bit | |
 | none | 23 KB and 3 KB, the same | |
 
+**It is bounded.** The store alone, with rows of 4 KB, a usual set of keys and what Rust allocates counted: 0.7 MB after 800
+rows, 1.5 MB after 2,000, 7.4 MB after 10,000, and then level: 7.5 MB after 20,000, 7.7 after 40,000, 5.8 after 80,000, 8.0
+after 120,000. So the test looks at the part of the curve where the cache still fills.
+
 ## 12. What the tag `v63.8.0` changes for this part
 
-Read in the tag's code against 63.6.2; nothing of it is built or run here yet.
+Read in the tag's code against 63.6.2 before it was merged. **All three are built now and compared with SQLite.** Before
+the change the comparison failed at `Past`, as was said below. Five planted mistakes were seen to fail: a family left
+out of the room's records, `Past` with every name and with another family's rule, `OverIn` with the names of `Past`, and a
+first row that is not the first.
 
 | what | in SQLite | what the backend needs |
 |---|---|---|
