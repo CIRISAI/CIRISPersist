@@ -371,14 +371,22 @@ round, short (about 5,000 disks for each of 23 kinds of work, on step1 at 027278
   redb until the next flush (about 20 to 40 ms cold by part E's estimate; new code in the most delicate
   part). Reading the blocks ahead with 16 threads gave 93 ms in the best case, so it does not reach 50.
   All of it is on a virtual disk; a phone's storage is not measured.
-- **Box 6, the size.** With `--profile small` the store adds 1,002,824 bytes (979 KiB) to an empty program
-  and 954,280 to one that already uses files, maps and locks. So it is under 1 MiB by 45 KB, and over
-  1,000,000 bytes by 3 KB (with B5 merged: 999,608 bytes, 392 under 1,000,000). redb is about 502 KB of it. Cuts part E tried in a copy: the unwinding tables
-  cannot be left out by a flag (0 bytes); crc32fast without its hardware versions gives 800 bytes; **fewer
-  types of tables in redb gives 75 KB** (keys and rooms padded to the 40-byte key of the other tables, 52 KB;
-  statements and facts as bytes to bytes, 23 KB), for longer keys and another format of the index. **Part C
-  is doing that one (C3)**, and measures first how much larger the index's file and its writes get.
-- Without the sync of a new segment's header no test fails any more (asked of part B).
+- **Box 6, the size: 886,496 bytes now** (865 KiB over an empty program, 818 KiB over one with files; the
+  lead's run with C3 merged), 113 KB under 1,000,000. It was 1,002,824. Part C made every table of the index
+  byte strings to nothing or byte strings to byte strings, two types in place of six, with numbers written
+  short in keys (C3, merged 2026-12-28). With 1,000,000 entries the pages in use grew by 0.5 %, and what is
+  written for a row fell a little (67.6 KB at every 64). The index's format is 2; an index of another format
+  is thrown away and made again. More that could go if room is needed again (tried for size only): all
+  tables of one type, 31 KB; `waiting.retain_in` as a plain loop, 10 KB. **A finding, not changed: half of
+  the index's file is free pages** (573 of 1,142 MB in use at 1,000,000 entries); redb has a `compact()`,
+  not tried.
+- **One more fault in the log, with part B (B6):** a second open cuts off rows that the first open has shown,
+  and tells of nothing. The last segment lost its header and its commits; the first open tells of it and
+  cuts the file to a header's length; the next open takes that for a segment never begun, so the segment
+  before is "the last", and damage in its last commit is cut off as a torn end, with sound statements in it.
+  Only where syncs are not kept, or with damage from outside, and with the index gone at the second open.
+  The ignored test `proof_best_effort::a_second_open_finds_what_the_first_one_found`. Part B is asked for
+  the general check: an open is the same the second time.
 
 **After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
 every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,
