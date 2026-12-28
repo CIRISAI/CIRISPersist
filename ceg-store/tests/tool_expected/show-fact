@@ -1,0 +1,5 @@
+own fact in space 3, key 61  "a"
+  record       own-00000001 at 1168, 80 bytes
+  its value    13 bytes
+  it may be a secret: --print-the-secret-value prints it
+exit 0

@@ -207,6 +207,45 @@ row whose only statement is damaged now counts as held, so rows that name it are
 of it is the damage list of the opening and `Text::Damaged`. Asking a peer for it again is for step 2, from
 that list.
 
+B2's last two pieces are merged (2026-12-28), 118 tests together. For D2:
+
+- `log.reader()` gives a `Reader` (it can be cloned, for any thread): `statement`, `fact`, `piece_len`,
+  `read_piece`, as on `Log`. **After any error of a reader, take the log's lock, ask the index again and read
+  again**: the place may be an old one (a fact replaced, a segment tidied, a piece removed), and a reader
+  cannot tell that from damage. What is said under the lock is so. A reader sees a commit as soon as it is
+  synced, before the index is told. Do not use a reader after its log is closed.
+- `log.begin_tidy(segment, flushed)` gives a `Tidying`; `t.step()` is called without the log until it gives
+  false (about 1 MiB a step); then `log.finish_tidy(&mut t)`, or `log.give_up_tidy(t)` after an error. The log
+  is held in `finish_tidy` for one record and its sync, cutting the old file, a second sync and the delete.
+  One tidying at a time. On the disk there is a new small file `tidying`; record kind 5 is gone.
+- `Store::empty` in `src/store/pieces.rs` is not needed any more: the log frees a piece that filled the disk.
+- `Commit::moved` cannot name a number that an index made again does not have, for any damage that stays as
+  it is (from reading). The index's rule that such a move is harmless stays.
+- Only read: Windows, where a reader can have a segment's old file open while it is deleted.
+
+Part G, the tool, is merged (2026-12-28), 143 tests together: the binary `ceg-store` with `list`, `show`,
+`check` and `export` (`src/bin/ceg-store/`, `tests/tool_*`). It never changes a store, and it refuses a store
+that another process holds. It reads the log's format a second time (`raw.rs`), so a change of the format
+must be followed there; its tests fail when it is not. What it cannot do is in its report: `check` cannot
+compare names, keys and rooms (the tool has no rule), and an index that a power cut left just begun looks
+like a damaged one.
+
+**A fault in the log that part G found, for part B (B3):** both copies of the note `tidying` damaged, while
+the new file of the segment is finished and the log has not yet said that the tidying is done. Then an open
+tells of no damage and takes the new file, the index still has the old places, the statement that moved
+reads as damaged, and `erase` of its row gives `Invalid` and **leaves its text in both files**. From reading
+too: if the new file has no header yet, the old one counts and the new one stays, so text copied into it
+would outlive an erasure. It needs damage and a crash in one window, so it is rare, but it breaks the rule
+that erased text is gone. The tool's test `an_unfinished_tidying` makes the state.
+
+**After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
+every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,
+and lists what an open would do); the records one by one with their state; `RedbIndex::look` with the reason
+an index did not open; number to names, keys and room in the index; `SystemFiles::read_only` and a shared
+lock that makes no file. And three kinds of damage that the walk does not tell of: the body of an erasure's
+record, one of the two copies of a header, the mark over a whole body. Not begun: none of it is one of the
+issue's boxes, and it would change the log under D2 and E.
+
 What part E proves, each by a test that was seen to fail (the boxes of the issue's step 1):
 
 - The power-cut simulator over the whole store, for every kind of record, a new segment, tidying and a new
