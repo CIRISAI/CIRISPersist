@@ -213,6 +213,11 @@ What a host acts on:
   With an empty `trusted` every change of a group made while the device was in it
   stopped standing, for everybody. The request names the device's vouches for its
   places itself, but none that has another act of the device behind it.
+- **The members of a private room hear that a key of one of them came or went**
+  (CC 3.1.3.2, CC 5.2). A row that puts a further room key on somebody's list, or
+  takes one off, was served to nobody while that key was not on it: an open
+  request to add one, and every such row once the key had been taken off. The
+  others never learned that it was out.
 - **A device's no counts in a private room too** (CC 3.3.6.4):
   `ask::moderation::object_to_removal` wrote it as a vote of the room, which no
   reading takes for an answer, so the day could go on and land over it.

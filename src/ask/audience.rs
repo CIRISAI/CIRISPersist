@@ -1151,6 +1151,12 @@ where
 /// message, a moderator's hold, a quarantine's release) went to nobody. None where
 /// the room or the row cannot be read: the refusal stands.
 ///
+/// v63.8.0 (CC 3.1.3.2) — a change of the room keys of a voice seated in the
+/// room stands at a head of that voice's own list, and names the key it puts on
+/// it or takes off. No member of the room is asked for there, so the key is named
+/// here. Without it nobody was served such a change once the key was off the
+/// list, or before it was on: the others never learned that it had landed.
+///
 /// Asked for every peer, so it is kept, an answer that changes nothing too: for
 /// this context, and beyond it for as long as the room's records stay as they are.
 /// Not for good: a voice that lands later can still conclude an admission.
@@ -1185,6 +1191,10 @@ where
             Ok(cr) => {
                 let room = Obj::Row(cr.room());
                 let at = cr.ask(|c, spec, law| kseat::members_at_row(c, law, spec, row, &room));
+                let at = at.map(|mut at| {
+                    at.extend(changed_key(&cr, row));
+                    at
+                });
                 // One that waits is asked again when the store has changed.
                 if let Ok(at) = at {
                     crate::ask::seats::keep_answer(*over, &question, at.clone());
@@ -1199,6 +1209,21 @@ where
     }
     seated().insert(*row, out.clone());
     Ok(out)
+}
+
+/// The key `row` puts on or takes off the key list of a voice seated in the room,
+/// where it is such a change.
+fn changed_key(cr: &crate::ask::seats::ConcludedRoom, row: &RowId) -> Option<Key> {
+    let of = |r: &crate::present::PRow, member: &str| {
+        let v = r.payload.as_ref()?.get_text(member)?;
+        v.as_text().map(str::to_owned)
+    };
+    let r = cr.presented().rows().iter().find(|r| r.id == *row)?;
+    let change = ["identity:occurrence", "identity:occurrence_revocation"]
+        .iter()
+        .any(|p| r.family == family_id(p));
+    let seated = change && cr.roster().contains(&of(r, "identity_key_id")?);
+    seated.then(|| of(r, "occurrence_key_id")).flatten()
 }
 
 /// The owner a held owner binding names, as an audience.

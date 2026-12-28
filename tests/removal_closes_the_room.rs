@@ -20,6 +20,7 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::audience::{may_receive, MayReceive};
 use ciris_persist::ask::key_grants::{grantable_all, mint_is_open, GrantSigner};
 use ciris_persist::ask::mls::{MlsGroup, MlsState, Trees};
 use ciris_persist::ask::moderation::object_to_removal;
@@ -568,7 +569,47 @@ impl World {
             .expect("read")
     }
 
+    /// Every row of the list is handed to the other member of a private room, to
+    /// the person's other keys and to the one it is about, however the list stands
+    /// now, and to nobody outside: a node of nobody's, or a stranger.
+    async fn the_room_hears(&self) {
+        if self.list == List::Devices {
+            return;
+        }
+        let (relay, stranger) = (person_at("sqlite::memory:", "node").await, key().await);
+        for p in [&relay, &stranger] {
+            keep(&self.store, &p.record).await;
+        }
+        let dir = self.store.federation_directory();
+        let mut rows = BTreeSet::new();
+        for k in [&self.phone.pen.iss, &self.a.pen.iss, &self.tablet.pen.iss] {
+            for family in ["identity:occurrence", "identity:occurrence_revocation"] {
+                let held = dir.edition2_statements_about(family, k).await;
+                rows.extend(held.expect("read").iter().map(|st| (row(st), k.clone())));
+            }
+        }
+        assert!(!rows.is_empty());
+        for (r, about) in rows {
+            for (peer, hears) in [
+                (&self.b.pen.iss, true),
+                (&self.who().1.pen.iss, true),
+                (&about, true),
+                (&relay.pen.iss, false),
+                (&stranger.pen.iss, false),
+            ] {
+                let got = may_receive(dir.as_ref(), &r, peer).await.expect("read");
+                let want = if hears {
+                    MayReceive::Yes
+                } else {
+                    MayReceive::No
+                };
+                assert_eq!(got, want, "{r:?}");
+            }
+        }
+    }
+
     async fn still_in(&self, st: &MlsState) {
+        self.the_room_hears().await;
         assert!(self.commit_stands(st).await);
         assert!(self.keys().await.contains(&self.who().0.pen.iss));
         assert_eq!(
@@ -580,6 +621,7 @@ impl World {
     }
 
     async fn is_out(&self, st: &MlsState) {
+        self.the_room_hears().await;
         let (gone, stays) = self.who();
         let (gone, stays) = (&gone.pen.iss, &stays.pen.iss);
         assert!(!self.keys().await.contains(gone), "off the list");
