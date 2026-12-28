@@ -345,6 +345,17 @@ have not run on macOS. Rule since: a job that has a runner is never cut off. The
 minutes of its 45 on a slow runner (23 on another). The workflow now has a second macOS job on the Intel
 runners, which are another pool, and 75 minutes.
 
+**The fork's run of f449392f** (2026-12-28): **green on macOS (the Intel runner) and on Windows, and the
+first result of the `proof_*` tests on macOS**: 201 of 201 tests, 13 of 13 of the two mistake tests, clippy,
+on both. The arm64 Mac got no runner again. `log_twice`, the second open and the tidied segment's end pass
+on both. A process really killed 12 times: 570 and 569 commits confirmed, all there. **The Intel Mac took
+60 minutes** (Windows 27): compiling 12 and a half, the tests 36. One test is 8 min 34 s of that:
+`index_threads::readers_that_never_stop_get_the_models_answers`, 514 s there, 74 to 89 s on the arm64 Mac,
+and the whole file 25 s on Windows. And beside four readers that never stop a put waited up to 0.71 s on
+the Intel Mac (1.7 ms on Windows) and a tidying 1.9 s; inside the test's 5 s, but the longest seen
+anywhere. **Open: whether writers wait for readers on macOS, which is what an iPhone has too.** Asked of
+part C (C4). The limit of a job is 120 minutes now.
+
 **Part E's tests are merged** (2026-12-28; `tests/proof_*`, additions to `src/sim/`, `PROOF.md`): 190 tests
 of all parts together here in 9 min 20 s, and 13 more with `--features mistakes` (`store_mistakes`,
 `proof_mistakes`). PROOF.md says what is shown of each of the issue's six boxes and what is not. Its first
