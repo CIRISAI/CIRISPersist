@@ -377,8 +377,10 @@ pub fn has<'a>(e: &'a Engine, text: &'a str) -> Step<'a, Vec<String>> {
     Box::pin(async move {
         let mut tables = match e.backend() {
             BackendDispatch::Sqlite(store) => tables_with(&store.conn_handle().lock(), text),
-            #[cfg(feature = "ceg")]
-            BackendDispatch::Ceg(_) => panic!("ceg: this test reaches into SQLite: its tables"),
+            #[cfg(feature = "ceg-under-test")]
+            BackendDispatch::Ceg(store) => ceg_places_with(store, text).await,
+            #[cfg(all(feature = "ceg", not(feature = "ceg-under-test")))]
+            BackendDispatch::Ceg(_) => panic!("no address here opens this backend"),
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(store) => {
                 let client = store.pool().get().await.expect("a connection");
@@ -393,9 +395,37 @@ pub fn has<'a>(e: &'a Engine, text: &'a str) -> Step<'a, Vec<String>> {
     })
 }
 
+/// The spaces of the store with `text` in them, and beyond what is asked of SQLite the files: a text that no space has
+/// any more must not be left in one. The notes go by the name of SQLite's table, for which a test asks.
+#[cfg(feature = "ceg-under-test")]
+async fn ceg_places_with(store: &ciris_persist::store::ceg::CegBackend, text: &str) -> Vec<String> {
+    let below = store.for_tests();
+    let held = below.places_with(text).await.expect("the store is read");
+    let named = |space: &str| match space {
+        "AGENT_NOTES" => "local_agent_records".to_owned(),
+        other => other.to_owned(),
+    };
+    let mut places: Vec<String> = held.into_iter().map(named).collect();
+    if places.is_empty() {
+        let files =
+            erase_scene::on_disk::found_on_disk(below.folder(), &[text.as_bytes().to_vec()]);
+        places.extend(files.into_iter().map(|(file, _)| file));
+    }
+    places
+}
+
 /// Writing `what` fails on this in-memory store (`INSERT ON a_table`, `UPDATE OF
 /// a_column ON a_table`), until [`works_again`].
 pub fn fails_at(e: &Engine, what: &str) {
+    #[cfg(feature = "ceg-under-test")]
+    if let BackendDispatch::Ceg(store) = e.backend() {
+        return store.for_tests().fails(match what {
+            "INSERT ON local_agent_record_views" => "set_agent_record_view",
+            "INSERT ON local_agent_record_feed" => "set_agent_record_feed",
+            "UPDATE OF granted_to ON local_agent_records" => "agent_record_granted",
+            other => panic!("ceg: no function is known for: {other}"),
+        });
+    }
     in_sqlite(
         e,
         &format!("CREATE TRIGGER planted BEFORE {what} BEGIN SELECT RAISE(ABORT, 'planted'); END"),
@@ -403,6 +433,10 @@ pub fn fails_at(e: &Engine, what: &str) {
 }
 
 pub fn works_again(e: &Engine) {
+    #[cfg(feature = "ceg-under-test")]
+    if let BackendDispatch::Ceg(store) = e.backend() {
+        return store.for_tests().works_again();
+    }
     in_sqlite(e, "DROP TRIGGER planted");
 }
 
