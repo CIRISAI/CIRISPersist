@@ -507,16 +507,17 @@ pub fn some_reads(i: &dyn Index, m: &mut Maker) -> Result<String> {
     list(&mut s, limit, |f| i.waiting(&d, f))?;
     let (k, room) = (key(m.rng.to(6)), key(m.rng.to(4)));
     list(&mut s, limit, |f| i.under(&k, f))?;
-    // these walk long lists, and `everything` asks them too
-    let limit = if m.rng.one_in(4) { limit } else { 2 };
-    let keys = m.many(4, |m| key(m.rng.to(5)));
-    let after = m.many(1, Maker::id).pop();
-    list(&mut s, limit, |f| i.rows_under(&keys, after.as_ref(), &mut |r| f(*r)))?;
-    let statement = id(1 << 40 | m.rng.to(m.statements + 2) << 4 | 5);
-    list(&mut s, limit, |f| i.statements_from(&statement, &mut |r| f(*r)))?;
+    // these walk long lists: in one step of four, and `everything` asks them all
+    if m.rng.one_in(4) {
+        let keys = m.many(4, |m| key(m.rng.to(5)));
+        let after = m.many(1, Maker::id).pop();
+        list(&mut s, limit, |f| i.rows_under(&keys, after.as_ref(), &mut |r| f(*r)))?;
+        let statement = id(1 << 40 | m.rng.to(m.statements + 2) << 4 | 5);
+        list(&mut s, limit, |f| i.statements_from(&statement, &mut |r| f(*r)))?;
+        let rules = m.rng.to(4);
+        list(&mut s, limit, |f| i.proofs_under(rules, from, f))?;
+    }
     writeln!(s, "{:?}", i.newest()?).unwrap();
-    let rules = m.rng.to(4);
-    list(&mut s, limit, |f| i.proofs_under(rules, from, f))?;
     let families = m.many(5, |m| FAMILIES[m.rng.to(5) as usize]);
     list(&mut s, limit, |f| i.room(&room, &families, f))?;
     let n = m.rng.to(m.last + 2);
@@ -556,24 +557,9 @@ pub fn everything(i: &dyn Index, ids: u64) -> Result<String> {
     for n in 0..last + 2 {
         writeln!(s, "{:?}", i.proof(n)?).unwrap();
     }
-    #[cfg(feature = "check")]
-    {
-        // an index made again from the log does not have those of erased statements
-        let mut erased = BTreeSet::new();
-        i.feed(0, &mut |h| {
-            erased.extend(h.erased.then_some(h.number));
-            Walk::On
-        })?;
-        for line in lines(i)? {
-            if !matches!(line, ceg_store::index::Line::ByRow(_, _, n) if erased.contains(&n)) {
-                writeln!(s, "{line:?}").unwrap();
-            }
-        }
-    }
-    let keys: Vec<Key> = (0..6).map(key).collect();
-    list(&mut s, all, |f| i.rows_under(&keys, None, &mut |r| f(*r)))?;
-    for k in &keys {
-        list(&mut s, all, |f| i.rows_under(&[*k], None, &mut |r| f(*r)))?;
+    // one key at a time gives every entry; several at once are in `some_reads`
+    for k in 0..4 {
+        list(&mut s, all, |f| i.rows_under(&[key(k)], None, &mut |r| f(*r)))?;
     }
     list(&mut s, all, |f| i.statements_from(&[0; 32], &mut |r| f(*r)))?;
     writeln!(s, "{:?}", i.newest()?).unwrap();
@@ -584,6 +570,19 @@ pub fn everything(i: &dyn Index, ids: u64) -> Result<String> {
         list(&mut s, all, |f| i.facts(space, &[], &mut |k, at| f((k.to_vec(), at))))?;
     }
     Ok(s)
+}
+
+/// `lines` without what an index made again from the log does not have: the by-row entries of erased statements.
+#[cfg(feature = "check")]
+pub fn lines_of_the_log(i: &dyn Index) -> Result<Vec<ceg_store::index::Line>> {
+    let mut erased = BTreeSet::new();
+    i.feed(0, &mut |h| {
+        erased.extend(h.erased.then_some(h.number));
+        Walk::On
+    })?;
+    let mut all = lines(i)?;
+    all.retain(|line| !matches!(line, ceg_store::index::Line::ByRow(_, _, n) if erased.contains(n)));
+    Ok(all)
 }
 
 /// Every entry of every table, which must come in the order of `Line`.
