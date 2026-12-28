@@ -1,0 +1,747 @@
+//! An agent's notes and its graph beside SQLite: the same calls to both and the same answers, also after a close and an
+//! open; and for this store alone, what is in its files, what damage does, and what a store that lost facts says.
+//! What the words of this device's own rows are is made up: nothing here is a real node's.
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use chrono::{DateTime, TimeDelta, Utc};
+use serde_json::json;
+
+use super::{hash, spaces, CegBackend};
+use crate::ask::agent_record_notes::{
+    AgentRecordNotes, Heard, NameKey, Note, Origin, Seen, StoreMark, View, Writer,
+};
+use crate::federation::at_rest_cascade::{
+    PERSIST_SELF_RECIPIENT, WRAP_ALGORITHM_CONTENT_MASTER as WRAP,
+};
+use crate::federation::edition2::names::RowId;
+use crate::federation::edition2::store::StatementCursor;
+use crate::federation::BlobStorage;
+use crate::graph::records::DropEdge;
+use crate::graph::sqlite::SqliteGraphBackend;
+use crate::graph::{EdgeDirection, GraphEdge, GraphNode, GraphScope, GraphService};
+use crate::store::SqliteBackend;
+
+const AGENTS: [&str; 3] = ["agent-a", "agent-b", "agent-"];
+
+fn id(n: u64) -> [u8; 32] {
+    hash(&format!("id {n}"))
+}
+
+fn writer(n: u64) -> Writer {
+    Writer {
+        key: format!("key-{}", n % 3),
+        store: StoreMark::of("x", &(n / 3 % 2).to_string()),
+    }
+}
+
+fn note(row: u64, name: u64, by: u64) -> Note {
+    let mut seen = Seen::default();
+    seen.count_in(&writer(by), 100 + row);
+    seen.count_in(&writer(by + 1), 7);
+    Note {
+        row: RowId(id(row)),
+        name_key: id(1_000 + name),
+        name: (row % 4 != 0).then(|| format!("graph/node/LOCAL/user/Quagga-{name}")),
+        by: writer(by),
+        seen,
+        origin: (row % 3 != 0).then(|| Origin {
+            since_ms: 5 + row,
+            store: writer(by).store,
+        }),
+    }
+}
+
+fn view(rows: &[u64], graph_version: i32) -> View {
+    View {
+        shown: rows.iter().map(|n| RowId(id(*n))).collect(),
+        graph_version,
+    }
+}
+
+fn at(us: i64) -> DateTime<Utc> {
+    // what is smaller than a microsecond is cut off by both
+    DateTime::from_timestamp_micros(1_790_000_000_000_000 + us).unwrap()
+        + TimeDelta::nanoseconds(999)
+}
+
+fn node(id: &str, scope: GraphScope, version: i32, us: i64, words: &str) -> GraphNode {
+    GraphNode {
+        node_id: id.into(),
+        scope,
+        node_type: "user".into(),
+        attributes: json!({"note": words, "n": us, "list": [1, 2.50, null]}),
+        version,
+        updated_by: "test".into(),
+        updated_at: at(us),
+        created_at: at(us - 5),
+        signature: (us % 2 == 0).then(|| "signed".into()),
+        signing_key_id: None,
+        signature_verified: us % 3 == 0,
+    }
+}
+
+fn edge(id: &str, ends: (&str, &str), scope: GraphScope, us: i64) -> GraphEdge {
+    GraphEdge {
+        edge_id: id.into(),
+        source_node_id: ends.0.into(),
+        target_node_id: ends.1.into(),
+        scope,
+        relationship: ["KNOWS", "OWNS"][us as usize % 2].into(),
+        weight: [None, Some(1.5), Some(f64::NAN), Some(f64::INFINITY)][us as usize % 4],
+        attributes: json!({"since": us}),
+        created_at: at(us),
+    }
+}
+
+struct Pair {
+    old: SqliteBackend,
+    new: CegBackend,
+}
+
+async fn open(folder: &Path) -> Pair {
+    let old = SqliteBackend::open(folder.join("old.db").to_string_lossy())
+        .await
+        .unwrap();
+    crate::store::Backend::run_migrations(&old).await.unwrap();
+    let new = CegBackend::open(folder.join("new")).await.unwrap();
+    Pair { old, new }
+}
+
+impl Pair {
+    fn graph(&self) -> SqliteGraphBackend {
+        SqliteGraphBackend::new(self.old.conn_handle())
+    }
+}
+
+/// **The arguments are worked out twice**, so nothing may be rolled in them. The same call to both, whose answers have to be the same; errors by their kind and words.
+macro_rules! both {
+    ($p:expr, $f:ident($($a:expr),*)) => {{
+        let old = $p.old.$f($($a),*).await;
+        let new = $p.new.$f($($a),*).await;
+        assert_eq!(format!("{new:?}"), format!("{old:?}"), "{}", stringify!($f($($a),*)));
+        new
+    }};
+    (graph $p:expr, $f:ident($($a:expr),*)) => {{
+        let old = $p.graph().$f($($a),*).await;
+        let new = $p.new.$f($($a),*).await;
+        assert_eq!(format!("{new:?}"), format!("{old:?}"), "{}", stringify!($f($($a),*)));
+        new
+    }};
+}
+
+const SCOPES: [GraphScope; 2] = [GraphScope::Local, GraphScope::Identity];
+const NODES: [&str; 5] = ["user/1", "user/2", "user/", "LOCAL user/1", ""];
+
+/// Every read of both groups, over all that the runs below can write.
+async fn every_read(p: &Pair) {
+    both!(p, agent_record_readers()).unwrap();
+    for n in 0..24 {
+        both!(p, agent_record_noted(&RowId(id(n)))).unwrap();
+        both!(p, get_at_rest_grant(&id(2_000 + n), PERSIST_SELF_RECIPIENT)).unwrap();
+    }
+    for a in AGENTS {
+        both!(p, agent_records_noted(a)).unwrap();
+        both!(p, agent_record_writers(a)).unwrap();
+        both!(p, agent_records_forgotten_beside(a)).unwrap();
+        both!(p, agent_record_origin(a)).unwrap();
+        both!(p, agent_record_feed(a)).unwrap();
+        for n in 0..5 {
+            both!(p, agent_record_versions(a, &id(1_000 + n))).unwrap();
+            both!(p, agent_record_view(a, &id(1_000 + n))).unwrap();
+        }
+        for by in 0..6 {
+            for set in 0..3 {
+                for limit in [0, 1, 3, 500] {
+                    let owed = (&writer(by), &id(3_000 + set));
+                    both!(p, agent_records_to_grant(a, owed.0, owed.1, limit)).unwrap();
+                }
+            }
+        }
+    }
+    let owns = ["OWNS".to_owned()];
+    for scope in SCOPES {
+        for n in NODES {
+            both!(graph p, get_node(n, scope)).unwrap();
+            for way in [
+                EdgeDirection::Outgoing,
+                EdgeDirection::Incoming,
+                EdgeDirection::Both,
+            ] {
+                for only in [None, Some(&owns[..]), Some(&[][..])] {
+                    both!(graph p, get_edges_for_node(n, scope, way, only)).unwrap();
+                }
+            }
+        }
+    }
+}
+
+/// Numbers that are the same at every run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % sides
+    }
+}
+
+async fn a_step(p: &Pair, d: &mut Dice, step: i64) {
+    let agent = AGENTS[d.roll(3) as usize];
+    let row = RowId(id(d.roll(24)));
+    let name: NameKey = id(1_000 + d.roll(5));
+    match d.roll(14) {
+        0 | 1 => {
+            let n = note(d.roll(24), d.roll(5), d.roll(6));
+            both!(p, agent_record_note(agent, &n)).unwrap();
+        }
+        2 | 3 => {
+            let set = id(3_000 + d.roll(3));
+            both!(p, agent_record_granted(&row, &set)).unwrap();
+        }
+        4 => {
+            let address = id(2_000 + d.roll(24));
+            let address = (d.roll(3) > 0).then_some(&address);
+            both!(p, agent_record_gone(&row, address)).unwrap();
+        }
+        5 => {
+            let at = id(2_000 + d.roll(24));
+            let to = PERSIST_SELF_RECIPIENT;
+            both!(
+                p,
+                replace_at_rest_grant(&at, to, WRAP, "wrapped", "self", None)
+            )
+            .unwrap();
+        }
+        6 | 7 => {
+            let v = view(
+                &[d.roll(9), d.roll(9)][..d.roll(3) as usize],
+                d.roll(3) as i32 - 1,
+            );
+            let v = (d.roll(4) > 0).then_some(&v);
+            both!(p, set_agent_record_view(agent, &name, v)).unwrap();
+        }
+        8 => {
+            let heard = Heard {
+                origin: Origin {
+                    since_ms: d.roll(9),
+                    store: writer(d.roll(6)).store,
+                },
+                at_us: d.roll(1 << 40) as i64,
+            };
+            both!(p, set_agent_record_origin(agent, &heard)).unwrap();
+        }
+        9 => {
+            let read_to = StatementCursor {
+                admitted_us: d.roll(99) as i64,
+                statement_id: id(d.roll(9)),
+            };
+            both!(p, set_agent_record_feed(agent, &read_to)).unwrap();
+        }
+        10 | 11 => {
+            let (n, scope) = (NODES[d.roll(5) as usize], SCOPES[d.roll(2) as usize]);
+            let held = p
+                .new
+                .get_node(n, scope)
+                .await
+                .unwrap()
+                .map_or(0, |n| n.version);
+            // mostly the version that is there
+            let expected = if d.roll(4) == 0 {
+                d.roll(4) as i32 - 1
+            } else {
+                held
+            };
+            let version = d.roll(5) as i32;
+            let _ = both!(graph p, upsert_node(node(n, scope, version, step, "words"), expected, false));
+        }
+        12 => {
+            let ends = (NODES[d.roll(5) as usize], NODES[d.roll(5) as usize]);
+            let e = edge(
+                &format!("edge-{}", d.roll(12)),
+                ends,
+                SCOPES[d.roll(2) as usize],
+                step,
+            );
+            both!(graph p, upsert_edge(e.clone(), false)).unwrap();
+        }
+        _ if d.roll(2) == 0 => {
+            let edge = format!("edge-{}", d.roll(12));
+            both!(graph p, drop_edge(&edge)).unwrap();
+        }
+        _ => {
+            let (n, scope) = (NODES[d.roll(5) as usize], SCOPES[d.roll(2) as usize]);
+            both!(graph p, delete_node(n, scope, true)).unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_answers_as_sqlite() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = open(folder.path()).await;
+    let mut d = Dice(1389);
+    for step in 0..1_500 {
+        a_step(&p, &mut d, step).await;
+        if step % 25 == 0 {
+            every_read(&p).await;
+        }
+        if step % 300 == 299 {
+            drop(p);
+            p = open(folder.path()).await;
+            every_read(&p).await;
+        }
+    }
+    // the steps were such that there was something to read
+    let owed = AGENTS.map(|a| p.new.agent_records_noted(a));
+    let mut notes = 0;
+    for o in owed {
+        notes += o.await.unwrap().len();
+    }
+    assert!(notes > 8, "{notes}");
+}
+
+/// The answers themselves, for what a run of both cannot say: that they are right.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_answers() {
+    let folder = tempfile::tempdir().unwrap();
+    let p = open(folder.path()).await;
+    let (a, key) = (AGENTS[0], id(1_001));
+    let (first, second) = (note(1, 1, 0), note(2, 1, 0));
+    for n in [&first, &second] {
+        both!(p, agent_record_note(a, n)).unwrap();
+    }
+    // a row that has a note keeps it
+    let other = Note {
+        name: None,
+        ..first.clone()
+    };
+    both!(p, agent_record_note(AGENTS[1], &other)).unwrap();
+    let mut held = vec![first.clone(), second.clone()];
+    held.sort_by_key(|n| n.row);
+    assert_eq!(both!(p, agent_record_versions(a, &key)).unwrap(), held);
+    assert_eq!(
+        both!(p, agent_record_noted(&first.row)).unwrap(),
+        Some(first.clone())
+    );
+
+    let (by, set) = (writer(0), id(3_000));
+    let owed = both!(p, agent_records_to_grant(a, &by, &set, 9)).unwrap();
+    assert_eq!(owed, held);
+    both!(p, agent_record_granted(&first.row, &set)).unwrap();
+    let owed = both!(p, agent_records_to_grant(a, &by, &set, 9)).unwrap();
+    assert_eq!(owed, [second.clone()]);
+
+    let address = id(2_000);
+    let to = PERSIST_SELF_RECIPIENT;
+    both!(
+        p,
+        replace_at_rest_grant(&address, to, WRAP, "wrapped", "self", None)
+    )
+    .unwrap();
+    both!(p, agent_record_gone(&first.row, Some(&address))).unwrap();
+    assert_eq!(both!(p, agent_record_noted(&first.row)).unwrap(), None);
+    assert_eq!(both!(p, get_at_rest_grant(&address, to)).unwrap(), None);
+
+    let beside = view(&[1], View::FORGOTTEN_BESIDE);
+    both!(p, set_agent_record_view(a, &key, Some(&beside))).unwrap();
+    assert_eq!(both!(p, agent_records_forgotten_beside(a)).unwrap(), [key]);
+    both!(p, set_agent_record_view(a, &key, None)).unwrap();
+    assert_eq!(both!(p, agent_record_view(a, &key)).unwrap(), None);
+    assert!(both!(p, agent_records_forgotten_beside(a))
+        .unwrap()
+        .is_empty());
+
+    let here = GraphScope::Local;
+    // a node that is not there is written whatever version is expected
+    both!(graph p, upsert_node(node("user/1", here, 8, 1, "one"), 7, false)).unwrap();
+    both!(graph p, upsert_node(node("user/1", here, 3, 2, "two"), 7, false)).unwrap_err();
+    both!(graph p, upsert_node(node("user/1", here, 3, 3, "two"), 8, false)).unwrap();
+    let n = both!(graph p, get_node("user/1", here)).unwrap().unwrap();
+    // its version is one more than it was, and when it was made stays
+    assert_eq!(
+        (n.version, n.created_at),
+        (
+            9,
+            node("", here, 1, 1, "").created_at - TimeDelta::nanoseconds(999)
+        )
+    );
+    let large = "x".repeat(1 << 20);
+    both!(graph p, upsert_node(node("large", here, 1, 1, &large), 0, false)).unwrap_err();
+    both!(graph p, upsert_node(node("large", here, 1, 1, &large), 0, true)).unwrap();
+    both!(graph p, upsert_edge(edge("loop", ("user/1", "user/1"), here, 1), false)).unwrap();
+    both!(graph p, upsert_edge(edge("edge", ("user/1", "user/2"), here, 2), false)).unwrap();
+    let either = EdgeDirection::Both;
+    let ids = |edges: Vec<GraphEdge>| edges.into_iter().map(|e| e.edge_id).collect::<Vec<_>>();
+    let edges = both!(graph p, get_edges_for_node("user/1", here, either, None)).unwrap();
+    assert_eq!(ids(edges), ["edge", "loop"]);
+    assert!(both!(graph p, delete_node("user/1", here, true)).unwrap());
+    assert!(!both!(graph p, delete_node("user/1", here, true)).unwrap());
+    let edges = both!(graph p, get_edges_for_node("user/2", here, either, None)).unwrap();
+    assert!(edges.is_empty());
+}
+
+// ---- the files
+
+fn files_with(folder: &Path, word: &[u8]) -> Vec<String> {
+    let (mut found, mut folders, mut files) = (vec![], vec![folder.to_owned()], 0);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            files += 1;
+            if std::fs::read(&path)
+                .unwrap()
+                .windows(word.len())
+                .any(|w| w == word)
+            {
+                found.push(path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    assert!(files > 2, "the search looked into {files} files");
+    found
+}
+
+/// A word that was replaced or taken away is in no file **when the call has returned**, with the store open, and nothing
+/// is tidied for it. Nor is it there after a close and an open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_replaced_or_deleted_is_in_no_file_when_the_call_returns() {
+    let folder = tempfile::tempdir().unwrap();
+    let there = |word: &str| !files_with(folder.path(), word.as_bytes()).is_empty();
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    let here = GraphScope::Local;
+    new.upsert_node(node("user/1", here, 1, 1, "Zorilla"), 0, false)
+        .await
+        .unwrap();
+    assert!(there("Zorilla"));
+    new.upsert_node(node("user/1", here, 1, 2, "Okapi"), 1, false)
+        .await
+        .unwrap();
+    assert!(!there("Zorilla") && there("Okapi"), "replaced");
+
+    let mut tie = edge("tie", ("user/1", "user/2"), here, 1);
+    tie.attributes = json!({"words": "Numbat"});
+    new.upsert_edge(tie.clone(), false).await.unwrap();
+    assert!(there("Numbat"));
+    new.drop_edge("tie").await.unwrap();
+    assert!(!there("Numbat"), "an edge by itself");
+    new.upsert_edge(tie, false).await.unwrap();
+    assert!(new.delete_node("user/1", here, true).await.unwrap());
+    assert!(!there("Okapi") && !there("Numbat"), "a node with its edge");
+
+    let n = note(1, 1, 0);
+    new.agent_record_note(AGENTS[0], &n).await.unwrap();
+    assert!(there("Quagga"));
+    new.agent_record_granted(&n.row, &id(3_000)).await.unwrap();
+    new.agent_record_gone(&n.row, None).await.unwrap();
+    assert!(!there("Quagga"), "a note");
+    drop(new);
+    let _new = CegBackend::open(folder.path()).await.unwrap();
+    for word in ["Zorilla", "Okapi", "Numbat", "Quagga"] {
+        assert!(!there(word), "{word} after an open");
+    }
+}
+
+/// A node's id is text in the value alone. What is left of it after a delete is a key, and that says nothing: it is
+/// no hash that whoever knows the id could make.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_key_tells_a_nodes_id() {
+    let folder = tempfile::tempdir().unwrap();
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    let (who, here) = ("user/Wombat-4711", GraphScope::Local);
+    new.upsert_node(node(who, here, 1, 1, ""), 0, false)
+        .await
+        .unwrap();
+    new.upsert_edge(edge(who, (who, who), here, 1), false)
+        .await
+        .unwrap();
+    let keys = new
+        .store::<_, crate::graph::Error, _>("a test", |s| {
+            let mut keys = vec![];
+            for space in [
+                spaces::GRAPH_NODES,
+                spaces::GRAPH_EDGES,
+                spaces::GRAPH_EDGES_AT,
+            ] {
+                keys.extend(s.facts(space, &[], 9)?);
+            }
+            Ok(keys)
+        })
+        .await
+        .unwrap();
+    assert_eq!(keys.len(), 3);
+    // the keys of another device are other ones
+    let elsewhere = CegBackend::open_in_memory().await.unwrap();
+    elsewhere
+        .upsert_node(node(who, here, 1, 1, ""), 0, false)
+        .await
+        .unwrap();
+    let other = elsewhere
+        .store::<_, crate::graph::Error, _>("a test", |s| {
+            Ok(s.facts(spaces::GRAPH_NODES, &[], 9)?)
+        })
+        .await
+        .unwrap();
+    assert_ne!(other[0], keys[0], "a hash without a secret of the device");
+
+    new.delete_node(who, here, true).await.unwrap();
+    assert!(
+        files_with(folder.path(), b"Wombat").is_empty(),
+        "the id in plain"
+    );
+    assert!(
+        !files_with(folder.path(), &keys[0]).is_empty(),
+        "the key stays, as the store says"
+    );
+}
+
+/// Without the content master there is no key, and no door of the graph answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_the_content_master_the_graph_is_an_error() {
+    let new = CegBackend::open_in_memory().await.unwrap();
+    let here = GraphScope::Local;
+    new.upsert_node(node("user/1", here, 1, 1, ""), 0, false)
+        .await
+        .unwrap();
+    let broken = br#"{"kind":"no such kind","key":null,"descriptor":"","made":""}"#;
+    new.store::<_, crate::graph::Error, _>("a test", |s| {
+        Ok(s.change(&[ceg_store::log::Change {
+            space: spaces::CONTENT_MASTER,
+            key: super::super::blobs::facts::ONLY,
+            value: Some(broken),
+        }])?)
+    })
+    .await
+    .unwrap();
+    let node = node("user/2", here, 1, 1, "");
+    let tie = edge("tie", ("user/1", "user/2"), here, 1);
+    let either = EdgeDirection::Both;
+    let said = [
+        new.get_node("user/1", here).await.map(|_| ()),
+        new.upsert_node(node, 0, false).await,
+        new.upsert_edge(tie, false).await,
+        new.get_edges_for_node("user/1", here, either, None)
+            .await
+            .map(|_| ()),
+        new.delete_node("user/1", here, true).await.map(|_| ()),
+        new.drop_edge("tie").await,
+    ];
+    for (n, said) in said.into_iter().enumerate() {
+        assert!(
+            matches!(said, Err(crate::graph::Error::Backend(_))),
+            "{n}: {said:?}"
+        );
+    }
+}
+
+// ---- damage and loss
+
+/// How many keys these spaces have. A key without its fact is seen by no read.
+async fn keys_in(new: &CegBackend, spaces: &[ceg_store::types::Space]) -> usize {
+    let spaces = spaces.to_vec();
+    let count = new.store::<_, crate::graph::Error, _>("a test", move |s| {
+        let mut n = 0;
+        for space in spaces {
+            n += s.facts(space, &[], usize::MAX)?.len();
+        }
+        Ok(n)
+    });
+    count.await.unwrap()
+}
+
+/// Change one byte of the text that the store's facts have in this place. The store is closed.
+fn damage(folder: &Path, text: &str) {
+    let mut places = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if !path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("own-")
+        {
+            continue;
+        }
+        let mut bytes = std::fs::read(&path).unwrap();
+        for i in 0..bytes.len().saturating_sub(text.len()) {
+            if bytes[i..].starts_with(text.as_bytes()) {
+                bytes[i] ^= 1;
+                places += 1;
+            }
+        }
+        std::fs::write(&path, bytes).unwrap();
+    }
+    assert!(places > 0, "{text} is in no fact");
+}
+
+/// A damaged fact is an error for what asks for it and never "none"; others are not touched by it. What was damaged can
+/// be deleted, and a note or a cursor that is written anew is whole again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_damaged_fact_is_never_none() {
+    let folder = tempfile::tempdir().unwrap();
+    let (a, here, either) = (AGENTS[0], GraphScope::Local, EdgeDirection::Both);
+    let (hurt, whole) = (note(1, 1, 0), note(2, 2, 1));
+    let read_to = StatementCursor {
+        admitted_us: 77_001,
+        statement_id: id(1),
+    };
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    for n in [&hurt, &whole] {
+        new.agent_record_note(a, n).await.unwrap();
+    }
+    new.set_agent_record_feed(a, &read_to).await.unwrap();
+    new.set_agent_record_view(a, &hurt.name_key, Some(&view(&[], 77_002)))
+        .await
+        .unwrap();
+    let heard = Heard {
+        origin: hurt.origin.unwrap(),
+        at_us: 77_003,
+    };
+    new.set_agent_record_origin(a, &heard).await.unwrap();
+    new.upsert_node(node("user/1", here, 1, 1, "Zorilla"), 0, false)
+        .await
+        .unwrap();
+    let mut tie = edge("tie", ("user/1", "user/2"), here, 1);
+    tie.attributes = json!("Numbat");
+    new.upsert_edge(tie, false).await.unwrap();
+    drop(new);
+    for text in ["Quagga-1", "77001", "77002", "77003", "Zorilla", "Numbat"] {
+        damage(folder.path(), text);
+    }
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    assert!(new.absence().sure(), "each key is known");
+    assert!(new.agent_record_noted(&hurt.row).await.is_err());
+    assert!(new.agent_record_versions(a, &hurt.name_key).await.is_err());
+    assert!(new.agent_records_noted(a).await.is_err());
+    assert!(new.agent_record_writers(a).await.is_err());
+    assert!(new
+        .agent_records_to_grant(a, &hurt.by, &id(9), 9)
+        .await
+        .is_err());
+    assert!(new.agent_record_granted(&hurt.row, &id(9)).await.is_err());
+    assert!(new.agent_record_feed(a).await.is_err());
+    assert!(new.agent_record_readers().await.is_err());
+    assert!(new.agent_record_view(a, &hurt.name_key).await.is_err());
+    assert!(new.agent_record_origin(a).await.is_err());
+    assert!(new.get_node("user/1", here).await.is_err());
+    assert!(new
+        .get_edges_for_node("user/2", here, either, None)
+        .await
+        .is_err());
+    let over = new
+        .upsert_node(node("user/1", here, 1, 1, ""), 0, false)
+        .await;
+    assert!(over.is_err(), "its version is not known");
+    assert_eq!(
+        new.agent_record_noted(&whole.row).await.unwrap(),
+        Some(whole.clone())
+    );
+
+    new.set_agent_record_feed(a, &read_to).await.unwrap();
+    assert_eq!(new.agent_record_feed(a).await.unwrap(), Some(read_to));
+    new.set_agent_record_origin(a, &heard).await.unwrap();
+    assert_eq!(new.agent_record_origin(a).await.unwrap(), Some(heard));
+    new.agent_record_note(a, &hurt).await.unwrap();
+    assert_eq!(
+        new.agent_record_noted(&hurt.row).await.unwrap(),
+        Some(hurt.clone())
+    );
+    assert_eq!(new.agent_records_noted(a).await.unwrap().len(), 2);
+    assert!(new.delete_node("user/1", here, true).await.unwrap());
+    assert_eq!(new.get_node("user/1", here).await.unwrap(), None);
+    let edges = new.get_edges_for_node("user/2", here, either, None).await;
+    assert!(edges.unwrap().is_empty());
+    let of_the_graph = [
+        spaces::GRAPH_NODES,
+        spaces::GRAPH_EDGES,
+        spaces::GRAPH_EDGES_AT,
+    ];
+    assert_eq!(keys_in(&new, &of_the_graph).await, 0);
+    for rest in ["orilla", "umbat"] {
+        assert!(
+            files_with(folder.path(), rest.as_bytes()).is_empty(),
+            "{rest}"
+        );
+    }
+
+    // a damaged note goes with the keys it is found by
+    drop(new);
+    damage(folder.path(), "Quagga-1");
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    new.agent_record_gone(&hurt.row, None).await.unwrap();
+    assert_eq!(new.agent_records_noted(a).await.unwrap(), [whole.clone()]);
+    assert_eq!(new.agent_record_writers(a).await.unwrap(), [whole.by]);
+    let of_notes = [
+        spaces::AGENT_NOTES,
+        spaces::AGENT_NOTES_NAMED,
+        spaces::AGENT_NOTES_GIVEN,
+    ];
+    assert_eq!(keys_in(&new, &of_notes).await, 3, "of the whole one");
+    assert!(files_with(folder.path(), b"uagga-1").is_empty());
+}
+
+/// In a store that lost facts nobody knows of, each read that finds none says so, and what is there is still read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_records_lost_stops() {
+    let folder = tempfile::tempdir().unwrap();
+    let (a, n, here) = (AGENTS[0], note(1, 1, 0), GraphScope::Local);
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    new.agent_record_note(a, &n).await.unwrap();
+    new.upsert_node(node("user/1", here, 1, 1, ""), 0, false)
+        .await
+        .unwrap();
+    drop(new);
+    super::super::lost::say(folder.path()).unwrap();
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    let mut said = BTreeSet::new();
+    let mut stops = |answer: Result<(), String>| {
+        let e = answer.expect_err("it stops");
+        assert!(e.contains("records lost"), "{e}");
+        said.insert(e);
+    };
+    macro_rules! stop {
+        ($($call:expr),* $(,)?) => {$(
+            stops($call.await.map(|_| ()).map_err(|e| e.to_string()));
+        )*};
+    }
+    let (row, either) = (RowId(id(9)), EdgeDirection::Both);
+    stop![
+        new.agent_record_noted(&row),
+        new.agent_record_versions(a, &n.name_key),
+        new.agent_records_noted(a),
+        new.agent_record_writers(a),
+        new.agent_records_to_grant(a, &n.by, &id(9), 9),
+        new.agent_record_view(a, &n.name_key),
+        new.agent_records_forgotten_beside(a),
+        new.agent_record_origin(a),
+        new.agent_record_feed(a),
+        new.agent_record_readers(),
+        new.get_node("user/2", here),
+        new.get_edges_for_node("user/1", here, either, None),
+        new.delete_node("user/2", here, true),
+    ];
+    assert_eq!(said.len(), 13, "each names itself: {said:?}");
+    assert_eq!(new.agent_record_noted(&n.row).await.unwrap(), Some(n));
+    assert!(new.get_node("user/1", here).await.unwrap().is_some());
+}
+
+/// Two writers at once: of two that expect one version one is refused, whoever is first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_two_writers_of_one_version_one_is_refused() {
+    let new = CegBackend::open_in_memory().await.unwrap();
+    let here = GraphScope::Local;
+    for version in 0..60 {
+        // each does its work on a thread of its own
+        let put = |us| new.upsert_node(node("user/1", here, 1, us, ""), version, false);
+        let (a, b, c, d) = tokio::join!(put(1), put(2), put(3), put(4));
+        let kept = [a, b, c, d].iter().filter(|one| one.is_ok()).count();
+        assert_eq!(kept, 1, "at version {version}");
+    }
+}
