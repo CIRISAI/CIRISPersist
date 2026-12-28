@@ -742,6 +742,134 @@ fn readers_do_not_keep_a_writer_out() {
     assert!(longest.len() == 8 && reads.load(Ordering::Relaxed) > 4);
 }
 
+/// What a change had to wait for: how long it took, and how often a reader came in from its beginning to its end.
+#[derive(Clone, Copy, Debug, Default)]
+struct Overtaken {
+    took: Duration,
+    reads: usize,
+}
+
+/// What a reader keeps the changes out of.
+#[derive(Clone, Copy, Debug)]
+enum Has {
+    /// The index: a long list.
+    Index,
+    /// The log, as a read in doubt has it: the use of the facts is counted.
+    Log,
+}
+
+/// Every kind of change while `readers` have the one or the other for some time each and come back at once.
+fn overtaken(has: Has, readers: usize) -> BTreeMap<Kind, Overtaken> {
+    const STEPS: usize = 80;
+    let s = open_watched(&Watched::new(&SimFiles::new())).unwrap();
+    let mut work = Work::new(9);
+    let quiet = &mut |_: &Truth, _: Doubt, _: Changes| {};
+    // so many that a list of them takes about a millisecond, in which a change alone would be long done
+    let text = statement(&[], &[], 0, 0, b"");
+    let many: Vec<Id> = (0..env("MANY", 8000)).map(|n| id(3 << 32 | n)).collect();
+    let puts: Vec<_> = many.iter().map(|i| Put { statement: *i, row: *i, first_held: 1, bytes: &text }).collect();
+    puts.chunks(500).for_each(|p| _ = s.put(p).unwrap());
+    for key in 0..200 {
+        s.change(&[Fact { space: 0, key: &[key], value: Some(&[key; 3000]) }]).unwrap();
+    }
+    let (begun, done) = (Instant::now(), AtomicBool::new(false));
+    let reads = AtomicUsize::new(0);
+    let mut worst = BTreeMap::<Kind, Overtaken>::new();
+    std::thread::scope(|scope| {
+        for _ in 0..readers {
+            scope.spawn(|| {
+                // they stop in the end, so that a writer that is kept out is told of
+                while !done.load(Ordering::Acquire) && begun.elapsed() < Duration::from_secs(8) {
+                    match has {
+                        Has::Index => assert!(s.feed(0, usize::MAX).unwrap().len() >= many.len()),
+                        Has::Log => assert!(s.usage_facts().unwrap().live > 0),
+                    }
+                    reads.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
+        for step in 0..STEPS {
+            let (t, before) = (Instant::now(), reads.load(Ordering::Relaxed));
+            work.step(&s, step, quiet).unwrap();
+            let w = worst.entry(kind(step)).or_default();
+            w.took = w.took.max(t.elapsed());
+            w.reads = w.reads.max(reads.load(Ordering::Relaxed) - before);
+        }
+        done.store(true, Ordering::Release);
+    });
+    worst
+}
+
+/// With std's `RwLock` alone one such reader is in again before a writer that waited has woken, hundreds of times
+/// for one put. The limit is in reads and not in time, so that it is the same on a slow system: each reader may
+/// have some for one change, since a change takes the locks more than once and does things in between. A tidying
+/// is of many segments here, and tells the index of the moves of each.
+#[test]
+fn a_reader_that_comes_back_at_once_waits_its_turn() {
+    let mut too_many = vec![];
+    for has in [Has::Index, Has::Log] {
+        for readers in [1, 3] {
+            println!("{readers} readers that have the {has:?}:");
+            for (kind, o) in overtaken(has, readers) {
+                println!("    {kind:?}: the longest {:?}, the most reads meanwhile {}", o.took, o.reads);
+                if o.reads > readers * if kind == Kind::Tidy { 600 } else { 40 } {
+                    too_many.push((has, readers, kind, o.reads));
+                }
+            }
+        }
+    }
+    assert!(too_many.is_empty(), "readers go first again and again: {too_many:?}");
+}
+
+/// The log's own two locks: one reader of a long statement, or of a long piece, that comes back at once, while other
+/// rows are erased and other pieces removed. How often it was in before a change was through.
+#[test]
+#[ignore = "needs a change in src/log/: its locks are std's `RwLock` alone"]
+fn a_reader_of_bytes_that_comes_back_at_once_waits_its_turn() {
+    let mut too_many = vec![];
+    for piece in [false, true] {
+        let mut settings = settings();
+        settings.log.statements = 8 << 20;
+        let s = open_with(&Watched::new(&SimFiles::new()), settings).unwrap();
+        let mut rng = Rng(3);
+        let (long, short) = (statement(&[], &[], 0, 0, &text(&mut rng, 2 << 20)), statement(&[], &[], 0, 0, b"short"));
+        s.put(&[Put { statement: id(1), row: id(1), first_held: 1, bytes: &long }]).unwrap();
+        s.put_piece(&id(1), long.len() as u64, &mut &long[..]).unwrap();
+        for n in 100..140 {
+            s.put(&[Put { statement: id(n), row: id(n), first_held: 1, bytes: &short }]).unwrap();
+            s.put_piece(&id(n), 5, &mut &b"short"[..]).unwrap();
+        }
+        let (begun, done, reads) = (Instant::now(), AtomicBool::new(false), AtomicUsize::new(0));
+        let mut worst = Overtaken::default();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Acquire) && begun.elapsed() < Duration::from_secs(8) {
+                    match piece {
+                        true => assert_eq!(s.read_piece(&id(1), 0, usize::MAX).unwrap().unwrap().len(), long.len()),
+                        false => assert!(matches!(s.statement(&id(1)).unwrap().unwrap().text, Text::Whole(_))),
+                    }
+                    reads.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+            for n in 100..140 {
+                let (t, before) = (Instant::now(), reads.load(Ordering::Relaxed));
+                match piece {
+                    true => assert!(s.remove_piece(&id(n)).unwrap()),
+                    false => assert_eq!(s.erase(&id(n)).unwrap(), 1),
+                }
+                worst.took = worst.took.max(t.elapsed());
+                worst.reads = worst.reads.max(reads.load(Ordering::Relaxed) - before);
+            }
+            done.store(true, Ordering::Release);
+        });
+        println!("{}: {worst:?}", if piece { "a piece removed" } else { "a row erased" });
+        if worst.reads > 40 {
+            too_many.push(worst);
+        }
+    }
+    assert!(too_many.is_empty(), "readers go first again and again: {too_many:?}");
+}
+
 /// Two tidy, two change and two read, all at once and as fast as they can.
 #[test]
 fn everything_at_once() {
