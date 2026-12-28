@@ -2057,7 +2057,10 @@ they might be the Kernel's, only one is:
 
 ### Step 2: 1,069 of 1,095, and nothing left that step 2 can reach with these tests (2026-12-28, 23:00 UTC)
 
-**`ceg-store/step2` has part S's 76eb4fbb** (merged at 3c444261). **By S's run 1,069 of the 1,095 tests
+**`ceg-store/step2` has part S's 76eb4fbb** (merged at 3c444261) **and its e34a822c** (merged at
+08360190: a second whole run at 214dde61 with the last commits of "keys and fold", "blobs" and "erase",
+the same 1,069 and the same 26 by name; it builds with the feature and without it; S runs the whole
+suite without the feature now, to show that today's build is unharmed). **By S's run 1,069 of the 1,095 tests
 that take an address pass on the new store, every test that takes none passes (3,098 ran, without
 `key_walk_needed`), and no test stops at a missing function any more.** Nothing in `src/ask` changes
 with it. The 26 others, each by name in `STEP2.md`:
@@ -2108,10 +2111,16 @@ unoptimised, in memory: listing 5,000 routes takes 62 ms where SQLite takes 11 m
 Merged from part D (a6149c77, 771d0849) and checked by the lead on Linux: **363 tests passed, 0
 failed, 20 ignored**; the library with `mistakes` 26 passed; the planted mistakes found; clippy in four
 feature sets; the macOS target; fmt; docs. **Box 6: 945,496 bytes, 103,080 left.**
-- `readers_do_not_keep_a_writer_out` failed once on Windows with 0 rounds of reads. The likely reading:
-  the writer was done before the readers' threads got going (its longest tidying took 94.8 ms in that
-  run and 737.9 ms in the run with 616 rounds). The test now starts the changes when each reader has
-  finished a round and asserts times only.
+- `readers_do_not_keep_a_writer_out` failed on Windows in 2 of the last 5 runs (78c16078 and 5b612680),
+  each time with 0 rounds of reads. **Two readings, neither proved.** (a) The writer was done before the
+  readers' threads got going (part D: its longest tidying took 94.7 ms in both red runs and 0.74 to 1.6
+  s in the green ones). (b) On Windows a writer that comes straight back keeps the readers out (the fork
+  session: the longest changes alone add up to more than 115 ms, a round of reads takes about 15 ms, and
+  none of four readers finished one; all four would have had to start more than 100 ms late, twice). The
+  test now starts the changes when each reader has finished a round and asserts times only, so it no
+  longer shows (b). **The new test below is the one that decides, in the fork's run of c1e4f9e5.** If (b)
+  holds, a burst of writes on Windows stops every read for as long as it lasts, which SQLite with its
+  write-ahead log does not do; then part D says what handing over to waiting readers costs.
 - New, `a_writer_that_never_stops_does_not_keep_readers_out`: one writer without a pause, four readers;
   in one second about 4,000 changes and 50,000 to 74,000 reads for each reader. It fails when readers
   really are kept out; it stays green with the standard library's lock in place of our gate, and its
@@ -2125,6 +2134,19 @@ feature sets; the macOS target; fmt; docs. **Box 6: 945,496 bytes, 103,080 left.
   facts were lost. Taking it back belongs to the decision about "this is repaired", which is not made.
 - The tool `ceg-store check` ends with 0 for a store that is sound today and has said that facts were
   lost; the warning stands in its text. Decided by the lead.
+
+**Part E, not merged yet** (82d0d116 on 5b612680; its next commit takes c1e4f9e5): no fault found in the
+store; 362 passed there. New: a cut after every operation of an open that finds facts lost, 89 hurts,
+13,302 cuts, none silent; with the telling taken out of the open it fails. Its list of 43 breakages is
+a file now (`tests/proof_breakages.py`). The limit that stays for "gone without a word": damaged last
+commits of the last segment that the index has not seen. The full proof run starts on c1e4f9e5's code
+when its short rounds are through.
+
+**The fork, 5b612680:** the Intel Mac green (354 passed); Windows 350 passed and 1 failed, the test
+above. The unit tests with the mistakes, a new step: 26 of 26 on the Mac, 23 of 23 on Windows (three are
+for Unix only). `tests/log_folder.rs` passes in a real folder on both: a log begun anew leaves nothing of
+the old one, and with a removed file still open elsewhere the open named the right files without a
+record and did not say "not known".
 
 **The fork, 731774b2:** green on Windows (337 passed) and on the Intel Mac (340 passed; the planted
 mistakes 13 of 13; clippy clean). The arm64 Mac got no runner again; its last result is f127b14d. On the
