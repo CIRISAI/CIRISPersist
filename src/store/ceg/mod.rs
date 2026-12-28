@@ -147,7 +147,7 @@ impl CegBackend {
         crate::host::rt::dispatch_blocking(move || {
             work(&open.store).map_err(|failed| match failed {
                 Failed::Store(e) => said(function, &e),
-                Failed::Own(e) => e,
+                Failed::Own(e) => *e,
             })
         })
         .await
@@ -194,9 +194,10 @@ backend_errors!(
 backend_errors!(crate::audit::Error);
 
 /// How a piece of work on the store failed: the store did, or the function has something of its own to say.
+/// Boxed, because the function's own errors are large and a `Result` of them is passed about at every `?`.
 pub(crate) enum Failed<E> {
     Store(ceg_store::Error),
-    Own(E),
+    Own(Box<E>),
 }
 
 impl<E> From<ceg_store::Error> for Failed<E> {
@@ -207,7 +208,7 @@ impl<E> From<ceg_store::Error> for Failed<E> {
 
 impl<E: BackendError> From<E> for Failed<E> {
     fn from(e: E) -> Self {
-        Self::Own(e)
+        Self::Own(Box::new(e))
     }
 }
 

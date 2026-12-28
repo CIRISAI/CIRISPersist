@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """The count: which functions of the CEG backend the tests reach, and which tests pass on it.
 
-    count.py <notes> <nextest log on SQLite> <nextest log on the CEG store>     # the tables, in Markdown
-    count.py ... --tests DIR    # beside them, in DIR: the names of the tests of each kind, one file each
+    count.py NOTES SQLITE_LOG MIRROR_LOG SHELL_LOG              # the tables, in Markdown
+    count.py NOTES SQLITE_LOG MIRROR_LOG SHELL_LOG --tests DIR  # and in DIR the names of the tests of each kind
 
-The notes are the file that CIRIS_CEG_NOT_YET named. The logs are of
-`cargo nextest run --no-fail-fast --status-level all`. STEP2.md has the commands.
+NOTES is the file that CIRIS_CEG_NOT_YET named in the run on the mirror (`shell.py mirror`), where a test goes its whole
+way. The logs are of `cargo nextest run --no-fail-fast --status-level all`: on SQLite, on the mirror, and on the backend as
+it is. STEP2.md has the commands.
 """
 import collections
 import re
@@ -43,46 +44,61 @@ def read_notes(path: str) -> dict[str, list[str]]:
 
 def main() -> int:
     args = [a for a in sys.argv[1:] if a != "--tests"]
-    notes, before, after = read_notes(args[0]), read_log(args[1]), read_log(args[2])
-    group, traits = {}, collections.defaultdict(set)
+    notes, sqlite, mirror, shell = read_notes(args[0]), read_log(args[1]), read_log(args[2]), read_log(args[3])
+    group, traits, size = {}, collections.defaultdict(set), collections.Counter()
     listing = subprocess.run([sys.executable, str(HERE / "shell.py"), "list"], capture_output=True, text=True, check=True)
     for line in listing.stdout.split("\n"):
         if line:
             trait, function, g = line.split(" ")
+            size[g] += function not in group
             group.setdefault(function, g)
             traits[function].add(trait)
-    both = {t for t in after if before.get(t) == "PASS" and after[t] != "SKIP"}
-    opened = {t for t in both if OPENED in notes.get(t, [])}
-    asked = {t: [f for f in fs if f != OPENED] for t, fs in notes.items() if t in both}
-    asked = {t: fs for t, fs in asked.items() if fs}
-    passed = {t for t in both if after[t] == "PASS"}
+    where = lambda f: group.get(f, "asked by the engine only")
+    good = {t for t, end in sqlite.items() if end == "PASS"}
+    ran = good & {t for t, end in mirror.items() if end != "SKIP"}
+    opened = {t for t in ran if OPENED in notes.get(t, [])}
+    through = {t for t in opened if mirror[t] == "PASS"}
+    needs = {t: {f for f in notes[t] if f != OPENED} for t in opened}
     kinds = {
-        "take an address and pass on the shell": opened & passed,
-        "take an address and do not pass yet": opened - passed,
-        "never open a store by an SQLite address": both - opened,
-        "never open one by address, and fail now": both - opened - passed,
-        "passed on SQLite and were not run on the CEG store": {t for t in before if before[t] == "PASS"} - set(after),
-        "do not pass on SQLite here": {t for t in before if before[t] not in ("PASS", "SKIP")},
+        "take an address": opened,
+        "take an address and pass on the mirror": through,
+        "take an address and fail on the mirror": opened - through,
+        "take an address and pass on the backend as it is": {t for t in opened if shell.get(t) == "PASS"},
+        "take an address and were not run on the backend as it is": {t for t in opened if t not in shell},
+        "take no address": ran - opened,
+        "take no address and fail on the mirror": {t for t in ran - opened if mirror[t] != "PASS"},
+        "pass on SQLite and were not run on the mirror": good - ran,
+        "do not pass on SQLite here": {t for t, end in sqlite.items() if end not in ("PASS", "SKIP")},
     }
     print("| tests that | |\n|---|---|")
     for name, tests in kinds.items():
         print(f"| {name} | {len(tests)} |")
+
     reach, first = collections.Counter(), collections.Counter()
-    for fs in asked.values():
-        reach.update(set(fs))
-        first[fs[0]] += 1
-    where = lambda f: group.get(f, "asked by the engine only")
-    print("\n| group | functions in it | reached | tests that reach it | tests that stop at it first |\n|---|---|---|---|---|")
-    for g in sorted(set(group.values()) | {where(f) for f in reach}):
+    for t, fs in needs.items():
+        reach.update(fs)
+        first.update([next(f for f in notes[t] if f != OPENED)] if fs else [])
+    print("\n| group | functions in it | reached | tests that reach it |\n|---|---|---|---|")
+    order = [g for g in ("rows", "fold", "keys", "erase", "blobs", "rest", "audit") if size[g]]
+    for g in [*order, *sorted({where(f) for f in reach} - set(order))]:
         mine = {f for f in reach if where(f) == g}
-        touch = sum(1 for fs in asked.values() if mine & set(fs))
-        stop = sum(n for f, n in first.items() if f in mine)
-        print(f"| {g} | {sum(1 for x in group.values() if x == g)} | {len(mine)} | {touch} | {stop} |")
-    print("\n| function | group | trait | first | reached by |\n|---|---|---|---|---|")
-    for f in sorted(reach, key=lambda f: (-first[f], -reach[f], f)):
-        print(f"| `{f}` | {where(f)} | {', '.join(sorted(traits[f])) or 'none'} | {first[f]} | {reach[f]} |")
+        print(f"| {g} | {size[g] or '-'} | {len(mine)} | {sum(1 for fs in needs.values() if mine & fs)} |")
+
+    print("\n| when these groups are written | tests that have all they reach |\n|---|---|")
+    for n in range(len(order) + 1):
+        have = set(order[:n])
+        # what only the engine asks is in the files of rest, blobs and audit: it comes last here
+        enough = sum(1 for t in through if all(where(f) in have or (n == len(order)) for f in needs[t]))
+        print(f"| {' + '.join(order[:n]) or 'none'} | {enough} |")
+    print("\n| when all groups are written but this one | tests that have all they reach |\n|---|---|")
+    for g in order:
+        print(f"| {g} | {sum(1 for t in through if all(where(f) != g for f in needs[t]))} |")
+
+    print("\n| function | group | trait | reached by | first for |\n|---|---|---|---|---|")
+    for f in sorted(reach, key=lambda f: (-reach[f], f)):
+        print(f"| `{f}` | {where(f)} | {', '.join(sorted(traits[f])) or 'none'} | {reach[f]} | {first[f] or ''} |")
     if "--tests" in sys.argv:
-        out = Path(args[3])
+        out = Path(args[4])
         out.mkdir(parents=True, exist_ok=True)
         for name, tests in kinds.items():
             (out / f"{re.sub(r'[^a-z]+', '-', name.lower())}.txt").write_text("".join(t + "\n" for t in sorted(tests)))

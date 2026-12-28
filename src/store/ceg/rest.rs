@@ -562,6 +562,7 @@ impl CegBackend {
 
     // OutboundQueue
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn enqueue_outbound(
         &self,
         sender_key_id: &str,

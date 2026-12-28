@@ -299,6 +299,8 @@ def write_stubs(missing: list[Function]) -> None:
             if f.trait != trait:
                 text += f"    // {f.trait}\n\n"
                 trait = f.trait
+            if len(f.params) > 6:
+                text += "    #[allow(clippy::too_many_arguments)]\n"
             text += "".join(f"    {a}\n" for a in f.attrs) + f"    {f.head(f.inherent, 'pub(crate) ')} {{\n"
             text += f'        not_yet("{f.name}")\n    }}\n\n'
         file.write_text(text.rstrip("\n") + "\n}\n")
