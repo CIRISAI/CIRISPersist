@@ -2,11 +2,14 @@
 use ceg_store::sim::Rng;
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::{
-    ask::rows::{decode_statement, load_row, Loaded},
+    ask::{
+        admit::voice_reading,
+        rows::{decode_statement, load_row, Loaded},
+    },
     federation::{
         edition2::{
             door::AdmittedRow,
-            emit::{draft_from_envelope, draft_row, key_record_draft},
+            emit::{draft_row, key_record_draft},
             names::RowId,
             produce::{composite_public_key, signer_identity},
             store::put_row_sqlite,
@@ -17,7 +20,7 @@ use ciris_persist::{
     store::{sqlite::SqliteBackend, Backend},
     Engine,
 };
-use ciris_verify_core::{cde::Value, edition2::row_ref};
+use ciris_verify_core::{cde::Value, edition2::row_ref, namespace_match::family_id};
 use ed25519_dalek::SigningKey;
 use measure_today::*;
 use std::{
@@ -32,6 +35,31 @@ use tokio::runtime::Runtime;
 const SIGNERS: u64 = 300;
 /// 2026-01-01, in milliseconds.
 const BEGUN: u64 = 1_767_225_600_000;
+
+/// The families of the rows: registered, and open to any key. A row of another family is kept and read as unproven.
+#[rustfmt::skip]
+const FAMILIES: [&str; 60] = [
+    "chat:*", "blog:*", "news:*",
+    "encyclopedia:*", "image:*", "audio:*",
+    "video:*", "film:*", "model_3d:*",
+    "activity_tier:{period}", "approach:{goal_id}", "autonomy:{aspect}",
+    "benchmark:he300:{category}:{version}", "beneficence:{aspect}", "coherence_standing:{cohort}",
+    "collection:{kind}", "conscience:coherence", "conscience:entropy",
+    "conscience:epistemic_humility", "conscience:optimization_veto", "content_class:{class}",
+    "content_rating:{scheme}:{rating}", "contribution:{subject_kind}", "credits:{domain}:{language}:{subject}",
+    "cw_class:{class}", "detection:correlated_action:{axis}", "detection:distributive:access:{resource_type}",
+    "detection:hash_chain_integrity", "detection:intra_agent_consistency", "detection:{detector}",
+    "dma:csdma:*", "dma:dsdma:{domain}:*", "dma:idma:*",
+    "dma:pdma:*", "event:attendance", "event:lifecycle:{state}",
+    "event:rsvp_count", "evidence:{suite}:{kind}:{cell}:{prefix}", "expertise:{domain}:{language}",
+    "fidelity:explainability_sla:{tier}", "fidelity:{aspect}", "goal:{scale}",
+    "health:liveness:{version}", "holon:claim", "holon:stake",
+    "integrity:{aspect}", "judge_model:verdict:{model_id}", "justice:{aspect}",
+    "locality:decision:{scale}", "manifold_conformity:{cohort}", "method:{approach_id}:{substrate_rung}",
+    "need:{domain}:{kind}", "non_maleficence:{aspect}", "peer_reachability:{network}",
+    "progress_measure:{method_id}", "regard:{subject_kind}", "study:comparison",
+    "study:link", "study:statement", "study:use",
+];
 
 struct Signer {
     signer: Arc<LocalSigner>,
@@ -77,7 +105,7 @@ struct Row {
 /// `name` gives the id of an earlier row. The statement is `size` bytes long when it is signed.
 fn row(n: u64, shape: &Shape, signers: &[Signer], size: usize, name: impl Fn(u64) -> [u8; 32]) -> Row {
     let s = &signers[shape.signer as usize];
-    let family = format!("measure:family-{}", shape.family);
+    let family = family_id(FAMILIES[shape.family as usize]);
     let sub = format!("measure-subject-{}", shape.subject);
     let mut names: Vec<[u8; 32]> = shape.names.iter().map(|n| name(*n)).collect();
     names.sort_unstable();
@@ -305,13 +333,16 @@ fn speed(folder: &Path) {
             });
         }
         let dir = e.federation_directory();
-        for (what, from) in [("for the first time", 0), ("again", 0)] {
+        let loads = env("LOADS", 4000);
+        for what in ["for the first time", "again"] {
             for many in [1, 4] {
-                threads(&format!("load_row (proven and presented), {what}"), many, 4000 / many, |t, n| {
-                    let id = RowId(ids.get((from + many * 1_000 + t * 4000 / many + n) * 97 % rows));
+                threads(&format!("load_row (proven and presented), {what}"), many, loads / many, |t, n| {
+                    let id = RowId(ids.get((many * loads + t * loads / many + n) * 97 % rows));
                     let l = run.block_on(load_row(dir.as_ref(), &id)).unwrap();
                     if n == 0 && t == 0 {
-                        println!("a row is {}", loaded(&l));
+                        let held = run.block_on(b.edition2_voices(&id)).unwrap();
+                        let read = run.block_on(voice_reading(dir.as_ref(), &held[0])).unwrap();
+                        println!("a row is {}, its voice is {read:?}", loaded(&l));
                     }
                 });
             }
@@ -347,7 +378,8 @@ fn speed(folder: &Path) {
             threads("puts through the engine's door, which verifies", many, each, |t, n| {
                 let out = run.block_on(e.put_edition2_statement(&all[(t * each + n) as usize], None)).unwrap();
                 if t == 0 && n == 0 {
-                    println!("the door says {}", format!("{out:?}").split_whitespace().next().unwrap());
+                    let read = run.block_on(voice_reading(e.federation_directory().as_ref(), &all[0])).unwrap();
+                    println!("the door says {}, its voice is {read:?}", format!("{out:?}").replace('\n', " "));
                 }
             });
         }
@@ -365,18 +397,20 @@ fn loaded(l: &Loaded) -> &'static str {
     }
 }
 
-/// A score of a subject by one of the keys, as the door takes it.
+/// A public message by one of the keys, as the door takes it, 4,500 bytes long.
 fn door_row(run: &Runtime, signers: &[Signer], n: u64) -> Vec<u8> {
     let s = &signers[(n % 100) as usize];
-    let env = [
-        ("dimension", serde_json::json!("measure:quality:v1")),
-        ("score", serde_json::json!(1)),
-        ("cohort_scope", serde_json::json!("federation")),
-        ("note", serde_json::json!(hex(600, &mut Rng(n)))),
-    ];
-    let env = serde_json::Value::Object(env.map(|(k, v)| (k.to_owned(), v)).into_iter().collect());
-    let d = draft_from_envelope(&s.kid, &s.iss, &signers[1].iss, "scores", &env, BEGUN + n % 10_000_000_000, None)
-        .unwrap();
+    let make = |pad: usize| {
+        let payload = Value::Map(vec![
+            (text("asserted_at"), Value::Uint(BEGUN + n % 10_000_000_000)),
+            (text("author"), text(&s.iss)),
+            (text("cohort_scope"), text("federation")),
+            (text("text"), text(hex(pad, &mut Rng(n)))),
+        ]);
+        draft_row(&s.kid, &s.iss, &s.iss, "scores", &family_id("chat:*"), &payload).unwrap()
+    };
+    let bare = make(300).assemble(vec![0; 3373]).len() - 300;
+    let d = make(4500 - bare);
     d.assemble(run.block_on(s.signer.sign_composite(&d.sig_structure)).unwrap())
 }
 

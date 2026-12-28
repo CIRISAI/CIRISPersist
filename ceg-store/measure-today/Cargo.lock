@@ -2247,7 +2247,6 @@ dependencies = [
  "ciris-persist",
  "ciris-verify-core",
  "ed25519-dalek",
- "serde_json",
  "tokio",
 ]
 
