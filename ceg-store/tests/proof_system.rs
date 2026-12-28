@@ -81,7 +81,7 @@ fn the_workload_in_a_folder_of_the_system() {
         drop(run);
         // and an index made again from these files
         fs::remove_file(folder.0.join("index")).unwrap();
-        let (s, opening) = Store::open_folder(&folder.0, ByBytes(1), settings()).unwrap();
+        let (s, opening) = open_folder_soon(&folder.0, 1, settings()).unwrap();
         assert!(opening.index_made_again);
         assert_eq!(lists(&s).unwrap(), said);
     }
@@ -145,7 +145,7 @@ fn a_process_that_is_killed() {
 
         let files = copy(&dir.0);
         in_the_middle += usize::from(open(&files).unwrap().1.cut > 0);
-        let (s, _) = Store::open_folder(&dir.0, ByBytes(1), settings()).unwrap();
+        let (s, _) = open_folder_soon(&dir.0, 1, settings()).unwrap();
         let found = content(&s).unwrap();
         let at = (confirmed..=confirmed + 1).find(|c| after[*c] == found);
         let at = at.unwrap_or_else(|| panic!("kill {n}, seed {seed}: not as after commit {confirmed} or the next"));
@@ -156,7 +156,7 @@ fn a_process_that_is_killed() {
         let new = Put { statement: id(u64::MAX), row: id(1), first_held: 1, bytes: b"\0\0\0\0new" };
         s.put(&[new]).unwrap();
         s.close().unwrap();
-        let (s, _) = Store::open_folder(&dir.0, ByBytes(1), settings()).unwrap();
+        let (s, _) = open_folder_soon(&dir.0, 1, settings()).unwrap();
         assert_eq!(s.statement(&new.statement).unwrap().unwrap().text, Text::Whole(new.bytes.into()));
     }
     println!(
@@ -224,7 +224,7 @@ fn a_process_that_is_killed_in_a_large_commit() {
         child.wait().unwrap();
         confirmed += said.filter(|l| l == "confirmed").count() as u64;
 
-        let (s, opening) = Store::open_folder(&dir.0, ByBytes(1), Settings::default()).unwrap();
+        let (s, opening) = open_folder_soon(&dir.0, 1, Settings::default()).unwrap();
         cut_off += usize::from(opening.cut > 0);
         assert!(opening.damage.is_empty(), "kill {kills}: {opening:?}");
         let held = s.feed(0, usize::MAX).unwrap();
@@ -258,7 +258,7 @@ fn a_volume_that_is_really_full() {
         fs::write(&ballast, vec![1; 2 << 20]).unwrap();
         let settings = Settings { flush_every: 5, ..Settings::default() };
         let bytes = |n: u64| statement(&[1], &[2], 1, 1, &text(&mut Rng(n), size as u64));
-        let (s, _) = Store::open_folder(&folder, ByBytes(1), settings).unwrap();
+        let (s, _) = open_folder_soon(folder.as_ref(), 1, settings).unwrap();
         let base = 1 << 32 | (round as u64) << 20;
         let mut n = 0;
         let error = loop {
@@ -288,7 +288,7 @@ fn a_volume_that_is_really_full() {
             Err(e) => panic!("{e}"),
         };
         fs::remove_file(&ballast).unwrap();
-        let (s, _) = Store::open_folder(&folder, ByBytes(1), settings).unwrap();
+        let (s, _) = open_folder_soon(folder.as_ref(), 1, settings).unwrap();
         all_there(&s);
         println!("rows of {size} bytes: {n} were kept, then Error::Full; opened on the full disk: {still}");
         let b = bytes(n);

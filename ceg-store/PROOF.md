@@ -208,7 +208,11 @@ and without it.
 | one wrong bit, one wrong sector, both copies of the only header of a log | opens, and every call works |
 | the only file of a log gone, or all zeros | refuses; with `begin_lost_anew` it opens, tells what is lost, and every call works |
 
-After every row was erased nothing of a text was in a file with the index kept, wherever the erasure worked. **With the
+After every row was erased nothing of a text was in **any** file of the store, that of the index among them, with the index
+kept (`proof_hurt`; `a_text_in_the_index_would_be_found` shows that the search looks there), and the harness asks the same
+of every disk after a cut. The index never has a text, nor a part of one, by its design: so an erasure leaves nothing but
+hashes, keys and numbers in pages that redb has freed. That those stay is read, not tested.
+**With the
 index gone something stayed** after a wrong bit for 9 of 110 places and after a wrong sector for 29 of 65: a record whose
 head is damaged is nobody's when no index knows it. The open tells of the damage; no erasure reaches it.
 And no tidying removes it: `Store::tidy` leaves a segment with damage as it is (`Error::Damaged`), and the last segment,
@@ -252,6 +256,10 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
   On the Intel Mac a put waited 0.43 to 0.71 s and a tidying 1.8 s beside four readers. To be repaired (D3).
 - **Half of the index's file is free pages** (573 of 1,142 MB in use at 1,000,000 entries, from part C). redb's
   `compact()` was not tried.
+
+- **A store may be `Locked` for a moment after it was closed**, if the same process starts a child just then: the child has a
+  copy of the lock until it runs its own program. Seen in 2 of 40 runs of `proof_system`, for 9 and 13 ms. The tests try
+  again for up to 2 s and print it, until the lock itself sees to it (part A).
 
 ### Of the store's own list
 

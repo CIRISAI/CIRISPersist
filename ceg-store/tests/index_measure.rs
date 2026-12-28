@@ -4,7 +4,7 @@
 //! cargo test --release --test index_measure -- --ignored --nocapture
 //! ```
 //!
-//! ENTRIES (1,000,000 by default) and DIR (a folder on the disk to measure) can be given.
+//! BY_ROW (2 by default: keys in order of row id), ENTRIES (1,000,000 by default) and DIR (a folder on the disk to measure) can be given.
 #![cfg(all(feature = "redb", target_os = "linux"))]
 mod index_common;
 use ceg_store::{
@@ -13,6 +13,11 @@ use ceg_store::{
 };
 use index_common::*;
 use std::time::Instant;
+
+thread_local! {
+    /// How many keys of each row are in order of row id: 2 for a usual message (`design/ceg-store/step2/ROWS.md`).
+    static BY_ROW: u64 = env("BY_ROW", 2);
+}
 
 /// The rows of the design's measurements (`design/ceg-store/bench/src/rows.rs`): 1 to 3 names, most of them
 /// recent; four keys and a room, a few of which make most of the rows.
@@ -48,6 +53,7 @@ fn entry(n: u64) -> Entry {
             names,
             keys: vec![key(1, family), key(2, signer), key(3, subject), key(4, room << 8 | family)],
             room: Some((key(5, room), family as u16)),
+            by_row: BY_ROW.with(|n| (0..*n).map(|kind| key(6 + kind as u8, signer)).collect()),
         },
     }
 }
@@ -113,6 +119,35 @@ fn open_in_a_process_of_its_own() {
         .unwrap();
     }
     println!("    a room in 3 families, 20 times ({n} rows): {:.1?} for 1,000 rows", t.elapsed() * 1000 / n.max(1));
+    // a person's rows, all of them in pages of 256, for the signer who has the most of the first ones
+    let mut most = std::collections::BTreeMap::new();
+    (0..1000).for_each(|n| *most.entry(entry(n).reading.by_row).or_insert(0) += 1);
+    let keys = most.iter().max_by_key(|(_, n)| **n).unwrap().0;
+    let (mut n, mut pages, mut after, t) = (0, 0, None, Instant::now());
+    loop {
+        let (mut left, from) = (256, after);
+        i.rows_under(keys, from.as_ref(), &mut |row| {
+            (n, left, after) = (n + 1, left - 1, Some(*row));
+            [Walk::Stop, Walk::On][usize::from(left > 0)]
+        })
+        .unwrap();
+        pages += 1;
+        if left > 0 || pages == 400 {
+            break;
+        }
+    }
+    println!(
+        "    rows under {} keys in order of id: {pages} pages, {n} rows, {:.1?} a page",
+        keys.len(),
+        t.elapsed() / pages
+    );
+    let (mut n, t) = (0, Instant::now());
+    i.statements_from(&[0x55; 32], &mut |_| {
+        n += 1;
+        [Walk::Stop, Walk::On][usize::from(n < 1000)]
+    })
+    .unwrap();
+    println!("    {n} statement ids in order: {:.1?}", t.elapsed());
     println!("    memory at most {} KB", memory().1);
     if std::env::var("DIE").is_ok() {
         // as after a power cut: not closed

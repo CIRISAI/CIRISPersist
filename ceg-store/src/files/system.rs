@@ -385,44 +385,68 @@ impl File for SystemFile {
 mod tests {
     use super::*;
 
-    /// Every folder and file that was made or deleted is followed by a sync of the folder that lists it,
-    /// before the call returns.
-    fn all_safe() -> Vec<(&'static str, PathBuf)> {
+    /// The steps since the last call. Whatever was made or deleted is followed by a sync of the folder that lists
+    /// it before the call returns; with `by_file` a file that was made is followed by its own, and no more is owed.
+    fn all_safe(by_file: bool) -> Vec<(&'static str, PathBuf)> {
         let steps = STEPS.with(|s| s.take());
         for (i, (what, path)) in steps.iter().enumerate().filter(|(_, s)| s.0 != "sync") {
-            let above = path.parent().unwrap();
-            assert!(steps[i..].contains(&("sync", above.to_owned())), "{what} {path:?} is not safe: {steps:?}");
+            let owed = match (by_file, *what) {
+                (false, _) => path.parent().unwrap(),
+                (true, "file") => path,
+                (true, _) => continue,
+            };
+            assert!(steps[i..].contains(&("sync", owed.to_owned())), "{what} {path:?} is not safe: {steps:?}");
         }
         steps
     }
 
+    /// Both kinds of host, on every system: the steps are the same everywhere, whatever a sync does there.
     #[test]
     fn no_entry_is_left_unsafe() {
-        let dir = std::env::temp_dir().join(format!("ceg-entries-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let root = dir.join("a/b");
-        let files = SystemFiles::new(&root).unwrap();
-        assert_eq!(all_safe().iter().filter(|s| s.0 == "folder").count(), 3);
-        SystemFiles::new(&root).unwrap();
-        assert_eq!(all_safe(), [("sync", dir.join("a"))]);
-        files.open("bytes/ab/cd", true).unwrap().unwrap();
-        let steps = all_safe();
-        assert_eq!(steps.iter().filter(|s| s.0 == "folder").count(), 2);
-        assert_eq!(steps.iter().filter(|s| s.0 == "file").count(), 1);
-        // nothing new, nothing to do
-        files.open("bytes/ab/cd", true).unwrap().unwrap();
-        assert!(all_safe().is_empty());
-        files.delete("bytes/ab/cd").unwrap();
-        assert_eq!(all_safe().len(), 2);
-        // another process finds the file and cannot know whether its entry is safe
-        files.open("bytes/ab/cd", true).unwrap().unwrap();
-        STEPS.with(|s| s.take());
-        let again = SystemFiles::new(&root).unwrap();
-        STEPS.with(|s| s.take());
-        again.open("bytes/ab/cd", false).unwrap().unwrap();
-        let synced: Vec<_> = all_safe().into_iter().map(|s| s.1).collect();
-        assert_eq!(synced, [root.join("bytes/ab"), root.join("bytes"), root]);
-        fs::remove_dir_all(&dir).unwrap();
+        for by_file in [false, true] {
+            let dir = std::env::temp_dir().join(format!("ceg-entries-{by_file}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            let root = dir.join("a/b");
+            let count = |steps: &[(&str, PathBuf)], what| steps.iter().filter(|s| s.0 == what).count();
+            let synced = |f: &SystemFiles, create| {
+                f.open("bytes/ab/cd", create).unwrap().unwrap();
+                let steps = all_safe(by_file);
+                assert_eq!(count(&steps, "sync"), steps.len(), "something was made: {steps:?}");
+                steps.into_iter().map(|s| s.1).collect::<Vec<_>>()
+            };
+            let new = || SystemFiles { by_file, ..SystemFiles::new(&root).unwrap() };
+            let (none, file): ([PathBuf; 0], _) = ([], root.join("bytes/ab/cd"));
+            let files = new();
+            assert_eq!(count(&all_safe(by_file), "folder"), 3);
+            new();
+            assert_eq!(all_safe(by_file), [("sync", dir.join("a"))]);
+            files.open("bytes/ab/cd", true).unwrap().unwrap();
+            let steps = all_safe(by_file);
+            assert_eq!((count(&steps, "folder"), count(&steps, "file")), (2, 1));
+            assert_eq!(steps.last().unwrap().1 == file, by_file, "{steps:?}");
+            // Known. By file: what this process made is not remembered, for that would grow with the pieces. So the
+            // first time that it is opened with `create` once more costs one sync, and no later one does.
+            assert_eq!(synced(&files, false), none);
+            assert_eq!(synced(&files, true), if by_file { vec![file.clone()] } else { vec![] });
+            assert_eq!(synced(&files, true), none);
+            files.delete("bytes/ab/cd").unwrap();
+            assert_eq!(count(&all_safe(by_file), "delete"), 1);
+            // another process finds the file and cannot know whether its entry is safe
+            files.open("bytes/ab/cd", true).unwrap().unwrap();
+            for create in [false, true] {
+                let again = new();
+                all_safe(by_file);
+                let owed = match (by_file, create) {
+                    (false, _) => vec![root.join("bytes/ab"), root.join("bytes"), root.clone()],
+                    (true, true) => vec![file.clone()],
+                    // only read: it costs nothing
+                    (true, false) => vec![],
+                };
+                assert_eq!(synced(&again, create), owed, "by file {by_file}, create {create}");
+                assert_eq!(synced(&again, create), none);
+            }
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     thread_local!(static FAILS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });

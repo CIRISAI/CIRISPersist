@@ -314,6 +314,7 @@ impl Rule for TestRule {
             names: (0..h[0]).map(|_| r.id()).collect(),
             keys: (0..h[1]).map(|_| key(&mut r)).collect(),
             room: (h[2] > 0).then(|| (key(&mut r), u16::from(h[2]))),
+            ..Reading::default()
         }
     }
 }
