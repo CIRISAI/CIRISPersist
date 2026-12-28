@@ -52,11 +52,8 @@ fn cut(part: &str, disks: u64, each: u64) -> Report {
         seed += 1;
         assert!(seed < 100_000, "{part}: too few");
         let plan = Plan { seed, ..Plan::disks(each) };
-        // half of them on a disk where a delete is safe at once, as on Unix
-        let disk = || match seed % 2 {
-            0 => SimFiles::new().deletes_are_safe(),
-            _ => SimFiles::new(),
-        };
+        // a plain run has one workload of a part, so not every part begins with the same host
+        let disk = || any_disk(seed + part.len() as u64);
         let r = match power_cuts_in(&Work::strict(1000 + seed, STEPS), plan, part, &disk) {
             // not every workload deletes a fact
             Err(ceg_store::Error::Invalid("the work has no such part")) => continue,
