@@ -6,7 +6,7 @@
 //! is judged as the next open will have it, and what that would do is told.
 //!
 //! An index that ends before the log is brought up to date first, in memory, as the next open would do it. Then
-//! both must say the same: every number with its statement, row, time and place; the voices of each row; which
+//! both must say the same: every number with its statement, row, place and when it was first held; the voices of each row; which
 //! statement is found under which id; every own fact. Of names, keys and rooms there is only what an erasure
 //! kept to compare, for the tool does not have the rule.
 use super::{
@@ -476,7 +476,7 @@ fn differences(
                     (h.at != s.at, "place"),
                     (h.statement != s.statement, "statement"),
                     (h.row != s.row, "row"),
-                    (h.first_held != s.first_held, "time"),
+                    (h.first_held != s.first_held, "word on when it was first held"),
                     (h.erased != s.erased, "word on whether it is erased"),
                 ];
                 let parts: Vec<_> = parts.iter().filter(|p| p.0).map(|p| p.1).collect();
