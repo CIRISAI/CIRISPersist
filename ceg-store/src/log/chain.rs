@@ -143,6 +143,8 @@ pub(super) struct Chain<F: Files> {
     pub last: u32,
     pub len: u32,
     pub next: Number,
+    /// See [`Chain::append`].
+    pub intact: bool,
     /// The longest unused first.
     open: Mutex<Vec<Arc<Segment<F::File>>>>,
 }
@@ -239,7 +241,18 @@ impl<F: Files> Chain<F> {
     /// confirmed.
     pub fn open(files: Arc<F>, kind: Kind, size: u32, salt: u64, covers: Position) -> Result<(Self, Opened)> {
         let first = if kind == Kind::Own { read_first(&*files, covers.segment)? } else { 1 };
-        let mut c = Chain { files, kind, salt, size, first, last: 0, len: HEADER, next: 1, open: Mutex::new(vec![]) };
+        let mut c = Chain {
+            files,
+            kind,
+            salt,
+            size,
+            first,
+            last: 0,
+            len: HEADER,
+            next: 1,
+            intact: false,
+            open: Mutex::new(vec![]),
+        };
         let there = |n: u32| Ok::<_, Error>(Self::find(&c.files, kind, n)?.is_some());
         let mut last = if covers.segment >= first && there(covers.segment)? { covers.segment } else { 0 };
         if last == 0 {
@@ -459,7 +472,29 @@ impl<F: Files> Chain<F> {
     }
 
     /// Write one commit and sync it. Where its records are.
+    ///
+    /// If there is no room, what arrived of it is cut off again, and if that succeeds `intact` says that the
+    /// chain is as it was before: it would be sound to go on.
     pub fn append(&mut self, new: &[New]) -> Result<Vec<At>> {
+        self.intact = false;
+        let at = self.append_now(new);
+        if matches!(at, Err(Error::Full)) {
+            self.intact = self.back().is_ok();
+        }
+        at
+    }
+
+    /// Take back a write that did not fit: a commit's, or the header of the segment it was to be in.
+    fn back(&self) -> Result<()> {
+        if let Some(next) = self.last.checked_add(1) {
+            remove(&*self.files, &Self::name(self.kind, next, 0))?;
+        }
+        let s = self.segment(self.last)?;
+        s.file.truncate(self.len.into())?;
+        s.file.sync()
+    }
+
+    fn append_now(&mut self, new: &[New]) -> Result<Vec<At>> {
         let len = commit_len(new)?;
         // a commit larger than a segment gets one of its own
         if self.len > HEADER && u64::from(self.len) + len > self.size.into() {

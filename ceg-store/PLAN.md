@@ -200,6 +200,13 @@ synced. For D2: hold the index's lock shared for the flush, and do not let an `a
 that `RwLock` during a flush, since std's lock may make new readers wait behind a waiting writer. `add` stays
 `&mut self`; ask again only if D2 measures the wait for one `add` as a problem.
 
+B2's first two pieces are merged (2026-12-28). The walk tells of a statement whose head is sound and whose
+body is damaged, with an empty reading, so `erase` reaches what is left of it; a damaged head still leaves a
+hole in the numbers. A piece that filled the disk can be given up and removed. One consequence, only read: a
+row whose only statement is damaged now counts as held, so rows that name it are not in `waiting`. What tells
+of it is the damage list of the opening and `Text::Damaged`. Asking a peer for it again is for step 2, from
+that list.
+
 What part E proves, each by a test that was seen to fail (the boxes of the issue's step 1):
 
 - The power-cut simulator over the whole store, for every kind of record, a new segment, tidying and a new

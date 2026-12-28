@@ -20,8 +20,10 @@ impl<F: Files> Log<F> {
     /// Where the record of an erasure is damaged, the statements it overwrote say that their row is erased,
     /// and the index is told at the place of the damage. For that the log is read from its beginning once.
     ///
-    /// A damaged statement is left out: it is missing until somebody sends it again. A damaged fact is
-    /// told of, so that reading it says "damaged" and not "there is none".
+    /// A damaged statement whose head is sound is told of, with nothing read from it: reading it says
+    /// "damaged", an erasure of its row reaches what is left of its text, and the caller takes it anew when
+    /// somebody sends it again. A damaged fact is told of too, so that reading it says "damaged" and not
+    /// "there is none". Where not even the head is sound nobody can say what was there.
     pub fn walk(
         &self,
         from: (Position, Position),
@@ -138,9 +140,10 @@ impl<F: Files> Log<F> {
                                 note(at.offset, to, Some(statement));
                                 Reading::default()
                             }),
+                            // told of all the same: an erasure of its row has to reach what is left of it
                             Body::Damaged => {
                                 note(at.offset, to, Some(statement));
-                                continue;
+                                Reading::default()
                             }
                         };
                         c.entries.push(Entry { number, statement, row, first_held, at, reading });

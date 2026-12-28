@@ -381,6 +381,12 @@ impl<F: Files> Log<F> {
     }
 
     fn change_any(&mut self, changes: &[Change], current: Current) -> Result<Commit> {
+        self.change_or_make_room(changes, current, false)
+    }
+
+    /// With `room_can_be_made`, `Error::Full` does not stop the log if nothing is left of what was tried: the
+    /// caller frees something and tries again.
+    fn change_or_make_room(&mut self, changes: &[Change], current: Current, room_can_be_made: bool) -> Result<Commit> {
         if changes.is_empty() {
             return Ok(self.commit());
         }
@@ -406,7 +412,10 @@ impl<F: Files> Log<F> {
             });
         }
         chain::commit_len(&new)?;
-        let at = self.own.append(&new).and_then(|at| self.wipe_facts(&old).map(|()| at));
+        let at = match self.own.append(&new) {
+            Err(Error::Full) if room_can_be_made && self.own.intact => return Err(Error::Full),
+            at => at.and_then(|at| self.wipe_facts(&old).map(|()| at)),
+        };
         let at = self.or_stop(at)?;
         let facts = new.into_iter().zip(at).filter_map(|(n, at)| match n.what {
             What::Put { space, key, .. } => Some(Fact::Put(space, key, at)),
