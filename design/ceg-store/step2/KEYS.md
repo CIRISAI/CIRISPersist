@@ -334,7 +334,9 @@ JSON; the limit of the page; an answer to a removal request written over, or not
 The third round, 10 more, each caught: an empty halt id taken as a halt; its latch not given; and each of the eight reads without its question
 about lost records. One test asks each of the eight where it has to stop, and where it goes on and is counted.
 
+The fourth round, 3 more, each caught: a damaged fold record, a damaged halt and a damaged answer to a removal request, each read as none.
+
 **Not tested:** the lock, for its other side, `drop_held_row`, is not written; a power cut on this backend;
-a real loss, which part S tests. `key_walk_needed` passed on the new store (16 minutes), in a copy that lets go of the first store before it opens the second.
+a real loss, which part S tests. `key_walk_needed` passes on the new store as it is written (16 minutes).
 On SQLite itself nothing was broken: its version of the questions was only seen to
 pass.
