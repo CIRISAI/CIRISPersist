@@ -5,7 +5,7 @@ Lens is a Python detection producer. In edition 2 a detection is the
 detector's own ``detection:{detector}`` statement, so the wheel gives a host
 the three steps:
 
-1. ``Engine.detection_draft(event_json, subject=None)`` →
+1. ``Engine.detection_draft(event_json, cohort_scope, cohort_target=None, subject=None)`` →
    ``{"protected", "payload", "sig_structure"}`` (hex);
 2. ``Engine.sign_draft(draft_json)`` → the assembled ``COSE_Sign1`` bytes,
    signed by the engine's composite key (ML-DSA-65 + Ed25519);
@@ -60,12 +60,17 @@ def test_sign_draft_refuses_a_mismatched_sig_structure(engine_factory, tmp_path)
     eng = engine_factory("lens-x", 0x1F, dsn=f"sqlite:///{tmp_path / 'lens-x.db'}")
     try:
         key = eng.register_self_federation_key("agent")
-        draft = json.loads(eng.detection_draft(json.dumps(_event(key))))
+        draft = json.loads(eng.detection_draft(json.dumps(_event(key)), "federation"))
         draft["sig_structure"] = "00" + draft["sig_structure"][2:]
         with pytest.raises(ValueError):
             eng.sign_draft(json.dumps(draft))
         with pytest.raises(ValueError):
-            eng.detection_draft(json.dumps({"not": "a detection"}))
+            eng.detection_draft(json.dumps({"not": "a detection"}), "federation")
+        # CC 2.1: a room's row names the room, and nothing else names one.
+        with pytest.raises(ValueError):
+            eng.detection_draft(json.dumps(_event(key)), "community")
+        with pytest.raises(ValueError):
+            eng.detection_draft(json.dumps(_event(key)), "self", "a-room")
     finally:
         eng.close(force=True)
 

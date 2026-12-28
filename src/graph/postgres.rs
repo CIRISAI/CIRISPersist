@@ -207,6 +207,24 @@ fn decode_edge_row(row: &tokio_postgres::Row) -> Result<GraphEdge, Error> {
 
 // ─── GraphService impl ──────────────────────────────────────────────
 
+impl super::records::DropEdge for PostgresBackend {
+    async fn drop_edge(&self, edge_id: &str) -> Result<(), Error> {
+        // An id of another form was never let in ([`GraphService::upsert_edge`]).
+        let Ok(id) = edge_id.parse::<uuid::Uuid>() else {
+            return Ok(());
+        };
+        let client = self
+            .checkout()
+            .await
+            .map_err(|e| Error::Backend(format!("pool: {e}")))?;
+        client
+            .execute("DELETE FROM cirisgraph.edges WHERE edge_id = $1", &[&id])
+            .await
+            .map(|_| ())
+            .map_err(|e| map_pg_error(e, "drop_edge"))
+    }
+}
+
 impl GraphService for PostgresBackend {
     async fn upsert_node(
         &self,

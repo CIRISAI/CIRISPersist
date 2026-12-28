@@ -1151,3 +1151,17 @@ impl CegBackend {
         self.delete_blob_unless_claimed(sha256).await
     }
 }
+
+impl CegBackend {
+    // BlobStorage
+
+    pub(crate) async fn blob_first_seen_ms(&self, sha256: &[u8; 32]) -> Result<Option<i64>, crate::federation::BlobError> {
+        not_yet("blob_first_seen_ms")
+    }
+
+    // BlobFloorStore
+
+    pub(crate) async fn stream_producer(&self, stream_id: &str) -> Result<Option<String>, crate::federation::BlobError> {
+        not_yet("stream_producer")
+    }
+}

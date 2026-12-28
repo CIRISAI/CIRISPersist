@@ -270,7 +270,7 @@ where
 /// Whether `id` has an ERASURE RECORD: the tombstone the erasure path writes
 /// (an attestation-plane purge tombstone) or the kept row stub of a drop. A
 /// row merely never held has none.
-async fn erased<D>(dir: &D, id: &RowId) -> Result<bool, rows::Error>
+pub(super) async fn erased<D>(dir: &D, id: &RowId) -> Result<bool, rows::Error>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -808,6 +808,20 @@ where
         // the party `w` was read for.
         let same_person = |n: &Key, s: &Key| n == s || as_subject == Ok(true);
         let not_aff = |_: &Key| not_affiliation.get(party).copied().unwrap_or(false);
+        // v63.8.0 — the owner is a person, and any device of theirs signs for
+        // them (CC 2.6.1.7). The Kernel compares the owner with the key that
+        // signed `w`, so where that key speaks for the owner on `w` it is named.
+        let owner_by_a_device = |head: &Id, a: &Key| {
+            let (owner, rows) = owner_at_head(head, a)?;
+            Some((
+                if owner == *party {
+                    w.signer.clone()
+                } else {
+                    owner
+                },
+                rows,
+            ))
+        };
         let parties = Parties {
             not_affiliation: &not_aff,
             same_person: &same_person,
@@ -815,7 +829,7 @@ where
             proxy_live: &no_row,
             delegate_live: &no_row,
             owner_recovery: &no_row,
-            owner_at_head: &owner_at_head,
+            owner_at_head: &owner_by_a_device,
             competing: &no,
             kept: &not_kept,
         };

@@ -1108,6 +1108,11 @@ where
 /// presentation's handle where no bind stands on any. `None` when neither
 /// is held. For producers (Server) and the fixtures.
 ///
+/// Since v62.0.0 the statement door settles no proposal, so this answers the
+/// identity's first key record however long its list is. A device's or a
+/// node's own rows about itself name that; a CHANGE OF A PERSON'S LIST takes
+/// [`crate::ask::seats::next_list_change`], which reads the list.
+///
 /// # Errors
 /// Directory read failures.
 pub async fn current_roster_heads<F>(

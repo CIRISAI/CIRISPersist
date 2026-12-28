@@ -121,6 +121,27 @@ impl DisclosureSet {
     }
 }
 
+/// v63.8.0 — do `bytes` have the form of a disclosure, `[salt(16), value, key]`
+/// or `[salt(16), value]`, in the deterministic encoding? What
+/// `edition2::disclosure::open` of CIRISVerify asks of each before it looks for
+/// its place in a row.
+#[must_use]
+pub fn is_a_disclosure(bytes: &[u8]) -> bool {
+    let Ok(Value::Array(a)) = cde::decode(bytes) else {
+        return false;
+    };
+    let salted = a
+        .first()
+        .and_then(Value::as_bytes)
+        .is_some_and(|s| s.len() == SALT_LEN);
+    salted
+        && match a.len() {
+            2 => true,
+            3 => matches!(a[2], Value::Text(_)),
+            _ => false,
+        }
+}
+
 /// The SHA-256 of a disclosure's bytes.
 #[must_use]
 pub fn digest_of(disclosure: &[u8]) -> DisclosureDigest {
