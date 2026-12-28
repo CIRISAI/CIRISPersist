@@ -137,6 +137,15 @@ Parts A and C are merged (2026-12-28). Their reports say, and parts D and E must
   layer makes no call for it there and still says `Synced`); `Error::Full` from a real full disk on macOS
   and Windows; `Durability::BestEffort`; that redb's long repair is refused at open. E either tests each or
   makes the code claim less.
+- **A gap in the harness** (found by part B): `faults` cuts the power after a fault but never opens the
+  store first and cuts then. The sequence "a failed sync, an open (the bytes can still be read), a power
+  cut, an open" is not made by it. Part B's own `what_an_open_has_shown_stays` covers it for the log; E adds
+  the sequence to the harness, or to the store's tests.
+- **Part B** keeps each row's number in its record (`Entry.number`); the index takes it from there and does
+  not count. After damage the log's `walk` tells again where everything in the tidied segments is, so a move
+  may name a number the index already has there, or does not have: both are harmless.
+- **A commit is to one log:** a statement and an own fact cannot be put in one atomic step. Erasing needs
+  room for its record, so it fails on a completely full disk. `erase` needs the places of all voices of a row.
 - Part C's power cuts ran on a small simulated disk of its own. E runs the index on part A's `SimFiles` and
   harness, with the log.
 
