@@ -1,0 +1,520 @@
+//! CIRISPersist#1389 (step 2) — **a blob's bytes in steps**: the Engine's
+//! doors that take a blob of a file as it arrives and that serve a part of a
+//! blob, and four small doors, so that no caller has to look at the backend.
+//!
+//! They stand beside [`Engine::put_file_bytes`], [`Engine::put_file_chunk`]
+//! and [`crate::ask::blobs::get`] and add no rule of their own about who may
+//! hold or read what.
+//!
+//! RECEIVE. [`Engine::begin_blob`] (the file row, the blob's id, the declared
+//! length) gives a receiver; [`BlobReceiver::write`] takes the next bytes, in
+//! order; [`BlobReceiver::finish`] finds the blob's place, the row's one blob
+//! or each position of a chunk, and gives the verdict; and
+//! [`BlobReceiver::abort`] gives up, as dropping the receiver does.
+//!
+//! SERVE. [`Engine::blob_range`] gives a part of a blob by its id.
+//!
+//! WHAT IS INSIDE TODAY. A receiver hashes the bytes as they pass and gathers
+//! them in memory, at most the declared length, which is at most the store's
+//! inline cap; `finish` hands them whole to the door that takes them whole. So
+//! nothing is held, and nothing is on the disk, before every check has passed.
+//! In step 3 the inside becomes a writer into a file of the new store. The
+//! shape is made for that day: `write`, `finish` and `abort` are async and can
+//! fail. The part that gathers ([`Gathered`]) knows nothing of the place.
+//!
+//! TWO RECEIVERS FOR ONE BLOB are allowed, as two calls of `put_file_chunk`
+//! are. Each is checked by itself; the first good one is `Stored`, the next
+//! `AlreadyHeld`. A refusal would let one slow or hostile sender keep a blob
+//! from everybody else by beginning it and stalling. The caller bounds how
+//! many receivers it opens and for how long: each may hold up to the declared
+//! length, and it has no clock, so a pull may go on after a gap.
+//!
+//! A receiver keeps the Engine's store open for as long as it lives.
+
+use super::{BackendDispatch, Engine};
+use crate::ask::blobs::{self, BlobPlaneError, FileAddress, PutOutcome};
+use crate::ask::chunks::{ChunkError, ChunkOutcome};
+use crate::federation::edition2::names::RowId;
+use crate::federation::types::cohort_scope::CryptoTier;
+use crate::federation::{BlobError, BlobRange, BlobStorage as _};
+use sha2::{Digest as _, Sha256};
+
+/// Run `$e` with `$b` bound to the Engine's backend, as `chunk_doors` does.
+macro_rules! on_backend {
+    ($s:expr, $b:ident => $e:expr) => {
+        match &$s.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(arc) => {
+                let $b = arc.as_ref();
+                $e
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(arc) => {
+                let $b = arc.as_ref();
+                $e
+            }
+        }
+    };
+}
+
+/// What [`Engine::begin_blob`] did.
+#[derive(Debug)]
+#[must_use]
+pub enum Begun {
+    /// Send the bytes to this receiver.
+    Receiver(BlobReceiver),
+    /// The blob is here already, at every place that names it: the verdict of
+    /// the door that takes it whole, as [`BlobReceiver::finish`] gives it.
+    /// Nothing has to be sent.
+    Here(Received),
+    /// No bytes of this id and length can be kept now. Do not ask for them.
+    Refused(NotKept),
+}
+
+/// Why a blob is not kept, where no door that takes bytes whole was asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotKept {
+    /// The row is not a held file row (yet).
+    NoFileRow,
+    /// The id is the address of the row's stream, not the digest of bytes:
+    /// what goes with it is the manifest and its head
+    /// ([`Engine::put_file_manifest`]).
+    StreamAddress,
+    /// A held withdrawal retracts the chunked file's row.
+    Withdrawn,
+    /// No manifest bound to its head is held for the chunked file yet: a
+    /// wait. Keep the manifest, then begin again. It carries no time, as
+    /// `put_file_chunk`'s wait carries none: the caller sets it.
+    NoManifest,
+    /// The file does not name this id: it is not the row's digest, or not in
+    /// the verified manifest.
+    NotNamed,
+    /// The verified manifest names this id with another length, or the blob
+    /// is here and has another length.
+    OtherLength,
+    /// The bytes that came do not hash to the id, or fewer or more came than
+    /// declared.
+    NotTheBlob,
+}
+
+/// The verdict on a blob that came ([`BlobReceiver::finish`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Received {
+    /// The row names one blob: what [`Engine::put_file_bytes`] answered.
+    File(PutOutcome),
+    /// The file is chunked: what [`Engine::put_file_chunk`] answered at each
+    /// position that names the id, in order. Never empty.
+    Chunk(Vec<(u64, ChunkOutcome)>),
+    /// Neither was asked.
+    NotKept(NotKept),
+}
+
+impl Received {
+    /// Is the blob held now, at every place that names it?
+    #[must_use]
+    pub fn held(&self) -> bool {
+        match self {
+            Self::File(o) => matches!(o, PutOutcome::Stored(_) | PutOutcome::AlreadyHeld(_)),
+            Self::Chunk(at) => at
+                .iter()
+                .all(|(_, o)| matches!(o, ChunkOutcome::Stored(_) | ChunkOutcome::AlreadyHeld(_))),
+            Self::NotKept(_) => false,
+        }
+    }
+}
+
+/// What `write` did with the next bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Wrote {
+    /// Taken. `missing` bytes are still to come; at 0, call `finish`.
+    Taken {
+        /// The declared length less what has come.
+        missing: u64,
+    },
+    /// More bytes than declared: none of these were taken, and what was
+    /// gathered is gone. No later call mends it: `finish` refuses.
+    TooMany,
+}
+
+/// A part of a blob ([`Engine::blob_range`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlobPart {
+    /// The bytes, as stored and forwarded (sealed in a private room).
+    pub bytes: Vec<u8>,
+    /// The stored length of the whole blob.
+    pub blob_len: u64,
+}
+
+/// The bytes of one receiver, in order, hashed as they pass.
+struct Gathered {
+    declared: u64,
+    hash: Sha256,
+    bytes: Vec<u8>,
+    too_many: bool,
+}
+
+impl Gathered {
+    fn new(declared: u64) -> Self {
+        Self {
+            declared,
+            hash: Sha256::new(),
+            bytes: Vec::new(),
+            too_many: false,
+        }
+    }
+
+    fn missing(&self) -> u64 {
+        self.declared - self.bytes.len() as u64
+    }
+
+    /// Memory grows with what has come, never past the declared length: a
+    /// sender that declares much and sends nothing costs nothing.
+    fn write(&mut self, next: &[u8]) -> Result<Wrote, BlobError> {
+        if self.too_many || next.len() as u64 > self.missing() {
+            self.too_many = true;
+            self.bytes = Vec::new();
+            return Ok(Wrote::TooMany);
+        }
+        let need = self.bytes.len() + next.len();
+        if need > self.bytes.capacity() {
+            let most = usize::try_from(self.declared).unwrap_or(usize::MAX);
+            let room = self.bytes.capacity().saturating_mul(2).clamp(need, most);
+            self.bytes
+                .try_reserve_exact(room - self.bytes.len())
+                .map_err(|e| BlobError::Backend(format!("a receiver's memory: {e}")))?;
+        }
+        self.bytes.extend_from_slice(next);
+        self.hash.update(next);
+        Ok(Wrote::Taken {
+            missing: self.missing(),
+        })
+    }
+
+    /// The bytes, when exactly the declared length came and it is the blob
+    /// `id`.
+    fn blob(self, id: &[u8; 32]) -> Option<Vec<u8>> {
+        let whole = !self.too_many && self.missing() == 0;
+        (whole && self.hash.finalize().as_slice() == id).then_some(self.bytes)
+    }
+}
+
+impl std::fmt::Debug for Gathered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} of {} bytes", self.bytes.len(), self.declared)
+    }
+}
+
+/// Where a blob goes.
+enum Place {
+    /// It is the row's one blob.
+    File,
+    /// It is the chunk of this stream at each of these positions.
+    Chunk(String, Vec<u64>),
+}
+
+/// A blob of a file that is arriving ([`Engine::begin_blob`]). Dropping it is
+/// [`Self::abort`].
+#[must_use]
+pub struct BlobReceiver {
+    engine: Box<Engine>,
+    row: RowId,
+    id: [u8; 32],
+    got: Box<Gathered>,
+}
+
+impl std::fmt::Debug for BlobReceiver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlobReceiver")
+            .field("row", &self.row)
+            .field("id", &hex::encode(self.id))
+            .field("got", &self.got)
+            .finish_non_exhaustive()
+    }
+}
+
+impl BlobReceiver {
+    /// **Take the next bytes**, in order, in steps of any size. Checked here:
+    /// that no more come than were declared ([`Wrote::TooMany`]). Nothing
+    /// else: a wrong byte is found at [`Self::finish`].
+    ///
+    /// # Errors
+    /// [`ChunkError`] when the bytes cannot be put aside. Abort this receiver
+    /// and begin again later; it says nothing about the sender.
+    pub async fn write(&mut self, next: &[u8]) -> Result<Wrote, ChunkError> {
+        Ok(self.got.write(next)?)
+    }
+
+    /// **The verdict.** First, before anything is read: that the declared
+    /// length came and that the bytes hash to the id
+    /// ([`NotKept::NotTheBlob`]). Then the checks of [`Engine::begin_blob`]
+    /// again, for the row or the manifest may have changed since. Then the
+    /// bytes go to the door that takes them whole, which makes all of its own
+    /// checks: [`Engine::put_file_bytes`], or [`Engine::put_file_chunk`] at
+    /// every position the verified manifest names the id at.
+    ///
+    /// # Errors
+    /// [`ChunkError`]: a read or store failure, or a refusal those doors give
+    /// as an error (a takedown; `row_withdrawn` for the row of a small file).
+    /// An error of `put_file_bytes` is a [`ChunkError::Plane`]. Where the id
+    /// has several positions, those before the one that failed are kept;
+    /// asked again they are `AlreadyHeld`.
+    pub async fn finish(self) -> Result<Received, ChunkError> {
+        let Self {
+            engine,
+            row,
+            id,
+            got,
+        } = self;
+        let declared = got.declared;
+        let Some(bytes) = got.blob(&id) else {
+            return Ok(Received::NotKept(NotKept::NotTheBlob));
+        };
+        let positions = match engine.place_of(&row, &id, declared).await? {
+            Err(no) => return Ok(Received::NotKept(no)),
+            Ok(Place::File) => {
+                return Ok(Received::File(engine.put_file_bytes(&row, &bytes).await?))
+            }
+            Ok(Place::Chunk(_, p)) => p,
+        };
+        let mut out = Vec::with_capacity(positions.len());
+        for seq in positions {
+            out.push((seq, engine.put_file_chunk(&row, seq, &bytes).await?));
+        }
+        Ok(Received::Chunk(out))
+    }
+
+    /// **Give up**: nothing of the bytes is left when this returns. Dropping
+    /// the receiver gives up too, and cannot say that it failed.
+    ///
+    /// # Errors
+    /// [`ChunkError`] when what was put aside could not be removed (not
+    /// today: it is in memory).
+    pub async fn abort(self) -> Result<(), ChunkError> {
+        Ok(())
+    }
+
+    /// How many bytes are still to come. After [`Wrote::TooMany`] it means
+    /// nothing.
+    #[must_use]
+    pub fn missing(&self) -> u64 {
+        self.got.missing()
+    }
+}
+
+impl Engine {
+    /// **Begin the blob `id` of the file `row`, of `declared` bytes** as
+    /// stored and forwarded: the bytes of a file kept as one blob, or a chunk.
+    /// `id` is the SHA-256 of the bytes. Whether this node may take it from
+    /// the peer is asked first, as today; this door does not ask.
+    ///
+    /// Refused here, before a byte is sent, is what is sure for any bytes of
+    /// that id and length: [`NotKept`], all but `NotTheBlob`. No manifest yet
+    /// is refused too, and not gathered: without the manifest nothing says
+    /// that the id is the file's, and a manifest that comes too late would
+    /// have the bytes pulled twice.
+    ///
+    /// Then a blob that is here already is answered ([`Begun::Here`]). A file
+    /// kept as one blob is asked of [`Engine::put_file_bytes`] itself, with
+    /// the bytes this node holds: that door also records the row the bytes
+    /// came under, and has its own refusals (a takedown, `row_withdrawn`),
+    /// which are then this door's errors. A chunk is here when it is held at
+    /// every position; held elsewhere only, it is received as any other.
+    ///
+    /// NOT said here: for a blob that is not here, a takedown, and for a file
+    /// kept as one blob that its row is withdrawn (the signer's own node keeps
+    /// such bytes) or states another `size` (`put_file_bytes` goes by the
+    /// digest alone). [`BlobReceiver::finish`] says what is refused.
+    ///
+    /// # Errors
+    /// [`ChunkError`] for a read failure, and
+    /// `ChunkError::Store(BlobError::InlineSizeExceeded)` for a length over
+    /// the store's cap; and what `put_file_bytes` refuses with for a blob that
+    /// is here.
+    pub async fn begin_blob(
+        &self,
+        row: &RowId,
+        id: &[u8; 32],
+        declared: u64,
+    ) -> Result<Begun, ChunkError> {
+        let here = match self.place_of(row, id, declared).await? {
+            Err(no) => return Ok(Begun::Refused(no)),
+            Ok(Place::File) => match self.blob(id).await? {
+                None => None,
+                Some(b) if b.len() as u64 != declared => {
+                    return Ok(Begun::Refused(NotKept::OtherLength))
+                }
+                Some(b) => Some(Received::File(self.put_file_bytes(row, &b).await?)),
+            },
+            Ok(Place::Chunk(sid, at)) => self.chunk_here(&sid, &at, id).await?,
+        };
+        if let Some(verdict) = here {
+            return Ok(Begun::Here(verdict));
+        }
+        let cap = self.inline_bytes_cap();
+        if declared > cap as u64 {
+            return Err(ChunkError::Store(BlobError::InlineSizeExceeded {
+                size: usize::try_from(declared).unwrap_or(usize::MAX),
+                cap,
+            }));
+        }
+        Ok(Begun::Receiver(BlobReceiver {
+            engine: Box::new(self.clone()),
+            row: *row,
+            id: *id,
+            got: Box::new(Gathered::new(declared)),
+        }))
+    }
+
+    /// What [`Engine::put_file_chunk`] answers for the chunk `id` when it is
+    /// held at each position of `at`: `ask::chunks::put_chunk`'s own two
+    /// reads. `None` when it is missing at one.
+    async fn chunk_here(
+        &self,
+        sid: &str,
+        at: &[u64],
+        id: &[u8; 32],
+    ) -> Result<Option<Received>, ChunkError> {
+        on_backend!(self, b => {
+            for seq in at {
+                let held = b.stream_chunk_at(sid, *seq).await?;
+                if !held.is_some_and(|c| c.chunk_sha == *id) {
+                    return Ok(None);
+                }
+            }
+            if !b.has_blob(id).await? {
+                return Ok(None);
+            }
+            Ok(Some(Received::Chunk(
+                at.iter().map(|seq| (*seq, ChunkOutcome::AlreadyHeld(*id))).collect(),
+            )))
+        })
+    }
+
+    /// Where the blob `id` of `declared` bytes goes in the file `row`, or why
+    /// nowhere.
+    async fn place_of(
+        &self,
+        row: &RowId,
+        id: &[u8; 32],
+        declared: u64,
+    ) -> Result<Result<Place, NotKept>, ChunkError> {
+        let Some(f) = on_backend!(self, b => blobs::file_row_of(b, row).await?) else {
+            return Ok(Err(NotKept::NoFileRow));
+        };
+        let sid = match f.address {
+            FileAddress::Digest(d) if d == *id => return Ok(Ok(Place::File)),
+            FileAddress::Digest(_) => return Ok(Err(NotKept::NotNamed)),
+            FileAddress::Stream(sid) => sid,
+        };
+        if sid.strip_prefix("file-") == Some(hex::encode(id).as_str()) {
+            return Ok(Err(NotKept::StreamAddress));
+        }
+        // Asked before the manifest, as `put_file_chunk` asks: a withdrawal
+        // cuts the manifest, and then the wait for it would have no end.
+        if on_backend!(self, b => blobs::withdrawn(b, row).await?) {
+            return Ok(Err(NotKept::Withdrawn));
+        }
+        let Some(mut at) = self.file_chunks(row, 0, usize::MAX).await? else {
+            return Ok(Err(NotKept::NoManifest));
+        };
+        at.retain(|c| c.sha256 == *id);
+        Ok(if at.is_empty() {
+            Err(NotKept::NotNamed)
+        } else if at.iter().all(|c| u64::from(c.stored_len) != declared) {
+            Err(NotKept::OtherLength)
+        } else {
+            Ok(Place::Chunk(sid, at.iter().map(|c| c.seq).collect()))
+        })
+    }
+
+    /// **At most `len` bytes of the blob `id`, from byte `from` on**: that
+    /// part of what [`Engine::blob`] gives, and `None` exactly where it gives
+    /// `None` (not held, or a file's clear manifest, which is not inline
+    /// bytes). Whether a peer may have it is asked first, as for the whole
+    /// blob; this door does not ask.
+    ///
+    /// - A part that runs over the end stops at the end.
+    /// - A part that begins at the end or beyond is no bytes.
+    /// - `len` 0 is no bytes.
+    ///
+    /// None of the three is an error, and each still says the blob's length
+    /// ([`BlobPart::blob_len`]). The bytes are not hashed, as `blob` does not
+    /// hash them. Two parts are two reads: a blob that is cut between them is
+    /// `None` at the second.
+    ///
+    /// # Errors
+    /// [`BlobPlaneError`] for a read failure.
+    pub async fn blob_range(
+        &self,
+        id: &[u8; 32],
+        from: u64,
+        len: u64,
+    ) -> Result<Option<BlobPart>, BlobPlaneError> {
+        on_backend!(self, b => {
+            // `get_blob_range` gives a clear manifest's FILE where `get` gives
+            // nothing. So the kind is asked first, as `get_blob` tells it.
+            let Some(head) = b.blob_head(id).await? else {
+                return Ok(None);
+            };
+            let inline = head.storage_kind == "inline"
+                || (head.storage_kind == "chunk_dag"
+                    && head.crypto_tier != CryptoTier::Plaintext);
+            if !inline {
+                return Ok(None);
+            }
+            let blob_len = head.size_bytes;
+            if len == 0 || from >= blob_len {
+                return Ok(Some(BlobPart { bytes: Vec::new(), blob_len }));
+            }
+            let last = from.saturating_add(len - 1);
+            Ok(match b.get_blob_range(id, from, last).await? {
+                Some(BlobRange::Inline(bytes)) => Some(BlobPart { bytes, blob_len }),
+                _ => None,
+            })
+        })
+    }
+
+    /// The most bytes the store keeps as one blob
+    /// ([`inline_bytes_cap`](crate::federation::BlobStorage::inline_bytes_cap)).
+    #[must_use]
+    pub fn inline_bytes_cap(&self) -> usize {
+        on_backend!(self, b => b.inline_bytes_cap())
+    }
+
+    /// **The blob `id`, whole**, when this node holds it inline
+    /// ([`blobs::get`]). [`Engine::file_bytes`] also finds a small file's
+    /// bytes in its row; this does not.
+    ///
+    /// # Errors
+    /// [`BlobPlaneError::Store`].
+    pub async fn blob(&self, id: &[u8; 32]) -> Result<Option<Vec<u8>>, BlobPlaneError> {
+        on_backend!(self, b => blobs::get(b, id).await)
+    }
+
+    /// **Which of `ids` this node holds**, in order ([`blobs::has`]).
+    ///
+    /// # Errors
+    /// [`BlobPlaneError::Store`].
+    pub async fn has_blobs(&self, ids: &[[u8; 32]]) -> Result<Vec<bool>, BlobPlaneError> {
+        on_backend!(self, b => blobs::has(b, ids).await)
+    }
+
+    /// **Cut what the withdrawn file `row` left behind on `node`**
+    /// ([`blobs::cut_if_withdrawn`], its answer unchanged; a chunked file is
+    /// [`Engine::cut_withdrawn_file_chunks`]'s). It knows the device's keys
+    /// only where the caller runs in their scope
+    /// ([`crate::ask::own_copy::with_device_keys`]), as the function itself
+    /// does: outside it the author's withdrawal waits and nothing is cut.
+    ///
+    /// # Errors
+    /// [`BlobPlaneError`].
+    pub async fn cut_withdrawn_file_blob(
+        &self,
+        row: &RowId,
+        node: &str,
+    ) -> Result<bool, BlobPlaneError> {
+        on_backend!(self, b => blobs::cut_if_withdrawn(b, row, node).await)
+    }
+}
