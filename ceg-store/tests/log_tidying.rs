@@ -465,7 +465,7 @@ fn an_erasure_cut_short_while_two_files_are_there() {
                     let ((log, now), _) = open(&files, SETTINGS, index.clone()).unwrap();
                     let e = now.rows.values().find(|e| e.statement == [1; 32]).unwrap();
                     let bytes = log.statement(e.at, &e.statement).unwrap_or_else(|e| panic!("{what}: {e}")).bytes;
-                    assert_eq!(bytes.is_none(), now.erased.contains(&[1; 32]), "{what}: log and index differ");
+                    assert_eq!(bytes.is_none(), now.erased.contains(&e.number), "{what}: log and index differ");
                     assert!(after < from + 2 || bytes.is_none(), "{what}: the erasure was confirmed");
                     let tag = &plain(1)[11..31];
                     let left = files.image().values().any(|f| f.windows(20).any(|w| w == tag));
