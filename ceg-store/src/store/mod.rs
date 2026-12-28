@@ -538,7 +538,7 @@ fn follow<F: Files, I: Index, R: Rule>(
 }
 
 fn only_entries(c: &Commit) -> bool {
-    c.erased.is_empty() && c.facts.is_empty() && c.moved.is_empty()
+    c.erased.is_empty() && c.erased_voices.is_empty() && c.facts.is_empty() && c.moved.is_empty()
 }
 
 /// A space a caller may use: the log keeps two for itself.
