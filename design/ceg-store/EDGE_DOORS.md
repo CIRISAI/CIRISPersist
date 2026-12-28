@@ -22,7 +22,7 @@ impl BlobReceiver {                      // Send, 'static, holds no borrow
     fn missing(&self) -> u64;            // bytes still to come
 }
 
-enum Begun    { Receiver(BlobReceiver), Refused(NotKept) }
+enum Begun    { Receiver(BlobReceiver), Here(Received), Refused(NotKept) }
 enum Wrote    { Taken { missing: u64 }, TooMany }
 enum Received { File(PutOutcome), Chunk(Vec<(u64, ChunkOutcome)>), NotKept(NotKept) }
 enum NotKept  { NoFileRow, StreamAddress, Withdrawn, NoManifest, NotNamed, OtherLength, NotTheBlob }
@@ -53,29 +53,35 @@ Whether this node may take the blob is asked first, as today; this door does not
 
 ### `begin_blob`
 
-It refuses what is sure for **any** bytes of that id and length, and writes nothing.
+It refuses what is sure for **any** bytes of that id and length, and it says when the blob is here already.
 
 | answer | what Edge does |
 |---|---|
 | `Receiver(r)` | Send the bytes to `r`. |
+| `Here(v)` | The blob is held at every place that names it. Send nothing. `v` is the verdict, as from `finish`: `held()` is true, and the receipt is as today. |
 | `Refused(NoFileRow)` | The file row is not held here. Get the row first. |
 | `Refused(StreamAddress)` | The id is the address of the row's stream. Take the bundle to `put_file_manifest`. |
 | `Refused(Withdrawn)` | The chunked file is withdrawn. Do not ask for it again. |
-| `Refused(NoManifest)` | Deferred: a wait, not a refusal. Keep the manifest and its head, then begin again. |
-| `Refused(NotNamed)` | The file does not name this id. Do not ask for it under this row. |
-| `Refused(OtherLength)` | The manifest names this id with another length. Whoever declared this one is wrong. |
+| `Refused(NoManifest)` | Deferred: a wait, not a refusal. Ask the plan again after a time that Edge sets. |
+| `Refused(NotNamed)` | The file does not name this id. Drop it from this row's pull. |
+| `Refused(OtherLength)` | This id has another length, by the manifest or by the blob that is here. Whoever declared this one is wrong. |
 | `Err(Store(InlineSizeExceeded))` | Longer than this store keeps (`inline_bytes_cap`). Do not try again. |
-| any other `Err` | A read failed here. It says nothing about the sender. Try later. |
+| any other `Err` | A read failed here, or a blob that is here was refused by `put_file_bytes` (a takedown, `row_withdrawn`). It says nothing about the sender. |
 
 - **Without a manifest nothing is gathered.** Until it is held, nothing says that the id is the file's, so
   anybody could fill this node's memory. And gathering would save a pull only if the manifest came while the
   bytes were on their way; if it came later the bytes would be thrown away and pulled twice. So pull the
   manifest first.
-- **It does not say that the blob is held already.** Ask `has_blobs` before asking a peer.
+- **The deferral carries no time.** `put_file_chunk` says only `NoManifest`, so Edge sets `retry_after_ms`.
+- **There is no answer about storage pressure.** None of the doors that take bytes whole looks at it today; the
+  one limit they have is the cap on one blob. A host reads the pressure itself.
+- For `Here` with a file kept as one blob, `put_file_bytes` is asked with the bytes that are held. So this row
+  is recorded as one the bytes came under, as if they had been sent.
+- A chunk that is held for another file, or at one of its two positions, is not `Here`. It is received.
 - For a file kept as one blob it does not compare `declared` with the row's `size`, because `put_file_bytes`
   goes by the digest alone. Edge may leave a blob alone whose declared length is not the row's `size`.
-- For such a file it does not say that the row is withdrawn: the author's own node keeps the bytes. `finish`
-  says it.
+- For such a file it does not say that the row is withdrawn when the bytes are not here: the author's own node
+  keeps them. `finish` says it.
 
 ### `write`
 
@@ -101,8 +107,8 @@ In this order: the length and the SHA-256 against the id; the checks of `begin_b
 |---|---|
 | `File(o)` | The file is one blob. `o` is what `put_file_bytes` answered: `Stored` or `AlreadyHeld`; anything else is not held. |
 | `Chunk(list)` | The file is chunked. For each position, in order, what `put_file_chunk` answered. Never empty, and nearly always one entry. |
-| `NotKept(NotTheBlob)` | Wrong bytes, or fewer or more than declared. The sender is wrong. |
-| `NotKept(` the others `)` | As at `begin_blob`: something changed while the bytes came. |
+| `NotKept(NotTheBlob)` | Wrong bytes, or fewer or more than declared. Strike the sender. |
+| `NotKept(` the others `)` | As at `begin_blob`: something changed while the bytes came. `NoManifest` is a deferral here too. |
 | `Err` | A failure of the store here, or a refusal the two doors give as an error, such as a takedown. For a file kept as one blob it is `Plane(..)` around the error of `put_file_bytes`, `row_withdrawn` among them. |
 
 **`held()` is true when the blob is held at every place that names it.** Then give the receipt, as today. If the
@@ -130,8 +136,8 @@ A receiver keeps the store open. Drop all of them before the engine is to be clo
 
 - A withdrawn chunked file is `Withdrawn`. The old way finds no manifest there, because the withdrawal cut it,
   and defers without end.
-- A length over the cap is refused at `begin_blob`, also for a blob held since before the cap was lowered,
-  where the old way still says `AlreadyHeld`.
+- A length over the cap is refused at `begin_blob`, before the bytes come. A blob held since before the cap was
+  lowered is `Here`, as the old way says `AlreadyHeld`.
 - An id that a one-blob file does not name is `NotNamed` at `begin_blob`; the old way hears `NotTheAddress`
   after the bytes came.
 

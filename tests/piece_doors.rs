@@ -224,6 +224,7 @@ async fn counts(e: &Engine) -> Vec<i64> {
                 "federation_streams",
                 "federation_stream_chunks",
                 "federation_stream_epoch_counts",
+                "local_blob_received",
             ]
             .iter()
             .map(|t| c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0)))
@@ -240,7 +241,19 @@ async fn begin(e: &Engine, row: &RowId, blob: &[u8]) -> BlobReceiver {
         .unwrap()
     {
         Begun::Receiver(r) => r,
-        Begun::Refused(o) => panic!("begin: {o:?}"),
+        o => panic!("begin: {o:?}"),
+    }
+}
+
+/// `begin` for a blob that is here: the verdict, before a byte is sent.
+async fn here(e: &Engine, row: &RowId, blob: &[u8]) -> Received {
+    match e
+        .begin_blob(row, &sha(blob), blob.len() as u64)
+        .await
+        .unwrap()
+    {
+        Begun::Here(v) => v,
+        o => panic!("begin: {o:?}"),
     }
 }
 
@@ -248,7 +261,7 @@ async fn refused(e: &Engine, row: &RowId, id: &[u8; 32], len: usize) -> NotKept 
     let before = counts(e).await;
     let no = match e.begin_blob(row, id, len as u64).await.unwrap() {
         Begun::Refused(o) => o,
-        Begun::Receiver(_) => panic!("begin took it"),
+        o => panic!("begin: {o:?}"),
     };
     assert_eq!(counts(e).await, before, "begin writes nothing");
     no
@@ -336,21 +349,21 @@ async fn steps_are_the_whole(dsn: String) {
         blobs.push((sc.small(&b, 3000 + at).await.row, b));
     }
     for (i, (row, blob)) in blobs.iter().enumerate() {
-        // Twice: the second time the blob is held.
-        for again in [false, true] {
-            let held = again || e.blob(&sha(blob)).await.unwrap().is_some();
+        // The second half of `twice` is its first half: here already.
+        if i != 11 {
+            // Another file may hold the same bytes.
+            let before = counts(e).await;
             let mut r = begin(e, row, blob).await;
             send(&mut r, &steps(i % 4, blob, &mut rng)).await;
-            assert_eq!(
-                e.blob(&sha(blob)).await.unwrap().is_some(),
-                held,
-                "nothing is held before finish"
-            );
+            assert_eq!(counts(e).await, before, "nothing is kept before finish");
             let got = r.finish().await.unwrap();
             assert_eq!(got, old_way(w, row, blob).await.unwrap(), "blob {i}");
             assert!(got.held());
-            assert_eq!(e.blob(&sha(blob)).await.unwrap().as_ref(), Some(blob));
         }
+        assert_eq!(e.blob(&sha(blob)).await.unwrap().as_ref(), Some(blob));
+        let got = here(e, row, blob).await;
+        assert_eq!(got, old_way(w, row, blob).await.unwrap(), "here, blob {i}");
+        assert!(got.held());
     }
     assert_eq!(counts(e).await, counts(w).await);
     for (row, _) in &blobs[..15] {
@@ -358,11 +371,9 @@ async fn steps_are_the_whole(dsn: String) {
     }
     // One id at two positions: both were asked, each once.
     let (row, blob) = &blobs[10];
-    let mut r = begin(e, row, blob).await;
-    send(&mut r, std::slice::from_ref(blob)).await;
     let held = ChunkOutcome::AlreadyHeld(sha(blob));
     assert_eq!(
-        r.finish().await.unwrap(),
+        here(e, row, blob).await,
         Received::Chunk(vec![(0, held.clone()), (1, held)])
     );
 
@@ -546,10 +557,13 @@ async fn begin_refuses_alike(dsn: String) {
         let mut r = begin(e, row, blob).await;
         send(&mut r, &[blob.to_vec()]).await;
         assert!(r.finish().await.unwrap().held());
-        // The one difference that is written down: held, and the cap lowered.
+        // Held, and the cap lowered: here, whatever the cap.
         store(e).set_inline_bytes_cap(n - 1);
-        assert!(e.begin_blob(row, &id, n as u64).await.is_err());
-        assert!(old_way(e, row, blob).await.unwrap().held());
+        let got = here(e, row, blob).await;
+        assert!(got.held());
+        assert_eq!(got, old_way(e, row, blob).await.unwrap());
+        // Another length than the blob that is here.
+        assert_eq!(refused(e, row, &id, n - 1).await, NotKept::OtherLength);
         store(e).set_inline_bytes_cap(1024 * 1024);
     }
 
@@ -565,6 +579,94 @@ async fn begin_refuses_alike(dsn: String) {
         ChunkOutcome::Withdrawn
     );
     assert_eq!(refused(e, row, &id, n).await, NotKept::Withdrawn);
+}
+
+/// What `begin` answers for a blob that is here under another row, or at one
+/// of its two positions, beside the old way on the other node.
+async fn here_already(dsn: String) {
+    let sc = scene(&dsn).await;
+    let (e, w) = (&sc.node.engine, &sc.whole.engine);
+    let half = Rng(13).bytes(20_000);
+    let mut bytes = half.repeat(2);
+    bytes.extend_from_slice(b"the tail");
+
+    // At one position of two: received, and kept at both.
+    let c = sc.chunked(1, &bytes, 20_000, false).await;
+    sc.hold_manifest(&c).await;
+    for x in [e, w] {
+        x.put_file_chunk(&c.file.row, 1, &half).await.unwrap();
+    }
+    let mut r = begin(e, &c.file.row, &half).await;
+    send(&mut r, std::slice::from_ref(&half)).await;
+    let got = r.finish().await.unwrap();
+    assert_eq!(got, old_way(w, &c.file.row, &half).await.unwrap());
+    assert_eq!(
+        got,
+        Received::Chunk(vec![
+            (0, ChunkOutcome::Stored(sha(&half))),
+            (1, ChunkOutcome::AlreadyHeld(sha(&half)))
+        ])
+    );
+    // Held for one file, named by another: not at its place there.
+    let mut longer = bytes.clone();
+    longer.push(0);
+    let other = sc.chunked(2, &longer, 20_000, false).await;
+    sc.hold_manifest(&other).await;
+    drop(begin(e, &other.file.row, &half).await);
+    // A second file of the very same bytes. Today's store answers `Stored` for
+    // its manifest and does not find it afterwards, so both ways wait.
+    let same = sc.chunked(3, &bytes, 20_000, false).await;
+    assert_eq!(same.plan.manifest, c.plan.manifest);
+    sc.hold_manifest(&same).await;
+    assert_eq!(e.file_manifest(&same.file.row).await.unwrap(), None);
+    assert_eq!(
+        old_way(w, &same.file.row, &half).await.unwrap(),
+        Received::NotKept(NotKept::NoManifest)
+    );
+    assert_eq!(
+        refused(e, &same.file.row, &sha(&half), half.len()).await,
+        NotKept::NoManifest
+    );
+
+    // A small file that two rows name. The second row is recorded too, as
+    // the whole door records it, so its bytes outlive the first row.
+    let small = Rng(14).bytes(30_000);
+    let one = sc.small(&small, 2400).await;
+    let two = sc.small(&small, 2401).await;
+    assert_ne!(one.row, two.row);
+    for x in [e, w] {
+        x.put_file_bytes(&one.row, &small).await.unwrap();
+    }
+    let before = counts(e).await;
+    assert_eq!(
+        here(e, &two.row, &small).await,
+        old_way(w, &two.row, &small).await.unwrap()
+    );
+    assert_ne!(counts(e).await, before, "the row is recorded");
+    assert_eq!(counts(e).await, counts(w).await);
+
+    // The first is withdrawn while the second keeps the bytes; then both.
+    for f in [&one, &two] {
+        sc.withdraw(f).await;
+        let ask = e
+            .begin_blob(&one.row, &sha(&small), small.len() as u64)
+            .await;
+        let got = match ask {
+            Ok(Begun::Here(v)) => Ok(v),
+            Err(x) => Err(x),
+            Ok(Begun::Receiver(mut r)) => {
+                send(&mut r, std::slice::from_ref(&small)).await;
+                r.finish().await
+            }
+            Ok(o) => panic!("{o:?}"),
+        };
+        let whole = old_way(w, &one.row, &small).await;
+        assert_eq!(format!("{got:?}"), format!("{whole:?}"));
+        assert_eq!(
+            e.has_blobs(&[sha(&small)]).await.unwrap(),
+            w.has_blobs(&[sha(&small)]).await.unwrap()
+        );
+    }
 }
 
 /// A manifest may name one id with two lengths. Each position answers for
@@ -926,6 +1028,7 @@ both!(
     steps_are_the_whole,
     nothing_is_left,
     begin_refuses_alike,
+    here_already,
     two_lengths,
     withdrawn_on_the_way,
     two_receivers,
