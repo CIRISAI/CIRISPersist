@@ -63,3 +63,33 @@ fn under_one_megabyte() {
     );
     assert!(with - without < TARGET, "{} bytes", with - without);
 }
+
+/// `with.rs` calls every function that a caller of the store has. One that it does not call is left out by the linker,
+/// and the size is too small.
+#[test]
+fn every_function_is_measured() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let with = fs::read_to_string(root.join("tests/proof_size/with.rs")).unwrap();
+    let mut missing = vec![];
+    let mut functions = 0;
+    for file in fs::read_dir(root.join("src/store")).unwrap() {
+        let path = file.unwrap().path();
+        // the planted mistakes are in no caller's build, and the door that checks an open store is behind the
+        // feature `check`, which the program measured here is built without
+        if path.ends_with("mistakes.rs") || path.ends_with("check.rs") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).unwrap();
+        for line in source.lines().filter_map(|l| l.trim_start().strip_prefix("pub fn ")) {
+            let name = line.split(['(', '<']).next().unwrap();
+            functions += 1;
+            // `open_folder` calls it
+            let called = [format!(".{name}("), format!("::{name}(")].iter().any(|c| with.contains(c));
+            if !called && name != "open" {
+                missing.push(name.to_owned());
+            }
+        }
+    }
+    assert!(functions > 40, "only {functions} found: is the store somewhere else?");
+    assert!(missing.is_empty(), "with.rs does not call {missing:?}");
+}

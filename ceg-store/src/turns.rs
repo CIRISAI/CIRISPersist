@@ -1,4 +1,4 @@
-//! A lock for many readers and one writer, in which nobody is kept out for long.
+//! A lock for many readers and one writer, in which nobody was seen to be kept out for long.
 //!
 //! std's `RwLock` promises nothing about whose turn it is. When a writer waits alone and the last reader
 //! leaves, the lock is free until the writer has woken, and a reader that comes straight back is in again before
@@ -11,8 +11,9 @@
 //!
 //! Once a writer has its turn, each reader gets in before it once at most, with the read it was just beginning.
 //! **Until it has its turn there is no such number:** a `Mutex` keeps no order, so readers that hardly hold the
-//! lock pass it again and again until the writer has woken. That took 19 ms at the longest where it was measured,
-//! with more busy threads than processors. Two ways to close this were tried (branch `ceg-store/d-turns`): both
+//! lock pass it again and again until the writer has woken. Nothing bounds the time by design. It was 19 ms at the
+//! longest on Linux with more busy threads than processors, and 0.43 s on a busy Intel Mac, with one reader that came
+//! back at once 71 to 88 times. Two ways to close this were tried (branch `ceg-store/d-turns`): both
 //! cost many of the puts on such a machine, and the longest put was no shorter for it.
 //!
 //! What is protected is protected by the `RwLock`, whatever happens here: a count that is seen too late costs
@@ -183,7 +184,8 @@ mod tests {
         assert_eq!(lock.coming.load(Ordering::Relaxed), 0);
     }
 
-    /// And the other way: writers that come back at once do not keep a reader out.
+    /// And the other way: writers that come back at once do not keep a reader out for long. How many go first is not
+    /// promised.
     #[test]
     fn writers_do_not_keep_a_reader_out() {
         let (lock, done) = (Turns::new(0u64), AtomicBool::new(false));
@@ -198,15 +200,17 @@ mod tests {
                     }
                 });
             }
-            let mut most = 0;
+            let (mut most, mut longest) = (0, Duration::ZERO);
             for _ in 0..200 {
                 while *lock.read() == 0 {}
                 let before = *lock.read();
+                let t = Instant::now();
                 most = most.max(*lock.read() - before);
+                longest = longest.max(t.elapsed());
             }
             done.store(true, Ordering::Relaxed);
-            println!("at most {most} writers between two reads");
-            assert!(most < 100, "{most}");
+            println!("at most {most} writers between two reads, the longest wait {longest:?}");
+            assert!(longest < SOON / 4, "{longest:?}");
         });
     }
 
