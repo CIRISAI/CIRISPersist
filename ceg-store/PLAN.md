@@ -353,8 +353,23 @@ on both. A process really killed 12 times: 570 and 569 commits confirmed, all th
 `index_threads::readers_that_never_stop_get_the_models_answers`, 514 s there, 74 to 89 s on the arm64 Mac,
 and the whole file 25 s on Windows. And beside four readers that never stop a put waited up to 0.71 s on
 the Intel Mac (1.7 ms on Windows) and a tidying 1.9 s; inside the test's 5 s, but the longest seen
-anywhere. **Open: whether writers wait for readers on macOS, which is what an iPhone has too.** Asked of
-part C (C4). The limit of a job is 120 minutes now.
+anywhere. The limit of a job is 120 minutes now.
+
+**Writers wait for readers, and the cause is std's `RwLock`** (part C, C4, 2026-12-28; from the source of
+Rust 1.97.0, and measured by building std here with macOS's choice of locks; no Mac was used). On macOS and
+iOS the `RwLock` is std's own queue: when a writer waits alone and the last reader leaves, the lock is
+marked free before the writer wakes, so a reader that comes straight back gets in first. The store has two
+such locks (`log`, `index`). With macOS's lock code the longest put in the store's test was 15 ms and a
+tidying 528 ms; with a gate before both locks 10 ms and 225 ms. **On Linux too:** with one reader that
+comes back at once a writer on a bare `RwLock` once waited over 7 s; the store with one such reader, put
+9.9 ms and tidying 355 ms, with the gate 1.4 and 86 ms. Single runs. **The lead's earlier reading, that
+puts beside readers that never pause are slow for want of processors and not for a lock, was wrong or at
+least not the whole of it.** The repair is asked of part D (D3): a test that fails today, a gate that
+costs a read little, and the numbers before and after. The index holds no lock of its own over a whole
+read, and redb's readers do not hold its writer out. Part C's test of the index has the gate in it now,
+prints where its time goes (how often and how long the writer waited, an add alone, a flush), and stops
+after 25 s for each cache: the file takes 26 s here. Whether this is all of what the Intel Mac shows is a
+guess: the wait fits (0.77 s here, 0.71 s there), the 514 s do not; the fork's next run prints it.
 
 **Part E's tests are merged** (2026-12-28; `tests/proof_*`, additions to `src/sim/`, `PROOF.md`): 190 tests
 of all parts together here in 9 min 20 s, and 13 more with `--features mistakes` (`store_mistakes`,
