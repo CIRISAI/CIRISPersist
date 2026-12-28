@@ -9,12 +9,12 @@ claim without a mark is read. Line numbers are of commit 13ada93c. `sqlite.rs` i
 ## In short
 
 - **Nobody reads the counters of blob reads.** One function reads them, `sweep_candidates`, and nothing in this
-  repository calls it. No eviction and no limit hangs on them. I propose to keep no such counter at all (section 2).
+  repository calls it. No eviction and no limit hangs on them. The lead has decided: no such counter, if Edge does not call it (section 2).
 - **Only this part removes a piece.** No function of the part "erase" deletes bytes. The callers in `src/ask` write
   the tombstone first and then call `delete_blob`.
 - **The cleaning at an open can delete good bytes after damage.** If the record of a blob's row is damaged and the
   index is made again, the good piece looks like one without a row. So a delete leaves a note, and only a piece with a
-  note is removed always (section 4). This changes the rule for bytes a little. The lead decides.
+  note is removed always (section 4). The lead has decided it so.
 - **A writer of tombstones for bytes must hold this part's lock.** Without it a blob can stay after its takedown
   (section 3). That is for the part "erase".
 - **`discard_trace_blob` has a safe order**, and nothing is needed from the store for it (section 5).
@@ -49,7 +49,9 @@ One blob is one row, and its bytes are one piece. The row is the truth: a blob i
 | `SEAL` | digest | sealed address, row, made at | `disclosure_seals` |
 | `SEAL_AT` | sealed address, digest | row | its index by address |
 | `TREE_CACHE` | sha | row, own, size, last served | `file_tree_cache` |
+| `LOOSE_KEPT` | one zero byte | nothing. "No open removes a piece without a note" (section 4) | none |
 
+- **No key of these 20 holds anything but hashes, numbers, or one zero byte.** What a producer or a person typed is hashed.
 - `STREAM_HEAD` counts down, so the newest head is the first key and one step finds it. The store reads keys upward only.
 - A stream id is a text that its producer chooses. That is why it is hashed in a key.
 - A list that SQLite gives in order of a text (stream id, row id) is sorted here after it is read.
@@ -128,15 +130,17 @@ away.
 **What the open does:**
 
 1. For each note: if the blob has no row, remove the piece. If it has one again, it stays. Then delete the note.
-2. For each piece without a row and without a note: remove it, **but only if the open of the store told of no damage.**
-   Otherwise leave it and write one line of warning with their number.
+2. For each piece without a row and without a note: remove it, **unless the fact "loose pieces are kept" is there**
+   (space `LOOSE_KEPT`, key one zero byte). An open that tells of any damage or loss in the facts writes that fact before it
+   does anything else. Nothing clears it in step 2. A later repair does.
+
+Its log line says how many loose pieces it removed, how many noted ones, and how many it kept because of that fact.
 
 **Why the note.** By the plan's rule an open removes every piece without a row. Suppose that the record of a row is
 damaged and the index is made again. The key is then gone and the piece is good. The rule would delete the only copy of
 somebody's file for one damaged block. With the note the promise of an erasure does not hang on that guess.
-**What stays open:** an open tells of damage only in the part of the log it reads. The next open reads less and may tell of
-none, and then step 2 removes such pieces. To keep them for good, step 2 would have to be left out, and a write that was cut
-would leave its bytes until somebody asks for them. I propose the version above.
+The lead has decided this, and the lasting fact with it: a
+later open reads less of the log and may tell of no damage any more.
 
 Without a power cut a removal can fail too. Then the store has stopped, or nothing was done. The note is there in both
 cases, and each later change of this part tries the noted pieces again. SQLite does the same with its WAL
@@ -146,6 +150,52 @@ cases, and each later change of this part tries the noted pieces again. SQLite d
 
 **How long the open takes** (ran; optimised, the index in the system's cache): 1.2 ms for 5,040 pieces, so about 25 ms for 100,000 if
 it grows evenly. It reads keys only.
+
+## 4a. When facts are lost: which bytes stay after a takedown or a withdrawal
+
+What a piece is known by are two records in the log of facts: the blob's row (`BLOB`, ours) and the store's own record of
+the piece. Three losses:
+
+- **L1:** the row's record is damaged and its key is still in the index.
+- **L2:** the row is gone from the index. The store still knows the piece.
+- **L3:** the store's record of the piece is gone too. The file is on the disk and nothing names it.
+
+`src/ask` decides what is deleted, and nearly everywhere it asks `has_blob` first. "No" means that `delete_blob` is never
+called. So "a delete always removes the piece" does not help alone.
+
+| route | digests come from | L1 | L2 | L3 |
+|---|---|---|---|---|
+| private words (`disclosures.rs`) | the statement, and `SEAL` for the sealed bytes | gone | gone, for `delete_blob` is called without a question. But if the `SEAL` is lost, the sealed bytes **stay** | **stay** |
+| takedown, members' removal, steward's purge | the notice | gone | **stay**; gone with the rule below | **stay** |
+| withdrawal of a file kept as one blob | the statement | gone | **stay** | **stay** |
+| withdrawal of a chunked file | facts: `STREAM_CHUNK`, `DAG_CHUNK`, `DAG_OF_STREAM` | gone | each chunk or manifest whose row is lost **stays** | **stay** |
+
+And for a chunked file, more:
+
+- **A takedown of a chunked file does not reach its chunks, also with every fact there, and also on SQLite today.** The notice
+  names one digest, one tombstone is written, and `delete_blob` removes the blob of that digest. The chunks stay in the file
+  until a withdrawal of the row is held (read: `takedown.rs:306` and `finalize`; `delete_blob_guarded` follows children and
+  not links). I give the same answer.
+- **The links are lost and the rows are there.** A chunk's digest is in two facts, `STREAM_CHUNK` and `DAG_CHUNK`, so both must
+  be lost before a withdrawal misses it. The manifest's own digest is in `DAG_OF_STREAM` alone. If that is lost, the
+  manifest stays, and with it every chunk that has no `STREAM_CHUNK`.
+- **The other way round:** a chunk that two files share is kept because `STREAM_OF_CHUNK` names the other one. If that fact is
+  lost, a withdrawal of the first file deletes bytes of the second.
+
+**The rule I propose, without a change in `src/ask`.** `has_blob` says yes also where the row is missing, if the store knows
+the piece **and** a tombstone for bytes names it. Then the takedown's own steps go on: it hears "yes", waits its window, asks
+again and calls `delete_blob`, which removes the piece. Nobody is served such a blob, for `get_blob` still gives nothing and the
+tombstone withholds it. It costs one look more, and only where the row is missing. This closes L2 for the second line.
+
+**L3 needs the store.** Ran: a store with one piece, its log of facts deleted, opened with `begin_lost_anew`. `has_piece`
+says no, `remove_piece` says "it was not held", and **the bytes are still in the file**. The log below it would free the
+file (`log/pieces.rs:308`); the store returns before that (`store/pieces.rs`, `remove_piece`).
+
+**The two lines of withdrawals stay open in step 2.** No tombstone is written there, so `has_blob` has nothing to go by. The
+withdrawal itself is a statement and stays held. So a repair that makes the facts again can ask for the cut again.
+
+**A lost log whole** does not make every piece look loose: the store then knows no piece at all. An open removes nothing, and no
+file is found by anybody. It is the loss of a part of the log that makes good pieces look loose.
 
 ## 5. Bytes and a statement
 
@@ -213,7 +263,7 @@ None of them writes here (section 2).
 - `get_blob_range` is not in the count, but `blob_range` of the doors for Edge needs it. I write it. For a clear manifest it
   gives bytes of the **file**, as SQLite does; the door asks the kind first.
 - **A piece that is damaged or gone while its row is there** has no like in SQLite. The read gives an error and `has_blob`
-  says "yes". So the blob is not fetched again. See "For the lead", no. 3.
+  says "yes". **So such a blob cannot be taken again, because the node says it has it.** See "For the lead", no. 3.
 
 ### Streams and links
 
@@ -293,7 +343,12 @@ None of them writes here (section 2).
 The cause: `change_or_make_room` compares each key with all later ones to find a key that is there twice
 (`ceg-store/src/log/mod.rs:548`). `wipe_facts` looks through all replaced facts in the same way (read). A manifest writes
 two facts for each chunk, so 2,048 chunks (1 GiB) take 17 ms (ran). A manifest is at most 1 MiB by default, so I
-estimate that 10,000 chunks and some hundred ms are the most today. Splitting the change would break "all or nothing".
+estimate that 10,000 chunks and some hundred ms are the most today. 
+
+**Until that is mended a `change` has at most 4,000 facts** (the lead; one constant in the code). "All or nothing" is kept in
+this way: the last part has the rows of the blobs and `DAG_OF_STREAM`. **A link counts only if its `DAG_OF_STREAM` is
+there**, in every read and also where "a link that is there stays" is asked. So the links of a write that was cut are as if they
+were not there, and the next write goes over them.
 
 ## 8. Where SQLite's answer looks odd
 
@@ -310,7 +365,8 @@ I give the same answer in each case.
 
 ## 9. What I need
 
-**From the lead, to decide:**
+**From the lead, to decide** (1, 2 and 3 are decided as proposed; new ones are in section 4a: the rule for `has_blob`, and
+`remove_piece` for a file the store does not know):
 
 1. No counters of reads at all (section 2). Edge or the host may call `sweep_candidates`; Edge's session can say.
 2. The note, and what the open does after damage (section 4).
@@ -319,7 +375,7 @@ I give the same answer in each case.
    piece, while today it answers "held already".
 4. `change` with many facts (section 7): a set of keys in place of the comparison. It is not urgent.
 
-**From part S:** the 19 spaces of section 1; a field in `CegBackend` for this part's lock; one call in `open_now`, after the
+**From part S:** the 20 spaces of section 1; a field in `CegBackend` for this part's lock; one call in `open_now`, after the
 store is open and before anybody has it, with the damage the open told of.
 
 **From the part "rows":** the look "does a held statement other than a custody receipt state this address", to be called with
