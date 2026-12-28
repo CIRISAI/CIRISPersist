@@ -99,6 +99,10 @@
 //! record (an erased statement, a replaced or deleted fact), and the moment in which a tidied segment changes
 //! its file or a segment of own facts goes. There is no sync in any of them.
 //!
+//! No file is deleted while somebody has it open, for not every system can do that and let the name be used
+//! again. A segment's file that goes is not opened by a reader any more; the removal of a piece waits for the
+//! reads of pieces under way, and nobody begins one of a piece that is going.
+//!
 //! # What erasing leaves
 //!
 //! The record's head (its ids, its number, when it was held) and what the rule read from the statement
@@ -238,7 +242,12 @@ impl<F: Files> Log<F> {
         let (statements, a) =
             Chain::open(files.clone(), Kind::Statements, settings.statements, salt, covers.0, last.copy)?;
         let (own, b) = Chain::open(files.clone(), Kind::Own, settings.facts, salt.rotate_left(32), covers.1, None)?;
-        let reader = Reader { files: files.clone(), statements: statements.shared.clone(), own: own.shared.clone() };
+        let reader = Reader {
+            files: files.clone(),
+            statements: statements.shared.clone(),
+            own: own.shared.clone(),
+            pieces: Arc::default(),
+        };
         let mut log = Log {
             files,
             statements,

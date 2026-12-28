@@ -7,7 +7,10 @@ use crate::{
     types::{At, Id},
     Error, Result,
 };
-use std::{io::Read, sync::Arc};
+use std::{
+    io::Read,
+    sync::{Arc, PoisonError},
+};
 
 /// The smallest block with a checksum of its own. There are at most 2048 of them.
 const BLOCK: u64 = 64 << 10;
@@ -48,7 +51,8 @@ impl Piece {
 /// It is a piece only after [`Log::finish_piece`]. If this is dropped before, or the power goes, the file
 /// is a loose one: [`Log::remove_piece`] removes it, which the store does at open for all of them.
 pub struct PieceWriter<F: Files> {
-    file: F::File,
+    /// `None` once it is a piece: then it may be removed, and nobody may have it open.
+    file: Option<F::File>,
     hash: Id,
     piece: Piece,
     /// The checksum of the block that is not full yet.
@@ -92,7 +96,7 @@ impl<F: Files> PieceWriter<F> {
             return Ok(());
         }
         self.state = State::Broken;
-        self.file.write_at(bytes, self.at)?;
+        self.file.as_ref().ok_or(Error::Stopped)?.write_at(bytes, self.at)?;
         self.state = State::Written;
         while !bytes.is_empty() {
             let room = self.piece.block - self.at % self.piece.block;
@@ -115,7 +119,7 @@ impl<F: Files> PieceWriter<F> {
             State::Synced => return Ok(()),
             State::Written => self.state = State::Broken,
         }
-        self.file.sync()?;
+        self.file.as_ref().ok_or(Error::Stopped)?.sync()?;
         self.state = State::Synced;
         Ok(())
     }
@@ -145,7 +149,7 @@ impl<F: Files> Log<F> {
         match self.make_file(hash) {
             Ok(file) => {
                 let crc = crc32fast::Hasher::new();
-                Ok((PieceWriter { file, hash: *hash, piece, crc, at: 0, state, log, token }, begun))
+                Ok((PieceWriter { file: Some(file), hash: *hash, piece, crc, at: 0, state, log, token }, begun))
             }
             Err(e) => {
                 self.take_back(hash, &begun)?;
@@ -183,7 +187,9 @@ impl<F: Files> Log<F> {
             Change { space: PIECES, key: &w.hash, value: Some(&value) },
             Change { space: LOOSE, key: &w.hash, value: None },
         ];
-        self.change_any(&done, current)
+        let done = self.change_any(&done, current)?;
+        w.file = None;
+        Ok(done)
     }
 
     /// Whether this writer's file is still the one the log knows under its hash.
@@ -255,7 +261,11 @@ impl<F: Files> Log<F> {
 
     /// Overwrite a piece's file and delete it.
     fn free(&mut self, hash: &Id) -> Result<()> {
+        // whoever reads it is done after this, and nobody begins to
+        let going = |hash| *self.reader.pieces.write().unwrap_or_else(PoisonError::into_inner) = hash;
+        going(Some(*hash));
         let freed = self.overwrite(hash).and_then(|()| chain::remove(&*self.files, &name(hash)));
+        going(None);
         self.or_stop(freed)
     }
 

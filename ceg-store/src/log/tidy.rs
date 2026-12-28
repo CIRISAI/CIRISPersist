@@ -594,7 +594,7 @@ impl<F: Files> Log<F> {
         if is_there(is_old) && is_there(is_new) {
             let gone = if done { old } else { generation };
             // no reader opens the one that goes any more
-            self.statements.set_copy(segment, (!done).then_some(generation));
+            self.statements.set_copy(segment, Some(gone));
             chain::remove(&*self.files, &name(Kind::Statements, segment, gone))?;
         } else {
             // one of them was cut to nothing already

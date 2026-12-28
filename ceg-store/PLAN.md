@@ -244,6 +244,16 @@ about 3.4 us a segment at every open of a store that was never tidied. For D, fr
 `Durability::BestEffort` the store opens the log once before the real open, and that first open settles and
 mends the note, so its damage is told to nobody.
 
+**No file of the log is open while it is deleted** (part B, merged 2026-12-28, 152 tests together). The fork
+session saw from the source that a reader of a piece could have its file open during a removal; part B found
+two more such places (a finished `PieceWriter` kept its file; a reader looking for a segment opened both
+names). Without POSIX deletes (older Windows, some file systems) the name would stay and making it again
+would be refused. Now a piece's file is open only under a lock of its reader's own, a removal waits for the
+reads of pieces under way, a finished writer lets its file go, and a reader opens the file that does not
+count only if there is no other. The test `a_piece_removed_while_it_is_read_on_real_files` also runs over
+a file layer that refuses to delete an open file, so this is checked on every system. For D: `Store::empty`
+in `src/store/pieces.rs` opens a piece's file itself; nobody has checked whether it can be open at a delete.
+
 **After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
 every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,
 and lists what an open would do); the records one by one with their state; `RedbIndex::look` with the reason
