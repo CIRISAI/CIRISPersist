@@ -215,6 +215,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// A damaged record stops this with `Error::Damaged`, for it may have been a fact that is needed. With
     /// `give_up_damaged` it is deleted with its segment. The index still names its key, and reading it says "damaged";
     /// should the index ever be made again nobody knows the key, and [`Opening::facts_lost`](super::Opening) is true.
+    ///
+    /// **A segment that is gone stops this for good**, also with `give_up_damaged`: `Error::Damaged` each time, with the
+    /// same file and `at` 0. The store works on, but its log of facts only grows. Do not ask again and again:
+    /// [`Log::tidy_facts`](crate::log::Log::tidy_facts) says what is left to do.
     pub fn tidy_facts(&self, give_up_damaged: bool) -> Result<bool> {
         let mut w = self.writer()?;
         // what is needed no more goes only as far as the index is safe without it
