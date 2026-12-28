@@ -322,6 +322,13 @@ the limit is 45 now. On Windows the many-threads test on real files tidied only 
    measured: what that reading costs on a large store. Only read: that a closing log waits for a `Tidying`
    in the middle of its sync.
 
+**The fork's run of 67aa987e, Windows** (2026-12-28): green, 158 of 158 and the six mistakes.
+`readers_do_not_keep_a_writer_out` there: the longest change with four readers that never stop was a tidying,
+165 ms; a put 1 ms, an erasure 2.3 ms, a flush 0.3 ms. macOS got no runner and was run again. The tests of
+the reader now go on until they have met what they are there to show (10 segments tidied and 10 statements
+read again because of a tidying; for pieces 50 whole reads and 20 reads again), and fail after 120 s with
+words that say what was missing.
+
 **After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
 every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,
 and lists what an open would do); the records one by one with their state; `RedbIndex::look` with the reason

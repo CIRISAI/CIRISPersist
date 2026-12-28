@@ -298,7 +298,21 @@ fn rest(looks: &mut u32) {
     }
 }
 
-/// How many rounds a test on real files does: `ROUNDS=n` for another number.
+/// So long a test may look for what it is there to show, however slow the disk is.
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// Whether a test goes on: until its rounds are done and it has met everything often enough. Each is what it is,
+/// how often it was met, and how often it has to be. It fails after [`LIMIT`].
+fn go_on(what: &str, begun: Instant, rounds_done: bool, met: &[(&str, u64, u64)]) -> bool {
+    let missing: Vec<_> = met.iter().filter(|m| m.1 < m.2).collect();
+    if !missing.is_empty() && begun.elapsed() > LIMIT {
+        let missing: Vec<_> = missing.iter().map(|m| format!("{} {} of {} times", m.0, m.1, m.2)).collect();
+        panic!("{what}: in {LIMIT:?} it met too little to show anything: {}", missing.join(", "));
+    }
+    !rounds_done || !missing.is_empty()
+}
+
+/// How many rounds a test on real files does at least: `ROUNDS=n` for another number.
 fn rounds(usual: u32) -> u32 {
     std::env::var("ROUNDS").map_or(usual, |n| n.parse().unwrap())
 }
@@ -406,9 +420,20 @@ struct Both<F: Files> {
     value: [AtomicU64; 3],
     stop: AtomicBool,
     tidied: AtomicU64,
+    /// The segment that is being tidied.
+    segment: AtomicU64,
+    /// Statements read again with the log held: only a tidying gives them another place.
+    moved: AtomicU64,
 }
 
-const ROWS: u8 = 200;
+const ROWS: usize = 200;
+
+/// A row is erased once and gets nothing after that, so there are new ones as the rounds go on.
+fn some_row(rng: &mut Rng, round: u64) -> Id {
+    let mut row = [rng.below(ROWS) as u8; 32];
+    row[..8].copy_from_slice(&(round / 2000).to_le_bytes());
+    row
+}
 
 fn reading<F: Files>(b: &Both<F>, reader: &Reader<F>, seed: u64, counts: &Counts) -> (u64, u64) {
     let (mut rng, mut reads, mut again, mut looks) = (Rng(seed), 0, 0, 0);
@@ -437,12 +462,17 @@ fn reading<F: Files>(b: &Both<F>, reader: &Reader<F>, seed: u64, counts: &Counts
             if m.rows.is_empty() {
                 continue;
             }
-            let n = 1 + rng.below(m.rows.len()) as u64;
-            m.rows[&n].clone()
+            let mut one = || &m.rows[&(1 + rng.below(m.rows.len()) as u64)];
+            // half of the looks go to the segment that is being tidied, if they find a row of it
+            let segment = b.segment.load(Ordering::Relaxed);
+            let first = one();
+            let there = (reads % 2 == 0).then(|| (0..20).map(|_| one()).find(|e| u64::from(e.at.segment) == segment));
+            there.flatten().unwrap_or(first).clone()
         };
         let gone = b.erased.read().unwrap().contains(&e.row);
         let s = counts.read(|| reader.statement(e.at, &e.statement)).or_else(|_| {
             again += 1;
+            b.moved.fetch_add(1, Ordering::Relaxed);
             let log = b.log.lock().unwrap();
             let at = b.index.read().unwrap().rows[&e.number].at;
             log.statement(at, &e.statement)
@@ -473,6 +503,7 @@ fn tidying<F: Files>(b: &Both<F>) -> u64 {
         // others get the log between two tidyings
         std::thread::sleep(Duration::from_micros(100));
         let Some(mut t) = begun else { continue };
+        b.segment.store(segment.into(), Ordering::Relaxed);
         while t.step().unwrap() {}
         let mut log = b.log.lock().unwrap();
         if let Some(c) = log.finish_tidy(&mut t).unwrap() {
@@ -501,6 +532,8 @@ fn many_threads<F: Files>(what: &str, files: F, rounds: u64) {
         value: Default::default(),
         stop: AtomicBool::new(false),
         tidied: AtomicU64::new(0),
+        segment: AtomicU64::new(0),
+        moved: AtomicU64::new(0),
     };
     let (mut reads, mut again, mut tidied) = (0, 0, 0);
     std::thread::scope(|s| {
@@ -521,13 +554,16 @@ fn many_threads<F: Files>(what: &str, files: F, rounds: u64) {
         }
         let stop = Stop(&b.stop);
         let mut looks = 0;
-        // on a slow disk some more, until enough was tidied meanwhile
-        for round in (1..=rounds * 20).take_while(|n| *n <= rounds || b.tidied.load(Ordering::Acquire) < 3) {
+        let met = || {
+            let [tidied, moved] = [&b.tidied, &b.moved].map(|n| n.load(Ordering::Acquire));
+            [("segments tidied", tidied, 10), ("statements read while their segment was tidied", moved, 10)]
+        };
+        for round in (1..).take_while(|n| go_on(what, begun, *n > rounds, &met())) {
             done = round;
             let mut log = b.log.lock().unwrap();
             match rng.below(4) {
                 0 | 1 => {
-                    let (id, row) = (rng.id(), [rng.below(ROWS.into()) as u8; 32]);
+                    let (id, row) = (rng.id(), some_row(&mut rng, round));
                     if b.begun.read().unwrap().contains(&row) {
                         continue;
                     }
@@ -554,7 +590,7 @@ fn many_threads<F: Files>(what: &str, files: F, rounds: u64) {
                     }
                 }
                 _ => {
-                    let row = [rng.below(ROWS.into()) as u8; 32];
+                    let row = some_row(&mut rng, round);
                     let places = b.index.read().unwrap().voices(&row);
                     if places.is_empty() || rng.below(3) > 0 {
                         continue;
@@ -579,10 +615,11 @@ fn many_threads<F: Files>(what: &str, files: F, rounds: u64) {
     });
     println!(
         "{what}: {:?} for {done} rounds: {puts} puts, {changes} facts changed, {erasures} erasures, {tidied} segments \
-         tidied; {reads} reads, {again} of them done again with the log held; {counts}",
-        begun.elapsed()
+         tidied; {reads} reads, {again} of them done again with the log held, {} for a tidying; {counts}",
+        begun.elapsed(),
+        b.moved.load(Ordering::Relaxed)
     );
-    assert!(reads > 1000 && tidied > 2);
+    assert!(reads > 1000);
     let (log, m) = (b.log.into_inner().unwrap(), b.index.into_inner().unwrap());
     same(&made_again(&log).unwrap(), &m);
     let mut c = Content::default();
@@ -841,7 +878,7 @@ fn one_piece<F: Files>(what: &str, files: F, rounds: u32, room: &dyn Fn(Option<u
     let _turn = my_turn();
     let (begun, counts) = (Instant::now(), Arc::new(Counts::default()));
     let files = Arc::new(Counted(files, counts.clone()));
-    let [mut puts, mut given_up] = [0; 2];
+    let [mut puts, mut given_up, mut done] = [0; 3];
     let hash = [0xcd; 32];
     let bytes: Vec<u8> = (0..150_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
     let log = Log::open(files, SETTINGS, Default::default()).unwrap().0;
@@ -880,7 +917,12 @@ fn one_piece<F: Files>(what: &str, files: F, rounds: u32, room: &dyn Fn(Option<u
         let _stop = Stop(&stop);
         let current = |space: u16, key: &[u8]| index.read().unwrap().fact(space, key);
         let tell = |c| index.write().unwrap().add(&c);
-        for round in 0..rounds {
+        let met = || {
+            let [whole, again] = [&whole, &again].map(|n| n.load(Ordering::Acquire));
+            [("whole reads", whole, 50), ("reads while the piece was going", again, 20)]
+        };
+        for round in (0..).take_while(|n| go_on(what, begun, *n >= rounds, &met())) {
+            done = round + 1;
             let mut writer = {
                 let mut log = log.lock().unwrap();
                 if round % 3 == 0 {
@@ -915,11 +957,10 @@ fn one_piece<F: Files>(what: &str, files: F, rounds: u32, room: &dyn Fn(Option<u
     });
     let [whole, again, none] = [whole, again, none].map(AtomicU64::into_inner);
     println!(
-        "{what}: {:?} for {rounds} rounds: {puts} puts and removes, {given_up} given up; {whole} reads, {again} of them \
+        "{what}: {:?} for {done} rounds: {puts} puts and removes, {given_up} given up; {whole} reads, {again} of them \
          done again with the log held, {none} times there was no piece; {counts}",
         begun.elapsed()
     );
-    assert!(whole > 20);
 }
 
 #[test]
