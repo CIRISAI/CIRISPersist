@@ -108,7 +108,7 @@ Each part adds its own `pub mod` line to `src/lib.rs` and nothing else there.
 |---|---|---|
 | **D** the store | `ceg-store/d-store` | `Store`: open (lock, read the log from where the index is, finish erasures, a new rule's version), put, the reads, erase, tidy, close. The six deliberate mistakes behind the feature `mistakes` |
 | **E** the proof | `ceg-store/e-proof` | step 1's targets as tests, each seen to fail once: 100,000 cuts for every kind of record, a new segment, tidying and a new index; the four faults; the index deleted at any moment; 1,000,000 rows; the size |
-| **F** other systems | (the fork) | the same tests on macOS and Windows; a build for Android, iOS and `wasm32` |
+| **F** other systems | (the fork session) | the same tests on macOS and Windows, after each merge into `ceg-store/step1` |
 | **G** a tool | `ceg-store/g-tool` | list, show, check, export: there is no `sqlite3` for this store |
 
 Step 1 is done when every box of the issue's step 1 is ticked by a test that has been seen to fail.
@@ -129,10 +129,16 @@ Each step gets its own section here, with branches and owners, when the step bef
 
 ## Tests on other systems: the fork
 
-The fork is `emooreatx/CIRISPersist`. Its Actions do not count against the organisation.
+The fork is `emooreatx/CIRISPersist`, public, so its Actions cost nothing and do not count against the
+organisation. It is not a GitHub fork: it holds snapshots, one commit for each run, and no history of Persist.
 
 - Work branches go to CIRISAI as `ceg-store/...` and start nothing there.
-- For a run on macOS and Windows the lead pushes to the **fork** a branch `ci/<name>`: the work branch plus
-  one commit that removes the organisation's workflows and adds one small workflow for `ceg-store/`.
-  That commit never goes to CIRISAI.
-- Linux is not run there: the sessions' own machines do it.
+- One session cannot hold two repositories of the same name, so the fork has a session of its own (**the
+  fork session**). Only that session pushes to the fork. The lead tells it which branch to run.
+- `ceg-store/ci/to-fork.sh <branch>` pushes one commit to the fork's `main`: the files of that branch,
+  without the organisation's `.github/`, with the one workflow of `ceg-store/ci/fork-workflow.yml` in its
+  place. Nothing is forced and no pull request is opened. With a second argument `ci/<name>` it goes to that
+  branch of the fork, for two runs at the same time.
+- The workflow runs `cargo test` and `cargo clippy` in `ceg-store/` on macOS and Windows.
+- Linux is not run there: the sessions' own machines do it. Builds for Android, iOS and `wasm32` are
+  checked on Linux too (`cargo check --target ...`), since they need no run.
