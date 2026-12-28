@@ -120,7 +120,7 @@ def main() -> int:
                 )
                 assert f"self.{what}(" in fn, name
         special = {
-            "edition2_generation": "self.generation(self.inner.edition2_generation().await?)",
+            "edition2_generation": "Ok(self.generation(self.inner.edition2_generation().await?))",
             "put_edition2_statement": "self.put(row).await",
         }
         if name in special:

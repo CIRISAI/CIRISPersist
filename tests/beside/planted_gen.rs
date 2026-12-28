@@ -137,7 +137,7 @@ impl FederationDirectory for Planted {
     async fn edition2_generation(
         &self,
     ) -> Result<Option<ciris_persist::federation::edition2::store::Generation>, Error> {
-        self.generation(self.inner.edition2_generation().await?)
+        Ok(self.generation(self.inner.edition2_generation().await?))
     }
     async fn edition2_objects(&self, typ: &str) -> Result<Vec<Vec<u8>>, Error> {
         let v = self.inner.edition2_objects(typ).await?;

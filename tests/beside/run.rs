@@ -96,8 +96,12 @@ fn outcome(a: &Ans) -> String {
     String::new()
 }
 
-/// Run one world. The steps given so far come back too, for [`shorten`].
-pub fn run(s: &Setup) -> (Stats, Result<(), Box<(Found, Vec<Step>)>>) {
+/// How a world ends: without a difference, or with the first one and the steps
+/// given until then, for [`shorten`].
+pub type End = Result<(), Box<(Found, Vec<Step>)>>;
+
+/// Run one world.
+pub fn run(s: &Setup) -> (Stats, End) {
     let mut stats = Stats::default();
     let mut world = World::new(s.seed);
     let mut rng = Rng::new(s.seed ^ 0x5EED_0F4E_AD50_0000);
@@ -141,7 +145,7 @@ pub fn run(s: &Setup) -> (Stats, Result<(), Box<(Found, Vec<Step>)>>) {
         if rng.chance(50) {
             reads.extend(seen.any_above(&mut rng));
         }
-        if (n + 1) % s.all_every == 0 || n + 1 == s.steps {
+        if (n + 1).is_multiple_of(s.all_every) || n + 1 == s.steps {
             reads.extend(seen.everything());
         }
         if let Some((i, a, b)) = pair.ask(&reads, &mut stats) {
@@ -161,7 +165,7 @@ pub fn run(s: &Setup) -> (Stats, Result<(), Box<(Found, Vec<Step>)>>) {
 
 /// Say how far a world is, when `BESIDE_TELL` asks for it.
 fn so_far(stats: &Stats, since: Instant) {
-    if stats.steps % 250 == 0 && std::env::var("BESIDE_TELL").is_ok() {
+    if stats.steps.is_multiple_of(250) && std::env::var("BESIDE_TELL").is_ok() {
         println!(
             "  after {} steps: {} reads, {:.1} s; slowest so far {:?}, {:?}",
             stats.steps,

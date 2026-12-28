@@ -298,7 +298,7 @@ pub struct World {
 
 /// Every second world begins with the test's genesis in both stores.
 pub fn begins_with_genesis(seed: u64) -> bool {
-    seed % 2 == 0
+    seed.is_multiple_of(2)
 }
 
 /// The test's genesis: Persist's own fixture, with made keys, at an instant of

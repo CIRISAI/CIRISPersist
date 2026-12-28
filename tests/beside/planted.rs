@@ -186,10 +186,12 @@ impl Planted {
 
     /// Go on with what an earlier wrapper of the same store remembers.
     pub fn take_memory(&self, old: &Planted) {
-        let was = |m: &Mutex<BTreeMap<RowId, (String, String)>>| {
-            m.lock().unwrap_or_else(PoisonError::into_inner).clone()
-        };
-        *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = was(&old.seen);
+        let was = old
+            .seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = was;
         *self
             .generation
             .lock()
@@ -266,9 +268,9 @@ impl Planted {
         Some((g, rows))
     }
 
-    fn generation(&self, v: Option<Generation>) -> Result<Option<Generation>, Error> {
+    fn generation(&self, v: Option<Generation>) -> Option<Generation> {
         if self.plant.kind != Kind::StillGeneration {
-            return Ok(v);
+            return v;
         }
         let mut kept = self
             .generation
@@ -276,19 +278,19 @@ impl Planted {
             .unwrap_or_else(PoisonError::into_inner);
         let Some(was) = *kept else {
             *kept = v;
-            return Ok(v);
+            return v;
         };
         if v == Some(was) {
-            return Ok(v);
+            return v;
         }
         // Not `hit`: the token is random, and the run must repeat. The count
         // of changes decides.
         if self.plant.rare && v.is_some_and(|g| g.seq % 16 != 0) {
             *kept = v;
-            return Ok(v);
+            return v;
         }
         self.fire();
-        Ok(Some(was))
+        Some(was)
     }
 
     async fn put(&self, row: &AdmittedRow) -> Result<bool, Error> {
