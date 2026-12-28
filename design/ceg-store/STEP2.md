@@ -86,6 +86,14 @@ writer too.
 - While it is held: never take it again (that waits for ever), never wait for a signer or the network, never keep it over an
   `.await`. The words at `lock` say the same with an example.
 
+- **Never take it in the rule** (`rule.rs`): the store asks the rule while it holds its own log, also in `check`.
+- Never give `put_piece` a reader that waits for something else. Do not call `tidy`, `check` or `flush` while it is held.
+- **A panic while it is held does not close it.** The next writer finds the work half done in a running process, where no
+  open mends it. So the same call made again has to finish each sequence of several calls. Each part tests its own with a
+  panic planted between two calls.
+- An unfinished `PieceWriter` makes nobody wait, but `begin_piece`, `put_piece` and `remove_piece` of the same hash give
+  `Error::Invalid` at once. That is no fault of the store.
+
 So a put can wait while a blob of up to 1 MiB is written and synced. That is accepted for step 2. **To be measured** when
 blobs are in.
 
@@ -99,6 +107,9 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
   be read, or whose kind is unknown; the note where the facts begin or how far they go; the facts begun anew; damaged
   records given up by `tidy_facts`, from the next open on. A damaged **value** whose key can be read is not in it: reading
   that fact says "damaged". It can be true where the index still knows every key.
+- **`Error::Damaged` from `fact()` is never read as "there is none".** Every part hands it on as an error for that key. The
+  field above is only right if they do: with the index kept, a hole in the log of facts may be told in no other way than
+  by these errors, one for each key.
 - **What it cannot tell of:** the last commits of the last segment of facts, if they are damaged and the index has not seen
   them. A power cut does not do that where syncs are kept.
 - **How long.** For ever, in step 2: the store writes it down in a file of its own and never takes it back. The backend keeps no mark

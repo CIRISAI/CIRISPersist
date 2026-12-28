@@ -122,7 +122,7 @@ RULES: list[tuple[str, str]] = [
     ("sealed", r"^BlobFloorStore::store_stream_dek(_grants)?$"),
     ("blobs", r"^(HeldBlobScope|ManifestBlobs|BlobFloorStore|BlobWriteStore|TreeCacheStore|RoomEvictionStore)::"),
     ("blobs", r"^Backend::\w*trace_blob\w*$"),
-    ("blobs", r"^FederationDirectory::dag_\w+$"),
+    ("blobs", r"^FederationDirectory::(dag_\w+|held_blob_is_a_disclosure)$"),
     ("sealed", r"^FederationDirectory::\w*disclosure_seal\w*$"),
     ("sealed", r"^BlobStorage::(\w*at_rest_grant\w*|community_dek_\w+|stream_dek_\w+|stream_key_state|\w*key_grant\w*"
              r"|load_\w+|minter_of_blob|\w*blob_epoch\w*)$"),
