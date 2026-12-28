@@ -12,7 +12,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::spaces::{PURGE_NOTICES, PURGE_ORDER, ROW_STUBS, TOMBSTONED, TOMBSTONES};
+use super::spaces::{
+    ATTESTATIONS, FOLD, PURGE_NOTICES, PURGE_ORDER, ROW_STUBS, TOMBSTONED, TOMBSTONES,
+};
 use super::{not_yet, BackendError, CegBackend, CegStore, Failed};
 use crate::federation::edition2::names::RowId;
 use crate::federation::steward_purge::{PurgeExecution, PurgePutOutcome, PurgeTombstone};
@@ -90,6 +92,12 @@ fn read<T: for<'a> Deserialize<'a>>(
     }
 }
 
+/// Is there a fact under this key? Its value is not looked at, so one that is damaged is there too.
+fn has(store: &CegStore, space: Space, key: &[u8]) -> Answer<bool> {
+    let first = store.facts(space, key, 1)?;
+    Ok(first.first().is_some_and(|k| k == key))
+}
+
 /// What the keys that begin with this id have after it, in order.
 fn after_id(store: &CegStore, space: Space, id: &Id, limit: usize) -> Answer<Vec<Id>> {
     let (mut found, mut from) = (Vec::new(), id.to_vec());
@@ -133,6 +141,10 @@ struct Changes(Vec<(Space, Vec<u8>, Option<Vec<u8>>)>);
 impl Changes {
     fn put(&mut self, space: Space, key: &[&[u8]], value: Vec<u8>) {
         self.0.push((space, key.concat(), Some(value)));
+    }
+
+    fn delete(&mut self, space: Space, key: &[u8]) {
+        self.0.push((space, key.to_vec(), None));
     }
 
     fn done(self, store: &CegStore) -> Answer<()> {
@@ -301,8 +313,10 @@ impl CegBackend {
         let (row, withdrawal, stub) = (*row_id, withdrawal.hex(), stub.to_owned());
         self.statements("drop_erased_row", move |s| {
             let mut lock = s.lock();
-            // the door's own gate: another held row names this one as its target
-            if s.naming_as(&row, "target")?.is_empty() {
+            // the door's own gate: another held row names this one as its target, and no attestation has its id
+            if s.naming_as(&row, "target")?.is_empty()
+                || has(s.store, ATTESTATIONS, row.hex().as_bytes())?
+            {
                 return Ok(0);
             }
             // What cannot be read from the statements goes first: after a cut the row is still held, and the same
@@ -311,10 +325,13 @@ impl CegBackend {
             if s.store.voices(&row.0)?.iter().any(|v| !v.erased) {
                 stub_for(s.store, &mut changes, &row, withdrawal, stub)?;
             }
-            // MISSING, and nobody can keep either yet (`put_fold_record` and the writes of attestations say "not yet"):
-            // the row's fold record goes in this same change, also when no voice is held; and before all of it, an
-            // attestation with the row's id stops the drop.
+            // also where no voice is held, as SQLite does
+            if has(s.store, FOLD, &row.0)? {
+                changes.delete(FOLD, &row.0);
+            }
             changes.done(s.store)?;
+            #[cfg(feature = "ceg-under-test")]
+            between_calls::now(s.store, &row);
             Ok(s.erase(&mut lock, &row)? as u64)
         })
         .await
@@ -388,6 +405,8 @@ impl CegBackend {
                 stub_for(s.store, &mut changes, &row, notice, stub)?;
             }
             changes.done(s.store)?;
+            #[cfg(feature = "ceg-under-test")]
+            between_calls::now(s.store, &row);
             Ok(s.erase(&mut lock, &row)? as u64)
         })
         .await
@@ -572,5 +591,46 @@ impl CegBackend {
             keep(s.store, &header, &tombstones)
         })
         .await
+    }
+}
+
+/// **Tests only**: what a test does between the two calls of a drop, where a cut leaves a row held and its stub kept.
+#[cfg(feature = "ceg-under-test")]
+mod between_calls {
+    use super::{CegBackend, CegStore, Id, RowId};
+    use std::sync::{Mutex, PoisonError};
+
+    type Todo = (usize, Id, Box<dyn FnOnce() + Send>);
+    /// For which store (its place in memory) and which row.
+    static TODO: Mutex<Vec<Todo>> = Mutex::new(Vec::new());
+
+    fn place(store: &CegStore) -> usize {
+        std::ptr::from_ref(store) as usize
+    }
+
+    impl CegBackend {
+        /// Do this once, in the next drop of this row, after its facts are changed and before its text is erased. It
+        /// must not ask this backend anything: the lock is held.
+        pub fn between_the_calls_of_a_drop(
+            &self,
+            row: &RowId,
+            todo: impl FnOnce() + Send + 'static,
+        ) {
+            let mut all = TODO.lock().unwrap_or_else(PoisonError::into_inner);
+            all.push((place(&self.open.store), row.0, Box::new(todo)));
+        }
+    }
+
+    pub(super) fn now(store: &CegStore, row: &RowId) {
+        let found = {
+            let mut all = TODO.lock().unwrap_or_else(PoisonError::into_inner);
+            let at = all
+                .iter()
+                .position(|(s, r, _)| (*s, *r) == (place(store), row.0));
+            at.map(|at| all.swap_remove(at).2)
+        };
+        if let Some(todo) = found {
+            todo();
+        }
     }
 }
