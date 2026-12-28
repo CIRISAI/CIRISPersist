@@ -604,7 +604,20 @@ mod tests {
         let engine = Engine::with_signer(signer, "sqlite::memory:")
             .await
             .expect("construct engine");
-        let sq = engine.sqlite_backend().expect("sqlite backend");
+        // by the engine's backend, whichever it is
+        let insert = |row: crate::store::TraceEventRow| {
+            let backend = engine.backend().clone();
+            async move {
+                let rows = std::slice::from_ref(&row);
+                match &backend {
+                    crate::BackendDispatch::Sqlite(b) => b.insert_trace_events_batch(rows).await,
+                    #[cfg(feature = "ceg")]
+                    crate::BackendDispatch::Ceg(b) => b.insert_trace_events_batch(rows).await,
+                    #[cfg(feature = "postgres")]
+                    crate::BackendDispatch::Postgres(b) => b.insert_trace_events_batch(rows).await,
+                }
+            }
+        };
 
         let before = chrono::Utc::now();
 
@@ -661,10 +674,7 @@ mod tests {
             pubkey_ml_dsa_65: None,
             pqc_key_id: None,
         };
-        let rep = sq
-            .insert_trace_events_batch(std::slice::from_ref(&row))
-            .await
-            .expect("insert");
+        let rep = insert(row.clone()).await.expect("insert");
         assert_eq!(rep.inserted, 1);
 
         let s = engine.storage_summary().await.expect("summary");
@@ -703,10 +713,7 @@ mod tests {
         // and the stored instant must not move: letting a replay refresh it
         // would make a stuck producer look live, which is this issue's second
         // failure mode wearing a different hat.
-        let rep2 = sq
-            .insert_trace_events_batch(std::slice::from_ref(&row))
-            .await
-            .expect("re-insert");
+        let rep2 = insert(row).await.expect("re-insert");
         assert_eq!(rep2.inserted, 0, "the re-delivery must conflict");
         assert_eq!(rep2.conflicted, 1);
         let s2 = engine.storage_summary().await.expect("summary 2");
@@ -974,6 +981,8 @@ mod tests {
                 crate::engine::AuditDispatch::Sqlite(_) => {
                     panic!("expected postgres dispatch");
                 }
+                #[cfg(feature = "ceg")]
+                crate::engine::AuditDispatch::Ceg(_) => panic!("expected postgres dispatch"),
             }
             prev_hash = entry.entry_hash.clone();
             entries.push(entry);
@@ -1654,8 +1663,7 @@ mod tests {
         use uuid::Uuid;
 
         let (engine, actor_signer) = audit_actor("sqlite::memory:").await;
-        let sq = engine.sqlite_backend().expect("sqlite backend");
-        let audit = crate::audit::sqlite::SqliteAuditBackend::new(sq.conn_handle());
+        let audit = engine.audit_service();
 
         let actor = String::new();
         let base_ts = chrono::DateTime::parse_from_rfc3339("2026-02-01T00:00:00Z")
@@ -1679,7 +1687,14 @@ mod tests {
             let entry = crate::audit::verify::seal_entry(&actor_signer, entry)
                 .await
                 .expect("seal");
-            audit.record_entry(entry).await.unwrap();
+            match &audit {
+                crate::engine::AuditDispatch::Sqlite(b) => b.record_entry(entry).await,
+                #[cfg(feature = "ceg")]
+                crate::engine::AuditDispatch::Ceg(b) => b.record_entry(entry).await,
+                #[cfg(feature = "postgres")]
+                crate::engine::AuditDispatch::Postgres(b) => b.record_entry(entry).await,
+            }
+            .unwrap();
         }
 
         // Both tenants' genesis rows have the same recorded_at —

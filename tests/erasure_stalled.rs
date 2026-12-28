@@ -62,6 +62,10 @@ async fn holds(e: &Engine, sha: &[u8; 32]) -> bool {
     if let Some(b) = e.sqlite_backend() {
         return has(b.as_ref(), &[*sha]).await.unwrap()[0];
     }
+    #[cfg(feature = "ceg")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
+        return has(b.as_ref(), &[*sha]).await.unwrap()[0];
+    }
     #[cfg(feature = "postgres")]
     if let Some(b) = e.postgres_backend() {
         return has(b.as_ref(), &[*sha]).await.unwrap()[0];

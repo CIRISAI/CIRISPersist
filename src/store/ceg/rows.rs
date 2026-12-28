@@ -19,8 +19,8 @@ use crate::federation::edition2::index_reads::{
 };
 use crate::federation::edition2::names::RowId;
 use crate::federation::edition2::store::{
-    address_of, asserted_at_column, Generation, ServedStatement, StatementCursor, MAX_PAGE,
-    NO_ADDRESS, ROW_TYP,
+    address_of, asserted_at_column, Generation, ServedStatement, StatementCursor, FILE_FAMILY,
+    MAX_PAGE, NO_ADDRESS, ROW_TYP,
 };
 
 /// Everything.
@@ -318,9 +318,10 @@ impl CegBackend {
         row: &RowId,
     ) -> Result<(), crate::federation::Error> {
         let (sha, row) = (*sha256, *row);
-        self.store("note_blob_received", move |store| {
-            if store.has_piece(&sha)? {
-                store.change(&[ceg_store::log::Change {
+        self.statements("note_blob_received", move |s| {
+            let _one = s.lock();
+            if s.store.has_piece(&sha)? {
+                s.store.change(&[ceg_store::log::Change {
                     space: spaces::BLOBS_RECEIVED,
                     key: &[sha, row.0].concat(),
                     value: Some(&[]),
@@ -572,6 +573,26 @@ impl Statements<'_> {
         Ok(rows)
     }
 
+    /// Does a held row other than a custody report state the address of this digest? What keeps a trace's bytes
+    /// (`discard_trace_blob`).
+    #[allow(dead_code)] // the part "blobs" asks
+    pub(super) fn states_digest(&self, sha256: &Id) -> Result<bool, StoreError> {
+        use ciris_verify_core::namespace_match::family_id;
+        let address = format!("sha256:{}", hex::encode(sha256));
+        // the families `address_of` reads a digest of, but the custody report's
+        let families = [
+            FILE_FAMILY.to_owned(),
+            crate::ingest::TRACE_FAMILY_ID.to_owned(),
+            family_id(crate::ask::builds::BUILD_MANIFEST_FAMILY),
+            family_id(crate::ask::file_trees::FILE_MANIFEST_FAMILY),
+        ];
+        let keys: Vec<Key> = families
+            .iter()
+            .map(|f| Keys::address(f, &address))
+            .collect();
+        Ok(!self.rows(&keys)?.is_empty())
+    }
+
     fn heads(&self, ids: &[RowId]) -> Result<BTreeMap<RowId, RowHead>, StoreError> {
         let mut heads: BTreeMap<RowId, RowHead> = BTreeMap::new();
         for id in ids.iter().collect::<BTreeSet<_>>() {
@@ -646,8 +667,8 @@ impl Statements<'_> {
             .collect())
     }
 
-    /// The held rows that name this one in this role.
-    fn naming_as(&self, named: &RowId, role: &str) -> Result<Rows, StoreError> {
+    /// The held rows that name this one in this role. `target` is one read of the index.
+    pub(super) fn naming_as(&self, named: &RowId, role: &str) -> Result<Rows, StoreError> {
         if role == "target" {
             return self.rows(&[Keys::target(&named.0)]);
         }
