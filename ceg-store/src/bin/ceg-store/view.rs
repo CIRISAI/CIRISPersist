@@ -452,7 +452,8 @@ impl View {
         } else if matches!(self.index, Found::There(_)) {
             Some(
                 "this store has said that its log may have lost facts that only its index still names. They are known as \
-                 long as that index is kept, so do not remove it. This tool lists facts from the log, without them",
+                 long as that index is kept, so do not remove it, nor open the store under a new rule, which makes \
+                 the index again. This tool lists facts from the log, without them",
             )
         } else {
             Some(

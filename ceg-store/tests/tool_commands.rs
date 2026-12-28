@@ -1326,7 +1326,18 @@ fn the_store_has_said_that_facts_were_lost() {
         let show = folder.run("show", &["--fact", "3", "text:a"]);
         assert!(show.code == 1 && show.out.contains(what) && show.out.ends_with("there is no such fact\n"), "{show:?}");
     };
-    says(&indexed, "only its index still names. They are known as long as that index is kept");
+    says(
+        &indexed,
+        "only its index still names. They are known as long as that index is kept, so do not remove it, nor",
+    );
+    // also without the note that says where the facts begin
+    let mut files = indexed.files();
+    assert!(files.remove("own-first").is_some());
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(
+        check.out.contains("  1 facts were damaged and given up") && !check.out.contains("DAMAGED index"),
+        "{check:?}"
+    );
     let last = "what was checked is sound. But facts were lost before, see above\n";
     let check = indexed.run("check", &[]);
     assert!(check.code == 0 && check.out.ends_with(last), "the index is right: {check:?}");

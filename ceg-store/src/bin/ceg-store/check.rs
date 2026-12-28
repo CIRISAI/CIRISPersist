@@ -478,12 +478,13 @@ fn index(view: &View, anew: &Anew, faults: &mut Faults, out: &mut dyn Write) -> 
         let n = answer.left_out;
         writeln!(out, "  {n} statements are damaged in the log: of what they say the index was not checked")?;
     }
-    let first = first(&view.look, Kind::Own)?;
+    let files: Vec<u32> = view.files(Kind::Own)?.into_iter().map(|f| f.0).collect();
     let given_up = view.has_said(FACTS_INDEXED)?;
     let before = answer.differences.len();
-    // that index is right: the log gave the segment up in which these were damaged
+    // That index is right: the log gave the segment up in which these were damaged. If its file is gone and the log misses
+    // it, that is damage, and the comparison has left these out
     answer.differences.retain(|d| match (&d.entry, &d.wrong) {
-        (Some(Line::Fact(space, key, at)), Wrong::TooMany) if given_up && at.segment < first => {
+        (Some(Line::Fact(space, key, at)), Wrong::TooMany) if given_up && !files.contains(&at.segment) => {
             !matches!(anew.index.fact(*space, key), Ok(None))
         }
         _ => true,
