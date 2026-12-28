@@ -22,6 +22,7 @@
 //! | `rest.rs` | everything else |
 //! | `lost.rs` | the state "records lost": when "there is none" cannot be believed |
 //! | `for_tests.rs` | what a test may do below every door (feature `ceg-under-test`) |
+//! | `graph.rs` | the agent's graph (feature `cirisgraph`), which has no place here yet |
 //! | `audit.rs` | the audit service (feature `cirisaudit`) |
 //!
 //! A function that is not written yet answers the error `ceg: not yet: <its name>`. If the environment variable
@@ -48,6 +49,8 @@ mod audit;
 mod blobs;
 mod erase;
 mod fold;
+#[cfg(feature = "cirisgraph")]
+mod graph;
 mod keys;
 mod rest;
 mod rows;
@@ -71,8 +74,6 @@ pub struct CegBackend {
     /// Shared, so that a blocking piece of work can take it along ([`CegBackend::store`]). It outlives this
     /// backend where such a piece of work is still under way.
     open: Arc<OpenStore>,
-    /// What the part "blobs" keeps in memory for bytes. Shared, so that a blocking piece of work can take it along.
-    bytes: Arc<blobs::Bytes>,
     settings: settings::Settings,
 }
 
@@ -155,7 +156,6 @@ impl CegBackend {
                 #[cfg(feature = "ceg-under-test")]
                 path: path.to_owned(),
             }),
-            bytes: Arc::default(),
             settings: settings::Settings::default(),
         })
     }
@@ -244,6 +244,8 @@ backend_errors!(
 );
 #[cfg(feature = "cirisaudit")]
 backend_errors!(crate::audit::Error);
+#[cfg(feature = "cirisgraph")]
+backend_errors!(crate::graph::Error);
 
 /// How a piece of work on the store failed: the store did, or the function has something of its own to say.
 /// Boxed, because the function's own errors are large and a `Result` of them is passed about at every `?`.

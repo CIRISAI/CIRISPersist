@@ -157,6 +157,15 @@ impl Both {
 
     /// Every read, asked of both.
     async fn same(&self) {
+        self.same_in(true).await;
+    }
+
+    /// For two backends that got the same statements in another order.
+    async fn same_but_the_feed(&self) {
+        self.same_in(false).await;
+    }
+
+    async fn same_in(&self, feed: bool) {
         let (a, b): (&dyn FederationDirectory, &dyn FederationDirectory) =
             (&self.sqlite, &self.ceg);
         macro_rules! same {
@@ -286,6 +295,9 @@ impl Both {
                 let Some(last) = page.last() else { break };
                 after = Id::try_from(hex::decode(last).expect("hex")).ok();
             }
+            if !feed {
+                continue;
+            }
             // the feed: the same statements in the same order, and the time always rises
             let mut feeds = vec![];
             for d in [a, b] {
@@ -391,6 +403,41 @@ async fn world(both: &mut Both) -> Vec<RowId> {
         both.put(&row(1, "chat:general", "S-att", next(), attached))
             .await,
     );
+    // every name a row can have, in the families whose names the past of a row reads in its own way (v63.7.0)
+    let roles = [
+        "prev",
+        "further_prev",
+        "answers",
+        "trusted_through",
+        "head",
+        "also:cites",
+    ];
+    for family in [
+        "chat:*",
+        "file:{version}",
+        "membership:{stage}",
+        "group:roster",
+        "votes:*",
+    ] {
+        let mut names = vec![];
+        for role in roles {
+            let named = row(1, "device:label", role, next(), vec![by(&me)]);
+            names.push((role, both.put(&named).await));
+        }
+        let members = vec![by(&me), ("group", t("g-1")), refs(&names)];
+        both.put(&row(1, family, &me, next(), members)).await;
+        // and one name alone, so that a selector which takes one role for another is seen
+        for (role, id) in names {
+            both.put(&row(
+                1,
+                family,
+                "S-one",
+                next(),
+                vec![by(&me), refs(&[(role, id)])],
+            ))
+            .await;
+        }
+    }
     // rows with an address, two of them at one
     for i in 0..3u8 {
         let digest = format!("sha256:{}", hex::encode([i / 2; 32]));
@@ -601,6 +648,80 @@ async fn a_genesis_is_written_and_drops_single_voices_as_sqlite_does() {
         .unwrap();
     assert_eq!(facts, [[43u8; 32]]);
     both.same().await;
+}
+
+/// A power cut between the commits of a genesis: the store's folder is copied after each erasure, as it is while the
+/// store is open. The copy is opened, and the same write ends there as it ends in SQLite without a cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_genesis_that_was_cut_is_finished_by_the_same_write() {
+    use crate::federation::edition2::genesis::GenesisWrite;
+    let voice = |object: u8, n: u8| HeldObject {
+        object_id: RowId([object; 32]),
+        statement_id: [n; 32],
+        typ: GENESIS_BUNDLE_TYP.into(),
+        kid: [n; 32],
+        iss: "me".into(),
+        bytes: object_bytes(GENESIS_BUNDLE_TYP),
+    };
+    let first = GenesisWrite {
+        objects: (1..=4).map(|n| voice(40 + n % 2, n)).collect(),
+        ..GenesisWrite::default()
+    };
+    let write = GenesisWrite {
+        rows: vec![decoded(&row(1, "key:record", "S", 1, vec![]))],
+        objects: vec![voice(50, 9)],
+        drop_voices: vec![[1; 32], [2; 32], [3; 32]],
+        ..GenesisWrite::default()
+    };
+    let folder = tempfile::tempdir().expect("folder");
+    let ceg = CegBackend::open(folder.path()).await.expect("open");
+    ceg.put_edition2_genesis(&first).await.expect("first");
+    for cut in 0..=write.drop_voices.len() {
+        if cut > 0 {
+            let gone = write.drop_voices[cut - 1];
+            let erased =
+                ceg.statements("drop", move |s| {
+                    Ok::<_, super::super::Failed<crate::federation::Error>>(
+                        s.erase_voice_of_object(&mut s.lock(), GENESIS_BUNDLE_TYP, &gone)?,
+                    )
+                });
+            assert!(erased.await.expect("erase"));
+        }
+        let copy = tempfile::tempdir().expect("folder");
+        for file in std::fs::read_dir(folder.path()).expect("folder") {
+            let file = file.expect("file");
+            if file.path().is_file() {
+                std::fs::copy(file.path(), copy.path().join(file.file_name())).expect("copy");
+            }
+        }
+        let mut both = Both::new().await;
+        both.ceg = CegBackend::open(copy.path()).await.expect("open the copy");
+        // the first statement of `Both` is in SQLite only so far
+        let only = both.rows[0];
+        let bytes = both.sqlite.edition2_voices(&only).await.expect("read");
+        let left = both.ceg.edition2_objects(GENESIS_BUNDLE_TYP).await;
+        assert_eq!(left.expect("read").len(), 4 - cut);
+        let a = decoded(&bytes[0]);
+        both.ceg.put_edition2_statement(&a).await.expect("put");
+        both.sqlite
+            .put_edition2_genesis(&first)
+            .await
+            .expect("first");
+        for d in [&both.sqlite as &dyn FederationDirectory, &both.ceg] {
+            d.put_edition2_genesis(&write)
+                .await
+                .expect("the same write");
+        }
+        for o in first.objects.iter().chain(&write.objects) {
+            both.know(o.statement_id, o.object_id);
+        }
+        both.know(write.rows[0].statement_id, write.rows[0].row_id);
+        both.same_but_the_feed().await;
+        // and once more changes nothing
+        let from = both.moved().await;
+        both.ceg.put_edition2_genesis(&write).await.expect("again");
+        assert_eq!(both.moved().await[1], from[1]);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

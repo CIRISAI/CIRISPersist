@@ -357,7 +357,8 @@ pub(crate) async fn the_fuse(d: &dyn FederationDirectory) {
         .unwrap();
     assert!(out.latched, "I2343: latched");
     let t0 = received_at(d).await;
-    // A second halt within the fuse changes nothing and keeps the fuse.
+    // A second halt within the fuse is a halt of its own: it latches, and the
+    // first keeps its fuse.
     let second = holder_halt(1, "c2-fuse-2", 0x62, at + 1, at + 48 * HOUR_MS);
     let out = put_invocation_with(
         d,
@@ -368,22 +369,22 @@ pub(crate) async fn the_fuse(d: &dyn FederationDirectory) {
     )
     .await
     .unwrap();
-    assert!(
-        out.new && !out.latched && !out.held,
-        "I2343 second: {out:?}"
-    );
+    assert!(out.new && out.latched && !out.held, "I2343 second: {out:?}");
     assert_eq!(received_at(d).await, t0, "I2343: the fuse is not reset");
     let f = halt_in_force_with(d, ACCORD, now, reading(0x43, 1_000 + FUSE_MS - 1_000))
         .await
         .unwrap()
         .expect("I2343: in force before the fuse runs");
     assert_eq!(f.halt_row, Some(hid), "I2343");
-    assert!(
-        halt_in_force_with(d, ACCORD, now, reading(0x43, 1_000 + FUSE_MS))
-            .await
-            .unwrap()
-            .is_none(),
-        "I2343: lapsed once halt_fuse_secs are counted"
+    assert_eq!(f.standing, [hid, row_of(&second)], "I2343: both stand");
+    let f = halt_in_force_with(d, ACCORD, now, reading(0x43, 1_000 + FUSE_MS))
+        .await
+        .unwrap()
+        .expect("I2343: the second has ten seconds left");
+    assert_eq!(
+        (f.standing, f.remaining_ms),
+        (vec![row_of(&second)], Some(10_000)),
+        "I2343: the first lapsed once halt_fuse_secs are counted"
     );
     // A confirmation counted after the fuse confirms nothing.
     let after = reading(0x43, 1_000 + FUSE_MS + 1_000);
@@ -401,17 +402,26 @@ pub(crate) async fn the_fuse(d: &dyn FederationDirectory) {
         },
         "I2343: a confirmation after the fuse confirms nothing"
     );
+    let f = halt_in_force_with(d, ACCORD, now, after).await.unwrap();
+    assert_eq!(
+        f.expect("I2343: the second stands").standing,
+        [row_of(&second)],
+        "I2343: the late confirmation never confirms the first"
+    );
+    // Both have run: nothing stands, and nothing latches again.
+    let ran = reading(0x43, 11_000 + FUSE_MS);
+    assert!(checkpoint_fuse_with(d, ACCORD, ran)
+        .await
+        .unwrap()
+        .is_none());
     assert!(
         d.get_active_halt(ACCORD).await.unwrap().is_none(),
-        "I2343: the lapsed halt is cleared"
+        "I2343: no halt is named once all have lapsed"
     );
-    assert!(
-        halt_in_force_with(d, ACCORD, now, after)
-            .await
-            .unwrap()
-            .is_none(),
-        "I2343: the late confirmation never confirms it"
-    );
+    for old in [&h, &second] {
+        let again = put_invocation_with(d, old, Some(&r), now, ran).await;
+        assert!(!again.unwrap().latched, "I2343: a halt never latches twice");
+    }
     // A fresh halt latches anew.
     let fresh = holder_halt(2, "c2-fuse-3", 0x64, at + 3, at + 48 * HOUR_MS);
     let out = put_invocation_with(
@@ -419,7 +429,7 @@ pub(crate) async fn the_fuse(d: &dyn FederationDirectory) {
         &fresh,
         Some(&r),
         now,
-        reading(0x43, 1_000 + FUSE_MS + 2_000),
+        reading(0x43, 11_000 + FUSE_MS + 2_000),
     )
     .await
     .unwrap();
@@ -449,8 +459,8 @@ async fn stored(d: &dyn FederationDirectory) -> HaltLatch {
 /// **I2477** (HALT-235, SECURITY; CIRISVerify 23.5.0) — a WALL clock moved
 /// forward does not lapse an unconfirmed halt: the halt latched now is still
 /// in force read three days later on the wall clock (one second counted on
-/// the fuse clock), with all but that second of its fuse left; a door judging
-/// a second halt at that wall instant changes nothing, and the first stays.
+/// the fuse clock), with all but that second of its fuse left; a second halt
+/// judged at that wall instant latches by itself, and the first stays.
 pub(crate) async fn a_wall_clock_forward_does_not_lapse(d: &dyn FederationDirectory) {
     install_v2(d).await.unwrap();
     let r = roster(d).await;
@@ -478,10 +488,7 @@ pub(crate) async fn a_wall_clock_forward_does_not_lapse(d: &dyn FederationDirect
     let out = put_invocation_with(d, &second, Some(&r), later, reading(0x77, 2_000))
         .await
         .unwrap();
-    assert!(
-        !out.latched,
-        "I2477: a second halt changes nothing: {out:?}"
-    );
+    assert!(out.latched, "I2477: a halt of its own: {out:?}");
     assert_eq!(
         d.get_active_halt(ACCORD)
             .await
@@ -489,7 +496,7 @@ pub(crate) async fn a_wall_clock_forward_does_not_lapse(d: &dyn FederationDirect
             .unwrap()
             .active_halt_id,
         row_of(&h).hex(),
-        "I2477: the first halt is still the one in force"
+        "I2477: the first halt is still in force"
     );
     assert_eq!(
         stored(d).await.active_halt(86_400).map(|x| x.elapsed_ms),
@@ -1055,14 +1062,17 @@ pub(crate) async fn the_producer_row_is_the_tables_row(d: &dyn FederationDirecto
     }
 }
 
-/// Flip the stored latch's `confirmed` to `to`, leaving the rest.
-async fn set_stored_confirmed(d: &dyn FederationDirectory, to: bool) {
+/// Flip `confirmed` of the halt `id` in the stored latch to `to`, leaving the
+/// rest.
+async fn set_stored_confirmed(d: &dyn FederationDirectory, id: &RowId, to: bool) {
     let row = d.get_active_halt(ACCORD).await.unwrap().unwrap();
     let json = row.latch_json.expect("a stored latch");
     let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
-    let slot = v
-        .get_mut("halt")
-        .and_then(|h| h.get_mut("confirmed"))
+    let its = serde_json::to_value(id.0).unwrap();
+    let slot = v["halts"]
+        .as_array_mut()
+        .and_then(|all| all.iter_mut().find(|k| k["halt"]["halt_row"] == its))
+        .and_then(|k| k["halt"].get_mut("confirmed"))
         .expect("the stored latch states confirmed");
     assert_eq!(slot, &serde_json::Value::Bool(!to), "{json}");
     *slot = serde_json::Value::Bool(to);
@@ -1089,7 +1099,7 @@ pub(crate) async fn confirmation_has_two_paths(d: &dyn FederationDirectory) {
             .unwrap()
             .latched
     );
-    set_stored_confirmed(d, true).await;
+    set_stored_confirmed(d, &row_of(&h), true).await;
     let f = halt_in_force_with(d, ACCORD, now, past(0x06))
         .await
         .unwrap()
@@ -1120,11 +1130,11 @@ pub(crate) async fn confirmation_has_two_paths(d: &dyn FederationDirectory) {
     assert!(
         stored(d)
             .await
-            .active_halt(86_400)
-            .is_some_and(|x| x.confirmed),
+            .active_halts(86_400)
+            .any(|x| x.halt_row == id2.0 && x.confirmed),
         "I2482: the counted row confirmed the latch too"
     );
-    set_stored_confirmed(d, false).await;
+    set_stored_confirmed(d, &id2, false).await;
     let f = halt_in_force_with(d, ACCORD, now, past(0x07))
         .await
         .unwrap()
@@ -1133,6 +1143,173 @@ pub(crate) async fn confirmation_has_two_paths(d: &dyn FederationDirectory) {
         f.confirmed && f.remaining_ms.is_none(),
         "I2482: the row's confirmation is reported: {f:?}"
     );
+}
+
+/// The voices of a strict majority over a lifecycle row about `halt`.
+async fn counted(
+    d: &dyn FederationDirectory,
+    halt: &RowId,
+    kind: &str,
+    n: u8,
+    at: u64,
+    on: MonotonicReading,
+) {
+    for i in 0..2 {
+        let v = voice(i, kind, &halt.0, &format!("i3950-{kind}-{n}"), n, at);
+        put_lifecycle_with(d, &v, crate::host::clock::now(), on)
+            .await
+            .unwrap();
+    }
+}
+
+/// **I3950** (CC 4.2.1.1; CIRISVerify 27.4.0) — each halt latches by itself. A
+/// halt that arrives while another stands is not lost when that one is resumed;
+/// its confirmation counts meanwhile; and a resumption ends the halt it names
+/// alone.
+pub(crate) async fn a_halt_behind_another_is_not_lost(d: &dyn FederationDirectory) {
+    install_v2(d).await.unwrap();
+    let r = roster(d).await;
+    let at = now_ms();
+    let now = crate::host::clock::now();
+    let on = |ms: u64| reading(0x91, ms);
+    let stolen = holder_halt(0, "i3950-stolen", 0x91, at, at + 48 * HOUR_MS);
+    let real = holder_halt(1, "i3950-real", 0x92, at + 1, at + 48 * HOUR_MS);
+    let (stolen_id, real_id) = (row_of(&stolen), row_of(&real));
+    for (st, ms) in [(&stolen, 0), (&real, 1_000)] {
+        let out = put_invocation_with(d, st, Some(&r), now, on(ms)).await;
+        assert!(out.unwrap().latched, "I3950: each latches");
+    }
+    counted(d, &real_id, "confirmed", 0x93, at + 2, on(2_000)).await;
+    counted(d, &stolen_id, "active", 0x94, at + 3, on(3_000)).await;
+    let f = halt_in_force_with(d, ACCORD, now, on(4 * FUSE_MS))
+        .await
+        .unwrap()
+        .expect("I3950: the real halt stands");
+    assert_eq!((f.standing, f.confirmed), (vec![real_id], true), "I3950");
+    let named = d.get_active_halt(ACCORD).await.unwrap().unwrap();
+    assert_eq!(named.active_halt_id, real_id.hex(), "I3950");
+    counted(d, &real_id, "active", 0x95, at + 4, on(5_000)).await;
+    let f = halt_in_force_with(d, ACCORD, now, on(6_000)).await.unwrap();
+    assert!(f.is_none(), "I3950: ended by its own resumption: {f:?}");
+}
+
+/// **I3951** (CC 4.2.1.1) — a store of an earlier version: it kept one halt and
+/// no record of the others. Every held halt latches once, from zero, by the
+/// first read, and is counted from there; one a held resumption names does not;
+/// one a held confirmation names stands confirmed.
+pub(crate) async fn an_earlier_store_latches_what_it_dropped(d: &dyn FederationDirectory) {
+    install_v2(d).await.unwrap();
+    let r = roster(d).await;
+    let at = now_ms();
+    let now = crate::host::clock::now();
+    let on = |ms: u64| reading(0x96, ms);
+    let mut ids = Vec::new();
+    for (i, n) in [(0usize, 0x96u8), (1, 0x97)] {
+        let ts = at + u64::from(n);
+        let st = holder_halt(i, &format!("i3951-{i}"), n, ts, ts + 48 * HOUR_MS);
+        put_invocation_with(d, &st, Some(&r), now, on(0))
+            .await
+            .unwrap();
+        ids.push(row_of(&st));
+    }
+    counted(d, &ids[0], "active", 0x98, at + 3, on(1_000)).await;
+    // What an earlier version left: no active halt, and no latch.
+    let id = d
+        .get_active_halt(ACCORD)
+        .await
+        .unwrap()
+        .unwrap()
+        .active_halt_id;
+    d.clear_active_halt(ACCORD, &id).await.unwrap();
+    assert!(d.get_halt_latch(ACCORD).await.unwrap().is_none());
+    let f = halt_in_force_with(d, ACCORD, now, on(5_000)).await.unwrap();
+    let f = f.expect("I3951: the halt nobody resumed latches");
+    assert_eq!(
+        (f.standing, f.remaining_ms),
+        (vec![ids[1]], Some(FUSE_MS)),
+        "I3951: once, from zero"
+    );
+    let f = halt_in_force_with(d, ACCORD, now, on(6_000)).await.unwrap();
+    assert_eq!(
+        f.unwrap().remaining_ms,
+        Some(FUSE_MS - 1_000),
+        "I3951: counted"
+    );
+    let done = halt_in_force_with(d, ACCORD, now, on(5_000 + FUSE_MS)).await;
+    assert!(done.unwrap().is_none(), "I3951: it lapses");
+    checkpoint_fuse_with(d, ACCORD, on(5_000 + FUSE_MS))
+        .await
+        .unwrap();
+    let again = halt_in_force_with(d, ACCORD, now, reading(0x99, 1)).await;
+    assert!(again.unwrap().is_none(), "I3951: and never latches again");
+
+    // The same, with a confirmation held.
+    let ts = at + 200;
+    let st = holder_halt(2, "i3951-2", 0x9a, ts, ts + 48 * HOUR_MS);
+    put_invocation_with(d, &st, Some(&r), now, on(0))
+        .await
+        .unwrap();
+    counted(d, &row_of(&st), "confirmed", 0x9b, ts + 1, on(1_000)).await;
+    d.clear_active_halt(ACCORD, &row_of(&st).hex())
+        .await
+        .unwrap();
+    let f = halt_in_force_with(d, ACCORD, now, on(2_000))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(f.standing.contains(&row_of(&st)), "I3951: {f:?}");
+    let late = halt_in_force_with(d, ACCORD, now, on(9 * FUSE_MS)).await;
+    assert_eq!(
+        late.unwrap().unwrap().standing,
+        [row_of(&st)],
+        "I3951: confirmed"
+    );
+}
+
+/// **I3952** (the Constitution's ruling of 2026-12-27) — no later row takes a
+/// halt out of the latch. One with a confirmed halt's nonce and an earlier
+/// `asserted_at` leaves it confirmed; a drill with a halt's nonce does not
+/// silence it.
+pub(crate) async fn no_row_takes_a_halt_out(d: &dyn FederationDirectory) {
+    install_v2(d).await.unwrap();
+    let r = roster(d).await;
+    let at = now_ms();
+    let now = crate::host::clock::now();
+    let on = |ms: u64| reading(0xa1, ms);
+    let halt = holder_halt(0, "i3952-halt", 0xa1, at, at + 48 * HOUR_MS);
+    let id = row_of(&halt);
+    let out = put_invocation_with(d, &halt, Some(&r), now, on(0)).await;
+    assert!(out.unwrap().latched, "I3952");
+    counted(d, &id, "confirmed", 0xa2, at + 1, on(1_000)).await;
+    let copy = holder_halt(1, "i3952-copy", 0xa1, at - 10, at + 48 * HOUR_MS);
+    put_invocation_with(d, &copy, Some(&r), now, on(2_000))
+        .await
+        .unwrap();
+    let f = halt_in_force_with(d, ACCORD, now, on(9 * FUSE_MS)).await;
+    let f = f.unwrap().expect("I3952: a confirmed halt stands");
+    assert_eq!((f.standing, f.confirmed), (vec![id], true), "I3952");
+
+    use super::halt::{invocation_draft, InvocationTerms, InvokeKind};
+    let s = bundle_v2();
+    let i = 2usize;
+    let terms = InvocationTerms {
+        kind: InvokeKind::Drill,
+        holder: s.holder_identity_ref(i).to_owned(),
+        accord_root: ACCORD.to_owned(),
+        invocation_id: "i3952-drill".to_owned(),
+        nonce: [0xa3; 32],
+        asserted_at_ms: at,
+        valid_until_ms: at + 48 * HOUR_MS,
+        payload_digest: None,
+    };
+    let key = s.holder_key(i);
+    let kid = ciris_verify_core::edition2::thumbprint(key.public_key());
+    let draft = invocation_draft(&terms, &kid).expect("I3952: a draft");
+    let drill = draft.assemble(key.sign(&draft.sig_structure).unwrap());
+    put_accord_row(d, &drill).await.expect("I3952: a drill");
+    let later = holder_halt(0, "i3952-later", 0xa3, at + 5, at + 48 * HOUR_MS);
+    let out = put_invocation_with(d, &later, Some(&r), now, on(3_000)).await;
+    assert!(out.unwrap().latched, "I3952: a drill silences no halt");
 }
 
 /// **I2484** — the accord-root rescan path is unreachable, and the waiting
@@ -1252,6 +1429,24 @@ mod sqlite {
     }
 
     #[tokio::test]
+    async fn i3950_a_halt_behind_another_sqlite() {
+        Box::pin(super::a_halt_behind_another_is_not_lost(&store().await)).await;
+    }
+
+    #[tokio::test]
+    async fn i3951_an_earlier_store_sqlite() {
+        Box::pin(super::an_earlier_store_latches_what_it_dropped(
+            &store().await,
+        ))
+        .await;
+    }
+
+    #[tokio::test]
+    async fn i3952_no_row_takes_a_halt_out_sqlite() {
+        Box::pin(super::no_row_takes_a_halt_out(&store().await)).await;
+    }
+
+    #[tokio::test]
     async fn i2484_waiting_halt_reconcluded_sqlite() {
         Box::pin(super::a_waiting_halt_is_reconcluded_by_recheck(
             &store().await,
@@ -1354,6 +1549,24 @@ mod postgres {
     async fn i2482_confirmation_has_two_paths_postgres() {
         let Some(b) = store().await else { return };
         Box::pin(super::confirmation_has_two_paths(&b)).await;
+    }
+
+    #[tokio::test]
+    async fn i3950_a_halt_behind_another_postgres() {
+        let Some(b) = store().await else { return };
+        Box::pin(super::a_halt_behind_another_is_not_lost(&b)).await;
+    }
+
+    #[tokio::test]
+    async fn i3951_an_earlier_store_postgres() {
+        let Some(b) = store().await else { return };
+        Box::pin(super::an_earlier_store_latches_what_it_dropped(&b)).await;
+    }
+
+    #[tokio::test]
+    async fn i3952_no_row_takes_a_halt_out_postgres() {
+        let Some(b) = store().await else { return };
+        Box::pin(super::no_row_takes_a_halt_out(&b)).await;
     }
 
     #[tokio::test]

@@ -1943,6 +1943,14 @@ pub trait BlobStorage: Send + Sync {
         sha256: &[u8; 32],
     ) -> impl Future<Output = Result<Option<BlobHead>, BlobError>> + Send;
 
+    /// v63.8.0 — when this node first held the blob at `sha256`, POSIX
+    /// milliseconds (`federation_blobs.first_seen_at`); `None` where it is not
+    /// held.
+    fn blob_first_seen_ms(
+        &self,
+        sha256: &[u8; 32],
+    ) -> impl Future<Output = Result<Option<i64>, BlobError>> + Send;
+
     /// v4.1 (CIRISPersist#142, Cut C1a) — **seal** a live stream into a
     /// content-addressed [`BlobBody::ChunkDag`] (CEG §10.5.1).
     ///

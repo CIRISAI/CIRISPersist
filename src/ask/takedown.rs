@@ -348,12 +348,34 @@ where
     Ok(report)
 }
 
-/// Whether the tombstones of the notice `n` (hex) STAND now: `false` only
-/// where the notice is read as lifted. A duty holder's notice: the crate
-/// reads it not in force (reversed, lifted, standing ended). A steward purge:
-/// a counted ruling reversed it ([`crate::ask::steward::reversed`]). A notice
-/// that cannot be read here stands (the deletion duty fails closed).
-async fn notice_stands<D>(dir: &D, n: &str) -> Result<bool, Error>
+/// v63.8.0 — whether the mark of the act `n` on some bytes binds the row `row`
+/// (`None`: bytes that are no row's hidden member, a file's or a trace's), and
+/// stands ([`notice_stands`]). The CUT OF A WITHDRAWAL binds the row withdrawn
+/// alone: the digests it names are text that row's author typed, and another
+/// row may state the same. Every other act binds whatever names its record.
+async fn binds<D>(dir: &D, n: &str, row: Option<&RowId>) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match dir.purge_execution(n).await? {
+        Some(e) if e.legal_basis == sp::WITHDRAWAL_DESCENT_BASIS => {
+            // The header names the row it cut (`crate::ask::disclosures`).
+            let cut = serde_json::from_str::<serde_json::Value>(&e.notice_jcs)
+                .ok()
+                .and_then(|j| j.get("target").and_then(|t| t.as_str()).map(str::to_owned));
+            Ok(row.is_some_and(|r| cut.as_deref() == Some(hex_id(r).as_str())))
+        }
+        e => notice_stands(dir, n, e.as_ref()).await,
+    }
+}
+
+/// Whether the tombstones of the notice `n` (hex), executed here as `e`, STAND
+/// now: `false` only where the notice is read as lifted. A duty holder's
+/// notice: the crate reads it not in force (reversed, lifted, standing ended).
+/// A steward purge: a counted ruling reversed it
+/// ([`crate::ask::steward::reversed`]). A notice that cannot be read here
+/// stands (the deletion duty fails closed).
+async fn notice_stands<D>(dir: &D, n: &str, e: Option<&PurgeExecution>) -> Result<bool, Error>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -361,11 +383,7 @@ where
     if hex::decode_to_slice(n, &mut id).is_err() {
         return Ok(true);
     }
-    let steward = dir
-        .purge_execution(n)
-        .await?
-        .is_some_and(|e| e.legal_basis == sp::STEWARD_PURGE_BASIS);
-    if steward {
+    if e.is_some_and(|e| e.legal_basis == sp::STEWARD_PURGE_BASIS) {
         return Ok(!crate::ask::steward::reversed(dir, &RowId(id)).await?);
     }
     // A members' action names its proposal: its own state decides whether
@@ -390,34 +408,41 @@ where
     ))
 }
 
-/// The notices whose tombstone on `plane` names `record_ref`, each with
-/// whether it STANDS now ([`notice_stands`]).
-async fn tombstones_on<D>(
-    dir: &D,
-    plane: PurgePlane,
-    record_ref: &str,
-) -> Result<Vec<(String, bool)>, Error>
+/// [`binds`], its type erased. Most records carry no mark, and what one asks (a
+/// room, a report's votes) belongs neither in the future of every read of a row's
+/// words nor in the `Send` proof of a host that awaits one: the compiler's depth
+/// limit counts in the host's crate (`tests/ask_send.rs`).
+fn bound<'a, D>(
+    dir: &'a D,
+    n: &'a str,
+    row: Option<&'a RowId>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, Error>> + Send + 'a>>
 where
     D: FederationDirectory + ?Sized,
 {
-    let mut out = Vec::new();
+    Box::pin(binds(dir, n, row))
+}
+
+/// The first act whose tombstone on `plane` names `record_ref` and keeps it
+/// back from the row `row` now ([`binds`]).
+async fn binding_on<D>(
+    dir: &D,
+    plane: PurgePlane,
+    record_ref: &str,
+    row: Option<&RowId>,
+) -> Result<Option<String>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
     for n in dir
         .purge_tombstone_notices(plane.as_str(), record_ref)
         .await?
     {
-        let stands = notice_stands(dir, &n).await?;
-        out.push((n, stands));
+        if bound(dir, &n, row).await? {
+            return Ok(Some(n));
+        }
     }
-    Ok(out)
-}
-
-/// The notices whose bytes-plane tombstone names `sha256`, each with whether
-/// it STANDS now.
-async fn tombstones_of<D>(dir: &D, sha256: &[u8; 32]) -> Result<Vec<(String, bool)>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    tombstones_on(dir, PurgePlane::Blob, &hex::encode(sha256)).await
+    Ok(None)
 }
 
 /// The steward purge that withholds the ROW `row` now (a standing tombstone
@@ -429,15 +454,12 @@ pub async fn withheld_standing<D>(dir: &D, row: &RowId) -> Result<Option<String>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(tombstones_on(dir, PurgePlane::Attestation, &hex_id(row))
-        .await?
-        .into_iter()
-        .find(|(_, stands)| *stands)
-        .map(|(n, _)| n))
+    binding_on(dir, PurgePlane::Attestation, &hex_id(row), Some(row)).await
 }
 
 /// **`purge_withheld`**: the notice that withholds the bytes `sha256` on this
-/// node now, or `None`. Read on every ask, never stored.
+/// node now, or `None`. Read on every ask, never stored. The cut of a
+/// withdrawal withholds no file ([`withheld_from`]).
 ///
 /// # Errors
 /// Directory reads.
@@ -445,27 +467,49 @@ pub async fn withheld<D>(dir: &D, sha256: &[u8; 32]) -> Result<Option<String>, E
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(tombstones_of(dir, sha256)
-        .await?
-        .into_iter()
-        .find(|(_, stands)| *stands)
-        .map(|(n, _)| n))
+    binding_on(dir, PurgePlane::Blob, &hex::encode(sha256), None).await
 }
 
-/// The takedowns naming `sha256` that the crate reads as no longer in force:
-/// what a byte write's in-transaction tombstone look passes over.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) async fn lifted_of<D>(dir: &D, sha256: &[u8; 32]) -> Result<ReversedTakedowns, Error>
+/// v63.8.0 — the act that keeps the bytes `sha256` back from the row `row`
+/// now, or `None`: [`withheld`], and the cut of that row's own withdrawal. What
+/// a row's hidden members are read under.
+///
+/// # Errors
+/// Directory reads.
+pub(crate) async fn withheld_from<D>(
+    dir: &D,
+    row: &RowId,
+    sha256: &[u8; 32],
+) -> Result<Option<String>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(ReversedTakedowns::of(
-        tombstones_of(dir, sha256)
-            .await?
-            .into_iter()
-            .filter(|(_, stands)| !stands)
-            .map(|(n, _)| n),
-    ))
+    binding_on(dir, PurgePlane::Blob, &hex::encode(sha256), Some(row)).await
+}
+
+/// The acts whose mark on `sha256` does not keep it from the row `row`
+/// (`None`: bytes that are no row's hidden member): lifted, or the cut of
+/// another row ([`binds`]). What a byte write's in-transaction tombstone look
+/// passes over; a mark that lands after this read is not among them.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn passed_over<D>(
+    dir: &D,
+    row: Option<&RowId>,
+    sha256: &[u8; 32],
+) -> Result<ReversedTakedowns, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut over = Vec::new();
+    for n in dir
+        .purge_tombstone_notices(PurgePlane::Blob.as_str(), &hex::encode(sha256))
+        .await?
+    {
+        if !bound(dir, &n, row).await? {
+            over.push(n);
+        }
+    }
+    Ok(ReversedTakedowns::of(over))
 }
 
 /// A held `file:v1` row's in-row bytes digest, when it carries its bytes.
@@ -851,6 +895,17 @@ where
         .names
         .iter()
         .map(|id| unhex32(id).map(RowId).ok_or_else(|| bad("a name")))
+        // A set kept before v63.7.0 lists every name; the row waits for those
+        // in its past alone, as the row itself would.
+        .filter(|id| {
+            id.as_ref().map_or(true, |id| {
+                let mut roles = refs.iter().filter(|n| n.row == *id).peekable();
+                roles.peek().is_none()
+                    || roles.any(|n| {
+                        crate::federation::edition2::index_reads::is_past_name(&s.family, &n.role)
+                    })
+            })
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(crate::present::PRow {
         id: *row,

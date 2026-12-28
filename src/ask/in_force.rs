@@ -192,7 +192,8 @@ where
 }
 
 /// [`session_holder`] over the live device keys of `identity` (its own
-/// occurrences, `seats::devices_of`) and the identity's own key: what
+/// occurrences, `seats::devices_of`; for an agent, its live further keys,
+/// [`super::agent_keys::keys_of_agent`]) and the identity's own key: what
 /// `session_claim::handler_for` answered.
 ///
 /// # Errors
@@ -215,6 +216,13 @@ where
     )
     .await?;
     let mut keys: Vec<String> = devices.into_iter().map(|d| d.key).collect();
+    keys.extend(
+        super::agent_keys::keys_of_agent(dir, &identity.to_owned(), now_ms)
+            .await?
+            .into_iter()
+            .filter(|k| k.live)
+            .map(|k| k.key),
+    );
     if !keys.iter().any(|k| k == identity) {
         keys.push(identity.to_owned());
     }

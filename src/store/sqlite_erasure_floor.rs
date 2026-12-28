@@ -141,6 +141,25 @@ pub(crate) fn owe(key: usize) {
     add(key, ERASURE, false);
 }
 
+/// [`owe`] for the store whose writer is `conn`: a delete made on the shared
+/// handle, past the write door, whose bytes would otherwise stay in the -wal
+/// until something else reset it. The door truncates after its next write.
+pub(crate) fn owe_for(conn: &std::sync::Arc<parking_lot::Mutex<Connection>>) {
+    owe(std::sync::Arc::as_ptr(conn) as usize);
+}
+
+/// [`owe_for`], and truncate at once on the writer the caller has locked
+/// (`guard`), after its delete has committed. Blocked by a reader it stays
+/// owed.
+pub(crate) fn erased_now(
+    conn: &std::sync::Arc<parking_lot::Mutex<Connection>>,
+    guard: &Connection,
+) {
+    let key = std::sync::Arc::as_ptr(conn) as usize;
+    owe(key);
+    let _ = checkpoint(key, guard, true, false);
+}
+
 /// Whether the store `key` owes an **erasure** truncation.
 pub(crate) fn owed(key: usize) -> bool {
     ANY.load(Ordering::Acquire)
@@ -298,6 +317,43 @@ pub(crate) fn file_bytes(path: &std::path::Path) -> u64 {
 /// The -wal's size in bytes: `0` for an in-memory database or no -wal.
 pub(crate) fn wal_file_bytes(conn: &Connection) -> u64 {
     main_file(conn).map_or(0, |p| file_bytes(&sibling(&p, "-wal")))
+}
+
+/// A store in a folder of its own, to look for deleted text in its files.
+#[cfg(test)]
+pub(crate) struct OnDisk {
+    pub(crate) store: super::sqlite::SqliteBackend,
+    dir: tempfile::TempDir,
+}
+
+#[cfg(test)]
+impl OnDisk {
+    pub(crate) async fn new() -> Self {
+        use super::Backend as _;
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            super::sqlite::SqliteBackend::open(dir.path().join("store.db").to_str().unwrap())
+                .await
+                .unwrap();
+        store.run_migrations().await.unwrap();
+        Self { store, dir }
+    }
+
+    /// Whether `text` stands in any file of the store.
+    pub(crate) fn has(&self, text: &str) -> bool {
+        std::fs::read_dir(self.dir.path()).unwrap().any(|f| {
+            let bytes = std::fs::read(f.unwrap().path()).unwrap();
+            bytes.windows(text.len()).any(|w| w == text.as_bytes())
+        })
+    }
+
+    /// The next write of any kind at the write door.
+    pub(crate) async fn next_write(&self) {
+        self.store
+            .write(|c| c.execute_batch("CREATE TABLE IF NOT EXISTS t (x)"))
+            .await
+            .unwrap();
+    }
 }
 
 #[cfg(test)]

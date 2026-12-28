@@ -122,7 +122,7 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 
 ## Touched lines
 
-Every line changed in a file that existed. Lines were only added; none was changed or taken away.
+Every line changed in a file that existed. Outside the tests in the last two rows lines were only added.
 
 | file | lines | what and why |
 |---|---|---|
@@ -135,6 +135,9 @@ Every line changed in a file that existed. Lines were only added; none was chang
 | `src/federation/mls_state_root_invariants.rs` | 6 | three arms. This is a test module of the library: without them no test of the library builds with `ceg` and `encrypted-kv` |
 | `tests/withdrawal_key_speaks.rs`, `tests/withdrawal_waits_for.rs` | 4 | an arm in each |
 | `tests/custody_receipts.rs`, `tests/ask_people_count.rs`, `tests/trace_run_kind.rs`, `tests/chunked_files.rs` | 27 | ten arms. These files are built only with Postgres, so they are in no run here; that they compile with `ceg` was checked once |
+| `src/retention/mod.rs`, its tests | 39 | an arm, and two tests take any backend |
+| `tests/`: `ask_moderation`, `content_grant_unprojected`, `directory_reader_node`, `erasure_room_key`, `erasure_stalled`, `grant_sealer`, `grant_standing`, `late_list`, `late_proof`, `own_copy`, `produce_drafts`, `steward_purge_v62` | 187 | the arms of kind (ii) below |
+| `tests/`: `takedown_v62`, `erasure_floor_v62`, `erasure_second_device`, `common/erase_scene`, `piece_doors` | 253 | one search through the files for all of them (`common/on_disk.rs`), which goes into folders; `piece_doors` counts what the store holds and not SQL's tables |
 
 One arm does not do what the SQLite arm does: `forget_addresses` in `tests/chunked_files.rs` sets the address of every
 held statement to `NULL` with SQL. On this backend it fails with `ceg: this test reaches into SQLite: ...`. The new store
@@ -283,6 +286,27 @@ that today.
 
 ## The count
 
+### Where the backend stands
+
+Measured on 2026-12-28 with the code of the parts "rows", "keys and fold", "erase" and "blobs" together (commit a2836910),
+in the same features as below: **894 of the 963 tests that take an address pass on the backend as it is.** Of the tests
+that take none, one failed (`link_material_gate`: a function was called `link`), and it passes since it was renamed.
+
+| the 69 that do not pass | tests |
+|---|---|
+| two engines are open on one store at the same time, and the store is locked for the second | 25 |
+| it needs a function that is missing: `put_at_rest_grant` 2, `removal_acks_among` 2, `get_active_halt`, `insert_trace_events_batch`, `list_attestations`, `record_entry` | 8 |
+| it tests SQLite itself, kind (i) below | 10 |
+| it is in `src/ask` and gets its arm in step 3 | 10 |
+| its twin is not written yet, kind (iii) below | 13 |
+| it opens a bare SQLite backend beside the engine: `bootstrap_hints_follow_acceptance`, `directory_reader_node` | 2 |
+| `kept_memory`: an admitted row leaves 763 bytes in memory, and the test allows 511 | 1 |
+
+`count.py now NOTES LOG` makes the number and the list of missing functions. The sorting is by the error each test gives.
+The rest of this chapter is how the list of functions was found, before a part was written.
+
+### How the list was found
+
 **The shell alone could not give the list.** Every test that takes an address asks for `edition2_generation` first, so
 on the empty shell each one stops there. The first run said that one function stops 902 tests, and nothing about what
 comes after it. So the script can also make a **mirror**: a throwaway copy of the repository where every function notes
@@ -381,7 +405,7 @@ because 63.9.0 changes it at the same time. So **908 of the 961 can pass on the 
 | `src`: `retention::tests::delete_traces_older_than_caps_rows_sqlite` | writes 20 traces with SQL |
 | `src`: `retention::tests::observation_prunes_are_bounded_and_age_ordered_767` | writes peers with SQL |
 | `src`: `retention::tests::transport_prune_spares_assertions_and_takes_stale_observations_776` | writes destinations with SQL |
-| `tests/erasure_floor_v62.rs`: `a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk` | asks whether the WAL still has to be cut. Its search through the files goes into folders, so that half can stay |
+| `tests/erasure_floor_v62.rs`: `a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk` | asks whether the WAL still has to be cut. Its search through the files goes into folders, so that half can stay. Written, but it opens the store twice |
 | `tests/root_edge_gate.rs`: `sqlite_an_edge_off_the_anchors_line_concludes_nothing_unless_carried` | runs a migration's `INSERT` for edges held before it |
 | `tests/scan_advance.rs`: `an_advanced_scan_is_the_whole_read` | deletes a row with SQL |
 | `tests/scan_index_review.rs`: `the_reviewed_reads` | writes a cycle of names, deletes a row and damages one, with SQL |

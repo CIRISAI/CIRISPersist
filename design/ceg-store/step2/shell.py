@@ -29,6 +29,7 @@ are the traits' own with one set of imports in place of twenty-six.
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -104,7 +105,7 @@ RULES: list[tuple[str, str]] = [
     ("fold", r"::(fold_\w+|put_fold_\w+|\w*accord_skips?|\w*roster_proposals?|vote_window_first_held|\w*cosign_(receipts?|signatures|alias|aliases)"
              r"|unconclude_attestation)$"),
     ("rows", r"::(edition2_\w+|put_edition2_(statement|genesis|object)|stream_named_digests|blob_received_under"
-             r"|\w*voice_proofs|trace_id_of_blob|note_blob_received|root_edges_carried)$"),
+             r"|\w*voice_proofs|trace_id_of_blob|note_blob_received|root_edges_carried|first_row_stating)$"),
     ("erase", r"::(drop_\w+_row|purge_\w+|list_purge_\w+|put_erasure_\w+|store_purge_execution"
               r"|list_withdrawals_since|delete_traces_for_agent_id_hash)$"),
     ("audit", r"^AuditService::"),
@@ -284,6 +285,7 @@ use super::CegBackend;
             text += f"        CegBackend::{f.inherent}(self{args}){'.await' if f.is_async else ''}\n    }}\n"
         text += "}\n"
     (OUT / "traits.rs").write_text(text)
+    subprocess.run(["rustfmt", "--edition", "2021", OUT / "traits.rs"], check=True)
 
 
 def write_stubs(missing: list[Function]) -> None:
@@ -308,6 +310,7 @@ def write_stubs(missing: list[Function]) -> None:
             text += "".join(f"    {a}\n" for a in f.attrs) + f"    {f.head(f.inherent, 'pub(crate) ')} {{\n"
             text += f'        not_yet("{f.name}")\n    }}\n\n'
         file.write_text(text.rstrip("\n") + "\n}\n")
+        subprocess.run(["rustfmt", "--edition", "2021", file], check=True)
 
 
 # What the engine asks of SQLite and not of a trait: where the new arm is not the SQLite arm with another name.

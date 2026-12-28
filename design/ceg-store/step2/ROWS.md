@@ -541,7 +541,8 @@ lists are there and always empty (section 6); and the cell "no way" for the rece
 - `put_edition2_genesis` erases the voices to drop first, one commit for each, then puts the rows and the objects in one
   commit. SQLite does all in one transaction and puts the rows before it drops, so the changed rows are the same with
   another order among them. A power cut or an error can leave some voices erased and nothing put; the same offer
-  again does the rest. Only a voice of a genesis bundle is ever dropped, as in SQLite.
+  again does the rest (run: `tests/ceg_rows_genesis.rs` at the door on SQLite, `rows_tests.rs` with a copy of the folder
+  after each erasure). Only a voice of a genesis bundle is ever dropped, as in SQLite.
 - It says "not yet" by the name `put_edition2_genesis_projections` if one of the three lists that nothing fills is filled.
 
 **If the log of facts is lost, is the absence of a fact dangerous?**
@@ -550,6 +551,38 @@ lists are there and always empty (section 6); and the cell "no way" for the rece
 |---|---|---|
 | merged receipts | the statement is served with the receipts it came with, at its first place in the feed. An older truth. Peers bring the receipts again | no |
 | edges carried over an upgrade | the edge is judged by the gate: it attaches only an anchored head. The node trusts less than it did, never more. But no peer brings the fact again | no, but it is worth a line in the log |
-| under which rows a blob was received | "held before the record began": the blob is then read over **every** held row that names it (`V316`), so it can be offered to somebody whom the row it came under does not reach | **yes** |
+| under which rows a blob was received | "held before the record began" | **yes**, in both directions: see below |
 
-So `blob_received_under` is to ask the helper of part S for "records lost" when it finds nothing.
+**What an absent record of a blob does** (five places in `src/ask/blobs.rs` ask it: 1012, 1819, 1848, 1931, 1991):
+
+- *It can be offered wider than it came.* The words of a message lie at a digest too. With the record they are offered
+  under no file row. Without it the file rows that name the digest decide, and anybody who knows it can post one in
+  public (`held_for_no_file`, and `HeldUnder::PreRecord` of the Kernel, which asks that **every** held row naming
+  the digest has the audience; the message's own row is none of these).
+- *Bytes can be deleted that should stay.* The withdrawal of such a file row takes the words of the message with it
+  (1012), and the dropping of an agent's traces takes a body that also came for a file (1819).
+
+So `blob_received_under` asks the helper of part S when it finds nothing, and does what S's table says.
+
+## 12. What the tag `v63.8.0` changes for this part
+
+Read in the tag's code against 63.6.2; nothing of it is built or run here yet.
+
+| what | in SQLite | what the backend needs |
+|---|---|---|
+| a new selector, `RoomRoster(group)`: the `group:roster` and `membership:*` rows whose payload states this group id | a table of its own, `ceg_room_rows` (`V318`), an entry for each such statement, gone with it | one key more in the rule for these two families, from `index_reads::room_of`. A new `REVISION` |
+| **`Past` follows fewer names** (`is_past_name`): not `prev`, `further_prev` and `answers` of a room's content (files keep theirs), and not `trusted_through` of a membership row | in the SQL of the walk | `Past` has to know the role of each name. `Over` and `OverIn` still follow **every** name, so the two walks of this backend can no longer share one function, and "over" is no longer "in the past of" |
+| a new read, `first_row_stating(digest)`: of the held rows whose bytes contain these 32 bytes, the one held first | `instr` over every statement, by first-held time, then statement id | a read of statements, so it is of this group. It walks the feed until the first match and reads each text. Asked once for old words only (`src/ask/blobs.rs:1990` there) |
+| the rules of the voice proofs | `verify-27.4.0/1` | nothing: the rule's version and the proofs go by that text, so the index is made again once |
+
+The change of `Past` would have gone past the tests of this part: their world had no family that it concerns. It has now
+(`world`, every role in five families), so the comparison will fail on the tag until `Past` is changed. The new
+selector stops the build, since the list of selectors is closed.
+
+No other SQL of this group changed, and neither did the names, the address, the placement or the merge of receipts.
+Two new users of what is here:
+
+- `ask::seats::room_content` asks `edition2_changed_since` and takes the rows as a set. It takes a row without a head as
+  "changed", which is what an erased row gives here too.
+- An agent's records keep a **cursor of the feed on the disk** (`local_agent_record_feed`). So the feed's times have to
+  be the same after an open. They are: they are in the log and in the receipts' fact (tested for an open).

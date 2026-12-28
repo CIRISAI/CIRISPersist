@@ -370,7 +370,13 @@ async fn self_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Person
     let (_, payload1) = crate::federation::edition2::liveness::statement_parts(&bare1).unwrap();
     let dd = d.engine.sqlite_backend().expect("sqlite");
     assert_eq!(
-        held_disclosures(dd.as_ref(), &payload1).await.unwrap(),
+        held_disclosures(
+            dd.as_ref(),
+            &RowId::of_statement(&bare1).unwrap(),
+            &payload1
+        )
+        .await
+        .unwrap(),
         set1,
         "the seal opens to its digest on the second device"
     );
@@ -610,6 +616,7 @@ async fn family_body(
             group: &group,
             member: &c.pen.iss,
             head: &founding.0,
+            further_heads: &[],
             effective_at_ms: 3200,
             asserted_at_ms: 3200,
             voice: RoomVoice::Public,
@@ -678,6 +685,7 @@ async fn family_body(
             group: &group,
             member: &c.pen.iss,
             head: &head.0,
+            further_heads: &[],
             effective_at_ms: 4000,
             asserted_at_ms: 4000,
             voice: RoomVoice::Public,

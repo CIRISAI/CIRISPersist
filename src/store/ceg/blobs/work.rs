@@ -1,7 +1,6 @@
 //! Writing and deleting bytes, and what an open does about them. **A blob is held if its row is there**, never because
 //! its piece is. So a write puts the pieces first and then the facts, and a delete takes the facts away first.
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ceg_store::{Error, Result};
 
@@ -10,64 +9,22 @@ use crate::store::ceg::held::{Lock, Statements};
 use crate::store::ceg::lost::Absence;
 use crate::store::ceg::{spaces, CegStore};
 
-/// What became of the notes in `BLOB_GOING` that this process wrote. The next open would do all of it.
-#[derive(Default)]
-pub(in crate::store::ceg) struct Bytes(Mutex<Notes>);
-
-#[derive(Default)]
-struct Notes {
-    /// The piece has gone, and the note goes with the next change.
-    done: Vec<Sha>,
-    /// The piece could not be removed. It is tried again before the next change.
-    owed: Vec<Sha>,
-}
-
-impl Bytes {
-    /// Nobody waits here: whoever asks has the writer's lock.
-    fn notes(&self) -> MutexGuard<'_, Notes> {
-        // what is in it is good after every step
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    #[cfg(test)]
-    pub fn owe_for_tests(&self, piece: Sha) {
-        self.notes().owed.push(piece);
-    }
-}
-
-impl Notes {
-    /// Remove these pieces, each of which has a note and no row.
-    fn remove(&mut self, store: &CegStore, pieces: Vec<Sha>) -> Result<()> {
-        let mut failed = Ok(());
-        for sha in pieces {
-            match store.remove_piece(&sha) {
-                Ok(_) => self.done.push(sha),
-                Err(e) => {
-                    self.owed.push(sha);
-                    failed = Err(e);
-                }
+/// Before a change of facts about bytes: finish what the notes in `BLOB_GOING` ask for, and take them away with that
+/// change. There is seldom one: a delete leaves its own, which says nothing more once the piece has gone, and one stays
+/// if the piece could not be removed. An open does the same.
+fn settle(store: &CegStore, batch: &mut Batch) -> Result<()> {
+    for note in under(store, spaces::BLOB_GOING, &[])? {
+        let sha = sha_at(&note, 0)?;
+        if !is_held(store, &sha)? {
+            if let Err(e) = store.remove_piece(&sha) {
+                // whoever writes now has not to answer for it
+                tracing::warn!(error = %e, "ceg: bytes that were deleted are still in a file");
+                continue;
             }
         }
-        failed
+        batch.delete(spaces::BLOB_GOING, note);
     }
-
-    /// Before a change: try again what is owed, and take the notes away that are done.
-    fn settle(&mut self, store: &CegStore, batch: &mut Batch) -> Result<()> {
-        for sha in std::mem::take(&mut self.owed) {
-            if !is_held(store, &sha)? {
-                // the note stays, and whoever writes now has not to answer for it
-                if let Err(e) = self.remove(store, vec![sha]) {
-                    tracing::warn!(error = %e, "ceg: bytes that were deleted are still in a file");
-                }
-            }
-        }
-        for sha in &self.done {
-            if !is_held(store, sha)? {
-                batch.delete(spaces::BLOB_GOING, sha.to_vec());
-            }
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 /// Is this blob held?
@@ -100,7 +57,6 @@ pub(super) fn read(s: &Statements, sha: &Sha, from: u64, len: u64) -> Result<Opt
 pub(super) struct Write<'a> {
     store: &'a CegStore,
     _alone: Lock<'a>,
-    notes: MutexGuard<'a, Notes>,
     /// The new blobs, with the bytes of those that are kept here.
     new: HashMap<Sha, Option<Vec<u8>>>,
     /// The blobs that this write gives an epoch.
@@ -124,11 +80,10 @@ pub(super) struct NewBlob<'a> {
 }
 
 impl<'a> Write<'a> {
-    pub fn new(s: &'a Statements, bytes: &'a Bytes) -> Self {
+    pub fn new(s: &'a Statements) -> Self {
         Self {
             store: s.store,
             _alone: s.lock(),
-            notes: bytes.notes(),
             new: HashMap::new(),
             bound: HashMap::new(),
             batch: Batch::default(),
@@ -188,7 +143,7 @@ impl<'a> Write<'a> {
     /// The pieces, then the facts. After an error nothing of a new blob is held, and its piece is removed if the store
     /// goes on.
     pub fn finish(mut self) -> Result<()> {
-        self.notes.settle(self.store, &mut self.batch)?;
+        settle(self.store, &mut self.batch)?;
         let store = self.store;
         let put = self
             .new
@@ -199,10 +154,7 @@ impl<'a> Write<'a> {
                 Ok(())
             });
         match put.and_then(|()| self.batch.write(store)) {
-            Ok(()) => {
-                self.notes.done.clear();
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(e) => {
                 for sha in self.new.keys() {
                     if !store.is_stopped() && !is_held(store, sha)? {
@@ -220,8 +172,7 @@ impl<'a> Write<'a> {
 ///
 /// **When this returns its bytes are in no file**, also where no row was there and only a piece. Links, places, grants and
 /// seals stay, as in SQLite (`delete_blob_guarded`).
-pub(super) fn delete(store: &CegStore, _alone: &Lock, bytes: &Bytes, sha: &Sha) -> Result<bool> {
-    let mut notes = bytes.notes();
+pub(super) fn delete(store: &CegStore, _alone: &Lock, sha: &Sha) -> Result<bool> {
     let held = is_held(store, sha)?;
     let mut going = BTreeSet::from([*sha]);
     for k in under(store, spaces::ROOT_CHILD, sha)? {
@@ -239,7 +190,7 @@ pub(super) fn delete(store: &CegStore, _alone: &Lock, bytes: &Bytes, sha: &Sha) 
         }
     }
     let mut batch = Batch::default();
-    notes.settle(store, &mut batch)?;
+    settle(store, &mut batch)?;
     let mut pieces = vec![];
     for sha in going {
         for space in [spaces::BLOB, spaces::BLOB_EPOCH] {
@@ -260,8 +211,9 @@ pub(super) fn delete(store: &CegStore, _alone: &Lock, bytes: &Bytes, sha: &Sha) 
         batch.delete(spaces::BLOB_ROOM, room);
     }
     batch.write(store)?;
-    notes.done.clear();
-    notes.remove(store, pieces)?;
+    for sha in pieces {
+        store.remove_piece(&sha)?;
+    }
     Ok(held)
 }
 

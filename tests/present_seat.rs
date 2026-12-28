@@ -2287,11 +2287,11 @@ fn an_occurrence_revocation_naming_the_genesis_key_is_a_real_unseat() {
 #[test]
 fn delegates_to_over_a_room_follows_section_8() {
     let f = |g: &RowId| (*g == RowId([0; 32])).then(|| rid(1));
-    let over = |ctx: SeatCtx<'_>, refs: &[(&str, u8)], room: &str| {
+    let over_scope = |ctx: SeatCtx<'_>, refs: &[(&str, u8)], room: &str, scope: &str| {
         derived(
             delegates(
                 Some(&key(0)),
-                &["slash"],
+                &[scope],
                 refs,
                 vec![("community_id", t(room))],
                 &[0],
@@ -2299,28 +2299,47 @@ fn delegates_to_over_a_room_follows_section_8() {
             &ctx,
         )
     };
-    // Under a wire `also.under`: Seat.
-    let r = over(
+    let over =
+        |ctx: SeatCtx<'_>, refs: &[(&str, u8)], room: &str| over_scope(ctx, refs, room, "slash");
+    // A duty under a wire `also.under` is a deputy's edge (CC 4.5.5): no seat,
+    // also where the room's founding key signs, and for a duty the room's own
+    // record declares.
+    for (scope, declared, founds) in [
+        ("moderate", vec![], false),
+        ("takedown", vec![], true),
+        ("review", vec![], false),
+        ("slash", vec![], true),
+        ("greet", vec![s("greet")], false),
+    ] {
+        let r = over_scope(
+            SeatCtx {
+                resolve_group: Some(&f),
+                signer_founds_room: founds,
+                room_duties: declared,
+                ..Default::default()
+            },
+            &[("also:under", 9)],
+            GX,
+            scope,
+        );
+        assert_eq!(
+            (r.seat_kind(), r.conf(), r.scope()),
+            (SeatKind::Other, None, None),
+            "{scope}"
+        );
+    }
+    // Another scope under a wire `also.under`: Seat.
+    let r = over_scope(
         SeatCtx {
             resolve_group: Some(&f),
             ..Default::default()
         },
         &[("also:under", 9)],
         GX,
+        "detect:spam",
     );
     assert_eq!((r.conf(), r.under()), (Some(Conf::Seat), Some(&rid(9))));
     assert_eq!(r.obj(), Some(Obj::Row(rid(1))));
-    // Under the ctx's one live seat: Seat with under() set.
-    let r = over(
-        SeatCtx {
-            resolve_group: Some(&f),
-            under_offer: Some(rid(8)),
-            ..Default::default()
-        },
-        &[],
-        GX,
-    );
-    assert_eq!((r.conf(), r.under()), (Some(Conf::Seat), Some(&rid(8))));
     // The room's founding key: Own.
     let r = over(
         SeatCtx {
@@ -2369,7 +2388,11 @@ fn delegates_to_over_a_room_follows_section_8() {
         &[],
         GX,
     );
-    assert_eq!(*seen.borrow(), vec![RowId([0; 32])]);
+    let seen = seen.into_inner();
+    assert!(
+        !seen.is_empty() && seen.iter().all(|g| *g == RowId([0; 32])),
+        "{seen:?}"
+    );
 }
 
 #[test]

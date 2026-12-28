@@ -438,6 +438,7 @@ async fn invite(
         group: &r.group,
         member: &p.pen.iss,
         head: &record,
+        further_heads: &[],
         effective_at_ms: at + 20,
         asserted_at_ms: at + 20,
         voice: a_voice,
@@ -888,6 +889,7 @@ async fn members_withdraw_a_lone_founders_record(dsn: &str, shape: Shape) {
         group: &r.group,
         member: &w.a.pen.iss,
         head: &head,
+        further_heads: &[],
         effective_at_ms: FOUNDED + 6_000,
         asserted_at_ms: FOUNDED + 6_000,
         voice: RoomVoice::Public,
@@ -1168,6 +1170,7 @@ async fn the_room_goes_on(dsn: &str, shape: Shape) {
             group: &r.group,
             member: &d.pen.iss,
             head: &head,
+            further_heads: &[],
             effective_at_ms: FOUNDED + 2_000,
             asserted_at_ms: FOUNDED + 2_000,
             voice: own_head
