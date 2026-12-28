@@ -209,10 +209,7 @@ fn cut(part: Option<&str>, disks: u64) {
         seed += 1;
         assert!(seed < 10_000, "too few");
         let (b, plan) = (Beside::new(seed, changes), Plan { seed, ..Plan::disks(each) });
-        let disk = || match seed % 2 {
-            0 => SimFiles::new().deletes_are_safe(),
-            _ => SimFiles::new(),
-        };
+        let disk = || any_disk(seed);
         let r = match part {
             Some(part) => power_cuts_in(&b, plan, part, &disk),
             None => power_cuts(&b, plan),

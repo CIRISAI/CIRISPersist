@@ -1,0 +1,25 @@
+# How today's Persist does beside the CEG store (CIRISPersist#1389). A crate of its own that measures and ships
+# nothing. README.md says how each number is made.
+[workspace]
+exclude = ["size"]
+
+[package]
+name = "measure-today"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+ciris-persist = { path = "../..", features = ["sqlite", "host"] }
+ceg-store = { path = ".." }
+ciris-keyring = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v27.0.0", version = "27", default-features = false, features = ["software", "pqc-ml-dsa"] }
+ciris-verify-core = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v27.0.0", version = "27", default-features = false, features = ["std", "pqc"] }
+ed25519-dalek = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+
+# as the main crate's
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

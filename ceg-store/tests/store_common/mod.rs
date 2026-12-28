@@ -35,6 +35,16 @@ pub fn engine(files: &SimFiles) -> Result<Engine> {
 
 pub type Sim<I = Engine> = Store<SimFiles, I, ByBytes>;
 
+/// An empty disk of one of three hosts: a delete is safe at once, as on Unix; it is not; and names are safe with
+/// their files, as on Windows.
+pub fn any_disk(n: u64) -> SimFiles {
+    match n % 3 {
+        0 => SimFiles::new().deletes_are_safe(),
+        1 => SimFiles::new(),
+        _ => SimFiles::new().names_by_file(),
+    }
+}
+
 /// Where a store can be: the simulated disk, or a folder of this system.
 pub trait Place {
     type Files: Files;
@@ -68,6 +78,26 @@ impl Place for SimFiles {
     }
 }
 
+/// Open a folder that nobody has open. For up to 2 s it tries again when it is locked: another test of the same process
+/// may start a child at that moment, which has a copy of the lock until it runs its own program. To be taken out when
+/// the lock itself sees to that (part A); then the tests that use this are the check of it.
+#[cfg(all(feature = "redb", any(unix, windows)))]
+pub fn open_folder_soon(folder: &std::path::Path, version: u64, settings: Settings) -> Result<(On<Folder>, Opening)> {
+    let (begun, mut tries) = (std::time::Instant::now(), 0);
+    loop {
+        match Store::open_folder(folder, ByBytes(version), settings) {
+            Err(Error::Locked) if begun.elapsed().as_secs() < 2 => tries += 1,
+            opened => {
+                if tries > 0 {
+                    println!("LOCKED for {:.1?} after its last owner had gone, {tries} tries", begun.elapsed());
+                }
+                return opened;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 /// A folder of this system, opened as a caller opens it, with its lock.
 #[cfg(all(feature = "redb", any(unix, windows)))]
 #[derive(Clone)]
@@ -78,7 +108,7 @@ impl Place for Folder {
     type Files = ceg_store::files::SystemFiles;
     type Index = EngineOn<Self::Files>;
     fn open_store(&self, version: u64, settings: Settings) -> Result<(On<Self>, Opening)> {
-        Store::open_folder(&self.0, ByBytes(version), settings)
+        open_folder_soon(&self.0, version, settings)
     }
     fn delete_index(&self) -> Result<()> {
         Ok(std::fs::remove_file(self.0.join("index"))?)
@@ -639,7 +669,7 @@ impl Subject for Work {
 
     fn open(&self, files: &SimFiles) -> Result<Sim> {
         let (store, opening) = open_as(files, 1, self.settings)?;
-        // but for one that is known: `proof_faults::a_process_killed_while_facts_are_tidied`
+        // but for one that is known: `proof_faults::a_failed_sync_while_facts_are_tidied`
         let none = opening.damage.iter().all(|d| d.file == "own-first" && d.len == 0);
         match self.strict && !none {
             true => Err(Error::Invalid(FALSE_DAMAGE)),
