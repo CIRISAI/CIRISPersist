@@ -324,7 +324,9 @@ its list in memory. What follows is the list as it was sent. Needed:
 
 Useful, not needed:
 
-7. `put` saying which statements were new. The backend's lock around a put gives it too.
+7. `put` saying which statements were new. Built: `Vec<Kept { number, new }>`. It is the answer of the trait and
+   moves the generation. After a power cut and a second try it says "not new"; so does SQLite, and the generation
+   starts anew at an open anyway.
 8. `Reading.sorted: Vec<(Key, Vec<u8>)>`, an order of the caller's, and a page after given bytes. It would be both
    no. 1 and `subs_of_family`.
 
@@ -339,6 +341,19 @@ the end, or one with some of the rows that came meanwhile. The generation then m
 heads, and the row is still in the lists of ids. A put writes it again, under a **new number**, so its time in the
 feed must be a new one too. The backend writes one line of warning with the statement's id and nothing of its text.
 
+What part D found about a damaged statement 1 that was put again as number 3 (its tests, not mine), and what follows:
+
+| in the store | in this backend |
+|---|---|
+| `held` gives the old number and the old time | it is asked only whether a statement is held |
+| the statement is twice in `under`, `namers`, `waiting` | every list here is of rows, and each row is given once |
+| a kept index lists the damaged copy under its keys, one made again does not | a list of ids can lose a damaged row when the index is made again. Reading the text of every row of every list would cost about 9 times as much, so I do not. Where the text is read anyway, the damaged copy is passed over |
+| the new copy has the time of the second put | the feed gives the statement once, at the new number |
+
+**The first-held time is the least of all copies not erased**, not the one of the highest number: this device did
+hold the statement then, and the lease and "held before its key ended" ask just that. The bytes and the
+place in the feed come from the highest number that can be read.
+
 ## 6. Where SQLite writes two things in one transaction
 
 Only what has a statement in it. "Facts" are what the new store keeps with `change`.
@@ -347,20 +362,63 @@ Only what has a statement in it. "Facts" are what the new store keeps with `chan
 |---|---|---|
 | `put_edition2_statement` | one, or a merge | its names (the rule), the generation (memory). **One put is enough**; a merge is one `change` |
 | `put_edition2_object` | one | the generation. One put |
-| `put_edition2_genesis` | rows, bundle voices, **and deleted voices** | keys and revocations of the key read model (`federation_keys`, `federation_revocations`); occurrence rows (none is planned today). A put, erasures, and facts |
+| `put_edition2_genesis` | rows, bundle voices, **and deleted voices** | keys and revocations of the key read model, and occurrence rows. **All three lists are always empty today** (below). So one put, and voices erased |
 | `drop_held_row` | deletes a row | asks the fold state and `federation_attestations`; deletes names, fold reads and fold state |
 | `drop_erased_row` | deletes a row | asks the names and `federation_attestations`; writes a stub; deletes names and fold records |
 | `purge_drop_tombstoned_row` | deletes a row | asks the tombstones; writes a stub; deletes names and the room content index |
 | `purge_delete_tombstoned_statements` | deletes a row | asks the tombstones and `federation_attestations`. One statement of SQL |
 | `note_voice_proofs` | none | asks whether each statement is held. The proofs go with their statement by a foreign key |
 
-The four that delete belong to the part "erase". For its author: if the stub is a fact and the text goes with
-`erase`, the stub must be written **first**. A stub beside a row that is still there is harmless, a row without a
-stub is not to be repaired.
+**In the new store a statement and a fact are two commits, and stay so.** The lead's rule: a fact that can be worked
+out from statements is written after them, with a mark "worked out up to number N", and an open does the rest; a fact
+that cannot is written before the statement; nothing hangs on "new". For each place (all of this is read, not run):
 
-For `put_edition2_genesis` the order is open. The key read model is worked out from the statements that are put
-with it. If the statements go first and the power goes, a key is held and not in the read model until the genesis is
-offered again. Whether that offer mends it, the part "keys" has to read.
+**`put_edition2_statement`, `put_edition2_object`.** One commit, no fact.
+
+**The merged receipts.** They cannot be worked out: a peer brought them. But there is no gap between a put and the
+fact. A merge happens only for a statement that is held, and then it is one `change` and no put. A power cut leaves
+it whole or not at all, and without it the statement is served as before, until a peer offers the receipt again.
+Three more cases:
+
+- *An erasure.* The text goes first, then the fact, in the same call before it answers. A cut between them leaves a
+  fact for a statement that is not held. It answers nothing, and the next open deletes it. A second call must delete
+  it also when `erase` says that nothing was left to erase.
+- *A statement put again after an erasure.* A left-over fact is deleted before the put, or old receipts would come
+  back.
+- *A damaged statement put again.* The fact stays and is joined to the new copy. The place in the feed is the later
+  of the fact's time and the new copy's.
+
+**`put_edition2_genesis`.** The key read model is no longer written: `plan_keys` (`genesis.rs:3152`) fills nothing
+since v62, and no code fills the occurrences. So there is no fact, and the question "does a second offer mend the key
+read model" has no object. What is left is one put and `erase_voice` for each voice to drop. **The drops go first, as
+in SQLite.** `oldest_over_the_limit` plans drops only for a voice that is new. With the put first, a cut would leave
+a key one voice over its limit, and the same offer again would plan no drop. With the drops first, a cut loses an old
+voice that was to go anyway, and the same offer again completes it. If the put fails after the drops, SQLite takes
+the drops back and the new store does not. The backend should refuse a write if one of the three lists is not empty,
+so that a later change is noticed.
+
+**The deletions** (the part "erase"). Fold records cannot be worked out from statements: they say how a row arrived.
+Nor can a stub, once the text is gone.
+
+- `drop_erased_row`: one `change` with the stub and without the fold records, then `erase`. After a cut the row is
+  still held, the withdrawal still names it, and the same call does the rest. The other order is not mended: once the
+  row is gone the caller finds no kept set and does not call again (`src/ask/blobs.rs:964`).
+- `purge_drop_tombstoned_row`: the stub, then `erase`. The tombstone stays, so the same call does the rest.
+- `purge_delete_tombstoned_statements`: one `erase`.
+- `drop_held_row` **is not mended by either order.** Its door asks the fold record whether the row is held. If that
+  goes first, a cut leaves a statement that the sweep never finds again. If the text goes first, the sweep skips the
+  row, since it has no first-held time (`fold.rs:1829`), and the record stays "held" for ever. An open cannot simply
+  delete the records of rows that are not held: `purge_drop_tombstoned_row` leaves such records, and a short bundle's
+  record is written before its voices. I propose a note: a fact "row R is being dropped", then `erase`, then one
+  `change` that deletes the fold records and the note. An open finishes every note it finds. Three commits in place
+  of two, for a rare call. All deletions could use it.
+
+**A stub beside a row that is still held** is new: SQLite never shows it. It lasts from the first commit to the
+second, or after a cut until the call comes again. It changes no answer: each of the six readers of a stub asks for
+it only when the row itself is not held (`src/ask/rows.rs:2668`, `seats.rs:705` and `998`, `withdrawals.rs:196`,
+`src/engine.rs:3284` and `9813`).
+
+**`note_voice_proofs`.** No fact: the proofs are in the index and may be lost.
 
 These are two transactions already today, so nothing new: the attestation, then the statement (`typed.rs:801`);
 the hold of a short bundle, then its voices (`genesis.rs`, "Every row and every voice"); a statement and its fold
