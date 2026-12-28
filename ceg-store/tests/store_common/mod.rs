@@ -12,7 +12,7 @@ use ceg_store::{
         Disk, Rng, SimFiles,
     },
     store::{Opening, Settings, Store, Text},
-    types::{Id, Key, Number, Put, Reading, Rule, Space},
+    types::{Held, Id, Key, Number, Put, Reading, Rule, Space},
     Error, Result,
 };
 use std::{collections::BTreeMap, fmt::Write, sync::Arc};
@@ -254,7 +254,7 @@ pub fn lists<F: Files, I: ceg_store::index::Index>(store: &Store<F, I, ByBytes>)
     for held in store.feed(0, usize::MAX)? {
         _ = writeln!(s, "{held:?} {:?}", store.held(&held.statement)?.map(|h| h.number));
     }
-    let numbers = |held: Vec<ceg_store::types::Held>| held.iter().map(|h| h.number).collect::<Vec<Number>>();
+    let numbers = |held: Vec<Held>| held.iter().map(|h| h.number).collect::<Vec<Number>>();
     for row in store.rows_from(&[0; 32], usize::MAX)? {
         _ = writeln!(s, "row {:?} {:?}", &row[..8], numbers(store.voices(&row)?));
     }
@@ -274,6 +274,65 @@ pub fn lists<F: Files, I: ceg_store::index::Index>(store: &Store<F, I, ByBytes>)
     }
     _ = writeln!(s, "{:?}", store.pieces(&[0; 32], usize::MAX)?);
     Ok(s)
+}
+
+/// A proof that says whose it is: the statement, the rules, which commit of proofs it was in, and the numbers of all
+/// that were set together.
+fn proof_of(statement: &Id, rules: u64, commit: u64, together: &[Number]) -> Vec<u8> {
+    let numbers = [rules, commit].into_iter().chain(together.iter().copied());
+    statement.iter().copied().chain(numbers.flat_map(u64::to_be_bytes)).collect()
+}
+
+/// Proofs for these, in one commit whose number is greater than that of any before. Every other commit is made under
+/// other rules.
+pub fn set_some_proofs<F: Files, I: ceg_store::index::Index>(
+    store: &Store<F, I, ByBytes>,
+    held: &[Held],
+    commit: u64,
+) -> Result<()> {
+    let (rules, together) = (1 + commit % 2, held.iter().map(|h| h.number).collect::<Vec<_>>());
+    let all: Vec<_> = held.iter().map(|h| (h.number, proof_of(&h.statement, rules, commit, &together))).collect();
+    store.set_proofs(&all.iter().map(|(n, p)| (*n, rules, &p[..])).collect::<Vec<_>>())
+}
+
+/// Proofs may be lost, all or none of a commit. Those that are there are the ones that were given to that very
+/// statement, no erased one has one, and the list by rules says the same. How many there are.
+pub fn proofs_are_right<F: Files, I: ceg_store::index::Index>(store: &Store<F, I, ByBytes>) -> Result<usize> {
+    let mut by_rules = [vec![], vec![]];
+    // of each number that has a proof: its commit, and who was in that
+    let mut there: BTreeMap<Number, (u64, Vec<Number>)> = BTreeMap::new();
+    let mut erased = std::collections::BTreeSet::new();
+    for h in store.feed(0, usize::MAX)? {
+        if h.erased {
+            erased.insert(h.number);
+        }
+        let Some((rules, proof)) = store.proof(h.number)? else { continue };
+        let numbers: Vec<u64> = proof
+            .get(32..)
+            .unwrap_or_default()
+            .chunks_exact(8)
+            .map(|b| b.iter().fold(0, |n, b| n << 8 | u64::from(*b)))
+            .collect();
+        let [_, commit, together @ ..] = &numbers[..] else { return Err(Error::Invalid("a proof that is not whole")) };
+        if h.erased || proof != proof_of(&h.statement, rules, *commit, together) {
+            return Err(Error::Invalid("a proof of another statement, or of an erased one"));
+        }
+        by_rules.get_mut(rules as usize - 1).ok_or(Error::Invalid("a proof under other rules"))?.push(h.number);
+        there.insert(h.number, (*commit, together.to_vec()));
+    }
+    // whoever was set with it has its proof too, or a later one, or was erased since
+    for (commit, together) in there.values() {
+        if !together.iter().all(|n| erased.contains(n) || there.get(n).is_some_and(|t| t.0 >= *commit)) {
+            return Err(Error::Invalid("a part of the proofs that were set together"));
+        }
+    }
+    for (rules, numbers) in (1..).zip(&by_rules) {
+        let listed: Vec<Number> = store.proofs(rules, 0, usize::MAX)?.iter().map(|h| h.number).collect();
+        if listed != *numbers {
+            return Err(Error::Invalid("the list of proofs by rules is another"));
+        }
+    }
+    Ok(there.len())
 }
 
 /// Does the index say what one made from nothing says? That one works on a copy of the disk.
@@ -633,8 +692,11 @@ impl<'a, P: Place + Clone> Run<'a, P> {
                 assert!(self.again(false, 1, P::delete_index)?.index_made_again);
             }
             Kind::Proof => {
-                let last = self.store().feed(0, usize::MAX)?.pop().map_or(0, |h| h.number);
-                self.store().set_proof(last, 1, b"a proof")?;
+                // the newest and some before it, in one commit
+                let mut held = self.store().feed(0, usize::MAX)?;
+                held.retain(|h| !h.erased);
+                let some = held.split_off(held.len().saturating_sub(5));
+                set_some_proofs(self.store(), &some, self.steps as u64)?;
             }
             Kind::Flush => self.store().flush()?,
         }
@@ -793,10 +855,15 @@ pub fn look_at<F: Files, I: ceg_store::index::Index>(
 ) -> Result<Seen> {
     let found = content(&store)?;
     let index_right = index_is_right(&store, files.disk(), settings)?;
+    proofs_are_right(&store)?;
     let (new, bytes) = (id(u64::MAX), statement(&[1], &[2], 1, 1, b"a new row"));
     let old = store.facts(1, &[], 1)?;
     let mut changes = vec![Fact { space: 1, key: b"a new fact", value: Some(b"its value") }];
     changes.extend(old.iter().map(|key| Fact { space: 1, key, value: Some(b"another value") }));
+    // a proof for each, and an erasure takes it away again
+    let mut live = store.feed(0, usize::MAX)?;
+    live.retain(|h| !h.erased);
+    set_some_proofs(&store, &live, u64::MAX)?;
     let (rows, gone) = erase_some(&store, &found)?;
     store.put(&[Put { statement: new, row: new, first_held: 1, bytes: &bytes }])?;
     store.change(&changes)?;
@@ -810,6 +877,11 @@ pub fn look_at<F: Files, I: ceg_store::index::Index>(
         return Err(Error::Invalid("an erasure after the cut left the text in a file"));
     }
     let mut there = store.statement(&new)?.is_some_and(|v| v.text == Text::Whole(bytes));
+    // All or none: the store was closed, but the index may have been made again, after a wrong bit or where syncs are
+    // not kept. That a flush keeps them is in `proof_rest.rs`.
+    let left = store.feed(0, usize::MAX)?.iter().filter(|h| !h.erased && h.statement != new).count();
+    let proofs = proofs_are_right(&store)?;
+    there &= proofs == left || proofs == 0;
     for c in &changes {
         there &= store.fact(c.space, c.key)?.as_deref() == c.value;
     }

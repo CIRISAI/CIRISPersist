@@ -196,3 +196,59 @@ fn names_and_keys_of_an_erased_row_stay() {
     }
     assert!(is_in(b"the text of a statement").is_empty());
 }
+
+/// Proofs are in the index alone. The power goes after every operation: of a commit of proofs all are there or none,
+/// each is that of its own statement, an erased row has none, and **all that was set before a flush is there after it**.
+#[test]
+#[cfg(feature = "redb")]
+fn proofs_after_a_cut_are_whole_and_kept_by_a_flush() {
+    let files = SimFiles::new();
+    let mut set = settings();
+    set.flush_every = 1000;
+    let (s, _) = open_as(&files, 1, set).unwrap();
+    // after so many operations so many proofs must be there
+    let mut safe = vec![(0, 0)];
+    let mut most = 0;
+    for round in 1..=6u64 {
+        for n in 0..5 {
+            let bytes = statement(&[], &[1], 1, 1, &[round as u8; 40]);
+            s.put(&[Put { statement: id(round * 100 + n), row: id(round * 100 + n), first_held: 1, bytes: &bytes }])
+                .unwrap();
+        }
+        let held = s.feed(0, usize::MAX).unwrap();
+        if round % 3 == 0 {
+            // so that the proofs are all that the next flush has to do
+            s.flush().unwrap();
+        }
+        set_some_proofs(&s, &held[held.len() - 5..], round).unwrap();
+        if round % 3 == 0 {
+            s.flush().unwrap();
+            safe.push((files.operations(), proofs_are_right(&s).unwrap()));
+        }
+        // one of the round before goes, and its proof with it
+        s.erase(&id((round - 1) * 100 + 2)).unwrap();
+        most = proofs_are_right(&s).unwrap();
+        if round % 2 == 0 {
+            s.flush().unwrap();
+            safe.push((files.operations(), most));
+        }
+    }
+    drop(s);
+    let record = files.record();
+    let (mut disks, mut fewer) = (0, 0);
+    for after in 0..=record.len() {
+        for variant in 0..env("CUTS", 300) / 100 {
+            disks += 1;
+            let mut rng = Rng(after as u64 * 1000 + variant);
+            let cut = SimFiles::from_disk(record.disk(after, variant, &mut rng), false);
+            let (s, _) = open_as(&cut, 1, set).unwrap();
+            let there = proofs_are_right(&s).unwrap_or_else(|e| panic!("after {after}, disk {variant}: {e}"));
+            let (_, must) = safe.iter().rfind(|(at, _)| *at <= after as u64).unwrap();
+            // two erasures may have come before the next flush
+            assert!(there + 2 >= *must, "after {after}, disk {variant}: {there} proofs and not {must}");
+            fewer += usize::from(there < most);
+        }
+    }
+    println!("{disks} disks, on {fewer} not all of {most} proofs");
+    assert!(fewer > 0 && most > 20);
+}

@@ -108,6 +108,12 @@ impl Beside {
                 s.put(&puts)?;
             }
             ledger.shown(commit);
+            if commit % 4 == 0 {
+                // no part of the ledger: proofs may be lost
+                let mut held = s.feed(0, usize::MAX)?;
+                held.retain(|h| !h.erased);
+                set_some_proofs(s, &held.split_off(held.len().saturating_sub(4)), commit as u64)?;
+            }
         }
         Ok(())
     }
