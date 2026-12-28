@@ -70,17 +70,29 @@ fn under_one_megabyte() {
 fn every_function_is_measured() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let with = fs::read_to_string(root.join("tests/proof_size/with.rs")).unwrap();
-    let mut missing = vec![];
-    let mut functions = 0;
-    for file in fs::read_dir(root.join("src/store")).unwrap() {
-        let path = file.unwrap().path();
-        // the planted mistakes are in no caller's build, and the door that checks an open store is behind the
-        // feature `check`, which the program measured here is built without
-        if path.ends_with("mistakes.rs") || path.ends_with("check.rs") {
-            continue;
-        }
-        let source = fs::read_to_string(&path).unwrap();
-        for line in source.lines().filter_map(|l| l.trim_start().strip_prefix("pub fn ")) {
+    let read = |name: &str| fs::read_to_string(root.join("src/store").join(name)).unwrap();
+    let main = read("mod.rs");
+    // a module or a function that is behind a feature is not in the program that is measured
+    let gated = |lines: &[&str], n: usize| {
+        lines[..n]
+            .iter()
+            .rev()
+            .map(|l| l.trim_start())
+            .take_while(|l| l.starts_with("#[") || l.starts_with("//"))
+            .any(|l| l.starts_with("#[cfg(feature"))
+    };
+    let lines: Vec<&str> = main.lines().collect();
+    let modules = lines.iter().enumerate().filter(|(n, _)| !gated(&lines, *n)).filter_map(|(_, l)| {
+        l.trim_start_matches("pub ").strip_prefix("mod ")?.strip_suffix(';').map(|name| read(&format!("{name}.rs")))
+    });
+    let (mut missing, mut functions) = (vec![], 0);
+    for source in modules.chain([main.clone()]).collect::<Vec<_>>() {
+        let lines: Vec<&str> = source.lines().collect();
+        for (n, line) in lines.iter().enumerate() {
+            let Some(line) = line.trim_start().strip_prefix("pub fn ") else { continue };
+            if gated(&lines, n) {
+                continue;
+            }
             let name = line.split(['(', '<']).next().unwrap();
             functions += 1;
             // `open_folder` calls these two itself
