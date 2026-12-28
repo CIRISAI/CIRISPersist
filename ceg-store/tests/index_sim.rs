@@ -193,6 +193,7 @@ fn a_fault_leaves_an_earlier_commit_whole() {
     let asked = [report.does_not_open, report.panics, report.wrong_bytes, report.missing_before_a_later_one];
     assert_eq!(asked, [0; 4], "{report}");
     assert_eq!([report.half_a_commit, report.index_wrong, report.takes_no_new_row], [0; 3], "{report}");
+    assert_eq!(report.a_call_fails, 0, "{report}");
     assert!(report.confirmed_lost > 0, "no sync failed: {report}");
 }
 
@@ -202,7 +203,7 @@ fn a_fault_leaves_an_earlier_commit_whole() {
 fn a_flipped_bit_is_found_out() {
     let report = flipped_bits(&Work::new(4, 30, 0), env("FLIPS", 2000), 7).unwrap();
     println!("{report}");
-    assert!(report.disks > 0 && report.does_not_open > 0);
+    assert!(report.disks > 0 && report.does_not_open + report.a_call_fails > 0);
     assert_eq!([report.panics, report.wrong_bytes], [0; 2], "{report}");
     assert_eq!([report.half_a_commit, report.index_wrong, report.missing_before_a_later_one], [0; 3], "{report}");
 }

@@ -512,6 +512,49 @@ round, short (about 5,000 disks for each of 23 kinds of work, on step1 at 027278
   killed in commits of 4 MB until half of one was cut off: in 150 kills 20 times, every batch whole or not
   there. Disks that do not open on a970b043: none after cuts alone on a disk that keeps syncs; 320 of
   11,903 that keep no syncs (263 before B6).
+- **B7 is merged** (2026-12-28; 231 tests together with D3 and C4, 13 of 13 of the mistake tests; the
+  size 891,600 bytes; `tests/log_holes.rs`, `log_twice.rs`, `log_lost.rs`). What it did:
+  1. *The hole.* A place that lies wholly in bytes that are no sound record is written over and the log
+     goes on, for facts and for statements, also in a lost file or a lost end. One wrong bit was never
+     enough for the fault; a sector, a lost end or a lost file was. **An erasure of a row in a hole works
+     now.**
+  2. *The salt* from the other log's header, as tried.
+  3. *The refusal.* `log::Settings::begin_lost_anew`, false by default, passed through `store::Settings`
+     (the contract commit cdd2f2f7). That a log was there is known from the index, the other log,
+     `own-first` and `tidying`; not from pieces, for files cannot be listed. 116 of 40,400 hurt disks still
+     answer differently with the index and without: no file of a log is longer than a header there and
+     `own-first` and `tidying` are gone, so only the index knew.
+  4. *An open removes nothing on the word of a file that it has not made safe:* `own-first` is synced
+     first; and one more of the kind, found by reading all of the log: where damage hid whether a tidying
+     was done, the new file was taken and the old one removed without a sync of the new one.
+  5. *The creation.* The sign that a store was once whole is a commit in the statements; before the first
+     commit of facts goes an empty one of statements. A power cut at any moment of a first open leaves a
+     new store. No refusal on disks that keep syncs in `proof_cuts`, `store_cuts`, `log_powercut`. **On
+     disks that keep no syncs 320 of 13,981 did not open before, 15 now**; 6 of the 15 are the new rule
+     (statements there, all files of facts empty).
+  6. *The store that never opened again:* the next number is after all that an open shows and after as
+     many as fit in what cannot be read (about 35.8 million are left out where a lost segment's length is
+     unknown). Numbers can jump after damage; none is given twice.
+  Part B broke its repairs in 27 places and 26 were caught; the other changed nothing that can be seen and
+  is out. Its check opens every disk twice, writes after each open (a put, every fact, an erasure, a
+  piece), and opens a third time: 40,644 disks clean. **Changed by the lead in the merge:** the mistake of
+  no checksum gets 12,000 disks in `store_mistakes`: it shows on 2 or 3 disks of 10,000 only, and with
+  4,000 none was drawn any more. **That check is weak** and should find its mistake surely (asked of part
+  D later). **Open after B7:** the tool exports nothing where a log is lost (part G, G2: it keeps its
+  writes in memory, so it may say the word); the log's own locks (the last point of B7); from reading
+  only, with the first 9 or more segments of statements lost an open without the index refuses and one
+  with it does not; and an erased row whose record nobody can name any more (its head is damaged and the
+  index was made again) stays in the file until the segment is tidied: after one wrong bit at 9 of 110
+  places and after one wrong sector at 29 of 65 in part E's count. The open tells of that damage.
+- **Part E's harness after B7** (merged with it): after every look at a disk the store must take a put,
+  a new fact, a fact replaced, a piece and an erasure in each segment, and open again with them there;
+  "does not open" means only that, with "a call fails" and "false damage" beside it; "killed, opened, then
+  the power goes" is run after every operation of the whole workload (114,720 disks, nothing but
+  `own-first`, which B7 repaired). **Found for the contract of `Files`:** a file that a killed process
+  made must get a safe entry when the next process opens it; `SystemFiles` does that by syncing the folder
+  at the first file opened in it, and nothing said that a file layer must (part A, A2). The real kill is
+  aimed at the write now: here 28 of 150 kills cut a commit in half; where it sees none it prints "NOT
+  SEEN on this system".
 - **Keeping the news of what an open found: not now.** Part B tried it: a fact in a space of the log's own
   for each piece of news, 1,088 bytes, about 150 bytes and one sync at an open that found something. It
   needs a call that says "seen", a reserved space, and changes in the store and the tool, and a power cut
