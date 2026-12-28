@@ -647,6 +647,35 @@ impl Subject for Work {
     }
 }
 
+/// A cut may leave a file that nothing reads: that shows only when what is in it is erased. So erase one row of each
+/// segment, and look for its text in every file of the log. That is an error, for want of a better word.
+fn erase_after<F: Files, I: ceg_store::index::Index>(
+    store: &Store<F, I, ByBytes>,
+    files: &SimFiles,
+    found: &Names,
+) -> Result<()> {
+    let mut rows = BTreeMap::new();
+    let live = store.feed(0, usize::MAX)?.into_iter().filter(|h| !h.erased);
+    live.for_each(|h| _ = rows.entry(h.at.segment).or_insert(h.row));
+    let mut gone = vec![];
+    for row in rows.into_values() {
+        for voice in store.voices(&row)? {
+            if let Some(Found::Value(text)) = found.get(&voice_name(&voice.statement)) {
+                gone.push(text);
+            }
+        }
+        store.erase(&row)?;
+    }
+    // sixteen random bytes are in no other text
+    let pieces: std::collections::HashSet<&[u8]> = gone.iter().flat_map(|t| t.rchunks_exact(16).take(8)).collect();
+    let disk = files.disk();
+    let mut logs = disk.0.iter().filter(|f| f.0.starts_with("log-"));
+    match logs.any(|(_, b)| b.windows(16).any(|w| pieces.contains(w))) {
+        true => Err(Error::Invalid("an erasure after the cut left the text in a file")),
+        false => Ok(()),
+    }
+}
+
 /// Everything a store on this disk has, whether its index is right, and whether it takes a new row.
 pub fn look_at<F: Files, I: ceg_store::index::Index>(
     store: Store<F, I, ByBytes>,
@@ -659,6 +688,8 @@ pub fn look_at<F: Files, I: ceg_store::index::Index>(
     let (new, bytes) = (id(u64::MAX), statement(&[1], &[2], 1, 1, b"a new row"));
     store.put(&[Put { statement: new, row: new, first_held: 1, bytes: &bytes }])?;
     store.close()?;
-    let voice = again()?.statement(&new)?;
+    let store = again()?;
+    let voice = store.statement(&new)?;
+    erase_after(&store, files, &found)?;
     Ok(Seen { found, index_right, takes_a_new_row: voice.is_some_and(|v| v.text == Text::Whole(bytes)) })
 }

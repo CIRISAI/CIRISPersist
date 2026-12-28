@@ -78,7 +78,17 @@ fn a_cut_in_each_kind_of_work_loses_nothing() {
     let only = std::env::var("PARTS").unwrap_or_default();
     for part in PARTS.iter().filter(|p| only.is_empty() || only.split(',').any(|o| o == **p)) {
         let t = Instant::now();
-        let r = cut(part, cuts, (cuts / 100).max(700));
+        let r = cut(
+            part,
+            cuts,
+            (cuts / 100).max(match *part {
+                // four for each operation, or the opening is never cut
+                "NewRule" => 700,
+                "a put" | "a batch" | "a new segment" | "Erase" | "PieceGivenUp" | "NoIndex" => 550,
+                _ if cuts > 300 => 700,
+                _ => 330,
+            }),
+        );
         println!(
             "{part}: {} disks, {} different, {} of a second cut, from {} operations: nothing wrong ({:.0?})",
             r.disks,

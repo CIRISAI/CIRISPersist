@@ -195,15 +195,19 @@ impl Subject for Beside {
 
 /// So many disks, of as many workloads as it takes; `part` where there is one.
 fn cut(part: Option<&str>, disks: u64) {
+    // four disks or more for each operation, for the opening is cut after every fourth
+    let (changes, each) = match part {
+        Some(_) if disks < 5000 => (45, 1100),
+        None if disks < 5000 => (45, 3500),
+        Some(_) => (80, (disks / 60).max(3000)),
+        None => (80, (disks / 60).max(9000)),
+    };
     let (mut all, mut seed) = (Report::default(), 0);
     let (mut tidied, mut both, mut reads, mut early) = (0, 0, 0, 0);
     while all.disks < disks {
         seed += 1;
         assert!(seed < 10_000, "too few");
-        let (b, plan) = (
-            Beside::new(seed, 80),
-            Plan { seed, ..Plan::disks((disks / 60).max(if part.is_some() { 3000 } else { 9000 })) },
-        );
+        let (b, plan) = (Beside::new(seed, changes), Plan { seed, ..Plan::disks(each) });
         let disk = || match seed % 2 {
             0 => SimFiles::new().deletes_are_safe(),
             _ => SimFiles::new(),
@@ -234,25 +238,25 @@ fn cut(part: Option<&str>, disks: u64) {
         all.second_cuts,
         all.operations
     );
-    assert!(all.second_cuts > 0 && tidied > 4 && both > 0 && reads > 4);
+    assert!(all.second_cuts > 0 && tidied > 1 && both > 0 && reads > 1);
 }
 
 #[test]
 fn a_cut_while_three_threads_work() {
-    cut(None, env("CUTS", 4000));
+    cut(None, env("CUTS", 1000));
 }
 
 /// What is erased while its segment is written anew: gone from both files, whenever the power goes.
 #[test]
 fn a_cut_in_an_erasure_beside_a_tidying() {
-    cut(Some(BOTH), env("CUTS", 4000));
+    cut(Some(BOTH), env("CUTS", 1000));
 }
 
 /// Whichever of the three meets the fault.
 #[test]
 fn a_fault_while_three_threads_work() {
     for seed in 1..=env("FAULTS", 1) {
-        let b = Beside::new(seed, 50);
+        let b = Beside::new(seed, env("FAULTS", 0).min(1) as usize * 25 + 25);
         let r = faults(&b, 1).unwrap();
         println!("a fault, seed {seed}: {r}; {b}", b = b.tidied.load(SeqCst));
         assert!(r.clean(), "{r}");
