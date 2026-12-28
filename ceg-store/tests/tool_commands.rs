@@ -1,5 +1,5 @@
 //! Every command of the tool, on stores made here with the store itself.
-#![cfg(all(feature = "redb", any(unix, windows)))]
+#![cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod store_common;
 mod tool_common;
 use ceg_store::{
@@ -456,12 +456,9 @@ fn an_index_of_another_format() {
     // this fails when the format is raised: the tool's `FORMAT` has to follow
     let ours = sound.read("index");
     assert_eq!(ours[..8], *b"cegidx\0\x03");
-    assert!(sound.run("check", &[]).out.ends_with("all is sound\n"));
-    // the head with the higher sequence number is the newer one
-    let sequence = |head: usize| u64::from_le_bytes(ours[head + 8..head + 16].try_into().unwrap());
-    let (newer, older) = if sequence(0) > sequence(4096) { (0, 4096) } else { (4096, 0) };
-    let with = |format: u8, heads: &[usize]| {
-        let mut index = ours.clone();
+    assert!(sound.run("check", &[]).out.ends_with("what was checked is sound\n"));
+    let with = |ours: &[u8], format: u8, heads: &[usize]| {
+        let mut index = ours.to_vec();
         for head in heads.iter().copied() {
             index[head + 7] = format;
             let mut crc = crc32fast::Hasher::new();
@@ -474,10 +471,23 @@ fn an_index_of_another_format() {
         files.insert("index".into(), index);
         Folder::of(&files)
     };
-    let of = |format| with(format, &[0, 4096]);
-    let has_format_4 = |heads: &[usize]| with(4, heads).run("check", &[]).out.contains("the index has format 4");
-    assert!(has_format_4(&[newer]) && !has_format_4(&[older]));
-    assert!(of(3).run("check", &[]).out.ends_with("all is sound\n"), "the heads are written right");
+    let of = |format| with(&ours, format, &[0, 4096]);
+    // the head with the higher sequence number is the newer one: in one of the two
+    // files the first, in the other the second
+    let sequence = |index: &[u8], head: usize| u64::from_le_bytes(index[head + 8..head + 16].try_into().unwrap());
+    let mut turned = ours.clone();
+    let (first, second) = turned[..8192].split_at_mut(4096);
+    first.swap_with_slice(second);
+    let (newer, older) = if sequence(&ours, 0) > sequence(&ours, 4096) { (0, 4096) } else { (4096, 0) };
+    for (index, newer, older) in [(&ours, newer, older), (&turned, older, newer)] {
+        assert!(with(index, 3, &[]).run("check", &[]).out.ends_with("what was checked is sound\n"));
+        let has_format_4 = |heads: &[usize]| {
+            let check = with(index, 4, heads).run("check", &[]);
+            check.out.contains("the index has format 4")
+        };
+        assert!(has_format_4(&[newer]) && !has_format_4(&[older]), "the newer head is at {newer}");
+    }
+    assert!(of(3).run("check", &[]).out.ends_with("what was checked is sound\n"), "the heads are written right");
     for (format, advice, not) in [
         (2, "the next open makes a new one", "A newer tool can read it"),
         (4, "A newer tool can read it", "the next open makes a new one"),
@@ -488,7 +498,7 @@ fn an_index_of_another_format() {
         assert!(check.code == 0 && check.out.contains(&note), "{check:?}");
         assert!(check.out.contains(advice) && !check.out.contains(not), "{check:?}");
         assert!(check.out.ends_with("what was checked is sound. The index was not checked\n"), "{check:?}");
-        assert!(!check.out.contains("all is sound") && !check.out.contains("  compared: "), "{check:?}");
+        assert!(!check.out.contains("checked is sound\n") && !check.out.contains("  compared: "), "{check:?}");
         assert_eq!(folder.run("export", &[]).out, export);
         assert!(folder.run("show", &["3"]).out.contains("proof of number 3: not known"));
         assert!(folder.run("list", &[]).out.contains("proofs: not known"));
@@ -516,8 +526,8 @@ fn an_index_that_is_wrong() {
     let right = other(b"a text", 1, b"a");
     for (wrong, told) in [
         (other(b"a text", 5, b"a"), "number 1 has another row"),
-        (other(b"a text", 5, b"a"), "has other voices than in the log"),
-        (other(b"a text", 1, b"b"), "own facts in space 3: 1 are not as in the log, and 1 are missing"),
+        (other(b"a text", 5, b"a"), "the voices of a row: number 1 among the voices of row 0000000000000005"),
+        (other(b"a text", 1, b"b"), "own facts: a fact in space 3 at 1024 of segment 1, and the log does not say so"),
     ] {
         let mut files = right.clone();
         files.insert("index".into(), wrong["index"].clone());

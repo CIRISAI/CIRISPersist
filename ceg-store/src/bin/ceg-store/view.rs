@@ -1,11 +1,11 @@
 //! A store, opened to be looked at.
 use super::{
     look::{Change, Look},
-    raw::{index_format, note, AsIt, Body, Item, Kind, Record, Segment, What, FORMAT, HEADER, SMALL, TIDYING},
+    raw::{index_format, note, AsIt, Body, Item, Kind, Record, Segment, What, HEADER, SMALL, TIDYING},
     say::Stop,
 };
 use ceg_store::{
-    index::{Index, MemoryIndex, RedbIndex, Walk},
+    index::{Index, MemoryIndex, RedbIndex, Walk, FORMAT},
     log::{Log, Settings, LOOSE},
     types::{At, Id, Number, Position, Reading, Rule},
     Error, Result,
