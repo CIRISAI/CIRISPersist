@@ -122,8 +122,19 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// An erasure takes the proof away too, but its bytes are not overwritten and may stay in the index's file.
     /// So a proof must not quote its statement.
     pub fn set_proof(&self, number: Number, rules: u64, proof: &[u8]) -> Result<()> {
+        self.set_proofs(&[(number, rules, proof)])
+    }
+
+    /// The same for several, all of them or none: number, version of the rules, proof. `Error::Invalid`: there is no
+    /// statement with one of the numbers, and nothing was kept.
+    ///
+    /// Every read waits while the index takes them, so give some hundreds at once and not all there are.
+    pub fn set_proofs(&self, proofs: &[(Number, u64, &[u8])]) -> Result<()> {
+        if proofs.is_empty() {
+            return Ok(());
+        }
         let mut w = self.writer()?;
-        let set = self.index.write().unwrap_or_else(PoisonError::into_inner).set_proof(number, rules, proof);
+        let set = self.index.write().unwrap_or_else(PoisonError::into_inner).set_proofs(proofs);
         self.asked(set)?;
         self.count(&mut w)
     }
@@ -175,6 +186,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// One step of tidying this device's own facts, from the oldest segment on. False: there is nothing more
     /// to do. A step writes facts again also if all of them are needed, so ask [`Store::usage_facts`] first
     /// and go on until enough is gained.
+    ///
+    /// This is also what removes the keys of facts that were deleted from the log: a key goes with the segment it
+    /// is in, once everything before and in it is needed no more. The index's file may have it still.
     ///
     /// A damaged record stops this with `Error::Damaged`, for it may have been a fact that is needed. With
     /// `give_up_damaged` it is deleted with its segment.

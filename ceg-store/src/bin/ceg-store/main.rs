@@ -41,7 +41,12 @@ fn main() {
 
 #[cfg(all(feature = "redb", any(unix, windows)))]
 mod run {
-    use super::{check, export, list, say::Stop, show, view::View};
+    use super::{
+        check, export, list,
+        say::{line, Stop},
+        show,
+        view::View,
+    };
     use ceg_store::Error;
     use std::{
         ffi::OsString,
@@ -53,6 +58,7 @@ mod run {
 ceg-store: look into a store, without changing it
 
   ceg-store list   STORE [--from N] [--to N] [--limit N]   what it holds, then its statements (100 of them)
+                        [--by-id]                        in order of their id, not of arrival
   ceg-store list   STORE --facts SPACE                     the keys of this device's own facts in a space
   ceg-store list   STORE --pieces                          the large pieces of bytes
   ceg-store show   STORE NUMBER                            one statement, by its number in order of arrival
@@ -118,7 +124,7 @@ exit status: 0 done, and for check: all is sound
             Err(stop) => {
                 _ = out.flush();
                 let (words, code) = match stop {
-                    Stop::Usage(e) => (format!("{e}\nceg-store help says what there is"), 2),
+                    Stop::Usage(e) => (format!("{e}. ceg-store help says what there is"), 2),
                     Stop::Out(e) => (format!("cannot write: {e}"), 2),
                     Stop::Store(Error::Locked) => (
                         "another process holds this store, and nothing was read. Stop it, or look at a copy \
@@ -129,7 +135,7 @@ exit status: 0 done, and for check: all is sound
                     Stop::Store(e @ Error::Damaged { .. }) => (e.to_string(), 1),
                     Stop::Store(e) => (e.to_string(), 2),
                 };
-                _ = writeln!(io::stderr(), "ceg-store: {words}");
+                _ = writeln!(io::stderr(), "ceg-store: {}", line(&words));
                 code
             }
         }

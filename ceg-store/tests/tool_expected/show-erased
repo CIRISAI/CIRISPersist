@@ -5,6 +5,7 @@ statement 0000000000000065abababababababababababababababababababababababab
   record       log-00000001-b at 1024, 200 bytes
   its head     120 bytes, then a body of 0, checksum ffffffff
   state        erased, 75 bytes kept of what the rule read from it
+proof of number 1: none
 voices of the row, by the log: 2
            1  statement 0000000000000065abababababababababababababababababababababababab  erased
            2  statement 0000000000000066abababababababababababababababababababababababab  erased

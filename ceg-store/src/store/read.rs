@@ -215,6 +215,23 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         self.list(limit, |i, f| i.rows_from(from, &mut |id| f(*id)))
     }
 
+    /// The ids of the rows under any of these keys (`Reading::by_row`), in order of the id, those after `after`,
+    /// each once. A row is there as long as one of its voices under the keys is not erased. For the next page
+    /// give the last id of this one.
+    pub fn rows_under(&self, keys: &[Key], after: Option<&Id>, limit: usize) -> Result<Vec<Id>> {
+        self.list(limit, |i, f| i.rows_under(keys, after, &mut |id| f(*id)))
+    }
+
+    /// The ids of the statements held, in order of hash from `from` on, itself among them, without the erased ones.
+    pub fn statements_from(&self, from: &Id, limit: usize) -> Result<Vec<Id>> {
+        self.list(limit, |i, f| i.statements_from(from, &mut |id| f(*id)))
+    }
+
+    /// The statement that arrived last, erased or not. `None`: there has been none.
+    pub fn newest(&self) -> Result<Option<Held>> {
+        self.asked(self.index().newest())
+    }
+
     /// Who names this row while it is not held, in order of arrival.
     pub fn waiting(&self, missing: &Id) -> Result<Vec<Held>> {
         self.list(usize::MAX, |i, f| i.waiting(missing, f))
@@ -223,6 +240,13 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// The proof of a statement and the version of the rules it was made under.
     pub fn proof(&self, number: Number) -> Result<Option<(u64, Vec<u8>)>> {
         self.asked(self.index().proof(number))
+    }
+
+    /// The statements that have a proof made under this version of the rules, in order of arrival, those after this
+    /// number. 0: from the beginning. Proofs made under other rules are walked over, also while a limit is not
+    /// reached.
+    pub fn proofs(&self, rules: u64, after: Number, limit: usize) -> Result<Vec<Held>> {
+        self.list(limit, |i, f| i.proofs_under(rules, after, f))
     }
 
     /// One of this device's own facts. `Error::Damaged`: there is one, and it cannot be read.
