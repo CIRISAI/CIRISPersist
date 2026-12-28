@@ -55,7 +55,7 @@ One blob is one row, and its bytes are one piece. The row is the truth: a blob i
 - `STREAM_HEAD` counts down, so the newest head is the first key and one step finds it. The store reads keys upward only.
 - A stream id is a text that its producer chooses. That is why it is hashed in a key.
 - A list that SQLite gives in order of a text (stream id, row id) is sorted here after it is read.
-- `local_blob_received` belongs to the part "rows".
+- `local_blob_received` belongs to the part "rows". A delete of a blob takes its entries away here, in the same `change`.
 
 **What lies in plain in the store's files:**
 
@@ -90,25 +90,21 @@ SQLite writes `access_count` and `last_accessed_at` at each hit of `has_blob`, `
 **Proposal:** no counter, in memory or in a fact. The plan had them in memory and written now and then. That would be code
 that nothing reads and no test can check. `has_blob` is then one look into the index.
 
-## 3. One lock for bytes
+## 3. The one lock
 
-SQLite has one writer at a time, and each of these functions looks and then writes in one transaction. Here **one lock**
-does that, in `blobs.rs`. Every function that changes a fact of section 1 or a piece holds it from its first look to its
-last step. Reads do not take it, but for `stream_chunks` (section 6).
+SQLite has one writer at a time, and each of these functions looks and then writes in one transaction. Here the backend has
+**one writer's lock**, in `held.rs` (the lead's decision; I had proposed a second one for bytes). Every function that
+changes a fact of section 1 or a piece holds it from its first look to its last step. Reads do not take it, but for
+`stream_chunks` (section 6). It cannot be taken twice by one thread.
 
 - **Why it covers the pieces too.** Without that: A finds the piece there; B deletes the row and the piece; A writes the
-  row. Now a row has no piece.
-- **A tombstone.** A write of bytes looks for a tombstone under the lock (`sqlite_tombstone_at_write`). If the tombstone's
-  own write does not take the lock, this can happen: the look finds none; the tombstone is written; the takedown asks
-  `has_blob` and hears "no"; the row is written. **The bytes then stay for good.** SQLite's one writer keeps the two apart, and
-  `store_purge_execution` says so in a comment. So `put_erasure_execution` and
-  `store_purge_execution` must hold this lock around their `change`.
-- **The order of locks:** first the lock for bytes, then the lock of statements (`held.rs`). Nobody who has the lock of
-  statements may ask for the lock for bytes.
-- **`note_blob_received`** (part "rows") asks whether the blob is held and then writes a fact. It needs no lock: if a
-  delete comes between, the fact is left beside no blob, and SQLite leaves it so too when the delete comes after.
+  row. Now a row has no piece. (Ran: without the lock in the delete the test `writes_beside_deletes` fails.)
+- **A tombstone.** A write of bytes looks for a tombstone under the lock. If the tombstone's own write did not take it, this
+  could happen: the look finds none; the tombstone is written; the takedown asks `has_blob` and hears "no"; the row is written.
+  **The bytes would stay for good.** The part "erase" writes its tombstones under the same lock.
 - **A read of bytes** looks at the row and then reads the piece. If the piece is gone it takes the lock and looks once
   more. Then the row is gone too, and the answer is "not held"; or it is there, and the answer is an error.
+- A put of statements waits while a blob is written and synced. Part S measures that.
 
 ## 4. Which order, and what a cut leaves
 
@@ -362,7 +358,8 @@ I give the same answer in each case.
    the file's room is. A chunk that comes later as a row of its own has the room's scope.
 4. The first write of a blob decides its scope, tier, author and group. A later one with others changes nothing and says
    nothing.
-5. `local_blob_received`, links, places, grants and seals stay when a blob is deleted.
+5. Links, places, grants and seals stay when a blob is deleted. (`local_blob_received` goes, by `ON DELETE CASCADE` in V316. An
+   earlier form of this text said that it stays. The part "rows" found that.)
 6. `delete_blob` of a root removes the rooms of the root only, and not those of its children.
 
 ## 9. What I need
