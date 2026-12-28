@@ -38,7 +38,7 @@ fn notices_of(store: &CegStore, sha: &Sha) -> Done<Vec<String>> {
 /// The row of this blob is missing, a takedown names it, and there are bytes of it or there may be. **SQLite cannot be in
 /// this state.** Then `has_blob` says yes, though no read gives the blob: every caller that deletes asks `has_blob` first,
 /// and a "no" would leave the bytes in their file for good (`BLOBS.md`, section 4a).
-fn is_lost_and_taken_down(store: &CegStore, absence: Absence, sha: &Sha) -> Done<bool> {
+fn is_lost_and_taken_down(store: &CegStore, absence: &Absence, sha: &Sha) -> Done<bool> {
     // where facts were lost, the store may not know of the file either; the delete does find it
     let may_be = store.has_piece(sha)? || !absence.sure();
     Ok(!is_held(store, sha)? && may_be && !notices_of(store, sha)?.is_empty())
@@ -422,7 +422,7 @@ impl CegBackend {
         let absence = self.absence();
         self.statements("delete_blob", move |s| {
             let alone = s.lock();
-            let lost = is_lost_and_taken_down(s.store, absence, &sha)?;
+            let lost = is_lost_and_taken_down(s.store, &absence, &sha)?;
             let deleted = work::delete(s.store, &alone, &sha)?;
             // so that a takedown counts what it deleted
             Ok(deleted.held || (lost && deleted.bytes))
@@ -858,7 +858,7 @@ impl CegBackend {
         let sha = *sha256;
         let absence = self.absence();
         self.store("has_blob", move |store| {
-            if is_held(store, &sha)? || is_lost_and_taken_down(store, absence, &sha)? {
+            if is_held(store, &sha)? || is_lost_and_taken_down(store, &absence, &sha)? {
                 return Ok(true);
             }
             // a "no" keeps whoever deletes from calling the delete

@@ -135,8 +135,9 @@ impl Raw {
         // this is the fact it writes.
         #[cfg(feature = "ceg-under-test")]
         if let ciris_persist::BackendDispatch::Ceg(b) = node.backend() {
-            let put = b.for_tests().put_fact("ROOT_EDGES", &edge.0, &[]);
-            return put.await.expect("carry");
+            let below = b.for_tests();
+            let put = below.put_fact("ROOT_EDGES", &edge.0, &[]).await;
+            return put.expect("carry");
         }
         match self {
             #[cfg(feature = "sqlite")]
