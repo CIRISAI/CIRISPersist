@@ -92,6 +92,9 @@ impl<F: Files> Files for Lent<F> {
     fn delete(&self, name: &str) -> Result<()> {
         self.0.lock().unwrap().0.as_ref().ok_or_else(gone)?.delete(name)
     }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.lock().unwrap().0.as_ref().ok_or_else(gone)?.names(folder)
+    }
     fn free_space(&self) -> Result<Option<u64>> {
         self.0.lock().unwrap().0.as_ref().ok_or_else(gone)?.free_space()
     }
@@ -370,6 +373,9 @@ impl Files for Watched {
     }
     fn delete(&self, name: &str) -> Result<()> {
         self.0.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.names(folder)
     }
     fn free_space(&self) -> Result<Option<u64>> {
         self.0.free_space()
