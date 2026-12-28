@@ -204,10 +204,19 @@ and without it.
 
 After every row was erased nothing of a text was in **any** file of the store, that of the index among them, with the index
 kept (`proof_hurt`; `a_text_in_the_index_would_be_found` shows that the search looks there), and the harness asks the same
-of every disk after a cut. The index never has a text, nor a part of one, by its design: so an erasure leaves nothing but
-hashes, keys and numbers in pages that redb has freed. That those stay is read, not tested.
-**With the
-index gone something stayed** after a wrong bit for 9 of 110 places and after a wrong sector for 29 of 65: a record whose
+of every disk after a cut. The index never has a text, nor a part of one, by its design.
+
+What a removal **does** leave in the files:
+
+- **of an erased statement** the names and keys that the rule read from it, in the log and in the index. If a key is a hash
+  of an address, whoever guesses the whole address can confirm that an erased row had it. Tested
+  (`proof_rest::names_and_keys_of_an_erased_row_stay`);
+- **of a deleted fact** its key, in the index's file and in the log of facts. Tested
+  (`store_trouble::a_deleted_value_is_gone_and_its_key_is_not`). That the log lets it go when `tidy_facts` drops the segment
+  is read;
+- **of a proof** its bytes, in the index's file, also after its row was erased. Tested (the same test).
+
+**With the index gone something of a text stayed** after a wrong bit for 9 of 110 places and after a wrong sector for 29 of 65: a record whose
 head is damaged is nobody's when no index knows it. The open tells of the damage; no erasure reaches it.
 And no tidying removes it: `Store::tidy` leaves a segment with damage as it is (`Error::Damaged`), and the last segment,
 which is the only one of a small node, cannot be tidied at all. The ignored test
@@ -251,9 +260,10 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
 - **Half of the index's file is free pages** (573 of 1,142 MB in use at 1,000,000 entries, from part C). redb's
   `compact()` was not tried.
 
-- **A store may be `Locked` for a moment after it was closed**, if the same process starts a child just then: the child has a
-  copy of the lock until it runs its own program. Seen in 2 of 40 runs of `proof_system`, for 9 and 13 ms. The tests try
-  again for up to 2 s and print it, until the lock itself sees to it (part A).
+- **A lock that outlives its owner for a moment.** After a close this is repaired (A5): before, 2 of 40 runs of `proof_system`
+  met a lock held for 9 and 13 ms, by a child that was just being started. Left, and read only: a process that is
+  **killed** while it starts a child leaves the lock held until the child's own program begins. The next try works. The
+  processes that the tests kill start no children, so they do not meet it.
 
 ### Of the store's own list
 

@@ -19,6 +19,16 @@
 //!
 //! Of an erased statement the log keeps the names, keys and room, as far as there was room for them, and not the keys of
 //! `Reading::by_row`. An index has to have what is kept, and may have more.
+//!
+//! # What the caller has to do
+//!
+//! - The index covers all of the log: walk the rest of the log into it first.
+//! - Nothing is written between [`Anew::of`] and the end of [`Anew::compare`]. Others may read.
+//! - **An index whose file may be wrong under a right checksum can panic and end the process.** The index's own layer gives
+//!   its engine no block with a wrong checksum, so damage on a disk is an error here and no panic. But a file that was
+//!   written wrong, or altered on purpose, gets through: then the engine may panic in the comparison, and once more
+//!   while the index is dropped, and a panic during a panic ends the process. Who must live through that catches the
+//!   panic (`std::panic::catch_unwind`) and never drops the index (`std::mem::ManuallyDrop`), as the tool does.
 use crate::{
     files::Files,
     index::{Index, Line, MemoryIndex, Table, Walk},
@@ -219,51 +229,73 @@ impl Anew {
     pub fn compare(&self, index: &dyn Index, answer: &mut Answer) {
         let done = match &self.broke_off {
             Some(_) => Err(Error::Invalid("the log could not be read to its end")),
-            None => Comparison::of(self, index, answer).and_then(|mut c| c.all()),
+            None => Comparison::of(self, index, answer).and_then(|c| c.map_or(Ok(()), |mut c| c.all())),
         };
         answer.broke_off = done.err();
     }
 }
 
-fn feed(index: &dyn Index) -> Result<BTreeMap<Number, Held>> {
-    let mut all = BTreeMap::new();
+// A block of the index that points back to one before it, under a checksum that is right, would make a walk that never
+// ends. Nobody has seen one. Every walk here ends where its entries do not rise any more, all the same.
+
+/// All numbers. `None`: they are not in order.
+fn feed(index: &dyn Index) -> Result<Option<BTreeMap<Number, Held>>> {
+    let (mut all, mut rises) = (BTreeMap::new(), true);
     index.feed(0, &mut |held| {
+        rises = all.last_key_value().is_none_or(|(n, _)| held.number > *n);
+        if !rises {
+            return Walk::Stop;
+        }
         all.insert(held.number, held);
         Walk::On
     })?;
-    Ok(all)
+    Ok(rises.then_some(all))
+}
+
+/// Entries for as long as they rise, and whether that was to the end.
+fn rising<T: PartialOrd>(walk: impl FnOnce(&mut dyn FnMut(T) -> Walk) -> Result<()>) -> Result<(Vec<T>, bool)> {
+    let (mut all, mut rises) = (vec![], true);
+    walk(&mut |it| {
+        rises = all.last().is_none_or(|last| it > *last);
+        if !rises {
+            return Walk::Stop;
+        }
+        all.push(it);
+        Walk::On
+    })?;
+    Ok((all, rises))
 }
 
 /// A table without the bytes of its proofs.
-fn table(index: &dyn Index, table: Table) -> Result<Vec<Line>> {
-    let mut all = vec![];
-    index.lines(table, &mut |line| {
-        all.push(match line {
-            Line::Proof(n, rules, _) => Line::Proof(n, rules, vec![]),
-            line => line,
-        });
-        Walk::On
-    })?;
-    Ok(all)
+fn table(index: &dyn Index, table: Table) -> Result<(Vec<Line>, bool)> {
+    rising(|f| {
+        index.lines(table, &mut |line| {
+            f(match line {
+                Line::Proof(n, rules, _) => Line::Proof(n, rules, vec![]),
+                line => line,
+            })
+        })
+    })
 }
 
-/// The numbers of a list, in its order.
+/// The numbers of a list, in its order, up to one that was there already.
 fn numbers(walk: impl FnOnce(&mut dyn FnMut(Held) -> Walk) -> Result<()>) -> Result<Vec<Number>> {
-    let mut all = vec![];
+    let (mut all, mut seen) = (vec![], HashSet::new());
     walk(&mut |held| {
         all.push(held.number);
-        Walk::On
+        if seen.insert(held.number) {
+            Walk::On
+        } else {
+            Walk::Stop
+        }
     })?;
     Ok(all)
 }
 
-fn ids(walk: impl FnOnce(&mut dyn FnMut(&Id) -> Walk) -> Result<()>) -> Result<Vec<Id>> {
-    let mut all = vec![];
-    walk(&mut |id| {
-        all.push(*id);
-        Walk::On
-    })?;
-    Ok(all)
+/// Ids for as long as they rise. `None`: that was not to the end.
+fn ids(walk: impl FnOnce(&mut dyn FnMut(&Id) -> Walk) -> Result<()>) -> Result<Option<Vec<Id>>> {
+    let (all, rises) = rising(|f| walk(&mut |id| f(*id)))?;
+    Ok(rises.then_some(all))
 }
 
 fn begins(row: &Id) -> u64 {
@@ -325,15 +357,19 @@ struct Comparison<'a> {
 }
 
 impl<'a> Comparison<'a> {
-    fn of(anew: &'a Anew, index: &'a dyn Index, answer: &'a mut Answer) -> Result<Self> {
-        let (has, should) = (feed(index)?, feed(&anew.index)?);
+    fn of(anew: &'a Anew, index: &'a dyn Index, answer: &'a mut Answer) -> Result<Option<Self>> {
+        let (Some(has), Some(should)) = (feed(index)?, feed(&anew.index)?) else {
+            // nothing else can be compared without them
+            answer.differences.push(Difference { part: Part::Numbers, number: None, entry: None, wrong: Wrong::Order });
+            return Ok(None);
+        };
         let hurt = has.values().chain(should.values()).filter(|h| is_damaged(&anew.damage, "log", h.at));
         let hurt: HashSet<Number> = hurt.map(|h| h.number).filter(|n| has.contains_key(n)).collect();
         let lost = hurt.iter().filter(|n| !should.contains_key(n)).copied().collect();
         answer.left_out = hurt.len();
         let by_rule = anew.rule == Some(index.covers().2);
         answer.by_rule = by_rule;
-        Ok(Comparison { anew, index, answer, has, should, lost, hurt, by_rule })
+        Ok(Some(Comparison { anew, index, answer, has, should, lost, hurt, by_rule }))
     }
 
     fn differs(&mut self, part: Part, entry: Option<&Line>, wrong: Wrong) {
@@ -354,7 +390,12 @@ impl<'a> Comparison<'a> {
         let mut tables = vec![];
         let before = self.answer.differences.len();
         for t in Table::ALL {
-            let lines = table(self.index, t)?;
+            let (lines, rises) = table(self.index, t)?;
+            if !rises {
+                self.differs(Part::Table(t), None, Wrong::Order);
+                self.part(Part::Table(t), How::No("its entries are not in order, and were read only so far"));
+                continue;
+            }
             self.shape(t, &lines);
             tables.push((t, lines));
         }
@@ -406,9 +447,6 @@ impl<'a> Comparison<'a> {
     /// What must be so in a table whatever the log says: it is in order, and each number is held and is of that row or
     /// statement.
     fn shape(&mut self, table: Table, lines: &[Line]) {
-        if !lines.is_sorted_by(|a, b| a < b) {
-            self.differs(Part::Table(table), None, Wrong::Order);
-        }
         for line in lines {
             let Some(n) = number(line) else { continue };
             let right = match (self.has.get(&n), line) {
@@ -449,7 +487,7 @@ impl<'a> Comparison<'a> {
             Table::ByRow => How::Partly("in full where a statement is not erased. The log keeps nothing of the others"),
             _ => How::Full,
         };
-        let should = self::table(&self.anew.index, table)?;
+        let should = self::table(&self.anew.index, table)?.0;
         let (has, should): (BTreeSet<&Line>, BTreeSet<&Line>) = (lines.iter().collect(), should.iter().collect());
         let more: Vec<&Line> = has.difference(&should).copied().filter(|l| !self.may_be_more(l)).collect();
         let less: Vec<&Line> = should.difference(&has).copied().filter(|l| !self.may_be_missing(l, lines)).collect();
@@ -520,11 +558,11 @@ impl<'a> Comparison<'a> {
             self.answer.differences.push(Difference { part: Part::Asked, number, entry: None, wrong: Wrong::Newest });
         }
         let rows: BTreeSet<Id> = self.has.values().map(|h| h.row).collect();
-        if !ids(|f| self.index.rows_from(&[0; 32], f))?.iter().eq(&rows) {
+        if !ids(|f| self.index.rows_from(&[0; 32], f))?.is_some_and(|all| all.iter().eq(&rows)) {
             self.differs(Part::Asked, None, Wrong::AllRows);
         }
         let live: BTreeSet<Id> = self.has.values().filter(|h| !h.erased).map(|h| h.statement).collect();
-        if !ids(|f| self.index.statements_from(&[0; 32], f))?.iter().eq(&live) {
+        if !ids(|f| self.index.statements_from(&[0; 32], f))?.is_some_and(|all| all.iter().eq(&live)) {
             self.differs(Part::Asked, None, Wrong::AllStatements);
         }
         let mut proofs: BTreeMap<u64, Vec<Number>> = BTreeMap::new();
@@ -573,16 +611,13 @@ impl<'a> Comparison<'a> {
                 Line::ByRow(key, ..) => {
                     let live = should.iter().filter_map(|n| self.has.get(n)).filter(|h| !h.erased);
                     let rows: BTreeSet<Id> = live.map(|h| h.row).collect();
-                    ids(|f| index.rows_under(&[*key], None, f))?.iter().eq(&rows)
+                    ids(|f| index.rows_under(&[*key], None, f))?.is_some_and(|all| all.iter().eq(&rows))
                 }
                 Line::Statement(id, n) => index.statement(id)?.map(|h| h.number) == Some(*n),
                 Line::Proof(n, rules, _) => index.proof(*n)?.map(|p| p.0) == Some(*rules),
                 Line::Fact(space, ..) => {
-                    let mut all = vec![];
-                    index.facts(*space, &[], &mut |key, at| {
-                        all.push(Line::Fact(*space, key.to_vec(), at));
-                        Walk::On
-                    })?;
+                    let (all, _) =
+                        rising(|f| index.facts(*space, &[], &mut |key, at| f(Line::Fact(*space, key.to_vec(), at))))?;
                     let mut one_by_one = true;
                     for line in lines {
                         if let Line::Fact(space, key, at) = line {

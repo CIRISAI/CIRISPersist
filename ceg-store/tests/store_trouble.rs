@@ -104,6 +104,31 @@ fn a_deleted_value_is_gone_and_its_key_is_not() {
     assert_eq!((s.fact(1, key).unwrap(), s.proof(1).unwrap()), (None, None));
 }
 
+/// A statement that was damaged and put again is there twice. Erased by its id both go, and so does what is left
+/// of the damaged text; and the other voice of its row stays.
+#[test]
+fn erasing_a_voice_takes_its_damaged_copy_too() {
+    for made_again in [false, true] {
+        let files = SimFiles::new();
+        let (s, _) = open(&files).unwrap();
+        let (x, y) = (statement(&[], &[4], 0, 0, &[b'x'; 200]), statement(&[], &[4], 0, 0, &[b'y'; 200]));
+        s.put(&[put(1, 1, &x), put(2, 1, &y)]).unwrap();
+        damage(&files, &s.held(&id(101)).unwrap().unwrap(), TEXT);
+        s.put(&[put(1, 1, &x)]).unwrap();
+        drop(s);
+        if made_again {
+            files.delete("index").unwrap();
+        }
+        let (s, _) = open(&files).unwrap();
+        assert!(s.erase_voice(&id(101)).unwrap());
+        assert!(!s.erase_voice(&id(101)).unwrap());
+        let texts: Vec<Text> = s.row(&id(1)).unwrap().into_iter().map(|v| v.text).collect();
+        assert_eq!(texts, [Text::Erased, Text::Whole(y), Text::Erased]);
+        let is_in = |c: u8| files.disk().0.values().any(|f| f.windows(20).any(|w| w == [c; 20]));
+        assert_eq!((is_in(b'x'), is_in(b'y')), (false, true));
+    }
+}
+
 /// "Missing, put it again", step by step, as every read shows it: a statement with a name, a key and a room is
 /// damaged and then put again, and the same is asked of an index made again.
 #[test]
