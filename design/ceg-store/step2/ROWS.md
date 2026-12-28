@@ -582,6 +582,18 @@ each connection by its default, but in C, where that allocator does not look. Me
 rows, 1.5 MB after 2,000, 7.4 MB after 10,000, and then level: 7.5 MB after 20,000, 7.7 after 40,000, 5.8 after 80,000, 8.0
 after 120,000. So the test looks at the part of the curve where the cache still fills.
 
+**What one read allocates** does not grow with the rows but with the levels of the index's tree. The last read of the same test,
+with stores of 200, 800, 1,600 and 3,200 rows:
+
+| the index's cache | 200 | 800 | 1,600 | 3,200 |
+|---|---|---|---|---|
+| none | 275,448 | 275,448 | 275,448 | 321,592, one level more |
+| 64 KB | 65,736 | 69,848 | 73,960 | 87,208 |
+| 1 MB | 49,288 | 49,288 | 49,288 | 50,200 |
+
+With 64 KB it is chance which pages of 4 KB are in the cache: within one store the reads differ by up to 16 KB. The test
+allows 4,096 between 200 and 800 rows and gets 4,112, which is one page. **With no cache it passes.**
+
 ## 12. What the tag `v63.8.0` changes for this part
 
 Read in the tag's code against 63.6.2 before it was merged. **All three are built now and compared with SQLite.** Before
@@ -622,7 +634,7 @@ between the steps of a put, a merge, a genesis and an erasure, and the second ca
 |---|---|
 | `root_edges_carried` | an error for that key |
 | `blob_received_under` | nothing: these facts have no value, only a key |
-| merged receipts | **the one exception, confirmed by the lead for serving**: a warning in the log, one more in `CegBackend::receipts_damaged()`, and the statement is served with the receipts it came with |
+| merged receipts | **the one exception, confirmed by the lead for serving**: a warning in the log, one more in `Engine::store_news()`, and the statement is served with the receipts it came with |
 
 Why the exception: an error for this one key would not stay with this one key. Every page of the feed that holds the
 statement, every whole scan and every reading of its row would fail, for ever, though the signed statement itself is
@@ -650,10 +662,10 @@ at our revision does not name the header. What is left are the merges at a put a
 the receipts out of these bytes by that rule can only wait longer: a receipt that is missing never makes a unit
 run. So no read has to be an error for that statement.
 
-**The host can count it:** `CegBackend::receipts_damaged()`, 0 if all is well. Damage from before the open is known at the open,
+**The host can count it:** `served_without_merged_receipts` in `Engine::store_news()`, 0 if all is well. Damage from before the open is known at the open,
 later damage from the first read that meets it. A statement is counted once, and not any more when receipts are merged
 again or it is erased. Tested, and each of these seen to fail. If the facts' keys are lost and the index too, nobody
-knows that there were receipts: that is not in this count but in `records_lost()`. One case is only read: a reader meets the
+knows that there were receipts: that is not in this count but in `records_lost` there. One case is only read: a reader meets the
 damage while a writer mends it, and does not count it then.
 
 **Lost facts with the index kept.** `a_blobs_rows_are_not_said_where_facts_were_lost` lost a fact with the index gone, for

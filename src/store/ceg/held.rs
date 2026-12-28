@@ -25,7 +25,7 @@ use ceg_store::types::{Id, Put};
 use ceg_store::Error as StoreError;
 
 use super::rule::Keys;
-use super::{spaces, CegBackend, CegStore};
+use super::{spaces, CegStore};
 use crate::federation::edition2::names::RowId;
 use crate::federation::edition2::receipts;
 use crate::federation::edition2::store::{next_admitted_us, Changed, Generation};
@@ -135,7 +135,10 @@ impl HeldState {
         self.moves().changes.clear();
     }
 
-    /// The statements whose merged receipts are damaged.
+    /// How many held statements are served without the receipts that were merged into them, because the fact that has
+    /// these cannot be read. The statements are whole, and so are all their voices. It is known at the open for the
+    /// facts that were damaged then, and for others from the first read that meets them. One that gets receipts again,
+    /// or is erased, is not counted any more.
     pub(super) fn without_merged_receipts(&self) -> usize {
         self.merged().hurt.len()
     }
@@ -533,18 +536,6 @@ fn value(store: &CegStore, id: &Id) -> Result<Option<Vec<u8>>, StoreError> {
     match store.fact(spaces::RECEIPTS, id) {
         Err(StoreError::Damaged { .. }) => Ok(None),
         read => read,
-    }
-}
-
-impl CegBackend {
-    /// **For a host to show**, beside [`CegBackend::records_lost`]. So many held statements are served without the
-    /// receipts that were merged into them, because the fact that has these cannot be read. 0: all is well.
-    ///
-    /// The statements are whole, and so are all their voices. It is known at the open for the facts that were damaged
-    /// then, and for others from the first read that meets them. One that gets receipts again, or is erased, is not
-    /// counted any more.
-    pub fn receipts_damaged(&self) -> usize {
-        self.open.held.merged().hurt.len()
     }
 }
 

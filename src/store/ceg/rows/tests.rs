@@ -1068,7 +1068,7 @@ async fn a_blobs_rows_with_lost_facts(index_is_kept: bool) {
     }
     let ceg = CegBackend::open(folder.path()).await.expect("open");
     if index_is_kept {
-        assert_eq!(ceg.records_lost(), None);
+        assert_eq!(ceg.news().records_lost, None);
         // the index knows every key, and these facts have nothing but a key
         for (sha, rows) in [
             (one, vec![row(1)]),
@@ -1223,7 +1223,11 @@ async fn damaged_receipts_leave_the_statement_as_it_came() {
         let ceg = CegBackend::open(folder.path())
             .await
             .expect("one damaged fact keeps no store shut");
-        assert_eq!(ceg.receipts_damaged(), 1, "and the host can count it");
+        assert_eq!(
+            ceg.news().served_without_merged_receipts,
+            1,
+            "and the host can count it"
+        );
         let feed = || async {
             let page = ceg.edition2_statements_since(None, 10).await.expect("feed");
             page.into_iter()
@@ -1256,7 +1260,7 @@ async fn damaged_receipts_leave_the_statement_as_it_came() {
             assert_eq!(done.await.expect("erase"), 1);
             let facts = ceg.open.store.facts(spaces::RECEIPTS, &[], ALL).unwrap();
             assert_eq!(facts, [ids[1]]);
-            assert_eq!(ceg.receipts_damaged(), 0);
+            assert_eq!(ceg.news().served_without_merged_receipts, 0);
             continue;
         }
         assert!(!ceg.put_edition2_statement(&offered).await.expect("again"));
@@ -1268,7 +1272,7 @@ async fn damaged_receipts_leave_the_statement_as_it_came() {
         let ceg = CegBackend::open(folder.path()).await.expect("open");
         let read = ceg.edition2_statement(&ids[0]).await.expect("read");
         assert_eq!(read, Some(offered.bytes), "and it stays mended");
-        assert_eq!(ceg.receipts_damaged(), 0);
+        assert_eq!(ceg.news().served_without_merged_receipts, 0);
     }
 }
 
@@ -1325,13 +1329,13 @@ async fn damaged_receipts_are_counted_and_take_no_voice() {
         all
     };
     assert_eq!(voices().await, sorted(vec![text(1), with.clone(), text(3)]));
-    assert_eq!(ceg.receipts_damaged(), 0);
+    assert_eq!(ceg.news().served_without_merged_receipts, 0);
 
     damage_receipt(folder.path(), 0xA7);
     for _ in 0..2 {
         assert_eq!(voices().await, sorted(vec![text(1), text(2), text(3)]));
         assert_eq!(
-            ceg.receipts_damaged(),
+            ceg.news().served_without_merged_receipts,
             1,
             "one statement, however often read"
         );
@@ -1340,7 +1344,7 @@ async fn damaged_receipts_are_counted_and_take_no_voice() {
         .await
         .expect("again");
     assert_eq!(voices().await, sorted(vec![text(1), with, text(3)]));
-    assert_eq!(ceg.receipts_damaged(), 0, "mended");
+    assert_eq!(ceg.news().served_without_merged_receipts, 0, "mended");
 }
 
 #[tokio::test(flavor = "multi_thread")]
