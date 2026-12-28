@@ -139,13 +139,13 @@
 //! "cegnewst" · kind u32 (0 statements, 1 own facts) · segment u32 · crc u32 of the 16 bytes before
 //! ```
 //!
+//! Written once the header of that segment is safe and before anything is written behind it. So it is never ahead of
+//! what was there, and behind by one segment at most, which has no commit yet: an open looks at the next 8 numbers too.
+//!
 //! `own-first` says where the facts begin, once their first segments are given up: "cegfirst" · the lowest number that
 //! may still be there u32 · the first segment u32 · crc u32, twice too. `log-first` is the same for the statements, and
 //! is there only if their log was begun anew behind the files of one that was lost. What is before the first segment
 //! is removed, and again at each open if it comes back.
-//!
-//! Written once the header of that segment is safe and before anything is written behind it. So it is never ahead of
-//! what was there, and behind by one segment at most, which has no commit yet: an open looks at the next 8 numbers too.
 //!
 //! # What no erasure would reach
 //!
@@ -159,8 +159,10 @@
 //!
 //! The record's head (its ids, its number, when it was held) and what the rule read from the statement
 //! at that time, so that the row keeps its place in every list also when the index is made again. This is
-//! written where the body was. Overwriting and cutting say nothing about blocks the file system or the
-//! flash no longer uses: tidying frees the old file's blocks without overwriting them.
+//! written where the body was. Of a fact that is deleted or replaced the value goes at once; its key stays in the head
+//! of the record that put it and in that of the delete, until [`Log::tidy_facts`] gives up their segments.
+//! Overwriting and cutting say nothing about blocks the file system or the flash no longer uses: tidying frees the
+//! old file's blocks without overwriting them.
 mod chain;
 mod pieces;
 mod reader;
