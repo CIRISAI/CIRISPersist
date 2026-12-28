@@ -20,6 +20,14 @@ mistakes = []
 crc32fast = "1"
 redb = { version = "4.4", optional = true }
 
+# the tests make 100,000 random steps
+[profile.test]
+opt-level = 2
+
+# with them redb reads its whole file at each open and panics where a release says "corrupted"
+[profile.test.package.redb]
+debug-assertions = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 4
