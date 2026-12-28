@@ -382,6 +382,11 @@ about lost records. One test asks each of the eight where it has to stop, and wh
 
 The fourth round, 3 more, each caught: a damaged fold record, a damaged halt and a damaged answer to a removal request, each read as none.
 
+The fifth round, for sections 5c and 5d, 18 more, each caught: ties the other way round, or without a number that goes on; a prune at the time itself,
+without its limit, or the newest first; a retired route pruned, or listed; another public key taken; what was known of a peer blanked; a peer
+whose key is held listed; a route replaced by the time alone, or by the same assertion; one forgotten that leads elsewhere; routes not
+in order; a damaged note replaced (two), or stopping a prune; trace rows taken without a word.
+
 **Not tested:** the lock, for its other side, `drop_held_row`, is not written; a power cut on this backend;
 a real loss, which part S tests. `key_walk_needed` passes on the new store as it is written (16 minutes).
 On SQLite itself nothing was broken: its version of the questions was only seen to
