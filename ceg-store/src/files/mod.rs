@@ -17,7 +17,7 @@ pub use system::{SystemFile, SystemFiles};
 /// What a sync promises on this disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Durability {
-    /// A sync returns after the bytes are on the medium.
+    /// A sync returns after the bytes are on the medium, and an open after the name is.
     Synced,
     /// The host cannot promise it (some browsers). The store works, and says so to its caller.
     BestEffort,
@@ -26,6 +26,22 @@ pub enum Durability {
 /// A folder of files, named by a relative path with `/` between its parts.
 /// A name is at most 96 bytes of `[a-z0-9./-]`: room for `bytes/`, two folders and a hash in hex.
 ///
+/// **A file that [`Files::open`] gives has a safe name.** "Safe" is: after a power cut the file is there under
+/// this name, with at least what was synced in it. That holds for its own name and for each folder it is in, up
+/// to the store's. The layer makes it so before `open` returns, and the store never asks for it. Two cases:
+///
+/// - *It was not there, and this `open` made it:* the layer makes the names safe that it made.
+/// - *It was there:* the layer may take the name for safe only if it made it so itself, since this process
+///   opened the store. Otherwise a process that was killed may have made the file and not come to the second
+///   step. Nothing shows this: the file is found and can be read, and is gone after a power cut, with all that
+///   was synced in it since. So the layer makes the name safe again, whether `create` was given or not.
+///
+/// Where several threads share a layer, one that finds a file which another is making is not given it before its
+/// name is safe. If the name cannot be made safe, `open` fails, and the next one tries again. A host that can
+/// never do it says [`Durability::BestEffort`]. On a host with no folders the same is owed for its list of names.
+///
+/// `None` promises nothing: a file that was deleted may be back after a power cut.
+///
 /// **A delete is not safe when it returns.** Not every system can make it so (Windows cannot sync a
 /// folder), so after a power cut a deleted file may be there again, whole. Two rules follow for the store:
 /// what must be gone is overwritten and synced before it is deleted, and a file that comes back must be
@@ -33,8 +49,9 @@ pub enum Durability {
 pub trait Files: Send + Sync + 'static {
     /// An open file.
     type File: File;
-    /// Open a file; with `create`, make it and its folders if it is not there, and make its folder
-    /// entry safe before returning. `None`: it is not there and `create` was false.
+    /// Open a file; with `create`, make it and its folders if it is not there. Its name is safe when this
+    /// returns, **also when the file was there already and when `create` is false** (see above).
+    /// `None`: it is not there and `create` was false.
     fn open(&self, name: &str, create: bool) -> Result<Option<Self::File>>;
     /// Delete a file. Deleting one that is not there is not an error. A power cut may bring it back.
     fn delete(&self, name: &str) -> Result<()>;
@@ -51,7 +68,8 @@ pub trait File: Send + Sync + 'static {
     /// Write all of `buf` at `at`, growing the file if needed. A short write is an error
     /// (`Error::Full` when the disk is full), and what arrived of it is not known.
     fn write_at(&self, buf: &[u8], at: u64) -> Result<()>;
-    /// Make every earlier write and truncate of this file safe against a power cut.
+    /// Make every earlier write and truncate of this file safe against a power cut, also those of an earlier
+    /// process that was killed: they can be read before they are safe.
     fn sync(&self) -> Result<()>;
     /// Cut the file to `len` bytes, or grow it with zeros.
     fn truncate(&self, len: u64) -> Result<()>;
