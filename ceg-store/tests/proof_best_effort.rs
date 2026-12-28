@@ -182,3 +182,40 @@ fn a_tidied_segment_that_lost_its_end_is_told_of() {
     assert!(s.tidy(1).unwrap());
     assert!(lost(true, "log-00000001-b"), "two statements are gone and nobody is told");
 }
+
+/// Two opens of one disk do not find the same. The last segment has lost its header and its only commit. The first open
+/// tells of that and cuts the file to the length of a header. A file so long and without a header is to the next open
+/// one that was never begun: so the segment before is the last, and damage in its last commit is taken for a torn end.
+/// The commit is cut off, the sound statements in it too, and nobody is told.
+///
+/// The index has to be gone at the second open, as it is after each open that was not closed where syncs are not kept.
+#[test]
+#[ignore = "needs a change in src/log: the second open cuts off what the first one has shown"]
+fn a_second_open_finds_what_the_first_one_found() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let text = statement(&[], &[], 0, 0, &[7; 700]);
+    let put = |n: u64| Put { statement: id(100 + n), row: id(n), first_held: 1, bytes: &text };
+    s.put(&[put(1)]).unwrap();
+    s.put(&[put(2), put(3), put(4)]).unwrap();
+    let damaged = s.voices(&id(3)).unwrap()[0].at;
+    s.put(&[put(5), put(6), put(7)]).unwrap();
+    assert_eq!(s.segments(), 2);
+    drop(s);
+    let mut disk = files.disk();
+    disk.0.remove("index");
+    Arc::make_mut(disk.0.get_mut("log-00000001").unwrap())[(damaged.offset + damaged.len) as usize - 100] ^= 1;
+    Arc::make_mut(disk.0.get_mut("log-00000002").unwrap()).fill(0);
+    let mut found = vec![];
+    for _ in 0..2 {
+        let files = SimFiles::from_disk(disk.clone(), false);
+        let (s, opening) = open(&files).unwrap();
+        let numbers: Vec<_> = s.feed(0, 99).unwrap().iter().map(|h| h.number).collect();
+        println!("rows {numbers:?}, {} bytes cut, damage {:?}", opening.cut, opening.damage);
+        found.push(numbers);
+        drop(s);
+        disk = files.disk();
+        disk.0.remove("index");
+    }
+    assert_eq!(found[1], found[0], "the second open lost what the first one had shown");
+}
