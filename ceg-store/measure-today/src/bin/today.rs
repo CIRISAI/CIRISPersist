@@ -79,8 +79,11 @@ fn row(n: u64, shape: &Shape, signers: &[Signer], size: usize, name: impl Fn(u64
     let s = &signers[shape.signer as usize];
     let family = format!("measure:family-{}", shape.family);
     let sub = format!("measure-subject-{}", shape.subject);
-    let names: Vec<Value> = shape.names.iter().map(|n| row_ref(&name(*n))).collect();
-    let refs = Value::Map(vec![(text("prev"), Value::Array(names))]);
+    let mut names: Vec<[u8; 32]> = shape.names.iter().map(|n| name(*n)).collect();
+    names.sort_unstable();
+    names.dedup();
+    let cites = Value::Array(names.iter().map(row_ref).collect());
+    let refs = Value::Map(vec![(text("also"), Value::Map(vec![(text("cites"), cites)]))]);
     let make = |pad: String| {
         let mut payload = vec![
             (text("asserted_at"), Value::Uint(BEGUN + n % 10_000_000_000)),
