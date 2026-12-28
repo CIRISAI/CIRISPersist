@@ -226,15 +226,9 @@ file is found by anybody. It is the loss of a part of the log that makes good pi
 
 A damaged value is another thing: its key is known, and **every read of it is an error, never "none"**. Ran, for each space of this
 part, with the index kept: `a_damaged_fact_is_never_none`. An open then deletes nothing and does not refuse the store.
-For three spaces only the store's own error is shown today, and no function's, for the test compares reads and these have none
-that is written. Whoever writes one adds it to `all` in `blobs/tests.rs`, and the test covers it:
-
-| space | who reads its value today | who will |
-|---|---|---|
-| `BLOB_EPOCH` | a write that binds a blob to an epoch (`Write::epoch_of`) | `community_dek_blob_binding`, `community_dek_blob_epoch`, `community_dek_epoch_object_count`, `list_stranded_blob_epochs`, `blob_provenance` |
-| `BLOB_ROOM` | nobody; a write and a delete look at its key only | `blob_associations` |
-| `STREAM_COUNT` | `store_planned_chunk_batch`, to count on | `stream_key_state`, `stream_dek_list` and the other lists of a stream's keys |
-
+One space has no read there: `STREAM_COUNT`, which only `store_planned_chunk_batch` reads today, to count on. `stream_key_state`,
+`stream_dek_list` and the other lists of a stream's keys will read it. Whoever writes one adds it to `all` in
+`blobs/tests.rs`, and the test covers it. Until then only the store's own error is shown for this space.
 
 In the state "records lost" a read that finds no fact cannot tell "never there" from "lost". For this part (all read):
 
@@ -248,6 +242,7 @@ In the state "records lost" a read that finds no fact cannot tell "never there" 
 | `load_or_init_content_kem_identity` | no pair yet | **a new pair is made, and what others wrapped for the old one cannot be opened** | the error, and never a new pair |
 | `stream_positions_of_chunk`, `dag_manifests_of_chunk` before a cut | no other file has this chunk | bytes of a second file are deleted | the error |
 | the children of a root in `delete_blob` | no other root has the child | the same | the error |
+| `blob_provenance`, `blob_associations`, `list_at_rest_grant_recipients` | no author, room or recipient known | nothing is deleted or served by them (read: `blob_provenance` gives the group of a holding claim, the other two have no caller in `src`) | "none" is right |
 | `get_at_rest_grant`, `disclosure_seal_of` | not sealed for you | the words are sealed a second time; nothing leaks | "none" is right |
 | links and heads of streams, the file-tree cache | not here | it is fetched again | "none" is right |
 
@@ -384,6 +379,9 @@ None of them writes here (section 2).
 | `disclosure_seal_rows_at` | the rows at a sealed address, by row id, not each once | `SEAL_AT` under the address; sorted |
 | `list_disclosure_seals` | all, by row id and digest | `SEAL`, all; sorted |
 | `get_at_rest_grant`, `get_at_rest_grant_row` | one grant | `BLOB_GRANT` |
+| `list_at_rest_grant_recipients` | who has a grant, but for this device, in order | `BLOB_GRANT` under the blob; sorted |
+| `blob_provenance` | author, scope and group of the row, and the community of its epoch | `BLOB`, `BLOB_EPOCH` |
+| `blob_associations` | the rooms of a blob, in order | `BLOB_ROOM` under the blob; sorted |
 | `replace_at_rest_grant` | writes or replaces the grant. The time of the first stays | one, the same |
 
 - None of these has bytes. A cut leaves each done or not done, and the same call mends it. One case is as in SQLite: the bytes of
@@ -459,7 +457,7 @@ I give the same answer in each case.
 
 ## 11. What is run and what is read
 
-**Written:** the 34 functions of section 6 and the six beside them. The others say "not yet". `store_planned_chunk_batch` says it for
+**Written:** the 37 functions of section 6 and the six beside them. The others say "not yet". `store_planned_chunk_batch` says it for
 a stream key and for an epoch that must be the present one.
 
 **Ran** (Linux, one machine, on v63.8.0 and the store at 7b1f6606):

@@ -341,6 +341,8 @@ where
         out.push(format!("has {h} {}", say(d.has_blob(s).await)));
         out.push(format!("head {h} {}", say(d.blob_head(s).await)));
         out.push(format!("get {h} {}", say(d.get_blob(s).await)));
+        out.push(format!("from {h} {}", say(d.blob_provenance(s).await)));
+        out.push(format!("rooms {h} {}", say(d.blob_associations(s).await)));
         let words = d.held_blob_is_a_disclosure(s).await;
         let seen = d.blob_first_seen_ms(s).await;
         let near = |ms: i64| (chrono::Utc::now().timestamp_millis() - ms).abs() < 600_000;
@@ -402,6 +404,8 @@ where
             "rows {n} {}",
             say(d.disclosure_seal_rows_at(&at).await)
         ));
+        let to = d.list_at_rest_grant_recipients(&at).await;
+        out.push(format!("granted {n} {}", say(to)));
         for to in PEOPLE.iter().chain(["__persist_self__"].iter()) {
             out.push(format!(
                 "grant {n} {to} {}",
@@ -1403,9 +1407,9 @@ async fn a_damaged_fact_is_never_none() {
         let ceg = CegBackend::open(damaged.path()).await.unwrap();
         assert_eq!(all(&ceg).await, before, "{name}");
     }
-    // a write of a blob reads the first and a batch of chunks the last, and nothing reads the second yet
+    // read by a write of chunks only
     let silent: Vec<_> = told.iter().filter(|t| !*t.1).map(|t| *t.0).collect();
-    assert_eq!(silent, ["BLOB_EPOCH", "BLOB_ROOM", "STREAM_COUNT"]);
+    assert_eq!(silent, ["STREAM_COUNT"]);
     assert!(told.len() >= 15, "{told:?}");
 }
 

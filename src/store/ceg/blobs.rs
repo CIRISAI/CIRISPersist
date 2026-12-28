@@ -647,14 +647,39 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Vec<(String, Option<String>)>, crate::federation::BlobError> {
-        not_yet("blob_associations")
+        let sha = *sha256;
+        self.store("blob_associations", move |store| {
+            let mut rooms = vec![];
+            for k in under(store, spaces::BLOB_ROOM, &sha)? {
+                if let Some(r) = get::<facts::Room>(store, spaces::BLOB_ROOM, &k)? {
+                    rooms.push((r.scope, r.group));
+                }
+            }
+            rooms.sort_unstable();
+            let group = |g: String| (!g.is_empty()).then_some(g);
+            Ok(rooms.into_iter().map(|(s, g)| (s, group(g))).collect())
+        })
+        .await
     }
 
     pub(crate) async fn blob_provenance(
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<crate::federation::BlobProvenanceRow>, crate::federation::BlobError> {
-        not_yet("blob_provenance")
+        let sha = *sha256;
+        self.store("blob_provenance", move |store| {
+            let Some(row) = work::row_of(store, &sha)? else {
+                return Ok(None);
+            };
+            let bound: Option<facts::Bound> = get(store, spaces::BLOB_EPOCH, &sha)?;
+            Ok(Some(crate::federation::BlobProvenanceRow {
+                author_key_id: row.author,
+                cohort_scope: row.scope,
+                community_key_id: bound.map(|b| b.community),
+                group_key_id: row.group,
+            }))
+        })
+        .await
     }
 
     pub(crate) async fn blob_head(
