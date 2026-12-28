@@ -24,6 +24,7 @@ use ceg_store::store::{Text, Voice};
 use ceg_store::types::{Id, Put};
 use ceg_store::Error as StoreError;
 
+use super::rule::Keys;
 use super::{spaces, CegStore};
 use crate::federation::edition2::names::RowId;
 use crate::federation::edition2::receipts;
@@ -242,6 +243,29 @@ impl Statements<'_> {
         let erased = erased?;
         let ids: BTreeSet<Id> = voices.iter().map(|v| v.statement).collect();
         self.forget_receipts(&ids.into_iter().collect::<Vec<_>>())?;
+        Ok(erased)
+    }
+
+    /// Erase one voice of a signed object of this type; the object's other voices stay. Any other statement is left
+    /// alone, as by SQLite's `drop_object_sqlite`. Was there something to erase?
+    pub(super) fn erase_voice_of_object(
+        &self,
+        _lock: &mut Lock,
+        typ: &str,
+        statement: &Id,
+    ) -> Result<bool, StoreError> {
+        // by the index and not by the text: a damaged voice goes too
+        let objects = self.store.under(&Keys::typ(typ), usize::MAX)?;
+        let Some(held) = objects.iter().find(|h| h.statement == *statement) else {
+            return Ok(false);
+        };
+        let erased = self.store.erase_voice(statement);
+        // after an error a copy may be erased
+        if !matches!(erased, Ok(false)) {
+            self.moved([RowId(held.row)]);
+        }
+        let erased = erased?;
+        self.forget_receipts(&[*statement])?;
         Ok(erased)
     }
 

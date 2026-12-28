@@ -1,0 +1,944 @@
+//! Bytes, streams, links and seals beside SQLite, and what a cut or damage leaves.
+use std::path::Path;
+
+use ceg_store::log::Change;
+use sha2::{Digest as _, Sha256};
+
+use super::facts::*;
+use super::{spaces, CegBackend};
+use crate::ask::tree_cache::TreeCacheStore;
+use crate::federation::at_rest_cascade::WRAP_ALGORITHM_V2;
+use crate::federation::blob_admit::{
+    BlobFloorStore, BlobWriteStore, ChunkFloorRow, PlannedBlob, PlannedBlobRow, PlannedChunkBatch,
+    PlannedDag, PlannedSth,
+};
+use crate::federation::blobs::{
+    prepare_manifest_row, ChunkManifest, ChunkRef, ManifestBlobs, StreamClaim,
+};
+use crate::federation::steward_purge::{ReversedTakedowns, TombstoneFloor};
+use crate::federation::{BlobError, EpochBinding};
+use crate::store::sqlite::SqliteBackend;
+
+fn sha(b: &[u8]) -> Sha {
+    Sha256::digest(b).into()
+}
+
+/// Where a test puts a takedown, until the part "erase" keeps them.
+pub(super) fn a_takedown_of(sha: &Sha) -> Vec<u8> {
+    key(&[b"a takedown, for a test: ", sha])
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) % n
+    }
+
+    fn of<'a>(&mut self, all: &[&'a str]) -> &'a str {
+        all[self.below(all.len() as u64) as usize]
+    }
+
+    fn maybe(&mut self, all: &[&str]) -> Option<String> {
+        (self.below(3) > 0).then(|| self.of(all).to_owned())
+    }
+}
+
+/// The texts that must be in no key.
+const STREAMS: [&str; 3] = ["stream-of-anna", "stream-of-bert", "stream-of-carl"];
+const PEOPLE: [&str; 3] = ["person-anna", "person-bert", "person-carl"];
+const SCOPES: [&str; 3] = ["federation", "community", "family"];
+
+/// Of these there are few, so that a random step often meets what is there.
+fn body(n: u64) -> Vec<u8> {
+    format!("BODY-{n} ").repeat(n as usize % 7 + 1).into_bytes()
+}
+
+const BODIES: u64 = 12;
+
+fn floor() -> TombstoneFloor {
+    TombstoneFloor::new(true, ReversedTakedowns::default())
+}
+
+/// A clear manifest of these bodies.
+fn manifest(of: &[u64]) -> ChunkManifest {
+    let chunks: Vec<_> = of
+        .iter()
+        .map(|n| ChunkRef {
+            sha: sha(&body(*n)),
+            size: body(*n).len() as u32,
+            seq: None,
+            epoch: None,
+        })
+        .collect();
+    ChunkManifest {
+        v: 1,
+        total_size: chunks.iter().map(|c| u64::from(c.size)).sum(),
+        chunks,
+        chunk_tier: None,
+        stream_id: None,
+    }
+}
+
+const MANIFESTS: [&[u64]; 4] = [&[1, 2], &[2, 3, 3], &[4], &[5, 6, 1]];
+
+fn manifest_sha(n: usize) -> Sha {
+    sha(&manifest(MANIFESTS[n]).to_jcs_bytes())
+}
+
+fn planned_blob(rng: &mut Rng, n: u64) -> PlannedBlob {
+    let (bytes, elsewhere) = (body(n), rng.below(8) == 0);
+    PlannedBlob {
+        row: PlannedBlobRow {
+            sha256: sha(&bytes),
+            storage_kind: if elsewhere { "s3" } else { "inline" }.into(),
+            external_ref: elsewhere.then(|| "s3://a/b".into()),
+            size_bytes: bytes.len() as i64,
+            bytes_inline: (!elsewhere).then_some(bytes),
+            media_type: rng.maybe(&["text/plain"]),
+            cohort_scope: rng.of(&SCOPES).into(),
+            tier: rng.of(&["plaintext", "community_dek"]).into(),
+            author_key_id: rng.maybe(&PEOPLE),
+            group_key_id: rng.maybe(&PEOPLE),
+        },
+        associate: rng.below(2) == 0,
+        binding: (rng.below(3) == 0).then(|| binding(rng)),
+        tombstones: floor(),
+        door: "put_blob",
+    }
+}
+
+fn binding(rng: &mut Rng) -> EpochBinding {
+    EpochBinding {
+        community_key_id: "a-room".into(),
+        minter_key_id: rng.of(&PEOPLE[..2]).into(),
+        epoch: rng.below(2),
+    }
+}
+
+fn planned_dag(n: usize, stream: &str) -> PlannedDag {
+    let m = manifest(MANIFESTS[n]);
+    let (links, _) = crate::federation::blobs::manifest_chunk_links(&m);
+    PlannedDag {
+        rows: vec![prepare_manifest_row(&m, 1 << 20).unwrap()],
+        held_chunks: vec![],
+        links,
+        link_stream: stream.into(),
+        tombstones: floor(),
+    }
+}
+
+fn planned_chunks(rng: &mut Rng) -> PlannedChunkBatch {
+    let rows = (0..=rng.below(4) as usize)
+        .map(|slot| {
+            let (seq, bytes) = (rng.below(5), body(rng.below(BODIES)));
+            ChunkFloorRow {
+                slot,
+                seq,
+                seq_i64: seq as i64,
+                plaintext_i64: rng.below(9) as i64,
+                sha256: sha(&bytes),
+                storage_kind: "inline",
+                external_ref: None,
+                size_bytes: bytes.len() as i64,
+                bytes_inline: Some(bytes),
+            }
+        })
+        .collect();
+    let bind_as_declared = rng.below(3) > 0;
+    PlannedChunkBatch {
+        stream_id: rng.of(&STREAMS).into(),
+        epoch_i64: rng.below(2) as i64,
+        cohort_scope: SCOPES[usize::from(rng.below(6) == 0)].into(),
+        tier: "plaintext".into(),
+        binding: (bind_as_declared && rng.below(3) == 0).then(|| binding(rng)),
+        bind_as_declared,
+        claim: StreamClaim {
+            community_key_id: None,
+            owner_key_id: Some(PEOPLE[usize::from(rng.below(6) == 0)].to_owned())
+                .filter(|_| rng.below(4) > 0),
+            stream_key: None,
+        },
+        tombstones: floor(),
+        rows,
+    }
+}
+
+/// An answer as text. What a backend says of itself is its own, and not compared.
+fn say<T: std::fmt::Debug, E: std::fmt::Debug>(r: Result<T, E>) -> String {
+    let s = format!("{r:?}");
+    match s.starts_with("Err(Backend") {
+        true => "Err(Backend)".into(),
+        false => s,
+    }
+}
+
+/// One random step, the same on both.
+async fn step<D>(d: &D, rng: &mut Rng) -> String
+where
+    D: BlobWriteStore + BlobFloorStore + TreeCacheStore,
+{
+    let blob = |rng: &mut Rng| match rng.below(4) {
+        0 => manifest_sha(rng.below(4) as usize),
+        _ => sha(&body(rng.below(BODIES))),
+    };
+    match rng.below(14) {
+        0 | 1 => {
+            let n = rng.below(BODIES);
+            let planned = planned_blob(rng, n);
+            format!("blob {}", say(d.store_planned_blob(planned).await))
+        }
+        2 | 3 => {
+            let (n, stream) = (rng.below(4) as usize, rng.of(&STREAMS));
+            let planned = planned_dag(n, stream);
+            format!(
+                "dag {n} {stream} {}",
+                say(d.store_planned_dag(planned).await)
+            )
+        }
+        4 | 5 | 6 => {
+            let planned = planned_chunks(rng);
+            let what = format!("{planned:?}");
+            format!(
+                "chunks {what} {}",
+                say(d.store_planned_chunk_batch(planned).await)
+            )
+        }
+        7 | 8 => {
+            let sha = blob(rng);
+            let how = rng.below(3);
+            let gone = match how {
+                0 => say(BlobWriteStore::delete_blob_unless_claimed(d, &sha).await),
+                1 => say(d.tree_cache_delete_blob(&sha).await),
+                _ => say(crate::federation::BlobStorage::delete_blob(d, &sha).await),
+            };
+            format!("delete {} {gone}", hex::encode(sha))
+        }
+        9 => {
+            let (stream, size) = (rng.of(&STREAMS), rng.below(4));
+            let sth = sth(stream, size, rng.below(2) as u8);
+            let got = d
+                .store_stream_sth(PlannedSth {
+                    stream_id: stream,
+                    tree_size_i64: size as i64,
+                    sth: &sth,
+                    producer_key_id: PEOPLE[0],
+                    signature_blob: sth.signature.clone(),
+                    witness_json: "[]".into(),
+                })
+                .await;
+            format!("head {stream} {size} {}", say(got))
+        }
+        10 => {
+            let (sha, minute) = (blob(rng), rng.below(9) as i64);
+            let own = rng.below(2) == 0;
+            let size = rng.below(99);
+            let got = d.tree_cache_note(&sha, "a-row", own, size, minute).await;
+            format!("note {}", say(got))
+        }
+        11 => {
+            let (sha, minute) = (blob(rng), rng.below(9) as i64);
+            let touched = d.tree_cache_touch(&sha, minute).await;
+            format!(
+                "touch {} {}",
+                say(touched),
+                say(d.tree_cache_forget(&sha).await)
+            )
+        }
+        12 => {
+            let (digest, at) = (sha(&[rng.below(5) as u8]), sha(&[9, rng.below(3) as u8]));
+            let (row, wrapped) = (rng.of(&["r1", "r2"]), rng.of(&["w1", "w2"]));
+            let got = d
+                .put_disclosure_seal(&digest, &at, row, wrapped, "self")
+                .await;
+            format!("seal {}", say(got))
+        }
+        _ => {
+            let at = sha(&[9, rng.below(3) as u8]);
+            let (to, wrapped) = (rng.of(&PEOPLE), rng.of(&["w3", "w4"]));
+            let (alg, row) = (rng.of(&[WRAP_ALGORITHM_V2, "another"]), rng.maybe(&["g1"]));
+            let got = d
+                .replace_at_rest_grant(&at, to, alg, wrapped, "family", row.as_deref())
+                .await;
+            format!("grant {}", say(got))
+        }
+    }
+}
+
+fn sth(stream: &str, size: u64, root: u8) -> ciris_verify_core::transparency::SignedTreeHead {
+    let at = chrono::DateTime::from_timestamp(1_700_000_000 + size as i64, 5000).unwrap();
+    ciris_verify_core::transparency::SignedTreeHead {
+        log_id: crate::federation::stream_sth::log_id_for_stream(stream),
+        tree_size: size,
+        root_hash: [root; 32],
+        timestamp: crate::verify::utc::to_verify(at).unwrap(),
+        signature: vec![7; 3373],
+        witness_signatures: vec![],
+    }
+}
+
+/// Every read of this part, over all there can be.
+async fn all<D>(d: &D) -> Vec<String>
+where
+    D: BlobWriteStore + BlobFloorStore + TreeCacheStore + ManifestBlobs,
+{
+    let mut out = vec![];
+    let mut shas: Vec<Sha> = (0..BODIES).map(|n| sha(&body(n))).collect();
+    shas.extend((0..4).map(manifest_sha));
+    for s in &shas {
+        let h = hex::encode(&s[..4]);
+        out.push(format!("has {h} {}", say(d.has_blob(s).await)));
+        out.push(format!("head {h} {}", say(d.blob_head(s).await)));
+        out.push(format!("get {h} {}", say(d.get_blob(s).await)));
+        out.push(format!("manifest {h} {}", say(d.manifest_blob(s).await)));
+        for (from, to) in [(0, 0), (3, 9), (5, 500), (70, 80), (2, 1)] {
+            let got = d.get_blob_range(s, from, to).await;
+            // a chunk of a manifest that is missing is an error of the store on both
+            out.push(format!("range {h} {from} {to} {}", say(got)));
+        }
+        out.push(format!(
+            "places {h} {}",
+            say(d.stream_positions_of_chunk(s).await)
+        ));
+        out.push(format!("in {h} {}", say(d.dag_manifests_of_chunk(s).await)));
+        out.push(format!("naming {h} {}", say(d.dag_streams_naming(s).await)));
+        out.push(format!(
+            "chunks {h} {}",
+            say(d.dag_chunks_of_manifest(s).await)
+        ));
+    }
+    for s in STREAMS {
+        out.push(format!("stream {s} {}", say(d.stream_chunks(s).await)));
+        out.push(format!(
+            "manifests {s} {}",
+            say(d.stream_manifests(s).await)
+        ));
+        let head = d.latest_stream_sth(s).await.unwrap();
+        let head = head.map(|h| (h.tree_size, h.root_hash, h.timestamp, h.log_id));
+        out.push(format!("newest {s} {head:?}"));
+        for seq in [0, 1, 4, u64::MAX] {
+            out.push(format!(
+                "at {s} {seq} {}",
+                say(d.stream_chunk_at(s, seq).await)
+            ));
+        }
+    }
+    let mut cached: Vec<_> = d
+        .tree_cache_entries()
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| (e.sha256, e.size_bytes, e.own, e.last_served_min))
+        .collect();
+    cached.sort_unstable();
+    out.push(format!("cached {cached:?}"));
+    out.push(format!("seals {}", say(d.list_disclosure_seals().await)));
+    for n in 0..5 {
+        out.push(format!(
+            "seal {n} {}",
+            say(d.disclosure_seal_of(&sha(&[n])).await)
+        ));
+    }
+    for n in 0..3 {
+        let at = sha(&[9, n]);
+        out.push(format!(
+            "rows {n} {}",
+            say(d.disclosure_seal_rows_at(&at).await)
+        ));
+        for to in PEOPLE.iter().chain(["__persist_self__"].iter()) {
+            out.push(format!(
+                "grant {n} {to} {}",
+                say(d.get_at_rest_grant(&at, to).await)
+            ));
+            let row = d.get_at_rest_grant_row(&at, to).await;
+            out.push(format!("grant row {n} {to} {}", say(row)));
+        }
+    }
+    out
+}
+
+/// What SQLite's tables hold and no function that is written reads yet, but for the times.
+async fn tables(sqlite: &SqliteBackend) -> Vec<String> {
+    let queries = [
+        "SELECT 'blob', hex(sha256), quote(media_type), quote(author_key_id), quote(group_key_id), \
+         external_ref IS NOT NULL FROM federation_blobs",
+        "SELECT 'room', hex(sha256), cohort_scope, group_key_id, '', 0 FROM federation_blob_associations",
+        "SELECT 'epoch', hex(at_rest_sha256), community_key_id, minter_key_id, '', epoch \
+         FROM federation_community_blob_epoch",
+        "SELECT 'stream', stream_id, cohort_scope, quote(owner_key_id), quote(community_key_id), 0 \
+         FROM federation_streams",
+        "SELECT 'place', stream_id, seq, hex(chunk_sha), epoch || ' ' || size_bytes, plaintext_size_bytes \
+         FROM federation_stream_chunks",
+        "SELECT 'count', stream_id, epoch, '', '', chunk_count FROM federation_stream_epoch_counts",
+        "SELECT 'grant', hex(at_rest_sha256), recipient_key_id, cohort_scope, wrapped_dek, 0 \
+         FROM federation_blob_key_grants",
+    ];
+    let mut out: Vec<String> = sqlite
+        .read(move |c| -> Result<_, rusqlite::Error> {
+            let mut out = vec![];
+            for q in queries {
+                let mut rows = c.prepare(q)?;
+                let rows = rows.query_map([], |r| {
+                    let text = |n| {
+                        r.get::<_, rusqlite::types::Value>(n).map(|v| match v {
+                            rusqlite::types::Value::Integer(n) => n.to_string(),
+                            rusqlite::types::Value::Text(t) => t,
+                            other => format!("{other:?}"),
+                        })
+                    };
+                    let texts: Result<Vec<_>, _> = (0..6).map(text).collect();
+                    Ok(texts?.join("|"))
+                })?;
+                out.extend(rows.collect::<Result<Vec<_>, _>>()?);
+            }
+            Ok(out)
+        })
+        .await
+        .unwrap();
+    out.sort_unstable();
+    out
+}
+
+/// The same of the new store's facts.
+async fn facts_like_tables(ceg: &CegBackend) -> Vec<String> {
+    let quote = |t: &Option<String>| t.as_ref().map_or("NULL".into(), |t| format!("'{t}'"));
+    below(ceg, move |s| {
+        let hex = |k: &[u8]| hex::encode_upper(&k[..32]);
+        let mut out = vec![];
+        for k in under(s, spaces::BLOB, &[])? {
+            let b: BlobRow = get(s, spaces::BLOB, &k)?.unwrap();
+            let (media, author, group) = (quote(&b.media), quote(&b.author), quote(&b.group));
+            let elsewhere = u8::from(b.external.is_some());
+            out.push(format!(
+                "blob|{}|{media}|{author}|{group}|{elsewhere}",
+                hex(&k)
+            ));
+        }
+        for k in under(s, spaces::BLOB_ROOM, &[])? {
+            let r: Room = get(s, spaces::BLOB_ROOM, &k)?.unwrap();
+            out.push(format!("room|{}|{}|{}||0", hex(&k), r.scope, r.group));
+        }
+        for k in under(s, spaces::BLOB_EPOCH, &[])? {
+            let b: Bound = get(s, spaces::BLOB_EPOCH, &k)?.unwrap();
+            out.push(format!(
+                "epoch|{}|{}|{}||{}",
+                hex(&k),
+                b.community,
+                b.minter,
+                b.epoch
+            ));
+        }
+        for k in under(s, spaces::STREAM, &[])? {
+            let t: Stream = get(s, spaces::STREAM, &k)?.unwrap();
+            let (owner, community) = (quote(&t.owner), quote(&t.community));
+            out.push(format!(
+                "stream|{}|{}|{owner}|{community}|0",
+                t.stream, t.scope
+            ));
+            for c in under(s, spaces::STREAM_CHUNK, &k)? {
+                let p: Place = get(s, spaces::STREAM_CHUNK, &c)?.unwrap();
+                let (seq, chunk) = (number_of(&c)?, hex(&p.chunk));
+                let size = format!("{} {}|{}", p.epoch, p.size, p.plain);
+                out.push(format!("place|{}|{seq}|{chunk}|{size}", t.stream));
+            }
+            for c in under(s, spaces::STREAM_COUNT, &k)? {
+                let n: i64 = get(s, spaces::STREAM_COUNT, &c)?.unwrap();
+                out.push(format!("count|{}|{}|||{n}", t.stream, number_of(&c)?));
+            }
+        }
+        for k in under(s, spaces::BLOB_GRANT, &[])? {
+            let g: serde_json::Value = get(s, spaces::BLOB_GRANT, &k)?.unwrap();
+            let text = |m: &str| g[m].as_str().unwrap().to_owned();
+            let (to, scope, wrapped) = (text("to"), text("scope"), text("wrapped"));
+            out.push(format!("grant|{}|{to}|{scope}|{wrapped}|0", hex(&k)));
+        }
+        out.sort_unstable();
+        Ok(out)
+    })
+    .await
+}
+
+/// Random steps on both, and every read compared after each. The new store is closed and opened now and then.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite() {
+    let runs = (1..=4u64).map(|seed| {
+        tokio::spawn(async move {
+            let folder = tempfile::tempdir().unwrap();
+            let sqlite = SqliteBackend::open_in_memory().await.unwrap();
+            crate::store::Backend::run_migrations(&sqlite)
+                .await
+                .unwrap();
+            let mut ceg = CegBackend::open(folder.path()).await.unwrap();
+            let mut steps = Rng(seed);
+            let mut did = std::collections::BTreeMap::<String, usize>::new();
+            for n in 0..250 {
+                let seed = steps.below(u64::MAX) | 1;
+                let theirs = step(&sqlite, &mut Rng(seed)).await;
+                let ours = step(&ceg, &mut Rng(seed)).await;
+                assert_eq!(ours, theirs, "step {n}");
+                let kind = theirs.split(' ').next().unwrap().to_owned();
+                *did.entry(
+                    kind + if theirs.contains("Err") {
+                        " refused"
+                    } else {
+                        ""
+                    },
+                )
+                .or_default() += 1;
+                if n % 40 == 39 {
+                    drop(ceg);
+                    ceg = CegBackend::open(folder.path()).await.unwrap();
+                }
+                let (theirs_all, ours_all) = (all(&sqlite).await, all(&ceg).await);
+                for (ours, theirs) in ours_all.iter().zip(&theirs_all) {
+                    assert_eq!(ours, theirs, "after step {n}: {}", &theirs);
+                }
+                let (theirs, ours) = (tables(&sqlite).await, facts_like_tables(&ceg).await);
+                assert_eq!(ours, theirs, "the tables after step {n}");
+            }
+            no_text_in_a_key(&ceg).await;
+            did
+        })
+    });
+    let mut did = std::collections::BTreeMap::<String, usize>::new();
+    for run in runs.collect::<Vec<_>>() {
+        for (kind, n) in run.await.unwrap() {
+            *did.entry(kind).or_default() += n;
+        }
+    }
+    println!("{did:?}");
+    for kind in [
+        "blob", "dag", "chunks", "delete", "head", "note", "touch", "seal", "grant",
+    ] {
+        assert!(did.get(kind).is_some_and(|n| *n > 10), "{kind}: {did:?}");
+    }
+}
+
+/// Every key is of one of the lengths that hashes and numbers make, and holds no text of the test.
+async fn no_text_in_a_key(ceg: &CegBackend) {
+    let mine = |name: &str| {
+        spaces::ALL
+            .iter()
+            .any(|(n, s)| *n == name && *s >= spaces::BLOB)
+    };
+    let keys: Vec<(&str, Vec<u8>)> = ceg
+        .store("test", move |store| {
+            let mut keys = vec![];
+            for (name, space) in spaces::ALL.iter().filter(|(n, _)| mine(n)) {
+                keys.extend(under(store, *space, &[])?.into_iter().map(|k| (*name, k)));
+            }
+            Ok::<_, super::Failed<BlobError>>(keys)
+        })
+        .await
+        .unwrap();
+    assert!(keys.len() > 20);
+    for (space, k) in keys {
+        assert!([1, 32, 40, 64, 72].contains(&k.len()), "{space}: {k:?}");
+        for text in STREAMS
+            .iter()
+            .chain(&PEOPLE)
+            .chain(&SCOPES)
+            .chain(&["r1", "a-room"])
+        {
+            let there = k.windows(text.len()).any(|w| w == text.as_bytes());
+            assert!(!there, "{space}: {text}");
+        }
+    }
+}
+
+/// How many files under `folder` have these bytes in them.
+fn files_with(folder: &Path, bytes: &[u8]) -> usize {
+    let mut n = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        n += if path.is_dir() {
+            files_with(&path, bytes)
+        } else {
+            let all = std::fs::read(&path).unwrap();
+            usize::from(all.windows(bytes.len()).any(|w| w == bytes))
+        };
+    }
+    n
+}
+
+/// Do something to the store itself.
+async fn below<T: Send + 'static>(
+    ceg: &CegBackend,
+    f: impl FnOnce(&super::CegStore) -> ceg_store::Result<T> + Send + 'static,
+) -> T {
+    ceg.store("test", move |s| Ok::<_, super::Failed<BlobError>>(f(s)?))
+        .await
+        .unwrap()
+}
+
+async fn put_piece(ceg: &CegBackend, bytes: &[u8]) -> Sha {
+    let (bytes, id) = (bytes.to_vec(), sha(bytes));
+    below(ceg, move |s| {
+        s.put_piece(&id, bytes.len() as u64, &mut &bytes[..])
+    })
+    .await;
+    id
+}
+
+async fn put_fact(ceg: &CegBackend, space: ceg_store::types::Space, key: Vec<u8>, value: Vec<u8>) {
+    below(ceg, move |s| {
+        let (key, value) = (&key[..], Some(&value[..]));
+        s.change(&[Change { space, key, value }])
+    })
+    .await;
+}
+
+fn plain(bytes: &[u8]) -> PlannedBlob {
+    let mut p = planned_blob(&mut Rng(1), 1);
+    p.row.sha256 = sha(bytes);
+    p.row.storage_kind = "inline".into();
+    p.row.external_ref = None;
+    p.row.size_bytes = bytes.len() as i64;
+    p.row.bytes_inline = Some(bytes.to_vec());
+    p.row.author_key_id = Some("the-author-of-it".into());
+    p
+}
+
+const MARK: &[u8] = b"BYTES THAT HAVE TO GO, OR TO STAY";
+
+/// A write that was cut leaves a piece and nothing else: it is not held, the same write takes it, and an open removes it.
+#[tokio::test]
+async fn a_write_that_was_cut() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let id = put_piece(&ceg, MARK).await;
+    assert!(!ceg.has_blob(&id).await.unwrap());
+    assert_eq!(ceg.get_blob(&id).await.unwrap(), None);
+    drop(ceg);
+    assert_eq!(files_with(folder.path(), MARK), 1);
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    assert_eq!(files_with(folder.path(), MARK), 0);
+
+    put_piece(&ceg, MARK).await;
+    ceg.store_planned_blob(plain(MARK)).await.unwrap();
+    drop(ceg);
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    assert!(ceg.has_blob(&id).await.unwrap());
+    assert_eq!(files_with(folder.path(), MARK), 1);
+}
+
+/// After a delete the bytes are in no file, also those of a piece that has no row. One that was cut after its facts is
+/// finished by an open, whatever is said about loose pieces.
+#[tokio::test]
+async fn a_delete_and_one_that_was_cut() {
+    for kept in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let id = sha(MARK);
+        ceg.store_planned_blob(plain(MARK)).await.unwrap();
+        assert_eq!(files_with(folder.path(), MARK), 1);
+        assert!(ceg.delete_blob(&id).await.unwrap());
+        assert_eq!(files_with(folder.path(), MARK), 0);
+        assert!(!ceg.delete_blob(&id).await.unwrap());
+        put_piece(&ceg, MARK).await;
+        assert!(!ceg.delete_blob(&id).await.unwrap(), "it was not held");
+        assert_eq!(files_with(folder.path(), MARK), 0, "a piece without a row");
+
+        // what a delete leaves that is cut behind its change
+        put_piece(&ceg, MARK).await;
+        put_fact(&ceg, spaces::BLOB_GOING, id.to_vec(), vec![]).await;
+        if kept {
+            put_fact(&ceg, spaces::LOOSE_KEPT, ONLY.to_vec(), vec![]).await;
+        }
+        let other = put_piece(&ceg, b"another piece, without a note").await;
+        drop(ceg);
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        assert_eq!(files_with(folder.path(), MARK), 0);
+        let there = below(&ceg, move |s| s.has_piece(&other)).await;
+        assert_eq!(there, kept, "a loose piece stays only where that is said");
+        assert_eq!(
+            below(&ceg, |s| under(s, spaces::BLOB_GOING, &[]))
+                .await
+                .len(),
+            0
+        );
+    }
+}
+
+/// A note beside a row is of no effect: the blob was written again.
+#[tokio::test]
+async fn a_note_beside_a_row() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let id = sha(MARK);
+    for _ in 0..2 {
+        ceg.store_planned_blob(plain(MARK)).await.unwrap();
+        ceg.delete_blob(&id).await.unwrap();
+    }
+    ceg.store_planned_blob(plain(MARK)).await.unwrap();
+    assert_eq!(
+        below(&ceg, |s| under(s, spaces::BLOB_GOING, &[]))
+            .await
+            .len(),
+        0
+    );
+    put_fact(&ceg, spaces::BLOB_GOING, id.to_vec(), vec![]).await;
+    drop(ceg);
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let got = ceg.get_blob(&id).await.unwrap();
+    assert_eq!(
+        got,
+        Some(crate::federation::BlobBody::Inline(MARK.to_vec()))
+    );
+}
+
+/// What a delete could not remove is removed before the next change.
+#[tokio::test]
+async fn a_piece_that_is_owed() {
+    let ceg = CegBackend::open_in_memory().await.unwrap();
+    let id = put_piece(&ceg, MARK).await;
+    ceg.bytes.owe_for_tests(id);
+    ceg.store_planned_blob(plain(b"something else"))
+        .await
+        .unwrap();
+    assert!(!below(&ceg, move |s| s.has_piece(&id)).await);
+}
+
+/// Two blobs, and then one byte of the first one's row is changed in the store's file: of its key or of its value.
+/// The index goes too, so that it is made again.
+async fn damaged_row(folder: &Path, the_key: bool) -> Sha {
+    let ceg = CegBackend::open(folder).await.unwrap();
+    let id = sha(MARK);
+    ceg.store_planned_blob(plain(MARK)).await.unwrap();
+    // so that it is not the last commit, which would be cut off
+    ceg.store_planned_blob(plain(b"something else"))
+        .await
+        .unwrap();
+    drop(ceg);
+    let log = folder.join("own-00000001");
+    let mut facts = std::fs::read(&log).unwrap();
+    let text = b"the-author-of-it";
+    let mut at = facts.windows(text.len()).position(|w| w == text).unwrap();
+    if the_key {
+        at = facts[..at].windows(32).rposition(|w| w == id).unwrap();
+    }
+    facts[at] ^= 1;
+    std::fs::write(&log, facts).unwrap();
+    std::fs::remove_file(folder.join("index")).unwrap();
+    id
+}
+
+/// A row is lost: its piece looks loose, and it stays, at that open and at the later ones, which are told of nothing.
+#[tokio::test]
+async fn damage_does_not_delete_bytes() {
+    let folder = tempfile::tempdir().unwrap();
+    let id = damaged_row(folder.path(), true).await;
+    for open in 0..3 {
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        assert!(!ceg.has_blob(&id).await.unwrap(), "the row is lost");
+        assert!(below(&ceg, move |s| s.has_piece(&id)).await, "open {open}");
+        assert!(ceg.has_blob(&sha(b"something else")).await.unwrap());
+    }
+    // and a delete that is asked for removes it
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    assert!(!ceg.delete_blob(&id).await.unwrap());
+    assert_eq!(files_with(folder.path(), MARK), 0);
+}
+
+/// The row is lost and a takedown names the blob: the steps of `ask::takedown` find it and delete it. Nobody is served it.
+#[tokio::test]
+async fn a_lost_row_under_a_takedown() {
+    let folder = tempfile::tempdir().unwrap();
+    let id = damaged_row(folder.path(), true).await;
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    assert!(!ceg.has_blob(&id).await.unwrap());
+    put_fact(&ceg, spaces::DEVICE, a_takedown_of(&id), b"n".to_vec()).await;
+    assert!(ceg.has_blob(&id).await.unwrap());
+    assert_eq!(ceg.get_blob(&id).await.unwrap(), None);
+    assert_eq!(ceg.blob_head(&id).await.unwrap(), None);
+    let again = ceg.store_planned_blob(plain(MARK)).await;
+    assert!(matches!(again, Err(BlobError::Purged { .. })), "{again:?}");
+    assert!(ceg.delete_blob(&id).await.unwrap());
+    assert!(!ceg.has_blob(&id).await.unwrap());
+    assert_eq!(files_with(folder.path(), MARK), 0);
+}
+
+/// A takedown refuses the bytes at every write: a blob, a manifest, and one chunk of a batch, whose others are kept.
+#[tokio::test]
+async fn a_takedown_refuses_a_write() {
+    let ceg = CegBackend::open_in_memory().await.unwrap();
+    let refused = |r| matches!(r, Err(BlobError::Purged { .. }));
+    for sha in [sha(MARK), manifest_sha(1), sha(&body(3))] {
+        put_fact(&ceg, spaces::DEVICE, a_takedown_of(&sha), b"n".to_vec()).await;
+    }
+    assert!(refused(ceg.store_planned_blob(plain(MARK)).await));
+    assert!(refused(
+        ceg.store_planned_dag(planned_dag(1, STREAMS[0])).await
+    ));
+    let mut batch = planned_chunks(&mut Rng(5));
+    let row = batch.rows[0].clone();
+    batch.binding = None;
+    batch.rows = (0..3usize)
+        .map(|n| ChunkFloorRow {
+            slot: n,
+            seq_i64: n as i64,
+            sha256: sha(&body(n as u64 + 2)),
+            bytes_inline: Some(body(n as u64 + 2)),
+            ..row.clone()
+        })
+        .collect();
+    let got = ceg.store_planned_chunk_batch(batch).await.unwrap();
+    use crate::federation::blob_admit::ItemAppended::{Ok as Taken, Purged};
+    assert_eq!(got, [(0, Taken), (1, Purged("n".into())), (2, Taken)]);
+    assert_eq!(below(&ceg, |s| Ok(s.pieces(&[0; 32], 9)?.len())).await, 2);
+}
+
+/// A row that cannot be read is there: the blob is held, a read is an error, and a delete deletes.
+#[tokio::test]
+async fn a_row_that_cannot_be_read() {
+    let folder = tempfile::tempdir().unwrap();
+    let id = damaged_row(folder.path(), false).await;
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    assert!(ceg.has_blob(&id).await.unwrap());
+    assert!(ceg.get_blob(&id).await.is_err());
+    assert!(ceg.delete_blob(&id).await.unwrap());
+    assert!(!ceg.has_blob(&id).await.unwrap());
+    assert_eq!(files_with(folder.path(), MARK), 0);
+}
+
+/// The links of a write that was cut count for nothing, and the next write goes over them.
+#[tokio::test]
+async fn links_without_their_last_part() {
+    let ceg = CegBackend::open_in_memory().await.unwrap();
+    let m = manifest_sha(0);
+    let chunk = sha(&body(1));
+    let at = key(&[&m, &number(0)]);
+    put_fact(
+        &ceg,
+        spaces::DAG_CHUNK,
+        at.clone(),
+        link(&chunk, STREAMS[0]),
+    )
+    .await;
+    put_fact(&ceg, spaces::DAG_OF_CHUNK, key(&[&chunk, &at]), vec![]).await;
+    assert_eq!(ceg.dag_chunks_of_manifest(&m).await.unwrap(), vec![]);
+    assert!(ceg.dag_manifests_of_chunk(&chunk).await.unwrap().is_empty());
+    assert_eq!(ceg.dag_streams_naming(&chunk).await.unwrap(), Some(vec![]));
+
+    ceg.store_planned_dag(planned_dag(0, STREAMS[1]))
+        .await
+        .unwrap();
+    assert_eq!(ceg.dag_chunks_of_manifest(&m).await.unwrap().len(), 2);
+    let naming = ceg.dag_streams_naming(&chunk).await.unwrap();
+    assert_eq!(naming, Some(vec![STREAMS[1].to_owned()]));
+}
+
+/// More links than go into one change, and more than a page of keys.
+#[tokio::test]
+async fn a_long_manifest() {
+    let ceg = CegBackend::open_in_memory().await.unwrap();
+    let mut planned = planned_dag(2, STREAMS[0]);
+    let m = planned.manifest_sha().unwrap();
+    planned.links = (0..5000i64)
+        .map(|n| (n, sha(&number(n)).to_vec()))
+        .collect();
+    ceg.store_planned_dag(planned).await.unwrap();
+    let links = ceg.dag_chunks_of_manifest(&m).await.unwrap();
+    let want: Vec<_> = (0..5000).map(|n| (n as u64, sha(&number(n)))).collect();
+    assert!(links == want, "{} links", links.len());
+    let last = ceg.dag_manifests_of_chunk(&sha(&number(4999))).await;
+    assert_eq!(last.unwrap(), vec![m]);
+}
+
+/// The children of a root go with it, but for one that another held root has.
+#[tokio::test]
+async fn children_go_with_their_root() {
+    let ceg = CegBackend::open_in_memory().await.unwrap();
+    let [root, other, child, shared] = [b"root", b"othr", b"chil", b"shar"].map(|b| (sha(b), b));
+    for (_, bytes) in [root, other, child, shared] {
+        ceg.store_planned_blob(plain(bytes)).await.unwrap();
+    }
+    for (root, index, child) in [(root, 0, child), (root, 1, shared), (other, 0, shared)] {
+        let at = key(&[&root.0, &number(index)]);
+        put_fact(&ceg, spaces::ROOT_CHILD, at.clone(), child.0.to_vec()).await;
+        put_fact(&ceg, spaces::CHILD_ROOT, key(&[&child.0, &at]), vec![]).await;
+    }
+    let mut roots = vec![root.0, other.0];
+    roots.sort_unstable();
+    assert_eq!(ceg.dag_manifests_of_chunk(&shared.0).await.unwrap(), roots);
+    assert!(ceg.delete_blob(&root.0).await.unwrap());
+    for (blob, held) in [(root, false), (child, false), (shared, true), (other, true)] {
+        assert_eq!(ceg.has_blob(&blob.0).await.unwrap(), held);
+        let there = below(&ceg, move |s| s.has_piece(&blob.0)).await;
+        assert_eq!(there, held, "its piece");
+    }
+    assert!(ceg.delete_blob(&other.0).await.unwrap());
+    assert!(
+        !ceg.has_blob(&shared.0).await.unwrap(),
+        "nobody has it any more"
+    );
+}
+
+/// Writes and deletes of one blob from several threads: whenever the row is there, so are the bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writes_beside_deletes() {
+    let ceg = std::sync::Arc::new(CegBackend::open_in_memory().await.unwrap());
+    let id = sha(MARK);
+    let tasks: Vec<_> = (0..6)
+        .map(|n| {
+            let ceg = ceg.clone();
+            tokio::spawn(async move {
+                for _ in 0..150 {
+                    match n % 3 {
+                        0 => ceg.store_planned_blob(plain(MARK)).await.unwrap(),
+                        1 => _ = ceg.delete_blob(&id).await.unwrap(),
+                        // an error where the bytes of a row are gone
+                        _ => _ = ceg.get_blob(&id).await.unwrap(),
+                    }
+                }
+            })
+        })
+        .collect();
+    for t in tasks {
+        t.await.unwrap();
+    }
+    let (row, piece) = below(&ceg, move |s| {
+        Ok((super::is_held(s, &id)?, s.has_piece(&id)?))
+    })
+    .await;
+    assert_eq!(row, piece);
+}
+
+/// The key that seals content is made once, for all that ask at the same time and after a close.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_content_master() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = std::sync::Arc::new(CegBackend::open(folder.path()).await.unwrap());
+    let asked: Vec<_> = (0..8)
+        .map(|_| {
+            let ceg = ceg.clone();
+            tokio::spawn(async move { ceg.load_or_init_content_master().await.unwrap() })
+        })
+        .collect();
+    let mut keys = vec![];
+    for a in asked {
+        keys.push(a.await.unwrap());
+    }
+    drop(ceg);
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    keys.push(ceg.load_or_init_content_master().await.unwrap());
+    // not `assert_eq`, which would print them
+    assert!(keys.iter().all(|k| *k == keys[0]), "two keys");
+    assert!(keys[0] != [0; 32]);
+}
+
+/// What reads facts that nothing writes yet says so, and does not refuse.
+#[tokio::test]
+async fn a_batch_under_a_present_epoch_is_not_written_yet() {
+    let ceg = CegBackend::open_in_memory().await.unwrap();
+    let mut batch = planned_chunks(&mut Rng(3));
+    batch.binding = Some(binding(&mut Rng(3)));
+    batch.bind_as_declared = false;
+    let said = ceg.store_planned_chunk_batch(batch).await.unwrap_err();
+    assert!(said
+        .to_string()
+        .contains("not yet: store_planned_chunk_batch"));
+}
