@@ -17,7 +17,7 @@ use std::sync::{
     LockResult, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
 };
 
-pub(super) struct Turns<T> {
+pub(crate) struct Turns<T> {
     /// Writers that have not come in yet.
     coming: AtomicUsize,
     /// Held by the one who waits at `lock`.
