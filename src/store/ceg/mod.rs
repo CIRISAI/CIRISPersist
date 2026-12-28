@@ -22,6 +22,7 @@
 //! | `rest.rs` | everything else |
 //! | `shared.rs` | one open store for a folder in this process |
 //! | `lost.rs` | the state "records lost": when "there is none" cannot be believed |
+//! | `cuts.rs` | tests: the power goes at every operation on the files |
 //! | `for_tests.rs` | what a test may do below every door (feature `ceg-under-test`) |
 //! | `agent_records.rs` | the notes about an agent's records, which have no place here yet |
 //! | `graph.rs` | the agent's graph (feature `cirisgraph`), which has no place here yet |
@@ -51,6 +52,8 @@ mod agent_records;
 #[cfg(feature = "cirisaudit")]
 mod audit;
 mod blobs;
+#[cfg(test)]
+mod cuts;
 mod erase;
 mod fold;
 #[cfg(feature = "cirisgraph")]
@@ -213,7 +216,6 @@ impl CegBackend {
 
     /// Open the store on a simulated disk, for the tests that cut its power (`cuts.rs`).
     #[cfg(test)]
-    #[allow(dead_code)] // the tests come with the next commit
     fn open_on(disk: &ceg_store::sim::SimFiles) -> Result<Self, ceg_store::Error> {
         let files = || HostFiles::Sim(disk.clone());
         Ok(Self {
