@@ -7,9 +7,6 @@
 //!
 //! - `facts-lost`: the keys are not known;
 //! - `facts-indexed`: the index names them and the log has no trace of them any more. If the index goes, they are lost.
-//!
-//! One moment is left: a lost note is written again by the log's own open, and only then is it said here. A power cut in
-//! between those few writes, in the very open that found the note lost, is forgotten.
 use crate::{
     files::{File, Files},
     index::Fact,
@@ -42,6 +39,15 @@ pub(super) fn say<F: Files>(files: &F, what: &str) -> Result<()> {
 /// Whether damage is in the log of facts: in a segment, or in a note that says where it begins or how far it goes.
 pub(super) fn is_of_facts(d: &Damage) -> bool {
     d.file.starts_with("own-") || d.file == "newest-own"
+}
+
+/// Which of the two files is for damage in the facts that the log is about to write over. Where the facts begin is before
+/// all that an index covers, so one that is kept has the keys.
+pub(super) fn what_to_say(d: &Damage) -> &'static str {
+    match &d.file[..] {
+        "own-first" => INDEXED,
+        _ => LOST,
+    }
 }
 
 /// What the log of facts says of itself, to an index that covers it up to some place, or to none.
