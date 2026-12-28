@@ -1,6 +1,6 @@
 # Part "keys and fold": what this device worked out about keys and rows
 
-This is the map before the code. It says what SQLite answers in Persist 63.6.2 and how the new store can give the
+This is the map. The code of the eight functions is written after it. It says what SQLite answers in Persist 63.6.2 and how the new store can give the
 same. It covers the files `src/store/ceg/keys.rs` and `src/store/ceg/fold.rs` (`ceg-store/PLAN.md`, step 2).
 
 **How to read a claim.** "Read" means read in the code and not run. "Ran" means shown on SQLite by the probe
@@ -44,9 +44,10 @@ No statement is read or written by any of them. The callers read the statements,
 - `FOLD` is in order of the row's id by itself. That is the order `fold_held_page` needs.
 - What the last evaluation read is kept in the value. Only `fold_dependents` reads it, which nothing reaches. But it
   cannot be made again later.
-- SQLite also gives each key and each revocation a place in an order of serving (`admitted_at`, `mutated_at`). None
-  of the reached functions reads it, and I do not keep it. If a caller shows itself, the number of the record's
-  statement in the store gives such an order. The clock time itself would be lost.
+- SQLite also gives each key and each revocation a place in an order of serving (`admitted_at`, `mutated_at`): the
+  clock, and always later than all before it. **Decided: it is kept**, since the clock time cannot be made again. None of the
+  functions that are written reads it. The last place given is a fact of its own in each of the two spaces, under a key of one zero byte,
+  and changes in the same commit. Who walks over one of these spaces has to pass over that key.
 
 ## 2. What each read answers
 
@@ -97,7 +98,7 @@ written first comes first. So the value has a place, counted for each subject.
 1. An instant after the year 9999 is written with a `+` and cannot be read again. SQLite then answers **the time of the
    read** (ran), and sorts such a revocation last (ran). I give the same: I keep the same text and compare the text.
 2. SQLite ignores a second revocation with a held id also when it names another subject (ran). With my key it
-   would be taken as a second one. It cannot come through a door: the id is the row's, the row names the key, and
+   is taken as a second one. It cannot come through a door: the id is the row's, the row names the key, and
    the digest is that of the key. **A known difference for made-up values only.** One more fact for each
    revocation would remove it. I would not pay that.
 
@@ -107,7 +108,7 @@ It is worked out from held statements, so it is written **after** them. `put_sta
 each `key:record` and `key:revocation` that is kept, by `project_key_revocations`.
 
 The rule says: write "worked out up to number N" beside it, and let an open do the rest from `feed(N)`.
-**I propose not to do that here.** Three reasons:
+**Decided: not here. This is an exception to the plan's rule** for facts that can be worked out. Three reasons:
 
 1. **It would change answers.** `put_edition2_genesis` keeps key records and does not project them. Only a record that
    comes through the statement door is projected. `tests/list_canonical_servers.rs` puts a seat's record through the
@@ -157,15 +158,26 @@ says "trusted". It can go missing in these ways (read in `ceg-store/src/log/walk
 | a segment of facts is gone, and the index is made again | the same |
 | a volume that does not keep syncs: the last facts are lost and the voices are not | nothing. Nobody can see it |
 
-**For the second and third I propose:** the backend looks at the damage the
-open lists. If a part of the facts' log is among it, `fold_held` and `fold_state` give an error for a row that has no record,
-in place of `None`. That refuses where it cannot know. It lasts as long as the open lists the damage. It needs from the store a way to
-tell the facts' files from the statements' files in `Damage`, and a place in `CegBackend` for the answer.
-**For the fourth** I see no cure in this part. It is only on volumes that do not sync, and in memory, where nothing outlives the process.
+**Decided, wider than this part:** the backend gets a state "records lost", which part S builds. An open that
+hears of a loss in the facts' log that names no key writes one lasting fact and is in that state. Then a read that finds no
+fact, where absence is dangerous, answers with an error that names the loss. A damaged value whose key is known stays "damaged" for that key
+alone. **The state is not in my code yet.** It belongs at these places:
+
+| place | why "none" would harm |
+|---|---|
+| `fold_of` in `fold.rs`, for `fold_held` and `fold_state` | a short genesis bundle counts as concluded; a judged halt counts as never judged |
+| `fold_held_page` | a held row is missing in the list, and the list looks whole. Here it must be an error for any page, not only an empty one |
+| `revocations_for_subject` in `keys.rs` | a revoked key looks as if it were not. A list that is not empty can lack one too |
+
+`lookup_public_key` does not need it: a missing key refuses, and the record offered again brings it back. `put_fold_record` must go on
+writing in that state.
+
+**The fourth has no cure.** A real node's store is opened synced. On a volume that does not keep syncs the loss cannot be seen, and
+`ceg::memory:` is for tests.
 
 **The lock.** `drop_held_row` asks the record and then erases, in one SQLite transaction. So `put_fold_record` must not
 write between the two, or a row that was just concluded is erased. It also reads the old record for `since_us`. So it takes the
-lock of `held.rs` around both. The key projection looks and then writes too, and takes the same lock.
+lock of `held.rs` around both, and first finishes a note of `drop_held_row` on its row (`erase::before_put`), as the part "erase" asks. The key projection looks and then writes too, and takes the same lock.
 
 **Speed.** `fold_held` is by far the most asked function here: 57,824 calls in 236 tests (counted). The answer is nearly always
 `None`, and that is one look into the index and no read of the log.
@@ -178,7 +190,7 @@ It cannot answer otherwise today. A receipt is written by `note_edition2_roster_
 `store_edition2_occurrence`, which only `put_identity_occurrence_edition2` calls, which nobody calls. On the new store both writers say "not yet". A
 genesis has a list for them that is always empty (`ROWS.md`, section 6).
 
-**I propose to answer the empty list and to read nothing.** A read of a space that nobody can write could not be
+**Decided: it answers the empty list and reads nothing.** A read of a space that nobody can write could not be
 tested. Who writes one of the two writers writes this read with it. **For step 4:** a store from before v62 can
 have such receipts, and `current_roster_heads` (`occurrence.rs:1113`) reads them. So the mover must either carry them,
 and this read is then written with it, or say that it does not.
@@ -211,31 +223,46 @@ function of `fold`, or for more than one of `keys`. 275 tests ran, and
 
 | from | what | state |
 |---|---|---|
-| part S | three spaces: `FOLD`, `KEYS`, `REVOCATIONS` | asked |
-| part "rows" | the lock of `held.rs`, so that it can be taken inside the work given to `self.store` | asked |
+| part S | three spaces: `FOLD`, `KEYS`, `REVOCATIONS` | there: 26, 27, 28 |
+| part S | the helper for "records lost", at the places of section 4 | to come |
+| part "rows" | the lock of `held.rs` | there: `CegBackend::statements`, then `lock()` |
 | part "rows" | a key in the rule | none needed |
-| part "erase" | `drop_erased_row` and `drop_held_row` delete the fact `FOLD`/row id. `purge_drop_tombstoned_row` leaves it, as SQLite does. None of the three touches `KEYS` or `REVOCATIONS`, as in SQLite | to be told |
-| the store | nothing, unless section 4 is decided as I propose: which file of `Damage` belongs to the facts | open |
+| part "erase" | `drop_erased_row` and `drop_held_row` put `fold::forget(&row)` into their `change`. `purge_drop_tombstoned_row` does not, as SQLite does not. None of the three touches `KEYS` or `REVOCATIONS` | told |
 
 **One thing about erasing.** The value in `REVOCATIONS` has the whole statement of the revocation in it, as the column in
 SQLite has. If such a statement were dropped, SQLite would keep that copy, and so would I. Persist's rule is that a
 purge never reaches a key (`src/federation/steward_purge.rs`, head, "Reach"). I did not find the place in
 `src/ask/steward.rs` that checks it for a single row, and I did not try it. The part "erase" should look.
 
-## 8. To decide
+## 8. Decided by the lead (2026-12-28)
 
 1. No "worked out up to N" for the key read model (section 3).
-2. An error in place of `None` for a fold record after unexplained damage in the facts' log (section 4).
+2. The state "records lost" (section 4).
 3. The empty list for roster proposals (section 5).
-4. The place in the order of serving is not kept (section 1).
+4. The place in the order of serving is kept (section 1).
 
 ## 9. Tests
 
-`tests/ceg_keys.rs` is the probe. It asks one store everything above that is marked "ran". When the code is there, the
-same questions go to the new store, by its address, with the same expected answers. It has passed on SQLite only, and
-**no check in it has been seen to fail yet**. The breaks are made in the new code, one for each group: `since_us` renewed on the same
-reason; a concluded row in the page; `after` kept in; the order of ties turned; a missing signer accepted; half of a
-refused call kept; a held revocation replaced.
+`tests/ceg_keys.rs` asks SQLite and the new store the same questions with the same expected answers: everything above that is marked
+"ran". Beside it, for the new store alone:
 
-It needs no function of another part, so it can pass on the new store before the reads of "rows" are in. Beside it:
-a close and an open between the write and the read, and the damage of section 4 if it is decided.
+- the same answers after a close and an open, and a tie that goes on behind the older ones;
+- what is there already is not written again (the files of the facts' log stay the same);
+- a fact with a damaged value is said to be damaged by each of the five reads, and the next write mends it.
+
+**20 breaks of the code, each caught.** Without a break the same copy passes.
+
+| break | caught by |
+|---|---|
+| `since_us` renewed for the same reason | the answers |
+| a concluded row in a page; `after` kept in; a page longer than its limit | the answers |
+| a fold record, or a key, written again though nothing changed | "not written again" |
+| a damaged fact read as none; a write that stops at one | "damaged" |
+| a key's signer, or a revocation's, not asked for; a signer that comes later in the call refused | the answers |
+| a held revocation replaced; revocations not given; those of the next subject given too | the answers |
+| ties without their place; not sorted | the answers |
+| an unreadable instant as 1970; an uppercase digest taken; `null` as evidence | the answers |
+| the keys of a refused call kept | the answers |
+
+**Not tested:** the places in the order of serving, for nothing reads them; the lock, for its other side, `drop_held_row`, is not written;
+a power cut on this backend; "records lost". On SQLite itself nothing was broken: its version of the questions was only seen to pass.

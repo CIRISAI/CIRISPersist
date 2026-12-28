@@ -172,11 +172,20 @@ async fn a_signer_has_to_be_held(d: &Dir) {
         .unwrap();
     assert_eq!(revoked(d, 98).await, [31]);
     // one that is held is not looked at again, whatever it says now
-    let mut other = revocation(31, 97, 99, at(6));
+    let mut other = revocation(31, 98, 99, at(6));
     other.reason = Some("another".into());
     write(d, vec![], vec![other]).await.unwrap();
     let held = d.revocations_for_subject(&digest(98)).await.unwrap();
     assert_eq!((held.len(), &held[0].reason), (1, &None));
+    assert_eq!(held[0].effective_at, at(5));
+}
+
+/// The one known difference (`KEYS.md`, section 2): for SQLite a revocation's id counts once in the whole table. A real
+/// one names its key, so it cannot come under two.
+async fn a_held_id_under_another_subject(d: &Dir) {
+    write(d, vec![], vec![revocation(31, 97, 22, at(6))])
+        .await
+        .unwrap();
     assert!(revoked(d, 97).await.is_empty());
 }
 
@@ -331,8 +340,7 @@ async fn fold_records(d: &Dir) {
 }
 
 /// Everything on one store. `ties` is the order of revocations with one instant.
-async fn all(address: &str, ties: &[u8]) {
-    let engine = open(address).await;
+async fn all(engine: &Engine, ties: &[u8]) {
     let d = engine.federation_directory();
     let d: &Dir = d.as_ref();
     keys_go_in_and_come_back(d).await;
@@ -341,9 +349,167 @@ async fn all(address: &str, ties: &[u8]) {
     revocations_come_in_order(d, ties).await;
     a_year_of_five_digits_reads_as_now(d).await;
     fold_records(d).await;
+    let none = d.list_settled_edition2_roster_proposals(&id(1)).await;
+    assert!(none.unwrap().is_empty());
 }
 
+const TIES: &[u8] = &[56, 55, 57];
+
+#[cfg(not(feature = "ceg-under-test"))] // the switch opens the other store here
 #[tokio::test]
 async fn the_answers_of_sqlite() {
-    all("sqlite::memory:", &[56, 55, 57]).await;
+    let engine = open("sqlite::memory:").await;
+    all(&engine, TIES).await;
+    a_held_id_under_another_subject(engine.federation_directory().as_ref()).await;
+}
+
+#[cfg(feature = "ceg")]
+#[tokio::test]
+async fn the_answers_of_the_ceg_store() {
+    all(&open("ceg::memory:").await, TIES).await;
+}
+
+/// What the answers are made of, to compare them before and after an open.
+#[cfg(feature = "ceg")]
+async fn answers(engine: &Engine) -> String {
+    let d = engine.federation_directory();
+    let mut said = format!("{:?}", d.fold_held_page(None, 1000).await.unwrap());
+    for n in 0..=99 {
+        // the key of the far year reads as the present time
+        if n != 60 {
+            let key = d.lookup_public_key(&id(n)).await.unwrap();
+            said += &serde_json::to_string(&key).unwrap();
+            let revoked = d.revocations_for_subject(&digest(n)).await.unwrap();
+            said += &serde_json::to_string(&revoked).unwrap();
+        }
+        said += &format!("{:?}", d.fold_state(&RowId([n; 32])).await.unwrap());
+    }
+    said
+}
+
+#[cfg(feature = "ceg")]
+#[tokio::test]
+async fn the_same_after_a_close_and_an_open() {
+    let folder = tempfile::tempdir().unwrap();
+    let address = format!("ceg://{}/store", folder.path().display());
+    let before = {
+        let engine = open(&address).await;
+        all(&engine, TIES).await;
+        answers(&engine).await
+    };
+    assert!(before.contains("count_short") && before.contains("reason 54"));
+    let engine = open(&address).await;
+    assert_eq!(answers(&engine).await, before);
+    // the order of revocations with one instant goes on behind those that were there
+    let d = engine.federation_directory();
+    write(d.as_ref(), vec![], vec![revocation(52, 50, 50, at(5))])
+        .await
+        .unwrap();
+    assert_eq!(revoked(d.as_ref(), 50).await, [53, 56, 55, 57, 52, 54]);
+}
+
+/// The files of the store that begin so, with what is in them.
+#[cfg(feature = "ceg")]
+fn files(folder: &std::path::Path, beginning: &str) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut all: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(beginning)
+        })
+        .map(|p| (p.clone(), std::fs::read(p).unwrap()))
+        .collect();
+    all.sort();
+    all
+}
+
+/// The door projects a key at each offer of its record. What is there already must not cost a sync each time.
+#[cfg(feature = "ceg")]
+#[tokio::test]
+async fn what_is_there_already_is_not_written_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = folder.path().join("store");
+    let engine = open(&format!("ceg://{}", store.display())).await;
+    let d = engine.federation_directory();
+    let again = || async {
+        write(
+            d.as_ref(),
+            vec![key(1, 1)],
+            vec![revocation(2, 1, 1, at(5))],
+        )
+        .await
+        .unwrap();
+        d.put_fold_record(&fold(3, Some(("count_short", "x"))))
+            .await
+            .unwrap();
+        files(&store, "own")
+    };
+    let first = again().await;
+    assert!(!first.is_empty(), "the log of facts has another name");
+    assert!(first == again().await, "written again");
+    write(d.as_ref(), vec![key(4, 4)], vec![]).await.unwrap();
+    assert!(
+        first != files(&store, "own"),
+        "this looks at the wrong files"
+    );
+}
+
+/// A fact whose value is damaged is no missing fact: the read fails. The next write mends it.
+#[cfg(feature = "ceg")]
+#[tokio::test]
+async fn a_damaged_fact_is_said_to_be_damaged_and_is_mended_by_the_next_write() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = folder.path().join("store");
+    let address = format!("ceg://{}", store.display());
+    let (row, words) = (RowId([3; 32]), "a detail found once");
+    let mut marked = key(1, 1);
+    marked.identity_type = "a type found once".into();
+    let mut ended = revocation(2, 1, 1, at(5));
+    ended.reason = Some("a reason found once".into());
+    let put = |engine: Engine| {
+        let (marked, ended) = (marked.clone(), ended.clone());
+        async move {
+            let d = engine.federation_directory();
+            write(d.as_ref(), vec![marked], vec![ended]).await.unwrap();
+            d.put_fold_record(&fold(3, Some(("count_short", words))))
+                .await
+                .unwrap();
+            engine
+        }
+    };
+    drop(put(open(&address).await).await);
+    for text in ["a type found once", "a reason found once", words] {
+        let mut found = 0;
+        for (path, mut bytes) in files(&store, "own") {
+            if let Some(at) = bytes.windows(text.len()).position(|w| w == text.as_bytes()) {
+                bytes[at] ^= 1;
+                std::fs::write(path, bytes).unwrap();
+                found += 1;
+            }
+        }
+        assert_eq!(found, 1, "{text}");
+    }
+    let engine = open(&address).await;
+    let d = engine.federation_directory();
+    let said = |e: Error| e.to_string();
+    for why in [
+        said(d.fold_held(&row).await.unwrap_err()),
+        said(d.fold_state(&row).await.unwrap_err()),
+        said(d.fold_held_page(None, 9).await.unwrap_err()),
+        said(d.lookup_public_key(&id(1)).await.unwrap_err()),
+        said(d.revocations_for_subject(&digest(1)).await.unwrap_err()),
+    ] {
+        assert!(why.contains("damaged"), "{why}");
+    }
+    assert_eq!(d.fold_held(&RowId([4; 32])).await.unwrap(), None);
+    let engine = put(engine).await;
+    let d = engine.federation_directory();
+    assert_eq!(d.fold_held(&row).await.unwrap().unwrap().detail, words);
+    assert_eq!(numbers(d.as_ref(), None, 9).await, [3]);
+    let key = d.lookup_public_key(&id(1)).await.unwrap().unwrap();
+    assert_eq!(key.identity_type, "a type found once");
+    assert_eq!(revoked(d.as_ref(), 1).await, [2]);
 }
