@@ -104,6 +104,11 @@ spaces! {
     HALTS = 35;
     /// The removal requests this device's person has answered (`local_removal_acks`). Key: the request's row id.
     REMOVAL_ACKS = 36;
+
+    // ---- the part "blobs" again
+    /// This device's key pair that others wrap content keys for, as SQLite keeps it. Key: one zero byte. The private
+    /// halves are sealed under the content key.
+    CONTENT_KEM = 37;
 }
 
 #[cfg(test)]
