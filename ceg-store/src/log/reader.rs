@@ -27,7 +27,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 /// from the other. So **after any error of a reader, do it once more with the changes kept out**: take
 /// what a change holds, ask the index again, read again. What is said then is so.
 ///
-/// It is of the log that gave it. Once that log is closed it must not be used any more.
+/// It is of the log that gave it. Once that log is closed it finds nothing any more.
 pub struct Reader<F: Files> {
     pub(super) files: Arc<F>,
     pub(super) statements: Arc<Shared<F>>,

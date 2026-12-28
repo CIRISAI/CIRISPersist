@@ -492,7 +492,6 @@ mod no_sync {
     /// The gap that is left, for the lead: the same with the word still there. The log then keeps the old file,
     /// deletes the new one and tells nobody, and the index has the places of the new one.
     #[test]
-    #[ignore = "needs a change in src/log/tidy.rs: which file counts, when the index has seen the word \"tidied\""]
     fn an_old_file_that_comes_back() {
         let (disk, all) = an_old_file_is_back();
         let (s, found) = open_best(&SimFiles::from_disk(disk, false)).unwrap();
@@ -623,8 +622,8 @@ mod no_delete_while_open {
         Ok(Store::open(Arc::new(files.clone()), || Ok(MemoryIndex::new()), ByBytes(1), settings())?.0)
     }
 
-    /// A writer that is still there when its store is opened again makes that fail, and harms nothing: not when
-    /// it is tried twice, and not when the old writer goes on writing in between.
+    /// A writer that is still there when its store is opened again is shut out and harms nothing: the open
+    /// works, also where an open file cannot be deleted, and the old writer can write no more.
     #[test]
     fn a_writer_that_outlives_its_store() {
         for closed in [true, false] {
@@ -642,8 +641,8 @@ mod no_delete_while_open {
                 drop(s);
             }
             for _ in 0..2 {
-                assert!(matches!(open_strict(&files).err(), Some(Error::Io(_))));
-                old.write(&[b'x'; 10]).unwrap();
+                drop(open_strict(&files).unwrap());
+                assert!(matches!(old.write(&[b'x'; 10]), Err(Error::Invalid(_))));
             }
             drop(old);
 

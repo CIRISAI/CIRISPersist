@@ -2,6 +2,7 @@
 //! of as damaged, and an erasure leaves its text in no file.
 mod log_common;
 use ceg_store::{
+    files::{Durability, Files},
     log::Damage,
     sim::{Record, Rng as SimRng, SimFiles},
     types::{Id, Put},
@@ -290,4 +291,192 @@ fn the_note_is_mended() {
     let files = Mem::default();
     (0..2).for_each(|_| _ = open(&files, SETTINGS, Model::default()).unwrap());
     assert!(!files.image().contains_key(NOTE));
+}
+
+/// The tests' disk where syncs are not kept: files that were deleted may come back whole.
+#[derive(Clone)]
+struct Loose(Mem);
+
+impl Files for Loose {
+    type File = <Mem as Files>::File;
+    fn open(&self, name: &str, create: bool) -> ceg_store::Result<Option<Self::File>> {
+        self.0.open(name, create)
+    }
+    fn delete(&self, name: &str) -> ceg_store::Result<()> {
+        self.0.delete(name)
+    }
+    fn free_space(&self) -> ceg_store::Result<Option<u64>> {
+        Ok(None)
+    }
+    fn durability(&self) -> Durability {
+        Durability::BestEffort
+    }
+}
+
+/// The segment was tidied and more came after that: among it an erasure. Then the old file is back, whole. It
+/// has the text of what was erased since, and the index knows the new places.
+#[test]
+fn an_old_file_comes_back() {
+    let s = story(true);
+    let old = image(&s.record, s.ready, 0)[OLD].clone();
+    // where the log says that the tidying was finished: 104 bytes at what was its end then
+    let at_done = image(&s.record, s.done, 0);
+    let word = at_done.iter().rfind(|f| f.0.starts_with("log-") && f.0 != NEW).unwrap();
+    let (word, at) = (word.0.clone(), word.1.len() - 104 + 5);
+    // where syncs are kept this cannot be, and the log takes the right file all the same
+    for (loose, hurt) in [(true, false), (false, false), (true, true), (false, true)] {
+        for (kind, index) in [("told", &s.after), ("lagging", &s.before), ("none", &Model::default())] {
+            for note in NOTES {
+                let what = format!("loose {loose}, word damaged {hurt}, index {kind}, note {note:?}");
+                let files = Mem::from(image(&s.record, s.record.len(), 0));
+                let ((mut log, mut m), _) = open(&files, SETTINGS, s.after.clone()).unwrap();
+                m.add(&log.erase(&[2; 32], &m.voices(&[2; 32]), &TestRule).unwrap());
+                drop(log);
+                let mut back = files.image();
+                back.insert(OLD.into(), old.clone());
+                assert!(!hurt || flip(&mut back, &word, at));
+                spoil(&mut back, note);
+                let files = Mem::from(back);
+                let index = if kind == "told" { m.clone() } else { index.clone() };
+                let ((mut log, mut m), _) = if loose {
+                    let ((log, m), _) = open(&Loose(files.clone()), SETTINGS, index).unwrap();
+                    drop(log);
+                    open(&files, SETTINGS, m).unwrap()
+                } else {
+                    open(&files, SETTINGS, index).unwrap()
+                };
+                assert!(!there(&files.image(), OLD), "{what}: the old file is still there");
+                for i in 0..15u8 {
+                    let e = m.rows.values().find(|e| e.statement == [i; 32]).unwrap();
+                    let bytes =
+                        log.statement(e.at, &e.statement).unwrap_or_else(|e| panic!("{what}: row {i}: {e}")).bytes;
+                    assert_eq!(bytes, (i != 0 && i != 2).then(|| plain(i)), "{what}: row {i}");
+                }
+                m.add(&log.erase(&[1; 32], &m.voices(&[1; 32]), &TestRule).unwrap());
+                for i in [1, 2] {
+                    let tag = &plain(i)[11..31];
+                    let left = files.image().into_iter().find(|(_, f)| f.windows(20).any(|w| w == tag));
+                    assert_eq!(left.map(|f| f.0), None, "{what}: text of row {i} is left");
+                }
+            }
+        }
+    }
+}
+
+/// The same for a segment that was tidied before another one was: the note is of the later one.
+#[test]
+fn an_older_file_comes_back() {
+    older_file(false);
+    older_file(true);
+}
+
+fn older_file(left_out: bool) {
+    let files = Mem::default();
+    let ((mut log, mut m), _) = open(&files, SETTINGS, Model::default()).unwrap();
+    for i in 0..20 {
+        let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &plain(i) };
+        m.add(&log.put(&[put], &TestRule).unwrap());
+    }
+    let in_second = m.rows.values().find(|e| e.at.segment == 2).unwrap().statement;
+    for row in [[0; 32], in_second] {
+        m.add(&log.erase(&row, &m.voices(&row), &TestRule).unwrap());
+    }
+    let old = files.image()[OLD].clone();
+    m.add(&log.tidy(1, m.covers.0).unwrap().unwrap());
+    if left_out {
+        // the segment that has the word is tidied, and the word is left out there
+        let last = m.covers.0.segment;
+        for i in 20..30 {
+            let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &plain(i) };
+            m.add(&log.put(&[put], &TestRule).unwrap());
+        }
+        let row = m.rows.values().find(|e| e.at.segment == last && e.row != [2; 32]).unwrap().row;
+        m.add(&log.erase(&row, &m.voices(&row), &TestRule).unwrap());
+        m.add(&log.tidy(last, m.covers.0).unwrap().unwrap());
+    } else {
+        m.add(&log.tidy(2, m.covers.0).unwrap().unwrap());
+    }
+    m.add(&log.erase(&[2; 32], &m.voices(&[2; 32]), &TestRule).unwrap());
+    let before = content(&(log, m.clone())).unwrap();
+    let mut back = files.image();
+    back.insert(OLD.into(), old);
+    let files = Mem::from(back);
+    let (store, _) = open(&Loose(files.clone()), SETTINGS, m).unwrap();
+    assert_eq!(content(&store).unwrap(), before);
+    assert!(!there(&files.image(), OLD));
+}
+
+/// The old file is back and the new one is gone: what was erased since is there again, and the index knows other
+/// places. The log cannot mend that, and says so.
+#[test]
+fn the_new_file_is_lost_and_the_old_one_back() {
+    let s = story(true);
+    let files = Mem::from(image(&s.record, s.record.len(), 0));
+    let ((mut log, mut m), _) = open(&files, SETTINGS, s.after.clone()).unwrap();
+    m.add(&log.erase(&[2; 32], &m.voices(&[2; 32]), &TestRule).unwrap());
+    drop(log);
+    let mut back = files.image();
+    back.insert(OLD.into(), image(&s.record, s.ready, 0)[OLD].clone());
+    back.remove(NEW);
+    let files = Loose(Mem::from(back));
+    let ((log, m), damage) = open(&files, SETTINGS, m).unwrap();
+    assert!(!damage.is_empty(), "nothing is told");
+    for i in 0..15u8 {
+        let e = m.rows.values().find(|e| e.statement == [i; 32]).unwrap();
+        assert_eq!(log.statement(e.at, &e.statement).unwrap().bytes, (i != 0 && i != 2).then(|| plain(i)), "row {i}");
+    }
+}
+
+/// The new file is ready, something behind it cannot be read, and the last commit is an erasure that had not come
+/// to its overwriting. Whichever file is taken, the erasure is carried out in it.
+#[test]
+fn an_erasure_cut_short_while_two_files_are_there() {
+    let files = SimFiles::new();
+    let ((mut log, mut m), _) = open(&files, SETTINGS, Model::default()).unwrap();
+    for i in 0..14 {
+        let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &plain(i) };
+        m.add(&log.put(&[put], &TestRule).unwrap());
+    }
+    m.add(&log.erase(&[0; 32], &m.voices(&[0; 32]), &TestRule).unwrap());
+    let before = m.clone();
+    let mut t = log.begin_tidy(1, m.covers.0).unwrap();
+    while t.step().unwrap() {}
+    for i in 14..17 {
+        let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &plain(i) };
+        m.add(&log.put(&[put], &TestRule).unwrap());
+    }
+    let hurt = m.rows[&16].at;
+    let from = files.record().len();
+    let c = log.erase(&[1; 32], &m.voices(&[1; 32]), &TestRule).unwrap();
+    drop((t, log));
+    let record = files.record();
+    let mut two = 0;
+    for after in from..=record.len() {
+        for variant in 0..8 {
+            for damaged in [false, true] {
+                for (kind, index) in [("told", &m), ("lagging", &before), ("none", &Model::default())] {
+                    let what = format!("after {after}, disk {variant}, damaged {damaged}, index {kind}");
+                    let mut image = image(&record, after, variant);
+                    two += usize::from(there(&image, OLD) && there(&image, NEW));
+                    if damaged {
+                        assert!(flip(&mut image, &format!("log-{:08}", hurt.segment), hurt.offset as usize + 5));
+                    }
+                    let files = Mem::from(image);
+                    let ((log, now), _) = open(&files, SETTINGS, index.clone()).unwrap();
+                    let e = now.rows.values().find(|e| e.statement == [1; 32]).unwrap();
+                    let bytes = log.statement(e.at, &e.statement).unwrap_or_else(|e| panic!("{what}: {e}")).bytes;
+                    assert_eq!(bytes.is_none(), now.erased.contains(&[1; 32]), "{what}: log and index differ");
+                    assert!(after < from + 2 || bytes.is_none(), "{what}: the erasure was confirmed");
+                    let tag = &plain(1)[11..31];
+                    let left = files.image().values().any(|f| f.windows(20).any(|w| w == tag));
+                    assert_eq!(left, bytes.is_some(), "{what}: its text is left");
+                    if bytes.is_none() {
+                        // and its place in the lists is kept
+                        assert_eq!(made_again(&log).unwrap().rows[&e.number].reading, e.reading, "{what}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(two > 100 && !c.erased.is_empty());
 }

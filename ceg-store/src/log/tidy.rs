@@ -1,18 +1,21 @@
 //! Tidying: getting back the room of what is overwritten.
 use super::{
-    chain::{self, Chain, Header, Kind, New, HEADER},
-    record::{self, Body, Bytes, Head, Target, What},
-    scan::Item,
+    chain::{self, Chain, Found, Header, Kind, New, HEADER},
+    record::{self, Body, Bytes, Head, Seal, Target, What},
+    scan::{Item, Scanner},
     shared::{name, Shared},
     Current, Damage, Log,
 };
 use crate::{
-    files::{File, Files},
+    files::{Durability, File, Files},
     index::{Commit, Fact},
     types::{At, Id, Number, Position},
     Error, Result,
 };
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 const CHUNK: usize = 1 << 20;
 
@@ -84,6 +87,8 @@ pub(super) struct Copy<F: Files> {
     header: Header,
     /// About so many bytes in a step.
     chunk: usize,
+    /// Held while the new file is synced without the state: whoever closes the log waits for that.
+    syncing: Mutex<()>,
     state: Mutex<State<F>>,
 }
 
@@ -111,13 +116,7 @@ impl<F: Files> Held<'_, F> {
         for t in targets.iter().filter(|t| t.at.segment == self.copy.segment) {
             let i = self.state.moved.binary_search_by_key(&t.at.offset, |m| m.from);
             let Some(m) = i.ok().and_then(|i| self.state.moved.get(i)) else { continue };
-            let area = m.to.len.saturating_sub(m.head) as usize;
-            let kept = t.kept.get(..t.kept.len().min(area)).unwrap_or_default();
-            let mut b = kept.to_vec();
-            b.resize(area, 0);
-            let mark = record::mark(chain.seal(m.to.segment), m.to.offset, kept);
-            file.write_at(&b, u64::from(m.to.offset) + u64::from(m.head))?;
-            file.write_at(&mark, u64::from(m.to.offset) + u64::from(record::MARK_AT))?;
+            overwrite::<F>(file, chain.seal(m.to.segment), m.to, m.head, &t.kept)?;
             some = true;
         }
         match some {
@@ -125,6 +124,16 @@ impl<F: Files> Held<'_, F> {
             false => Ok(()),
         }
     }
+}
+
+/// Overwrite the body of a record in a file that is not the segment yet.
+fn overwrite<F: Files>(file: &F::File, seal: Seal, at: At, head: u32, kept: &[u8]) -> Result<()> {
+    let area = at.len.saturating_sub(head) as usize;
+    let kept = kept.get(..kept.len().min(area)).unwrap_or_default();
+    let mut b = kept.to_vec();
+    b.resize(area, 0);
+    file.write_at(&b, u64::from(at.offset) + u64::from(head))?;
+    file.write_at(&record::mark(seal, at.offset, kept), u64::from(at.offset) + u64::from(record::MARK_AT))
 }
 
 /// A segment of statements that is being tidied: written anew into a file beside it, without the log. The
@@ -177,6 +186,7 @@ impl<F: Files> Tidying<F> {
                 let file = held.state.file.clone().ok_or(Error::Stopped)?;
                 // nobody waits for these syncs: an erasure may come between them, and syncs for itself
                 held.state.stage = Stage::Copied;
+                let syncing = self.copy.syncing.lock().unwrap_or_else(PoisonError::into_inner);
                 drop(held);
                 let done = || {
                     file.sync()?;
@@ -185,6 +195,8 @@ impl<F: Files> Tidying<F> {
                     file.sync()
                 };
                 let done = done();
+                drop(file);
+                drop(syncing);
                 let mut held = self.copy.hold();
                 if held.state.stage == Stage::Gone {
                     return Err(Error::Stopped);
@@ -304,8 +316,11 @@ pub(super) struct Last {
     /// The segment and the generation of its new file, if there was a tidying. Whether it was finished is
     /// another question: [`Log::settle_copy`].
     pub copy: Option<(u32, u32)>,
-    /// Other segments with two files, which cannot be: also these are settled.
-    pub others: Vec<(u32, u32)>,
+    /// Other segments with two files: also these are settled. `true`: they were finished, for the note is of a
+    /// later tidying. An old file can be back where the files do not keep their syncs.
+    pub others: Vec<(u32, u32, bool)>,
+    /// Syncs are not kept, so a file that was deleted may be back, and one that was written may be gone.
+    pub loose: bool,
     /// The note has to be written again.
     pub mend: bool,
     /// What the open has to tell of.
@@ -335,8 +350,12 @@ pub(super) fn read_last<F: Files>(files: &F, hint: u32) -> Result<Last> {
             }
         }
     }
-    if let Some(copy) = sound.first() {
-        return Ok(Last { copy: Some(*copy), mend: sound.len() < 2, ..Last::default() });
+    // asked only now: some files know it once one of them was opened
+    let loose = files.durability() == Durability::BestEffort;
+    let note = sound.first().copied();
+    let mend = sound.len() < 2;
+    if note.is_some() && !loose {
+        return Ok(Last { copy: note, mend, ..Last::default() });
     }
     let (mut two, mut tidied) = (vec![], None);
     let (mut n, mut last) = (1, hint);
@@ -349,14 +368,18 @@ pub(super) fn read_last<F: Files>(files: &F, hint: u32) -> Result<Last> {
         tidied = generation.filter(|g| *g > 0).map(|g| (n, g)).or(tidied);
         n = n.checked_add(1).ok_or(Error::Full)?;
     }
+    if let Some(note) = note {
+        let others = two.into_iter().filter(|t| t.0 != note.0).map(|(n, generation)| (n, generation, true)).collect();
+        return Ok(Last { copy: Some(note), others, loose, mend, damage: vec![] });
+    }
     // A power cut while the first note is written leaves none. But then there is no second file either: that
     // is made after the note is safe, so two files without one are damage. With one file each nothing is
     // missing, and the note is written again.
     let (mend, told) = (something || tidied.is_some() || !two.is_empty(), !two.is_empty());
     let damage = Damage { file: NOTE.into(), at: 0, len: size, statement: None };
     let copy = two.first().copied().or(tidied);
-    let others = two.into_iter().skip(1).collect();
-    Ok(Last { copy, others, mend, damage: told.then_some(damage).into_iter().collect() })
+    let others = two.into_iter().skip(1).map(|(n, generation)| (n, generation, false)).collect();
+    Ok(Last { copy, others, loose, mend, damage: told.then_some(damage).into_iter().collect() })
 }
 
 /// The files of a segment: whether there is one; if there are two, the generation of the new one; and the
@@ -389,20 +412,144 @@ fn two_files<F: Files>(files: &F, segment: u32) -> Result<(bool, Option<u32>, Op
 
 impl<F: Files> Log<F> {
     /// Leave every segment with one file, as the log and the files say. `last_commit` is what the index may
-    /// not have seen.
-    pub(super) fn settle(&mut self, last: &Last, last_commit: &[(Head, Body)]) -> Result<()> {
-        for (segment, generation) in last.copy.iter().chain(&last.others) {
-            let done = last_commit.iter().any(|(h, _)| {
-                // a generation without a header is known only by its name
-                matches!(h.what, What::TidyDone { segment: s, generation: g }
-                    if s == *segment && g % 2 == generation % 2)
-            });
-            self.settle_copy(*segment, *generation, done)?;
+    /// not have seen. False: the index has places that are no more, and has to be made again.
+    pub(super) fn settle(&mut self, last: &mut Last, last_commit: &[(Head, Body)]) -> Result<bool> {
+        let (mut fits, mut again) = (true, vec![]);
+        let copy = last.copy.map(|(segment, generation)| (segment, generation, false));
+        for (segment, generation, finished) in copy.into_iter().chain(last.others.iter().copied()) {
+            let mut done = finished
+                || last_commit.iter().any(|(h, _)| {
+                    // a generation without a header is known only by its name
+                    matches!(h.what, What::TidyDone { segment: s, generation: g }
+                        if s == segment && g % 2 == generation % 2)
+                });
+            let old = self.there(segment, generation.wrapping_sub(1))?.is_some();
+            let new = self.there(segment, generation)?;
+            if !done && old && new == Some(true) {
+                // It is whole, so it may have been finished long ago and the old file is back. Where that cannot
+                // be told it counts: it has all the old one has, and what was erased since is overwritten in it,
+                // but for what the last commit may still have to do.
+                let (word, sure) = self.word_of(segment, generation, last.damage.is_empty())?;
+                done = word.is_some() || !sure;
+                if word.is_none() && !sure {
+                    self.erase_in_the_new(segment, generation, last_commit)?;
+                    again.push((segment, generation));
+                }
+            } else if last.loose && old && new.is_none() && Some((segment, generation)) == last.copy {
+                match self.word_of(segment, generation, true)?.0 {
+                    // it was finished, and the file it made is lost
+                    Some(word) => {
+                        fits = false;
+                        let file = name(Kind::Statements, segment, generation);
+                        last.damage.push(Damage { file, at: 0, len: 0, statement: None });
+                        self.erase_again(segment, word)?;
+                    }
+                    // it was given up: the note says nothing that has to be looked at each time
+                    None => (last.copy, last.mend) = (None, true),
+                }
+            }
+            self.settle_copy(segment, generation, done)?;
         }
         if last.mend {
             match last.copy {
                 Some((segment, generation)) => write_note(&*self.files, segment, generation)?,
                 None => chain::remove(&*self.files, NOTE)?,
+            }
+        }
+        for (segment, generation) in again {
+            self.say_tidied_again(segment, generation)?;
+        }
+        Ok(fits)
+    }
+
+    /// Whether a segment has this file; `true`: with a sound header, so it is whole.
+    fn there(&self, segment: u32, generation: u32) -> Result<Option<bool>> {
+        let Some(f) = self.files.open(&name(Kind::Statements, segment, generation), false)? else { return Ok(None) };
+        let header = Header::read(&f)?.is_some();
+        Ok((header || f.size()? > HEADER.into()).then_some(header))
+    }
+
+    /// Where the log says that this tidying was finished, and whether that is all it can say: a word may be
+    /// damaged. If the note does not name this tidying as the last one, the word may also have been left out when
+    /// its own segment was tidied. This reads the log from the segment on, so
+    /// it is asked only if there are two whole files.
+    fn word_of(&self, segment: u32, generation: u32, named: bool) -> Result<(Option<Position>, bool)> {
+        let word = What::TidyDone { segment, generation };
+        let mut sure = true;
+        for n in segment.saturating_add(1)..=self.statements.last {
+            let s = match self.statements.segment(n) {
+                Err(Error::Damaged { .. }) => {
+                    sure = false;
+                    continue;
+                }
+                s => s?,
+            };
+            sure &= named || s.header.is_some_and(|h| h.generation == 0);
+            let mut scan = self.statements.scan(&s, HEADER)?;
+            while let Some(item) = scan.next()? {
+                match item {
+                    Item::Record(h, _) if h.what == word => {
+                        return Ok((Some(Position { segment: n, offset: h.at.offset }), true));
+                    }
+                    Item::Record(..) => {}
+                    Item::Garbage { .. } => sure = false,
+                }
+            }
+        }
+        Ok((None, sure))
+    }
+
+    /// Carry out in the new file the erasures of the last commit, whose places are in the old one.
+    fn erase_in_the_new(&self, segment: u32, generation: u32, last_commit: &[(Head, Body)]) -> Result<()> {
+        let mut kept = BTreeMap::new();
+        for (h, body) in last_commit {
+            let (What::Erase { row }, Body::Whole(b)) = (&h.what, body) else { continue };
+            for t in record::decode_targets(b).unwrap_or_default().into_iter().filter(|t| t.at.segment == segment) {
+                let is = |w: &What| matches!(w, What::Statement { row: r, .. } if r == row);
+                if let Found::It(Head { what: What::Statement { number, .. }, .. }) = self.statements.look(t.at, &is)? {
+                    kept.insert(number, t.kept);
+                }
+            }
+        }
+        let name = name(Kind::Statements, segment, generation);
+        let (false, Some(file)) = (kept.is_empty(), self.files.open(&name, false)?) else { return Ok(()) };
+        let (seal, size) = (self.statements.seal(segment), u32::try_from(file.size()?).unwrap_or(u32::MAX));
+        let mut scan = Scanner::new(&file, seal, HEADER, size);
+        while let Some(item) = scan.next()? {
+            let Item::Record(Head { what: What::Statement { number, .. }, at, head_len, .. }, _) = item else {
+                continue;
+            };
+            if let Some(kept) = kept.get(&number) {
+                overwrite::<F>(&file, seal, at, head_len, kept)?;
+            }
+        }
+        file.sync()
+    }
+
+    /// A segment has a file from before `from` again: overwrite in it what was erased since.
+    fn erase_again(&self, segment: u32, from: Position) -> Result<()> {
+        let mut rows = BTreeSet::new();
+        for n in from.segment..=self.statements.last {
+            let s = match self.statements.segment(n) {
+                Err(Error::Damaged { .. }) => continue,
+                s => s?,
+            };
+            let mut scan = self.statements.scan(&s, if n == from.segment { from.offset } else { HEADER })?;
+            while let Some(item) = scan.next()? {
+                if let Item::Record(Head { what: What::Erase { row }, .. }, _) = item {
+                    rows.insert(row);
+                }
+            }
+        }
+        let s = self.statements.segment(segment)?;
+        let mut scan = self.statements.scan(&s, HEADER)?;
+        while let Some(item) = scan.next()? {
+            let Item::Record(h, body) = item else { continue };
+            if let (What::Statement { row, .. }, false) = (&h.what, matches!(body, Body::Erased(_))) {
+                if rows.contains(row) {
+                    // what the rule read from it is not known here
+                    self.wipe_statements(row, &[Target { at: h.at, kept: vec![] }])?;
+                }
             }
         }
         Ok(())
@@ -516,7 +663,7 @@ impl<F: Files> Log<F> {
         let header = Header { generation, ..header };
         // so that a segment takes some steps also if it is small
         let chunk = (self.statements.size as usize / 4).clamp(512, CHUNK);
-        let copy = Arc::new(Copy { segment, header, chunk, state: Mutex::new(state) });
+        let copy = Arc::new(Copy { segment, header, chunk, syncing: Mutex::default(), state: Mutex::new(state) });
         self.tidying = Some(copy.clone());
         Ok(Tidying { chain: self.statements.shared.clone(), copy })
     }
@@ -582,23 +729,16 @@ impl<F: Files> Log<F> {
     /// Of the two files of a segment only one may stay. `generation` is the new one; `done`: the log says that
     /// it is the segment now. If the old one is gone, it is too: that is deleted only after the log said so.
     pub(super) fn settle_copy(&self, segment: u32, generation: u32, done: bool) -> Result<()> {
-        let there = |generation: u32| {
-            let Some(f) = self.files.open(&name(Kind::Statements, segment, generation), false)? else {
-                return Ok(None);
-            };
-            Ok::<_, Error>(Some((f.size()? > HEADER.into(), Header::read(&f)?.is_some())))
-        };
         let old = generation.wrapping_sub(1);
-        let (is_old, is_new) = (there(old)?, there(generation)?);
-        let is_there = |f: Option<(bool, bool)>| f.is_some_and(|(long, header)| long || header);
-        if is_there(is_old) && is_there(is_new) {
+        let (is_old, is_new) = (self.there(segment, old)?.is_some(), self.there(segment, generation)?.is_some());
+        if is_old && is_new {
             let gone = if done { old } else { generation };
             // no reader opens the one that goes any more
             self.statements.set_copy(segment, Some(gone));
             chain::remove(&*self.files, &name(Kind::Statements, segment, gone))?;
         } else {
             // one of them was cut to nothing already
-            let gone = if is_there(is_old) { generation } else { old };
+            let gone = if is_old { generation } else { old };
             chain::remove(&*self.files, &name(Kind::Statements, segment, gone))?;
         }
         self.statements.set_copy(segment, None);
@@ -728,8 +868,16 @@ impl<F: Files> Log<F> {
 /// Whoever still has a step to do finds that there is no log any more.
 impl<F: Files> Drop for Log<F> {
     fn drop(&mut self) {
+        // Another log may be opened on these files at once and delete some of them. So nobody who still has a
+        // reader, a writer or a tidying of this one keeps a file open.
         if let Some(copy) = &self.tidying {
-            copy.hold().state.stage = Stage::Gone;
+            let mut held = copy.hold();
+            (held.state.stage, held.state.file) = (Stage::Gone, None);
+            drop(held);
+            drop(copy.syncing.lock());
         }
+        self.close_writers(None);
+        self.statements.shut();
+        self.own.shut();
     }
 }

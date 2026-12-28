@@ -306,15 +306,21 @@ sessions' Linux machines), and syncs were 91 to 98 % of the real-file tests' tim
 there was the disk, which differs much from runner to runner. The Windows job took 19 of its 30 minutes, so
 the limit is 45 now. On Windows the many-threads test on real files tidied only 6 segments (53 on macOS).
 
-**Three things part D found in the log, for part B (B4), not repaired yet:**
-1. A rare race: a segment of own facts is open while it is deleted (`own-… is open 1 times`), in about 1 of
-   25 runs of `a_segment_removed_while_it_is_read`. **So that test of step 1 can fail now and then.**
-2. The slowness the fork saw is on Linux too, under load: that test takes 0.44 s alone and 19 to 24 s when
-   four copies run at once on 4 cores. The cause is not known.
-3. Only where syncs are not kept: after a tidying and a close, a power cut brings the old file back with the
-   note intact. The log keeps the old file, deletes the new one and tells of no damage; the index has the new
-   places, so statements read as damaged though their text is there. The ignored test
-   `an_old_file_that_comes_back` in `tests/store_trouble.rs` is the smallest case.
+**Three things part D found in the log, repaired by part B** (B4, merged 2026-12-28, 168 tests together):
+1. The race (a segment of own facts open while it is deleted): `Shared::damaged` opened a segment that was
+   given up. Repaired, with a test inside the log that failed surely. The lead ran the test that failed in 1
+   run of 25 for 80 runs: none failed. Of the same kind, repaired too: whatever outlives its log (a `Reader`,
+   a `Tidying`, a `PieceWriter`) kept files open that the next open deletes. The log closes them when it is
+   dropped; after that a reader finds nothing, a `Tidying` says `Stopped`, a writer says `Invalid`. So an
+   open works with an old writer still there (the store's test and docs say so now).
+2. The slowness under load was the test: its threads gave way to threads that spin. Four copies at once take
+   0.2 s now, and 21.5 s before. A reader checks a record's checksum after it lets the lock go.
+3. An old file that comes back where syncs are not kept: with two whole files the log reads behind that
+   segment for the word "tidied". Found: the new file counts. Not found and all could be read: the old one
+   counts. Not found and something could not be read: the new one counts and the word is written again. If
+   the old file is back and the new one lost, the open tells of damage and the index is made again. Not
+   measured: what that reading costs on a large store. Only read: that a closing log waits for a `Tidying`
+   in the middle of its sync.
 
 **After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
 every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,
