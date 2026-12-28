@@ -7,7 +7,13 @@ use ceg_store::{
     store::{Settings, Store},
     types::Put,
 };
-use std::time::Instant;
+use std::{
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant},
+};
 use store_common::*;
 
 #[test]
@@ -52,6 +58,112 @@ fn how_long_it_takes() {
     let (s, opening) = open();
     println!("opened with the index made again: {:?}", t.elapsed());
     assert!(opening.index_made_again);
+    drop(s);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// What the readers do now; each has its own waits.
+const WHAT: [&str; 5] =
+    ["puts, a sync each", "erasures", "tidying: its rows", "flushes of the index", "tidying: other rows"];
+const NOTHING: usize = 9;
+
+/// Four threads read rows by id, with their text, while one changes the store in four ways. How many they read
+/// and how long the longest wait was. `ROWS` is how many there are to read: 20,000 fill a segment.
+#[test]
+#[ignore = "a measurement"]
+fn how_long_a_read_waits() {
+    let rows = env("ROWS", 20_000);
+    let folder = std::env::temp_dir().join(format!("ceg-store-waits-{}", std::process::id()));
+    // flushed only when this says so
+    let settings = Settings { flush_every: u32::MAX, ..Settings::default() };
+    let (s, _) = Store::open_folder(&folder, ByBytes(1), settings).unwrap();
+    let mut rng = Rng(1);
+    let bytes: Vec<Vec<u8>> = (0..64).map(|_| statement(&[1], &[2], 1, 1, &text(&mut rng, 4400))).collect();
+    let put = |n: u64| Put { statement: id(1 << 40 | n), row: id(n), first_held: 1, bytes: &bytes[n as usize % 64] };
+    (0..rows).step_by(64).for_each(|n| _ = s.put(&(n..n + 64).map(put).collect::<Vec<_>>()).unwrap());
+    s.flush().unwrap();
+    assert!(s.segments() > 1, "nothing to tidy");
+
+    // what is done now, and what was begun last
+    let (now, last) = (AtomicUsize::new(NOTHING), AtomicUsize::new(NOTHING));
+    // for each kind: what one thread waited, in nanoseconds
+    let all: Mutex<[Vec<u32>; 5]> = Mutex::default();
+    let mut took = [Duration::ZERO; 5];
+    let mut times = [0; 5];
+    std::thread::scope(|scope| {
+        for t in 0..env("THREADS", 4) {
+            let (s, now, last, all) = (&s, &now, &last, &all);
+            scope.spawn(move || {
+                let (mut rng, mut mine) = (Rng(100 + t), <[Vec<u32>; 5]>::default());
+                loop {
+                    let what = now.load(Ordering::Acquire);
+                    if what > NOTHING {
+                        break;
+                    }
+                    let before = last.load(Ordering::Acquire);
+                    let begun = Instant::now();
+                    let row = rng.below(rows);
+                    let voices = s.row(&id(row)).unwrap();
+                    let waited = begun.elapsed().as_nanos() as u32;
+                    assert_eq!(voices.len(), 1);
+                    // one that began before the change and was caught by it is the change's too
+                    let after = last.load(Ordering::Acquire);
+                    let what = if what == NOTHING && after != before { after } else { what };
+                    if let Some(waits) =
+                        mine.get_mut(if what % 100 == 2 && voices[0].held.at.segment > 1 { 4 } else { what % 100 })
+                    {
+                        waits.push(waited);
+                    }
+                }
+                all.lock().unwrap().iter_mut().zip(mine).for_each(|(a, m)| a.extend(m));
+            });
+        }
+        let mut during = |what: usize, f: &mut dyn FnMut()| {
+            // whoever waits for what was done before is through by now
+            std::thread::sleep(Duration::from_millis(10));
+            last.store(100 * (1 + times.iter().sum::<usize>()) + what, Ordering::Release);
+            now.store(what, Ordering::Release);
+            let begun = Instant::now();
+            f();
+            took[what] += begun.elapsed();
+            times[what] += 1;
+            now.store(NOTHING, Ordering::Release);
+        };
+        let mut next = rows + 64;
+        let begun = Instant::now();
+        let first = next;
+        during(0, &mut || {
+            while begun.elapsed() < Duration::from_secs(3) {
+                s.put(&[put(next)]).unwrap();
+                next += 1;
+            }
+        });
+        println!("{:.0} puts/s", (next - first) as f64 / 3.0);
+        during(1, &mut || (0..500).for_each(|n| assert_eq!(s.erase(&id(n * 7)).unwrap(), 1)));
+        s.flush().unwrap();
+        during(2, &mut || assert!(s.tidy(1).unwrap()));
+        for _ in 0..20 {
+            s.put(&(next..next + 256).map(put).collect::<Vec<_>>()).unwrap();
+            next += 256;
+            during(3, &mut || s.flush().unwrap());
+        }
+        now.store(NOTHING + 1, Ordering::Release);
+    });
+    (took[4], times[4]) = (took[2], times[2]);
+    for (what, mut waits) in all.into_inner().unwrap().into_iter().enumerate() {
+        waits.sort_unstable();
+        let at = |part: f64| waits.get((waits.len() as f64 * part) as usize).map_or(0, |n| n / 1000);
+        println!(
+            "{:22} {:5} in {:7.1?} | {:8.0} reads/s | half within {:4} us, 99.9% within {:6} us, the longest {:7} us",
+            WHAT[what],
+            times[what],
+            took[what],
+            waits.len() as f64 / took[what].as_secs_f64(),
+            at(0.5),
+            at(0.999),
+            waits.last().map_or(0, |n| n / 1000)
+        );
+    }
     drop(s);
     std::fs::remove_dir_all(&folder).unwrap();
 }

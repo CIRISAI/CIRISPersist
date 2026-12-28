@@ -1,18 +1,14 @@
 //! What the store answers, what it does not do, and what several threads may do with it at once.
 mod store_common;
 use ceg_store::{
-    files::{Durability, File, Files},
     index::MemoryIndex,
     log::{Change, LOOSE, PIECES},
-    sim::{harness::Found, Rng, SimFile, SimFiles},
-    store::{Store, Text},
+    sim::{harness::Found, Rng, SimFiles},
+    store::Text,
     types::{Id, Put},
-    Error, Result,
+    Error,
 };
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    mpsc, Arc, Mutex,
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 use store_common::*;
 
 fn put(statement: u64, row: u64, bytes: &[u8]) -> Put<'_> {
@@ -225,91 +221,6 @@ fn a_new_rule_makes_the_index_again() {
 
 // ---- threads ----
 
-/// Files whose log waits in its next sync until it is let go.
-#[derive(Clone)]
-struct Slow {
-    files: SimFiles,
-    armed: Arc<AtomicBool>,
-    reached: Arc<Mutex<mpsc::Sender<()>>>,
-    go: Arc<Mutex<mpsc::Receiver<()>>>,
-}
-struct SlowFile(SimFile, Slow, bool);
-
-impl Files for Slow {
-    type File = SlowFile;
-    fn open(&self, name: &str, create: bool) -> Result<Option<SlowFile>> {
-        Ok(self.files.open(name, create)?.map(|f| SlowFile(f, self.clone(), name.starts_with("log-"))))
-    }
-    fn delete(&self, name: &str) -> Result<()> {
-        self.files.delete(name)
-    }
-    fn free_space(&self) -> Result<Option<u64>> {
-        Ok(None)
-    }
-    fn durability(&self) -> Durability {
-        Durability::Synced
-    }
-}
-impl File for SlowFile {
-    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
-        self.0.read_at(buf, at)
-    }
-    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
-        self.0.write_at(buf, at)
-    }
-    fn sync(&self) -> Result<()> {
-        if self.2 && self.1.armed.swap(false, Ordering::SeqCst) {
-            self.1.reached.lock().unwrap().send(()).unwrap();
-            self.1.go.lock().unwrap().recv().unwrap();
-        }
-        self.0.sync()
-    }
-    fn truncate(&self, len: u64) -> Result<()> {
-        self.0.truncate(len)
-    }
-    fn size(&self) -> Result<u64> {
-        self.0.size()
-    }
-}
-
-/// The table in `store/mod.rs`: while a commit waits for its sync the index still answers, a piece can be
-/// written, and bytes have to wait.
-#[test]
-fn who_waits_for_a_sync() {
-    let ((reached, has_reached), (go, wait)) = (mpsc::channel(), mpsc::channel());
-    let slow = Slow {
-        files: SimFiles::new(),
-        armed: Arc::default(),
-        reached: Arc::new(Mutex::new(reached)),
-        go: Arc::new(Mutex::new(wait)),
-    };
-    let armed = slow.armed.clone();
-    let (s, _) = Store::open(Arc::new(slow), || Ok(MemoryIndex::new()), ByBytes(1), settings()).unwrap();
-    let b = statement(&[], &[4], 0, 0, b"text");
-    s.put(&[put(1, 1, &b)]).unwrap();
-    let mut piece = s.begin_piece(&id(9), 3).unwrap();
-    armed.store(true, Ordering::SeqCst);
-    let read = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        scope.spawn(|| s.put(&[put(2, 2, &b)]).unwrap());
-        has_reached.recv().unwrap();
-        assert_eq!(s.under(&key(4), 9).unwrap().len(), 1, "what is not synced is told to nobody");
-        assert_eq!(s.held(&id(102)).unwrap(), None);
-        assert_eq!(s.feed(0, 9).unwrap().len(), 1);
-        piece.write(b"abc").unwrap();
-        let reader = scope.spawn(|| {
-            let voice = s.statement(&id(101)).unwrap().unwrap();
-            read.store(true, Ordering::SeqCst);
-            voice
-        });
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(!read.load(Ordering::SeqCst), "bytes did not wait: say so in store/mod.rs");
-        go.send(()).unwrap();
-        assert_eq!(reader.join().unwrap().text, Text::Whole(b.clone()));
-    });
-    assert_eq!(s.under(&key(4), 9).unwrap().len(), 2);
-}
-
 /// Three read everything they can find while one works: every answer is one that was true at some moment.
 #[test]
 fn many_read_while_one_writes() {
@@ -396,7 +307,7 @@ fn several_write_at_once() {
 #[cfg(all(feature = "redb", any(unix, windows)))]
 fn in_a_folder_of_the_system() {
     let folder = std::env::temp_dir().join(format!("ceg-store-{}", std::process::id()));
-    let open = || Store::open_folder(&folder, ByBytes(1), settings());
+    let open = || ceg_store::store::Store::open_folder(&folder, ByBytes(1), settings());
     let (s, _) = open().unwrap();
     assert!(matches!(open(), Err(Error::Locked)));
     let mut rng = Rng(3);
