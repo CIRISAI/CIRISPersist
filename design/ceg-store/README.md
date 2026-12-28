@@ -95,8 +95,8 @@ names SQLite or Postgres about 16%. So the package gets smaller by the code that
 
 **Code.** `src/` has about 335,000 lines that are not tests: 35,000 for Postgres, 37,000 for SQLite. 152 tables,
 311 indexes. The directory and blob traits have 348 functions. The statement layer (`ask`, `present`,
-`edition2`) uses 99 of them, the engine and the rest of `federation` 66 more, and **183 have no caller outside
-the store and the tests**.
+`edition2`) uses 99 of them, the rest of `src/` 65 more. **177 have no caller** outside the store and its tests,
+neither here nor in Edge 47.10.1 nor in the Server's 0.7.10 branch (counted by name).
 
 ## 3. The design
 
