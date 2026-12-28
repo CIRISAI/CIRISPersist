@@ -146,8 +146,17 @@ Parts A and C are merged (2026-12-28). Their reports say, and parts D and E must
   may name a number the index already has there, or does not have: both are harmless.
 - **A commit is to one log:** a statement and an own fact cannot be put in one atomic step. Erasing needs
   room for its record, so it fails on a completely full disk. `erase` needs the places of all voices of a row.
-- Part C's power cuts ran on a small simulated disk of its own. E runs the index on part A's `SimFiles` and
-  harness, with the log.
+- **Compare the index's `covers` with the log after every open**, also after a close in the same process:
+  closing gives no error, and if its sync failed the next open is an empty index.
+- **An old index can come back** after a power cut, whole. It must not look current: D checks that every
+  tidying moves a log position the index covers, so that an index from before it is told what moved.
+- **Where syncs are not kept** (`Durability::BestEffort`) redb can panic after a cut, since old blocks with
+  their old checksums look sound. D's rule there: the index is made again at open unless the store was
+  closed cleanly. A drive that lies about syncs stays outside what is modelled.
+- The harness does not tear a write inside one 512-byte sector. Part C's own disk (`tests/index_cuts.rs`)
+  does, and stays for that.
+- Parts B and C each ran on part A's `SimFiles` and harness by themselves (121,665 and 124,536 disks, every
+  count 0). E runs them together, as the store.
 
 ## Steps 2 to 5
 
