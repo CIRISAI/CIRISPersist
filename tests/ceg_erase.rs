@@ -755,6 +755,120 @@ mod ceg {
         assert_eq!(left, [(0, true), (0, true), (2, false)]);
     }
 
+    #[cfg(feature = "ceg-under-test")]
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).expect("folder");
+        for entry in std::fs::read_dir(from).expect("folder") {
+            let path = entry.expect("entry").path();
+            let to = to.join(path.file_name().expect("name"));
+            if path.is_dir() {
+                copy(&path, &to);
+            } else {
+                std::fs::copy(&path, &to).expect("copy");
+            }
+        }
+    }
+
+    /// The machine dies between the two calls of a drop, or after them and before the caller hears of it. What its
+    /// disk has then is the folder as it is at that moment. The next open and the same call again do the rest.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_drop_that_was_cut_is_finished_by_the_same_call() {
+        use super::on_disk::found_on_disk;
+        use super::*;
+        let words = "words that must go";
+        for purge in [false, true] {
+            let home = tempfile::tempdir().expect("tempdir");
+            let path = |name: &str| home.path().join(name);
+            let hits = |name| found_on_disk(&path(name), &[words.as_bytes().to_vec()]).len();
+            let d = CegBackend::open(path("store")).await.expect("open");
+            let row = put(&d, &saying(1, 1, &[], words)).await;
+            put(&d, &saying(2, 1, &[], words)).await;
+            put(&d, &statement(1, 2, &[("target", row)])).await;
+            let t = [tomb(1, 0, PurgePlane::Blob, "b")];
+            d.put_erasure_execution(&header(1, 1), &t)
+                .await
+                .expect("put");
+            d.for_tests()
+                .put_fact("FOLD", &row.0, b"why")
+                .await
+                .expect("fact");
+            let (by, notice) = (RowId([1; 32]), hx(1));
+            let (by, notice) = (&by, &notice);
+            let drop = |d: CegBackend, stub: &'static str| async move {
+                let n = match purge {
+                    false => d.drop_erased_row(&row, by, stub).await,
+                    true => {
+                        d.purge_drop_tombstoned_row(&row.0, "blob", "b", notice, Some(stub))
+                            .await
+                    }
+                };
+                (d, n.expect("drop"))
+            };
+            let (from, to) = (path("store"), path("between"));
+            d.between_the_calls_of_a_drop(&row, move || copy(&from, &to));
+            let (d, n) = drop(d, "first").await;
+            assert_eq!(n, 2);
+            copy(&path("store"), &path("after"));
+            assert_eq!(
+                (hits("store"), hits("after"), hits("between") > 0),
+                (0, 0, true)
+            );
+            std::mem::drop(d);
+
+            // a purge leaves the fold record, an erasure takes it
+            let record = purge.then(|| b"why".to_vec());
+            // between: the row is still held, whole, and its stub is there. After: the row has gone, and the stub is there
+            for (name, voices_left) in [("between", 2), ("after", 0)] {
+                let d = CegBackend::open(path(name)).await.expect("open the copy");
+                assert_eq!(voices(&d, &row).await, voices_left, "{name}");
+                assert_eq!(stub(&d, &row).await, Some("first".into()), "{name}");
+                let fold = d.for_tests().fact("FOLD", &row.0).await.expect("fact");
+                assert_eq!(fold, record, "{name}");
+                let (d, n) = drop(d, "second").await;
+                assert_eq!(n, voices_left as u64, "{name}");
+                assert_eq!((voices(&d, &row).await, hits(name)), (0, 0), "{name}");
+                assert_eq!(stub(&d, &row).await, Some("first".into()), "{name}");
+                let fold = d.for_tests().fact("FOLD", &row.0).await.expect("fact");
+                assert_eq!(fold, record, "{name}");
+            }
+        }
+    }
+
+    /// What `drop_erased_row` does with facts that no door of this backend writes yet.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_fold_record_goes_and_an_attestation_stops_the_drop() {
+        use super::*;
+        let d = &CegBackend::open_in_memory().await.expect("open");
+        let facts = d.for_tests();
+        let row = put(d, &statement(1, 1, &[])).await;
+        let never = RowId([0x78; 32]);
+        put(d, &statement(1, 2, &[("target", row)])).await;
+        put(d, &statement(1, 3, &[("target", never)])).await;
+        let by = RowId([1; 32]);
+        for r in [row, never] {
+            facts.put_fact("FOLD", &r.0, b"why").await.expect("fact");
+        }
+        let id = row.hex();
+        facts
+            .put_fact("ATTESTATIONS", id.as_bytes(), b"a")
+            .await
+            .expect("fact");
+        assert_eq!(d.drop_erased_row(&row, &by, "s").await.expect("drop"), 0);
+        assert_eq!((voices(d, &row).await, stub(d, &row).await), (1, None));
+        assert!(facts.fact("FOLD", &row.0).await.expect("fact").is_some());
+        facts
+            .delete_fact("ATTESTATIONS", id.as_bytes())
+            .await
+            .expect("fact");
+        assert_eq!(d.drop_erased_row(&row, &by, "s").await.expect("drop"), 1);
+        assert_eq!(facts.fact("FOLD", &row.0).await.expect("fact"), None);
+        // the record of a row that is not held goes too
+        assert_eq!(d.drop_erased_row(&never, &by, "s").await.expect("drop"), 0);
+        assert_eq!(facts.fact("FOLD", &never.0).await.expect("fact"), None);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn they_are_there_after_a_close_and_an_open() {
         use super::*;
