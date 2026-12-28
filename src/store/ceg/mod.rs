@@ -1,0 +1,258 @@
+//! The third backend: Persist's store traits on the CEG store (`ceg-store/`, CIRISPersist#1389, step 2).
+//!
+//! The store holds three things: signed statements, this device's own facts, and pieces of bytes. This module
+//! translates between them and what the traits ask. **It decides nothing**: who may do what is the Kernel's and
+//! `src/ask`'s, and no such rule goes in here.
+//!
+//! # Who writes what
+//!
+//! | file | what is in it |
+//! |---|---|
+//! | `traits.rs` | every trait's block, once, each function handing over. Made by a script; nobody changes it by hand |
+//! | `settings.rs` | what a host tells a backend and it keeps in memory: its own key, its gate, its caps |
+//! | `spaces.rs` | the spaces of this device's facts, one line for each |
+//! | `rule.rs` | what a statement is found by, read from its bytes |
+//! | `rows.rs` | statements in and out, the `edition2_*` reads, heads, the generation |
+//! | `fold.rs` | fold records and their reads, the key projection, roster proposals |
+//! | `erase.rs` | dropping, tombstones, purge |
+//! | `keys.rs` | keys, people, attestations, grants, the content keys |
+//! | `blobs.rs` | bytes, streams and chunks |
+//! | `rest.rs` | everything else |
+//! | `audit.rs` | the audit service (feature `cirisaudit`) |
+//!
+//! A function that is not written yet answers the error `ceg: not yet: <its name>`. If the environment variable
+//! `CIRIS_CEG_NOT_YET` names a file, one line is added to it for each such call ([`not_yet`]).
+//!
+//! The script and the count are in `design/ceg-store/step2/` and `design/ceg-store/STEP2.md`.
+
+mod files;
+mod rule;
+mod settings;
+mod spaces;
+mod traits;
+#[cfg(feature = "ceg-under-test")]
+pub(crate) mod under_test;
+
+#[cfg(feature = "cirisaudit")]
+mod audit;
+mod blobs;
+mod erase;
+mod fold;
+mod keys;
+mod rest;
+mod rows;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use ceg_store::files::Durability;
+use ceg_store::index::RedbIndex;
+
+use files::{HostFiles, TemporaryFolder};
+use rule::CegRule;
+
+/// The store as this crate uses it.
+pub(crate) type CegStore = ceg_store::store::Store<HostFiles, RedbIndex<HostFiles>, CegRule>;
+
+/// Persist's backend on the CEG store. Open it with an address of [`crate::Engine`]: `ceg://<folder>` or
+/// `ceg::memory:`.
+pub struct CegBackend {
+    /// Shared, so that a blocking piece of work can take it along ([`CegBackend::store`]). It outlives this
+    /// backend where such a piece of work is still under way.
+    open: Arc<OpenStore>,
+    settings: settings::Settings,
+}
+
+/// An open store and what has to be let go after it, in this order.
+struct OpenStore {
+    store: CegStore,
+    /// The folder's lock.
+    _lock: ceg_store::lock::Lock,
+    /// The folder of a store that is to leave nothing behind.
+    folder: Option<TemporaryFolder>,
+}
+
+impl CegBackend {
+    /// Open the store in `folder`, which is made if it is not there. What a call has confirmed is safe against a
+    /// power cut, where the system keeps its word about a sync.
+    ///
+    /// # Errors
+    /// The folder cannot be used, another process has it open, or its log is damaged beyond reading.
+    pub async fn open(folder: impl Into<PathBuf>) -> Result<Self, crate::store::Error> {
+        let folder = folder.into();
+        crate::host::rt::dispatch_blocking(move || {
+            Self::open_now(&folder, Durability::Synced, None)
+        })
+        .await
+    }
+
+    /// Open a store that leaves nothing behind: it is in a folder of its own among the system's temporary files,
+    /// nothing in it is synced, and the folder is removed when the backend goes.
+    ///
+    /// Not the crate's files in memory (`ceg_store::sim`): those are a disk for the power-cut tests that records
+    /// what is done to it, and they would make a second type of the store, and with it of everything here.
+    ///
+    /// # Errors
+    /// No folder can be made there.
+    pub async fn open_in_memory() -> Result<Self, crate::store::Error> {
+        crate::host::rt::dispatch_blocking(|| {
+            let folder = TemporaryFolder::new();
+            let path = folder.path().to_owned();
+            Self::open_now(&path, Durability::BestEffort, Some(folder))
+        })
+        .await
+    }
+
+    fn open_now(
+        path: &Path,
+        durability: Durability,
+        folder: Option<TemporaryFolder>,
+    ) -> Result<Self, crate::store::Error> {
+        let open = || {
+            let files = HostFiles::new(path, durability)?;
+            let lock = files.lock()?;
+            let index = || RedbIndex::open(HostFiles::new(path, durability)?);
+            let settings = ceg_store::store::Settings::default();
+            let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings)?;
+            Ok::<_, ceg_store::Error>((lock, store, found))
+        };
+        let (lock, store, found) = open().map_err(|e| said::<crate::store::Error>("open", &e))?;
+        for d in &found.damage {
+            tracing::warn!(damage = ?d, "ceg: a part of the log cannot be read");
+        }
+        Ok(Self {
+            open: Arc::new(OpenStore {
+                store,
+                _lock: lock,
+                folder,
+            }),
+            settings: settings::Settings::default(),
+        })
+    }
+
+    /// **The one way to the store.** Its calls block (a write waits for a sync), so `work` runs where the SQLite
+    /// backend runs its own: on the runtime's threads for blocking work where there is a runtime, else here
+    /// ([`crate::host::rt::dispatch_blocking`]).
+    ///
+    /// What `work` needs it takes along, as with SQLite: nothing borrowed goes to another thread. In it `?` takes
+    /// an error of the store and an error of the function's own type ([`Failed`]); what the store said is given
+    /// back with the name of the `function`.
+    pub(crate) async fn store<T, E, W>(&self, function: &'static str, work: W) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: BackendError + Send + 'static,
+        W: FnOnce(&CegStore) -> Result<T, Failed<E>> + Send + 'static,
+    {
+        let open = Arc::clone(&self.open);
+        crate::host::rt::dispatch_blocking(move || {
+            work(&open.store).map_err(|failed| match failed {
+                Failed::Store(e) => said(function, &e),
+                Failed::Own(e) => e,
+            })
+        })
+        .await
+    }
+}
+
+impl Drop for OpenStore {
+    /// Flush the index, so that the next open has nothing to read again. Nothing is lost if this fails.
+    fn drop(&mut self) {
+        // a store that is to leave nothing behind has no next open
+        if self.folder.is_none() {
+            if let Err(e) = self.store.flush() {
+                tracing::debug!(error = %e, "ceg: the index was not flushed at the end");
+            }
+        }
+    }
+}
+
+/// The error types of the store traits, which each have a place for what a backend says.
+pub(crate) trait BackendError {
+    fn backend(said: String) -> Self;
+}
+
+macro_rules! backend_errors {
+    ($($error:ty),* $(,)?) => {$(
+        impl BackendError for $error {
+            fn backend(said: String) -> Self {
+                <$error>::Backend(said)
+            }
+        }
+    )*};
+}
+backend_errors!(
+    crate::store::Error,
+    crate::federation::Error,
+    crate::federation::BlobError,
+    crate::outbound::Error,
+    crate::ceg::Error,
+    crate::derived::Error,
+    crate::retention::RetentionError,
+    crate::maintenance::Error,
+);
+#[cfg(feature = "cirisaudit")]
+backend_errors!(crate::audit::Error);
+
+/// How a piece of work on the store failed: the store did, or the function has something of its own to say.
+pub(crate) enum Failed<E> {
+    Store(ceg_store::Error),
+    Own(E),
+}
+
+impl<E> From<ceg_store::Error> for Failed<E> {
+    fn from(e: ceg_store::Error) -> Self {
+        Self::Store(e)
+    }
+}
+
+impl<E: BackendError> From<E> for Failed<E> {
+    fn from(e: E) -> Self {
+        Self::Own(e)
+    }
+}
+
+/// What the store said, in the error type of the function that asked it.
+fn said<E: BackendError>(function: &str, e: &ceg_store::Error) -> E {
+    E::backend(format!("ceg: {function}: {e}"))
+}
+
+/// The answer of a function that is not written yet. The call is noted ([`note`]).
+pub(crate) fn not_yet<T, E: BackendError>(function: &'static str) -> Result<T, E> {
+    note(function);
+    Err(E::backend(format!("ceg: not yet: {function}")))
+}
+
+/// Add a line to the file that `CIRIS_CEG_NOT_YET` names, if it names one: the function, the process, the test it
+/// was started for (`--exact <name>`, as nextest starts each), the thread, the program. Tests run in many
+/// processes, so each line is one append, and nothing is kept here.
+fn note(function: &str) {
+    let Some(file) = std::env::var_os("CIRIS_CEG_NOT_YET").filter(|f| !f.is_empty()) else {
+        return;
+    };
+    let args: Vec<String> = std::env::args_os()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let test = args
+        .iter()
+        .skip(1)
+        .find(|a| !a.starts_with('-'))
+        .filter(|_| args.iter().any(|a| a == "--exact"))
+        .map_or("?", String::as_str);
+    let program = args
+        .first()
+        .map_or("?", |p| p.rsplit(['/', '\\']).next().unwrap_or(p));
+    let thread = std::thread::current();
+    let line = format!(
+        "{function}\t{}\t{test}\t{}\t{program}\n",
+        std::process::id(),
+        thread.name().unwrap_or("?"),
+    );
+    let added = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+    if let Err(e) = added {
+        tracing::warn!(error = %e, "ceg: a call was not noted");
+    }
+}

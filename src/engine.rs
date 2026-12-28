@@ -141,6 +141,10 @@ pub enum BackendDispatch {
     /// feature is enabled.
     #[cfg(feature = "sqlite")]
     Sqlite(Arc<SqliteBackend>),
+    /// CIRISPersist#1389 — the CEG store (`ceg://<folder>`, `ceg::memory:`),
+    /// when the `ceg` feature is enabled.
+    #[cfg(feature = "ceg")]
+    Ceg(Arc<crate::store::ceg::CegBackend>),
 }
 
 impl BackendDispatch {
@@ -157,6 +161,11 @@ impl BackendDispatch {
             },
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => EngineCacheStats {
+                repository_statistics: b.repo_stats_cache().stats(),
+                scoring_factors: b.scoring_factors_cache().stats(),
+            },
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => EngineCacheStats {
                 repository_statistics: b.repo_stats_cache().stats(),
                 scoring_factors: b.scoring_factors_cache().stats(),
             },
@@ -1642,6 +1651,10 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::federation::FederationDirectory::node_key_id(b.as_ref())
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::federation::FederationDirectory::node_key_id(b.as_ref())
+            }
         }
     }
 
@@ -1728,6 +1741,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.set_self_key_id(key_id),
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.set_self_key_id(key_id),
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.set_self_key_id(key_id),
         }
     }
 
@@ -1741,6 +1756,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.self_key_id(),
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.self_key_id(),
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.self_key_id(),
         }
     }
 
@@ -1754,6 +1771,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.set_admission_gate(gate),
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.set_admission_gate(gate),
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.set_admission_gate(gate),
         }
     }
 
@@ -1774,6 +1793,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.admission_gate(),
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.admission_gate(),
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.admission_gate(),
         };
         gate.map(|g| g.scoring_arc())
     }
@@ -1837,6 +1858,8 @@ impl Engine {
                 .await
                 .filter(|f| !f.is_empty())
                 .map(std::path::PathBuf::from),
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(_) => None,
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(_) => None,
         }
@@ -1907,6 +1930,8 @@ impl Engine {
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => b.load_or_init_content_master_row().await,
             BackendDispatch::Sqlite(b) => b.load_or_init_content_master_row().await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.load_or_init_content_master_row().await,
         }
         .map_err(|e| KVError::Backend(format!("content master row: {e}")))?;
         let path = path.as_ref().to_path_buf();
@@ -1934,6 +1959,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.delete_blob(sha256).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.delete_blob(sha256).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.delete_blob(sha256).await,
         }
     }
 
@@ -1983,6 +2010,10 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::blobs::drop_trace_bodies_of(b.as_ref(), agent_id_hash).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::blobs::drop_trace_bodies_of(b.as_ref(), agent_id_hash).await
+            }
         }
         .map_err(|e| crate::store::Error::Backend(format!("erasing trace bodies: {e}")))?;
         tracing::info!(bodies, "an agent's trace bodies erased");
@@ -1991,6 +2022,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.delete_traces_for_agent_id_hash(agent_id_hash).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.delete_traces_for_agent_id_hash(agent_id_hash).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.delete_traces_for_agent_id_hash(agent_id_hash).await,
         }
     }
 
@@ -2015,6 +2048,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.put_fountain_content(manifest, symbols).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.put_fountain_content(manifest, symbols).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.put_fountain_content(manifest, symbols).await,
         }
     }
 
@@ -2033,6 +2068,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.get_fountain_content(content_id, corpus_kind).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.get_fountain_content(content_id, corpus_kind).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.get_fountain_content(content_id, corpus_kind).await,
         }
     }
 
@@ -2053,6 +2090,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.list_held_fountain_content(publisher_key_id).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.list_held_fountain_content(publisher_key_id).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.list_held_fountain_content(publisher_key_id).await,
         }
     }
 
@@ -2078,6 +2117,11 @@ impl Engine {
             }
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
+                b.evict_fountain_content_to_tier(content_id, corpus_kind, tier)
+                    .await
+            }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
                 b.evict_fountain_content_to_tier(content_id, corpus_kind, tier)
                     .await
             }
@@ -2111,6 +2155,11 @@ impl Engine {
                 b.evict_fountain_content_hard_delete(content_id, corpus_kind)
                     .await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                b.evict_fountain_content_hard_delete(content_id, corpus_kind)
+                    .await
+            }
         }
     }
 
@@ -2133,6 +2182,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.get_installed_storage_budget(node_id).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.get_installed_storage_budget(node_id).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.get_installed_storage_budget(node_id).await,
         }
     }
 
@@ -2150,6 +2201,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.list_installed_storage_budgets().await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.list_installed_storage_budgets().await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.list_installed_storage_budgets().await,
         }
     }
 
@@ -2168,6 +2221,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.pinned_blob_bytes(media_types).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.pinned_blob_bytes(media_types).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.pinned_blob_bytes(media_types).await,
         }
     }
 
@@ -2202,6 +2257,11 @@ impl Engine {
                 b.put_aggregated_tier(manifest, symbols, agg, aggregated_at_unix_ms)
                     .await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                b.put_aggregated_tier(manifest, symbols, agg, aggregated_at_unix_ms)
+                    .await
+            }
         }
     }
 
@@ -2220,6 +2280,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.get_aggregation(aggregate_content_id).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.get_aggregation(aggregate_content_id).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.get_aggregation(aggregate_content_id).await,
         }
     }
 
@@ -2240,6 +2302,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.list_aggregations_at_level(level, limit).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.list_aggregations_at_level(level, limit).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.list_aggregations_at_level(level, limit).await,
         }
     }
 
@@ -3626,6 +3690,10 @@ impl Engine {
         if let Some(b) = self.postgres_backend() {
             b.set_node_key_id(key_id);
         }
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            b.set_node_key_id(key_id);
+        }
     }
 
     /// Borrow the SQLite backend Arc, if this Engine was constructed
@@ -3641,6 +3709,8 @@ impl Engine {
     pub fn sqlite_backend(&self) -> Option<&Arc<SqliteBackend>> {
         match &self.backend {
             BackendDispatch::Sqlite(b) => Some(b),
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(_) => None,
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(_) => None,
         }
@@ -3662,6 +3732,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => Some(b),
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(_) => None,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(_) => None,
         }
     }
 
@@ -3686,6 +3758,8 @@ impl Engine {
             BackendDispatch::Sqlite(b) => EngineMaintenance::Sqlite(
                 crate::maintenance::sqlite::SqliteMaintenanceBackend::new(b.conn_handle()),
             ),
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => EngineMaintenance::Ceg(b.clone()),
         }
     }
 
@@ -3765,6 +3839,16 @@ impl Engine {
                 };
                 pipeline.receive_and_persist_with(bytes, verify_mode).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(arc) => {
+                let pipeline = crate::ingest::IngestPipeline {
+                    backend: &**arc,
+                    canonicalizer: &crate::verify::PythonJsonDumpsCanonicalizer,
+                    scrubber,
+                    signer_key_id: &key_id,
+                };
+                pipeline.receive_and_persist_with(bytes, verify_mode).await
+            }
         }
     }
 
@@ -3785,6 +3869,8 @@ impl Engine {
             BackendDispatch::Postgres(arc) => crate::ingest::keep_trace_local(&**arc, trace).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(arc) => crate::ingest::keep_trace_local(&**arc, trace).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(arc) => crate::ingest::keep_trace_local(&**arc, trace).await,
         }
     }
 
@@ -3801,6 +3887,8 @@ impl Engine {
             BackendDispatch::Postgres(arc) => arc.blob_provenance(sha256).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(arc) => arc.blob_provenance(sha256).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(arc) => arc.blob_provenance(sha256).await,
         }
     }
 
@@ -3823,6 +3911,10 @@ impl Engine {
             }
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(arc) => {
+                community_trust_consent_for(arc.as_ref(), node_key_id).await
+            }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(arc) => {
                 community_trust_consent_for(arc.as_ref(), node_key_id).await
             }
         }
@@ -4000,6 +4092,18 @@ impl Engine {
                 )
                 .await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::federation::key_grant::publish_self_occurrence_with_local_signer(
+                    b.as_ref(),
+                    local,
+                    identity_key_id,
+                    device_class,
+                    valid_until,
+                    author_signer,
+                )
+                .await
+            }
         }
     }
 
@@ -4022,6 +4126,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.minter_sentinel_resolved(),
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.minter_sentinel_resolved(),
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.minter_sentinel_resolved(),
         };
         if resolved {
             return Ok(());
@@ -4097,6 +4203,15 @@ impl Engine {
                 )
                 .await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(arc) => {
+                arc.community_dek_set_retain_past_epochs(
+                    community_key_id,
+                    &minter,
+                    retain_past_epochs,
+                )
+                .await
+            }
         }
     }
 
@@ -4117,6 +4232,8 @@ impl Engine {
             BackendDispatch::Postgres(arc) => arc.stream_chunks(stream_id).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(arc) => arc.stream_chunks(stream_id).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(arc) => arc.stream_chunks(stream_id).await,
         }
     }
 
@@ -4523,6 +4640,8 @@ impl Engine {
             BackendDispatch::Postgres(arc) => arc.load_or_init_content_kem_identity().await?,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(arc) => arc.load_or_init_content_kem_identity().await?,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(arc) => arc.load_or_init_content_kem_identity().await?,
         };
 
         // ── RET-transport role — caller-supplied (#199), validated. ──
@@ -4623,6 +4742,18 @@ impl Engine {
                 )
                 .await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(arc) => {
+                arc.put_scope_blob(
+                    record_id,
+                    symbol_index,
+                    nonce,
+                    ciphertext,
+                    tag,
+                    group_dek_ref,
+                )
+                .await
+            }
         }
     }
 
@@ -4643,6 +4774,8 @@ impl Engine {
             BackendDispatch::Postgres(arc) => arc.get_scope_blob(record_id, symbol_index).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(arc) => arc.get_scope_blob(record_id, symbol_index).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(arc) => arc.get_scope_blob(record_id, symbol_index).await,
         }
     }
 
@@ -4675,6 +4808,8 @@ impl Engine {
             BackendDispatch::Sqlite(b) => AuditDispatch::Sqlite(Arc::new(
                 crate::audit::sqlite::SqliteAuditBackend::new(b.conn_handle()),
             )),
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => AuditDispatch::Ceg(b.clone()),
         }
     }
 
@@ -4695,6 +4830,10 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::blobs::put_for_row(b.as_ref(), row, bytes).await?
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::blobs::put_for_row(b.as_ref(), row, bytes).await?
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::blobs::put_for_row(b.as_ref(), row, bytes).await?
@@ -4711,6 +4850,8 @@ impl Engine {
                 BackendDispatch::Sqlite(b) => {
                     crate::ask::blobs::is_tree_row(b.as_ref(), row).await?
                 }
+                #[cfg(feature = "ceg")]
+                BackendDispatch::Ceg(b) => crate::ask::blobs::is_tree_row(b.as_ref(), row).await?,
                 #[cfg(feature = "postgres")]
                 BackendDispatch::Postgres(b) => {
                     crate::ask::blobs::is_tree_row(b.as_ref(), row).await?
@@ -4746,6 +4887,10 @@ impl Engine {
             match &self.backend {
                 #[cfg(feature = "sqlite")]
                 BackendDispatch::Sqlite(b) => {
+                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), row, &node).await
+                }
+                #[cfg(feature = "ceg")]
+                BackendDispatch::Ceg(b) => {
                     crate::ask::blobs::cut_if_withdrawn(b.as_ref(), row, &node).await
                 }
                 #[cfg(feature = "postgres")]
@@ -4805,6 +4950,10 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::takedown::execute(b.as_ref(), notice, &node, from, now).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::takedown::execute(b.as_ref(), notice, &node, from, now).await
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::takedown::execute(b.as_ref(), notice, &node, from, now).await
@@ -4829,6 +4978,8 @@ impl Engine {
         match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => crate::ask::takedown::sweep(b.as_ref(), &node, now).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => crate::ask::takedown::sweep(b.as_ref(), &node, now).await,
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::takedown::sweep(b.as_ref(), &node, now).await
@@ -4860,6 +5011,10 @@ impl Engine {
         match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
+                crate::ask::takedown::finalize(b.as_ref(), &notice, now).await
+            }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
                 crate::ask::takedown::finalize(b.as_ref(), &notice, now).await
             }
             #[cfg(feature = "postgres")]
@@ -4901,6 +5056,8 @@ impl Engine {
         let bytes = match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => crate::ask::blobs::bytes_of(b.as_ref(), sha256).await?,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => crate::ask::blobs::bytes_of(b.as_ref(), sha256).await?,
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => crate::ask::blobs::bytes_of(b.as_ref(), sha256).await?,
         };
@@ -4908,6 +5065,10 @@ impl Engine {
             match &self.backend {
                 #[cfg(feature = "sqlite")]
                 BackendDispatch::Sqlite(b) => {
+                    crate::ask::tree_cache::touch(b.as_ref(), sha256).await?;
+                }
+                #[cfg(feature = "ceg")]
+                BackendDispatch::Ceg(b) => {
                     crate::ask::tree_cache::touch(b.as_ref(), sha256).await?;
                 }
                 #[cfg(feature = "postgres")]
@@ -4944,6 +5105,8 @@ impl Engine {
         Ok(match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => crate::ask::tree_cache::held_bytes(b.as_ref()).await?,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => crate::ask::tree_cache::held_bytes(b.as_ref()).await?,
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => crate::ask::tree_cache::held_bytes(b.as_ref()).await?,
         })
@@ -4989,6 +5152,10 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::tree_cache::evict(b.as_ref(), budget_bytes, &ask).await?
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::tree_cache::evict(b.as_ref(), budget_bytes, &ask).await?
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::tree_cache::evict(b.as_ref(), budget_bytes, &ask).await?
@@ -5010,6 +5177,16 @@ impl Engine {
         let kept = match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
+                Box::pin(crate::ask::blobs::named_by_a_kept_file_or_trace_row(
+                    b.as_ref(),
+                    None,
+                    sha,
+                    &node,
+                ))
+                .await?
+            }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
                 Box::pin(crate::ask::blobs::named_by_a_kept_file_or_trace_row(
                     b.as_ref(),
                     None,
@@ -5223,6 +5400,10 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::blobs::manifest_blob_not_held(b.as_ref(), row).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::blobs::manifest_blob_not_held(b.as_ref(), row).await
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::blobs::manifest_blob_not_held(b.as_ref(), row).await
@@ -5275,6 +5456,10 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::blobs::put_for_build_row(b.as_ref(), row, bytes).await?
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::blobs::put_for_build_row(b.as_ref(), row, bytes).await?
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::blobs::put_for_build_row(b.as_ref(), row, bytes).await?
@@ -5316,6 +5501,10 @@ impl Engine {
         let out = match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
+                crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await?
+            }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
                 crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await?
             }
             #[cfg(feature = "postgres")]
@@ -5430,6 +5619,15 @@ impl Engine {
                 ))
                 .await?
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                Box::pin(crate::ask::blobs::own_manifest_here(
+                    b.as_ref(),
+                    &pen.iss,
+                    row,
+                ))
+                .await?
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 Box::pin(crate::ask::blobs::own_manifest_here(
@@ -5450,6 +5648,15 @@ impl Engine {
             let passes = match &self.backend {
                 #[cfg(feature = "sqlite")]
                 BackendDispatch::Sqlite(b) => {
+                    Box::pin(crate::ask::blobs::held_bytes_are_the_manifest(
+                        b.as_ref(),
+                        row,
+                        &digest,
+                    ))
+                    .await?
+                }
+                #[cfg(feature = "ceg")]
+                BackendDispatch::Ceg(b) => {
                     Box::pin(crate::ask::blobs::held_bytes_are_the_manifest(
                         b.as_ref(),
                         row,
@@ -5537,6 +5744,10 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::tree_cache::note(b.as_ref(), sha, &row.hex(), own, size).await?;
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::tree_cache::note(b.as_ref(), sha, &row.hex(), own, size).await?;
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::tree_cache::note(b.as_ref(), sha, &row.hex(), own, size).await?;
@@ -5584,6 +5795,10 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::file_trees::approval_standing(b.as_ref(), row).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::file_trees::approval_standing(b.as_ref(), row).await
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::file_trees::approval_standing(b.as_ref(), row).await
@@ -5604,6 +5819,10 @@ impl Engine {
         match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
+                crate::ask::file_trees::file_tree_standing(b.as_ref(), row).await
+            }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
                 crate::ask::file_trees::file_tree_standing(b.as_ref(), row).await
             }
             #[cfg(feature = "postgres")]
@@ -5631,6 +5850,10 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::file_trees::file_trees_of(b.as_ref(), project, version, target).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::file_trees::file_trees_of(b.as_ref(), project, version, target).await
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::file_trees::file_trees_of(b.as_ref(), project, version, target).await
@@ -5651,6 +5874,8 @@ impl Engine {
         match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => crate::ask::builds::build_standing(b.as_ref(), row).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => crate::ask::builds::build_standing(b.as_ref(), row).await,
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::builds::build_standing(b.as_ref(), row).await
@@ -5674,6 +5899,10 @@ impl Engine {
         match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
+                crate::ask::builds::builds_of(b.as_ref(), project, version, target).await
+            }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
                 crate::ask::builds::builds_of(b.as_ref(), project, version, target).await
             }
             #[cfg(feature = "postgres")]
@@ -5703,6 +5932,8 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::blobs::manifest_blobs_missing(b.as_ref()).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => crate::ask::blobs::manifest_blobs_missing(b.as_ref()).await,
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::blobs::manifest_blobs_missing(b.as_ref()).await
@@ -5728,6 +5959,8 @@ impl Engine {
         match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => crate::ask::blobs::manifest_blobs_held(b.as_ref()).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => crate::ask::blobs::manifest_blobs_held(b.as_ref()).await,
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::blobs::manifest_blobs_held(b.as_ref()).await
@@ -5749,6 +5982,8 @@ impl Engine {
         match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => crate::ask::blobs::len(b.as_ref(), sha256).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => crate::ask::blobs::len(b.as_ref(), sha256).await,
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => crate::ask::blobs::len(b.as_ref(), sha256).await,
         }
@@ -5830,6 +6065,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.clone(),
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.clone(),
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.clone(),
         }
     }
 
@@ -6029,6 +6266,10 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::scoring::owner_change_in(dir.as_ref(), b.as_ref(), agent, window).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::scoring::owner_change_in(dir.as_ref(), b.as_ref(), agent, window).await
+            }
         }
     }
 
@@ -6077,6 +6318,10 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::scoring::people_count(dir.as_ref(), b.as_ref(), agent, window).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::scoring::people_count(dir.as_ref(), b.as_ref(), agent, window).await
+            }
         }
     }
 
@@ -6104,6 +6349,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.trace_agents(window, scope).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.trace_agents(window, scope).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.trace_agents(window, scope).await,
         }
     }
 
@@ -6416,6 +6663,10 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::disclosures::statement_for_peer(b.as_ref(), peer, row).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::disclosures::statement_for_peer(b.as_ref(), peer, row).await
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::disclosures::statement_for_peer(b.as_ref(), peer, row).await
@@ -6477,6 +6728,15 @@ impl Engine {
                 )
                 .await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::disclosures::statement_for_peer_by_statement(
+                    b.as_ref(),
+                    statement_id,
+                    peer,
+                )
+                .await
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::disclosures::statement_for_peer_by_statement(
@@ -6515,6 +6775,11 @@ impl Engine {
         let (mut rows, next) = match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
+                crate::ask::disclosures::disclosures_wanted_since(b.as_ref(), me, cursor, limit)
+                    .await
+            }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
                 crate::ask::disclosures::disclosures_wanted_since(b.as_ref(), me, cursor, limit)
                     .await
             }
@@ -7184,6 +7449,8 @@ impl Engine {
         let projected = match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => cg::project_grant_row(b.as_ref(), &row).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => cg::project_grant_row(b.as_ref(), &row).await,
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => cg::project_grant_row(b.as_ref(), &row).await,
         };
@@ -7266,6 +7533,8 @@ impl Engine {
             let projected = match &self.backend {
                 #[cfg(feature = "sqlite")]
                 BackendDispatch::Sqlite(b) => cg::project_grant_row(b.as_ref(), row).await,
+                #[cfg(feature = "ceg")]
+                BackendDispatch::Ceg(b) => cg::project_grant_row(b.as_ref(), row).await,
                 #[cfg(feature = "postgres")]
                 BackendDispatch::Postgres(b) => cg::project_grant_row(b.as_ref(), row).await,
             };
@@ -7304,6 +7573,10 @@ impl Engine {
                     BackendDispatch::Sqlite(b) => {
                         crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), r, &node, at).await
                     }
+                    #[cfg(feature = "ceg")]
+                    BackendDispatch::Ceg(b) => {
+                        crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), r, &node, at).await
+                    }
                     #[cfg(feature = "postgres")]
                     BackendDispatch::Postgres(b) => {
                         crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), r, &node, at).await
@@ -7336,6 +7609,8 @@ impl Engine {
         let report = match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => cg::regrant(b.as_ref(), cohort).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => cg::regrant(b.as_ref(), cohort).await,
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => cg::regrant(b.as_ref(), cohort).await,
         }?;
@@ -7363,6 +7638,8 @@ impl Engine {
         let report = match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => cg::regrant_to(b.as_ref(), &key).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => cg::regrant_to(b.as_ref(), &key).await,
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => cg::regrant_to(b.as_ref(), &key).await,
         }?;
@@ -7606,6 +7883,11 @@ impl Engine {
                 crate::ask::content_grants::keep_sealed(b.as_ref(), &me, presenter, row, items)
                     .await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::content_grants::keep_sealed(b.as_ref(), &me, presenter, row, items)
+                    .await
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::content_grants::keep_sealed(b.as_ref(), &me, presenter, row, items)
@@ -7635,6 +7917,10 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::disclosures::keep(b.as_ref(), statement, presenter).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::disclosures::keep(b.as_ref(), statement, presenter).await
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::disclosures::keep(b.as_ref(), statement, presenter).await
@@ -7661,6 +7947,10 @@ impl Engine {
                 let granted = match &self.backend {
                     #[cfg(feature = "sqlite")]
                     BackendDispatch::Sqlite(b) => {
+                        crate::ask::content_grants::grant_row(b.as_ref(), &row, !sealed_now).await
+                    }
+                    #[cfg(feature = "ceg")]
+                    BackendDispatch::Ceg(b) => {
                         crate::ask::content_grants::grant_row(b.as_ref(), &row, !sealed_now).await
                     }
                     #[cfg(feature = "postgres")]
@@ -7724,6 +8014,10 @@ impl Engine {
             let cut = match &self.backend {
                 #[cfg(feature = "sqlite")]
                 BackendDispatch::Sqlite(b) => {
+                    crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), row, &node, at).await
+                }
+                #[cfg(feature = "ceg")]
+                BackendDispatch::Ceg(b) => {
                     crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), row, &node, at).await
                 }
                 #[cfg(feature = "postgres")]
@@ -7937,6 +8231,8 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::disclosures::fetch(b.as_ref(), peer, row).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => crate::ask::disclosures::fetch(b.as_ref(), peer, row).await,
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::disclosures::fetch(b.as_ref(), peer, row).await
@@ -7984,6 +8280,10 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::ask::disclosures::payload_opened(b.as_ref(), row).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                crate::ask::disclosures::payload_opened(b.as_ref(), row).await
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::disclosures::payload_opened(b.as_ref(), row).await
@@ -8013,6 +8313,10 @@ impl Engine {
         match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
+                crate::ask::disclosures::keep_set(b.as_ref(), row, set, p).await
+            }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
                 crate::ask::disclosures::keep_set(b.as_ref(), row, set, p).await
             }
             #[cfg(feature = "postgres")]
@@ -8119,6 +8423,10 @@ impl Engine {
             let cut = match &self.backend {
                 #[cfg(feature = "sqlite")]
                 BackendDispatch::Sqlite(b) => {
+                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), &n.row, &node).await
+                }
+                #[cfg(feature = "ceg")]
+                BackendDispatch::Ceg(b) => {
                     crate::ask::blobs::cut_if_withdrawn(b.as_ref(), &n.row, &node).await
                 }
                 #[cfg(feature = "postgres")]
@@ -9072,6 +9380,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.clone(),
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.clone(),
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.clone(),
         }
     }
 
@@ -9179,6 +9489,8 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::retention::sqlite::storage_summary_sqlite_with(b, true).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.storage_summary_with_table_bytes().await,
             #[allow(unreachable_patterns)]
             _ => Err(crate::retention::RetentionError::Backend(
                 "storage_summary_with_table_bytes: unsupported backend".into(),
@@ -9215,6 +9527,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => crate::retention::postgres::storage_summary_pg(b).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => crate::retention::sqlite::storage_summary_sqlite(b).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.storage_summary().await,
         }
     }
 
@@ -9236,6 +9550,8 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::maintenance::sqlite::store_space(b).await.map(Some)
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.store_space().await.map(Some),
         }
     }
 
@@ -9266,6 +9582,11 @@ impl Engine {
                     b, cutoff, max_rows,
                 )
                 .await
+            }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                b.prune_announced_peers_not_seen_since(cutoff, max_rows)
+                    .await
             }
             #[allow(unreachable_patterns)]
             _ => Err(crate::retention::RetentionError::Backend(
@@ -9301,6 +9622,11 @@ impl Engine {
                     b, cutoff, max_rows,
                 )
                 .await
+            }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                b.prune_transport_destinations_not_seen_since(cutoff, max_rows)
+                    .await
             }
             #[allow(unreachable_patterns)]
             _ => Err(crate::retention::RetentionError::Backend(
@@ -9342,6 +9668,8 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::retention::sqlite::delete_traces_older_than_sqlite(b, ts, max_rows).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.delete_traces_older_than(ts, max_rows).await,
         }
     }
 
@@ -9397,6 +9725,8 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::retention::sqlite::archive_audit_range_sqlite(b, from_ts, to_ts).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.archive_audit_range(from_ts, to_ts).await,
         }
     }
 
@@ -9422,6 +9752,8 @@ impl Engine {
             BackendDispatch::Sqlite(b) => {
                 crate::retention::sqlite::lookup_audit_archive_sqlite(b, archive_id).await
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.lookup_audit_archive(archive_id).await,
         }
     }
 
@@ -9445,6 +9777,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.get_detection_events(filter).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.get_detection_events(filter).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.get_detection_events(filter).await,
         }
     }
 
@@ -9472,6 +9806,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.get_edge_detection_events(filter).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.get_edge_detection_events(filter).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.get_edge_detection_events(filter).await,
         }
     }
 
@@ -9515,6 +9851,8 @@ impl Engine {
             BackendDispatch::Postgres(b) => b.list_attestations(filter, cursor, limit, scope).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.list_attestations(filter, cursor, limit, scope).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.list_attestations(filter, cursor, limit, scope).await,
         }
     }
 }
@@ -9539,6 +9877,9 @@ pub enum AuditDispatch {
     /// [`SqliteAuditBackend`](crate::audit::sqlite::SqliteAuditBackend).
     #[cfg(feature = "sqlite")]
     Sqlite(Arc<crate::audit::sqlite::SqliteAuditBackend>),
+    /// CIRISPersist#1389 — the CEG store's backend, which is the handle itself.
+    #[cfg(feature = "ceg")]
+    Ceg(Arc<crate::store::ceg::CegBackend>),
 }
 
 /// v1.2.0 (CIRISPersist#48) — per-backend
@@ -9556,6 +9897,9 @@ pub enum EngineMaintenance {
     /// SQLite-backed maintenance handle.
     #[cfg(feature = "sqlite")]
     Sqlite(crate::maintenance::sqlite::SqliteMaintenanceBackend),
+    /// CIRISPersist#1389 — the CEG store's backend, which is the handle itself.
+    #[cfg(feature = "ceg")]
+    Ceg(Arc<crate::store::ceg::CegBackend>),
 }
 
 /// Build the backend dispatch for an `Engine` from a DSN string: connect,
@@ -9578,6 +9922,9 @@ async fn build_backend(
     #[cfg_attr(not(feature = "sqlite"), allow(unused_variables))]
     host: crate::store::HostStoreProfile,
 ) -> Result<BackendDispatch, EngineError> {
+    // CIRISPersist#1389 — tests only: an SQLite address opens the CEG store.
+    #[cfg(feature = "ceg-under-test")]
+    let dsn = &*crate::store::ceg::under_test::address(dsn);
     if dsn.starts_with("postgresql://") || dsn.starts_with("postgres://") {
         #[cfg(feature = "postgres")]
         {
@@ -9621,6 +9968,25 @@ async fn build_backend(
             Err(EngineError::FeatureMissing {
                 dsn: dsn.to_string(),
                 feature: "sqlite",
+            })
+        }
+    } else if dsn.starts_with("ceg://") || dsn == "ceg::memory:" {
+        #[cfg(feature = "ceg")]
+        {
+            use crate::store::ceg::CegBackend;
+            let opened = match dsn.strip_prefix("ceg://") {
+                Some(folder) => CegBackend::open(folder).await,
+                None => CegBackend::open_in_memory().await,
+            };
+            Ok(BackendDispatch::Ceg(Arc::new(
+                opened.map_err(EngineError::Store)?,
+            )))
+        }
+        #[cfg(not(feature = "ceg"))]
+        {
+            Err(EngineError::FeatureMissing {
+                dsn: dsn.to_string(),
+                feature: "ceg",
             })
         }
     } else {
