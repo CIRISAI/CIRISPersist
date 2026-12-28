@@ -83,9 +83,9 @@ fn every_function_is_measured() {
         for line in source.lines().filter_map(|l| l.trim_start().strip_prefix("pub fn ")) {
             let name = line.split(['(', '<']).next().unwrap();
             functions += 1;
-            // `open_folder` calls it
+            // `open_folder` calls these two itself
             let called = [format!(".{name}("), format!("::{name}(")].iter().any(|c| with.contains(c));
-            if !called && name != "open" {
+            if !called && name != "open" && name != "open_index" {
                 missing.push(name.to_owned());
             }
         }
