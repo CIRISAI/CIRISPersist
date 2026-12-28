@@ -137,6 +137,10 @@ enum Item {
     Under(Vec<u64>),
     /// The ids of the statements that are not erased.
     Ids,
+    /// The statement that arrived last. Whoever is given it finds it by its id and in the feed: the index is told of
+    /// a whole commit at once, after the log has synced it. Proofs are not asked for here: they come and go under the
+    /// same lock, and are no part of the log.
+    Newest,
 }
 
 /// For each part of the answer its bytes, or `None` for what is erased.
@@ -160,6 +164,14 @@ fn ask<I: ceg_store::index::Index, F: Files>(s: &Store<F, I, ByBytes>, item: &It
             let keys: Vec<_> = keys.iter().map(|k| key(*k)).collect();
             s.rows_under(&keys, None, usize::MAX).unwrap().into_iter().map(|id| Some(id.to_vec())).collect()
         }
+        Item::Newest => {
+            let newest = s.newest().unwrap();
+            if let Some(h) = &newest {
+                assert!(s.held(&h.statement).unwrap().is_some_and(|x| x.number == h.number));
+                assert!(s.feed(h.number - 1, 1).unwrap().iter().any(|x| x.number == h.number));
+            }
+            newest.map(|h| Some(h.statement.to_vec())).into_iter().collect()
+        }
         Item::Ids => s.statements_from(&[0; 32], usize::MAX).unwrap().into_iter().map(|id| Some(id.to_vec())).collect(),
     }
 }
@@ -178,6 +190,7 @@ fn wanted(t: &Truth, item: &Item) -> Answer {
             let rows: BTreeSet<Id> = live().filter(|v| under(v.2)).map(|v| v.1).collect();
             rows.into_iter().map(|id| Some(id.to_vec())).collect()
         }
+        Item::Newest => t.voices.keys().next_back().map(|id| Some(id.to_vec())).into_iter().collect(),
         Item::Ids => live().map(|v| Some(v.0.to_vec())).collect(),
     }
 }
@@ -515,7 +528,8 @@ fn at_every_moment_of_a_change() {
                 *look.kind.lock().unwrap() = kind(step);
                 let mut begin = |now: &Truth, doubt: Doubt, _: Changes| {
                     let mut items: BTreeSet<Item> =
-                        [Item::Count, Item::Ids, Item::Under(vec![2]), Item::Under((0..6).collect())].into();
+                        [Item::Count, Item::Ids, Item::Newest, Item::Under(vec![2]), Item::Under((0..6).collect())]
+                            .into();
                     for t in [&before, now] {
                         items.extend(t.voices.iter().flat_map(|(s, v)| [Item::Statement(*s), Item::Row(v.0)]));
                         items.extend(t.facts.keys().map(|f| Item::Fact(f.1.clone())));
