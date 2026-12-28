@@ -48,6 +48,10 @@ jobs:
       - name: the six mistakes
         if: ${{ !cancelled() }}
         run: cargo test --features mistakes --test store_mistakes --test proof_mistakes
+      # the store's own wrapper of the files is there only with this feature, so its tests run only here
+      - name: the unit tests with the mistakes
+        if: ${{ !cancelled() }}
+        run: cargo test --features mistakes --lib
       - name: clippy
         if: ${{ !cancelled() }}
         run: cargo clippy --all-targets -- -D warnings
