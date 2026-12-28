@@ -291,6 +291,14 @@ made a put wait 7.5 s. How long a change takes (release, 4 cores, median / longe
 no reader and 0.32 to 0.43 / 8.4 to 10.2 ms with 4 readers that never stop. So the median hardly moves and
 the longest are 3 to 4 times as long; where that time goes was not profiled.
 
+**Where a put's time goes with readers** (part D; release, 4 cores, one sync a put): with 4 readers at about
+900 reads a second each, puts are as fast as with none (1,868 to 2,609 a second across the runs; 3,318 in one
+run of the lead's). With 4 readers that never pause, 533 to 904 a second: a put then waits about 0.67 ms for
+a processor and 0.05 ms at the index's lock, never for the log's lock. So it is the processor (5 busy threads
+on 4 cores), not a lock, and no change of the locks is planned. About 0.9 ms of the slower run is not
+explained. `THREADS=4 RATE=1000 cargo test --release --test store_measure how_long_a_read_waits -- --ignored
+--nocapture`. **The fork's run of 677c262b:** `store_threads` 4 of 4 on macOS and Windows, nothing hung.
+
 **Three things part D found in the log, for part B (B4), not repaired yet:**
 1. A rare race: a segment of own facts is open while it is deleted (`own-… is open 1 times`), in about 1 of
    25 runs of `a_segment_removed_while_it_is_read`. **So that test of step 1 can fail now and then.**
