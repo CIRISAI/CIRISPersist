@@ -782,14 +782,17 @@ Three surveys by the lead's read-only agents. The counts are by a script over na
 |---|---|---|---|
 | S, the shell | `ceg-store/s2-shell` | the feature and the dependency; `src/store/ceg/mod.rs`, the trait blocks, `spaces.rs`; the third arm in `engine.rs` and `src/engine/*`; the addresses; the test switch; the count | now |
 | P, the doors for Edge | `ceg-store/s2-doors` | `src/engine/piece_doors.rs` and its tests, on SQLite | now |
-| rows | `ceg-store/s2-rows` | `rule.rs`; statements in and out; the `edition2_*` reads; heads; the generation | after S |
+| rows | `ceg-store/s2-rows` | `rule.rs`; statements in and out; the `edition2_*` reads; heads; the generation | now: the map, `design/ceg-store/step2/ROWS.md`, with what the store's API lacks; the code after S |
 | fold | `ceg-store/s2-fold` | fold records and their reads, the key projection, roster proposals | after S |
 | erase | `ceg-store/s2-erase` | dropping, tombstones and purge, with a look through the files after each | after S |
 | keys | `ceg-store/s2-keys` | keys, people, attestations, grants, the content keys | after S |
 | blobs | `ceg-store/s2-blobs` | `BlobStorage` over pieces, the small blob traits, streams and chunks; then P's doors on it | after S |
 | rest | `ceg-store/s2-rest` | `Backend`'s functions, hints, the halt, seals, receipts, and what the count shows beyond the groups | after S |
-| beside | `ceg-store/s2-beside` | random admissions into SQLite and the new store, every read compared | after S; it runs on whatever is in |
+| beside | `ceg-store/s2-beside` | `tests/beside.rs`: random admissions into two stores, every read compared | now, with SQLite on both sides and planted differences; the new store's address when it exists |
 | Edge's suite | `ceg-store/s2-edge` | `StorePort`'s suite run on a build from the branch | when Edge has said how it is run |
+
+Started on 2026-12-28: S, P, rows (its map) and beside (on two SQLite stores). Part P measured a first
+build of the main crate with one test file at 2 min 39 s (feature `sqlite`, no debug information, 4 cores).
 
 The groups are from the count by name. S's count by running may move functions between them. S proposes the
 final split in `design/ceg-store/STEP2.md`, and the lead fixes it before the other parts start.
