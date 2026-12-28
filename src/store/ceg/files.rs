@@ -5,28 +5,41 @@ use ceg_store::files::{Durability, File, Files, SystemFile, SystemFiles};
 use ceg_store::Result;
 
 /// The system's files in a folder. With [`Durability::BestEffort`] nothing is synced: that is for a store that is
-/// to leave nothing behind.
-pub(crate) struct HostFiles {
-    files: SystemFiles,
-    durability: Durability,
+/// to leave nothing behind. In a test of this crate also a disk that loses its power (`cuts.rs`).
+pub(crate) enum HostFiles {
+    System {
+        files: SystemFiles,
+        durability: Durability,
+    },
+    #[cfg(test)]
+    Sim(ceg_store::sim::SimFiles),
 }
 
 /// One of them.
-pub(crate) struct HostFile {
-    file: SystemFile,
-    durability: Durability,
+pub(crate) enum HostFile {
+    System {
+        file: SystemFile,
+        durability: Durability,
+    },
+    #[cfg(test)]
+    Sim(ceg_store::sim::SimFile),
 }
 
 impl HostFiles {
     pub(super) fn new(folder: &Path, durability: Durability) -> Result<Self> {
-        Ok(Self {
+        Ok(Self::System {
             files: SystemFiles::new(folder)?,
             durability,
         })
     }
 
-    pub(super) fn lock(&self) -> Result<ceg_store::lock::Lock> {
-        self.files.lock()
+    /// The folder's lock. `None`: the simulated disk has no other process.
+    pub(super) fn lock(&self) -> Result<Option<ceg_store::lock::Lock>> {
+        match self {
+            Self::System { files, .. } => files.lock().map(Some),
+            #[cfg(test)]
+            Self::Sim(_) => Ok(None),
+        }
     }
 }
 
@@ -34,56 +47,96 @@ impl Files for HostFiles {
     type File = HostFile;
 
     fn open(&self, name: &str, create: bool) -> Result<Option<HostFile>> {
-        let durability = self.durability;
-        Ok(self
-            .files
-            .open(name, create)?
-            .map(|file| HostFile { file, durability }))
+        match self {
+            Self::System { files, durability } => {
+                let durability = *durability;
+                let file = files.open(name, create)?;
+                Ok(file.map(|file| HostFile::System { file, durability }))
+            }
+            #[cfg(test)]
+            Self::Sim(files) => Ok(files.open(name, create)?.map(HostFile::Sim)),
+        }
     }
 
     fn delete(&self, name: &str) -> Result<()> {
-        self.files.delete(name)
+        match self {
+            Self::System { files, .. } => files.delete(name),
+            #[cfg(test)]
+            Self::Sim(files) => files.delete(name),
+        }
     }
 
     fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
-        self.files.names(folder)
+        match self {
+            Self::System { files, .. } => files.names(folder),
+            #[cfg(test)]
+            Self::Sim(files) => files.names(folder),
+        }
     }
 
     fn free_space(&self) -> Result<Option<u64>> {
-        self.files.free_space()
+        match self {
+            Self::System { files, .. } => files.free_space(),
+            #[cfg(test)]
+            Self::Sim(files) => files.free_space(),
+        }
     }
 
     fn durability(&self) -> Durability {
-        match self.durability {
-            // what the volume says of itself
-            Durability::Synced => self.files.durability(),
-            Durability::BestEffort => Durability::BestEffort,
+        match self {
+            Self::System { files, durability } => match durability {
+                // what the volume says of itself
+                Durability::Synced => files.durability(),
+                Durability::BestEffort => Durability::BestEffort,
+            },
+            #[cfg(test)]
+            Self::Sim(files) => files.durability(),
         }
     }
 }
 
 impl File for HostFile {
     fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
-        self.file.read_at(buf, at)
+        match self {
+            Self::System { file, .. } => file.read_at(buf, at),
+            #[cfg(test)]
+            Self::Sim(file) => file.read_at(buf, at),
+        }
     }
 
     fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
-        self.file.write_at(buf, at)
+        match self {
+            Self::System { file, .. } => file.write_at(buf, at),
+            #[cfg(test)]
+            Self::Sim(file) => file.write_at(buf, at),
+        }
     }
 
     fn sync(&self) -> Result<()> {
-        match self.durability {
-            Durability::Synced => self.file.sync(),
-            Durability::BestEffort => Ok(()),
+        match self {
+            Self::System { file, durability } => match durability {
+                Durability::Synced => file.sync(),
+                Durability::BestEffort => Ok(()),
+            },
+            #[cfg(test)]
+            Self::Sim(file) => file.sync(),
         }
     }
 
     fn truncate(&self, len: u64) -> Result<()> {
-        self.file.truncate(len)
+        match self {
+            Self::System { file, .. } => file.truncate(len),
+            #[cfg(test)]
+            Self::Sim(file) => file.truncate(len),
+        }
     }
 
     fn size(&self) -> Result<u64> {
-        self.file.size()
+        match self {
+            Self::System { file, .. } => file.size(),
+            #[cfg(test)]
+            Self::Sim(file) => file.size(),
+        }
     }
 }
 

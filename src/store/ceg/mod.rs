@@ -113,8 +113,8 @@ struct OpenStore {
     unrecorded: ceg_store::store::Unrecorded,
     /// Whether "there is no such fact" can be believed.
     absence: lost::Absence,
-    /// The folder's lock.
-    _lock: ceg_store::lock::Lock,
+    /// The folder's lock, where there is a folder.
+    _lock: Option<ceg_store::lock::Lock>,
     /// The folder of a store that is to leave nothing behind.
     folder: Option<TemporaryFolder>,
     /// Where the store is, as the system names it.
@@ -123,7 +123,39 @@ struct OpenStore {
     #[cfg(feature = "ceg-under-test")]
     failing: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// Its place in the list of the open ones. The last member, for it goes when all of the above is gone.
-    _place: shared::Place,
+    _place: Option<shared::Place>,
+}
+
+impl OpenStore {
+    /// Open what is in these files; the store and its index each have a handle on them.
+    fn on(files: HostFiles, for_index: HostFiles) -> Result<Self, ceg_store::Error> {
+        let lock = files.lock()?;
+        let settings = ceg_store::store::Settings {
+            index_cache: index_cache(),
+            ..Default::default()
+        };
+        let index = || settings.open_index(for_index);
+        let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings)?;
+        for d in &found.damage {
+            tracing::warn!(damage = ?d, "ceg: a part of the log cannot be read");
+        }
+        // before anybody has the store, and this before the others
+        let absence = lost::Absence::new(found.facts_lost);
+        blobs::at_open(&store, &absence)?;
+        let held = held::HeldState::open(&store)?;
+        Ok(Self {
+            store,
+            held,
+            absence,
+            unrecorded: found.unrecorded,
+            _lock: lock,
+            folder: None,
+            path: PathBuf::new(),
+            #[cfg(feature = "ceg-under-test")]
+            failing: std::sync::Mutex::default(),
+            _place: None,
+        })
+    }
 }
 
 impl CegBackend {
@@ -165,36 +197,27 @@ impl CegBackend {
     ) -> Result<Self, crate::store::Error> {
         let open = |place| {
             let files = HostFiles::new(path, durability)?;
-            let lock = files.lock()?;
-            let settings = ceg_store::store::Settings {
-                index_cache: index_cache(),
-                ..Default::default()
-            };
-            let index = || settings.open_index(HostFiles::new(path, durability)?);
-            let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings)?;
-            for d in &found.damage {
-                tracing::warn!(damage = ?d, "ceg: a part of the log cannot be read");
-            }
-            // before anybody has the store, and this before the others
-            let absence = lost::Absence::new(found.facts_lost);
-            blobs::at_open(&store, &absence)?;
-            let held = held::HeldState::open(&store)?;
-            Ok::<_, ceg_store::Error>(OpenStore {
-                store,
-                held,
-                absence,
-                unrecorded: found.unrecorded,
-                _lock: lock,
-                folder,
-                path: path.canonicalize()?,
-                #[cfg(feature = "ceg-under-test")]
-                failing: std::sync::Mutex::default(),
-                _place: place,
-            })
+            let index = HostFiles::new(path, durability)?;
+            let mut open = OpenStore::on(files, index)?;
+            open.folder = folder;
+            open.path = path.canonicalize()?;
+            open._place = Some(place);
+            Ok::<_, ceg_store::Error>(open)
         };
         Ok(Self {
             open: shared::store_of(path, open)
                 .map_err(|e| said::<crate::store::Error>("open", &e))?,
+            settings: settings::Settings::default(),
+        })
+    }
+
+    /// Open the store on a simulated disk, for the tests that cut its power (`cuts.rs`).
+    #[cfg(test)]
+    #[allow(dead_code)] // the tests come with the next commit
+    fn open_on(disk: &ceg_store::sim::SimFiles) -> Result<Self, ceg_store::Error> {
+        let files = || HostFiles::Sim(disk.clone());
+        Ok(Self {
+            open: Arc::new(OpenStore::on(files(), files())?),
             settings: settings::Settings::default(),
         })
     }
