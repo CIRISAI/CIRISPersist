@@ -706,3 +706,164 @@ fn a_store_of_a_newer_program_is_refused_and_left_as_it_is() {
         }
     }
 }
+
+/// Segments of facts that are gone, or of which nothing can be read, are given up by a tidying. With the index kept each
+/// lost fact reads "damaged", all else as before, and [`Checked::given_up`](ceg_store::store::Checked) counts them; with
+/// the index gone they are missing and the open says so. Then they are written anew. So after a cut at any moment of all
+/// that, and the word that something was given up is never taken back.
+#[test]
+fn facts_that_a_tidying_gives_up_are_never_missing_without_a_word() {
+    given_up(&[(2, 1, Hurt::Gone), (3, 3, Hurt::Gone), (3, 2, Hurt::Header)]);
+}
+
+#[test]
+#[ignore = "fails on c1e4f9e5: a tidying takes a segment of zeros for one that is needed no more (`Log::live`)"]
+fn facts_in_a_segment_of_zeros_are_never_missing_without_a_word() {
+    given_up(&[(4, 1, Hurt::AllZeros)]);
+}
+
+fn given_up(cases: &[(u32, u32, Hurt)]) {
+    let step = if std::env::var("FULL").is_ok() { 1 } else { 5 };
+    let (whole, truth) = long_store();
+    let number = |n: &String| n.strip_prefix("own-")?.parse::<u32>().ok();
+    let last = whole.0.keys().filter_map(number).max().unwrap();
+    let (mut rng, mut cuts, mut with_gap) = (Rng(6), 0, 0);
+    for &(from, many, how) in cases {
+        let case = format!("{how:?}, {many} from {from} of {last}");
+        let names: Vec<&String> =
+            whole.0.keys().filter(|n| number(n).is_some_and(|n| (from..from + many).contains(&n))).collect();
+        let was_in = |v: &[u8]| names.iter().any(|n| whole.0[*n].windows(v.len()).any(|w| w == v));
+        let lost: Vec<&(Space, Vec<u8>)> = truth.facts.iter().filter(|f| was_in(f.1)).map(|f| f.0).collect();
+        // without the header each record can still be read
+        let lost = if how == Hurt::Header { vec![] } else { lost };
+        assert!(
+            names.len() == many as usize && lost.is_empty() == (how == Hurt::Header) && lost.len() < truth.facts.len(),
+            "{case}"
+        );
+        let disk = names.iter().fold(whole.clone(), |d, n| hurt(&d, n, how, 0, &mut rng));
+        let files = SimFiles::from_disk(disk, true);
+        let (s, opening) = open(&files).unwrap();
+        assert!(!opening.facts_lost, "{case}: the index has them");
+
+        // what a look must find: how many of the lost ones are not there, each for the one reason that is right
+        let look = |s: &Sim, opening: &ceg_store::store::Opening, index: bool, place: &dyn Fn() -> String| -> usize {
+            let mut not_there = 0;
+            for (at, value) in &truth.facts {
+                match s.fact(at.0, &at.1) {
+                    Ok(Some(v)) if v == *value => {}
+                    Err(Error::Damaged { .. }) if index && lost.contains(&at) => not_there += 1,
+                    Ok(None) if !index && lost.contains(&at) => not_there += 1,
+                    other => panic!("{}: fact {:?} of {} lost: {other:?}", place(), at.1, lost.len()),
+                }
+            }
+            assert!(not_there == 0 || opening.facts_lost != index, "{}: {not_there}, {opening:?}", place());
+            let listed = s.facts(1, &[], usize::MAX).unwrap().len();
+            assert_eq!(listed, truth.facts.len() - if index { 0 } else { not_there }, "{}", place());
+            let checked = s.check().unwrap();
+            assert!(checked.given_up <= not_there, "{}: {checked:?}", place());
+            // before it is given up the index has what the log misses, and the check says of what
+            assert!(checked.found_nothing() || !checked.damage.is_empty(), "{}: {checked:?}", place());
+            if index && checked.damage.is_empty() {
+                assert_eq!(checked.given_up, not_there, "{}: {checked:?}", place());
+            }
+            not_there
+        };
+        let first = || files.disk().0.keys().filter_map(number).min().unwrap();
+        for _ in 0..200 {
+            if first() >= from + many {
+                break;
+            }
+            if !s.tidy_facts(true).unwrap() {
+                s.flush().unwrap();
+            }
+        }
+        assert!(first() >= from + many, "{case}: the tidying stays before the gap at {}", first());
+        assert_eq!(look(&s, &opening, true, &|| case.clone()), lost.len());
+        let checked = s.check().unwrap();
+        assert!(checked.found_nothing() && checked.given_up == lost.len(), "{case}: {checked:?}");
+        for at in &lost {
+            s.change(&[Fact { space: at.0, key: &at.1, value: Some(&truth.facts[*at]) }]).unwrap();
+        }
+        s.flush().unwrap();
+        assert_eq!(look(&s, &opening, true, &|| case.clone()), 0);
+        assert_eq!(s.check().unwrap().given_up, 0);
+        s.close().unwrap();
+        assert!(lost.is_empty() || files.disk().0.contains_key("facts-indexed"), "{case}: the word is taken back");
+
+        let record = files.record();
+        for after in (0..=record.len()).step_by(step) {
+            let cut = record.disk(after, after as u64 % 4, &mut rng);
+            let given_up = cut.0.keys().filter_map(number).min().unwrap() >= from + many;
+            for index in [true, false] {
+                let files =
+                    SimFiles::from_disk(if index { cut.clone() } else { without_index(cut.clone()).disk() }, false);
+                let place = || format!("{case}, cut after {after}, the index kept: {index}");
+                // the second open knows it too
+                let found = [1, 2].map(|_| {
+                    let (s, opening) = open(&files).unwrap_or_else(|e| panic!("{}: {e}", place()));
+                    unrecorded_is_right(&s, &files.disk(), &opening).unwrap_or_else(|e| panic!("{}: {e}", place()));
+                    look(&s, &opening, index, &place)
+                });
+                assert_eq!(found[0], found[1], "{}", place());
+                with_gap += u64::from(given_up && found[0] > 0);
+            }
+            cuts += 1;
+        }
+        println!("{case}: {} facts lost, {} operations", lost.len(), record.len());
+    }
+    println!("{cuts} cuts; facts were given up and not there at {with_gap} looks");
+    assert!(cuts > 20 && with_gap > 20, "{cuts} cuts, {with_gap} looks");
+}
+
+/// Ten facts in as many segments, and the records of the second are zeros. Without leave to give anything up a tidying
+/// must stop there, for the fact is needed; and once the index is made again the open must say that facts are lost.
+#[test]
+#[ignore = "fails on c1e4f9e5: the tidying deletes the segment, and nothing ever says so (`Log::live`)"]
+fn a_tidying_does_not_pass_over_a_segment_of_zeros() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    for key in 0..10u8 {
+        s.change(&[Fact { space: 1, key: &[key], value: Some(&[key; 1500]) }]).unwrap();
+    }
+    s.close().unwrap();
+    let mut disk = files.disk();
+    Arc::make_mut(disk.0.get_mut("own-00000002").unwrap())[1024..].fill(0);
+    let files = SimFiles::from_disk(disk, false);
+    let (s, _) = open(&files).unwrap();
+    assert!(matches!(s.fact(1, &[1]), Err(Error::Damaged { .. })));
+    let tidied: Vec<_> = (0..4).map(|_| s.tidy_facts(false).map_err(|e| e.to_string())).collect();
+    drop(s);
+    let (s, opening) = open(&without_index(files.disk())).unwrap();
+    let fact = s.fact(1, &[1]);
+    println!("tidied: {tidied:?}; the index made again: {fact:?}, {opening:?}");
+    assert!(!matches!(fact, Ok(None)) || opening.facts_lost, "gone without a word");
+    assert!(tidied.iter().any(|t| t.is_err()), "the tidying did not stop");
+}
+
+/// The same for statements: what a tidying does with a segment whose records are zeros, and what is known afterwards.
+#[test]
+#[ignore = "fails on c1e4f9e5: the tidying gives `Ok(true)`, and nothing ever says so (`part` in log/tidy.rs)"]
+fn a_tidying_of_statements_does_not_pass_over_zeros_without_a_word() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let bytes = statement(&[], &[], 0, 0, &[7; 1200]);
+    let row = |n| Put { statement: id(n), row: id(100 + n), first_held: 1, bytes: &bytes };
+    (1..=20).for_each(|n| _ = s.put(&[row(n)]).unwrap());
+    s.close().unwrap();
+    let mut disk = files.disk();
+    Arc::make_mut(disk.0.get_mut("log-00000002").unwrap())[1024..].fill(0);
+    let files = SimFiles::from_disk(disk, false);
+    let (s, _) = open(&files).unwrap();
+    let damaged = |s: &Sim| -> Vec<u64> {
+        (1..=20).filter(|n| !matches!(s.statement(&id(*n)), Ok(Some(v)) if matches!(v.text, Text::Whole(_)))).collect()
+    };
+    let before = damaged(&s);
+    assert!(!before.is_empty());
+    let tidied: Vec<_> = (1..s.segments()).map(|n| s.tidy(n).map_err(|e| e.to_string())).collect();
+    assert_eq!(damaged(&s), before);
+    drop(s);
+    let (s, opening) = open(&without_index(files.disk())).unwrap();
+    println!("tidied: {tidied:?}; the index made again: {opening:?}; not there {before:?}");
+    assert_eq!(damaged(&s), before);
+    assert!(!opening.damage.is_empty(), "gone without a word");
+}

@@ -239,6 +239,13 @@ A cut in the very open that finds the loss does not hide it: it is written down 
 Tested by part D, and in `proof_hurt::a_cut_in_the_open_that_finds_facts_lost_does_not_hide_it` with a cut after every
 operation of that open, after 89 hurts that lose facts.
 
+**Not so on c1e4f9e5, where a tidying meets a segment whose records are all zeros** (three ignored tests in `proof_hurt`): it
+takes them for what is needed no more, also without leave to give anything up, and deletes them. While the index is kept
+they read "damaged"; once it is made again nothing says that they ever were. For facts and for statements.
+
+A segment of facts that is gone, or without its header, can be given up by a tidying: tested with a cut at every fifth
+operation of the tidying and of writing the lost facts anew, each disk opened twice, with the index and without.
+
 It is false while a kept index still names the keys of a lost segment, for those facts read as damaged, one by one; and true
 once that index is made again, when the facts are begun anew, and when the note of how far they go is lost, also if nothing
 is missing. Never for a power cut's torn end: asked at every disk that keeps syncs.
