@@ -541,7 +541,8 @@ lists are there and always empty (section 6); and the cell "no way" for the rece
 - `put_edition2_genesis` erases the voices to drop first, one commit for each, then puts the rows and the objects in one
   commit. SQLite does all in one transaction and puts the rows before it drops, so the changed rows are the same with
   another order among them. A power cut or an error can leave some voices erased and nothing put; the same offer
-  again does the rest. Only a voice of a genesis bundle is ever dropped, as in SQLite.
+  again does the rest (run: `tests/ceg_rows_genesis.rs` at the door on SQLite, `rows_tests.rs` with a copy of the folder
+  after each erasure). Only a voice of a genesis bundle is ever dropped, as in SQLite.
 - It says "not yet" by the name `put_edition2_genesis_projections` if one of the three lists that nothing fills is filled.
 
 **If the log of facts is lost, is the absence of a fact dangerous?**
@@ -550,6 +551,15 @@ lists are there and always empty (section 6); and the cell "no way" for the rece
 |---|---|---|
 | merged receipts | the statement is served with the receipts it came with, at its first place in the feed. An older truth. Peers bring the receipts again | no |
 | edges carried over an upgrade | the edge is judged by the gate: it attaches only an anchored head. The node trusts less than it did, never more. But no peer brings the fact again | no, but it is worth a line in the log |
-| under which rows a blob was received | "held before the record began": the blob is then read over **every** held row that names it (`V316`), so it can be offered to somebody whom the row it came under does not reach | **yes** |
+| under which rows a blob was received | "held before the record began" | **yes**, in both directions: see below |
 
-So `blob_received_under` is to ask the helper of part S for "records lost" when it finds nothing.
+**What an absent record of a blob does** (five places in `src/ask/blobs.rs` ask it: 1012, 1819, 1848, 1931, 1991):
+
+- *It can be offered wider than it came.* The words of a message lie at a digest too. With the record they are offered
+  under no file row. Without it the file rows that name the digest decide, and anybody who knows it can post one in
+  public (`held_for_no_file`, and `HeldUnder::PreRecord` of the Kernel, which asks that **every** held row naming
+  the digest has the audience; the message's own row is none of these).
+- *Bytes can be deleted that should stay.* The withdrawal of such a file row takes the words of the message with it
+  (1012), and the dropping of an agent's traces takes a body that also came for a file (1819).
+
+So `blob_received_under` asks the helper of part S when it finds nothing, and does what S's table says.
