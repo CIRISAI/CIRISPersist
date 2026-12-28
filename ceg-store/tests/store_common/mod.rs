@@ -11,7 +11,7 @@ use ceg_store::{
         harness::{Change, Found, Ledger, Seen, Subject, FALSE_DAMAGE, NOT_AGAIN},
         Disk, Rng, SimFiles,
     },
-    store::{Opening, Settings, Store, Text},
+    store::{Opening, Settings, Store, Text, Unrecorded},
     types::{Held, Id, Key, Number, Put, Reading, Rule, Space},
     Error, Result,
 };
@@ -167,7 +167,11 @@ pub fn settings() -> Settings {
 }
 
 pub fn open_as(files: &SimFiles, version: u64, settings: Settings) -> Result<(Sim, Opening)> {
-    Store::open(Arc::new(files.clone()), || engine(files), ByBytes(version), settings)
+    #[cfg(feature = "redb")]
+    let index = || settings.open_index(files.clone());
+    #[cfg(not(feature = "redb"))]
+    let index = || engine(files);
+    Store::open(Arc::new(files.clone()), index, ByBytes(version), settings)
 }
 
 pub fn open(files: &SimFiles) -> Result<(Sim, Opening)> {
@@ -744,6 +748,7 @@ impl Subject for Work {
 
     fn open(&self, files: &SimFiles) -> Result<Sim> {
         let (store, opening) = open_as(files, 1, self.settings)?;
+        unrecorded_is_right(&store, &files.disk(), &opening)?;
         match self.strict && (!opening.damage.is_empty() || opening.facts_lost) {
             true => Err(Error::Invalid(FALSE_DAMAGE)),
             false => Ok(store),
@@ -777,6 +782,35 @@ fn every_so_often(disk: &Disk) -> bool {
     *ALL || disk.0.values().map(|b| b.len() as u64 / 8).sum::<u64>().is_multiple_of(16)
 }
 
+/// The files of large pieces that no fact names are told of, and nothing else is, if facts are lost. If none are, the open
+/// says that there is no such file, and does not look.
+pub fn unrecorded_is_right<F: Files, I: ceg_store::index::Index>(
+    store: &Store<F, I, ByBytes>,
+    disk: &Disk,
+    opening: &Opening,
+) -> Result<()> {
+    let hash = |name: &str| -> Option<Id> {
+        let hex = name.strip_prefix("bytes/")?.rsplit('/').next()?;
+        let byte = |i: usize| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok();
+        (0..32).map(byte).collect::<Option<Vec<u8>>>()?.try_into().ok()
+    };
+    let there: BTreeMap<Id, u64> =
+        disk.0.iter().filter_map(|(n, b)| Some((hash(n)?, b.len() as u64))).filter(|f| f.1 > 0).collect();
+    let known = store.pieces(&[0; 32], usize::MAX)?;
+    let right = match (&opening.unrecorded, opening.facts_lost) {
+        (Unrecorded::Nothing, false) => true,
+        (Unrecorded::Files(files), true) => {
+            let told: BTreeMap<Id, u64> = files.iter().filter(|f| f.1 > 0).copied().collect();
+            told == there.into_iter().filter(|f| !known.contains(&f.0)).collect()
+        }
+        _ => false,
+    };
+    match right {
+        true => Ok(()),
+        false => Err(Error::Invalid("files that no fact names are not told of as they are")),
+    }
+}
+
 pub fn without_index(mut disk: Disk) -> SimFiles {
     disk.0.remove("index");
     SimFiles::from_disk(disk, false)
@@ -801,6 +835,7 @@ pub fn same_again<F: Files, I: ceg_store::index::Index>(
         if opening.cut > 0 {
             return Err(Error::Invalid("a second open cuts something off"));
         }
+        unrecorded_is_right(&store, &files.disk(), &opening)?;
         match (content(&store)?, lists(&store)?) == shown {
             true => Ok(opening.damage),
             false => Err(Error::Invalid("a second open finds other things")),

@@ -71,7 +71,7 @@ impl Place for Loose {
     type Files = Loose;
     type Index = EngineOn<Loose>;
     fn open_store(&self, version: u64, settings: Settings) -> Result<(On<Self>, Opening)> {
-        Store::open(Arc::new(self.clone()), || EngineOn::open(self.clone()), ByBytes(version), settings)
+        Store::open(Arc::new(self.clone()), || settings.open_index(self.clone()), ByBytes(version), settings)
     }
     fn delete_index(&self) -> Result<()> {
         self.files.delete("index")
@@ -177,6 +177,7 @@ impl Subject for LooseWork {
             self.with_the_word(e, before);
         }
         let (store, opening) = opened?;
+        unrecorded_is_right(&store, &files.disk(), &opening)?;
         match self.keeps && !opening.damage.is_empty() {
             true => Err(Error::Invalid(FALSE_DAMAGE)),
             false => Ok(store),

@@ -7,7 +7,7 @@ mod store_common;
 use ceg_store::{
     log::Change as Fact,
     sim::{harness::Found, Disk, Rng, SimFiles},
-    store::Text,
+    store::{Text, Unrecorded},
     types::{Id, Put, Space},
     Error, Result,
 };
@@ -160,7 +160,9 @@ fn and_again(s: Sim, files: &SimFiles, small: bool, truth: &Truth) -> std::resul
     let new = every_call(&s, truth)?;
     drop(s);
     for (how, disk) in [("kept", files.disk()), ("gone", without_index(files.disk()).disk())] {
-        let (s, ..) = open_any(&disk, small).map_err(|e| format!("does not open again, index {how}: {e}"))?;
+        let (s, opening, files) =
+            open_any(&disk, small).map_err(|e| format!("does not open again, index {how}: {e}"))?;
+        unrecorded_is_right(&s, &files.disk(), &opening).map_err(|e| format!("the second open, index {how}: {e}"))?;
         match s.statement(&new) {
             Ok(Some(v)) if v.text != Text::Damaged => {}
             other => return Err(format!("the new row, index {how}: {other:?}").chars().take(120).collect()),
@@ -196,6 +198,8 @@ struct Count {
     no_reason: u64,
     /// And stores that say it where every fact and piece is there, or says that it is damaged.
     lost_too_much: u64,
+    /// Opens that told of a file of bytes that no fact names.
+    unrecorded: u64,
     worse: BTreeMap<String, (u64, String)>,
 }
 
@@ -234,6 +238,10 @@ fn all() -> BTreeMap<(String, String, Hurt), Count> {
                     }
                     for (how, opened) in [("kept", a), ("gone", b)] {
                         let Ok((s, opening, files)) = opened else { continue };
+                        if let Err(e) = unrecorded_is_right(&s, &files.disk(), &opening) {
+                            c.worse.entry(format!("index {how}: {e}")).or_insert((0, place.clone())).0 += 1;
+                        }
+                        c.unrecorded += u64::from(matches!(&opening.unrecorded, Unrecorded::Files(f) if !f.is_empty()));
                         match (says_none(&s, &store.truth), opening.facts_lost, how) {
                             (true, false, "kept") => c.silent_kept += 1,
                             (true, false, _) => {
@@ -273,12 +281,12 @@ fn print(counts: &BTreeMap<(String, String, Hurt), Count>) {
     println!(
         "store | file | hurt | disks | refuses, index kept | gone | they differ | things sound only without the index \
          | text left after erasing all, index kept | gone | facts gone without a word, index kept | gone | \
-         `facts_lost` and all there"
+         `facts_lost` and all there | files told of that no fact names"
     );
     for ((kind, file, h), c) in counts {
         let refuses = format!("{} | {} | {}", c.refuses_kept, c.refuses_gone, c.differ);
         let left = format!("{} | {} | {}", c.better_without, c.text_kept, c.text_gone);
-        let lost = format!("{} | {} | {}", c.silent_kept, c.silent_gone, c.lost_too_much);
+        let lost = format!("{} | {} | {} | {}", c.silent_kept, c.silent_gone, c.lost_too_much, c.unrecorded);
         println!("{kind} | {file} | {h:?} | {} | {refuses} | {left} | {lost}", c.disks);
         for (what, (n, first)) in &c.worse {
             println!("    {n} times {what}; first: {first}");
@@ -616,4 +624,32 @@ fn a_piece_whose_note_is_lost_can_be_removed() {
     let (has, removed) = (s.has_piece(&hash).unwrap(), s.remove_piece(&hash).unwrap());
     println!("has it: {has}; removed: {removed}; its bytes are in {:?}", is_in(&files.disk()));
     assert!(is_in(&files.disk()).is_empty(), "the bytes of a piece are left and nobody can remove them");
+}
+
+/// A store that a newer program has written, as the number in its newest header says: it is refused, with its index and
+/// without, whether or not a lost log may be begun anew, and no byte of any file has changed.
+#[test]
+fn a_store_of_a_newer_program_is_refused_and_left_as_it_is() {
+    for (kind, store) in stores() {
+        for log in ["log-0", "own-0"] {
+            let name = store.disk.0.keys().rfind(|n| n.starts_with(log)).unwrap().clone();
+            let mut newer = store.disk.clone();
+            let file = Arc::make_mut(newer.0.get_mut(&name).unwrap());
+            for header in file[..1024].chunks_exact_mut(512) {
+                header[7] += 1;
+                let sum = crc32fast::hash(&header[..44]);
+                header[44..48].copy_from_slice(&sum.to_le_bytes());
+            }
+            for (gone, anew) in [(false, false), (true, false), (false, true), (true, true)] {
+                let disk = if gone { without_index(newer.clone()).disk() } else { newer.clone() };
+                let mut set = settings();
+                (set.log.begin_lost_anew, set.log.salt) = (anew, None);
+                let files = SimFiles::from_disk(disk.clone(), true);
+                let opened = open_as(&files, 1, set).map(drop);
+                let place = format!("{kind}, {name}, the index gone: {gone}, anew: {anew}");
+                assert!(matches!(opened, Err(Error::Newer)), "{place}: {opened:?}");
+                assert!(files.operations() == 0 && files.disk() == disk, "{place}: something was written");
+            }
+        }
+    }
 }
