@@ -272,6 +272,17 @@ a second before and 253,000 to 292,000 after; the longest wait of a read during 
 puts fell from about 2,700 a second to 960 to 1,490 with 4 readers that never pause (5 busy threads on 4
 cores; not profiled), and are the same with no reader.
 
+**The fork's run of ddd17e1b** (2026-12-28): macOS 151 of 151 and the six mistakes; **Windows red**, 145
+passed and 3 failed, all three in the tool's test helper and not in the tool. The helper copied the folder of
+an open store, and on Windows nobody can read a file that is locked (`LockFileEx`), not even the same process
+through another handle. The helper takes `lock` as empty now. **For the design: on Windows a copy or backup of
+an open store's folder will fail on `lock`**; a backup skips that file (it never has a byte in it), or uses
+the tool's `export`. Removing a piece while it is read passed on real Windows files, also over the layer that
+refuses to delete an open file. Two real-file tests of `log_reader` were very slow on Windows in that run
+(136 s and 142 s, the second was 16 s the run before); they ran side by side and nobody knows yet whether it
+is the tests, the log's new locks or the runner's disk. The workflow now runs every test file and every step
+also after a failure.
+
 **After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
 every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,
 and lists what an open would do); the records one by one with their state; `RedbIndex::look` with the reason
