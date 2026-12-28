@@ -406,12 +406,7 @@ fn another_format_is_thrown_away() {
         MemFiles::with([("index".to_string(), b)].into())
     };
     let format = now[7];
-    use ceg_store::index::{format_of, FORMAT};
-    assert_eq!((format, format_of(&now)), (FORMAT, Some(FORMAT)));
-    assert_eq!(
-        [format_of(&with(9).disk().files["index"]), format_of(b"cegidx\0"), format_of(b"not one of")],
-        [Some(9), None, None]
-    );
+    assert_eq!(format, ceg_store::index::FORMAT);
     same(&everything(&RedbIndex::open(with(format)).unwrap(), IDS).unwrap(), &said, "this format");
     let nothing = everything(&MemoryIndex::new(), IDS).unwrap();
     for other in [format - 1, format + 1] {

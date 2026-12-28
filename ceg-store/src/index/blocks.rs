@@ -40,14 +40,6 @@ const MAGIC: [u8; 8] = [b'c', b'e', b'g', b'i', b'd', b'x', 0, FORMAT];
 /// The format of the index's file. A file of another one is thrown away and made again from the log.
 pub const FORMAT: u8 = 3;
 
-/// Which format a file says it is, by its first bytes: `None` if it is no index of any. No checksum is looked at.
-pub fn format_of(head: &[u8]) -> Option<u8> {
-    match head.strip_prefix(&MAGIC[..7])? {
-        [format, ..] => Some(*format),
-        [] => None,
-    }
-}
-
 const HEAD: usize = 512;
 const OURS: usize = 32;
 const THEIRS: usize = HEAD - OURS;
