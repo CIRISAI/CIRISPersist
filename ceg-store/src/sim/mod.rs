@@ -18,7 +18,7 @@
 //! Not modelled: a drive that lies about a sync, a sector torn in itself, and the entries of folders in
 //! folders (a file's entry is safe with its own folder's; `files/system.rs` tests the chain above it).
 use crate::{
-    files::{check_name, Durability, File, Files},
+    files::{can_be_in, check_folder, check_name, Durability, File, Files},
     Error, Result,
 };
 use std::{
@@ -406,6 +406,21 @@ impl Files for SimFiles {
             true => s.sync_folder(folder_of(name)),
             false => Ok(()),
         }
+    }
+
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        check_folder(folder)?;
+        let s = self.state();
+        if s.names.contains_key(folder) {
+            return Err(failed("a file was asked for the names in it"));
+        }
+        let within = |name: &Arc<str>| {
+            let rest = if folder.is_empty() { name } else { name.strip_prefix(folder)?.strip_prefix('/')? };
+            let name = rest.split('/').next()?;
+            can_be_in(folder, name).then(|| name.to_owned())
+        };
+        let names: BTreeSet<String> = s.names.keys().filter_map(within).collect();
+        Ok(Some(names.into_iter().collect()))
     }
 
     fn free_space(&self) -> Result<Option<u64>> {

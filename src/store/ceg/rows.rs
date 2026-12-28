@@ -935,8 +935,9 @@ struct SubjectsOf {
 impl CegBackend {
     pub(crate) async fn first_row_stating(
         &self,
-        _digest: &[u8; 32],
+        digest: &[u8; 32],
     ) -> Result<Option<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        let _ = digest;
         not_yet("first_row_stating")
     }
 }

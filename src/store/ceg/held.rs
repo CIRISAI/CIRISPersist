@@ -172,7 +172,15 @@ impl Statements<'_> {
     /// While it is held, **never**:
     /// - take it again, also not through another function of the backend: that waits for ever;
     /// - wait for anything but the store's own files: no network, no signer, no `block_on`. All other writers wait too;
-    /// - keep it over an `.await`. It lives and ends in the work given to [`super::CegBackend::statements`].
+    /// - keep it over an `.await`. It lives and ends in the work given to [`super::CegBackend::statements`];
+    /// - take it in the rule (`rule.rs`): the store asks the rule while it holds its own log, and whoever has this lock may
+    ///   wait for that log;
+    /// - give the store a reader for a piece that waits for something else. Bytes in memory are fine;
+    /// - call `tidy`, `check` or `flush` of the store. It waits for nobody, but every writer would wait for all of it.
+    ///
+    /// **A panic while it is held does not close it.** The next writer finds the work half done, as after a power cut, but
+    /// in a running process where no open mends it. So each sequence of several calls under it has to bear that: the
+    /// same call made again has to finish it.
     pub(super) fn lock(&self) -> Lock<'_> {
         Lock(
             self.state
