@@ -448,7 +448,7 @@ The new backend gives the same answers, but for no. 1, 2 and 7.
 7. If the newest statement is deleted and the clock has gone back, SQLite can give the same time a second time,
    since it asks for the largest one **held**. A peer that has paged past it would not be served the new one. In the
    store an erased statement keeps its time, so the new backend gives a later one. This is a difference in the
-   number of a cursor under a clock that goes back, and I would keep it.
+   number of a cursor under a clock that goes back. **Decided: not copied.**
 8. `purge_drop_tombstoned_row` leaves the row's fold record, where the two `drop_` functions delete it.
 9. `edition2_subs_of_family` without `after` asks for `sub > ''`, so an empty `sub` is never given.
 10. `ceg_room_content` is deleted from and never written.
@@ -582,6 +582,18 @@ each connection by its default, but in C, where that allocator does not look. Me
 rows, 1.5 MB after 2,000, 7.4 MB after 10,000, and then level: 7.5 MB after 20,000, 7.7 after 40,000, 5.8 after 80,000, 8.0
 after 120,000. So the test looks at the part of the curve where the cache still fills.
 
+**What one read allocates** does not grow with the rows but with the levels of the index's tree. The last read of the same test,
+with stores of 200, 800, 1,600 and 3,200 rows:
+
+| the index's cache | 200 | 800 | 1,600 | 3,200 |
+|---|---|---|---|---|
+| none | 275,448 | 275,448 | 275,448 | 321,592, one level more |
+| 64 KB | 65,736 | 69,848 | 73,960 | 87,208 |
+| 1 MB | 49,288 | 49,288 | 49,288 | 50,200 |
+
+With 64 KB it is chance which pages of 4 KB are in the cache: within one store the reads differ by up to 16 KB. The test
+allows 4,096 between 200 and 800 rows and gets 4,112, which is one page. **With no cache it passes.**
+
 ## 12. What the tag `v63.8.0` changes for this part
 
 Read in the tag's code against 63.6.2 before it was merged. **All three are built now and compared with SQLite.** Before
@@ -622,13 +634,44 @@ between the steps of a put, a merge, a genesis and an erasure, and the second ca
 |---|---|
 | `root_edges_carried` | an error for that key |
 | `blob_received_under` | nothing: these facts have no value, only a key |
-| merged receipts | **an exception, for the lead to confirm**: a warning in the log, and the statement is served with the receipts it came with, at its first place |
+| merged receipts | **the one exception, confirmed by the lead for serving**: a warning in the log, one more in `Engine::store_news()`, and the statement is served with the receipts it came with |
 
 Why the exception: an error for this one key would not stay with this one key. Every page of the feed that holds the
 statement, every whole scan and every reading of its row would fail, for ever, though the signed statement itself is
 whole. What is lost is something a peer adds to it, and the same receipts from a peer mend it (tested, also after an
 open). The store stays open; before, one such fact refused the open. The damaged fact is left where it is, so it is told at each open,
 and it goes with its statement.
+
+**What exactly is lost with one such fact:**
+
+- **The receipts that came after the statement was first held.** They are COSE receipts (RFC 9942) of a transparency
+  service, in the unsigned header of the one statement (label 394). They are nowhere else in this store. The receipts
+  that the first copy brought are in the log with it and stay.
+- **The place in the feed that the merge gave.** If the damage is found at an open, the statement is at its first place again.
+  A peer that has paged past that place is not told of it again until receipts are merged anew.
+- That time also counts for "one more than the last one given". If it was the largest of all and the clock has gone back
+  too, a new statement can get a smaller time, and a peer that has paged further does not find it in the feed. Only read, not run.
+- **No voice.** Each voice is a statement of its own in the log, with its own signature. A test damages the receipts of
+  one of three voices, and all three are served.
+- It is not known which receipts they were. If a peer brings only some of them, the statement counts as mended.
+
+**Who decides by receipts** (read, not run): in this crate **nobody**. `receipt_rule` and `read_receipt` in
+`edition2/receipts.rs` have no caller. The function `admission_unit_receipt`, which the comments there and in
+`admission_unit.rs` name as the check before a unit runs, does not exist any more, nor does `admission_unit_runnable`. The Kernel
+at our revision does not name the header. What is left are the merges at a put and the bytes that are served. A host that reads
+the receipts out of these bytes by that rule can only wait longer: a receipt that is missing never makes a unit
+run. So no read has to be an error for that statement.
+
+**The host can count it:** `served_without_merged_receipts` in `Engine::store_news()`, 0 if all is well. Damage from before the open is known at the open,
+later damage from the first read that meets it. A statement is counted once, and not any more when receipts are merged
+again or it is erased. Tested, and each of these seen to fail. If the facts' keys are lost and the index too, nobody
+knows that there were receipts: that is not in this count but in `records_lost` there. One case is only read: a reader meets the
+damage while a writer mends it, and does not count it then.
+
+**Lost facts with the index kept.** `a_blobs_rows_are_not_said_where_facts_were_lost` lost a fact with the index gone, for
+`for_tests::lose_fact` removes it. That a loss in the last commit is not seen then is the limit in `STEP2.md`. The test now has the other case too: with the index
+kept, the key of the last commit is damaged in the log, the state is not entered, and every list is still whole, for the index knows
+the keys and these facts have nothing else.
 
 ## 14. Which time a statement gets
 
