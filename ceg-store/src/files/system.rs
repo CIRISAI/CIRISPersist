@@ -330,8 +330,10 @@ mod tests {
     }
 
     /// Folders whose sync takes long, and whether it is done.
+    #[cfg(unix)]
     static SLOW: Mutex<Option<(PathBuf, bool)>> = Mutex::new(None);
 
+    #[cfg(unix)]
     pub(super) fn slow(folder: &Path) {
         let is = |s: &Option<(PathBuf, bool)>| s.as_ref().is_some_and(|s| s.0 == folder);
         if is(&SLOW.lock().unwrap()) {
