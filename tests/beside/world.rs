@@ -10,6 +10,9 @@
 //! `ask::produce` draw a random salt for a member that is blind (the words of
 //! a message), so [`blind`] mints that member here, with a salt of the seed.
 
+#[path = "world_files.rs"]
+mod files;
+
 use super::rng::Rng;
 use ciris_crypto::composite::CompositeSigningKey;
 use ciris_persist::ask::moderation::{
@@ -31,7 +34,7 @@ use ciris_persist::ask::produce::{
 use ciris_persist::ask::produce::{claim_withdraw, consent_grant, counted_withdraw, ClaimScope};
 use ciris_persist::ask::produce::{consent_row, ConsentStatement, ReplicationGrant};
 use ciris_persist::ask::produce::{steward_purge_notice, PurgePlacement, StewardPurgeNotice};
-use ciris_persist::ask::steward::row_record;
+use ciris_persist::ask::steward::{blob_record, row_record};
 use ciris_persist::federation::edition2::emit::{
     draft_row, key_record_naming, key_record_payload, key_record_statement_draft, refs_target,
     self_key_record_payload, with_member, Draft,
@@ -45,6 +48,7 @@ use ciris_persist::federation::edition2::receipts::with_receipts;
 use ciris_persist::federation::erasable::{digest_of, with_disclosures};
 use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::{identity_ref, thumbprint};
+use files::BigFile;
 use serde_json::{json, Value as Json};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, VecDeque};
@@ -94,6 +98,23 @@ pub enum Op {
     Finalize(RowId),
     /// `Engine::steward_purge_execute` for a notice, over these records.
     Purge(RowId, Vec<String>),
+    /// `Engine::put_file_bytes`: a file kept as one blob, for its row.
+    KeepBytes(RowId, Vec<u8>),
+    /// `Engine::put_file_manifest`: the manifest of a chunked file and the
+    /// signed head (as JSON) that seals its stream.
+    Manifest(RowId, Vec<u8>, String),
+    /// `Engine::put_file_chunk` at a position.
+    Chunk(RowId, u64, Vec<u8>),
+    /// `Engine::begin_blob`, then the parts, then the end.
+    Receive {
+        row: RowId,
+        id: [u8; 32],
+        declared: u64,
+        parts: Vec<Vec<u8>>,
+        end: Ending,
+    },
+    /// `Engine::cut_withdrawn_file_chunks`, then `cut_withdrawn_file_blob`.
+    Cut(RowId),
     /// Keep the generation and the place in the feed, for later reads.
     Mark,
     /// Close the store and open it again (a store in memory stays, and gets a
@@ -104,14 +125,46 @@ pub enum Op {
     Kill,
 }
 
+/// How a receiver of a blob's bytes ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    Finish,
+    Abort,
+    Drop,
+}
+
 impl Op {
     /// Its kind, by name: `Mark`, `Purge`, ...
     pub fn kind(&self) -> String {
-        format!("{self:?}")
-            .split(['(', ' '])
-            .next()
-            .unwrap_or("")
-            .to_owned()
+        match self {
+            Op::Admit { .. } => "Admit",
+            Op::WithdrawalSweep => "WithdrawalSweep",
+            Op::Takedown(_) => "Takedown",
+            Op::TakedownSweep => "TakedownSweep",
+            Op::Finalize(_) => "Finalize",
+            Op::Purge(..) => "Purge",
+            Op::KeepBytes(..) => "KeepBytes",
+            Op::Manifest(..) => "Manifest",
+            Op::Chunk(..) => "Chunk",
+            Op::Receive { .. } => "Receive",
+            Op::Cut(_) => "Cut",
+            Op::Mark => "Mark",
+            Op::Reopen => "Reopen",
+            Op::Kill => "Kill",
+        }
+        .to_owned()
+    }
+
+    /// For a step about a file's bytes: the file row, and the address of the
+    /// bytes it brings.
+    pub fn file(&self) -> Option<(RowId, Option<RowId>)> {
+        let sha = |b: &[u8]| Some(RowId(Sha256::digest(b).into()));
+        Some(match self {
+            Op::KeepBytes(r, b) | Op::Manifest(r, b, _) | Op::Chunk(r, _, b) => (*r, sha(b)),
+            Op::Receive { row, id, .. } => (*row, Some(RowId(*id))),
+            Op::Cut(r) => (*r, None),
+            _ => return None,
+        })
     }
 }
 
@@ -163,6 +216,27 @@ impl Step {
             Op::Takedown(r) => json!({ "takedown": r.hex() }),
             Op::Finalize(r) => json!({ "finalize": r.hex() }),
             Op::Purge(r, sel) => json!({ "purge": r.hex(), "selection": sel }),
+            Op::KeepBytes(r, b) => json!({ "keep": r.hex(), "bytes": hex::encode(b) }),
+            Op::Manifest(r, b, h) => {
+                json!({ "manifest": r.hex(), "bytes": hex::encode(b), "head": h })
+            }
+            Op::Chunk(r, seq, b) => {
+                json!({ "chunk": r.hex(), "seq": seq, "bytes": hex::encode(b) })
+            }
+            Op::Receive {
+                row,
+                id,
+                declared,
+                parts,
+                end,
+            } => json!({
+                "receive": row.hex(),
+                "id": hex::encode(id),
+                "declared": declared,
+                "parts": parts.iter().map(hex::encode).collect::<Vec<_>>(),
+                "end": format!("{end:?}"),
+            }),
+            Op::Cut(r) => json!({ "cut": r.hex() }),
         };
         json!({ "n": self.n, "now_ms": self.now_ms, "what": self.what, "op": op })
     }
@@ -170,6 +244,7 @@ impl Step {
     pub fn from_json(v: &Json) -> Option<Step> {
         let o = &v["op"];
         let row = |k: &str| o[k].as_str().and_then(hex32).map(RowId);
+        let bytes = |k: &str| hex::decode(o[k].as_str()?).ok();
         let op = if let Some(b) = o["admit"].as_str() {
             Op::Admit {
                 bytes: hex::decode(b).ok()?,
@@ -192,6 +267,30 @@ impl Step {
                 sel.map(|x| x.as_str().map(str::to_owned))
                     .collect::<Option<_>>()?,
             )
+        } else if let Some(r) = row("keep") {
+            Op::KeepBytes(r, bytes("bytes")?)
+        } else if let Some(r) = row("manifest") {
+            Op::Manifest(r, bytes("bytes")?, o["head"].as_str()?.to_owned())
+        } else if let Some(r) = row("chunk") {
+            Op::Chunk(r, o["seq"].as_u64()?, bytes("bytes")?)
+        } else if let Some(r) = row("cut") {
+            Op::Cut(r)
+        } else if let Some(r) = row("receive") {
+            let parts = o["parts"].as_array()?.iter();
+            Op::Receive {
+                row: r,
+                id: hex32(o["id"].as_str()?)?,
+                declared: o["declared"].as_u64()?,
+                parts: parts
+                    .map(|p| hex::decode(p.as_str()?).ok())
+                    .collect::<Option<_>>()?,
+                end: match o["end"].as_str()? {
+                    "Finish" => Ending::Finish,
+                    "Abort" => Ending::Abort,
+                    "Drop" => Ending::Drop,
+                    _ => return None,
+                },
+            }
         } else {
             match o.as_str()? {
                 "withdrawal_sweep" => Op::WithdrawalSweep,
@@ -266,9 +365,12 @@ struct Row {
     sha: Option<[u8; 32]>,
 }
 
+#[derive(Clone)]
 struct Made {
     what: String,
     bytes: Vec<u8>,
+    /// Another step than an admission.
+    op: Option<Op>,
 }
 
 /// A neighbourhood: some people, their rooms and what they wrote. A room's
@@ -321,6 +423,8 @@ pub struct World {
     bundle: Option<[u8; 32]>,
     /// The withdrawals of flags, by the item flagged.
     ended: BTreeMap<RowId, Vec<[u8; 32]>>,
+    /// The files whose bytes are not in their row, newest last.
+    big: Vec<BigFile>,
 }
 
 /// Every second world begins with the test's genesis in both stores.
@@ -398,6 +502,7 @@ impl World {
             seed,
             refusals: 0,
             ended: BTreeMap::new(),
+            big: Vec::new(),
             bundle: begins_with_genesis(seed).then(|| genesis().object_id),
         };
         // Actor 0 is the node both stores belong to.
@@ -437,6 +542,10 @@ impl World {
 
     /// The clock moves on; sometimes it stands, jumps days or goes back.
     fn tick(&mut self) {
+        // In one world of 16 the clock stands most of the time.
+        if self.seed % 16 == 7 && self.rng.chance(90) {
+            return;
+        }
         self.now_ms += match self.rng.below(100) {
             0..=9 => 0,
             10 => -i64::try_from(self.rng.below(60_000)).expect("small"),
@@ -499,6 +608,9 @@ impl World {
     }
 
     fn offer(&mut self, m: Made, how: &str) -> (String, Op) {
+        if let Some(op) = m.op {
+            return (format!("{how}{}", m.what), op);
+        }
         let offered = self
             .rng
             .chance(10)
@@ -533,6 +645,9 @@ impl World {
     // ------------------------------------------------ again, and refusals
 
     fn again(&mut self) -> (String, Op) {
+        if !self.big.is_empty() && self.rng.chance(20) {
+            return self.bytes_again();
+        }
         // Half of the time one of the last ones.
         let len = self.given.len() as u64;
         let i = if self.rng.chance(50) {
@@ -713,6 +828,7 @@ impl World {
         self.ready.push_back(Made {
             what: what.into(),
             bytes: bytes.to_vec(),
+            op: None,
         });
     }
 
@@ -857,7 +973,8 @@ impl World {
             9..=14 => self.make_invitation(),
             15..=17 => self.make_leaving(),
             18..=51 => self.make_content(),
-            52..=59 => self.make_file(),
+            52..=55 => self.make_file(),
+            56..=59 => self.make_big_file(),
             60..=63 => self.make_edit(),
             64..=74 => self.make_withdrawal(),
             75 | 76 => self.make_own_claim(),
@@ -1364,7 +1481,6 @@ impl World {
     fn make_file(&mut self) {
         let r = self.a_room();
         let by = self.a_member(r);
-        let (hand, pen) = self.hand(by);
         let k = usize::try_from(1 + self.rng.below(600)).expect("small");
         // Some files have the same bytes, so the same address.
         let bytes = if self.rng.chance(20) {
@@ -1373,6 +1489,30 @@ impl World {
             self.rng.bytes(k)
         };
         let sha: [u8; 32] = Sha256::digest(&bytes).into();
+        let address = format!("sha256:{}", hex::encode(sha));
+        let address = FileAddress::Digest(&address);
+        let (hand, pen) = self.hand(by);
+        let i = self.file_statement(
+            r,
+            by,
+            (hand, &pen),
+            address,
+            bytes.len() as u64,
+            Some(&bytes),
+        );
+        self.rows[i].sha = Some(sha);
+    }
+
+    /// Make a public file row and push it; its place in `rows`.
+    fn file_statement(
+        &mut self,
+        r: usize,
+        by: usize,
+        (hand, pen): (usize, &Pen),
+        address: FileAddress<'_>,
+        size: u64,
+        bytes: Option<&[u8]>,
+    ) -> usize {
         let (kind, group, head) = (
             self.rooms[r].kind,
             self.rooms[r].group.clone(),
@@ -1383,10 +1523,10 @@ impl World {
         // system. So the row is drafted with it, and its body made here.
         let salt_name = format!("{}.txt", self.rng.of(&WORDS));
         let d = file_row(
-            &pen,
-            FileAddress::Digest(&format!("sha256:{}", hex::encode(sha))),
-            bytes.len() as u64,
-            Some(&bytes),
+            pen,
+            address,
+            size,
+            bytes,
             &FileBody::Public {
                 format: "text/plain",
                 name: &salt_name,
@@ -1404,13 +1544,20 @@ impl World {
             },
         )
         .expect("file row");
-        let (d, disclosure) = self.reblind(&d.draft, &pen, "name", t(&salt_name));
+        let (d, disclosure) = self.reblind(&d.draft, pen, "name", t(&salt_name));
         let bare = self.sign(hand, &d);
         let i = self.row(&bare, "file:v1", Kind::File, by, Some(r));
-        self.rows[i].sha = Some(sha);
         self.rooms[r].content.push(i);
         let st = with_disclosures(&bare, &[disclosure]).expect("with its name");
-        self.push("a small file", &st);
+        self.push(
+            if bytes.is_some() {
+                "a small file"
+            } else {
+                "a file with its bytes apart"
+            },
+            &st,
+        );
+        i
     }
 
     /// `d` with the blind member `key` of its body minted again, with a salt
@@ -1549,6 +1696,7 @@ impl World {
                     },
                     &w,
                 );
+                self.after_withdrawal(self.rows[i].id);
                 // Sometimes the row is offered again after it.
                 if self.rng.chance(40) {
                     self.push("a withdrawn row comes again", &st);
@@ -1773,8 +1921,9 @@ impl World {
         let basis = *self
             .rng
             .of(&["community_standards", "dmca512", "ncmec_csam"]);
-        let sha = self.rows[i].sha.expect("a file has an address");
         let row = self.rows[i].id;
+        let sha = self.an_address(row);
+        let sha = sha.unwrap_or_else(|| self.rows[i].sha.expect("a file has an address"));
         let d = takedown_notice(
             &pen,
             &TakedownNotice {
@@ -1802,6 +1951,7 @@ impl World {
         self.notices.push(id);
         self.push(format!("a takedown notice ({basis})"), &st);
         self.plan(id, Op::Takedown(id), "carry out a takedown");
+        self.bytes_later(row, 40);
     }
 
     /// The holders of the genesis take some rows down everywhere.
@@ -1813,6 +1963,14 @@ impl World {
                 let r = row_record(&self.rows[i].id);
                 if !sel.contains(&r) {
                     sel.push(r);
+                }
+                // The bytes themselves, by their address.
+                if let Some(sha) = self.an_address(self.rows[i].id) {
+                    let b = blob_record(&sha);
+                    if self.rng.chance(60) && !sel.contains(&b) {
+                        sel.push(b);
+                    }
+                    self.bytes_later(self.rows[i].id, 40);
                 }
             }
         }
@@ -2078,7 +2236,14 @@ impl World {
             let w = self.sign(0, &d);
             let due = self.n + 20 + self.rng.below(100);
             let what = "a refusal is lifted".to_owned();
-            self.later.push((due, Made { what, bytes: w }));
+            self.later.push((
+                due,
+                Made {
+                    what,
+                    bytes: w,
+                    op: None,
+                },
+            ));
         }
     }
 

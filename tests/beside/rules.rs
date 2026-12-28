@@ -2,7 +2,8 @@
 //! leaves out because a store cannot do it yet. Nothing here is silent: a run
 //! prints every name with how often it was met ([`super::run::Stats`]).
 
-use super::reads::{Ans, Read, CANNOT_SAY, NAMES, OLD_OPEN};
+use super::bytes;
+use super::reads::{known, Ans, Read, CANNOT_SAY, NAMES, OLD_OPEN};
 use super::world::{Door, Op, Step};
 use std::collections::BTreeSet;
 
@@ -17,6 +18,47 @@ pub const ENDED: &str = "THE SIDE ENDED OR HANGS";
 
 /// The allowed difference after an open, by name.
 pub const AFTER_AN_OPEN: &str = "after an open the new store cannot say what changed before it";
+
+/// The allowed difference in the feed, by name.
+pub const PLACE_TWICE: &str = "SQLite gives a place in the feed a second time, after the newest \
+     statement was dropped and while the clock is not ahead of it; the new store does not. The \
+     world ends there";
+
+/// The places in the feed each side gave to statements, in order.
+///
+/// A place is the clock (µs), or one past the last one. SQLite takes "the last
+/// one" from what it holds, so when the newest statement was dropped and the
+/// clock is not ahead of it, the next one gets a place that was given before,
+/// and a reader who has paged past it never sees it. The new store never gives
+/// a place twice. The lead of the work decided that this is not copied.
+///
+/// All later places are then shifted, and what a page holds too. So the world
+/// ends where it is met, and the run counts it.
+#[derive(Default)]
+pub struct Places {
+    /// The highest place each side has given.
+    top: Option<(i64, i64)>,
+}
+
+impl Places {
+    /// The answers to `first_held`. Is this the allowed difference? A's place is
+    /// one it had passed, and B's is exactly one past its last.
+    pub fn given(&mut self, a: &Ans, b: &Ans) -> bool {
+        let place = |x: &Ans| match x {
+            Ans::Text(s) => s.strip_prefix("Ok(Some(")?.strip_suffix("))")?.parse().ok(),
+            _ => None,
+        };
+        let (Some(a), Some(b)) = (place(a), place(b)) else {
+            return false;
+        };
+        let (ta, tb) = self.top.unwrap_or((i64::MIN, i64::MIN));
+        if a != b && ta == tb {
+            return a <= ta && b == tb + 1;
+        }
+        self.top = Some((ta.max(a), tb.max(b)));
+        false
+    }
+}
 
 /// How two answers stand to each other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +101,7 @@ pub fn compare(q: Option<&Read>, a: &Ans, b: &Ans) -> Verdict {
 }
 
 /// The kinds of step that can be left out. (`genesis`: a world begins without.)
-const STEPS: [&str; 9] = [
+const STEPS: [&str; 14] = [
     "genesis",
     "Mark",
     "Reopen",
@@ -69,6 +111,11 @@ const STEPS: [&str; 9] = [
     "TakedownSweep",
     "Finalize",
     "Purge",
+    "KeepBytes",
+    "Manifest",
+    "Chunk",
+    "Receive",
+    "Cut",
 ];
 const DOORS: [(&str, Door); 3] = [
     ("Ask", Door::Ask),
@@ -98,17 +145,19 @@ impl LeaveOut {
             .filter(|x| !x.is_empty())
             .collect();
         for n in &names {
-            let known = match n.split_once(':') {
-                Some(("read", r)) => NAMES.contains(&r),
+            let good = match n.split_once(':') {
+                Some(("read", r)) => known(r).is_some(),
                 Some(("step", k)) => STEPS.contains(&k),
                 Some(("door", d)) => DOORS.iter().any(|(x, _)| *x == d),
                 Some(("what", w)) => !w.is_empty(),
                 _ => false,
             };
-            if !known {
+            if !good {
                 return Err(format!(
-                    "{n:?} is nothing to leave out: read:<one of {NAMES:?}>, step:<one of \
-                     {STEPS:?}>, door:<Ask, Put or Engine>, what:<words>"
+                    "{n:?} is nothing to leave out: read:<one of {NAMES:?} or \
+                     {:?}>, step:<one of \
+                     {STEPS:?}>, door:<Ask, Put or Engine>, what:<words>",
+                    bytes::NAMES
                 ));
             }
         }

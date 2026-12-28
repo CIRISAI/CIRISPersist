@@ -31,6 +31,8 @@
 //! `CARGO_PROFILE_DEV_OPT_LEVEL=2 CARGO_PROFILE_DEV_DEBUG=0`.
 #![cfg(all(feature = "sqlite", feature = "test-anchor"))]
 
+#[path = "beside/bytes.rs"]
+mod bytes;
 #[path = "beside/pair.rs"]
 mod pair;
 #[path = "beside/planted.rs"]
@@ -345,6 +347,23 @@ fn a_store_that_begins_anew_at_an_open_is_allowed() {
     ] {
         assert_eq!(is(&t(s), &t(s)), Verdict::Differ, "{s}");
     }
+    // A place in the feed given twice: this pattern and nothing near it.
+    let held = |us: i64| t(&format!("Ok(Some({us}))"));
+    let met = |us: &[(i64, i64)]| {
+        let mut p = rules::Places::default();
+        us.iter().map(|(a, b)| p.given(&held(*a), &held(*b))).last()
+    };
+    assert_eq!(met(&[(7, 7), (7, 8)]), Some(true));
+    assert_eq!(met(&[(5, 5), (9, 9), (6, 10)]), Some(true));
+    // A new place on one side; more than one past; B below; at the start.
+    for other in [
+        &[(7, 7), (8, 9)][..],
+        &[(7, 7), (7, 9)],
+        &[(7, 7), (8, 7)],
+        &[(7, 8)],
+    ] {
+        assert_eq!(met(other), Some(false), "{other:?}");
+    }
     assert_eq!(
         rules::not_yet(&t("Err(Backend(\"ceg: not yet: a_function\"))")),
         Some("a_function")
@@ -507,27 +526,30 @@ fn the_long_run() {
     let total = number("BESIDE_STEPS", 1_000_000);
     let world = number("BESIDE_WORLD", 1_000);
     let first = number("BESIDE_SEED", 1);
-    let mut todo: Vec<Setup> = Vec::new();
-    let mut left = total;
-    while left > 0 {
-        let i = todo.len() as u64;
-        let steps = if i % 100 == 1 { world * 7 } else { world }.min(left);
-        left -= steps;
-        todo.push(Setup {
+    // More worlds than are needed: one that meets `rules::PLACE_TWICE` ends
+    // early, and the run goes on until the steps are done.
+    let mut todo: Vec<Setup> = (0..2 * total.div_ceil(world) + 2)
+        .map(|i| Setup {
             seed: first + i,
-            steps,
+            steps: if i % 100 == 1 { world * 7 } else { world },
             ..setup()
-        });
-    }
-    let worlds = todo.len();
+        })
+        .collect();
     let kept = Kept::from_env();
     let sum = kept.take(&mut todo);
-    println!("{} worlds of {worlds} were done before", sum.worlds);
+    println!(
+        "{} worlds, {} steps were done before",
+        sum.worlds, sum.steps
+    );
     let (t, before) = (Instant::now(), sum.steps);
     let sum = Mutex::new(sum);
     let bad = Mutex::new(Vec::<String>::new());
     many(&todo, |s| {
-        if !bad.lock().expect("no panic").is_empty() {
+        let enough = {
+            let d = sum.lock().expect("no panic");
+            d.steps + d.steps_left_out() >= total
+        };
+        if enough || !bad.lock().expect("no panic").is_empty() {
             return;
         }
         let since = Instant::now();
@@ -547,7 +569,7 @@ fn the_long_run() {
         d.add(one);
         let secs = t.elapsed().as_secs_f64();
         println!(
-            "seed {} in {took:.0} s; {} of {worlds} worlds, {} steps, {} reads of each side, \
+            "seed {} in {took:.0} s; {} worlds, {} steps, {} reads of each side, \
              {secs:.0} s, {:.0} steps/s",
             s.seed,
             d.worlds,
@@ -574,7 +596,7 @@ fn the_long_run() {
         .filter(|n| !sum.left_out.keys().any(|k| k.starts_with(*n)))
         .for_each(|n| println!("  LEFT OUT, never met: {n}"));
     // Steps left out are not steps done.
-    assert_eq!(sum.steps + sum.steps_left_out(), total);
+    assert!(sum.steps + sum.steps_left_out() >= total);
 }
 
 /// Every plant, and every one again as `rare`: the steps until each is found.

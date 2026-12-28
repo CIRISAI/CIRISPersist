@@ -8,6 +8,9 @@
 //!
 //! With `rare:` in front, a plant touches about one answer in sixteen.
 
+use super::bytes;
+use super::reads::{Ans, Read};
+use super::world::Op;
 use ciris_persist::federation::edition2::door::AdmittedRow;
 use ciris_persist::federation::edition2::index_reads::{RowHead, RowSelector};
 use ciris_persist::federation::edition2::names::RowId;
@@ -59,6 +62,9 @@ pub const VALUES: [&str; 8] = [
     "edition2_changed_since",
 ];
 
+/// The steps that bring bytes.
+const BRING: [&str; 4] = ["KeepBytes", "Manifest", "Chunk", "Receive"];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// Nothing: the wrapper alone, which must make no difference.
@@ -87,6 +93,12 @@ pub enum Kind {
     BeginsAnew,
     /// The token of ONE state is one given long before.
     OldToken,
+    /// The answer to a read about bytes is another one, where it says anything.
+    /// (These reads do not pass the wrapper. It proves that a run makes the
+    /// read, and that the read then has something to say.)
+    Answer(String),
+    /// After a step that kept bytes the store loses them.
+    Lose(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +131,8 @@ impl Plant {
             "still-token" => Kind::StillToken,
             "begins-anew" => Kind::BeginsAnew,
             "old-token" => Kind::OldToken,
+            "answer" => Kind::Answer(known(&bytes::NAMES)?),
+            "lose" => Kind::Lose(known(&BRING)?),
             _ => return Err(format!("no such plant: {s:?}")),
         };
         Ok(Plant { kind, rare })
@@ -139,6 +153,8 @@ impl Plant {
             Kind::StillToken => "still-token".to_owned(),
             Kind::BeginsAnew => "begins-anew".to_owned(),
             Kind::OldToken => "old-token".to_owned(),
+            Kind::Answer(q) => format!("answer:{q}"),
+            Kind::Lose(k) => format!("lose:{k}"),
         };
         if self.rare {
             format!("rare:{n}")
@@ -166,7 +182,35 @@ impl Plant {
         ] {
             out.push(p.to_owned());
         }
+        out.extend(BRING.iter().map(|k| format!("lose:{k}")));
+        out.extend(bytes::NAMES.iter().map(|q| format!("answer:{q}")));
         out
+    }
+
+    /// Does the store lose what this step about bytes brought?
+    pub fn loses(&self, op: &Op, a: &Ans) -> bool {
+        let of = matches!(&self.kind, Kind::Lose(k) if *k == op.kind());
+        let kept = matches!(a, Ans::Text(s) if s.contains("Stored("));
+        of && kept && self.hit(&format!("{:?}", op.file()))
+    }
+
+    /// Is the answer to this read about bytes given as another one?
+    pub fn spoils(&self, q: &Read, a: &Ans) -> bool {
+        matches!(&self.kind, Kind::Answer(n) if n == q.name)
+            && a.says()
+            && self.hit(&format!("{q:?}"))
+    }
+
+    /// Is this one the plant touches? The text itself decides, so the same
+    /// question gets the same answer again.
+    fn hit(&self, text: &str) -> bool {
+        if !self.rare {
+            return true;
+        }
+        let h = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        (h >> 32) % 16 == 0
     }
 }
 
@@ -242,16 +286,8 @@ impl Planted {
         self.fired.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Is this answer one the plant touches? The answer itself decides, so
-    /// the same question gets the same answer again.
     fn hit(&self, answer: &str) -> bool {
-        if !self.plant.rare {
-            return true;
-        }
-        let h = answer.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
-        (h >> 32) % 16 == 0
+        self.plant.hit(answer)
     }
 
     fn list<T: std::fmt::Debug>(&self, name: &str, after: bool, mut v: Vec<T>) -> Vec<T> {

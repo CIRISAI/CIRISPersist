@@ -105,6 +105,23 @@ fn outcome(a: &Ans) -> String {
     String::new()
 }
 
+/// The same for a step about bytes: the names in its answer, without digests,
+/// numbers and texts.
+fn outcome_of_bytes(a: &Ans) -> String {
+    let Ans::Text(s) = a else {
+        return String::new();
+    };
+    let mut out: Vec<&str> = Vec::new();
+    for w in s.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        let name = w.len() < 40 && w.starts_with(|c: char| c.is_alphabetic());
+        if name && !out.contains(&w) && !["Some", "None", "Ok"].contains(&w) {
+            out.push(w);
+        }
+    }
+    out.truncate(7);
+    out.join(" ")
+}
+
 /// How a world ends: without a difference, or with the first one and the steps
 /// given until then, for [`shorten`].
 pub type End = Result<(), Box<(Found, Vec<Step>)>>;
@@ -141,7 +158,11 @@ pub fn run(s: &Setup) -> (Stats, End) {
         let (a, b, differ) = pair.act(&step, &mut stats);
         stats.steps += 1;
         if !matches!(step.op, Op::Mark | Op::Reopen | Op::Kill) {
-            let words = format!("{:<44} {kind}", outcome(&a));
+            let out = match step.op.file() {
+                Some(_) => outcome_of_bytes(&a),
+                None => outcome(&a),
+            };
+            let words = format!("{out:<44} {kind}");
             *stats.answers.entry(words).or_default() += 1;
         }
         stats.fired = pair.fired();
@@ -174,6 +195,10 @@ pub fn run(s: &Setup) -> (Stats, End) {
                 b,
             };
             return (stats, Err(Box::new((f, given))));
+        }
+        if pair.ended {
+            stats.fired = pair.fired();
+            return (stats, Ok(()));
         }
     }
     // The end: read everything.
@@ -304,6 +329,9 @@ impl Case {
                     });
                 }
             }
+            if pair.ended {
+                return None;
+            }
         }
         None
     }
@@ -343,6 +371,12 @@ fn concerned(f: &Found, steps: &[Step], wide: bool) -> Vec<Step> {
                 rows.extend(t.a.names.iter().map(|n| n.row));
             }
         }
+        for (row, sha) in steps.iter().filter_map(|s| s.op.file()) {
+            if rows.contains(&row) || sha.is_some_and(|s| rows.contains(&s)) {
+                rows.insert(row);
+                rows.extend(sha);
+            }
+        }
         if rows.len() == before {
             break;
         }
@@ -355,6 +389,7 @@ fn concerned(f: &Found, steps: &[Step], wide: bool) -> Vec<Step> {
         .filter(|(i, (s, t))| {
             *i == last
                 || matches!(s.op, Op::Mark)
+                || s.op.file().is_some_and(|(row, _)| rows.contains(&row))
                 || t.as_ref().is_some_and(|t| {
                     rows.contains(&t.a.row_id)
                         || (t.a.family == "key:record" && rows.len() < 400)

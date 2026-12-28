@@ -10,6 +10,7 @@ use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::store::{address_of, placement_of};
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::{identity_ref, IDENTITY_REF_PREFIX};
+use serde_json::Value as Json;
 use std::collections::BTreeSet;
 
 /// A list that keeps the order things came in and holds each once.
@@ -133,6 +134,9 @@ pub struct Seen {
     recipients: Once<String>,
     notices: Once<RowId>,
     shas: Once<RowId>,
+    /// Files whose bytes are apart: `(row, an address of its bytes)`.
+    files: Once<(RowId, RowId)>,
+    streams: Once<String>,
     marks: Vec<u64>,
 }
 
@@ -148,6 +152,17 @@ impl Seen {
             Op::Mark => self.marks.push(s.n),
             Op::Takedown(n) | Op::Purge(n, _) | Op::Finalize(n) => self.notices.add(*n),
             _ => {}
+        }
+        if let Some((row, Some(sha))) = s.op.file() {
+            self.files.add((row, sha));
+            self.shas.add(sha);
+        }
+        if let Op::Manifest(_, _, head) = &s.op {
+            let head: Json = serde_json::from_str(head).expect("a head");
+            let id = head["log_id"]
+                .as_str()
+                .and_then(|s| s.strip_prefix("stream:"));
+            self.streams.add(id.expect("a stream").to_owned());
         }
         let Some(t) = t else { return };
         let a = &t.a;
@@ -213,6 +228,7 @@ impl Seen {
                 ));
             }
         }
+        self.bytes_touched(rng, op, t, &mut out);
         let Some(t) = t else { return out };
         let a = &t.a;
         let id = a.row_id;
@@ -305,6 +321,137 @@ impl Seen {
         out
     }
 
+    /// The reads of bytes that a step can have changed: those of the files it is
+    /// about, and after a withdrawal, a sweep or a notice carried out, of some
+    /// files whatever it was about.
+    fn bytes_touched(&self, rng: &mut Rng, op: &Op, t: Option<&Touch>, out: &mut Vec<Read>) {
+        let mut about: Vec<(RowId, RowId)> = Vec::new();
+        if let Some((row, sha)) = op.file() {
+            let of = |f: &&(RowId, RowId)| f.0 == row;
+            about.extend(sha.map(|s| (row, s)));
+            about.extend(self.files.all.iter().filter(of).take(6));
+            if let Some(s) = sha {
+                for name in ["blob_provenance", "blob_associations", "blob_first_seen"] {
+                    out.push(read(name, &[s], &[], &[]));
+                }
+            }
+            for name in ["file_manifest", "file_plan", "file_holdings", "read_file"] {
+                out.push(read(name, &[row], &[], &[]));
+            }
+            // Dear: it looks at every file row held.
+            if rng.chance(12) {
+                out.push(read("owed_files", &[], &[], &[1000]));
+            }
+            if let Some(s) = self.streams.all.last() {
+                out.push(read("stream_chunks", &[], &[s], &[]));
+                out.push(read("stream_head", &[], &[s], &[]));
+            }
+        }
+        let names = |f: &&(RowId, RowId)| {
+            t.is_some_and(|t| t.a.row_id == f.0 || t.a.names.iter().any(|n| n.row == f.0))
+        };
+        about.extend(self.files.all.iter().filter(names).take(6));
+        if matches!(
+            op,
+            Op::Takedown(_)
+                | Op::Purge(..)
+                | Op::Finalize(_)
+                | Op::TakedownSweep
+                | Op::WithdrawalSweep
+                | Op::Reopen
+                | Op::Kill
+        ) {
+            about.extend(self.files.all.iter().rev().take(12));
+            out.push(read("seals", &[], &[], &[]));
+        }
+        about.sort_unstable();
+        about.dedup();
+        for (row, sha) in about {
+            for name in ["blob", "blob_head", "blob_received_under", "file_blobs_of"] {
+                out.push(read(name, &[sha], &[], &[]));
+            }
+            if rng.chance(30) {
+                out.push(read("file_holders", &[row], &[], &[]));
+                out.push(read("chunk_positions", &[sha], &[], &[]));
+                out.push(read("dag_chunks", &[sha], &[], &[]));
+            }
+        }
+    }
+
+    /// One read about bytes seen so far.
+    fn any_of_bytes(&self, rng: &mut Rng) -> Option<Read> {
+        let (row, sha) = *self.files.some(rng)?;
+        // Where a range begins and how long it is, around the edges too.
+        let edge = |rng: &mut Rng| *rng.of(&[0, 1, 4_095, 4_096, 16_384, 16_385, 20_000, u64::MAX]);
+        Some(match rng.below(22) {
+            0 => read("blob", &[sha], &[], &[]),
+            1 => read("blob_len", &[sha], &[], &[]),
+            2 => {
+                let all: Vec<RowId> = (0..1 + rng.below(6))
+                    .filter_map(|_| self.shas.some(rng).copied())
+                    .collect();
+                read("has_blob", &all, &[], &[])
+            }
+            3 => read("file_bytes", &[*self.shas.some(rng)?], &[], &[]),
+            4 | 5 => read("blob_range", &[sha], &[], &[edge(rng), edge(rng)]),
+            6 | 7 => {
+                // Turned round now and then; the end is the last byte.
+                let (a, b) = (rng.below(20_000), rng.below(20_000));
+                read("stored_range", &[sha], &[], &[a, b])
+            }
+            8 => {
+                let name = *rng.of(&[
+                    "blob_head",
+                    "blob_provenance",
+                    "blob_associations",
+                    "blob_first_seen",
+                    "blob_received_under",
+                    "blob_is_a_disclosure",
+                ]);
+                read(name, &[*self.shas.some(rng)?], &[], &[])
+            }
+            9 => read("file_blobs_of", &[sha], &[], &[]),
+            10 => read("dag_chunks", &[sha], &[], &[]),
+            11 => read("chunk_positions", &[sha], &[], &[]),
+            12 => {
+                let name = *rng.of(&["file_manifest", "file_head", "file_plan"]);
+                read(name, &[row], &[], &[])
+            }
+            13 => read("file_chunks", &[row], &[], &[rng.below(5), rng.below(5)]),
+            14 => read("file_chunk", &[row], &[], &[rng.below(5)]),
+            15 => read("file_holdings", &[row], &[], &[]),
+            16 => read("read_file", &[row], &[], &[]),
+            17 | 18 => {
+                let name = *rng.of(&["stream_chunks", "stream_head", "file_rows_of_stream"]);
+                read(name, &[], &[self.streams.some(rng)?], &[])
+            }
+            19 if rng.chance(50) => read("owed_files", &self.place(rng), &[], &[1 + rng.below(8)]),
+            20 => read("seals", &[], &[], &[]),
+            _ => read("blob", &[sha], &[], &[]),
+        })
+    }
+
+    /// One of the gates and lists that say who holds and who may have bytes.
+    fn any_gate(&self, rng: &mut Rng) -> Option<Read> {
+        let (row, sha) = *self.files.some(rng)?;
+        let peer = self.keys.some(rng)?.clone();
+        Some(match rng.below(7) {
+            0 => read("may_offer_blob", &[sha], &[&peer], &[]),
+            1 => read("may_receive_blob", &[sha], &[&peer], &[]),
+            2 => {
+                let s = self.streams.some(rng)?;
+                read("may_offer_file_blob", &[sha], &[&peer, s], &[])
+            }
+            3 => {
+                let s = self.streams.some(rng)?;
+                read("may_receive_file_blob", &[sha], &[&peer, s], &[])
+            }
+            4 => read("may_serve", &[row, sha], &[&peer], &[]),
+            5 => read("file_received_by", &[row], &[], &[]),
+            _ => read("file_holders", &[row], &[], &[]),
+        })
+    }
+
     /// A place to begin a page after: a row that was, or no row at all.
     fn place(&self, rng: &mut Rng) -> Vec<RowId> {
         match rng.below(10) {
@@ -316,12 +463,18 @@ impl Seen {
 
     /// One read of the store, about anything seen so far.
     pub fn any_of_store(&self, rng: &mut Rng) -> Option<Read> {
+        if rng.chance(12) {
+            return self.any_of_bytes(rng);
+        }
         let kind = rng.below(45);
         self.any(rng, kind)
     }
 
     /// One reading above the store: these cost a hundred times as much.
     pub fn any_above(&self, rng: &mut Rng) -> Option<Read> {
+        if rng.chance(20) {
+            return self.any_gate(rng);
+        }
         let kind = 45 + rng.below(19);
         self.any(rng, kind)
     }
@@ -579,6 +732,49 @@ impl Seen {
         for s in &self.shas.all {
             out.push(of("withheld_bytes", s));
         }
+        for (row, sha) in &self.files.all {
+            out.push(read("may_serve", &[*row, *sha], &[&node_ref()], &[]));
+            out.push(read("file_bytes", &[*sha], &[], &[]));
+            out.push(read("blob_range", &[*sha], &[], &[100, 5_000]));
+            for name in [
+                "blob",
+                "blob_len",
+                "has_blob",
+                "blob_head",
+                "blob_provenance",
+                "blob_associations",
+                "blob_first_seen",
+                "blob_received_under",
+                "blob_is_a_disclosure",
+                "file_blobs_of",
+                "dag_chunks",
+                "chunk_positions",
+            ] {
+                out.push(of(name, sha));
+            }
+        }
+        let rows: BTreeSet<RowId> = self.files.all.iter().map(|f| f.0).collect();
+        for row in &rows {
+            for name in [
+                "file_manifest",
+                "file_head",
+                "file_plan",
+                "file_holdings",
+                "file_received_by",
+                "file_holders",
+                "read_file",
+            ] {
+                out.push(of(name, row));
+            }
+            out.push(read("file_chunks", &[*row], &[], &[0, 1000]));
+        }
+        for s in &self.streams.all {
+            for name in ["stream_chunks", "stream_head", "file_rows_of_stream"] {
+                out.push(read(name, &[], &[s], &[]));
+            }
+        }
+        out.push(read("owed_files", &[], &[], &[100_000]));
+        out.push(read("seals", &[], &[], &[]));
         for m in &self.marks {
             out.push(read("changed_since", &[], &[], &[*m]));
         }

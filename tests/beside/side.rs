@@ -6,6 +6,7 @@
 //! would never be tested. A node has one store, so each side has a process
 //! ([`serve`]); the test talks to it ([`super::pair`]).
 
+use super::bytes;
 use super::planted::{Plant, Planted};
 use super::reads::{ask, Ans, Read};
 use super::rules::TOKEN_TWICE;
@@ -295,6 +296,15 @@ impl Side {
 
     /// Do the step here; the answer as a value.
     pub async fn act(&mut self, s: &Step) -> Ans {
+        if let Some(a) = bytes::act(self, &s.op).await {
+            if let Some((_, Some(sha))) = s.op.file() {
+                let plant = self.plant.as_ref();
+                if plant.is_some_and(|p| p.loses(&s.op, &a)) && bytes::lose(self, &sha.0).await {
+                    self.fired.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            return a;
+        }
         match &s.op {
             Op::Admit {
                 bytes,
@@ -343,6 +353,11 @@ impl Side {
                 self.engine().purge_finalize(&n.hex()).await
             )),
             Op::Mark => self.mark(s.n).await,
+            Op::KeepBytes(..)
+            | Op::Manifest(..)
+            | Op::Chunk(..)
+            | Op::Receive { .. }
+            | Op::Cut(_) => unreachable!("done above"),
             Op::Reopen | Op::Kill => {
                 // What a store in memory holds would be gone with it, so there
                 // the engine alone is new: what an engine keeps in memory (the
@@ -435,7 +450,11 @@ pub async fn serve(line: &mut TcpStream) {
                 for q in v["ask"].as_array().expect("reads") {
                     let q = Read::from_json(q).expect("a read");
                     let t = Instant::now();
-                    let a = ask(side, &q, now_ms).await;
+                    let mut a = ask(side, &q, now_ms).await;
+                    if side.plant.as_ref().is_some_and(|p| p.spoils(&q, &a)) {
+                        side.fired.fetch_add(1, Ordering::Relaxed);
+                        a = Ans::Text("another answer".into());
+                    }
                     a.put(t.elapsed(), &mut out);
                 }
             }

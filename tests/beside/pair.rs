@@ -1,7 +1,7 @@
 //! The two sides from the test's end: a process for each, and a line to it.
 
 use super::reads::{Ans, Read};
-use super::rules::{compare, Verdict, ENDED};
+use super::rules::{compare, Places, Verdict, ENDED, PLACE_TWICE};
 use super::run::{Setup, Stats};
 use super::side::{in_memory, receive, send};
 use super::world::{Op, Step};
@@ -172,6 +172,9 @@ pub struct Pair {
     now_ms: i64,
     genesis: bool,
     tell_keys: bool,
+    places: Places,
+    /// The allowed difference after which nothing more is compared.
+    pub ended: bool,
 }
 
 impl Pair {
@@ -182,6 +185,8 @@ impl Pair {
             now_ms,
             genesis: s.genesis(),
             tell_keys: !s.leave.has("step", "WithdrawalSweep"),
+            places: Places::default(),
+            ended: false,
         };
         for h in [&mut p.a, &mut p.b] {
             h.open(now_ms, s.genesis(), p.tell_keys, &Json::Null);
@@ -268,6 +273,11 @@ impl Pair {
                 }
                 if let Some(i) = a.hides(part[i].name) {
                     *stats.hidden.entry(i).or_default() += 1;
+                }
+                if part[i].name == "first_held" && self.places.given(&a, &b) {
+                    *stats.allowed.entry(PLACE_TWICE).or_default() += 1;
+                    self.ended = true;
+                    return None;
                 }
                 match compare(Some(&part[i]), &a, &b) {
                     Verdict::Same => {}

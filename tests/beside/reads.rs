@@ -5,6 +5,7 @@
 //!
 //! What is NOT compared as it stands, and why, is in [`HIDDEN`].
 
+use super::bytes;
 use super::side::Side;
 use ciris_persist::ask::seats::{self, Reader};
 use ciris_persist::ask::{admit, audience, claims, in_force, person, rows, takedown, withdrawals};
@@ -23,7 +24,7 @@ use std::time::Duration;
 
 /// The fields left out of a comparison, each with its reason. The lead of the
 /// work decides whether one stays here.
-pub const HIDDEN: [(&str, &str); 2] = [
+pub const HIDDEN: [(&str, &str); 3] = [
     (
         "Generation::token",
         "16 random bytes of the store. Compared instead, within one open: whether it \
@@ -36,6 +37,11 @@ pub const HIDDEN: [(&str, &str); 2] = [
         "The words are sealed under a random key, so the envelope's address is random. \
          Compared instead: the rows the envelope is of, and whether the digest is the \
          one its tombstones give.",
+    ),
+    (
+        "BlobStorage::blob_first_seen_ms",
+        "SQLite takes this instant from the system's clock, the new store from the \
+         host's, which the test sets. Compared instead: whether there is one.",
     ),
 ];
 
@@ -143,6 +149,8 @@ impl Ans {
         match self {
             _ if name.starts_with("changed_since") || name == "generation" => Some(0),
             Ans::Text(s) if s.contains(ENVELOPE) => Some(1),
+            _ if name == "seals" && self.says() => Some(1),
+            _ if name == "blob_first_seen" => Some(2),
             _ => None,
         }
     }
@@ -231,7 +239,7 @@ impl Read {
             Some(RowId(b))
         };
         Some(Read {
-            name: NAMES.iter().copied().find(|n| *n == name)?,
+            name: known(name)?,
             r: v["rows"]
                 .as_array()?
                 .iter()
@@ -251,8 +259,14 @@ impl Read {
     }
 }
 
+/// A read's name, if there is one of that name.
+pub fn known(name: &str) -> Option<&'static str> {
+    let all = NAMES.iter().chain(&bytes::NAMES);
+    all.copied().find(|n| *n == name)
+}
+
 pub fn read(name: &'static str, r: &[RowId], k: &[&str], n: &[u64]) -> Read {
-    debug_assert!(NAMES.contains(&name), "{name} is not in NAMES");
+    debug_assert!(known(name).is_some(), "{name} is not in NAMES");
     Read {
         name,
         r: r.to_vec(),
@@ -268,19 +282,20 @@ fn ids<E: std::fmt::Debug>(r: Result<Vec<RowId>, E>) -> Ans {
     }
 }
 
-fn bytes<E: std::fmt::Debug>(r: Result<Vec<Vec<u8>>, E>) -> Ans {
+fn listed<E: std::fmt::Debug>(r: Result<Vec<Vec<u8>>, E>) -> Ans {
     match r {
         Ok(v) => Ans::Bytes(v),
         Err(e) => Ans::Text(format!("Err({e:?})")),
     }
 }
 
-fn text(r: impl std::fmt::Debug) -> Ans {
+pub fn text(r: impl std::fmt::Debug) -> Ans {
     Ans::Text(format!("{r:?}"))
 }
 
-/// Every read there is. The first part asks the store, the second the
-/// readings above it.
+/// Every read there is, but for those about bytes
+/// ([`bytes::NAMES`]). The first part asks the store,
+/// the second the readings above it.
 pub const NAMES: [&str; 75] = [
     // the store
     "statement",
@@ -415,6 +430,9 @@ async fn execution(d: &dyn FederationDirectory, mut e: PurgeExecution) -> String
 /// Put `q` to `side`. `now_ms` is the world's clock.
 #[allow(clippy::too_many_lines)]
 pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
+    if bytes::NAMES.contains(&q.name) {
+        return bytes::ask(side, q).await;
+    }
     let d = side.dir();
     let r0 = || q.r[0];
     let k0 = || q.k[0].clone();
@@ -430,7 +448,7 @@ pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
                 .await
                 .map(|s| s.map(hex::encode)),
         ),
-        "voices" => bytes(d.edition2_voices(&r0()).await),
+        "voices" => listed(d.edition2_voices(&r0()).await),
         "first_held" => text(d.edition2_first_held_us(&r0()).await),
         "first_held_each" => text(d.edition2_first_held_each(&r0()).await),
         "heads" => text(d.edition2_row_heads(&q.r).await),
@@ -457,7 +475,7 @@ pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
             .await),
         "at_address" => ids(d.edition2_rows_at_address(&q.k[0], &q.k[1]).await),
         "authored_in_family" => ids(d.edition2_rows_authored_in_family(&q.k[0], &q.k[1]).await),
-        "about" => bytes(d.edition2_statements_about(&q.k[0], &q.k[1]).await),
+        "about" => listed(d.edition2_statements_about(&q.k[0], &q.k[1]).await),
         "statements_since" => {
             let Some(m) = mark() else {
                 return Ans::Text(NO_MARK.into());
@@ -476,7 +494,7 @@ pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
             d.edition2_statement_ids_since(after().map(|r| &r.0), limit32())
                 .await,
         ),
-        "objects" => bytes(d.edition2_objects(&q.k[0]).await),
+        "objects" => listed(d.edition2_objects(&q.k[0]).await),
         "generation" => match (d.edition2_generation().await, d.edition2_generation().await) {
             (Ok(Some(a)), Ok(Some(b))) => {
                 let since_last = side.asked(a);
