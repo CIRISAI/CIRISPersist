@@ -179,7 +179,7 @@ impl<F: Files> Log<F> {
     }
 
     fn make_file(&self, hash: &Id) -> Result<F::File> {
-        let file = self.files.open(&name(hash), true)?.ok_or(Error::Invalid("a file layer that makes no file"))?;
+        let file = chain::make(&*self.files, &name(hash))?;
         file.truncate(0)?;
         Ok(file)
     }

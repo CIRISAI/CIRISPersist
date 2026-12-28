@@ -201,14 +201,16 @@ fn a_damaged_voice_after_a_lost_erasure() {
                 ceg_store::log::Log::open(std::sync::Arc::new(Mem::from(image.clone())), SETTINGS, index.covers)
                     .unwrap();
             let (mut seen_newer, mut wrong) = (index.rows.contains_key(&11), false);
+            let mut older = had.contains(&[1; 32]);
             log.walk(index.covers, &TestRule, &mut |c| {
+                older |= !seen_newer && c.erased.contains(&[1; 32]);
                 seen_newer |= c.entries.iter().any(|e| e.number == 11);
                 wrong |= seen_newer && c.erased.contains(&[1; 32]);
                 Ok(())
             })
             .unwrap();
             assert!(!wrong, "tidied {tidied}, {kind}: the newer voice is called erased");
-            assert!(seen_newer && (kind == "none" || had.contains(&[1; 32])));
+            assert!(seen_newer && older, "tidied {tidied}, {kind}: the older voice is not called erased");
             assert!(matches!(log.statement(newer, &[12; 32]), Err(Error::Damaged { .. })));
         }
     }

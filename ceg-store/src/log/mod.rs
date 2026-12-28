@@ -186,6 +186,12 @@ pub struct Damage {
     pub statement: Option<Id>,
 }
 
+impl Damage {
+    fn of(file: String, at: u64, len: u64) -> Self {
+        Damage { file, at, len, statement: None }
+    }
+}
+
 /// What opening a log found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Opening {
@@ -266,7 +272,7 @@ impl<F: Files> Log<F> {
             Chain::open(files.clone(), Kind::Own, settings.facts, salt.rotate_left(32), covers.1, None, was)?;
         last.damage.extend(a.lost.into_iter().chain(b.lost));
         if a.begun && !b.begun {
-            last.damage.push(Damage { file: "log-00000001".into(), at: 0, len: 0, statement: None });
+            last.damage.push(Damage::of("log-00000001".into(), 0, 0));
         }
         let reader = Reader {
             files: files.clone(),
@@ -301,7 +307,8 @@ impl<F: Files> Log<F> {
     /// The record of an erasure that was the last commit is damaged and cut off. If its statements are
     /// overwritten it was confirmed: write it once more.
     fn say_erased_again(&mut self) -> Result<()> {
-        let rows = self.unsaid(self.statements.end())?;
+        let mut rows: Vec<Id> = self.unsaid(self.statements.end())?.into_iter().collect();
+        rows.sort_unstable();
         let body = record::encode_targets(&[]);
         for row in rows {
             self.statements.append(&[New { what: What::Erase { row }, body: &body, reserve: 0 }])?;

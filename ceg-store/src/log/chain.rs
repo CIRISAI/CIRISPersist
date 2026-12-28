@@ -171,6 +171,11 @@ pub(super) fn commit_len(new: &[New]) -> Result<u64> {
     Ok(len)
 }
 
+/// Open a file, making it if it is not there.
+pub(super) fn make<F: Files>(files: &F, name: &str) -> Result<F::File> {
+    files.open(name, true)?.ok_or(Error::Invalid("a file layer that makes no file"))
+}
+
 /// Cut a file to nothing, safely, and delete it. The deletion itself may not outlive a power cut; an
 /// empty file that comes back says nothing.
 pub(super) fn remove<F: Files>(files: &F, name: &str) -> Result<()> {
@@ -227,7 +232,7 @@ impl<F: Files> Chain<F> {
             }
             c.begin(first, 0)?;
             if was == Was::There {
-                lost = lost.or(Some(Damage { file: name(kind, first, 0), at: 0, len: 0, statement: None }));
+                lost = lost.or(Some(Damage::of(name(kind, first, 0), 0, 0)));
             }
             let opened = Opened {
                 covers_ok: true,
@@ -243,10 +248,10 @@ impl<F: Files> Chain<F> {
         let s = c.segment(last)?;
         let covers_ok = covers_nothing || c.is_place(covers)?;
         if covers.segment > last {
-            lost = lost.or(Some(Damage { file: name(kind, covers.segment, 0), at: 0, len: 0, statement: None }));
+            lost = lost.or(Some(Damage::of(name(kind, covers.segment, 0), 0, 0)));
         } else if covers.segment == last && covers.offset > s.size {
             let (file, at, len) = (s.name.clone(), s.size.into(), (covers.offset - s.size).into());
-            lost = lost.or(Some(Damage { file, at, len, statement: None }));
+            lost = lost.or(Some(Damage::of(file, at, len)));
         }
 
         // where to read from, and what is confirmed whatever is read there
@@ -427,7 +432,7 @@ impl<F: Files> Chain<F> {
         let name = name(self.kind, n, 0);
         let (kind, salt, next) = (self.kind, self.salt, self.next);
         let header = Header { kind, segment: n, generation: 0, previous_end, salt, next, end: 0 };
-        let file = self.files.open(&name, true)?.ok_or(Error::Invalid("a file layer that makes no file"))?;
+        let file = make(&*self.files, &name)?;
         if file.size()? > 0 {
             file.truncate(0)?;
         }
@@ -587,7 +592,7 @@ fn write_first<F: Files>(files: &F, lowest: u32, first: u32) -> Result<()> {
     b.extend(lowest.to_le_bytes());
     b.extend(first.to_le_bytes());
     b.extend(crc32fast::hash(&b).to_le_bytes());
-    let f = files.open(FIRST, true)?.ok_or(Error::Invalid("a file layer that makes no file"))?;
+    let f = make(files, FIRST)?;
     // one after the other: one of them is whole at any time
     for at in [0, COPY as u64] {
         f.write_at(&b, at)?;
@@ -650,5 +655,5 @@ fn read_first<F: Files>(files: &F, hint: u32, was: Was) -> Result<(u32, Option<D
         return Ok((1, None));
     }
     write_first(files, first - 1, first)?;
-    Ok((first, Some(Damage { file: FIRST.into(), at: 0, len: 0, statement: None })))
+    Ok((first, Some(Damage::of(FIRST.into(), 0, 0))))
 }
