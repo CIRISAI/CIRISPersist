@@ -3,7 +3,8 @@ mod log_common;
 use ceg_store::{
     index::MemoryIndex,
     log::{Change, Settings},
-    store::Store as TheStore,
+    sim::{Disk as SimDisk, SimFiles},
+    store::{Store as TheStore, Unrecorded},
     types::{Id, Position, Put},
     Error,
 };
@@ -260,7 +261,9 @@ fn a_piece_that_nothing_knows_can_be_removed() {
     image.retain(|name, _| !name.starts_with("own-") && name != "index" && name != "closed");
     let files = Mem::from(image);
     assert!(open(&files, false).is_err());
-    let s = open(&files, true).unwrap().0;
+    let (s, opening) = open(&files, true).unwrap();
+    // this disk cannot say which files it has, and that is not "none"
+    assert_eq!(opening.unrecorded, Unrecorded::NotKnown);
     assert!(!s.has_piece(&[1; 32]).unwrap() && is_there(&files.image(), 1));
     assert!(s.remove_piece(&[1; 32]).unwrap(), "it says that something was there");
     assert!(!is_there(&files.image(), 1) && is_there(&files.image(), 2));
@@ -274,4 +277,55 @@ fn a_piece_that_nothing_knows_can_be_removed() {
     w.write(&text(4)).unwrap();
     drop(w);
     assert!(is_there(&files.image(), 4) && s.remove_piece(&[4; 32]).unwrap() && !is_there(&files.image(), 4));
+}
+
+/// After the loss of the facts each open says which files of bytes no fact names, until they are removed or put again.
+#[test]
+fn files_of_bytes_without_a_record_are_told_of() {
+    let open = |files: &SimFiles, begin_lost_anew| {
+        let log = Settings { begin_lost_anew, ..SETTINGS };
+        let settings = ceg_store::store::Settings { log, ..Default::default() };
+        TheStore::open(Arc::new(files.clone()), || Ok(MemoryIndex::new()), TestRule, settings)
+    };
+    let disk = |files: &SimFiles, change: &dyn Fn(&mut SimDisk)| {
+        let mut disk = files.disk();
+        change(&mut disk);
+        SimFiles::from_disk(disk, false)
+    };
+    let mut files = SimFiles::new();
+    let (s, opening) = open(&files, false).unwrap();
+    assert_eq!(opening.unrecorded, Unrecorded::Nothing);
+    for (i, len) in [(3, 700), (1, 5), (2, 100_000)] {
+        assert!(s.put_piece(&[i; 32], len, &mut &vec![i; len as usize][..]).unwrap());
+    }
+    let mut w = s.begin_piece(&[4; 32], 1000).unwrap();
+    w.write(&[4; 300]).unwrap();
+    // the process ends here, and the facts are lost
+    let stray = |disk: &mut SimDisk| {
+        disk.0.retain(|name, _| !name.starts_with("own-") && !name.starts_with("newest-own"));
+        // names that are none of the store's, and a file that came back after it was removed
+        for name in ["bytes/zz/readme", "bytes/readme", "bytes/05/0505", "bytes/06/x"] {
+            disk.0.insert(name.into(), Arc::new(vec![1; 9]));
+        }
+        disk.0.insert(format!("bytes/07/{}", "07".repeat(32)), Arc::new(vec![]));
+    };
+    files = disk(&files, &stray);
+    drop((s, w));
+    let mut left = vec![([1; 32], 5), ([2; 32], 100_000), ([3; 32], 700), ([4; 32], 300)];
+    let s = open(&files, true).unwrap();
+    assert_eq!(s.1.unrecorded, Unrecorded::Files(left.clone()));
+    drop(s);
+    // the caller may have died with the news: the next open has it again
+    let (s, opening) = open(&files, false).unwrap();
+    assert_eq!(opening.unrecorded, Unrecorded::Files(left.clone()));
+    assert!(s.remove_piece(&[2; 32]).unwrap());
+    assert!(s.put_piece(&[3; 32], 700, &mut &[3; 700][..]).unwrap());
+    drop(s);
+    left.retain(|f| f.0 != [2; 32] && f.0 != [3; 32]);
+    let (s, opening) = open(&files, false).unwrap();
+    assert_eq!(opening.unrecorded, Unrecorded::Files(left));
+    assert_eq!(s.read_piece(&[3; 32], 0, 9).unwrap().unwrap(), [3; 9]);
+    assert!(s.remove_piece(&[1; 32]).unwrap() && s.remove_piece(&[4; 32]).unwrap());
+    drop(s);
+    assert_eq!(open(&files, false).unwrap().1.unrecorded, Unrecorded::Files(vec![]));
 }
