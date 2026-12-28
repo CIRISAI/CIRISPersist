@@ -1,6 +1,25 @@
 //! Bytes, streams and chunks, over the store's pieces.
 #![allow(unused_variables)] // until the last "not yet" here has gone
-use super::{not_yet, CegBackend};
+use super::{not_yet, CegBackend, CegStore};
+
+/// **The lock for bytes**: whoever changes a fact about bytes, or a piece, holds it from the first look to the last
+/// step, as a write transaction of SQLite does. It is taken before the lock of statements, never after it.
+/// `design/ceg-store/step2/BLOBS.md`, section 3, says why.
+#[derive(Default)]
+pub(crate) struct Bytes {
+    #[allow(dead_code)] // until the first write is written
+    lock: std::sync::Mutex<()>,
+}
+
+/// What an open does about bytes before anybody has the store: it removes the pieces that a delete or a write left
+/// behind when it was cut. Nothing yet, since nothing here writes a piece yet. `damage` is what the open told of.
+#[allow(dead_code)] // until `open_now` calls it
+pub(super) fn at_open(
+    store: &CegStore,
+    damage: &[ceg_store::log::Damage],
+) -> Result<(), ceg_store::Error> {
+    Ok(())
+}
 
 // What the engine asks and no trait has.
 impl CegBackend {
