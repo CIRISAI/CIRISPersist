@@ -7,7 +7,7 @@ use ceg_store::{
     index::RedbIndex,
     log::{self, Change, Log},
     store::{Settings, Store},
-    types::{Id, Position, Put, Reading, Rule, Space},
+    types::{At, Id, Position, Put, Reading, Rule, Space},
     Error,
 };
 use std::{io::Read, path::Path, process::Stdio};
@@ -848,6 +848,175 @@ fn tidying(sound: &Folder, steps: usize, finish: bool) -> (Folder, bool) {
         log.finish_tidy(&mut tidying).unwrap().unwrap();
     }
     (Folder::of(&folder.files()), more)
+}
+
+/// A copy of a store after something was done to its log alone, so that its index does not know of it yet.
+fn with_log(sound: &Folder, change: impl FnOnce(&mut Log<SystemFiles>)) -> Folder {
+    let folder = Folder::of(&sound.files());
+    let files = std::sync::Arc::new(SystemFiles::new(&folder.0).unwrap());
+    let settings = log::Settings { statements: 2100, facts: 1400, salt: Some(7), begin_lost_anew: false };
+    let mut log = Log::open(files, settings, <(Position, Position)>::default()).unwrap().0;
+    change(&mut log);
+    drop(log);
+    Folder::of(&folder.files())
+}
+
+/// The place of a statement, by the log.
+fn place(log: &Log<SystemFiles>, number: u64) -> At {
+    let mut at = None;
+    log.walk(Default::default(), &Rules, &mut |c| {
+        at = c.entries.iter().find(|e| e.number == number).map(|e| e.at).or(at);
+        Ok(())
+    })
+    .unwrap();
+    at.unwrap()
+}
+
+/// One voice of a row is erased, and the others stay: its text is gone, and theirs is there.
+#[test]
+fn one_erased_voice() {
+    let folder = Folder::new();
+    let store = open(&folder);
+    let texts =
+        ["the first voice", "the second voice", "the third voice"].map(|t| statement(&[2], &[4], 1, 0, t.as_bytes()));
+    texts.iter().zip(101..).for_each(|(b, n)| put(&store, n, 1, b));
+    let sound = close(&folder, store);
+    let folder = with_log(&sound, |log| {
+        let at = place(log, 2);
+        log.erase_voice(&id(1), 2, at, &Rules).unwrap();
+    });
+    let show = folder.run("show", &[&hex(&id(1))]);
+    assert!(show.code == 0 && show.out.contains("the first voice") && show.out.contains("the third voice"), "{show:?}");
+    assert!(show.out.contains("  state        erased, this voice by itself, 75 bytes kept"), "{show:?}");
+    let voice = |n: u64, state: &str| format!("           {n}  statement {}  {state}\n", hex(&id(100 + n)));
+    let voices = [voice(1, "held"), voice(2, "erased, this voice by itself"), voice(3, "held")].concat();
+    assert!(show.out.contains(&format!("voices of the row, by the log: 3\n{voices}")), "{show:?}");
+    let list = folder.run("list", &[]);
+    assert!(list.out.contains(&format!("{}  this voice by itself\n", hex(&id(102)))), "{list:?}");
+    assert_eq!(list.out.matches("this voice by itself").count(), 1);
+    assert!(list.out.contains("rows: 1, of them with an erased voice: 1"), "{list:?}");
+    let export = read_export(&folder.run("export", &[]).out).unwrap();
+    let states: Vec<_> = export.lines.into_iter().map(|l| l.state).collect();
+    assert_eq!(states, [State::Held(texts[0].clone()), State::Erased, State::Held(texts[2].clone())]);
+    // the index is told of it in memory, and says the same
+    let check = folder.run("check", &[]);
+    assert!(check.code == 0 && check.out.contains("and 0 erasures, and 1 erasures of one voice\n"), "{check:?}");
+    for said in [&show, &list, &check] {
+        assert!(!said.out.contains("the second voice") && !said.out.contains(&hex(b"the second voice")));
+    }
+    // then the whole row: nothing says "by itself" any more, and a voice that comes later is held
+    let folder = with_log(&folder, |log| {
+        let places = [1, 2, 3].map(|n| place(log, n));
+        log.erase(&id(1), &places, &Rules).unwrap();
+        let bytes = &texts[0];
+        log.put(&[Put { statement: id(104), row: id(1), first_held: 1, bytes }], &Rules).unwrap();
+    });
+    let show = folder.run("show", &[&hex(&id(1))]).out;
+    let voices = [voice(1, "erased"), voice(2, "erased"), voice(3, "erased"), voice(4, "held")].concat();
+    assert!(show.contains(&voices), "{show}");
+    assert_eq!(folder.run("check", &[]).code, 0);
+
+    // its record is damaged: the row and the number are said, and the statement still says that it is erased
+    let mut files = with_log(&sound, |log| {
+        let at = place(log, 2);
+        log.erase_voice(&id(1), 2, at, &Rules).unwrap();
+        log.put(&[Put { statement: id(105), row: id(5), first_held: 1, bytes: b"" }], &Rules).unwrap();
+    })
+    .files();
+    let what = [&2u64.to_le_bytes()[..], &id(1), &1u32.to_le_bytes()].concat();
+    let (name, at) = files.iter().find_map(|(n, b)| Some((n.clone(), b.windows(44).position(|w| w == what)?))).unwrap();
+    files.get_mut(&name).unwrap()[at + 41] ^= 4;
+    let folder = Folder::of(&files);
+    let check = folder.run("check", &[]);
+    let told = format!("the place in the erasure of number 2, a voice of row {}", hex(&id(1)));
+    assert!(check.code == 1 && check.out.contains(&told), "{check:?}");
+    assert!(folder.run("show", &["2"]).out.contains("  state        erased"));
+}
+
+/// The power went after the mark of an erased statement was written and before all of its text was gone.
+#[test]
+fn text_behind_a_mark() {
+    const TEXT: &str = "a part of the text that was to go";
+    let mut files = closed().files();
+    let b = files.get_mut("log-00000001-b").unwrap();
+    // number 1: a head of 120 bytes, 75 kept, and zeros to 200. The text would be in those
+    let at = 1024 + 120 + 75;
+    assert!(b[at..1024 + 200].iter().all(|b| *b == 0));
+    b[at..at + 5].copy_from_slice(&TEXT.as_bytes()[..5]);
+    let folder = Folder::of(&files);
+    let check = folder.run("check", &[]);
+    let told =
+        "DAMAGED log-00000001-b at 1024, 200 bytes: statement 1 is erased, and a part of its text is still there\n";
+    assert!(check.code == 1 && check.out.contains(told), "{check:?}");
+    assert!(folder.run("list", &[]).out.contains(&format!("{}  its text is still in the file", hex(&id(101)))));
+    let show = folder.run("show", &["1"]).out;
+    assert!(show.contains("its text is still in the file: the erasure was not finished"), "{show}");
+}
+
+/// A record that a newer program wrote. It is sound, and nobody here knows what it says; the rest is checked.
+#[test]
+fn a_record_of_an_unknown_kind() {
+    let mut files = closed().files();
+    let b = files.get_mut("log-00000004").unwrap();
+    // the word that a segment was tidied is the first record of this segment, with a head of 48 bytes
+    let at = 1024;
+    assert_eq!((b[at], b[at + 1]), (0xCE, 6));
+    b[at + 1] = 9;
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(&7u64.to_le_bytes());
+    crc.update(&4u32.to_le_bytes());
+    crc.update(&(at as u32).to_le_bytes());
+    crc.update(&b[at..at + 20]);
+    crc.update(&b[at + 40..at + 48]);
+    let crc = crc.finalize().to_le_bytes();
+    b[at + 20..at + 24].copy_from_slice(&crc);
+    let folder = Folder::of(&files);
+    let check = folder.run("check", &[]);
+    let told = "NOT KNOWN log-00000004 at 1024, 48 bytes: a sound record of kind 9, which this tool does not know. A newer one may\n";
+    assert!(check.code == 1 && check.out.contains(told), "{check:?}");
+    assert!(check.out.ends_with("NOT SOUND: 1 faults\n") && !check.out.contains("DAMAGED"), "{check:?}");
+    assert!(check.out.contains("4 segments, 14 records, of them 5 statements"), "it goes on: {check:?}");
+    assert_eq!(folder.run("export", &[]).out, closed().run("export", &[]).out);
+}
+
+/// The log of statements was lost, and a store went on without it: the new one begins behind the old, and that is no
+/// damage. A file of the old one that a power cut brought back is not shown, and goes at the next open.
+#[test]
+fn a_log_that_begins_later() {
+    let mut files = closed().files();
+    let old = files.iter().filter(|f| f.0.starts_with("log-")).map(|f| f.0.clone()).collect::<Vec<_>>();
+    for name in &old {
+        files.get_mut(name).unwrap().fill(0);
+    }
+    let folder = Folder::of(&files);
+    let list = folder.run("list", &[]);
+    assert!(
+        list.code == 1 && list.err.contains("the log of statements is lost (log-00000004 cannot be read)"),
+        "{list:?}"
+    );
+    assert!(list.out.contains("Told to go on without what is lost, it would"), "{list:?}");
+    assert!(list.out.contains("  remove log-00000002: its log begins behind it\n"), "{list:?}");
+    assert!(!list.out.contains("a tidying was interrupted"), "{list:?}");
+
+    let mut settings = Settings::default();
+    settings.log.begin_lost_anew = true;
+    let store = Store::open_folder(&folder.0, Rules, settings).unwrap().0;
+    put(&store, 301, 1, b"");
+    let folder = close(&folder, store);
+    let mut files = folder.files();
+    assert!(files.contains_key("log-first") && files.contains_key("log-00000005") && !files.contains_key(&old[0]));
+    for back in [false, true] {
+        if back {
+            files.insert("log-00000002".into(), closed().read("log-00000002"));
+        }
+        let folder = Folder::of(&files);
+        let (list, check) = (folder.run("list", &[]), folder.run("check", &[]));
+        assert_eq!((list.code, check.code), (0, 0), "{check:?}");
+        assert!(list.out.contains("segments of statements: 1\n  log-00000005  "), "{list:?}");
+        assert!(list.out.contains("\nstatements: 1\n"), "{list:?}");
+        assert_eq!(list.out.contains("  remove log-00000002: its log begins behind it\n"), back, "{list:?}");
+        assert_eq!(read_export(&folder.run("export", &[]).out).unwrap().unreadable, 0);
+    }
 }
 
 /// The process is killed after each step of a tidying, before the log says that it is done.
