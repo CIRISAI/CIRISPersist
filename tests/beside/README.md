@@ -22,7 +22,8 @@ BESIDE_B='ceg://{}/store' ...
 | `BESIDE_A`, `BESIDE_B` | the two addresses; `{}` is a new folder for each store | `sqlite::memory:`, `sqlite:///{}/store.db` |
 | `BESIDE_SEED`, `BESIDE_STEPS` | the world, and how long it is | 1, 600 (the long run 1,000,000) |
 | `BESIDE_WORLD`, `BESIDE_JOBS` | long run: steps of a world, worlds at a time | 1,000, half the cores |
-| `BESIDE_TELL` | print counts and times by read, by step and by the door's answer | |
+| `BESIDE_KEEP` | long run: a file that keeps the counts of each world that ended; a run started again with it goes on after them. It refuses a file of another program or of other settings | nothing kept |
+| `BESIDE_TELL` | print counts and times by read, by step and by the door's answer; `steps`: a case prints each step's answers | |
 | `BESIDE_LEAVE_OUT` | what a store cannot do yet (below) | nothing |
 | `BESIDE_PLANT` | a planted difference around side B, by name | none |
 | `BESIDE_ONLY` | `every_planted_difference_is_found`: only names with one of these words | all |
@@ -34,9 +35,17 @@ BESIDE_B='ceg://{}/store' ...
 ## What a run does
 
 One seed makes a world: people, devices, nodes, rooms, messages with blind words, small files, edits,
-withdrawals, grants, duties, consents, takedowns, purges, rotations, refusals. One statement in ten is kept
+withdrawals, grants, duties, consents, takedowns, purges, rotations, refusals. A room can have two heads. A
+private room has keys of its own as members. A room has key grants by epoch and MLS rows (key packages,
+Commits, Welcomes), whose secrets are random bytes.
+
+Files over 16 KiB keep their bytes apart: one blob, or chunks with a manifest and a signed head. The bytes come
+whole or in steps, some with a fault (a wrong byte, too long, too short, a wrong length or address), some
+are given up. They come again after a withdrawal, a takedown or a purge that names them. Nodes and people
+sign receipts of custody. In one world of 16 the clock stands most of the time. One statement in ten is kept
 back, so a row that names it comes first. A step is given to both stores at the same instant, through one of three doors:
-`ask::admit::admit`, `ingest::put_statement`, `Engine::put_edition2_statement`. Now and then a store is
+`ask::admit::admit`, `ingest::put_statement`, `Engine::put_edition2_statement`. The steps about bytes go
+through the engine's doors (`put_file_bytes`, `put_file_manifest`, `put_file_chunk`, `begin_blob`, and the two cuts). Now and then a store is
 closed and opened, or its process is killed and the store opened by a new one (a store in memory stays, and
 gets a new engine).
 
@@ -61,11 +70,18 @@ Not compared as values, by right (`reads::HIDDEN`):
 2. The address of a sealed envelope (the words of a `self` or `family` row are sealed under a random key), in
    `PurgeTombstone::record_ref` and so in `PurgeExecution::selection_digest`. Compared instead: the rows the
    envelope is of, and that the digest is the one its tombstones give.
+3. When a blob was first held: SQLite asks the system's clock, the new store the host's. Compared: whether there
+   is such a time.
 
 Allowed, and counted (`rules::compare`): after an open the new store cannot say what changed before it, where
 SQLite gives the rows. The other way round is a failure, and so is "cannot say" within one open where the
 other side gives rows. How far back a store says what changed is a test of its own
 (`the_list_of_changes_reaches_as_far`): SQLite reaches 4,095 changes back.
+
+Allowed, and counted (`rules::Places`): SQLite gives a place in the feed a second time when the newest
+statement was dropped and the clock is not ahead of it; the new store does not. The pattern is stated narrowly,
+with a test, and a case is kept (`cases/place_given_twice_after_a_drop.json`). All later places are shifted by
+it, so **the world ends there**, and the long run makes other worlds until its steps are done.
 
 Always a failure, also when both sides say it: a function that answers `ceg: not yet: <name>` (the name is
 printed), a token that came twice, a side whose process ended.
@@ -77,15 +93,18 @@ does not exist is an error, and every run prints what was left out and how often
 
 - `read:<name>`: a read, by its name in `reads::NAMES`;
 - `step:<kind>`: `genesis`, `Mark`, `Reopen`, `Kill`, `WithdrawalSweep` (then the engine is not told its device
-  keys either, for that runs the sweep), `Takedown`, `TakedownSweep`, `Finalize`, `Purge`;
+  keys either, for that runs the sweep), `Takedown`, `TakedownSweep`, `Finalize`, `Purge`,
+  `KeepBytes`, `Manifest`, `Chunk`, `Receive`, `Cut`;
 - `door:Ask`, `door:Put`, `door:Engine`: its statements go through the first door that is left;
 - `what:<words>`: every statement with these words in its description.
 
 ## What the test does not reach
 
-- Bytes: `BlobStorage`, chunked files, receipts of custody. Small files here carry their bytes in their row.
-- Private rooms (room keys, voice rosters), MLS rows, epoch key grants, the accord and its halt, traces,
-  builds and file trees.
+- The accord and its halt, traces, builds and file trees (so nothing of the tree cache), the agent's notes and graph.
+- Bytes and keys no door of a node reaches here: streams that are written live, the content master, blobs kept
+  elsewhere, forwarded grants.
+- MLS messages: no tree is read. The test says of every Commit that it gives the group the keys the room is
+  wrapped for now.
 - `fold_held_page` was empty in every run on SQLite, so the read `held_rows` compared two empty lists.
 - A power cut. A kill of the process leaves what the system has already taken.
 - The engine's own doors hold their backend themselves, so a planted difference does not touch them.
@@ -155,6 +174,62 @@ The last column is the same difference in about one answer of sixteen.
 | `old-token` (one state gets a token of four moves before) | 12 | generation | 341 (at a later change) |
 
 The two last ones were run after the others, when the rule for the generation was made stricter.
+
+For bytes, key grants and MLS (these reads do not pass the wrapper). `lose:<step>`: the store loses the bytes a
+step has just kept. `answer:<read>`: the read answers something else where it said anything; this proves only
+that the run makes the read, and that it then has something to say.
+
+| planted | found after (steps) | by | one in 16: found after |
+|---|---|---|---|
+| `lose:Chunk` | 363 | blob_provenance | 1,614 |
+| `lose:KeepBytes` | 531 | blob_provenance | 1,031 |
+| `lose:Manifest` | 172 | blob_provenance | 321 |
+| `lose:Receive` | 72 | blob_provenance | 3,695 |
+| `answer:blob` | 157 | blob | 230 |
+| `answer:blob_associations` | 157 | blob_associations | not run |
+| `answer:blob_first_seen` | 157 | blob_first_seen | not run |
+| `answer:blob_head` | 157 | blob_head | 316 |
+| `answer:blob_is_a_disclosure` | 1,000 | blob_is_a_disclosure | not run |
+| `answer:blob_len` | 342 | blob_len | 2,421 |
+| `answer:blob_provenance` | 157 | blob_provenance | not run |
+| `answer:blob_range` | 219 | blob_range | 671 |
+| `answer:blob_received_under` | 157 | blob_received_under | not run |
+| `answer:chunk_positions` | 603 | chunk_positions | not run |
+| `answer:dag_chunks` | 316 | dag_chunks | not run |
+| `answer:file_blobs_of` | 316 | file_blobs_of | not run |
+| `answer:file_bytes` | 169 | file_bytes | not run |
+| `answer:file_chunk` | 634 | file_chunk | not run |
+| `answer:file_chunks` | 457 | file_chunks | not run |
+| `answer:file_head` | 709 | file_head | not run |
+| `answer:file_holders` | 33 | file_holders | not run |
+| `answer:file_holdings` | 106 | file_holdings | not run |
+| `answer:file_manifest` | 316 | file_manifest | not run |
+| `answer:file_plan` | 316 | file_plan | not run |
+| `answer:file_received_by` | 35 | file_received_by | not run |
+| `answer:file_rows_of_stream` | 136 | file_rows_of_stream | not run |
+| `answer:grant_reading` | 24 | grant_reading | not run |
+| `answer:grantable` | 39 | grantable | not run |
+| `answer:grants_to` | 194 | grants_to | not run |
+| `answer:has_blob` | 36 | has_blob | 313 |
+| `answer:may_offer_blob` | 132 | may_offer_blob | not run |
+| `answer:may_offer_file_blob` | 196 | may_offer_file_blob | not run |
+| `answer:may_receive_blob` | 90 | may_receive_blob | not run |
+| `answer:may_receive_file_blob` | 146 | may_receive_file_blob | not run |
+| `answer:may_serve` | 52 | may_serve | not run |
+| `answer:mint_is_open` | 34 | mint_is_open | not run |
+| `answer:mls_branch_standing` | 1,000 | mls_branch_standing | not run |
+| `answer:mls_commit_head` | 740 | mls_commit_head | not run |
+| `answer:mls_package_servable` | 36 | mls_package_servable | not run |
+| `answer:mls_package_spent_by` | 603 | mls_package_spent_by | not run |
+| `answer:mls_signer_voice` | 232 | mls_signer_voice | not run |
+| `answer:mls_welcome_starts` | 4,584 | mls_welcome_starts | not run |
+| `answer:owed_files` | 100 | owed_files | not run |
+| `answer:read_file` | 638 | read_file | not run |
+| `answer:seal_recipients` | 177 | seal_recipients | not run |
+| `answer:seals` | 155 | seals | not run |
+| `answer:stored_range` | 645 | stored_range | not run |
+| `answer:stream_chunks` | 32 | stream_chunks | not run |
+| `answer:stream_head` | 316 | stream_head | not run |
 
 `begins-anew` is no fault: it makes side B do after an open what the new store does by right, and
 `a_store_that_begins_anew_at_an_open_is_allowed` asks that the test takes it and counts it.

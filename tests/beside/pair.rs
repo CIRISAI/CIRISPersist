@@ -247,6 +247,7 @@ impl Pair {
         e.1 += ta + tb;
         *stats.time.entry("  A, steps").or_default() += ta;
         *stats.time.entry("  B, steps").or_default() += tb;
+        self.places.answered(&a, &b);
         let differ = compare(None, &a, &b) == Verdict::Differ;
         (a, b, differ)
     }

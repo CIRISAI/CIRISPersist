@@ -10,6 +10,7 @@
 
 use super::bytes;
 use super::reads::{Ans, Read};
+use super::secrets;
 use super::world::Op;
 use ciris_persist::federation::edition2::door::AdmittedRow;
 use ciris_persist::federation::edition2::index_reads::{RowHead, RowSelector};
@@ -93,7 +94,7 @@ pub enum Kind {
     BeginsAnew,
     /// The token of ONE state is one given long before.
     OldToken,
-    /// The answer to a read about bytes is another one, where it says anything.
+    /// The answer to a read about bytes or secrets is another one, where it says anything.
     /// (These reads do not pass the wrapper. It proves that a run makes the
     /// read, and that the read then has something to say.)
     Answer(String),
@@ -131,6 +132,7 @@ impl Plant {
             "still-token" => Kind::StillToken,
             "begins-anew" => Kind::BeginsAnew,
             "old-token" => Kind::OldToken,
+            "answer" if secrets::NAMES.contains(&of) => Kind::Answer(of.to_owned()),
             "answer" => Kind::Answer(known(&bytes::NAMES)?),
             "lose" => Kind::Lose(known(&BRING)?),
             _ => return Err(format!("no such plant: {s:?}")),
@@ -183,7 +185,12 @@ impl Plant {
             out.push(p.to_owned());
         }
         out.extend(BRING.iter().map(|k| format!("lose:{k}")));
-        out.extend(bytes::NAMES.iter().map(|q| format!("answer:{q}")));
+        out.extend(
+            bytes::NAMES
+                .iter()
+                .chain(&secrets::NAMES)
+                .map(|q| format!("answer:{q}")),
+        );
         out
     }
 

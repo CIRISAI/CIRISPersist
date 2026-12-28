@@ -113,6 +113,9 @@ impl Touch {
     }
 }
 
+/// Which epoch key: the room, its minter, the epoch.
+type Mint = (String, String, u64);
+
 #[derive(Default)]
 pub struct Seen {
     rows: Once<RowId>,
@@ -137,6 +140,12 @@ pub struct Seen {
     /// Files whose bytes are apart: `(row, an address of its bytes)`.
     files: Once<(RowId, RowId)>,
     streams: Once<String>,
+    /// Key grants: the row, to whom, and `(room, minter, epoch)`.
+    grants: Once<(RowId, String, Option<Mint>)>,
+    /// MLS rows: `(room, family, row)`; a Welcome names no room.
+    mls: Once<(String, String, RowId)>,
+    /// Who wrote them: `(room, author)`.
+    mls_by: Once<(String, String)>,
     marks: Vec<u64>,
 }
 
@@ -167,6 +176,19 @@ impl Seen {
         let Some(t) = t else { return };
         let a = &t.a;
         self.rows.add(a.row_id);
+        if a.family.starts_with("key_grant") {
+            let text = |k: &str| Some(a.payload.get_text(k)?.as_text()?.to_owned());
+            let epoch = a.payload.get_text("epoch").and_then(Value::as_u64);
+            let room = t.groups.first().cloned();
+            let mint = room.zip(text("minter")).zip(epoch);
+            let mint = mint.map(|((r, m), e)| (r, m, e));
+            self.grants.add((a.row_id, a.sub.clone(), mint));
+        }
+        if a.family.starts_with("mls:") {
+            let room = t.groups.first().cloned().unwrap_or_default();
+            self.mls_by.add((room.clone(), a.iss.clone()));
+            self.mls.add((room, a.family.clone(), a.row_id));
+        }
         if a.family.starts_with("identity:occurrence") {
             self.occurrences.add(a.row_id);
         }
@@ -426,9 +448,56 @@ impl Seen {
                 read(name, &[], &[self.streams.some(rng)?], &[])
             }
             19 if rng.chance(50) => read("owed_files", &self.place(rng), &[], &[1 + rng.below(8)]),
-            20 => read("seals", &[], &[], &[]),
+            20 => read(rng.of(&["seals", "seal_recipients"]), &[], &[], &[]),
             _ => read("blob", &[sha], &[], &[]),
         })
+    }
+
+    /// A read of an MLS group: the row it is about, if any, then the room's
+    /// Commits; the room, then the keys the group is said to hold.
+    fn of_mls(&self, name: &'static str, room: &str, row: Option<RowId>) -> Read {
+        let commits = self.mls.all.iter().filter(|m| m.0 == room);
+        let commits = commits.filter(|m| m.1.contains("commit")).map(|m| m.2);
+        let r: Vec<RowId> = row.into_iter().chain(commits.take(30)).collect();
+        let mut k = vec![room];
+        let of_room = self.mls_by.all.iter().filter(|m| m.0 == room);
+        k.extend(of_room.take(8).map(|m| m.1.as_str()));
+        read(name, &r, &k, &[])
+    }
+
+    /// One read about key grants or an MLS group.
+    fn any_secret(&self, rng: &mut Rng) -> Option<Read> {
+        if rng.chance(50) {
+            let (row, to, mint) = self.grants.some(rng)?;
+            let kind = rng.below(4);
+            return Some(match (kind, mint) {
+                (0, Some((room, minter, epoch))) => {
+                    read("grantable", &[], &[room, minter], &[*epoch])
+                }
+                (1, Some((room, minter, epoch))) => {
+                    read("mint_is_open", &[], &[room, minter], &[*epoch])
+                }
+                (2, _) => read("grants_to", &[], &[to], &[]),
+                _ => read("grant_reading", &[*row], &[], &[]),
+            });
+        }
+        let (room, family, row) = self.mls.some(rng)?;
+        if family.contains("welcome") {
+            return Some(self.of_mls("mls_welcome_counts", "", Some(*row)));
+        }
+        if rng.chance(15) {
+            return Some(read("mls_signer_voice", &[], &[self.keys.some(rng)?], &[]));
+        }
+        let names: &[&'static str] = if family.contains("commit") {
+            &[
+                "mls_commit_head",
+                "mls_branch_standing",
+                "mls_welcome_starts",
+            ]
+        } else {
+            &["mls_package_spent_by", "mls_package_servable"]
+        };
+        Some(self.of_mls(rng.of(names), room, Some(*row)))
     }
 
     /// One of the gates and lists that say who holds and who may have bytes.
@@ -474,6 +543,9 @@ impl Seen {
     pub fn any_above(&self, rng: &mut Rng) -> Option<Read> {
         if rng.chance(20) {
             return self.any_gate(rng);
+        }
+        if rng.chance(20) {
+            return self.any_secret(rng);
         }
         let kind = 45 + rng.below(19);
         self.any(rng, kind)
@@ -775,6 +847,30 @@ impl Seen {
         }
         out.push(read("owed_files", &[], &[], &[100_000]));
         out.push(read("seals", &[], &[], &[]));
+        out.push(read("seal_recipients", &[], &[], &[]));
+        let mut mints = BTreeSet::new();
+        let mut to = BTreeSet::new();
+        for (row, voice, mint) in &self.grants.all {
+            out.push(of("grant_reading", row));
+            to.insert(voice);
+            mints.extend(mint);
+        }
+        for v in to {
+            out.push(read("grants_to", &[], &[v], &[]));
+        }
+        for (room, minter, epoch) in mints {
+            for name in ["grantable", "mint_is_open"] {
+                out.push(read(name, &[], &[room, minter], &[*epoch]));
+            }
+        }
+        for (room, family, row) in &self.mls.all {
+            let name = match family {
+                f if f.contains("welcome") => "mls_welcome_counts",
+                f if f.contains("commit") => "mls_branch_standing",
+                _ => "mls_package_spent_by",
+            };
+            out.push(self.of_mls(name, room, Some(*row)));
+        }
         for m in &self.marks {
             out.push(read("changed_since", &[], &[], &[*m]));
         }

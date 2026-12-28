@@ -45,6 +45,8 @@ mod rng;
 mod rules;
 #[path = "beside/run.rs"]
 mod run;
+#[path = "beside/secrets.rs"]
+mod secrets;
 #[path = "beside/seen.rs"]
 mod seen;
 #[path = "beside/side.rs"]
@@ -364,6 +366,20 @@ fn a_store_that_begins_anew_at_an_open_is_allowed() {
     ] {
         assert_eq!(met(other), Some(false), "{other:?}");
     }
+    // Written and dropped at once: its place is given again, once.
+    let after = |answer: &str, its_place: &str, b: i64| {
+        let mut p = rules::Places::default();
+        p.given(&held(7), &held(7));
+        p.answered(&t(answer), &t(answer));
+        p.given(&t(its_place), &t(its_place));
+        p.given(&held(8), &held(b))
+    };
+    let new = "Ok(Row { row_id: 1, new: true })";
+    assert!(after(new, "Ok(None)", 9));
+    assert!(!after(new, "Ok(None)", 10));
+    assert!(!after(new, "Ok(Some(7))", 9));
+    assert!(!after(&new.replace("true", "false"), "Ok(None)", 9));
+    assert!(!after("Err(refused, new: true)", "Ok(None)", 9));
     assert_eq!(
         rules::not_yet(&t("Err(Backend(\"ceg: not yet: a_function\"))")),
         Some("a_function")

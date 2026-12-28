@@ -95,7 +95,7 @@ pub async fn lose(side: &Side, sha: &[u8; 32]) -> bool {
 
 /// The reads about bytes, by name. `r`: an address, or the file row (then an
 /// address); `k`: a stream or a peer; `n`: numbers.
-pub const NAMES: [&str; 34] = [
+pub const NAMES: [&str; 35] = [
     // of an address
     "blob",
     "blob_len",
@@ -133,6 +133,7 @@ pub const NAMES: [&str; 34] = [
     "file_rows_of_stream",
     "owed_files",
     "seals",
+    "seal_recipients",
 ];
 
 /// Put `q`, one of [`NAMES`], to `side`.
@@ -245,7 +246,7 @@ pub async fn ask(side: &Side, q: &Read) -> Ans {
             let limit = usize::try_from(n(0)).expect("small");
             text(e.owed_files(&me, q.r.first().copied(), limit, None).await)
         }
-        "seals" => {
+        "seals" | "seal_recipients" => {
             // An envelope's address is random (`reads::HIDDEN`): the rows and the
             // people it is sealed for stand for it.
             let v = match d.list_disclosure_seals().await {
@@ -254,9 +255,13 @@ pub async fn ask(side: &Side, q: &Read) -> Ans {
             };
             let mut out = Vec::new();
             for (digest, at, row) in v {
-                let to = on_store!(side, b => b.list_at_rest_grant_recipients(&at).await);
-                let held = on_store!(side, b => b.has_blob(&at).await);
-                out.push(format!("{} {row} {to:?} {held:?}", hex::encode(digest)));
+                let about = if q.name == "seals" {
+                    format!("{:?}", on_store!(side, b => b.has_blob(&at).await))
+                } else {
+                    let to = on_store!(side, b => b.list_at_rest_grant_recipients(&at).await);
+                    format!("{to:?}")
+                };
+                out.push(format!("{} {row} {about}", hex::encode(digest)));
             }
             out.sort();
             text(out)

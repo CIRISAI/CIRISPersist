@@ -36,26 +36,50 @@ pub const PLACE_TWICE: &str = "SQLite gives a place in the feed a second time, a
 /// ends where it is met, and the run counts it.
 #[derive(Default)]
 pub struct Places {
-    /// The highest place each side has given.
+    /// The highest place each side was seen to give.
     top: Option<(i64, i64)>,
+    /// The last step's statement was new on both sides, and nobody has asked for
+    /// its place yet.
+    new: bool,
+    /// How many statements were written and dropped in one step since then: they
+    /// had a place that no read shows.
+    dropped: i64,
 }
 
 impl Places {
-    /// The answers to `first_held`. Is this the allowed difference? A's place is
-    /// one it had passed, and B's is exactly one past its last.
+    /// The answers to a step.
+    pub fn answered(&mut self, a: &Ans, b: &Ans) {
+        self.new = [a, b]
+            .iter()
+            .all(|x| matches!(x, Ans::Text(s) if s.starts_with("Ok(") && s.contains("new: true")));
+    }
+
+    /// The answers to `first_held`, asked first about the row of the last step.
+    /// Is this the allowed difference? One of:
+    /// - A's place is one it had passed, and B's is exactly one past its last;
+    /// - both places are new, and B's is higher by no more than the statements
+    ///   that were written and dropped at once since the last place seen.
     pub fn given(&mut self, a: &Ans, b: &Ans) -> bool {
         let place = |x: &Ans| match x {
             Ans::Text(s) => s.strip_prefix("Ok(Some(")?.strip_suffix("))")?.parse().ok(),
             _ => None,
         };
-        let (Some(a), Some(b)) = (place(a), place(b)) else {
+        let new = std::mem::take(&mut self.new);
+        let (Some(pa), Some(pb)) = (place(a), place(b)) else {
+            // Written just now, and neither side holds it.
+            let gone = |x: &Ans| matches!(x, Ans::Text(s) if s == "Ok(None)");
+            self.dropped += i64::from(new && gone(a) && gone(b));
             return false;
         };
         let (ta, tb) = self.top.unwrap_or((i64::MIN, i64::MIN));
-        if a != b && ta == tb {
-            return a <= ta && b == tb + 1;
+        if pa != pb && ta == tb {
+            let passed = pa <= ta && pb == tb + 1;
+            return passed || (pa > ta && (1..=self.dropped).contains(&(pb - pa)));
         }
-        self.top = Some((ta.max(a), tb.max(b)));
+        if pa > ta {
+            self.dropped = 0;
+        }
+        self.top = Some((ta.max(pa), tb.max(pb)));
         false
     }
 }
@@ -155,9 +179,10 @@ impl LeaveOut {
             if !good {
                 return Err(format!(
                     "{n:?} is nothing to leave out: read:<one of {NAMES:?} or \
-                     {:?}>, step:<one of \
+                     {:?} or {:?}>, step:<one of \
                      {STEPS:?}>, door:<Ask, Put or Engine>, what:<words>",
-                    bytes::NAMES
+                    bytes::NAMES,
+                    super::secrets::NAMES
                 ));
             }
         }

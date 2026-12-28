@@ -6,6 +6,7 @@
 //! What is NOT compared as it stands, and why, is in [`HIDDEN`].
 
 use super::bytes;
+use super::secrets;
 use super::side::Side;
 use ciris_persist::ask::seats::{self, Reader};
 use ciris_persist::ask::{admit, audience, claims, in_force, person, rows, takedown, withdrawals};
@@ -149,7 +150,7 @@ impl Ans {
         match self {
             _ if name.starts_with("changed_since") || name == "generation" => Some(0),
             Ans::Text(s) if s.contains(ENVELOPE) => Some(1),
-            _ if name == "seals" && self.says() => Some(1),
+            _ if name.starts_with("seal") && self.says() => Some(1),
             _ if name == "blob_first_seen" => Some(2),
             _ => None,
         }
@@ -261,7 +262,7 @@ impl Read {
 
 /// A read's name, if there is one of that name.
 pub fn known(name: &str) -> Option<&'static str> {
-    let all = NAMES.iter().chain(&bytes::NAMES);
+    let all = NAMES.iter().chain(&bytes::NAMES).chain(&secrets::NAMES);
     all.copied().find(|n| *n == name)
 }
 
@@ -294,7 +295,7 @@ pub fn text(r: impl std::fmt::Debug) -> Ans {
 }
 
 /// Every read there is, but for those about bytes
-/// ([`bytes::NAMES`]). The first part asks the store,
+/// ([`bytes::NAMES`]) and secrets ([`secrets::NAMES`]). The first part asks the store,
 /// the second the readings above it.
 pub const NAMES: [&str; 75] = [
     // the store
@@ -432,6 +433,9 @@ async fn execution(d: &dyn FederationDirectory, mut e: PurgeExecution) -> String
 pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
     if bytes::NAMES.contains(&q.name) {
         return bytes::ask(side, q).await;
+    }
+    if secrets::NAMES.contains(&q.name) {
+        return secrets::ask(side, q).await;
     }
     let d = side.dir();
     let r0 = || q.r[0];

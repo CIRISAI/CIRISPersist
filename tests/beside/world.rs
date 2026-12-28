@@ -12,6 +12,8 @@
 
 #[path = "world_files.rs"]
 mod files;
+#[path = "world_private.rs"]
+mod private;
 
 use super::rng::Rng;
 use ciris_crypto::composite::CompositeSigningKey;
@@ -25,7 +27,7 @@ use ciris_persist::ask::produce::{
     owner_binding_for, propose_member, resign, revoke_key, takedown_notice, Addressed,
     BindingScope, Change, ContentFacts, DeviceGrant, DutyConferral, Eviction, FileAddress,
     FileBody, Founder, Founding, GrantPlacement, GroupKind, KeyRecord, KeyRevocation, Occurrence,
-    OccurrenceKind, Pen, Proposal, ResignRefs, Retraction, RoomVoice, TakedownNotice, VoiceEntries,
+    OccurrenceKind, Pen, Proposal, ResignRefs, Retraction, TakedownNotice, VoiceEntries,
 };
 use ciris_persist::ask::produce::{
     age_self_declared, config_set, location_proof, session_claim, ConfigSet, LocationPlacement,
@@ -49,6 +51,7 @@ use ciris_persist::federation::erasable::{digest_of, with_disclosures};
 use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::{identity_ref, thumbprint};
 use files::BigFile;
+use private::said;
 use serde_json::{json, Value as Json};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, VecDeque};
@@ -331,6 +334,13 @@ struct Actor {
 
 struct Room {
     kind: GroupKind,
+    /// Its members act under keys of the room alone (`world_private.rs`).
+    private: bool,
+    /// The epoch of its newest key grants.
+    epoch: u64,
+    /// Its MLS rows: key packages (and whose), and Commits, newest last.
+    packages: Vec<(RowId, usize)>,
+    commits: Vec<RowId>,
     group: String,
     /// The newest counted roster change, as this book knows it.
     head: RowId,
@@ -961,18 +971,26 @@ impl World {
             return self.make_person();
         }
         if self.rooms.is_empty() {
-            return self.make_room();
+            return if self.rng.chance(30) {
+                self.make_private_room()
+            } else {
+                self.make_room()
+            };
         }
         match self.rng.below(100) {
             0..=2 => self.make_person(),
+            3 if self.rng.chance(50) => self.make_room_device(),
             3..=5 => self.make_device(),
             6 | 7 => self.make_node(),
             // A reading of a room looks at the roster rows of EVERY room held
             // (`find_room`), so rooms are few.
+            8 if self.rng.chance(50) => self.make_private_room(),
             8 => self.make_room(),
             9..=14 => self.make_invitation(),
             15..=17 => self.make_leaving(),
-            18..=51 => self.make_content(),
+            18..=44 => self.make_content(),
+            45..=47 => self.make_key_grants(),
+            48..=51 => self.make_mls(),
             52..=55 => self.make_file(),
             56..=59 => self.make_big_file(),
             60..=63 => self.make_edit(),
@@ -1193,6 +1211,10 @@ impl World {
         }
         self.rooms.push(Room {
             kind,
+            private: false,
+            epoch: 0,
+            packages: Vec::new(),
+            commits: Vec::new(),
             group: f.group,
             head: id,
             before: id,
@@ -1264,8 +1286,15 @@ impl World {
         if who == by {
             return;
         }
+        let who = if self.rooms[r].private {
+            self.room_key(r, who)
+        } else {
+            who
+        };
         let (kind, group) = (self.rooms[r].kind, self.rooms[r].group.clone());
         let (head, further) = self.counted_over(r);
+        let voice = self.voice_head(r, by);
+        let invited = self.voice_head(r, who);
         let at = self.lately();
         let (hand, pen) = self.hand(by);
         let invitee = self.actors[who].pen.iss.clone();
@@ -1279,7 +1308,7 @@ impl World {
                 role: None,
                 asserted_at_ms: at,
                 expires_at_ms: at + 86_400_000 * (1 + self.rng.below(20)),
-                voice: RoomVoice::Public,
+                voice: said(&voice),
                 voice_entries: VoiceEntries::NoneCited,
             },
         )
@@ -1291,12 +1320,12 @@ impl World {
         let (hand, pen) = self.hand(who);
         let at = self.now();
         if self.rng.chance(15) {
-            let d = decline_invitation(&pen, kind, &group, &prop_id.0, &RoomVoice::Public, at)
+            let d = decline_invitation(&pen, kind, &group, &prop_id.0, &said(&invited), at)
                 .expect("decline");
             let st = self.sign(hand, &d);
             return self.push("an invitation is declined", &st);
         }
-        let d = accept_invitation(&pen, kind, &group, &prop_id.0, None, &RoomVoice::Public, at)
+        let d = accept_invitation(&pen, kind, &group, &prop_id.0, None, &said(&invited), at)
             .expect("acceptance");
         let acc = self.sign(hand, &d);
         self.row(&acc, "membership:acceptance:v1", Kind::Claim, who, Some(r));
@@ -1313,7 +1342,7 @@ impl World {
                 further_heads: &further,
                 effective_at_ms: at,
                 asserted_at_ms: at,
-                voice: RoomVoice::Public,
+                voice: said(&voice),
                 voice_entries: VoiceEntries::NoneCited,
             },
             &acc_id.0,
@@ -1344,20 +1373,21 @@ impl World {
         let st = if self.rng.chance(50) {
             let pen = self.actors[who].pen.clone();
             let voice = self.actors[who].list_head;
-            let d = resign(
-                &pen,
-                kind,
-                &group,
-                &ResignRefs::PublicRoom {
+            let refs = if self.rooms[r].private {
+                ResignRefs::PrivateRoom {
+                    head: ref32(&head),
+                    voice: ref32(&voice),
+                    trusted_through: &[],
+                }
+            } else {
+                ResignRefs::PublicRoom {
                     head: ref32(&head),
                     voice: ref32(&voice),
                     voice_cites: &[],
                     trusted_through: &[],
-                },
-                None,
-                at,
-            )
-            .expect("resignation");
+                }
+            };
+            let d = resign(&pen, kind, &group, &refs, None, at).expect("resignation");
             let st = self.sign(who, &d);
             self.push("a member leaves", &st);
             st
@@ -1370,6 +1400,7 @@ impl World {
                 .collect();
             let by = *self.rng.of(&others);
             let (hand, pen) = self.hand(by);
+            let voice = self.voice_head(r, by);
             let member = self.actors[who].pen.iss.clone();
             let d = counted_removal(
                 &pen,
@@ -1381,7 +1412,7 @@ impl World {
                     further_heads: &further,
                     effective_at_ms: at,
                     asserted_at_ms: at,
-                    voice: RoomVoice::Public,
+                    voice: said(&voice),
                     voice_entries: VoiceEntries::NoneCited,
                 },
                 at,
@@ -1449,6 +1480,7 @@ impl World {
             self.rooms[r].group.clone(),
             self.rooms[r].head,
         );
+        let voice = self.voice_head(r, by);
         let d = content_row(
             &pen,
             dimension,
@@ -1460,7 +1492,7 @@ impl World {
                 prev: prev.as_ref().map(ref32),
                 further_prev: &[],
                 answers: answers.as_ref().map(ref32),
-                voice: RoomVoice::Public,
+                voice: said(&voice),
                 asserted_at_ms: at,
             },
         )
@@ -1519,36 +1551,44 @@ impl World {
             self.rooms[r].head,
         );
         let at = self.lately();
-        // `name` is a blind member: the producer would draw its salt from the
-        // system. So the row is drafted with it, and its body made here.
-        let salt_name = format!("{}.txt", self.rng.of(&WORDS));
-        let d = file_row(
-            pen,
-            address,
-            size,
-            bytes,
-            &FileBody::Public {
+        let voice = self.voice_head(r, by);
+        let facts = ContentFacts {
+            kind,
+            group: &group,
+            head: ref32(&head),
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: said(&voice),
+            asserted_at_ms: at,
+        };
+        let (bare, disclosure) = if voice.is_some() {
+            let sealed = self.rng.bytes(60);
+            let body = FileBody::Private {
+                epoch: self.rooms[r].epoch,
+                minter: &pen.iss,
+                sealed: &sealed,
+            };
+            let d = file_row(pen, address, size, bytes, &body, &facts).expect("file row");
+            let (d, disclosure) =
+                self.reblind(&d.draft, pen, "sealed", Value::Bytes(sealed.clone()));
+            (self.sign(hand, &d), disclosure)
+        } else {
+            // `name` is a blind member: the producer would draw its salt from
+            // the system. So the row is drafted with it, and its body made here.
+            let name = format!("{}.txt", self.rng.of(&WORDS));
+            let body = FileBody::Public {
                 format: "text/plain",
-                name: &salt_name,
+                name: &name,
                 codec: None,
-            },
-            &ContentFacts {
-                kind,
-                group: &group,
-                head: ref32(&head),
-                prev: None,
-                further_prev: &[],
-                answers: None,
-                voice: RoomVoice::Public,
-                asserted_at_ms: at,
-            },
-        )
-        .expect("file row");
-        let (d, disclosure) = self.reblind(&d.draft, pen, "name", t(&salt_name));
-        let bare = self.sign(hand, &d);
+            };
+            let d = file_row(pen, address, size, bytes, &body, &facts).expect("file row");
+            let (d, disclosure) = self.reblind(&d.draft, pen, "name", t(&name));
+            (self.sign(hand, &d), disclosure)
+        };
         let i = self.row(&bare, "file:v1", Kind::File, by, Some(r));
         self.rooms[r].content.push(i);
-        let st = with_disclosures(&bare, &[disclosure]).expect("with its name");
+        let st = with_disclosures(&bare, &[disclosure]).expect("with its words");
         self.push(
             if bytes.is_some() {
                 "a small file"
@@ -1634,6 +1674,7 @@ impl World {
             self.rooms[r].group.clone(),
             self.rooms[r].head,
         );
+        let voice = self.voice_head(r, by);
         let d = content_edit(
             &pen,
             self.rows[i].dimension,
@@ -1646,7 +1687,7 @@ impl World {
                 prev: None,
                 further_prev: &[],
                 answers: None,
-                voice: RoomVoice::Public,
+                voice: said(&voice),
                 asserted_at_ms: at,
             },
         );
@@ -1673,11 +1714,13 @@ impl World {
         let st = self.rows[i].statement.clone();
         match self.rows[i].kind {
             Kind::Content | Kind::File => {
-                let head = self.rooms[self.rows[i].room.expect("in a room")].head;
+                let room = self.rows[i].room.expect("in a room");
+                let head = self.rooms[room].head;
+                let voice = self.voice_head(room, by);
                 let r = Retraction {
                     target_statement: &st,
                     head: ref32(&head),
-                    voice: RoomVoice::Public,
+                    voice: said(&voice),
                     asserted_at_ms: at,
                 };
                 let recant = self.rng.chance(15);
@@ -1824,7 +1867,7 @@ impl World {
                     claimed_at_ms: at,
                     valid_until_ms: at + 1 + self.rng.below(80_000_000),
                     replaces: None,
-                    voice: RoomVoice::Public,
+                    voice: said(&None),
                     asserted_at_ms: at,
                 };
                 ("a session claim", session_claim(&pen, &facts))
@@ -1924,6 +1967,7 @@ impl World {
         let row = self.rows[i].id;
         let sha = self.an_address(row);
         let sha = sha.unwrap_or_else(|| self.rows[i].sha.expect("a file has an address"));
+        let voice = self.voice_head(r, by);
         let d = takedown_notice(
             &pen,
             &TakedownNotice {
@@ -1940,7 +1984,7 @@ impl World {
                 claim_text: "made by a test",
                 counter_notice_channel: None,
                 expires_at_ms: None,
-                voice: RoomVoice::Public,
+                voice: said(&voice),
                 asserted_at_ms: at,
             },
         );
@@ -2052,13 +2096,14 @@ impl World {
         // A flag after a flag that was taken back names its end, or does not.
         let after = self.ended.get(&item).cloned().unwrap_or_default();
         let after = if self.rng.chance(70) { after } else { vec![] };
+        let voice = self.voice_head(r, by);
         let d = content_class_flag(
             &pen,
             &RoomAct {
                 kind,
                 group: &group,
                 head: ref32(&head),
-                voice: RoomVoice::Public,
+                voice: said(&voice),
                 asserted_at_ms: at,
             },
             &Flag {
@@ -2076,7 +2121,7 @@ impl World {
             let end = Retraction {
                 target_statement: &st,
                 head: ref32(&head),
-                voice: RoomVoice::Public,
+                voice: said(&voice),
                 asserted_at_ms: at + 1,
             };
             let Ok(d) = content_withdraw(&pen, &end) else {
@@ -2283,12 +2328,13 @@ impl World {
         let by = self.rooms[r].members[0];
         let pen = self.actors[by].pen.clone();
         let at = self.now();
+        let voice = self.voice_head(r, by);
         let d = dissolve_room(
             &pen,
             &self.rooms[r].founding,
             at,
             at,
-            &RoomVoice::Public,
+            &said(&voice),
             &VoiceEntries::NoneCited,
         );
         let Ok(d) = d else { return };

@@ -2,11 +2,11 @@
 //! with a manifest and a signed head. A file of at most 16,384 bytes carries
 //! them in its row, so these are a little larger.
 
+use super::private::said;
 use super::{Ending, Kind, Made, Op, Row, World};
-use ciris_persist::ask::chunks::plan_file;
+use ciris_persist::ask::chunks::{plan_file, StreamKey};
 use ciris_persist::ask::produce::{
-    chunk_custody_ack, custody_ack, FileAddress, GroupKind, Receipt, RoomVoice,
-    FILE_BYTES_IN_ROW_MAX,
+    chunk_custody_ack, custody_ack, FileAddress, GroupKind, Receipt, FILE_BYTES_IN_ROW_MAX,
 };
 use ciris_persist::federation::custody_ack::CustodyState;
 use ciris_persist::federation::edition2::names::RowId;
@@ -84,10 +84,11 @@ impl World {
     }
 
     pub(super) fn make_big_file(&mut self) {
-        // A clear blob is not kept for a family: most are for a community.
+        // A clear blob is not kept for a family: most are for a community, or
+        // sealed.
         let mut r = self.a_room();
         for _ in 0..6 {
-            if self.rooms[r].kind == GroupKind::Community {
+            if self.rooms[r].private || self.rooms[r].kind == GroupKind::Community {
                 break;
             }
             r = self.a_room();
@@ -134,7 +135,12 @@ impl World {
             Some(s) if self.rng.chance(6) => s.clone(),
             _ => format!("file-{}", hex::encode(self.rng.array())),
         };
-        let plan = plan_file(&stream, &bytes, each, None).expect("a plan");
+        // The same key for the same bytes, so two such files share their chunks.
+        let sealed = self.rooms[r].private.then(|| StreamKey {
+            dek: sha(&bytes),
+            epoch: self.rooms[r].epoch,
+        });
+        let plan = plan_file(&stream, &bytes, each, sealed.as_ref()).expect("a plan");
         let address = FileAddress::Stream(&stream);
         let i = self.file_statement(r, by, (hand, &pen), address, plan.size, None);
         self.rows[i].sha = Some(plan.manifest_sha256);
@@ -311,16 +317,24 @@ impl World {
             } else {
                 *self.rng.of(&self.persons)
             };
-            let pen = self.actors[who].pen.clone();
             let state = if self.rng.chance(80) {
                 CustodyState::Here
             } else {
                 CustodyState::None
             };
+            // In a private room a key of the room signs.
+            let (who, voice) = match room.filter(|r| self.rooms[*r].private) {
+                Some(r) if !self.rooms[r].members.is_empty() => {
+                    let m = *self.rng.of(&self.rooms[r].members);
+                    (m, self.voice_head(r, m))
+                }
+                _ => (who, None),
+            };
+            let pen = self.actors[who].pen.clone();
             let r = Receipt {
                 file_statement: &statement,
                 state,
-                voice: RoomVoice::Public,
+                voice: said(&voice),
                 asserted_at_ms: self.now(),
             };
             // All of a file, or one blob of it.
@@ -335,7 +349,8 @@ impl World {
                 } else {
                     custody_ack(&pen, &r)
                 };
-                let st = self.sign(who, &d.expect("a receipt"));
+                let Ok(d) = d else { continue };
+                let st = self.sign(who, &d);
                 self.row(&st, "custody:ack:v1", Kind::Other, who, room);
                 self.push("a receipt of custody", &st);
             }

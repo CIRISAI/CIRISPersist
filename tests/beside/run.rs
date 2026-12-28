@@ -2,7 +2,7 @@
 
 use super::pair::{Base, Pair};
 use super::planted::Plant;
-use super::reads::{Ans, Read};
+use super::reads::{read, Ans, Read};
 use super::rng::Rng;
 use super::rules::LeaveOut;
 use super::seen::{Seen, Touch};
@@ -292,6 +292,7 @@ impl Case {
 
     /// Give the steps to two new stores. The first difference, if any.
     pub fn replay(&self, a: &Base, b: &Base, leave: &LeaveOut) -> Option<Found> {
+        let tell = std::env::var("BESIDE_TELL").is_ok_and(|t| t == "steps");
         let setup = Setup {
             a: a.clone(),
             b: b.clone(),
@@ -310,6 +311,10 @@ impl Case {
         let mut pair = Pair::open(&setup, T0);
         for (i, s) in self.steps.iter().enumerate() {
             let (a, b, differ) = pair.act(s, &mut stats);
+            if tell {
+                let (a, b) = Ans::show(&a, &b);
+                println!("step {} {}\n  A {a}\n  B {b}", s.n, s.what);
+            }
             if differ {
                 return Some(Found {
                     at: s.clone(),
@@ -317,6 +322,23 @@ impl Case {
                     a,
                     b,
                 });
+            }
+            // The rule about places in the feed goes by the place of each row.
+            if let Op::Admit { bytes, .. } = &s.op {
+                if let Some(t) = Touch::of(bytes) {
+                    let q = read("first_held", &[t.a.row_id], &[], &[]);
+                    if let Some((_, a, b)) = pair.ask(std::slice::from_ref(&q), &mut stats) {
+                        return Some(Found {
+                            at: s.clone(),
+                            place: Where::Read(q),
+                            a,
+                            b,
+                        });
+                    }
+                    if pair.ended {
+                        return None;
+                    }
+                }
             }
             let Some(q) = &self.read else { continue };
             if self.every || i + 1 == self.steps.len() {
