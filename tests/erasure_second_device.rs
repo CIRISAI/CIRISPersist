@@ -25,7 +25,6 @@ use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ciris_verify_core::cde::Value;
 use ed25519_dalek::SigningKey;
-use std::path::Path;
 use std::sync::Arc;
 
 struct Person {

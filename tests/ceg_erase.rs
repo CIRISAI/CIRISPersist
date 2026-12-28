@@ -1,0 +1,895 @@
+//! What a store answers where rows are dropped, tombstoned and purged: the claims of
+//! `design/ceg-store/step2/ERASE.md` that were run (CIRISPersist#1389).
+//!
+//! Each case takes any backend, so that the second one is held to the very answers SQLite gives.
+#![cfg(feature = "sqlite")]
+
+use chrono::{DateTime, Utc};
+use ciris_persist::ask::rows::decode_statement;
+use ciris_persist::federation::edition2::fold::FoldRecord;
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::steward_purge::{PurgeExecution, PurgePlane, PurgeTombstone};
+use ciris_persist::federation::{Error, FederationDirectory};
+use ciris_persist::store::{Backend, SqliteBackend};
+use ciris_verify_core::cde::Value;
+use ciris_verify_core::edition2::{row_ref, sign_row_statement};
+
+#[cfg(feature = "ceg")]
+#[path = "common/on_disk.rs"]
+mod on_disk;
+
+const ME: &str = "urn:ietf:params:oauth:ckt:sha-256:me";
+const CHAT: &str = "chat:general";
+
+/// An id in hex, with this byte 32 times.
+fn hx(n: u8) -> String {
+    hex::encode([n; 32])
+}
+
+fn at(s: &str) -> DateTime<Utc> {
+    s.parse().expect("an instant")
+}
+
+/// The header of notice `n` over so many records.
+fn header(n: u8, records: u64) -> PurgeExecution {
+    PurgeExecution {
+        notice_id: hx(n),
+        selection_digest: hx(0xd0),
+        claimant_key_id: "claimant".into(),
+        legal_basis: "a basis".into(),
+        record_count: records,
+        notice_jcs: "{}".into(),
+        cosignatures_json: "[]".into(),
+        executed_by: "node".into(),
+        origin: "local".into(),
+        executed_at: at("2026-01-02T03:04:05.123456789Z"),
+        admitted_at: at("2001-01-01T00:00:00Z"),
+        finalized_at: Some(at("2026-01-02T03:04:06.987654321Z")),
+    }
+}
+
+fn tomb(n: u8, ordinal: u64, plane: PurgePlane, record: &str) -> PurgeTombstone {
+    PurgeTombstone {
+        notice_id: hx(n),
+        ordinal,
+        plane,
+        record_ref: record.into(),
+        derived_from: (ordinal == 1).then(|| "blob:x".into()),
+    }
+}
+
+async fn header_of(d: &dyn FederationDirectory, n: u8) -> Option<PurgeExecution> {
+    d.purge_execution(&hx(n)).await.expect("execution")
+}
+
+async fn records_of(d: &dyn FederationDirectory, n: u8) -> Vec<(u64, String)> {
+    let all = d.purge_tombstones_of(&hx(n)).await.expect("tombstones");
+    all.into_iter().map(|t| (t.ordinal, t.record_ref)).collect()
+}
+
+async fn notices(d: &dyn FederationDirectory, plane: &str, record: &str) -> Vec<String> {
+    let all = d.purge_tombstone_notices(plane, record).await;
+    let all = all.expect("notices");
+    let first = d.purge_tombstoned(plane, record).await.expect("tombstoned");
+    assert_eq!(
+        first.as_ref(),
+        all.first(),
+        "the first of them is the least"
+    );
+    all
+}
+
+/// Headers and tombstones: what is kept of what is given, and in which order it comes back.
+async fn headers_and_tombstones(d: &dyn FederationDirectory) {
+    use PurgePlane::{Attestation, Blob, Trace};
+    let before = Utc::now();
+    let two = [tomb(7, 1, Blob, "b"), tomb(7, 0, Trace, "a trace")];
+    let put = d
+        .purge_put_execution(&header(7, 2), &two)
+        .await
+        .expect("put");
+    assert!(put.header_inserted);
+    assert_eq!(put.tombstones_inserted, [true, true]);
+
+    // The store gives the place in the order, cuts instants to microseconds, and a purge is never final at once.
+    let h = header_of(d, 7).await.expect("held");
+    assert!(
+        h.admitted_at >= before - chrono::Duration::microseconds(1) && h.admitted_at <= Utc::now()
+    );
+    assert_eq!(h.executed_at, at("2026-01-02T03:04:05.123456Z"));
+    assert_eq!(h.finalized_at, None);
+    let same = PurgeExecution {
+        executed_at: h.executed_at,
+        admitted_at: h.admitted_at,
+        finalized_at: None,
+        ..header(7, 2)
+    };
+    assert_eq!(h, same);
+    assert_eq!(
+        records_of(d, 7).await,
+        [(0, "a trace".into()), (1, "b".into())]
+    );
+    let full = d.purge_tombstones_of(&hx(7)).await.expect("tombstones");
+    assert_eq!(full, [two[1].clone(), two[0].clone()]);
+
+    // The same notice again: the first header stays, and only what is new of the tombstones is kept.
+    let other = PurgeExecution {
+        claimant_key_id: "another".into(),
+        ..header(7, 3)
+    };
+    let three = [
+        tomb(7, 9, Blob, "b"),
+        tomb(7, 1, Attestation, "b"),
+        tomb(7, 1, Attestation, "b"),
+    ];
+    let put = d.purge_put_execution(&other, &three).await.expect("put");
+    assert!(!put.header_inserted);
+    assert_eq!(put.tombstones_inserted, [false, true, false]);
+    assert_eq!(header_of(d, 7).await, Some(same));
+    // Two with one ordinal come in the order in which they were kept.
+    let again = d.purge_tombstones_of(&hx(7)).await.expect("tombstones");
+    let said: Vec<_> = again.iter().map(|t| (t.ordinal, t.plane)).collect();
+    assert_eq!(said, [(0, Trace), (1, Blob), (1, Attestation)]);
+
+    // Not in the order of a name or of a hash: with eight of one ordinal that would be seen.
+    let eight = ["q", "c", "z", "a", "x", "e", "y", "d"];
+    d.put_erasure_execution(&header(6, 0), &[])
+        .await
+        .expect("put");
+    for name in eight {
+        let one = [tomb(6, 5, Blob, name)];
+        d.put_erasure_execution(&header(6, 0), &one)
+            .await
+            .expect("put");
+    }
+    let names: Vec<_> = records_of(d, 6).await.into_iter().map(|r| r.1).collect();
+    assert_eq!(names, eight);
+
+    // Another notice names the same record. The answer is in order of the notice, not of arrival.
+    let one = [tomb(3, 0, Blob, "b")];
+    d.put_erasure_execution(&header(3, 77), &one)
+        .await
+        .expect("put");
+    assert_eq!(notices(d, "blob", "b").await, [hx(3), hx(7)]);
+    assert_eq!(notices(d, "attestation", "b").await, [hx(7)]);
+    assert!(notices(d, "trace", "b").await.is_empty());
+    assert!(notices(d, "no plane", "b").await.is_empty());
+    assert!(notices(d, "blob", "").await.is_empty());
+
+    // An erasure's header is final as it is given, and nobody counts its tombstones. Later in the order.
+    let h3 = header_of(d, 3).await.expect("held");
+    assert_eq!(h3.finalized_at, Some(at("2026-01-02T03:04:06.987654Z")));
+    assert_eq!(h3.record_count, 77);
+    assert!(h3.admitted_at > h.admitted_at);
+    // Given again it changes nothing, and it may have no tombstone at all.
+    let again = PurgeExecution {
+        finalized_at: None,
+        ..header(3, 1)
+    };
+    d.put_erasure_execution(&again, &[]).await.expect("put");
+    assert_eq!(header_of(d, 3).await, Some(h3));
+    assert!(records_of(d, 200).await.is_empty());
+    assert_eq!(header_of(d, 200).await, None);
+    for odd in ["", "x", &hx(7).replace('0', "O"), &hx(0xab).to_uppercase()] {
+        assert_eq!(d.purge_execution(odd).await.expect("asked"), None, "{odd}");
+        assert!(d.purge_tombstones_of(odd).await.expect("asked").is_empty());
+        assert_eq!(d.purge_row_stub(odd).await.expect("asked"), None);
+        let now = Utc::now();
+        assert!(!d.purge_mark_finalized(odd, now).await.expect("asked"));
+    }
+
+    // Closed once, and the instant of the first time stays.
+    let (first, second) = (
+        at("2026-02-01T00:00:00.000001999Z"),
+        at("2026-03-01T00:00:00Z"),
+    );
+    assert!(d.purge_mark_finalized(&hx(7), first).await.expect("mark"));
+    assert!(!d.purge_mark_finalized(&hx(7), second).await.expect("mark"));
+    assert!(!d.purge_mark_finalized(&hx(3), second).await.expect("mark"));
+    assert!(!d
+        .purge_mark_finalized(&hx(200), second)
+        .await
+        .expect("mark"));
+    let closed = header_of(d, 7).await.expect("held").finalized_at;
+    assert_eq!(closed, Some(at("2026-02-01T00:00:00.000001Z")));
+
+    // Numbers over the largest an SQL integer has are cut to that.
+    let most = u64::try_from(i64::MAX).expect("fits");
+    let large = [tomb(4, u64::MAX, Blob, "large")];
+    d.put_erasure_execution(&header(4, u64::MAX), &large)
+        .await
+        .expect("put");
+    assert_eq!(header_of(d, 4).await.expect("held").record_count, most);
+    assert_eq!(records_of(d, 4).await, [(most, "large".into())]);
+}
+
+/// What is refused, and that nothing of it stays.
+async fn a_refused_header_leaves_nothing(d: &dyn FederationDirectory) {
+    let blob = |n, o, r: &str| tomb(n, o, PurgePlane::Blob, r);
+    let backend = |e: Result<(), Error>, what: &str| {
+        assert!(matches!(e, Err(Error::Backend(_))), "{what}: {e:?}");
+    };
+    // The set has to be whole, and all of this notice.
+    for (h, t) in [
+        (header(1, 2), vec![blob(1, 0, "x")]),
+        (header(1, 1), vec![blob(2, 0, "x")]),
+    ] {
+        let e = d.purge_put_execution(&h, &t).await;
+        assert!(matches!(e, Err(Error::InvalidArgument(_))), "{e:?}");
+    }
+    let bad: Vec<(&str, PurgeExecution)> = vec![
+        (
+            "notice",
+            PurgeExecution {
+                notice_id: "n".into(),
+                ..header(1, 1)
+            },
+        ),
+        (
+            "notice in capitals",
+            PurgeExecution {
+                notice_id: hx(0xab).to_uppercase(),
+                ..header(1, 1)
+            },
+        ),
+        (
+            "digest",
+            PurgeExecution {
+                selection_digest: "d".into(),
+                ..header(1, 1)
+            },
+        ),
+        (
+            "claimant",
+            PurgeExecution {
+                claimant_key_id: String::new(),
+                ..header(1, 1)
+            },
+        ),
+        (
+            "origin",
+            PurgeExecution {
+                origin: "elsewhere".into(),
+                ..header(1, 1)
+            },
+        ),
+        (
+            "basis",
+            PurgeExecution {
+                legal_basis: String::new(),
+                ..header(1, 1)
+            },
+        ),
+    ];
+    for (what, h) in &bad {
+        let t = [PurgeTombstone {
+            notice_id: h.notice_id.clone(),
+            ..blob(1, 0, "x")
+        }];
+        backend(d.purge_put_execution(h, &t).await.map(|_| ()), what);
+        backend(d.put_erasure_execution(h, &t).await, what);
+        assert_eq!(
+            d.purge_execution(&h.notice_id).await.expect("asked"),
+            None,
+            "{what}"
+        );
+    }
+    // One bad tombstone takes the whole set and its header along.
+    let t = [blob(1, 0, "x"), blob(1, 1, "")];
+    backend(
+        d.purge_put_execution(&header(1, 2), &t).await.map(|_| ()),
+        "an empty record",
+    );
+    backend(
+        d.put_erasure_execution(&header(1, 2), &t).await,
+        "an empty record",
+    );
+    // A tombstone of a notice that is not held.
+    let t = [blob(1, 0, "x"), blob(2, 0, "x")];
+    backend(
+        d.put_erasure_execution(&header(1, 2), &t).await,
+        "a notice that is not held",
+    );
+    assert_eq!(header_of(d, 1).await, None);
+    assert!(notices(d, "blob", "x").await.is_empty());
+
+    // An erasure may name another notice that is held.
+    d.put_erasure_execution(&header(2, 0), &[])
+        .await
+        .expect("put");
+    d.put_erasure_execution(&header(1, 2), &t)
+        .await
+        .expect("put");
+    assert_eq!(notices(d, "blob", "x").await, [hx(1), hx(2)]);
+    // A header that is held is not looked at again by a purge, but by an erasure it is.
+    let odd = PurgeExecution {
+        legal_basis: String::new(),
+        ..header(1, 1)
+    };
+    let put = d.purge_put_execution(&odd, &t[..1]).await.expect("put");
+    assert!(!put.header_inserted);
+    backend(
+        d.put_erasure_execution(&odd, &[]).await,
+        "a bad header that is held",
+    );
+}
+
+/// Row `n` by `ME`, as the key of `seed` voices it, naming these.
+fn statement(seed: u8, n: u64, names: &[(&str, RowId)]) -> Vec<u8> {
+    saying(seed, n, names, "nothing")
+}
+
+/// The same with some words in it.
+fn saying(seed: u8, n: u64, names: &[(&str, RowId)], words: &str) -> Vec<u8> {
+    let t = |s: &str| Value::Text(s.to_owned());
+    let key =
+        ciris_crypto::composite::CompositeSigningKey::from_seeds(&[seed ^ 0x55; 32], &[seed; 32]);
+    let mut payload = vec![
+        (t("asserted_at"), Value::Uint(1_000 + n)),
+        (t("author"), t(ME)),
+        (t("words"), t(words)),
+    ];
+    if !names.is_empty() {
+        let refs = names.iter().map(|(r, id)| (t(r), row_ref(&id.0))).collect();
+        payload.push((t("refs"), Value::Map(refs)));
+    }
+    sign_row_statement(&key, ME, ME, "scores", CHAT, &Value::Map(payload), vec![]).expect("sign")
+}
+
+async fn put(d: &dyn FederationDirectory, bytes: &[u8]) -> RowId {
+    let row = decode_statement(bytes).expect("decode");
+    assert!(d.put_edition2_statement(&row).await.expect("put"));
+    row.row_id
+}
+
+async fn record(d: &dyn FederationDirectory, row_id: RowId, held: bool) {
+    let record = FoldRecord {
+        row_id,
+        family: CHAT.into(),
+        tier: "local".into(),
+        replicated: false,
+        plane: "p".into(),
+        slot: "s".into(),
+        held: held.then(|| ("why".into(), "detail".into())),
+        reads: [row_id.hex()].into(),
+    };
+    d.put_fold_record(&record).await.expect("fold record");
+}
+
+async fn voices(d: &dyn FederationDirectory, row: &RowId) -> usize {
+    d.edition2_voices(row).await.expect("voices").len()
+}
+
+async fn has_record(d: &dyn FederationDirectory, row: &RowId) -> bool {
+    d.fold_state(row).await.expect("fold state").is_some()
+}
+
+async fn stub(d: &dyn FederationDirectory, row: &RowId) -> Option<String> {
+    d.purge_row_stub(&row.hex()).await.expect("stub")
+}
+
+async fn moves(d: &dyn FederationDirectory) -> u64 {
+    let g = d.edition2_generation().await.expect("generation");
+    g.expect("this store keeps one").seq
+}
+
+/// `purge_drop_tombstoned_row`.
+async fn a_purged_row(d: &dyn FederationDirectory) {
+    let row = put(d, &statement(1, 1, &[])).await;
+    assert_eq!(put(d, &statement(2, 1, &[])).await, row);
+    let beside = put(d, &statement(1, 2, &[])).await;
+    record(d, row, false).await;
+    let drop = |row: RowId, record: &'static str, notice: String, stub: Option<&'static str>| async move {
+        d.purge_drop_tombstoned_row(&row.0, "blob", record, &notice, stub)
+            .await
+    };
+    // No tombstone: nothing, not even the stub.
+    assert_eq!(drop(row, "b", hx(1), Some("s")).await.expect("drop"), 0);
+    assert_eq!((voices(d, &row).await, stub(d, &row).await), (2, None));
+
+    let t = [tomb(1, 0, PurgePlane::Blob, "b")];
+    d.put_erasure_execution(&header(1, 1), &t)
+        .await
+        .expect("put");
+    // What cannot be kept of the stub stops the drop too.
+    for (notice, s) in [(hx(1), ""), ("n".to_owned(), "s")] {
+        let e = drop(row, "b", notice, Some(s)).await;
+        assert!(matches!(e, Err(Error::Backend(_))), "{e:?}");
+        assert_eq!((voices(d, &row).await, stub(d, &row).await), (2, None));
+    }
+    let from = moves(d).await;
+    assert_eq!(drop(row, "b", hx(9), Some("first")).await.expect("drop"), 2);
+    assert_eq!(moves(d).await, from + 2, "once for each voice");
+    assert_eq!(
+        (voices(d, &row).await, stub(d, &row).await),
+        (0, Some("first".into()))
+    );
+    assert!(has_record(d, &row).await, "the fold record stays");
+    assert_eq!(voices(d, &beside).await, 1);
+    // Again: nothing is left to drop, and the first stub stays.
+    assert_eq!(
+        drop(row, "b", hx(1), Some("second")).await.expect("drop"),
+        0
+    );
+    assert_eq!(stub(d, &row).await, Some("first".into()));
+    // A row that is not held gets a stub all the same.
+    let never = RowId([0x77; 32]);
+    assert_eq!(
+        drop(never, "b", hx(1), Some("never held"))
+            .await
+            .expect("drop"),
+        0
+    );
+    assert_eq!(stub(d, &never).await, Some("never held".into()));
+    // And none where none is given.
+    assert_eq!(drop(beside, "b", hx(1), None).await.expect("drop"), 1);
+    assert_eq!(
+        (voices(d, &beside).await, stub(d, &beside).await),
+        (0, None)
+    );
+    assert_eq!(moves(d).await, from + 3);
+}
+
+/// `drop_erased_row`.
+async fn an_erased_row(d: &dyn FederationDirectory) {
+    let row = put(d, &statement(1, 1, &[])).await;
+    assert_eq!(put(d, &statement(2, 1, &[])).await, row);
+    record(d, row, true).await;
+    let by = RowId([0x42; 32]);
+    let drop =
+        |row: RowId, stub: &'static str| async move { d.drop_erased_row(&row, &by, stub).await };
+    // Nobody names it, or not as a target.
+    assert_eq!(drop(row, "s").await.expect("drop"), 0);
+    put(d, &statement(1, 5, &[("answers", row)])).await;
+    assert_eq!(drop(row, "s").await.expect("drop"), 0);
+    assert!(has_record(d, &row).await);
+
+    // A row names it as its target. Whether that is `by`, and a withdrawal, is not asked.
+    let namer = put(d, &statement(1, 6, &[("target", row)])).await;
+    let e = drop(row, "").await;
+    assert!(matches!(e, Err(Error::Backend(_))), "an empty stub: {e:?}");
+    assert_eq!(
+        (voices(d, &row).await, has_record(d, &row).await),
+        (2, true)
+    );
+    let from = moves(d).await;
+    assert_eq!(drop(row, "first").await.expect("drop"), 2);
+    assert_eq!(moves(d).await, from + 2);
+    assert_eq!(
+        (voices(d, &row).await, stub(d, &row).await),
+        (0, Some("first".into()))
+    );
+    assert!(!has_record(d, &row).await);
+    assert_eq!(voices(d, &namer).await, 1);
+
+    // Again: nothing to drop, and the stub stays. But the fold record goes, also of a row that is not held.
+    record(d, row, true).await;
+    assert_eq!(drop(row, "second").await.expect("drop"), 0);
+    assert_eq!(stub(d, &row).await, Some("first".into()));
+    assert!(!has_record(d, &row).await);
+    let never = RowId([0x78; 32]);
+    put(d, &statement(1, 7, &[("target", never)])).await;
+    record(d, never, true).await;
+    assert_eq!(
+        drop(never, "")
+            .await
+            .expect("no row, so the stub is not looked at"),
+        0
+    );
+    assert_eq!(
+        (stub(d, &never).await, has_record(d, &never).await),
+        (None, false)
+    );
+
+    // Once the namer has gone it names nothing.
+    let last = put(d, &statement(1, 8, &[])).await;
+    let namer = put(d, &statement(1, 9, &[("target", last)])).await;
+    let over = put(d, &statement(1, 10, &[("target", namer)])).await;
+    assert_eq!(drop(namer, "s").await.expect("drop"), 1);
+    assert_eq!(drop(last, "s").await.expect("drop"), 0);
+    assert_eq!((voices(d, &last).await, voices(d, &over).await), (1, 1));
+    // Put again after its erasure it is held, and its stub is still there.
+    assert_eq!(put(d, &statement(2, 1, &[])).await, row);
+    assert_eq!(
+        (voices(d, &row).await, stub(d, &row).await),
+        (1, Some("first".into()))
+    );
+}
+
+/// `drop_held_row` and `purge_delete_tombstoned_statements`, which nobody calls.
+async fn the_two_nobody_calls(d: &dyn FederationDirectory) {
+    let row = put(d, &statement(1, 1, &[])).await;
+    assert_eq!(d.drop_held_row(&row).await.expect("no record"), 0);
+    record(d, row, false).await;
+    assert_eq!(d.drop_held_row(&row).await.expect("concluded"), 0);
+    record(d, row, true).await;
+    assert_eq!(d.drop_held_row(&row).await.expect("held"), 1);
+    assert_eq!(
+        (voices(d, &row).await, has_record(d, &row).await),
+        (0, false)
+    );
+    // A record alone is taken away too.
+    record(d, row, true).await;
+    assert_eq!(d.drop_held_row(&row).await.expect("a record alone"), 0);
+    assert!(!has_record(d, &row).await);
+
+    let row = put(d, &statement(1, 2, &[])).await;
+    let purge = |id: String| async move {
+        d.purge_delete_tombstoned_statements(&id)
+            .await
+            .expect("purge")
+    };
+    assert_eq!((purge(row.hex()).await, purge("x".into()).await), (0, 0));
+    let t = [tomb(1, 0, PurgePlane::Attestation, &row.hex())];
+    d.put_erasure_execution(&header(1, 1), &t)
+        .await
+        .expect("put");
+    // The id is read in capitals, but the tombstone is asked for with the text as it is.
+    assert_eq!(purge(row.hex().to_uppercase()).await, 0);
+    assert_eq!(purge(row.hex()).await, 1);
+    assert_eq!((voices(d, &row).await, stub(d, &row).await), (0, None));
+}
+
+/// `list_purge_executions_since`.
+async fn headers_in_order(d: &dyn FederationDirectory) {
+    for n in [5, 1, 9] {
+        d.put_erasure_execution(&header(n, 0), &[])
+            .await
+            .expect("put");
+    }
+    let page = |since: Option<(DateTime<Utc>, String)>, limit| async move {
+        let page = d.list_purge_executions_since(since, limit).await;
+        page.expect("page")
+    };
+    let all = page(None, 10).await;
+    let ids: Vec<_> = all.iter().map(|h| h.notice_id.clone()).collect();
+    assert_eq!(ids, [hx(5), hx(1), hx(9)], "in order of arrival");
+    let from = |i: usize| Some((all[i].admitted_at, all[i].notice_id.clone()));
+    assert_eq!(page(from(0), 1).await, all[1..2]);
+    assert_eq!(page(from(0), 9).await, all[1..]);
+    assert!(page(from(2), 9).await.is_empty() && page(None, 0).await.is_empty());
+    // A smaller id at the same instant gives that one again.
+    assert_eq!(page(Some((all[1].admitted_at, hx(0))), 9).await, all[1..]);
+}
+
+/// The same purge written by four at once: one of them is the one that kept it.
+async fn one_of_four_keeps_it(d: &dyn FederationDirectory) {
+    for n in 0..60 {
+        let (h, t) = (header(n, 1), [tomb(n, 0, PurgePlane::Blob, "b")]);
+        let put = || d.purge_put_execution(&h, &t);
+        let (a, b, c, e) = tokio::join!(put(), put(), put(), put());
+        let all = [a, b, c, e].map(|put| put.expect("put"));
+        let headers = all.iter().filter(|p| p.header_inserted).count();
+        let tombs = all.iter().filter(|p| p.tombstones_inserted[0]).count();
+        assert_eq!((headers, tombs), (1, 1));
+    }
+}
+
+/// More tombstones of a notice, and more notices of a record, than are read at once.
+async fn many_of_each(d: &dyn FederationDirectory) {
+    for (n, many) in [(1u8, 255u64), (2, 256), (3, 257), (4, 600)] {
+        // given with the last ordinal first
+        let name = |i: u64| format!("{n} {i}");
+        let given = (0..many)
+            .rev()
+            .map(|i| tomb(n, i, PurgePlane::Blob, &name(i)));
+        let given: Vec<_> = given.collect();
+        d.put_erasure_execution(&header(n, many), &given)
+            .await
+            .expect("put");
+        let expected: Vec<_> = (0..many).map(|i| (i, name(i))).collect();
+        assert_eq!(records_of(d, n).await, expected);
+    }
+    let mut expected = Vec::new();
+    for i in 0..300u16 {
+        let mut id = [0xff; 32];
+        id[30..].copy_from_slice(&(i * 7 % 300).to_be_bytes());
+        let notice_id = hex::encode(id);
+        let h = PurgeExecution {
+            notice_id: notice_id.clone(),
+            ..header(0, 1)
+        };
+        let t = PurgeTombstone {
+            notice_id: notice_id.clone(),
+            ..tomb(0, 0, PurgePlane::Blob, "one record")
+        };
+        d.put_erasure_execution(&h, &[t]).await.expect("put");
+        expected.push(notice_id);
+    }
+    expected.sort_unstable();
+    assert_eq!(notices(d, "blob", "one record").await, expected);
+}
+
+macro_rules! on_sqlite {
+    ($($case:ident),* $(,)?) => {
+        mod sqlite {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                async fn $case() {
+                    let store = super::SqliteBackend::open_in_memory().await.expect("open");
+                    super::Backend::run_migrations(&store).await.expect("migrations");
+                    super::$case(&store).await;
+                }
+            )*
+        }
+    };
+}
+on_sqlite!(
+    one_of_four_keeps_it,
+    many_of_each,
+    headers_and_tombstones,
+    a_refused_header_leaves_nothing,
+    a_purged_row,
+    an_erased_row,
+    the_two_nobody_calls,
+    headers_in_order,
+);
+
+/// The cases that ask nothing of the statements' reads.
+#[cfg(feature = "ceg")]
+mod ceg {
+    use ciris_persist::store::ceg::CegBackend;
+
+    macro_rules! on_ceg {
+        ($($case:ident),* $(,)?) => {$(
+            #[tokio::test(flavor = "multi_thread")]
+            async fn $case() {
+                let store = CegBackend::open_in_memory().await.expect("open");
+                super::$case(&store).await;
+            }
+        )*};
+    }
+    on_ceg!(
+        headers_and_tombstones,
+        a_refused_header_leaves_nothing,
+        many_of_each,
+        one_of_four_keeps_it
+    );
+
+    /// The two drops, without what they do to a fold record: nothing keeps one here yet.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dropped_row_is_gone_and_its_stub_is_there() {
+        use super::*;
+        let d = &CegBackend::open_in_memory().await.expect("open");
+        let row = put(d, &statement(1, 1, &[])).await;
+        assert_eq!(put(d, &statement(2, 1, &[])).await, row);
+        let by = RowId([0x42; 32]);
+        let drop = |stub| async move { d.drop_erased_row(&row, &by, stub).await };
+        // nobody names it, or not as a target
+        put(d, &statement(1, 2, &[("answers", row)])).await;
+        assert_eq!(drop("s").await.expect("drop"), 0);
+        assert_eq!((voices(d, &row).await, stub(d, &row).await), (2, None));
+        let namer = put(d, &statement(1, 3, &[("target", row)])).await;
+        assert!(matches!(drop("").await, Err(Error::Backend(_))));
+        assert_eq!((voices(d, &row).await, stub(d, &row).await), (2, None));
+        let from = moves(d).await;
+        assert_eq!(drop("first").await.expect("drop"), 2);
+        assert_eq!(moves(d).await, from + 2);
+        assert_eq!(
+            (voices(d, &row).await, stub(d, &row).await),
+            (0, Some("first".into()))
+        );
+        assert_eq!(
+            drop("")
+                .await
+                .expect("no row, so the stub is not looked at"),
+            0
+        );
+
+        // by a tombstone; the stub of a row that has gone or was never here
+        let t = [tomb(1, 0, PurgePlane::Blob, "b")];
+        let purge = |row: RowId, stub| async move {
+            d.purge_drop_tombstoned_row(&row.0, "blob", "b", &hx(9), stub)
+                .await
+        };
+        assert_eq!(purge(namer, Some("s")).await.expect("purge"), 0);
+        assert_eq!((voices(d, &namer).await, stub(d, &namer).await), (1, None));
+        d.put_erasure_execution(&header(1, 1), &t)
+            .await
+            .expect("put");
+        assert!(matches!(
+            purge(namer, Some("")).await,
+            Err(Error::Backend(_))
+        ));
+        assert_eq!((voices(d, &namer).await, stub(d, &namer).await), (1, None));
+        assert_eq!(purge(namer, None).await.expect("purge"), 1);
+        assert_eq!((voices(d, &namer).await, stub(d, &namer).await), (0, None));
+        assert_eq!(purge(namer, Some("late")).await.expect("purge"), 0);
+        assert_eq!(purge(row, Some("second")).await.expect("purge"), 0);
+        assert_eq!(stub(d, &namer).await, Some("late".into()));
+        assert_eq!(stub(d, &row).await, Some("first".into()));
+
+        // the namer has gone, so it names nothing any more. Put again the row is held, and its stub stays
+        assert_eq!(put(d, &statement(2, 1, &[])).await, row);
+        assert_eq!(drop("third").await.expect("drop"), 0);
+        assert_eq!(
+            (voices(d, &row).await, stub(d, &row).await),
+            (1, Some("first".into()))
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn after_a_drop_the_words_are_in_no_file() {
+        use super::on_disk::found_on_disk;
+        use super::*;
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = home.path().join("store");
+        let (erased, purged, stays) = ("words to erase", "words to purge", "words that stay");
+        let hits = |mark: &str| found_on_disk(&path, &[mark.as_bytes().to_vec()]).len();
+        let d = CegBackend::open(&path).await.expect("open");
+        // each said by two voices
+        let mut rows = Vec::new();
+        for (n, words) in [erased, purged, stays].into_iter().enumerate() {
+            let n = n as u64;
+            rows.push(put(&d, &saying(1, n, &[], words)).await);
+            put(&d, &saying(2, n, &[], words)).await;
+            assert!(
+                hits(words) > 0,
+                "the search finds {words} while they are held"
+            );
+        }
+        put(&d, &statement(1, 9, &[("target", rows[0])])).await;
+        let t = [tomb(1, 0, PurgePlane::Blob, "b")];
+        d.put_erasure_execution(&header(1, 1), &t)
+            .await
+            .expect("put");
+        let by = RowId([1; 32]);
+        assert_eq!(
+            d.drop_erased_row(&rows[0], &by, "s").await.expect("drop"),
+            2
+        );
+        assert_eq!((hits(erased), hits(purged) > 0), (0, true));
+        let notice = hx(1);
+        let drop = d.purge_drop_tombstoned_row(&rows[1].0, "blob", "b", &notice, Some("s"));
+        assert_eq!(drop.await.expect("drop"), 2);
+        assert_eq!((hits(erased), hits(purged), hits(stays) > 0), (0, 0, true));
+        // and after a close, which writes the index, and an open
+        std::mem::drop(d);
+        assert_eq!((hits(erased), hits(purged), hits(stays) > 0), (0, 0, true));
+        let d = CegBackend::open(&path).await.expect("open again");
+        assert_eq!((hits(erased), hits(purged), hits(stays) > 0), (0, 0, true));
+        let mut left = Vec::new();
+        for row in &rows {
+            left.push((voices(&d, row).await, stub(&d, row).await.is_some()));
+        }
+        assert_eq!(left, [(0, true), (0, true), (2, false)]);
+    }
+
+    #[cfg(feature = "ceg-under-test")]
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).expect("folder");
+        for entry in std::fs::read_dir(from).expect("folder") {
+            let path = entry.expect("entry").path();
+            let to = to.join(path.file_name().expect("name"));
+            if path.is_dir() {
+                copy(&path, &to);
+            } else {
+                std::fs::copy(&path, &to).expect("copy");
+            }
+        }
+    }
+
+    /// The machine dies between the two calls of a drop, or after them and before the caller hears of it. What its
+    /// disk has then is the folder as it is at that moment. The next open and the same call again do the rest.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_drop_that_was_cut_is_finished_by_the_same_call() {
+        use super::on_disk::found_on_disk;
+        use super::*;
+        let words = "words that must go";
+        for purge in [false, true] {
+            let home = tempfile::tempdir().expect("tempdir");
+            let path = |name: &str| home.path().join(name);
+            let hits = |name| found_on_disk(&path(name), &[words.as_bytes().to_vec()]).len();
+            let d = CegBackend::open(path("store")).await.expect("open");
+            let row = put(&d, &saying(1, 1, &[], words)).await;
+            put(&d, &saying(2, 1, &[], words)).await;
+            put(&d, &statement(1, 2, &[("target", row)])).await;
+            let t = [tomb(1, 0, PurgePlane::Blob, "b")];
+            d.put_erasure_execution(&header(1, 1), &t)
+                .await
+                .expect("put");
+            d.for_tests()
+                .put_fact("FOLD", &row.0, b"why")
+                .await
+                .expect("fact");
+            let (by, notice) = (RowId([1; 32]), hx(1));
+            let (by, notice) = (&by, &notice);
+            let drop = |d: CegBackend, stub: &'static str| async move {
+                let n = match purge {
+                    false => d.drop_erased_row(&row, by, stub).await,
+                    true => {
+                        d.purge_drop_tombstoned_row(&row.0, "blob", "b", notice, Some(stub))
+                            .await
+                    }
+                };
+                (d, n.expect("drop"))
+            };
+            let (from, to) = (path("store"), path("between"));
+            d.between_the_calls_of_a_drop(&row, move || copy(&from, &to));
+            let (d, n) = drop(d, "first").await;
+            assert_eq!(n, 2);
+            copy(&path("store"), &path("after"));
+            assert_eq!(
+                (hits("store"), hits("after"), hits("between") > 0),
+                (0, 0, true)
+            );
+            std::mem::drop(d);
+
+            // a purge leaves the fold record, an erasure takes it
+            let record = purge.then(|| b"why".to_vec());
+            // between: the row is still held, whole, and its stub is there. After: the row has gone, and the stub is there
+            for (name, voices_left) in [("between", 2), ("after", 0)] {
+                let d = CegBackend::open(path(name)).await.expect("open the copy");
+                assert_eq!(voices(&d, &row).await, voices_left, "{name}");
+                assert_eq!(stub(&d, &row).await, Some("first".into()), "{name}");
+                let fold = d.for_tests().fact("FOLD", &row.0).await.expect("fact");
+                assert_eq!(fold, record, "{name}");
+                let (d, n) = drop(d, "second").await;
+                assert_eq!(n, voices_left as u64, "{name}");
+                assert_eq!((voices(&d, &row).await, hits(name)), (0, 0), "{name}");
+                assert_eq!(stub(&d, &row).await, Some("first".into()), "{name}");
+                let fold = d.for_tests().fact("FOLD", &row.0).await.expect("fact");
+                assert_eq!(fold, record, "{name}");
+            }
+        }
+    }
+
+    /// What `drop_erased_row` does with facts that no door of this backend writes yet.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_fold_record_goes_and_an_attestation_stops_the_drop() {
+        use super::*;
+        let d = &CegBackend::open_in_memory().await.expect("open");
+        let facts = d.for_tests();
+        let row = put(d, &statement(1, 1, &[])).await;
+        let never = RowId([0x78; 32]);
+        put(d, &statement(1, 2, &[("target", row)])).await;
+        put(d, &statement(1, 3, &[("target", never)])).await;
+        let by = RowId([1; 32]);
+        for r in [row, never] {
+            facts.put_fact("FOLD", &r.0, b"why").await.expect("fact");
+        }
+        let id = row.hex();
+        facts
+            .put_fact("ATTESTATIONS", id.as_bytes(), b"a")
+            .await
+            .expect("fact");
+        assert_eq!(d.drop_erased_row(&row, &by, "s").await.expect("drop"), 0);
+        assert_eq!((voices(d, &row).await, stub(d, &row).await), (1, None));
+        assert!(facts.fact("FOLD", &row.0).await.expect("fact").is_some());
+        facts
+            .delete_fact("ATTESTATIONS", id.as_bytes())
+            .await
+            .expect("fact");
+        assert_eq!(d.drop_erased_row(&row, &by, "s").await.expect("drop"), 1);
+        assert_eq!(facts.fact("FOLD", &row.0).await.expect("fact"), None);
+        // the record of a row that is not held goes too
+        assert_eq!(d.drop_erased_row(&never, &by, "s").await.expect("drop"), 0);
+        assert_eq!(facts.fact("FOLD", &never.0).await.expect("fact"), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn they_are_there_after_a_close_and_an_open() {
+        use super::*;
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = home.path().join("store");
+        let t = [tomb(1, 0, PurgePlane::Blob, "b")];
+        let first = {
+            let d = CegBackend::open(&path).await.expect("open");
+            d.put_erasure_execution(&header(1, 1), &t)
+                .await
+                .expect("put");
+            header_of(&d, 1).await.expect("held")
+        };
+        let d = CegBackend::open(&path).await.expect("open again");
+        assert_eq!(header_of(&d, 1).await, Some(first.clone()));
+        assert_eq!(d.purge_tombstones_of(&hx(1)).await.expect("read"), t);
+        assert_eq!(notices(&d, "blob", "b").await, [hx(1)]);
+        // the order goes on from where it was, also where the clock stands still or goes back
+        d.put_erasure_execution(&header(2, 0), &[])
+            .await
+            .expect("put");
+        assert!(header_of(&d, 2).await.expect("held").admitted_at > first.admitted_at);
+    }
+}

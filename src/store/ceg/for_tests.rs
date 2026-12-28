@@ -153,6 +153,28 @@ impl ForTests<'_> {
             .await
     }
 
+    /// Damage every voice of a held row. How many there were.
+    ///
+    /// # Errors
+    /// As [`ForTests::damage_statement`].
+    pub async fn damage_row(&self, row_id: &[u8; 32]) -> Result<usize, Error> {
+        let row = *row_id;
+        let voices: Result<_, Error> = self
+            .0
+            .store("for_tests", move |store| Ok(store.voices(&row)?))
+            .await;
+        let voices = voices?;
+        for voice in &voices {
+            self.damage_statement(&voice.statement).await?;
+        }
+        Ok(voices.len())
+    }
+
+    /// Whether the backend is sure that a fact it does not find is not there (`lost.rs`).
+    pub fn absence_is_sure(&self) -> bool {
+        self.0.absence().sure()
+    }
+
     /// Count what the store holds. It is counted from the index and not from the files.
     ///
     /// # Errors
@@ -182,6 +204,31 @@ impl ForTests<'_> {
             })
             .await
     }
+}
+
+/// Lose the fact with this key from the store in `folder`, which nobody has open: its record cannot be read any more, not
+/// even whose it was, and the index is gone, so that the next open has to read the log. `key` has to be long enough to be
+/// found by itself. In how many places it stood.
+///
+/// # Errors
+/// The files'.
+pub fn lose_fact(folder: &Path, key: &[u8]) -> std::io::Result<usize> {
+    let mut places = 0;
+    for file in files_in(folder)? {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        if !name.starts_with("own-") {
+            continue;
+        }
+        let mut bytes = std::fs::read(&file)?;
+        let at: Vec<usize> = (0..bytes.len().saturating_sub(key.len()))
+            .filter(|at| bytes[*at..].starts_with(key))
+            .collect();
+        places += at.len();
+        at.into_iter().for_each(|at| bytes[at] ^= 1);
+        std::fs::write(&file, bytes)?;
+    }
+    std::fs::remove_file(folder.join("index"))?;
+    Ok(places)
 }
 
 /// Every file under `folder`.

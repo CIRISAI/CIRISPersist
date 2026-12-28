@@ -72,8 +72,9 @@ spaces! {
     SEAL_AT = 23;
     /// The file-tree cache. Key: the blob's hash.
     TREE_CACHE = 24;
-    /// If it is here, no open removes a piece without a note. Key: one zero byte. No value.
-    LOOSE_KEPT = 25;
+    // ---- the shell
+    /// This store has lost facts, and nobody knows which. Key: one zero byte. The value: what the open told, as text.
+    RECORDS_LOST = 25;
 
     // ---- the part "keys and fold"
     /// What the fold said of a row: held and why, or concluded. Key: the row's id.
@@ -94,6 +95,9 @@ spaces! {
     TOMBSTONED = 32;
     /// What is kept of a row that was dropped whole. Key: the row's id.
     ROW_STUBS = 33;
+    /// Attestations. Key: the attestation's id, as text (for a row its 64 hex digits). Nobody writes one yet, but
+    /// `drop_erased_row` asks whether there is one.
+    ATTESTATIONS = 34;
 }
 
 #[cfg(test)]

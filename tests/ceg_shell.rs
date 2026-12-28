@@ -102,55 +102,46 @@ async fn a_function_that_is_not_written_says_so_by_its_name() {
     assert!(said.contains("ceg: not yet: store_space"), "{said}");
 }
 
-/// Edge's doors for a file's bytes in steps (`src/engine/piece_doors.rs`) reach this backend too.
+/// Edge's doors for a file's bytes in steps (`src/engine/piece_doors.rs`) reach this backend too: on an empty store
+/// each gives the answer it gives on SQLite, or names the function that is not written yet.
 #[tokio::test]
-async fn the_doors_for_edge_say_which_function_is_not_written() {
+async fn the_doors_for_edge_reach_this_backend() {
+    use ciris_persist::engine::piece_doors::{Begun, NotKept};
+    fn answered<T: std::fmt::Debug, E: std::fmt::Display>(
+        door: &str,
+        answer: Result<T, E>,
+        right: impl Fn(&T) -> bool,
+    ) {
+        match answer {
+            Ok(it) => assert!(right(&it), "{door}: {it:?}"),
+            Err(e) => assert!(e.to_string().contains("ceg: not yet: "), "{door}: {e}"),
+        }
+    }
     let engine = open("ceg::memory:").await.unwrap();
     let row = statements(1).remove(0).row_id;
     let id = [7; 32];
-    let answers = [
-        (
-            "begin_blob",
-            engine
-                .begin_blob(&row, &id, 9)
-                .await
-                .map(|_| ())
-                .unwrap_err()
-                .to_string(),
-        ),
-        (
-            "blob_range",
-            engine
-                .blob_range(&id, 0, 9)
-                .await
-                .map(|_| ())
-                .unwrap_err()
-                .to_string(),
-        ),
-        ("blob", engine.blob(&id).await.unwrap_err().to_string()),
-        (
-            "has_blobs",
-            engine.has_blobs(&[id]).await.unwrap_err().to_string(),
-        ),
-        (
-            "cut_withdrawn_file_blob",
-            engine
-                .cut_withdrawn_file_blob(&row, "node")
-                .await
-                .unwrap_err()
-                .to_string(),
-        ),
-    ];
-    for (door, said) in answers {
-        assert!(said.contains("ceg: not yet: "), "{door}: {said}");
-    }
+    let begun = engine.begin_blob(&row, &id, 9).await;
+    answered("begin_blob", begun, |b| {
+        matches!(b, Begun::Refused(NotKept::NoFileRow))
+    });
+    let part = engine.blob_range(&id, 0, 9).await;
+    answered("blob_range", part, Option::is_none);
+    answered("blob", engine.blob(&id).await, Option::is_none);
+    answered("has_blobs", engine.has_blobs(&[id]).await, |h| {
+        h == &[false]
+    });
+    let cut = engine.cut_withdrawn_file_blob(&row, "node").await;
+    answered("cut_withdrawn_file_blob", cut, |cut| !cut);
 }
 
 /// What tests may do below every door (`src/store/ceg/for_tests.rs`).
 #[cfg(feature = "ceg-under-test")]
 mod below_every_door {
     use super::*;
-    use ciris_persist::store::ceg::{for_tests::Counts, CegBackend};
+    use ciris_persist::store::ceg::{
+        for_tests::{self, Counts},
+        CegBackend,
+    };
 
     fn ceg(engine: &Engine) -> &CegBackend {
         let BackendDispatch::Ceg(b) = engine.backend() else {
@@ -163,7 +154,9 @@ mod below_every_door {
     async fn a_store_is_counted() {
         let engine = open("ceg::memory:").await.unwrap();
         let t = ceg(&engine).for_tests();
-        assert_eq!(t.counts().await.unwrap(), Counts::default());
+        // an engine puts rows of its own when it starts
+        let new = t.counts().await.unwrap();
+        let device = |c: &Counts| c.facts.get("DEVICE").copied().unwrap_or_default();
         let directory = engine.federation_directory();
         for row in statements(2) {
             assert!(directory.put_edition2_statement(&row).await.unwrap());
@@ -172,11 +165,9 @@ mod below_every_door {
         t.put_fact("DEVICE", b"b", b"2").await.unwrap();
         t.put_fact("DEVICE", b"b", b"3").await.unwrap();
         let counts = t.counts().await.unwrap();
-        assert_eq!((counts.statements, counts.erased, counts.pieces), (2, 0, 0));
-        assert_eq!(
-            counts.facts.into_iter().collect::<Vec<_>>(),
-            [("DEVICE", 2)]
-        );
+        assert_eq!(counts.statements, new.statements + 2);
+        assert_eq!((counts.erased, counts.pieces), (new.erased, new.pieces));
+        assert_eq!(device(&counts), device(&new) + 2);
         assert_eq!(
             t.fact("DEVICE", b"b").await.unwrap().as_deref(),
             Some(&b"3"[..])
@@ -185,12 +176,11 @@ mod below_every_door {
         assert_eq!(t.fact("DEVICE", b"b").await.unwrap(), None);
         t.put_piece(b"a piece").await.unwrap();
         let erased = t.erase_row(&statements(1)[0].row_id.0).await.unwrap();
-        let counts = t.counts().await.unwrap();
-        assert_eq!(
-            (counts.statements, counts.erased, counts.pieces),
-            (2 - erased, erased, 1)
-        );
         assert!(erased > 0);
+        let after = t.counts().await.unwrap();
+        assert_eq!(after.statements, counts.statements - erased);
+        assert_eq!(after.erased, counts.erased + erased);
+        assert_eq!(after.pieces, counts.pieces + 1);
         assert!(t.put_fact("NO SUCH SPACE", b"a", b"1").await.is_err());
     }
 
@@ -212,6 +202,36 @@ mod below_every_door {
         let empty = nothing.path().to_owned();
         let looked = std::panic::catch_unwind(|| on_disk::found_on_disk(&empty, &marks));
         assert!(looked.is_err(), "a search that looked into no file passed");
+    }
+
+    /// Facts that are lost make "there is none" unsure, and it stays so.
+    #[tokio::test]
+    async fn a_store_that_lost_facts_says_so_and_goes_on_saying_so() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("store");
+        let address = format!("ceg://{}", folder.display());
+        let row = statements(1).remove(0);
+        let (kept, lost) = ([0xA1; 32], [0xB2; 32]);
+        for _ in 0..2 {
+            let engine = open(&address).await.unwrap();
+            let t = ceg(&engine).for_tests();
+            assert!(t.absence_is_sure(), "nothing is lost");
+            t.put_fact("DEVICE", &kept, b"1").await.unwrap();
+            t.put_fact("DEVICE", &lost, b"2").await.unwrap();
+            let directory = engine.federation_directory();
+            directory.put_edition2_statement(&row).await.unwrap();
+        }
+        assert!(for_tests::lose_fact(&folder, &lost).unwrap() > 0);
+        for again in ["the first open", "a later one"] {
+            let engine = open(&address).await.unwrap();
+            let t = ceg(&engine).for_tests();
+            assert_eq!(t.fact("DEVICE", &lost).await.unwrap(), None, "{again}");
+            assert!(t.fact("DEVICE", &kept).await.unwrap().is_some(), "{again}");
+            assert!(!t.absence_is_sure(), "{again}: a fact was lost");
+            let directory = engine.federation_directory();
+            let held = directory.edition2_statement(&row.statement_id).await;
+            assert!(held.unwrap().is_some(), "{again}: the statements stay");
+        }
     }
 
     #[tokio::test]

@@ -23,9 +23,36 @@ fn sha(b: &[u8]) -> Sha {
     Sha256::digest(b).into()
 }
 
-/// Where a test puts a takedown, until the part "erase" keeps them.
-pub(super) fn a_takedown_of(sha: &Sha) -> Vec<u8> {
-    key(&[b"a takedown, for a test: ", sha])
+/// A takedown of this blob, as the part "erase" keeps it.
+async fn take_down(ceg: &CegBackend, sha: &Sha) {
+    use crate::federation::steward_purge::{PurgeExecution, PurgePlane, PurgeTombstone};
+    let now = crate::host::clock::now();
+    let notice_id = hex::encode([0xAB; 32]);
+    let record = hex::encode(sha);
+    let execution = PurgeExecution {
+        notice_id: notice_id.clone(),
+        selection_digest: "ab".repeat(32),
+        claimant_key_id: "c".into(),
+        legal_basis: "court_order".into(),
+        record_count: 1,
+        notice_jcs: "{}".into(),
+        cosignatures_json: "[]".into(),
+        executed_by: "n".into(),
+        origin: "local".into(),
+        executed_at: now,
+        admitted_at: now,
+        finalized_at: None,
+    };
+    let tombstone = PurgeTombstone {
+        notice_id,
+        ordinal: 0,
+        plane: PurgePlane::Blob,
+        record_ref: record,
+        derived_from: None,
+    };
+    ceg.put_erasure_execution(&execution, &[tombstone])
+        .await
+        .unwrap();
 }
 
 struct Rng(u64);
@@ -158,8 +185,8 @@ fn planned_chunks(rng: &mut Rng) -> PlannedChunkBatch {
         bind_as_declared,
         claim: StreamClaim {
             community_key_id: None,
-            owner_key_id: Some(PEOPLE[usize::from(rng.below(6) == 0)].to_owned())
-                .filter(|_| rng.below(4) > 0),
+            owner_key_id: (rng.below(4) > 0)
+                .then_some(PEOPLE[usize::from(rng.below(6) == 0)].to_owned()),
             stream_key: None,
         },
         tombstones: floor(),
@@ -185,7 +212,7 @@ where
         0 => manifest_sha(rng.below(4) as usize),
         _ => sha(&body(rng.below(BODIES))),
     };
-    match rng.below(14) {
+    match rng.below(16) {
         0 | 1 => {
             let n = rng.below(BODIES);
             let planned = planned_blob(rng, n);
@@ -199,7 +226,7 @@ where
                 say(d.store_planned_dag(planned).await)
             )
         }
-        4 | 5 | 6 => {
+        4..=6 => {
             let planned = planned_chunks(rng);
             let what = format!("{planned:?}");
             format!(
@@ -255,6 +282,18 @@ where
                 .put_disclosure_seal(&digest, &at, row, wrapped, "self")
                 .await;
             format!("seal {}", say(got))
+        }
+        13 | 14 => {
+            let sha = blob(rng);
+            // UNTIL `note_blob_received` ASKS FOR THE ROW and not for the piece: a blob that is kept elsewhere has none
+            let head = d.blob_head(&sha).await.unwrap();
+            if head.is_some_and(|h| h.storage_kind == "s3") {
+                return "received: left out".into();
+            }
+            let row = crate::federation::edition2::names::RowId([rng.below(3) as u8; 32]);
+            let got = d.note_blob_received(&sha, &row).await;
+            let under = d.blob_received_under(&sha).await;
+            format!("received {} {}", say(got), say(under))
         }
         _ => {
             let at = sha(&[9, rng.below(3) as u8]);
@@ -373,6 +412,7 @@ async fn tables(sqlite: &SqliteBackend) -> Vec<String> {
         "SELECT 'place', stream_id, seq, hex(chunk_sha), epoch || ' ' || size_bytes, plaintext_size_bytes \
          FROM federation_stream_chunks",
         "SELECT 'count', stream_id, epoch, '', '', chunk_count FROM federation_stream_epoch_counts",
+        "SELECT 'received', hex(sha256), lower(hex(row_id)), '', '', 0 FROM local_blob_received",
         "SELECT 'grant', hex(at_rest_sha256), recipient_key_id, cohort_scope, wrapped_dek, 0 \
          FROM federation_blob_key_grants",
     ];
@@ -449,6 +489,13 @@ async fn facts_like_tables(ceg: &CegBackend) -> Vec<String> {
                 out.push(format!("count|{}|{}|||{n}", t.stream, number_of(&c)?));
             }
         }
+        for k in under(s, spaces::BLOBS_RECEIVED, &[])? {
+            out.push(format!(
+                "received|{}|{}|||0",
+                hex(&k),
+                hex::encode(&k[32..])
+            ));
+        }
         for k in under(s, spaces::BLOB_GRANT, &[])? {
             let g: serde_json::Value = get(s, spaces::BLOB_GRANT, &k)?.unwrap();
             let text = |m: &str| g[m].as_str().unwrap().to_owned();
@@ -494,10 +541,17 @@ async fn the_same_answers_as_sqlite() {
                 }
                 let (theirs_all, ours_all) = (all(&sqlite).await, all(&ceg).await);
                 for (ours, theirs) in ours_all.iter().zip(&theirs_all) {
-                    assert_eq!(ours, theirs, "after step {n}: {}", &theirs);
+                    assert_eq!(ours, theirs, "after step {n}: {}", theirs);
                 }
                 let (theirs, ours) = (tables(&sqlite).await, facts_like_tables(&ceg).await);
-                assert_eq!(ours, theirs, "the tables after step {n}");
+                let differ = |a: &[String], b: &[String]| -> Vec<String> {
+                    a.iter().filter(|x| !b.contains(x)).cloned().collect()
+                };
+                let (more, less) = (differ(&ours, &theirs), differ(&theirs, &ours));
+                assert!(
+                    more.is_empty() && less.is_empty() && ours.len() == theirs.len(),
+                    "after step {n}, only here: {more:?}, only in SQLite: {less:?}"
+                );
             }
             no_text_in_a_key(&ceg).await;
             did
@@ -511,7 +565,7 @@ async fn the_same_answers_as_sqlite() {
     }
     println!("{did:?}");
     for kind in [
-        "blob", "dag", "chunks", "delete", "head", "note", "touch", "seal", "grant",
+        "blob", "dag", "chunks", "delete", "head", "note", "touch", "seal", "grant", "received",
     ] {
         assert!(did.get(kind).is_some_and(|n| *n > 10), "{kind}: {did:?}");
     }
@@ -646,7 +700,7 @@ async fn a_delete_and_one_that_was_cut() {
         put_piece(&ceg, MARK).await;
         put_fact(&ceg, spaces::BLOB_GOING, id.to_vec(), vec![]).await;
         if kept {
-            put_fact(&ceg, spaces::LOOSE_KEPT, ONLY.to_vec(), vec![]).await;
+            put_fact(&ceg, spaces::RECORDS_LOST, ONLY.to_vec(), vec![]).await;
         }
         let other = put_piece(&ceg, b"another piece, without a note").await;
         drop(ceg);
@@ -750,7 +804,7 @@ async fn a_lost_row_under_a_takedown() {
     let id = damaged_row(folder.path(), true).await;
     let ceg = CegBackend::open(folder.path()).await.unwrap();
     assert!(!ceg.has_blob(&id).await.unwrap());
-    put_fact(&ceg, spaces::DEVICE, a_takedown_of(&id), b"n".to_vec()).await;
+    take_down(&ceg, &id).await;
     assert!(ceg.has_blob(&id).await.unwrap());
     assert_eq!(ceg.get_blob(&id).await.unwrap(), None);
     assert_eq!(ceg.blob_head(&id).await.unwrap(), None);
@@ -767,7 +821,7 @@ async fn a_takedown_refuses_a_write() {
     let ceg = CegBackend::open_in_memory().await.unwrap();
     let refused = |r| matches!(r, Err(BlobError::Purged { .. }));
     for sha in [sha(MARK), manifest_sha(1), sha(&body(3))] {
-        put_fact(&ceg, spaces::DEVICE, a_takedown_of(&sha), b"n".to_vec()).await;
+        take_down(&ceg, &sha).await;
     }
     assert!(refused(ceg.store_planned_blob(plain(MARK)).await));
     assert!(refused(
@@ -787,7 +841,10 @@ async fn a_takedown_refuses_a_write() {
         .collect();
     let got = ceg.store_planned_chunk_batch(batch).await.unwrap();
     use crate::federation::blob_admit::ItemAppended::{Ok as Taken, Purged};
-    assert_eq!(got, [(0, Taken), (1, Purged("n".into())), (2, Taken)]);
+    assert_eq!(
+        got,
+        [(0, Taken), (1, Purged(hex::encode([0xAB; 32]))), (2, Taken)]
+    );
     assert_eq!(below(&ceg, |s| Ok(s.pieces(&[0; 32], 9)?.len())).await, 2);
 }
 
@@ -815,7 +872,7 @@ async fn links_without_their_last_part() {
         &ceg,
         spaces::DAG_CHUNK,
         at.clone(),
-        link(&chunk, STREAMS[0]),
+        link_value(&chunk, STREAMS[0]),
     )
     .await;
     put_fact(&ceg, spaces::DAG_OF_CHUNK, key(&[&chunk, &at]), vec![]).await;
