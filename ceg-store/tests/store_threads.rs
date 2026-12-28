@@ -18,7 +18,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Mutex, PoisonError,
     },
     time::Duration,
 };
@@ -440,6 +440,15 @@ impl Look {
     }
 }
 
+/// Lets the lookers go, also when a check fails: a failed test must end.
+struct LetGo<'a>(&'a Look);
+
+impl Drop for LetGo<'_> {
+    fn drop(&mut self) {
+        *self.0.tasks.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
 const LOOKERS: usize = 48;
 
 #[test]
@@ -482,6 +491,7 @@ fn at_every_moment_of_a_change() {
                     }
                 });
             }
+            let _let_go = LetGo(&look);
             let watcher = look.clone();
             let hook: Hook = Arc::new(move |file, doing| watcher.moment(file, doing));
             for step in 0..46 {
@@ -515,7 +525,6 @@ fn at_every_moment_of_a_change() {
                     }
                 }
             }
-            *look.tasks.lock().unwrap() = None;
         });
         if let Some(why) = &*look.failed.lock().unwrap() {
             panic!("seed {seed}: {why}");
