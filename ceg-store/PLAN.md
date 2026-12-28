@@ -118,7 +118,8 @@ Step 1 is done when every box of the issue's step 1 is ticked by a test that has
 
 ### What wave 1 found, for wave 2
 
-Parts A and C are merged (2026-12-28). Their reports say, and parts D and E must use:
+Parts A, B and C are merged into `ceg-store/step1` (2026-12-28): 72 tests together. Their reports say, and
+parts D and E must use:
 
 - **The index stops after any error but `Invalid`.** Every call but `reset` then gives `Stopped`. Open it
   again: it is at its last flush that worked, and the log is read from `covers`. After a failed sync or a
@@ -148,8 +149,21 @@ Parts A and C are merged (2026-12-28). Their reports say, and parts D and E must
   room for its record, so it fails on a completely full disk. `erase` needs the places of all voices of a row.
 - **Compare the index's `covers` with the log after every open**, also after a close in the same process:
   closing gives no error, and if its sync failed the next open is an empty index.
-- **An old index can come back** after a power cut, whole. It must not look current: D checks that every
-  tidying moves a log position the index covers, so that an index from before it is told what moved.
+- **An old index can come back** after a power cut, whole. It does not look current: a tidying writes its
+  own records in the log, so the position moves and the old index is told what moved. D keeps that true and
+  tests it.
+- **The order at open** (part B): `Log::open(files, settings, the index's positions)`; if `index_fits` is
+  false, reset the index and begin from the default positions; `walk` into the index; then `remove_piece`
+  for each key of the space `LOOSE`. `tidy` and `tidy_facts` take the position the index has FLUSHED.
+  `change`, the piece functions and `tidy_facts` take a function that asks the index where a fact is now.
+- **A piece in steps** is built: `begin_piece`, the writer's `write` and `sync`, `finish_piece`,
+  `give_up_piece`; `put_piece` is these in one call, `read_piece` reads a range. Step 2 puts Edge's blob
+  doors on them. A piece of 4 KB as a file of its own costs 4 file syncs against 1 in the log, and at 1 MiB
+  there is little in it, so step 2 decides below which size a piece lives in the log.
+- **One thing does not fit yet:** if the head of an erasure's own record is damaged and the index is made
+  again, the index says `erased: false` for that row while the log gives no bytes. Part B is repairing it in
+  `walk`. Until then trust the log's `bytes: None` over `Held.erased`.
+- **No test runs redb over `SystemFiles`** on any system: the large index tests are in memory. E adds one.
 - **Where syncs are not kept** (`Durability::BestEffort`) redb can panic after a cut, since old blocks with
   their old checksums look sound. D's rule there: the index is made again at open unless the store was
   closed cleanly. A drive that lies about syncs stays outside what is modelled.

@@ -1,6 +1,6 @@
 //! A full disk, a short write, a failed sync, a wrong bit; and files with anything in them.
 mod log_common;
-use ceg_store::{types::Put, Error};
+use ceg_store::{log::LOOSE, types::Put, Error};
 use log_common::*;
 
 fn row(bytes: &[u8]) -> Put<'_> {
@@ -129,7 +129,9 @@ fn a_wrong_bit_on_the_disk() {
                             Err(e) => panic!("{name} {at}: {e}"),
                         }
                     }
-                    let gone = last.model.facts.keys().filter(|k| !m.facts.contains_key(*k)).count();
+                    // but for a piece that was being written: its file is removed at open
+                    let facts = last.model.facts.keys().filter(|k| k.0 != LOOSE);
+                    let gone = facts.filter(|k| !m.facts.contains_key(*k)).count();
                     lost += gone;
                     // a commit has four rows at most
                     assert!(lost <= 4, "{name} {at}: {lost} lost, with the index: {with_index}");

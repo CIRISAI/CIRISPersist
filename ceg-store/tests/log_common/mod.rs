@@ -4,7 +4,7 @@
 use ceg_store::{
     files::{check_name, Durability, File, Files},
     index::{Commit, Fact},
-    log::{Change, Damage, Log, Settings, LOOSE, PIECES},
+    log::{Change, Damage, Log, PieceWriter, Settings, LOOSE, PIECES},
     sim::SimFiles,
     types::{At, Entry, Id, Key, Number, Position, Put, Reading, Rule, Space},
     Error, Result,
@@ -387,12 +387,14 @@ pub fn content<F: Files>((log, m): &Store<F>) -> Result<Content> {
     }
     for ((space, key), at) in &m.facts {
         let v = log.fact(*at, *space, key)?;
+        if *space == LOOSE {
+            continue; // being written
+        }
         if *space == PIECES {
             let hash = Id::try_from(&key[..]).unwrap();
             let len = log.piece_len(*at, &hash)?;
             c.pieces.insert(hash, log.read_piece(*at, &hash, 0, len as usize)?);
         } else {
-            assert_ne!(*space, LOOSE, "a file that must go is still there");
             c.facts.insert((*space, key.clone()), v);
         }
     }
@@ -417,6 +419,7 @@ pub fn open<F: Files + Clone>(files: &F, settings: Settings, mut m: Model) -> Re
         let c = log.remove_piece(&Id::try_from(&key[..]).unwrap(), &|s, k| m.fact(s, k))?;
         m.add(&c);
     }
+    assert!(m.facts.keys().all(|k| k.0 != LOOSE), "a file that must go is still there");
     Ok(((log, m), damage))
 }
 
@@ -507,6 +510,8 @@ pub struct Work<'a, F: TestDisk = Mem> {
     pub files: F,
     pub settings: Settings,
     pub store: Option<Store<F>>,
+    /// A piece that is being written, all its bytes, and how many are.
+    pub writer: Option<(PieceWriter<F>, Vec<u8>, usize)>,
     pub before: Option<Before<'a>>,
     pub flush: Option<Flush<'a>>,
     pub marks: Vec<Mark>,
@@ -525,6 +530,7 @@ impl<F: TestDisk> Work<'_, F> {
             files,
             settings,
             store: None,
+            writer: None,
             before: None,
             flush: None,
             marks: vec![first],
@@ -553,7 +559,7 @@ impl<F: TestDisk> Work<'_, F> {
 
     /// One step. On an error `now` is what it would have been.
     pub fn step(&mut self) -> Result<&'static str> {
-        let kind = if self.store.is_none() { 99 } else { self.rng.below(20) };
+        let kind = if self.store.is_none() { 99 } else { self.rng.below(24) };
         self.kind = kind;
         let r = self.do_step(kind);
         if let Ok(what) = &r {
@@ -577,6 +583,7 @@ impl<F: TestDisk> Work<'_, F> {
     fn do_step(&mut self, kind: usize) -> Result<&'static str> {
         let rng = &mut self.rng;
         if kind == 99 {
+            self.writer = None;
             let model = self.marks.last().unwrap().model.clone();
             self.store = Some(open(&self.files, self.settings, model)?.0);
             return Ok("open");
@@ -677,11 +684,33 @@ impl<F: TestDisk> Work<'_, F> {
                     None => return Ok("tidy facts, only dropped"),
                 }
             }
+            // a piece in steps, with other steps between them
+            20..=23 => match self.writer.take() {
+                None => {
+                    let (hash, len) = (rng.id(), [0, 20, 700, 3000][rng.below(4)]);
+                    let bytes = if len == 0 { vec![] } else { text(rng, len) };
+                    let (w, c) = log.begin_piece(&hash, bytes.len() as u64, &current)?;
+                    self.writer = Some((w, bytes, 0));
+                    ("begin piece", c)
+                }
+                Some((w, ..)) if rng.below(5) == 0 => ("give up piece", log.give_up_piece(w, &current)?),
+                Some((mut w, bytes, done)) if w.missing() > 0 => {
+                    let n = 1 + rng.below(w.missing() as usize);
+                    w.write(&bytes[done..done + n])?;
+                    self.writer = Some((w, bytes, done + n));
+                    return Ok("write piece");
+                }
+                Some((mut w, bytes, _)) => {
+                    now.pieces.insert(*w.hash(), bytes);
+                    tell(now);
+                    ("finish piece", log.finish_piece(&mut w, &current)?)
+                }
+            },
             _ => {
                 // a close and an open, with an index that may lag behind
                 let (from, model) = (self.flushed, self.marks.len());
                 let model = self.marks[from + rng.below(model - from)].model.clone();
-                self.store = None;
+                (self.store, self.writer) = (None, None);
                 self.store = Some(open(&self.files, self.settings, model)?.0);
                 return Ok("open again");
             }
@@ -695,7 +724,10 @@ impl<F: TestDisk> Work<'_, F> {
     pub fn check(&self) {
         let store = self.store.as_ref().unwrap();
         assert_eq!(content(store).unwrap(), self.now);
-        assert_eq!(left_over(&self.files.now(), &self.now), None, "after {:?}", self.marks.last().unwrap().what);
+        let mut now = self.now.clone();
+        // what is being written may be in its file
+        now.pieces.extend(self.writer.iter().map(|w| (*w.0.hash(), w.1.clone())));
+        assert_eq!(left_over(&self.files.now(), &now), None, "after {:?}", self.marks.last().unwrap().what);
         let again = made_again(&store.0).unwrap();
         same(&again, &store.1);
     }
