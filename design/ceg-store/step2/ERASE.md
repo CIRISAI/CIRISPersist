@@ -1,25 +1,26 @@
 # Part "erase": dropping a row, tombstones, purge
 
-This is the map before the code. It says what SQLite does in Persist 63.6.2, what that becomes in the new store, and
+This is the map. It says what SQLite does in Persist 63.6.2, what that becomes in the new store, and
 what a power cut leaves. It covers `src/store/ceg/erase.rs`.
 
 **How to read a claim.** "Ran" means that a test in `tests/ceg_erase.rs` holds it on SQLite. Everything without that
-mark was read in the code and not run, but for the times in section 2. No power cut was tried. No code of this part
-exists yet.
+mark was read in the code and not run, but for the times in section 2. No power cut was tried. The
+functions of section 2 and the two drops of section 3 are written and tested on the new store (section 8). Two things of
+`drop_erased_row` are missing: the fold record, and the gate for attestations.
 
 ## In short
 
-- Of the 23 functions a counted test reaches 9. I would write **11**: the 9, `store_purge_execution` (the 9 need
-  it) and `purge_tombstones_of` (every finalize calls it, but the tests of a finalize ask for SQLite by name, so
-  the count does not see it).
+- Of the 23 functions a counted test reaches 9. I write **11**: the 9, `store_purge_execution` (the 9 need it) and
+  `purge_tombstones_of` (every finalize calls it, but the tests of a finalize ask for SQLite by name, so the count does not
+  see it).
 - **Nobody calls `drop_held_row`.** Its one caller is `lapse_short_counted_rows`, and nothing in this repository calls
-  that, no test either. So the note, its work at an open and its look in each put are a cost with no user. I
-  propose to leave it at "not yet" (section 5).
-- **The note as `ROWS.md` has it loses a fold record in one case.** If the lead wants it built, the writes of the fold
-  must look at the note too (section 5).
+  that, no test either. It stays "not yet", and so there is no note, nothing at an open and no look in a put (section 5).
 - No function of this group removes bytes. The callers do, through the part "blobs" (section 6).
-- **`Store::change` takes time with the square of the number of facts.** A purge of 10,000 records takes 0.5 s, one of
-  40,000 takes 11 s, and every other write waits (section 2).
+- `Store::change` takes time with the square of the number of facts (section 2). The repair is B14 in the store.
+
+**Decided by the lead (2026-12-28):** one lock for the whole backend, the one in `held.rs`: every write that looks before it
+writes takes it, pieces are written and removed under it, and reads never take it. `drop_held_row` stays "not yet".
+`purge_tombstones_of` is written. A purge stays one `change`. Attestations get a space now.
 
 ## 1. The facts
 
@@ -39,7 +40,7 @@ exists yet.
 - "As which one it was kept" is needed because SQLite gives two tombstones with one ordinal in the order of arrival (ran).
 - The store has no "last key of a space". So the newest place is a fact of its own, changed in the same commit.
 - `PURGE_ORDER` is read only by `list_purge_executions_since`, which stays "not yet". It is written from the first day,
-  since it could not be filled in later without reading every header. If the lead prefers, it can be left out.
+  since it could not be filled in later without reading every header.
 
 ## 2. Tombstones and headers: facts only
 
@@ -62,7 +63,8 @@ What SQLite answers there, and the new store has to give (all ran):
 
 - A held header is never written again. `store_purge_execution` says which tombstones were new, also when one is given
   twice in a call. It ignores the caller's `admitted_at` and `finalized_at`; `put_erasure_execution` ignores the first only.
-- Instants are cut to microseconds. The place in the order rises strictly. A count or an ordinal over `i64::MAX` is kept as
+- Instants are cut to microseconds. The place in the order goes on when the clock stands still or goes
+  back; two headers less than a microsecond apart can have the same one. A count or an ordinal over `i64::MAX` is kept as
   `i64::MAX`.
 - An id that is not 64 lowercase hex digits is not found in a read, and in a write it is an error.
 - The columns refuse: a digest that is no hex, an empty claimant or basis, an origin other than `local` and `replicated`,
@@ -80,12 +82,12 @@ Measured with the store alone, optimised, on Linux in a temporary folder, one ru
 | one `change` | 11 ms | 0.17 s | 0.47 s | 2.4 s | 11 s |
 
 How many records a steward's purge names in real life I do not know. A set of the keys seen in place of the comparison
-would take the square away. SQLite's time for the same was not measured.
+would take the square away: that is B14 in the store. SQLite's time for the same was not measured.
 
 **The lock.** SQLite has one writer. So a tombstone cannot be written between a byte write's look at the tombstones and
 its commit, and `store_purge_execution` says that it relies on that. In the new store a `change` that depends on a read has
-no such cover. **Every write of this backend that looks before it writes needs one common lock**, rows, blobs and
-tombstones alike. `ROWS.md` plans one in `held.rs`. I need it to be that one lock and not one for each part.
+no such cover. So all three writes of this section take the one lock of the backend. Without it, four equal purges at once were
+seen to say more than once "I kept it" (ran).
 
 ## 3. Dropping a row: a statement and facts
 
@@ -145,8 +147,13 @@ In the store:
 
 - The row put again is held again, and its stub is still there (ran).
 - What stays by the store's contract: the row's names and hashed keys. What stays by today's rule: the stub, which is the row's
-  payload without `body.bytes`. **So "the text is in no file" is said of the statement's bytes and of the file's bytes,
+  payload without `body.bytes` (below). **So "the text is in no file" is said of the statement's bytes and of the file's bytes,
   not of what the stub keeps.** The tests search for the file's bytes and for a text in the statement that is not in the stub.
+- **What the stub keeps** (`RowStub`, `src/ask/takedown.rs:645`), written by the caller and kept here as it is:
+  the id of the first voice, its signer and its `iss`; the row's type, family, `sub`, author and time; the rows it names, with
+  and without their roles; and **the whole payload but `body.bytes`**. So every other member of the payload stays in plain:
+  `dimension`, `cohort_scope`, all of `body` but the bytes, and any text a family writes there in clear. Private words are
+  in a payload as digests only, and their bytes are cut by `delete_blob`.
 - After `purge_drop_tombstoned_row` the fold record stays, with its `detail`. That is SQLite's answer.
 
 ## 4. What stays "not yet"
@@ -182,8 +189,8 @@ has a note and is erased does that last step first. Now take a bundle that is he
 **The repair.** `put_fold_record` and `put_fold_reason` finish the note on their row before they write, as a put does. It is
 one read of a fact more for each fold record. Then step 2 clears the old record and the note, and step 3 finds nothing.
 
-**What I propose:** build none of it now. The function answers "not yet" and names itself if somebody calls. This page and
-`ROWS.md` keep the design.
+**Decided:** none of it is built. The function answers "not yet" and names itself if somebody calls. This page and `ROWS.md`
+keep the design. The space `ROWS_DROPPING` and the empty `before_put` in `erase.rs` are there and unused.
 
 ## 6. Bytes
 
@@ -199,45 +206,73 @@ No function of this group touches bytes. The callers in `src/ask` do, by `delete
 piece. If the removal failed and the store went on, a second finalize would ask `has_blob`, hear "no", pass over the piece and mark
 the purge final. But a removal that fails while it overwrites or deletes the file stops the store
 (`log/pieces.rs`, `free`), so `purge_mark_finalized` is refused too, and the next open removes the piece. One way is left:
-`remove_piece` answers `Invalid` while somebody is writing the same piece, and that stops nothing. **So "blobs" has to
-write and remove pieces under the common lock.** Then it cannot happen in step 2. In step 3, when a receiver writes into a piece
+`remove_piece` answers `Invalid` while somebody is writing the same piece, and that stops nothing. **So "blobs"
+writes and removes pieces under the one lock.** Then it cannot happen in step 2. In step 3, when a receiver writes into a piece
 over seconds, it can, and the question comes back.
 
-## 7. What I need
+**Can the note "this piece must go" close the gap of the withdrawn small file? No, not without a change in `src/ask`.** The
+note would have to be written in `drop_erased_row`, before anybody has asked whether the piece may go. After the drop
+`cut_blob_unless_kept` asks that: does another row that is kept name these bytes, are they a chunk or a manifest. With a note
+written before, an open after a cut would delete bytes that another file still needs. The answers come from the Kernel, so
+the store cannot give them.
 
-| from | what |
-|---|---|
-| S | the lines in `spaces.rs` of section 1, and one for attestations (below) |
-| "rows" | the key "target" of a row as a function of `rule.rs`; a function that erases a row under the lock, takes its merged receipts away, moves the generation once for each voice, also after an error, and says how many voices went |
-| "blobs" | pieces written and removed under the common lock |
-| "fold" | a function that gives the changes which delete a row's fold record, for my `change` |
-| whoever writes attestations | the gate "no attestation has this id" looks in their space. Nothing writes one yet, so the answer is "none" |
-| the lead | the decisions below |
+What would close it is the other order in `cut_if_withdrawn` (`src/ask/blobs.rs:964`): first the copy of the bytes, then the
+row. `cut_blob_unless_kept` leaves the withdrawn row itself out when it looks for who keeps the bytes, so it seems to
+give the same answer before the drop. After a cut the row is still held, and the sweep asks again. That is read, not tried, and
+it is step 3 or a repair of today's Persist.
 
-**To decide:**
+## 7. When facts are lost
 
-1. One lock for every write of the backend that looks before it writes.
-2. `drop_held_row` stays "not yet".
-3. `purge_tombstones_of` is written although the count does not name it.
-4. The square in `Store::change`: is it to be taken away in the store? I cannot split the call, since the set has to be there
-   whole.
-5. The space for attestations gets its line now, though nobody fills it. Then the gate reads it from the first day, and
-   whoever writes attestations later cannot forget the gate.
+The backend gets a state "records lost": an open found damage in the log of facts that names no key. Where "none" would harm, a
+read answers an error then. Part S builds the helper; **no read of this file calls it yet**. The error must not be
+`Unsupported`: four callers take that for "no tombstone". `Backend` is right.
+
+| read | what "none" would do | so |
+|---|---|---|
+| `purge_tombstoned`, `purge_tombstone_notices` | "not taken down": the row or the bytes are taken in and served again | error |
+| the gate of `purge_drop_tombstoned_row` | answers 0, the row stays, **and the finalize goes on and closes the purge**: its text is still in a file | error |
+| `purge_tombstones_of` | the finalize has nothing to do and closes the purge: rows and bytes stay | error, also if the header says more records than there are tombstones |
+| `purge_execution` | two answers, below | error |
+| `purge_row_stub` | the row reads as one never held, so what names it waits for ever, and `erased` in `withdrawals.rs` says "no" | error |
+| `purge_mark_finalized` | "nothing to close"; no caller looks at it | none |
+| the looks in `store_purge_execution` and `put_erasure_execution` | the header and the tombstones are written again, which is what one wants | none |
+
+**`purge_execution` pulls both ways.** The sweep of takedowns asks it for each held notice, and "none" makes it execute the
+notice again: that writes the lost header and tombstones anew. With an error the sweep stops and nothing is mended. But
+`own_copy::recorded` asks it for a person's word "keep my copy". There "none" can lead to a cut of the person's own file, and that
+cannot be taken back. So: an error. How the state "records lost" ends is then a question for whoever builds it.
 
 ## 8. The tests
 
-`tests/ceg_erase.rs` has six cases that take any backend. They pass on SQLite. To see that they can fail, twelve expectations
-were changed one at a time, and each made the right case fail:
+`tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
+on SQLite. On the new store the five that need no fold record pass too. Three more are there for the new store alone:
 
-| changed | the case that failed |
+- the two drops, without what they do to a fold record;
+- the words of a dropped row are in no file of the store, before and after a close and an open. The search (part S's) finds
+  them before the drop, and finds the words of a row that stays;
+- what was kept is there after a close and an open.
+
+**That the cases hold SQLite's answers.** Twelve expectations were changed one at a time, and each made the right case fail: the order of
+two tombstones with one ordinal, the order of the notices, which tombstones were new, how often the generation moves,
+the fold record that stays after a purge, a stub for a row never held, the fold record that goes though no statement was
+held, a row id in capitals, whether a held header is new, a tombstone of another notice, the order of the headers, `since` left out.
+
+**That they find a mistake in the new code.** Twenty-five were planted one at a time:
+
+| the mistake | found by |
 |---|---|
-| the order of two tombstones with one ordinal; the order of the notices; which tombstones were new | `headers_and_tombstones` |
-| how often the generation moves; the fold record stays after a purge; a stub for a row that was never held | `a_purged_row` |
-| the fold record goes though no statement was held | `an_erased_row` |
-| a row id in capitals finds no tombstone | `the_two_nobody_calls` |
-| whether a held header is new; that an erasure may name another notice | `a_refused_header_leaves_nothing` |
-| the order of the headers; that `since` is left out of the page | `headers_in_order` |
+| a page begins with the last key of the one before; only the first page is read | `many_of_each` |
+| tombstones not sorted | `many_of_each`, `headers_and_tombstones` |
+| two with one ordinal not in order of arrival; a purge is final at once; closed a second time; numbers not cut; instants not cut; the plane not in the key | `headers_and_tombstones` |
+| columns not looked at; a held header's columns not looked at; a notice that is not held; capitals; an empty record | `a_refused_header_leaves_nothing` |
+| a held header written again | both of these |
+| the newest place not asked for | the case with the clock |
+| no lock | `one_of_four_keeps_it` |
+| a namer that was dropped counts; a name in any role counts; a stub written over the first; an empty stub taken; a stub for a row not held; no gate; the generation not moved | the two drops |
+| a drop that erases nothing | the two drops, and the search |
 
-With the code come: the first two cases on the new store; the others when the reads of "rows" are in; a search for the text through
-the folder after each erasure, with the helper of part S; and for sections 2 and 3 a stop after each call of the store, then an
-open, then the same call again.
+The first form of the cases missed two of them: the order of arrival, since the hashes happened to lie in it, and the newest
+place. They were made stronger. The cases also found a true mistake of the first code: a purge kept the caller's `finalized_at`.
+
+Still to come: the cases with fold records on the new store, when they can be kept there; and for section 3 a stop after each
+call of the store, then an open, then the same call again. **So what section 3 says of a power cut is only read.**
