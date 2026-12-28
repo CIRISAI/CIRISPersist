@@ -166,6 +166,6 @@ pub(super) fn tail<F: File>(file: &F, seal: Seal, from: u32, floor: u32, to: u32
             trouble = end;
         }
     }
-    (t.dark, t.all_dark) = (dark.div_ceil(SHORTEST), all_dark.div_ceil(SHORTEST));
+    (t.dark, t.all_dark) = (dark / SHORTEST, all_dark / SHORTEST);
     Ok(t)
 }
