@@ -4,8 +4,8 @@ This is the map before the code. It says what SQLite answers in Persist 63.6.2 a
 same. It covers the group "rows" of step 2 (`ceg-store/PLAN.md`).
 
 **How to read a claim.** "Read" means read in the code and not run. "Ran" means a probe or a test showed it on
-SQLite. The probe was a test file of one evening and is not in the branch. Its cases come back as the tests that
-compare the two backends. Each claim without a mark is read. Paths without a folder are in `src/federation/edition2/`.
+SQLite. The probe is `tests/ceg_rows_probe.rs`. Its cases come back in the tests that compare the two backends.
+Each claim without a mark is read. Paths without a folder are in `src/federation/edition2/`.
 
 ## In short
 
@@ -214,7 +214,9 @@ CIRISVerify, as `PROOF_RULES` is.
 
 `n` is the rows of the answer. An *entry* is one line of the index. Measured in this machine, optimised build,
 20,000 rows of 4.5 KB: 0.55 us for an entry under a key, 2 us for a step along `namers`, 4.6 us for a row with its
-text (without decoding it).
+text. On top of that comes the reading of the text, measured in this machine on a statement of 4 KB, optimised:
+**8.2 us for the whole `decode_statement`**, 1.6 us for the payload and its names only. (Of the 8.2 us the row id
+takes 3.6 and the statement id 1.0.) `placement_of`, `address_of` and `scan_columns_of` together take 0.1 us.
 
 | read | uses | reads |
 |---|---|---|
@@ -236,8 +238,10 @@ text (without decoding it).
 | `Over` | `namers` | n steps, no text |
 | `OverIn` | `namers`, family | the steps of `Over`, then the entries of the families to cut it down. Or up from few candidates, as SQLite does |
 
-`Past` is the one to measure when it runs. A past of 10,000 rows is about 50 ms and the decoding. If that shows, the
-index can keep the names a row gives; I do not ask for it now.
+**`Past`** needs the payload's names and nothing else of the text. That is 4.6 + 1.6 = 6.2 us a row, so about 60 ms
+for a past of 10,000 rows; with `decode_statement` it would be 13 us a row and 130 ms. (Added up from the two
+measurements, not run as one.) If that shows, the index can keep the names a row gives; I do not ask for it now. A
+head needs the whole reading, 13 us for each voice.
 
 ## 4. The generation, and "changed since"
 
@@ -294,7 +298,10 @@ backend's one function `changed(rows)`.
 
 ## 5. What the store's API lacks
 
-Sent to the lead before this file. Needed:
+**Decided by the lead (2026-12-28):** all of 1 to 7 are built in the store. No. 1 and no. 8 become one mechanism,
+no. 8's: the rule gives a list of (key, bytes to sort by), and the store a page under several such keys, ascending by
+those bytes, after given bytes, each row once. If the longest sort bytes do not fit a `sub`, `subs_of_family` keeps
+its list in memory. What follows is the list as it was sent. Needed:
 
 1. **A page under keys in order of row id.**
    `fn under_by_row(&self, keys: &[Key], after: Option<&Id>, limit: usize) -> Result<Vec<Id>>`.
@@ -328,8 +335,9 @@ its statements: `row_heads` is two, `Over` is two for each 400 seeds. But one SQ
 walk along `namers` does not. Rows are only added or erased, so such a walk gives the answer of the beginning, of
 the end, or one with some of the rows that came meanwhile. The generation then moves and the reader asks again.
 
-**A damaged record** has no like in SQLite. I propose: the statement is missing in every read that gives bytes or
-heads, and the row is still in the lists of ids. `put` then writes it again. The lead may prefer an error.
+**A damaged record** has no like in SQLite. Decided: the statement is missing in every read that gives bytes or
+heads, and the row is still in the lists of ids. A put writes it again, under a **new number**, so its time in the
+feed must be a new one too. The backend writes one line of warning with the statement's id and nothing of its text.
 
 ## 6. Where SQLite writes two things in one transaction
 
@@ -360,18 +368,19 @@ record.
 
 ## 7. What looks odd in SQLite's answers
 
-The new backend gives the same answers. Two places need a word from the lead: no. 1 and no. 2.
+The new backend gives the same answers, but for no. 1, 2 and 7.
 
 1. **`edition2_rows_naming` answers with a row that is no longer held**, after
    `purge_delete_tombstoned_statements`. That function deletes the statements and leaves the names (ran). The
    selector `Naming` checks that the row is held and does not answer it (ran). The other three ways of deleting take
    the names too. No code calls that function today, only the trait and its test double. In the store an erased row keeps its
-   names and keys, so the same answer is possible, but only if the backend remembers which function erased it. I
-   propose not to: the case cannot come from any caller.
+   names and keys, so the same answer is possible, but only if the backend remembers which function erased it. **Decided:
+   not copied. A known difference, with no caller.**
 2. **SQLite trusts the caller's fields.** The columns come from the `AdmittedRow` or `HeldObject`, not from the
    bytes. The new backend reads the bytes alone. The two agree for all that the doors make. A test that puts an
    object with made-up bytes gets another answer (my probe did with `[1, 2, 3]`: SQLite finds it by its `typ`). The count of
    passing tests will show whether any test does it.
+   **Decided:** such tests are listed, and the lead decides for each.
 3. The text `none` stands for "no address". Asking for the address `none` gives every row of the family that has
    none (ran). I found no caller that asks. The backend would answer it by reading the texts of the family.
 4. The trait says of `edition2_rows_at_address` that it also gives rows of unknown address. Since 63.4.0 it does not.
@@ -387,7 +396,12 @@ The new backend gives the same answers. Two places need a word from the lead: no
 11. `edition2_statements_since` does not say when it leaves something out, for it leaves out nothing: a statement
     that merged a receipt between two pages is given a second time. Its caller has to take it twice.
 
-## 8. What I would change in the plan
+## 8. What changes in the plan
+
+The lead has accepted all four points, with two conditions for the merged receipts, both to be tested:
+
+- An erasure of the row takes the fact away in the same call, before it answers.
+- If the fact is lost with the log of facts, the statement is served with the receipts it came with.
 
 - Decision 6, "the generation is the store's own count of commits, and 'changed since' is `feed`": in its place, the
   backend's own token and list in memory (section 4). Every part that erases or puts a statement calls it.
@@ -403,6 +417,7 @@ One set of statements into both backends, each function asked of both, for: ever
 section 1, with limits 0, 1 and above the end; two and three voices of a row, put in both orders; the merge, all its
 cases; a drop, a put after it, and a second drop; missing rows in `Past` and `Over`; a row without author, without
 scope, with the same key as author and `sub`; signed objects; every case of section 4. Each group of reads gets one
-planted mistake that the test must find, such as arrival order in place of row id, `after` kept in, an erased row
+planted mistake that the test must find, such as arrival order in place of row id, `after` kept in (on the `sub` side too: the first form of the probe
+missed that one), an erased row
 answered, a token that does not move on a merge. The rule is run on random and cut bytes to show that it does not
 panic.
