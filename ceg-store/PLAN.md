@@ -371,6 +371,31 @@ prints where its time goes (how often and how long the writer waited, an add alo
 after 25 s for each cache: the file takes 26 s here. Whether this is all of what the Intel Mac shows is a
 guess: the wait fits (0.77 s here, 0.71 s there), the 514 s do not; the fork's next run prints it.
 
+**The store's two locks repaired by part D** (D3, merged 2026-12-28, 214 tests together;
+`src/store/turns.rs`): a count of waiting writers that a reader only looks at, one atomic load, and
+`try_read`; only if a writer is coming or that fails does a reader take the gate and wait there. The test
+`a_reader_that_comes_back_at_once_waits_its_turn` counts the reads that get in during one change, so it is
+the same on a slow system: on the old lock it failed 6 of 6 runs for part D (up to 832 reads during one
+put, the longest put 0.68 s, a tidying 2.2 s); on the new one a put lets 1 read in and takes 2 to 3 ms
+(the lead's run: 2.2 ms, a tidying 89 ms). The lead did not see it fail himself. It is the case with ONE
+reader that fails the old lock here; with three it keeps the limits on Linux. Cost, `store_measure`,
+means of 3 or 4 runs: reads alone with 4 readers 511,000 a second before and 534,000 after; puts beside
+them 1,370 and 1,140 (no clear change: one run of the old was 1,955); with 1 reader 3,070 and 3,590. Part
+C's simple gate halved the puts beside 4 readers, so it was not taken. Beside 4 readers that never pause a
+put still waits about 0.4 ms for a processor: **both were true, short reads cost puts the processor and
+long reads kept them out at the lock.** The size: 887,456 bytes, 640 more. **Only read, not run: macOS and
+iOS**; the fork shows it. **The log has the same fault** in its lock for pieces (`Reader.pieces`: 229 to
+296 reads got in during one removal of a 2 MB piece; the ignored test
+`a_reader_of_bytes_that_comes_back_at_once_waits_its_turn`) and perhaps in `Shared::gate`: with part B, the
+last point of B7.
+
+**The fork's run of a037c241** (2026-12-28): green on macOS (Intel) and Windows, 203 of 203 tests each, 13
+of 13 of the mistake tests, clippy. So part E's two checks of every disk hold there. 50 minutes on the
+Intel Mac, 23 on Windows. A process killed in commits of 4 MB: 26 kills on the Mac and 11 on Windows,
+every batch whole, **and no kill fell inside a commit there, so half a commit after a real kill is seen on
+Linux and in the simulator only**. Beside four readers a put waited 0.43 s and a tidying 1.8 s on the Mac,
+on the old locks.
+
 **Part E's tests are merged** (2026-12-28; `tests/proof_*`, additions to `src/sim/`, `PROOF.md`): 190 tests
 of all parts together here in 9 min 20 s, and 13 more with `--features mistakes` (`store_mistakes`,
 `proof_mistakes`). PROOF.md says what is shown of each of the issue's six boxes and what is not. Its first
