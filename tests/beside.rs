@@ -252,11 +252,20 @@ fn a_planted_difference_is_found() {
     });
 }
 
+/// Give a file's steps to both stores: they must answer the same. A file that
+/// names a planted difference is given with it first, and must show it.
 fn replay_file(path: &std::path::Path) {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
     let v = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-    let case = Case::from_json(&v).unwrap_or_else(|| panic!("{path:?} holds no case"));
+    let mut case = Case::from_json(&v).unwrap_or_else(|| panic!("{path:?} holds no case"));
     let s = setup();
+    if let Some(p) = case.plant.clone() {
+        assert!(
+            case.replay(&s.a, &s.b).is_some(),
+            "{path:?}: the difference planted ({p}) does not show"
+        );
+        case.plant = None;
+    }
     if let Some(f) = case.replay(&s.a, &s.b) {
         panic!("{path:?}: {}", describe(&s, &f));
     }
@@ -266,15 +275,14 @@ fn replay_file(path: &std::path::Path) {
 fn the_cases_answer_the_same() {
     deep(|| {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/beside/cases");
-        let Ok(files) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for f in files {
-            let p = f.expect("a file").path();
-            if p.extension().is_some_and(|e| e == "json") {
-                replay_file(&p);
-            }
-        }
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .expect("the cases")
+            .map(|f| f.expect("a file").path())
+            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "no case is there");
+        files.iter().for_each(|p| replay_file(p));
     });
 }
 
@@ -309,19 +317,29 @@ fn many<T: Sync>(todo: &[T], work: impl Fn(&T) + Sync) {
 
 /// `BESIDE_STEPS` steps (1,000,000 unless said), as worlds of `BESIDE_WORLD`
 /// steps, each from its own seed, `BESIDE_JOBS` at a time.
+///
+/// A step costs more the more a store holds (Persist reads every room's roster
+/// rows for one room), so most worlds are small and one in a hundred is
+/// seven times as long: that one passes the 4,096 changes SQLite's change log
+/// keeps.
 #[test]
 #[ignore = "the full run: hours on all cores"]
 fn the_long_run() {
     let total = number("BESIDE_STEPS", 1_000_000);
-    let world = number("BESIDE_WORLD", 2_000);
+    let world = number("BESIDE_WORLD", 1_000);
     let first = number("BESIDE_SEED", 1);
-    let todo: Vec<Setup> = (0..total.div_ceil(world))
-        .map(|i| Setup {
+    let mut todo: Vec<Setup> = Vec::new();
+    let mut left = total;
+    while left > 0 {
+        let i = todo.len() as u64;
+        let steps = if i % 100 == 1 { world * 7 } else { world }.min(left);
+        left -= steps;
+        todo.push(Setup {
             seed: first + i,
-            steps: world.min(total - i * world),
+            steps,
             ..setup()
-        })
-        .collect();
+        });
+    }
     let t = Instant::now();
     let done = Mutex::new((0_usize, 0_u64, 0_u64));
     let bad = Mutex::new(Vec::<String>::new());

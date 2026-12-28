@@ -38,6 +38,11 @@ pub const HIDDEN: [(&str, &str); 2] = [
     ),
 ];
 
+/// A read since a mark that is not there (a shortened list of steps).
+const NO_MARK: &str = "no such mark";
+/// `edition2_changed_since` where the change log does not reach.
+const CANNOT_SAY: &str = "the store cannot say";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ans {
     Ids(Vec<RowId>),
@@ -121,6 +126,8 @@ impl Ans {
                 let bare = s.replace(['"', '(', ')', '[', ']', '{', '}', ' '], "");
                 !matches!(bare.as_str(), "" | "Ok" | "None" | "OkNone" | "Okfalse")
                     && !s.starts_with("Err(")
+                    && s != NO_MARK
+                    && s != CANNOT_SAY
             }
         }
     }
@@ -438,7 +445,7 @@ pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
         "about" => bytes(d.edition2_statements_about(&q.k[0], &q.k[1]).await),
         "statements_since" => {
             let Some(m) = mark() else {
-                return Ans::Text("no such mark".into());
+                return Ans::Text(NO_MARK.into());
             };
             let limit = u32::try_from(q.n[1]).expect("small");
             match d.edition2_statements_since(m.cursor.as_ref(), limit).await {
@@ -474,7 +481,7 @@ pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
         }
         "changed_since" | "changed_since_foreign" => {
             let Some(mut from) = mark().and_then(|m| m.generation) else {
-                return Ans::Text("no such mark".into());
+                return Ans::Text(NO_MARK.into());
             };
             if q.name == "changed_since_foreign" {
                 // The place of a copy of the store that went its own way.
@@ -485,7 +492,7 @@ pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
             }
             match d.edition2_changed_since(&from).await {
                 Ok(Some((g, v))) => text((g.seq, v)),
-                Ok(None) => Ans::Text("the store cannot say".into()),
+                Ok(None) => Ans::Text(CANNOT_SAY.into()),
                 Err(e) => Ans::Text(format!("Err({e:?})")),
             }
         }

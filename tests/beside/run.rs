@@ -223,6 +223,7 @@ impl Case {
                 .plant
                 .as_deref()
                 .map(|p| Plant::parse(p).expect("a plant")),
+            // The seed says whether a world has a genesis; it makes no step here.
             seed: u64::from(!self.genesis),
             steps: 0,
             handful: 0,

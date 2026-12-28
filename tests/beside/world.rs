@@ -290,13 +290,15 @@ pub struct World {
     purges: Vec<(RowId, Vec<String>)>,
     /// The stores' own node has an owner.
     bound: bool,
+    seed: u64,
+    refusals: u64,
     /// The bundle in force, in a world that begins with one.
     bundle: Option<[u8; 32]>,
 }
 
-/// One world in four begins with the test's genesis in both stores.
+/// Every second world begins with the test's genesis in both stores.
 pub fn begins_with_genesis(seed: u64) -> bool {
-    seed % 4 == 0
+    seed % 2 == 0
 }
 
 /// The test's genesis: Persist's own fixture, with made keys, at an instant of
@@ -366,6 +368,8 @@ impl World {
             notices: Vec::new(),
             purges: Vec::new(),
             bound: false,
+            seed,
+            refusals: 0,
             bundle: begins_with_genesis(seed).then(|| genesis().object_id),
         };
         // Actor 0 is the node both stores belong to.
@@ -1757,7 +1761,7 @@ impl World {
     fn make_purge(&mut self) {
         let Some(bundle) = self.bundle else { return };
         let mut sel = Vec::new();
-        for _ in 0..1 + self.rng.below(3) {
+        for _ in 0..1 + self.rng.below(6) {
             if let Some(i) = self.a_row(&[Kind::Content, Kind::File, Kind::Claim]) {
                 let r = row_record(&self.rows[i].id);
                 if !sel.contains(&r) {
@@ -1972,7 +1976,14 @@ impl World {
 
     /// The stores' own node refuses a peer: from then on its door does not
     /// take that peer's rows. It is lifted again later.
+    ///
+    /// In one world of eight, and few there: a door with a refusal to read is ten
+    /// times as slow at every admission after it.
     fn make_refusal(&mut self) {
+        if self.seed % 8 != 3 || self.refusals >= 3 {
+            return;
+        }
+        self.refusals += 1;
         // Its own record may be late: then the refusal waits too.
         let node = self.actors[0].pen.clone();
         let peer = self.rng.usize(self.actors.len());
