@@ -37,6 +37,9 @@
 //! shared. It is done with the log held alone, so no commit can wait for the index meanwhile, behind which new
 //! reads would have to wait too.
 //!
+//! Whoever has to wait for the log's or the index's lock waits its turn (`turns.rs`): a reader that comes back at once
+//! does not go before a change that waits, nor do changes keep a read out. std's `RwLock` alone does not promise that.
+//!
 //! # What a read may see of a change under way
 //!
 //! A read finds things through the index, and the index is told of a commit after the log has synced it. So
@@ -88,7 +91,7 @@ use std::{
     collections::HashSet,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+        Arc, Mutex, PoisonError, RwLockReadGuard, RwLockWriteGuard,
     },
 };
 
@@ -97,9 +100,11 @@ mod change;
 pub mod mistakes;
 mod pieces;
 mod read;
+mod turns;
 
 pub use pieces::PieceWriter;
 pub use read::{Text, Voice};
+use turns::Turns;
 
 /// The files as the log gets them: the same ones, but where a test plants a mistake.
 #[cfg(not(feature = "mistakes"))]
@@ -176,10 +181,10 @@ pub struct Store<F: Files, I, R> {
     settings: Settings,
     /// Held by whoever tidies a segment, for all of it.
     tidying: Mutex<()>,
-    log: RwLock<Writer<F>>,
+    log: Turns<Writer<F>>,
     /// Reads the log while it is changed.
     reader: Reader<LogFiles<F>>,
-    index: RwLock<I>,
+    index: Turns<I>,
     stopped: AtomicBool,
     /// The pieces that are being written or removed.
     writing: Arc<Mutex<HashSet<Id>>>,
@@ -263,8 +268,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             settings,
             tidying: Mutex::default(),
             reader: log.reader(),
-            log: RwLock::new(Writer { log, since: walked.since, flushed: from }),
-            index: RwLock::new(index),
+            log: Turns::new(Writer { log, since: walked.since, flushed: from }),
+            index: Turns::new(index),
             stopped: AtomicBool::new(false),
             writing: Arc::default(),
             #[cfg(feature = "mistakes")]
@@ -351,7 +356,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// The index, to ask it. Whoever wants the log too takes the log first.
     fn index(&self) -> RwLockReadGuard<'_, I> {
-        self.index.read().unwrap_or_else(PoisonError::into_inner)
+        self.index.read()
     }
 
     /// An answer of the index. After an error it answers nothing more, and the store stops.

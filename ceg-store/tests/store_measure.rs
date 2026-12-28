@@ -63,8 +63,14 @@ fn how_long_it_takes() {
 }
 
 /// What the readers do now; each has its own waits.
-const WHAT: [&str; 5] =
-    ["puts, a sync each", "erasures", "tidying: its rows", "flushes of the index", "tidying: other rows"];
+const WHAT: [&str; 6] = [
+    "puts, a sync each",
+    "erasures",
+    "tidying: its rows",
+    "flushes of the index",
+    "tidying: other rows",
+    "reads alone",
+];
 const NOTHING: usize = 9;
 
 /// How long this thread has run, and how long it was ready and waited for a processor. Linux alone says so.
@@ -95,16 +101,16 @@ fn how_long_a_read_waits() {
     // what is done now, and what was begun last
     let (now, last) = (AtomicUsize::new(NOTHING), AtomicUsize::new(NOTHING));
     // for each kind: what one thread waited, in nanoseconds
-    let all: Mutex<[Vec<u32>; 5]> = Mutex::default();
-    let mut took = [Duration::ZERO; 5];
-    let mut times = [0; 5];
+    let all: Mutex<[Vec<u32>; 6]> = Mutex::default();
+    let mut took = [Duration::ZERO; 6];
+    let mut times = [0; 6];
     // what the one who changes the store waited for a put, an erasure and a flush
     let mut changes: [Vec<Duration>; 3] = Default::default();
     std::thread::scope(|scope| {
         for t in 0..env("THREADS", 4) {
             let (s, now, last, all) = (&s, &now, &last, &all);
             scope.spawn(move || {
-                let (mut rng, mut mine) = (Rng(100 + t), <[Vec<u32>; 5]>::default());
+                let (mut rng, mut mine) = (Rng(100 + t), <[Vec<u32>; 6]>::default());
                 let pause = Duration::from_secs(1).checked_div(env("RATE", 0) as u32);
                 loop {
                     if let Some(pause) = pause {
@@ -143,6 +149,7 @@ fn how_long_a_read_waits() {
             times[what] += 1;
             now.store(NOTHING, Ordering::Release);
         };
+        during(5, &mut || std::thread::sleep(Duration::from_secs(1)));
         let mut next = rows + 64;
         let begun = Instant::now();
         let first = next;

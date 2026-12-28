@@ -7,7 +7,7 @@ use crate::{
     types::{Held, Id, Key, Number, Rule, Space},
     Error, Result,
 };
-use std::sync::{PoisonError, RwLockReadGuard};
+use std::sync::RwLockReadGuard;
 
 /// The text of a statement, as far as it is there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,7 +57,7 @@ fn first<T>(limit: usize, walk: impl FnOnce(&mut dyn FnMut(T) -> Walk) -> Result
 impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// Keep every change out.
     pub(super) fn no_changes(&self) -> RwLockReadGuard<'_, Writer<F>> {
-        self.log.read().unwrap_or_else(PoisonError::into_inner)
+        self.log.read()
     }
 
     /// Read what the index and the log have to say together. `read` is first called while changes go on and gives
