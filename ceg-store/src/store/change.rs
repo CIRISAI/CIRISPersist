@@ -213,7 +213,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// is in, once everything before and in it is needed no more. The index's file may have it still.
     ///
     /// A damaged record stops this with `Error::Damaged`, for it may have been a fact that is needed. With
-    /// `give_up_damaged` it is deleted with its segment.
+    /// `give_up_damaged` it is deleted with its segment, and from the next open on [`Opening::facts_lost`](super::Opening)
+    /// is true: once the index is made again nobody knows the key.
     pub fn tidy_facts(&self, give_up_damaged: bool) -> Result<bool> {
         let mut w = self.writer()?;
         // what is needed no more goes only as far as the index is safe without it
@@ -221,7 +222,11 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             self.flush_index(&mut w)?;
         }
         let safe = w.flushed.1;
-        let tidied = w.log.tidy_facts(safe, &|space, key| self.at(space, key), give_up_damaged);
+        let mut tidied = w.log.tidy_facts(safe, &|space, key| self.at(space, key), false);
+        if give_up_damaged && matches!(tidied, Err(Error::Damaged { .. })) && !w.log.is_stopped() {
+            super::lost::say(&*self.files)?;
+            tidied = w.log.tidy_facts(safe, &|space, key| self.at(space, key), true);
+        }
         let Some(commit) = self.done(&w, tidied)? else { return Ok(false) };
         self.tell(&mut w, &commit)?;
         Ok(true)

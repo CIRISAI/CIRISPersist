@@ -41,6 +41,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// list as a caller asks for it. Nothing is changed, on the disk or in what the store says. No flush is needed
     /// first: the index is asked as it is now.
     ///
+    /// **For tests and repairs, not for a node's ordinary work**: see what waits for it.
+    ///
     /// It reads all of the log and holds an index of it in memory. **Every change waits until it is done**, and so
     /// may what waits behind a change: reads in doubt, `usage`, `usage_facts`, `segments`. All other reads go on.
     ///
