@@ -962,6 +962,21 @@ compare names, keys and rooms today; `check` says "not compared" for them.
   are seen by nothing**, some in free pages and some in tables the tool cannot read. A fault of the tool
   itself was found and repaired: redb's error text can hold raw bytes of the file, and the tool printed
   them.
+- **The check that takes a rule is built (part G, `src/check/`, with part C's walk):**
+  `Anew::of(&log, Some(&rule))` reads all of the log, and `compare(&index, &mut answer)` gives for each
+  table "full", "partly" or "not, and why", and the differences as values. With the rule: voices,
+  statements, names, keys, rooms, who waits and facts in full, both ways; rows in order where a
+  statement is not erased; proofs not, since the log knows nothing of them. There is no "is sound". It
+  takes a `Log` and an `Index`; a door on `Store` for an open store is part D's next piece (D6).
+  Counted by part G: of 1,500 blocks altered under a right checksum 576 are seen with the rule, 748 lie
+  in blocks nobody reads, 176 are read and change no entry, and 0 change something that is not
+  compared. Of 6,000 single wrong bits, 460 changed what the index has, and all 460 are found with the
+  rule (452 without). No false difference on 1,376 indexes after power cuts.
+- The crate is its own dev-dependency with `check` on, so `cargo test` runs the comparison's tests, and
+  **no test runs with the feature off**. Accepted, since the feature only adds code; part G adds a test
+  that fails if anything is compiled only with the feature off.
+- A warning from part G: on a damaged index redb can panic while it unwinds from another panic, which
+  aborts the process. The tool keeps the index in `ManuallyDrop`. Asked: under which damage exactly.
 - **A check that takes a rule, behind a feature `check` of the library that is off by default** (so box 6
   pays nothing): part G moves the tool's comparison into the library (`src/check/`) as a function that
   takes a `Rule`; part C adds a walk over whole tables to `Index` (C6), without which the comparison
@@ -1320,16 +1335,54 @@ has not run the suite.
   files whose names begin with `node-..db`, and the new store is a folder it does not enter. So the
   search becomes one helper for all such tests, which lists the files it looked into and fails if it
   looked into none.
-- **The rule for bytes** (part S, from reading; decided): a blob is held if the FACT of its row is
-  there, never because the piece is there. A write puts the pieces first and then one `change`. A delete
-  is one `change` first and then the pieces. An open removes every piece that has no row; for an erasure
-  that last step is the promise itself.
-- **The counters of blob reads need not survive a power cut.** SQLite writes one at each `has_blob` and
-  `get_blob`; as a fact that would be a sync for each read. They are kept in memory and written with the
-  next change of that blob's fact, at a close, and now and then. Within one open they are SQLite's
-  numbers exactly; after a kill they may be behind, and the side-by-side test counts that under a name
-  of its own. The part "blobs" first finds every reader of the counters and comes back if one decides
-  an eviction or a limit by an exact count.
+- **The rule for bytes** (part S, from reading; changed the same day after the map of the part
+  "blobs"): a blob is held if the FACT of its row is there, never because the piece is there. A write
+  puts the pieces first and then one `change`. A delete is one `change` that takes the fact away and
+  writes a note "this piece must go", and then the piece is removed, also when the fact is missing: a
+  takedown of a blob whose fact was lost must not answer "not held" and leave the bytes. An open always
+  removes noted pieces. ~~An open removes every piece that has no row.~~ That first rule would delete
+  good bytes: if the log of facts is damaged or lost, every piece looks loose, and one lost file of this
+  device's own records would delete all bytes the node holds. So an open that tells of damage or loss in
+  the facts, or begins a lost log anew, first writes a fact "loose pieces are kept", and while that fact
+  is there no open removes a piece that is not noted. Nothing clears it in step 2; a later repair does,
+  and can make the facts of one-blob files again from their statements and the pieces that are there.
+- **No counters of blob reads**, if Edge does not call `sweep_candidates` (asked). SQLite writes one at
+  each `has_blob` and `get_blob`. The part "blobs" found their one reader: `sweep_candidates`, which
+  nothing in Persist calls and no test reaches, so it stays "not yet". The eviction that runs goes by
+  `last_served_min` of the file-tree cache, which is kept exactly.
+
+### The map of the part "blobs" (2026-12-28; read, with a few things run)
+
+`design/ceg-store/step2/BLOBS.md` on `ceg-store/s2-blobs`. Beyond the two points above:
+- **A takedown can miss a blob** if the tombstone is written without the lock for bytes: a write that
+  has already looked can still keep its blob. SQLite's one writer prevents it. So the part "erase"
+  holds that lock around the `change` in `put_erasure_execution` and `store_purge_execution`. Part S
+  keeps one written order of the backend's locks in `STEP2.md`.
+- No function of "erase" removes bytes: `src/ask` writes the tombstone and then calls `delete_blob`.
+- `discard_trace_blob` has a safe order: the lock for bytes, the lock of statements, look, `change`, let
+  the statements go, remove the piece. Nothing more is needed from the store.
+- `delete_blob_unless_claimed` never finds a claim in SQLite today, since no code writes the row it
+  looks for. The same answer.
+- In plain in the store's files, as in SQLite today: the content key of the software kind. Keys of
+  single blobs stay wrapped.
+- A damaged piece in step 2: the read gives an error and `has_blob` still says yes. Listed, with its
+  consequence: such a blob cannot be taken again, because the node says it has it.
+- Finding a digest's place without the whole list of chunks needs a change in `src/ask`: step 3. The
+  facts for it are written from now on.
+- **`Store::change` slows with the square of the number of facts in one call** (measured by the part):
+  5,000 take 31 ms, 20,000 take 417 ms, 40,000 take 2.6 s; 40,000 in parts of 4,000 take 272 ms. The
+  cause is a search for a key that is there twice (`ceg-store/src/log/mod.rs:548`). To part B as B14.
+  Until then callers give `change` parts of 4,000 at most.
+
+### The tests in `src/ask` wait for step 3
+
+10 of the 36 tests that only need a third arm are in test modules of `src/ask`
+(`content_grants_invariants.rs` 6, `disclosures_invariants.rs` 4). The owner's rule is to leave that
+folder alone until step 3, because 63.9.0 changes it at the same time. So 26 get their arm now and 10 in
+step 3. Part S's module for tests beside the backend is done (`src/store/ceg/for_tests.rs`, behind
+`ceg-under-test`): put, read and delete a fact, erase a row, put a loose piece, damage a held statement
+while the store is open, and count. It goes past the backend, so what a part keeps in memory is not
+told.
 - **Started on 2026-12-28, each from 13ada93c, each with its map first:** "keys and fold"
   (`ceg-store/s2-keys`, `KEYS.md`), "erase" (`ceg-store/s2-erase`, `ERASE.md`), "blobs and sealed"
   (`ceg-store/s2-blobs`, `BLOBS.md`). The part "rows" began its code the same hour. A part asks the
