@@ -235,6 +235,52 @@ Six functions were reached on 63.6.2, and `get_halt_latch` came with the tag v63
 - SQLite counts a read of attestations in its statistics of reads. The empty page counts nothing.
 - `list_attestations`: for step 4 the mover has to write this read, if it carries attestations over.
 
+## 5c. Who announced itself, and where a key can be reached
+
+The lead asked for these although no test that takes an address reaches them: the engine's own sweep prunes both. All of it ran on both stores
+(`tests/ceg_peers.rs`), but for the lines marked "read". Each is this device's own note. No statement says it, and each write is one `change`.
+
+| function | the answer |
+|---|---|
+| `record_announced_peer` | a new peer, or one more count and the new time for one that is noted, also an earlier time. What an announcement does not carry stays. Another public key under the same id is a `Conflict` and changes nothing |
+| `list_announced_peers` | those whose key is not held. The last one seen first; of those with one time, the one that was noted first |
+| `put_transport_destination` | one route for a key and a kind. A higher epoch takes the place, or the same epoch and a later assertion. Any other changes nothing. An agent's key is refused, by shared code |
+| the three `list_..._unfolded` | the routes that are not retired, by key and kind |
+| `remove_transport_destination` | the route, if it still leads there |
+| `prune_announced_peers_not_seen_since` | those last seen strictly before the time, the oldest first, at most so many |
+| `prune_transport_destinations_not_seen_since` | the same, but never one that was not seen, nor one that is retired |
+| the three for signed routes | putting is "unsupported", as in SQLite. The lists are empty |
+
+- **Spaces:** `PEERS`, key SHA-256 of the key's id; `ROUTES`, key SHA-256 of the key's id and of the kind. The names and addresses are in the values.
+- **For step 4:** an older SQLite store can have signed routes. They are served, never pruned, and refuse what is not signed. This backend has no place
+  for them yet. The mover has to say what becomes of them.
+- **A damaged note** is an error where it is read, and also where it would be replaced: the old public key and the old epoch keep others out. So a
+  damaged one stays until a repair, and that peer's announcements fail meanwhile. A prune passes it over with a warning and goes on.
+- **After a loss of facts** no read here asks whether "none" is sure. Without a note the first key that announces itself is believed, and an older route can come back.
+  That is so after a prune too.
+- A listing reads every note, as SQLite walks its table for most of them. With thousands of routes that is some milliseconds; it was not measured.
+
+## 5d. Traces and the audit
+
+**Decided:** this backend keeps neither. They are rows of the lens's and the audit's tables and no statements, and step 5 takes them out.
+
+| function | the answer |
+|---|---|
+| `delete_traces_older_than` | 0 |
+| `insert_trace_events_batch`, `insert_trace_llm_calls_batch` | an error, "this store keeps no traces". For an empty list: nothing inserted |
+| `record_entry` | an error, "this store keeps no audit" |
+| `archive_audit_range` | what SQLite says of a range without entries: nothing archived. A range that ends before it begins is refused |
+| `lookup_audit_archive` | none |
+
+**Who calls `record_entry` in a normal run: nobody in Persist** (read). Only tests call it, and the Python surface. `src/federation/mod.rs` only says in
+a comment that the host should. `Engine::audit_service` hands the service to the host, so a host may.
+
+**Who calls the insert of traces: two doors of the engine**, `receive_and_persist` and `keep_trace_local`. Both ran on both stores (`tests/ceg_traces.rs`).
+
+- **`receive_and_persist` keeps the trace's statement and its bytes first and fails afterwards**, at the rows. So the sender hears of an error for a trace
+  that is held, and will send it again. A batch of sealed traces only does not come to the rows (read).
+- `keep_trace_local` keeps nothing and says so.
+
 ## 6. What was counted
 
 On the mirror, with the features `sqlite test-anchor ceg ceg-under-test`: the tests of `asks.tsv` that ask for a
@@ -264,7 +310,7 @@ function of `fold`, or for more than one of `keys`. 275 tests ran, and
 | from | what | state |
 |---|---|---|
 | part S | three spaces: `FOLD`, `KEYS`, `REVOCATIONS` | there: 26, 27, 28 |
-| part S | two spaces: `HALTS`, `REMOVAL_ACKS` | 35 and 36, told |
+| part S | four spaces: `HALTS`, `REMOVAL_ACKS`, `PEERS`, `ROUTES` | 35, 36, 48, 49, told |
 | part S | the helper for "records lost" | there: `CegBackend::absence`. The table of `Stop` and `GoOn` is to come |
 | part "rows" | the lock of `held.rs` | there: `CegBackend::statements`, then `lock()` |
 | part "rows" | a key in the rule | none needed |

@@ -132,6 +132,15 @@ spaces! {
     GRAPH_EDGES = 46;
     /// The edges at a node. Key: K(scope, node id), K(edge id). No value.
     GRAPH_EDGES_AT = 47;
+
+    // ---- the part "keys and fold", for the group "rest"
+    /// Who announced itself (`announced_peers`). Key: SHA-256 of the key's id. And one that is no note: under one byte 1
+    /// the number of the last note.
+    PEERS = 48;
+    /// Where a key can be reached (`transport_destinations`). Key: SHA-256 of the key's id, SHA-256 of the kind. And two
+    /// that are no note: under one zero byte the last place in the order of serving, under one byte 1 the number of the
+    /// last note.
+    ROUTES = 49;
 }
 
 #[cfg(test)]
