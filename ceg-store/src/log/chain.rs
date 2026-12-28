@@ -256,8 +256,8 @@ impl<F: Files> Chain<F> {
 
         // where to read from, and what is confirmed whatever is read there
         let here = covers_ok && covers.segment == last;
-        let after_end = here && covers.offset > HEADER && c.end_before(&s, covers.offset)?.is_some();
-        let from = if after_end { covers.offset } else { HEADER };
+        let covered = if here && covers.offset > HEADER { c.end_before(&s, covers.offset)? } else { None };
+        let from = if covered.is_some() { covers.offset } else { HEADER };
         let floor = if here { covers.offset } else { HEADER };
         let seal = c.seal(last);
         let mut t = scan::tail(&s.file, seal, from, floor, s.size)?;
@@ -274,10 +274,13 @@ impl<F: Files> Chain<F> {
             None if last > first => c.last_number(last - 1)?,
             None => 1,
         };
-        let by_index = if after_end { c.end_before(&s, covers.offset)?.unwrap_or(1) } else { 1 };
-        c.next = t.next.max(before).max(by_index).max(1);
+        c.next = t.next.max(before).max(covered.map_or(1, |(_, next)| next)).max(1);
 
-        let cut = s.size.saturating_sub(t.end);
+        // A segment without a sound header and with nothing whole in it had a sound one once, for that is synced
+        // before anything is written behind it. So this is damage and no torn end: nothing is cut off, and the
+        // log goes on in a new segment, so that the next open finds the same.
+        let ruin = s.header.is_none() && t.end == HEADER;
+        let cut = if ruin { 0 } else { s.size.saturating_sub(t.end) };
         let cut_erasure = cut > 0 && kind == Kind::Statements && c.is_like_an_erasure(&s, t.end)?;
         let cut_tidying = cut > 0 && kind == Kind::Statements && c.is_like_a_tidying(&s, t.end)?;
         if cut > 0 {
@@ -324,9 +327,18 @@ impl<F: Files> Chain<F> {
             }
         }
         c.publish();
-        if here && !after_end && t.last.is_none() && covers.offset > HEADER {
-            // the end record of a confirmed commit is damaged: a new one, so that the commit always counts
-            c.append(&[])?;
+        if ruin {
+            c.begin(last.checked_add(1).ok_or(Error::Full)?, s.size)?;
+        } else if here && t.last.is_none() && covers.offset > HEADER {
+            // If the last commit is damaged, only the index says that it was confirmed. An empty one behind it
+            // says so too, also when the index is gone.
+            let whole = match covered {
+                Some((start, _)) => scan::tail(&s.file, seal, start, HEADER, covers.offset)?.end == covers.offset,
+                None => false,
+            };
+            if !whole {
+                c.append(&[])?;
+            }
         }
         Ok((c, Opened { covers_ok, begun: false, lost, cut: cut.into(), cut_erasure, cut_tidying, last: found }))
     }
@@ -384,12 +396,12 @@ impl<F: Files> Chain<F> {
         Err(Error::Damaged { file: s.name.clone(), at: from.into() })
     }
 
-    /// The next number, if a sound end record ends at `offset`.
-    fn end_before(&self, s: &Segment<F::File>, offset: u32) -> Result<Option<Number>> {
+    /// Where its commit begins and the next number, if a sound end record ends at `offset`.
+    fn end_before(&self, s: &Segment<F::File>, offset: u32) -> Result<Option<(u32, Number)>> {
         let Some(at) = offset.checked_sub(END as u32) else { return Ok(None) };
         let head = self.head_at(s, at, END)?;
         Ok(head.and_then(|h| match h.what {
-            What::End { next, .. } => Some(next),
+            What::End { start, next, .. } => Some((start, next)),
             _ => None,
         }))
     }

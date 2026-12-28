@@ -3,7 +3,7 @@
 mod log_common;
 use ceg_store::{
     files::{File, Files},
-    log::LOOSE,
+    log::{Log, LOOSE},
     sim::{
         harness::{faults, flipped_bits, power_cuts, Change, Found, Ledger, Plan, Report, Seen, Subject},
         SimFiles,
@@ -75,6 +75,44 @@ fn read_index(files: &SimFiles) -> Result<u64> {
     Ok(best)
 }
 
+/// Everything an index names that can be read.
+fn found(log: &Log<SimFiles>, m: &Model) -> BTreeMap<Vec<u8>, Found> {
+    let mut found = BTreeMap::new();
+    let mut add = |name, value| match value {
+        Ok(v) => _ = found.insert(name, v),
+        // reported missing
+        Err(Error::Damaged { .. }) => {}
+        Err(e) => panic!("{e}"),
+    };
+    for e in m.rows.values() {
+        let s = log.statement(e.at, &e.statement);
+        add(row_name(&e.statement), s.map(|s| s.bytes.map_or(Found::Erased, Found::Value)));
+    }
+    for ((space, key), at) in &m.facts {
+        assert_ne!(*space, LOOSE);
+        match Id::try_from(&key[..]) {
+            Ok(hash) => {
+                let len = log.piece_len(*at, &hash);
+                let b = len.and_then(|n| log.read_piece(*at, &hash, 0, n as usize));
+                add(piece_name(&hash), b.map(Found::Value));
+            }
+            Err(_) => add(fact_name(*space, key), log.fact(*at, *space, key).map(Found::Value)),
+        }
+    }
+    found
+}
+
+/// A second open, from nothing, finds all that the first one found and cuts nothing off.
+fn the_same_the_second_time(files: &SimFiles, first: &BTreeMap<Vec<u8>, Found>) -> Result<()> {
+    let files = SimFiles::from_disk(files.disk(), false);
+    let (_, opening) = Log::open(std::sync::Arc::new(files.clone()), SETTINGS, Default::default())?;
+    assert_eq!(opening.cut, 0, "a second open cuts something off");
+    let (log, m) = open(&files, SETTINGS, Model::default())?.0;
+    let second = found(&log, &m);
+    assert!(first.iter().all(|(n, v)| second.get(n) == Some(v)), "a second open does not show the same");
+    Ok(())
+}
+
 impl Subject for OnTheLog {
     type Store = Store<SimFiles>;
 
@@ -110,28 +148,8 @@ impl Subject for OnTheLog {
     }
 
     fn look(&self, (mut log, mut m): Self::Store, files: &SimFiles, _: &[Vec<u8>]) -> Result<Seen> {
-        let mut seen = Seen::default();
-        let mut add = |name, value| match value {
-            Ok(v) => _ = seen.found.insert(name, v),
-            // reported missing
-            Err(Error::Damaged { .. }) => {}
-            Err(e) => panic!("{e}"),
-        };
-        for e in m.rows.values() {
-            let s = log.statement(e.at, &e.statement);
-            add(row_name(&e.statement), s.map(|s| s.bytes.map_or(Found::Erased, Found::Value)));
-        }
-        for ((space, key), at) in &m.facts {
-            assert_ne!(*space, LOOSE);
-            match Id::try_from(&key[..]) {
-                Ok(hash) => {
-                    let len = log.piece_len(*at, &hash);
-                    let b = len.and_then(|n| log.read_piece(*at, &hash, 0, n as usize));
-                    add(piece_name(&hash), b.map(Found::Value));
-                }
-                Err(_) => add(fact_name(*space, key), log.fact(*at, *space, key).map(Found::Value)),
-            }
-        }
+        let mut seen = Seen { found: found(&log, &m), ..Seen::default() };
+        the_same_the_second_time(files, &seen.found)?;
         // the same rows, places and facts as in an index made from nothing
         seen.index_right = made_again(&log).is_ok_and(|again| again == m);
         // an erased row is one the index was told of

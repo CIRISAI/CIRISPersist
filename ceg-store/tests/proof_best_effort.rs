@@ -229,7 +229,6 @@ fn a_tidied_segment_that_lost_its_end_is_told_of() {
 ///
 /// The index has to be gone at the second open, as it is after each open that was not closed where syncs are not kept.
 #[test]
-#[ignore = "needs a change in src/log: the second open cuts off what the first one has shown"]
 fn a_second_open_finds_what_the_first_one_found() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();

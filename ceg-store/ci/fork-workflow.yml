@@ -21,9 +21,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-latest]
+        # macOS twice: the arm64 runners are often all taken (a job then waits and is cancelled with no
+        # step run), and the Intel ones are another pool. Either one shows what the system does with files.
+        os: [macos-15, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # a slow Windows runner took 32 minutes for what another did in 23
+    timeout-minutes: 75
     defaults:
       run:
         working-directory: ceg-store
