@@ -26,7 +26,7 @@ fn halt_of(store: &CegStore, accord: &str) -> Result<Option<Halt>, StoreError> {
     fact.map(|f| decode(&f)).transpose()
 }
 
-/// Traces go to tables of their own in SQLite, which are not CEG statements. This backend has none.
+/// Trace rows go to tables of their own in SQLite, which are not CEG statements. This backend has none.
 const NO_TRACES: &str =
     "this store keeps no traces: they are not statements of the CEG (CIRISPersist#1389)";
 
@@ -38,6 +38,11 @@ fn limit_of(max_rows: usize) -> Result<(), crate::retention::RetentionError> {
 }
 
 impl CegBackend {
+    /// The answer to whoever has trace rows and nothing else.
+    pub(crate) fn no_traces() -> crate::store::Error {
+        crate::store::Error::Backend(NO_TRACES.into())
+    }
+
     async fn prune<T: peers::Note + 'static>(
         &self,
         function: &'static str,
@@ -120,20 +125,18 @@ impl CegBackend {
         &self,
         rows: &[crate::store::types::TraceEventRow],
     ) -> Result<crate::store::InsertReport, crate::store::Error> {
-        if rows.is_empty() {
-            return Ok(crate::store::InsertReport::default());
-        }
-        Err(crate::store::Error::Backend(NO_TRACES.into()))
+        // Not kept, and no error: the batch door has kept the trace's statement and its bytes before it comes here, and
+        // whoever sent it must not hear that it failed. `Engine::keeps_tables` tells a host. The door that has the rows
+        // alone (`Engine::keep_trace_local`) does not come here.
+        Ok(crate::store::InsertReport::default())
     }
 
     pub(crate) async fn insert_trace_llm_calls_batch(
         &self,
         rows: &[crate::store::types::TraceLlmCallRow],
     ) -> Result<usize, crate::store::Error> {
-        if rows.is_empty() {
-            return Ok(0);
-        }
-        Err(crate::store::Error::Backend(NO_TRACES.into()))
+        // as `insert_trace_events_batch`
+        Ok(0)
     }
 
     pub(crate) async fn run_migrations(&self) -> Result<(), crate::store::Error> {

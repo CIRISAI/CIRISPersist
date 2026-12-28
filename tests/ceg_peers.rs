@@ -388,20 +388,47 @@ async fn a_damaged_note_is_no_missing_one() {
     assert_eq!(pruned.unwrap(), 0);
 }
 
-/// Traces are no statements, and the CEG store keeps none. A sweep finds nothing to delete, and nobody is told that a
-/// trace was kept.
+/// A sweep finds no trace to delete. What the doors say of a trace is in `ceg_traces.rs`.
 #[cfg(feature = "ceg")]
 #[tokio::test]
-async fn it_keeps_no_traces_and_says_so() {
+async fn it_has_no_trace_to_delete() {
     let engine = open("ceg::memory:").await;
-    assert_eq!(engine.delete_traces_older_than(day(9), 9).await.unwrap(), 0);
-    let ciris_persist::BackendDispatch::Ceg(backend) = engine.backend() else {
-        panic!("another backend")
-    };
-    use ciris_persist::store::Backend;
-    let none = backend.insert_trace_events_batch(&[]).await.unwrap();
-    assert_eq!((none.inserted, none.conflicted), (0, 0));
-    assert_eq!(backend.insert_trace_llm_calls_batch(&[]).await.unwrap(), 0);
+    let sweep = |n| engine.delete_traces_older_than(day(9), n);
+    assert_eq!((sweep(9).await.unwrap(), sweep(0).await.unwrap()), (0, 0));
+    assert!(sweep(usize::MAX).await.is_err());
+}
+
+/// How long a listing takes that reads every route. Run it by name; it prints and asserts nothing about time.
+#[tokio::test]
+#[ignore = "a measurement"]
+async fn how_long_a_listing_takes() {
+    let n = 5000;
+    for address in [
+        "sqlite::memory:",
+        #[cfg(feature = "ceg")]
+        "ceg::memory:",
+    ] {
+        let engine = open(address).await;
+        let d = engine.federation_directory();
+        for i in 0..n {
+            let r = route(&format!("key-{i}"), "tcp", &format!("place-{i}"), 1, 1);
+            d.put_transport_destination(&r).await.unwrap();
+        }
+        let mut took = vec![];
+        for _ in 0..5 {
+            let begun = std::time::Instant::now();
+            assert_eq!(
+                d.list_all_transport_destinations_unfolded()
+                    .await
+                    .unwrap()
+                    .len(),
+                n
+            );
+            took.push(begun.elapsed());
+        }
+        took.sort();
+        println!("{address}: {n} routes in {:?}, the middle of five", took[2]);
+    }
 }
 
 #[cfg(all(feature = "ceg", feature = "cirisaudit"))]
