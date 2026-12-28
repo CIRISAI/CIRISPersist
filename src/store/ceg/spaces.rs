@@ -18,6 +18,15 @@ macro_rules! spaces {
 spaces! {
     /// How this device is set, one key for each setting that has to outlive a restart.
     DEVICE = 1;
+    /// The receipts merged into a held statement after it was first held, and its new place in the feed. Key: the
+    /// statement's id.
+    RECEIPTS = 2;
+    /// Trust edges carried over an upgrade (`local_root_edges_carried`). Key: the row's id. A new store has none.
+    ROOT_EDGES = 3;
+    /// Under which rows a blob was received (`local_blob_received`). Key: the blob's hash, then the row's id.
+    BLOBS_RECEIVED = 4;
+    /// The note that a held row is being dropped (`drop_held_row`). Key: the row's id, no value.
+    ROWS_DROPPING = 5;
 }
 
 #[cfg(test)]
