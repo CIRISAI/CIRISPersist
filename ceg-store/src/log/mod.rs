@@ -339,6 +339,22 @@ impl<F: Files> Log<F> {
     /// What was never confirmed is cut off, and what the last commit asked for is finished. Then
     /// [`Log::walk`] from `covers` brings the index up to date.
     pub fn open(files: Arc<F>, settings: Settings, covers: (Position, Position)) -> Result<(Self, Opening)> {
+        Log::open_saying(files, settings, covers, &mut |_| Ok(()))
+    }
+
+    /// The same, and before this writes over anything that says that something was lost, `say` is told of it: notes that
+    /// say nothing any more and are written again, and a log that is begun anew. At most once, and only if there is
+    /// something to tell. After that nobody may find it again: if the power goes, the next open sees nothing wrong.
+    /// So whoever has to remember a loss writes it down there. If `say` gives an error so does this, and then
+    /// nothing was written over.
+    ///
+    /// [`Log::walk`] tells of the same once more, and of what this leaves as it is.
+    pub fn open_saying(
+        files: Arc<F>,
+        settings: Settings,
+        covers: (Position, Position),
+        say: &mut dyn FnMut(&[Damage]) -> Result<()>,
+    ) -> Result<(Self, Opening)> {
         refuse_newer(&*files)?;
         let salt = settings.salt.unwrap_or_else(draw_salt);
         let newest = chain::read_newest(&*files, Kind::Statements)?.0.unwrap_or(0);
@@ -375,6 +391,10 @@ impl<F: Files> Log<F> {
             if let (true, Error::Damaged { file, at }) = (!new || other, lost) {
                 last.damage.push(Damage::of(file, at, 0));
             }
+        }
+        let lost: Vec<_> = last.damage.iter().cloned().chain(a.lost_notes()).chain(b.lost_notes()).collect();
+        if !lost.is_empty() {
+            say(&lost)?;
         }
         let (statements, a) = Chain::open(files.clone(), &a, settings.statements, salt, covers.0, last.copy)?;
         let (own, b) = Chain::open(files.clone(), &b, settings.facts, salt.rotate_left(32), covers.1, None)?;

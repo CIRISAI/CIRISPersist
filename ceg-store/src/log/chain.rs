@@ -115,6 +115,14 @@ impl Place {
         Ok(())
     }
 
+    /// The notes of this chain that say nothing any more. An open writes them again.
+    pub fn lost_notes(&self) -> Vec<Damage> {
+        let newest_is_lost = self.newest.is_none() && self.has_some() && self.salt.is_some();
+        let first = self.mend.then(|| first_note(self.kind));
+        let notes = first.into_iter().chain(newest_is_lost.then(|| newest(self.kind)));
+        notes.map(|name| Damage::of(name.into(), 0, 0)).collect()
+    }
+
     /// What to say of a chain of which nothing can be read.
     pub fn lost(&self) -> Error {
         Error::Damaged { file: name(self.kind, if self.is_there { self.last } else { self.first }, 0), at: 0 }
@@ -304,14 +312,10 @@ impl<F: Files> Chain<F> {
         copy: Option<(u32, u32)>,
     ) -> Result<(Self, Opened)> {
         let Place { kind, first, last, .. } = *place;
-        let mut lost = vec![];
+        // the notes that are lost are written again: this one here, and that of the newest segment below
+        let mut lost = place.lost_notes();
         if place.mend {
             write_two(&*files, first_note(kind), FIRST_MAGIC, first - 1, first)?;
-            lost.push(Damage::of(first_note(kind).into(), 0, 0));
-        }
-        if place.newest.is_none() && place.has_some() && place.salt.is_some() {
-            // it is written again below
-            lost.push(Damage::of(newest(kind).into(), 0, 0));
         }
         let covers_nothing = covers == Position::default();
         // Behind files that cannot be read the salt is another one, also if the same is given again: else what is in them
