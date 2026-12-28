@@ -282,7 +282,9 @@ gives it to a peer. `seq` is used to order generations and as a floor, never as 
 - A token made from the count alone is wrong. Two stores in one process, or a copy that went its own way, would
   have the same token for different rows, and the kept state is shared by the whole process.
 
-**What I build.** The backend keeps in memory a random token, `seq`, and the last 4,096 entries. The change comes
+**What I build.** The backend keeps in memory a random token, `seq`, and the last 4,096 entries. **The token is a new
+random one at each move, not only at each open**: the callers find what they keep by the token alone and never look
+at `seq` (`Scan::kept`, `src/ask/rows.rs:1529`), so a token that stays while `seq` moves would give old answers. The change comes
 **after** the store's commit has returned and before the function answers. A reader that looks in between sees a new
 row under the old token, which is allowed ("may hold rows newer than its token, never older", `Scan::shared`). The
 other order would keep an old answer for good. If the store returns an error the generation moves too, since the
@@ -298,10 +300,9 @@ backend's one function `changed(rows)`.
 
 ## 5. What the store's API lacks
 
-**Decided by the lead (2026-12-28):** all of 1 to 7 are built in the store. No. 1 and no. 8 become one mechanism,
-no. 8's: the rule gives a list of (key, bytes to sort by), and the store a page under several such keys, ascending by
-those bytes, after given bytes, each row once. If the longest sort bytes do not fit a `sub`, `subs_of_family` keeps
-its list in memory. What follows is the list as it was sent. Needed:
+**Decided by the lead (2026-12-28):** all of 1 to 7 are built in the store. No. 8
+was dropped again: the index holds no text of a statement, not even a part, since redb leaves freed bytes in its file.
+Section 10 says what was built. What follows is the list as it was sent. Needed:
 
 1. **A page under keys in order of row id.**
    `fn under_by_row(&self, keys: &[Key], after: Option<&Id>, limit: usize) -> Result<Vec<Id>>`.
@@ -513,3 +514,52 @@ the same key as author and `sub`; signed objects; every case of section 4. Each 
 mistake that the test must find, such as arrival order in place of row id, `after` kept in (on the `sub` side too: the
 first form of the probe missed that one), an erased row answered, a token that does not move on a merge. The rule is
 run on random and cut bytes to show that it does not panic.
+
+## 10. The store as it is now (`ceg-store/step1` at 7a7c0c1d), against this map
+
+All of this is read in the code of the index and in `STEP2.md` of part S, not run.
+
+**Has a read I planned no way now? No.** Each has one:
+
+| read | by |
+|---|---|
+| `rows_of_key`, `rows_open_of_key`, `rows_addressed_to` | `rows_under` over 6, 3 or 1 keys. `after` is left out, each row comes once, and rows without a live voice are left out and do not count. That is SQLite's page as it is |
+| `statement_ids_since` | `statements_from`. It begins **with** the given id, so the backend asks for one more and drops the id itself |
+| the feed, the next time | `newest`, which also gives an erased entry. That is what I want (section 7, no. 7) |
+| `voice_proofs`, `note_voice_proofs` | `proofs_under`, `set_proofs`. The proofs come in order of arrival. SQLite asks for no order either |
+| `subs_of_family` | a sorted list in memory, as section 3 has it. The first question reads every text of the family |
+| all other lists | `under`, `namers`, `voices`, with the erased ones left out and sorted here |
+
+- The person keys and the recipient key go into `Reading::by_row` and not into `keys`. The others stay in `keys`: they
+  are read whole, and an entry in `keys` is 8 bytes smaller and is written behind the last one of its key.
+- `rows_under`, `statements_from`, `newest`, `proofs_under` and `set_proofs` are in the index. The store's own doors on
+  them, and `erase_voice`, are still to come.
+
+**Nothing in a fact's key that has to be gone some day: yes, this holds.** A fact's key stays readable in the log and
+the index after a delete.
+
+| fact | key | value |
+|---|---|---|
+| merged receipts | statement id | the time, the receipts. Gone when the row is erased |
+| the note of `drop_held_row` | row id | nothing |
+| edges carried over an upgrade | row id | nothing |
+
+The rule's keys are hashes too: 15 bytes of SHA-256. One word on them: the log and the index keep the names and the
+`keys` of an erased statement. Who guesses a whole text, such as an address or an identity reference, can see that an
+erased row had it. The stub of a dropped row says more than that in plain.
+
+**No proof quotes its statement: yes, this holds.** The proof's bytes are the name of the rules (`verify-27.0.0/1`)
+and nothing else.
+
+**The five points of part S** (`STEP2.md`, "What the store's API lacks"):
+
+| point | answered | by |
+|---|---|---|
+| 1. The bytes of a held statement can change | yes | nothing in the store: the merged receipts are a fact, put into the bytes when read (section 2) |
+| 2. No public count of changes | yes | nothing in the store: the backend's own token and list in memory (section 4) |
+| 3. One voice cannot be erased | in the index, not yet in the log and the store | `Commit.erased_voices`; the door `erase_voice` is part B's and D's |
+| 4. `put` does not say what was new | yes | `Vec<Kept { number, new }>`. The gap that S's version of `put_edition2_statement` names goes with it |
+| 5. Each read has to leave out what is erased | in part | `rows_under` and `statements_from` do it. For `under`, `namers`, `voices` and `feed` it stays the backend's work |
+
+Two lines of `STEP2.md` that this map corrects: `put_edition2_genesis` writes no projection and no occurrences today, the
+lists are there and always empty (section 6); and the cell "no way" for the receipts and for the generation.
