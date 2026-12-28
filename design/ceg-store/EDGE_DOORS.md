@@ -1,148 +1,176 @@
-# The doors for Edge: bytes in steps, and a part of a chunk
+# The doors for Edge: a blob in steps, and a part of a blob
 
 For the session that builds CIRISEdge. The task is CIRISPersist#1389, step 2. The code is
-`src/engine/piece_doors.rs`, its tests are `tests/piece_doors.rs`. The doors stand beside
-`put_file_chunk`, `put_file_bytes` and `file_chunk`, which stay as they are.
+`src/engine/piece_doors.rs`, its tests are `tests/piece_doors.rs`. `put_file_bytes`, `put_file_chunk`,
+`put_file_manifest` and `file_chunk` stay as they are.
 
-They run on today's SQLite store. **Edge changes once**: step 3 changes the inside, not the shape.
+The doors run on today's SQLite store. **Edge changes once**: step 3 changes the inside, not the shape. With
+them no caller outside Persist has to look at the backend.
 
 ## The signatures
 
 All on `Engine`. The types are in `ciris_persist::engine::piece_doors`.
 
 ```rust
-// Receive a chunk of a file.
-async fn begin_file_chunk(&self, row: &RowId, seq: u64, declared: u64)
-    -> Result<Begun<ChunkReceiver, ChunkOutcome>, ChunkError>;
+// Receive.
+async fn begin_blob(&self, row: &RowId, id: &[u8; 32], declared: u64) -> Result<Begun, ChunkError>;
 
-impl ChunkReceiver {                     // Send, 'static, holds no borrow
+impl BlobReceiver {                      // Send, 'static, holds no borrow
     async fn write(&mut self, next: &[u8]) -> Result<Wrote, ChunkError>;
-    async fn finish(self) -> Result<ChunkOutcome, ChunkError>;
+    async fn finish(self) -> Result<Received, ChunkError>;
     async fn abort(self) -> Result<(), ChunkError>;
     fn missing(&self) -> u64;            // bytes still to come
 }
 
-// Receive the bytes of a small file (one blob). The same four calls.
-async fn begin_file_bytes(&self, row: &RowId, declared: u64)
-    -> Result<Begun<FileReceiver, PutOutcome>, BlobPlaneError>;
+enum Begun    { Receiver(BlobReceiver), Refused(NotKept) }
+enum Wrote    { Taken { missing: u64 }, TooMany }
+enum Received { File(PutOutcome), Chunk(Vec<(u64, ChunkOutcome)>), NotKept(NotKept) }
+enum NotKept  { NoFileRow, StreamAddress, Withdrawn, NoManifest, NotNamed, OtherLength, NotTheBlob }
+impl Received { fn held(&self) -> bool; }
 
-// Serve a part of a chunk.
-async fn file_chunk_range(&self, row: &RowId, seq: u64, from: u64, len: u64)
-    -> Result<Option<ChunkPart>, ChunkError>;
+// Serve.
+async fn blob_range(&self, id: &[u8; 32], from: u64, len: u64)
+    -> Result<Option<BlobPart>, BlobPlaneError>;
+struct BlobPart { bytes: Vec<u8>, blob_len: u64 }
 
-enum Begun<R, O> { Receiver(R), Refused(O) }
-enum Wrote       { Taken { missing: u64 }, TooMany }
-struct ChunkPart { bytes: Vec<u8>, chunk_len: u64 }
+// In place of what Edge asks of the backend itself.
+fn       inline_bytes_cap(&self) -> usize;                                              // the backend's
+async fn blob(&self, id: &[u8; 32]) -> Result<Option<Vec<u8>>, BlobPlaneError>;         // ask::blobs::get
+async fn has_blobs(&self, ids: &[[u8; 32]]) -> Result<Vec<bool>, BlobPlaneError>;       // ask::blobs::has
+async fn cut_withdrawn_file_blob(&self, row: &RowId, node: &str)                        // ask::blobs::
+    -> Result<bool, BlobPlaneError>;                                                    //   cut_if_withdrawn
 ```
 
 `ChunkOutcome`, `ChunkError`, `PutOutcome` and `BlobPlaneError` are today's types with today's meaning.
-`declared` is the stored length: the bytes as they are sent, sealed in a private room.
+`id` is the SHA-256 of the blob's bytes. `declared` is their length as they are sent, sealed in a private room.
 
-## Receiving a chunk
+## Receiving a blob
 
-`may_receive_file_blob` is asked first, as today. These doors do not ask it.
+One door takes the bytes of a file kept as one blob, and a chunk. Persist finds which it is, and where it goes.
+Whether this node may take the blob is asked first, as today; this door does not ask it.
 
-### `begin_file_chunk`
+**The manifest does not go through this door.** It stays on `put_file_manifest`.
 
-It answers `Refused` with what `put_file_chunk` would answer for **any** bytes of that length:
+### `begin_blob`
+
+It refuses what is sure for **any** bytes of that id and length, and writes nothing.
 
 | answer | what Edge does |
 |---|---|
 | `Receiver(r)` | Send the bytes to `r`. |
 | `Refused(NoFileRow)` | The file row is not held here. Get the row first. |
-| `Refused(NotChunked)` | The row names one blob. Use `begin_file_bytes`. |
-| `Refused(Withdrawn)` | Stop. Do not ask for this file again. |
-| `Refused(NoManifest)` | A wait, not a refusal. Keep the manifest and its head, then begin again. |
-| `Refused(NotInManifest)` | The file has no chunk with this number. The sender is wrong. |
-| `Refused(NotTheChunk)` | The declared length is not the manifest's. The sender is wrong. |
-| `Err(Store(InlineSizeExceeded))` | Longer than this store keeps (1 MiB unless set otherwise). Do not try again. |
+| `Refused(StreamAddress)` | The id is the address of the row's stream. Take the bundle to `put_file_manifest`. |
+| `Refused(Withdrawn)` | The chunked file is withdrawn. Do not ask for it again. |
+| `Refused(NoManifest)` | Deferred: a wait, not a refusal. Keep the manifest and its head, then begin again. |
+| `Refused(NotNamed)` | The file does not name this id. Do not ask for it under this row. |
+| `Refused(OtherLength)` | The manifest names this id with another length. Whoever declared this one is wrong. |
+| `Err(Store(InlineSizeExceeded))` | Longer than this store keeps (`inline_bytes_cap`). Do not try again. |
 | any other `Err` | A read failed here. It says nothing about the sender. Try later. |
 
-**It does not say that the chunk is held already**: that would not be true for wrong bytes. Ask
-`file_holdings` (or `missing()` on its answer) before asking a peer for a chunk.
+- **Without a manifest nothing is gathered.** Until it is held, nothing says that the id is the file's, so
+  anybody could fill this node's memory. And gathering would save a pull only if the manifest came while the
+  bytes were on their way; if it came later the bytes would be thrown away and pulled twice. So pull the
+  manifest first.
+- **It does not say that the blob is held already.** Ask `has_blobs` before asking a peer.
+- For a file kept as one blob it does not compare `declared` with the row's `size`, because `put_file_bytes`
+  goes by the digest alone. Edge may leave a blob alone whose declared length is not the row's `size`.
+- For such a file it does not say that the row is withdrawn: the author's own node keeps the bytes. `finish`
+  says it.
 
 ### `write`
 
-The next bytes, in order, in steps of any size. An empty step is allowed.
+The next bytes, in order, in steps of any size. An empty step is allowed. What comes after a hole waits in Edge.
 
 | answer | what Edge does |
 |---|---|
 | `Taken { missing }` | Go on. At 0, call `finish`. |
-| `TooMany` | The sender sent more than it declared. Drop the receiver. Nothing mends it: every later `write` says `TooMany`, and `finish` refuses. |
+| `TooMany` | The sender sent more than it declared. Drop the receiver. Nothing mends it: every later `write` says `TooMany`, and `finish` says `NotTheBlob`. |
 | `Err` | The bytes could not be put aside. Abort, and begin again later. It says nothing about the sender. |
 
-A wrong byte is not seen here. Edge no longer needs to hash the chunk: `finish` does.
+A wrong byte is not seen here. The bytes are hashed as they pass, so Edge does not have to hash them.
+
+A receiver has no clock and belongs to no stream. When a stream is cut, keep the receiver and go on writing
+from the byte it is at (`declared - missing()`).
 
 ### `finish`
 
-It gives the verdict of `put_file_chunk`. Everything is checked here, the checks of `begin` a second time:
-the row may have been withdrawn while the bytes came. Only here are checked: the SHA-256 against the
-verified manifest, a takedown of these bytes, and the store's own refusals.
+In this order: the length and the SHA-256 against the id; the checks of `begin_blob` a second time; then
+`put_file_bytes`, or `put_file_chunk` at every position the manifest names the id at, with all their checks.
 
-| answer | what Edge does |
+| answer | meaning |
 |---|---|
-| `Stored(sha)` | Held. Give the receipt, as today. |
-| `AlreadyHeld(sha)` | Held before, or another receiver was first. Also good. |
-| `NotTheChunk` | The bytes are not the manifest's, or fewer or more came than declared. The sender is wrong. |
-| the others | As at `begin`. |
-| `Err` | Not held. A failure of the store here, or a refusal of it such as a takedown. As `put_file_chunk`. |
+| `File(o)` | The file is one blob. `o` is what `put_file_bytes` answered: `Stored` or `AlreadyHeld`; anything else is not held. |
+| `Chunk(list)` | The file is chunked. For each position, in order, what `put_file_chunk` answered. Never empty, and nearly always one entry. |
+| `NotKept(NotTheBlob)` | Wrong bytes, or fewer or more than declared. The sender is wrong. |
+| `NotKept(` the others `)` | As at `begin_blob`: something changed while the bytes came. |
+| `Err` | A failure of the store here, or a refusal the two doors give as an error, such as a takedown. For a file kept as one blob it is `Plane(..)` around the error of `put_file_bytes`, `row_withdrawn` among them. |
 
-The receiver is used up, whatever the answer. To try again, begin again.
+**`held()` is true when the blob is held at every place that names it.** Then give the receipt, as today. If the
+caller takes the first entry of a list for the whole, it does what it did before.
+
+After an `Err` with several positions, the ones before it are kept. Begin again: they are then `AlreadyHeld`.
+The receiver is used up, whatever the answer.
 
 ### `abort`, and dropping
 
-Both give up, and nothing is held. Use `abort` where you can: it can wait for the clearing up and can say
-that it failed. A drop is for a task that is cancelled.
+Both give up, and nothing is held. Today both only free memory. Use `abort` where you can: later it waits for
+the clearing up and can say that it failed. A drop is for a task that is cancelled. After a power cut nothing
+of a blob on its way is held, and it starts again at byte 0.
 
-### Two receivers for one chunk
+### Two receivers for one blob
 
 **Allowed.** Each is checked by itself. The first good one is `Stored`, the next is `AlreadyHeld`. If the
-second were refused, one sender could keep a chunk from everybody by beginning it and then sending nothing.
-Persist has no clock on a receiver and no limit on how many are open. **Edge sets both**: a receiver may
-hold up to its declared length in memory. The memory grows with the bytes that came.
+second were refused, one sender could keep a blob from everybody by beginning it and then sending nothing.
+Persist does not limit how many are open or for how long. **Edge sets both**: a receiver may hold up to its
+declared length in memory. The memory grows with the bytes that came.
 
 A receiver keeps the store open. Drop all of them before the engine is to be closed.
 
-## Receiving a small file
+### What is different from Edge's own way today
 
-`begin_file_bytes` and `FileReceiver` are the same over `put_file_bytes`. What differs:
-
-- `Refused` is `NoFileRow` or `ChunkedNotServed` (then use `begin_file_chunk`). There is no more to refuse
-  early: `put_file_bytes` goes by the digest and does not compare the length with the row's `size`. If the
-  declared length is not the row's `size`, Edge may leave it alone.
-- A withdrawn row is refused at `finish`, as `Err` with the token `row_withdrawn`, as `put_file_bytes` does.
-- Fewer or more bytes than declared are `NotTheAddress`.
-- A tree manifest or a build manifest longer than the cap is `Err(InlineSizeExceeded)` at `begin`, where
-  `put_file_bytes` can say `NotTheAddress`.
+- A withdrawn chunked file is `Withdrawn`. The old way finds no manifest there, because the withdrawal cut it,
+  and defers without end.
+- A length over the cap is refused at `begin_blob`, also for a blob held since before the cap was lowered,
+  where the old way still says `AlreadyHeld`.
+- An id that a one-blob file does not name is `NotNamed` at `begin_blob`; the old way hears `NotTheAddress`
+  after the bytes came.
 
 ## Serving a part
 
-`file_chunk_range(row, seq, from, len)` gives at most `len` bytes from byte `from` on. They are that part of
-what `file_chunk` gives. It is `None` where `file_chunk` gives `None`. `may_offer_file_blob` is asked first,
-as today; this door does not ask.
+`blob_range(id, from, len)` gives at most `len` bytes from byte `from` on. They are that part of what `blob(id)`
+gives, and it is `None` where `blob(id)` is `None`. Whether the peer may have it is asked first, as today; this
+door does not ask.
 
 | asked | answer |
 |---|---|
 | runs over the end | the bytes up to the end |
 | begins at the end or beyond | no bytes, not an error |
 | `len` 0 | no bytes, not an error |
-| the chunk is not held | `None`, also for the two rows above |
+| the blob is not held | `None`, also for the two rows above |
+| the id of a file's clear manifest | `None`, as `blob` |
 
-`chunk_len` is the length of the whole chunk, in every answer. So the first read says what to declare to the
-receiver.
+`blob_len` is the length of the whole blob, in every answer. So the first read says what to declare to the peer.
 
-- `None` in the middle of a chunk: it was cut since the last read. Stop sending.
-- The chunk is not hashed on the way out, as `file_chunk` does not hash it. The receiver finds a wrong byte.
-- On SQLite each call reads the file row again and writes a counter. Reading 512 KiB in parts of 16 KiB is 32
-  of each. Edge may read larger parts and cut them into records itself.
+- `None` in the middle of a blob: it was cut since the last read. Stop sending.
+- The bytes are not hashed on the way out, as `blob` does not hash them.
+- On SQLite each call writes a counter. Edge may read larger parts and cut them into records itself.
+
+## The four small doors
+
+Each gives the answer of the function it stands for. `blob` does not look into a file row for a small file's
+bytes; `file_bytes` does.
+
+`cut_withdrawn_file_blob` is `ask::blobs::cut_if_withdrawn` unchanged, and so it knows the keys of this device
+only where the caller runs in their scope (`ask::own_copy::with_device_keys`). Outside it, the author's
+withdrawal waits and nothing is cut. A chunked file is cut by `cut_withdrawn_file_chunks`.
 
 ## What changes inside in step 3
 
-- The receiver writes into a file of the new store and hashes as the bytes come. The memory it holds is then
-  small, and `write` can fail because the disk is full. Today it can fail only for want of memory.
-- `finish` compares, asks the checks again and makes the piece. `NotTheChunk` leaves nothing in any file.
-- `abort` removes the file, so it waits for the disk and can fail. What a drop or a power cut leaves behind
-  is no piece: it is never served, and the store removes it when the piece is begun again or at the next open.
+- The receiver writes into a file of the new store. The memory it holds is then small, and `write` can fail
+  because the disk is full. Today it can fail only for want of memory.
+- `NotTheBlob` leaves nothing in any file.
+- `abort` removes the file, so it waits for the disk and can fail. What a drop or a power cut leaves behind is
+  no piece: it is never served, and the store removes it when the piece is begun again or at the next open.
 - Two receivers stay allowed. The new store lets one writer at a time write one piece, so a second receiver
   gathers in memory, as today.
 - A range is read from the piece and checked block by block. It writes no counter.

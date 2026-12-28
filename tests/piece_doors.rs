@@ -816,11 +816,12 @@ async fn small_doors(dsn: String) {
         sha(&c.plan.chunks[1]),
         c.plan.manifest_sha256,
         sha(&bytes),
+        [8; 32],
         [9; 32],
     ];
     let has = e.has_blobs(&ids).await.unwrap();
     assert_eq!(has, blobs::has(b, &ids).await.unwrap());
-    assert_eq!(has, [false, true, true, true, false]);
+    assert_eq!(has, [false, true, true, true, false, false]);
     assert!(e.has_blobs(&[]).await.unwrap().is_empty());
     let mut some = 0;
     for id in &ids {

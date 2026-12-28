@@ -215,7 +215,7 @@ pub struct BlobReceiver {
     engine: Box<Engine>,
     row: RowId,
     id: [u8; 32],
-    got: Gathered,
+    got: Box<Gathered>,
 }
 
 impl std::fmt::Debug for BlobReceiver {
@@ -339,7 +339,7 @@ impl Engine {
             engine: Box::new(self.clone()),
             row: *row,
             id: *id,
-            got: Gathered::new(declared),
+            got: Box::new(Gathered::new(declared)),
         }))
     }
 
