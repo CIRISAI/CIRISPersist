@@ -6,10 +6,8 @@ beside it, for an operation with little to lose has few.
 
 **On which code.** Step 1 is still changing, so the full numbers are made once, on its last commit. Until then:
 
-- **short**: a round of about 5,000 disks for each kind, on 0550b2ae, which has step 1 at 5a73ea60. `cargo test` there:
-  191 passed, 0 failed.
-- **now**: 78827684, with `flush_every` 64, the repairs of the log B5 and B6, and the new tables of the index. A plain
-  run; the size is of 1770b2d0. The short round is not made on it, for the log changes once more (B7).
+- **short**: a round of about 5,000 disks for each kind, on 978b678e: `flush_every` 64, the log's repairs B5 to B7, D3,
+  and the new tables of the index. `cargo test` there: 231 passed, 0 failed.
 - **older**: a full round on 928da91d, which has step 1 at 6bcc2181. It says nothing about the code since.
 
 ## The six boxes
@@ -18,10 +16,10 @@ beside it, for an operation with little to lose has few.
 |---|---|---|---|
 | 1. Power cuts, 100,000 for each kind of record, a new segment, tidying, a new index | yes, simulated | `proof_cuts` | short: clean, 23 kinds and work with three threads; older: clean, 20 kinds with 100,000 each |
 | 2. The six mistakes are found | yes | `proof_mistakes` (feature `mistakes`) | each from each of 6 workloads, on 20 or more of about 500 disks |
-| 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | a plain run on 78827684, clean but for fault 3 below; the full run not made |
+| 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, but for proofs, which are in the index alone | `proof_index` | short: clean |
 | 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close: yes. After a kill on a machine that stays up: yes, 20 ms at the most that the index can be behind. **After a power cut or a restart: no**, about 90 ms | `proof_million` | below |
-| 6. Under 1 MB in a binary built for size | yes, with 113 KB to spare under 1,000,000 bytes | `proof_size` | 886,496 bytes on 1770b2d0 |
+| 6. Under 1 MB in a binary built for size | yes, with 108 KB to spare under 1,000,000 bytes | `proof_size` | 891,600 bytes on 978b678e |
 
 ### Box 1: each kind by itself
 
@@ -31,41 +29,41 @@ only in the short round).
 
 | kind | short: disks | different | second cuts | older: disks | different | second cuts |
 |---|---|---|---|---|---|---|
-| a put | 5,176 | 2,888 | 826 | 100,317 | 54,683 | 17,559 |
-| a batch | 5,250 | 2,902 | 875 | 100,817 | 52,895 | 18,737 |
-| a new segment | 5,626 | 2,771 | 860 | 100,506 | 43,582 | 17,809 |
-| a new fact | 5,243 | 946 | 1,003 | 100,111 | 18,818 | 19,623 |
-| a fact replaced | 5,246 | 1,127 | 1,026 | 100,382 | 13,671 | 19,990 |
-| a fact deleted | 5,236 | 665 | 1,034 | 100,201 | 13,249 | 19,944 |
-| Erase | 5,538 | 3,237 | 729 | 100,933 | 59,162 | 18,396 |
-| several voices erased | 5,333 | 2,524 | 980 | 100,983 | 50,012 | 18,928 |
-| PieceWhole | 5,308 | 803 | 1,008 | 100,128 | 13,294 | 19,374 |
-| PieceInSteps | 5,240 | 903 | 1,020 | 101,231 | 14,150 | 19,742 |
-| PieceGivenUp | 5,220 | 2,252 | 1,044 | 100,572 | 37,316 | 18,786 |
-| PieceRemoved | 5,218 | 637 | 1,005 | 100,208 | 12,428 | 19,670 |
-| Tidy | 5,265 | 1,331 | 782 | 100,879 | 29,717 | 18,151 |
-| a tidying's note | 5,232 | 748 | 1,016 | – | – | – |
-| a tidying copies | 5,192 | 1,159 | 904 | – | – | – |
-| a tidying ends | 5,300 | 1,261 | 996 | – | – | – |
-| TidyFacts | 5,455 | 2,764 | 812 | 100,820 | 54,801 | 18,154 |
-| Flush | 5,288 | 3,710 | 1,024 | 100,580 | 68,707 | 19,836 |
-| Close | 5,331 | 2,813 | 972 | 101,034 | 49,972 | 18,991 |
-| End | 5,209 | 3,548 | 948 | 100,597 | 69,284 | 19,142 |
-| NewRule | 5,856 | 2,857 | 1,104 | 100,625 | 48,365 | 14,375 |
-| NoIndex | 5,586 | 2,557 | 931 | 100,749 | 46,369 | 18,318 |
-| Proof | 5,271 | 3,807 | 996 | 100,106 | 72,686 | 19,612 |
+| a put | 5,559 | 3,111 | 930 | 100,317 | 54,683 | 17,559 |
+| a batch | 5,120 | 2,812 | 875 | 100,817 | 52,895 | 18,737 |
+| a new segment | 5,536 | 2,728 | 860 | 100,506 | 43,582 | 17,809 |
+| a new fact | 5,243 | 963 | 1,003 | 100,111 | 18,818 | 19,623 |
+| a fact replaced | 5,246 | 1,133 | 1,026 | 100,382 | 13,671 | 19,990 |
+| a fact deleted | 5,236 | 653 | 1,034 | 100,201 | 13,249 | 19,944 |
+| Erase | 5,358 | 3,142 | 729 | 100,933 | 59,162 | 18,396 |
+| several voices erased | 5,333 | 2,517 | 980 | 100,983 | 50,012 | 18,928 |
+| PieceWhole | 5,308 | 783 | 1,008 | 100,128 | 13,294 | 19,374 |
+| PieceInSteps | 5,240 | 910 | 1,020 | 101,231 | 14,150 | 19,742 |
+| PieceGivenUp | 5,228 | 2,179 | 817 | 100,572 | 37,316 | 18,786 |
+| PieceRemoved | 5,218 | 651 | 1,005 | 100,208 | 12,428 | 19,670 |
+| Tidy | 5,282 | 1,360 | 824 | 100,879 | 29,717 | 18,151 |
+| a tidying's note | 5,232 | 760 | 1,016 | – | – | – |
+| a tidying copies | 5,192 | 1,176 | 904 | – | – | – |
+| a tidying ends | 5,291 | 1,195 | 996 | – | – | – |
+| TidyFacts | 5,455 | 2,765 | 812 | 100,820 | 54,801 | 18,154 |
+| Flush | 5,288 | 3,682 | 1,024 | 100,580 | 68,707 | 19,836 |
+| Close | 5,331 | 2,846 | 972 | 101,034 | 49,972 | 18,991 |
+| End | 5,209 | 3,546 | 948 | 100,597 | 69,284 | 19,142 |
+| NewRule | 5,856 | 2,852 | 1,104 | 100,625 | 48,365 | 14,375 |
+| NoIndex | 5,586 | 2,551 | 931 | 100,749 | 46,369 | 18,318 |
+| Proof | 5,271 | 3,797 | 996 | 100,106 | 72,686 | 19,612 |
 
 And in the short round, also with nothing wrong:
 
 - `proof_beside`: one thread puts, erases and changes facts, one tidies all the time, one reads all the time; what the
-  reader has seen of a put must be there after a cut. 11,310 disks of all of it, 11,360 of erasures that had to write
+  reader has seen of a put must be there after a cut. 10,902 disks of all of it, 11,618 of erasures that had to write
   into both files of a segment; and a fault at every operation (three workloads).
 - `proof_best_effort`: files that say `BestEffort` and still keep what is synced: 54,509 disks, so the first look at the
   log costs nothing. Files that keep nothing: 11,903 disks, no panic and no wrong text; rows are lost there, erased ones
   can be back, and on 15 disks a second open found other things than the first. The four
   of them that were looked at show the second fault below.
 
-Asked of each disk since (in a plain run of one of sixteen, in a longer one of all; not yet in the numbers above):
+Asked of each disk too (in a plain run of one of sixteen, in a longer one of all):
 
 - **An open after a cut tells of no damage**, for there is none. With one exception that is known, the third fault below.
 - **An open is the same the second time**, with the index kept and with it gone: the same rows, facts, pieces and lists,
@@ -174,46 +172,43 @@ The sequence "a failed sync, an open, a cut, an open" was also tried on a small 
 **2. A second open cut off what the first one had shown**, sound statements too, and nobody was told: where the last segment
 had lost its header and its commits. Repaired (B6, 0ec7d200); `a_second_open_finds_what_the_first_one_found` passes.
 
-**3. An open acts on `own-first` before it is safe.** Open; nothing is lost by it in any disk tried, but the store tells of
-damage and there is none. A process is killed when it has written `own-first` and not synced it. The next open reads it
-and cuts the segments before it to nothing, without a sync of `own-first`. The power goes, the file is empty, and the open
-after that tells of damage in it. This is on a disk that **keeps** syncs. The ignored test
-`proof_faults::a_process_killed_while_facts_are_tidied`: 14 of 9,021 disks.
+**3. An open acted on `own-first` before it was safe**, and after a power cut the store told of damage where there was none.
+Repaired for a process that was **killed** (B7). **Open where the sync of `own-first` failed**: the next open syncs the file,
+and on Linux a later sync does not bring back what a failed one has left; the file has to be written again. Nothing is
+lost by it. The ignored test `proof_faults::a_failed_sync_while_facts_are_tidied`: 19 of 14,074 disks.
 
-**4. A store that never opens again.** Open, and new with the repair of the second. The last segment has lost its first
-4 KB, the index is gone, and sound statements are left behind. The store opens and goes on in a new segment, but with a number
-that those statements have: a put is refused, and every open after it, with the index or without. The ignored test
-`proof_hurt::a_store_goes_on_after_the_beginning_of_its_last_segment_is_lost`. Seen on 58 of 11,903 disks that keep no
-syncs.
+**4. A store that never opened again**, after one lost block and one put. Repaired (B7).
 
-**5. With the index kept, a row or a fact in a wrong sector cannot be erased or changed.** Open. The call gives `Invalid`
-each time until the index is made again; and with an unfinished piece noted there the store does not open.
+**5. With the index kept, a row or a fact in a wrong sector could not be erased or changed.** Repaired (B7).
 
-### What one hurt does (`proof_hurt`, a970b043)
+**6. No way to get rid of a text whose record nobody can name.** Open: see below.
 
-A store in which one file for each log holds everything, as a small node has it; the index kept / gone.
+### What one hurt does (`proof_hurt`)
 
-| hurt | does not open | what does not work, only with the index kept |
-|---|---|---|
-| one wrong bit (22,683 places in all stores) | never | nothing |
-| a wrong sector of 512 bytes in the statements (65) | never | `erase` for 8 of them |
-| the same in the facts (23) | never; with a piece begun 1 / 0 | `change` for 1, `remove_piece` for 2 |
-| both copies of the only header of a log | always, both ways | |
-| the only file of a log all zeros | always, both ways | |
-| the only file of a log gone | with the index; **begun anew without it** | |
+A store in which one file for each log holds everything, as a small node has it. The answer is the same with the index
+and without it.
+
+| hurt | |
+|---|---|
+| one wrong bit, one wrong sector, both copies of the only header of a log | opens, and every call works |
+| the only file of a log gone, or all zeros | refuses; with `begin_lost_anew` it opens, tells what is lost, and every call works |
 
 After every row was erased nothing of a text was in a file with the index kept, wherever the erasure worked. **With the
 index gone something stayed** after a wrong bit for 9 of 110 places and after a wrong sector for 29 of 65: a record whose
 head is damaged is nobody's when no index knows it. The open tells of the damage; no erasure reaches it.
+And no tidying removes it: `Store::tidy` leaves a segment with damage as it is (`Error::Damaged`), and the last segment,
+which is the only one of a small node, cannot be tidied at all. The ignored test
+`a_tidying_removes_what_no_erasure_reaches`: 60 of 60 such texts stay.
 
-On 11,903 disks that keep no syncs 262 do not open, the same ones with the index and without, and 58 fail at a later call
-(fault 4). After cuts alone on a disk that keeps syncs every store opened.
+On 11,903 disks that keep no syncs 15 do not open, the same ones with the index and without, and no later call fails. Before
+B7 it was 262, and 58 failed at a later call. All 15 open with `begin_lost_anew`. After cuts alone on a disk that keeps
+syncs every store opened.
 
 **After every look at a disk** the store must take a put, a new fact, a fact replaced, a piece and an erasure in every
-segment, and open again with all of them there. That is the column "takes no new row", and is asked since 78827684.
+segment, and open again with all of them there. That is the column "takes no new row".
 
 **A process killed at any moment, an open, then a cut.** 114,720 disks from the kills at every operation of ten workloads,
-nothing wrong but fault 3. If the store that is opened after the kill confirms a row, a fact and a piece, they are there:
+nothing wrong. If the store that is opened after the kill confirms a row, a fact and a piece, they are there:
 34,458 disks. For this a file layer must do what `SystemFiles` does and `Files::open` does not say: make safe the entry
 of a file that a killed process has made. Without it 49 of those disks lose what was confirmed.
 

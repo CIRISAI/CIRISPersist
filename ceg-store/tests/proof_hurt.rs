@@ -350,3 +350,68 @@ fn a_store_goes_on_after_the_beginning_of_its_last_segment_is_lost() {
     }
     assert!(wrong.is_empty(), "index gone: {wrong:?}");
 }
+
+/// All files of a log are gone or zeros. The store does not open by itself, with its index or without; and when the
+/// caller says so, it begins that log anew, tells what is lost, and every call works. After that it needs no word.
+#[test]
+fn a_lost_log_is_begun_anew_when_the_caller_says_so() {
+    let (_, store) = stores().into_iter().nth(1).unwrap();
+    let mut anew = settings();
+    (anew.log.statements, anew.log.facts, anew.log.begin_lost_anew) = (64 << 20, 4 << 20, true);
+    anew.log.salt = Some(8);
+    for (name, h) in ["log-00000001", "own-00000001"].into_iter().flat_map(|n| [(n, Hurt::Gone), (n, Hurt::AllZeros)]) {
+        for gone in [false, true] {
+            let place = format!("{h:?} {name}, the index gone: {gone}");
+            let mut disk = hurt(&store.disk, name, h, 0, &mut Rng(1));
+            if gone {
+                disk = without_index(disk).disk();
+            }
+            assert!(open_any(&disk, true).is_err(), "{place}: it opened by itself");
+            let files = SimFiles::from_disk(disk, false);
+            let (s, opening) = open_as(&files, 1, anew).unwrap_or_else(|e| panic!("{place}: {e}"));
+            assert!(opening.damage.iter().any(|d| d.file == name), "{place}: {opening:?}");
+            // what is in the other log is all there
+            let found = content(&s).unwrap();
+            let want = store.truth.names();
+            assert!(found.iter().all(|(n, v)| want.get(n) == Some(v)), "{place}");
+            let lost = |n: &[u8]| (n[0] == b'r') == name.starts_with("log");
+            assert!(want.keys().all(|n| found.contains_key(n) != lost(n)), "{place}");
+            and_again(s, &files, true, &store.truth).unwrap_or_else(|e| panic!("{place}: {e}"));
+        }
+    }
+}
+
+/// The way out where the index is gone and a record's head is damaged, so that no erasure reaches its text: a tidying
+/// of the segment that gives it up. The text is then in no file.
+#[test]
+#[ignore = "needs a tidying of statements that gives up what is damaged, as `tidy_facts` can"]
+fn a_tidying_removes_what_no_erasure_reaches() {
+    let (mut before, mut after, mut said) = (0, 0, BTreeMap::<String, u64>::new());
+    let (_, store) = stores().into_iter().next().unwrap();
+    let mut rng = Rng(8);
+    for (name, content) in store.disk.0.iter().filter(|f| f.0.starts_with("log-")) {
+        for (h, step) in [(Hurt::Bit, 101), (Hurt::Zeros, 512)] {
+            for at in (0..content.len()).step_by(step) {
+                let disk = without_index(hurt(&store.disk, name, h, at, &mut rng)).disk();
+                let (s, _, files) = open_any(&disk, false).unwrap();
+                every_call(&s, &store.truth).unwrap();
+                if !left(&files.disk(), &store.truth) {
+                    continue;
+                }
+                before += 1;
+                for n in 1..s.segments() {
+                    if let Err(e) = s.tidy(n) {
+                        let mut e = e.to_string();
+                        e.truncate(e.find(" in ").unwrap_or(e.len()));
+                        *said.entry(e).or_default() += 1;
+                    }
+                }
+                after += u64::from(left(&files.disk(), &store.truth));
+            }
+        }
+    }
+    println!(
+        "{before} times a text was out of reach of its erasure; {after} times also after a tidying; it said {said:?}"
+    );
+    assert_eq!(after, 0);
+}
