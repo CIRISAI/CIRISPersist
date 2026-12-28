@@ -186,9 +186,10 @@ the piece **and** a tombstone for bytes names it. Then the takedown's own steps 
 again and calls `delete_blob`, which removes the piece. Nobody is served such a blob, for `get_blob` still gives nothing and the
 tombstone withholds it. It costs one look more, and only where the row is missing. This closes L2 for the second line.
 
-**L3 needs the store.** Ran: a store with one piece, its log of facts deleted, opened with `begin_lost_anew`. `has_piece`
-says no, `remove_piece` says "it was not held", and **the bytes are still in the file**. The log below it would free the
-file (`log/pieces.rs:308`); the store returns before that (`store/pieces.rs`, `remove_piece`).
+**L3 needed the store.** Ran, before the repair: a store with one piece, its log of facts deleted, opened with
+`begin_lost_anew`. `has_piece` said no, `remove_piece` said "it was not held", and **the bytes were still in the file**. The
+store's part B has repaired `remove_piece` (B15): it frees the file of that hash also without a record. My delete asks it
+only for a piece that the store knows, and changes when that commit is here.
 
 **The two lines of withdrawals stay open in step 2.** No tombstone is written there, so `has_blob` has nothing to go by. The
 withdrawal itself is a statement and stays held. So a repair that makes the facts again can ask for the cut again.
@@ -280,7 +281,8 @@ None of them writes here (section 2).
 - `size_bytes` of a manifest is the size of the **file**. The length of its own bytes is `piece_len`.
 - `get_blob_range` is not in the count, but `blob_range` of the doors for Edge needs it. I write it. For a clear manifest it
   gives bytes of the **file**, as SQLite does; the door asks the kind first.
-- **A piece that is damaged or gone while its row is there** has no like in SQLite. The read gives an error and `has_blob`
+- **A piece that is damaged or gone while its row is there** has no like in SQLite. (In the store such a piece is held:
+  `put_piece` answers "held already" and mends nothing. `remove_piece` and then `put_piece` mends it.) The read gives an error and `has_blob`
   says "yes". **So such a blob cannot be taken again, because the node says it has it.** See "For the lead", no. 3.
 
 ### Streams and links
@@ -418,7 +420,25 @@ order "tombstone, then `delete_blob`" is already in `src/ask`.
 
 ## 11. What is run and what is read
 
-Ran: the 20 tests of `piece_doors` on SQLite; the time of the walk at an open; the times of `change`; the time of reading a
-fact; a piece of 512 KiB put in 1.0 ms and its row in 0.12 ms, on this machine's disk. The measuring program is a
-throwaway and is not in the repository. **All else here is read.** No line of this part's code exists yet, and no power cut
-was tried.
+**Written:** the 30 functions of section 6 and the six beside them. The others say "not yet". `store_planned_chunk_batch` says it for
+a stream key and for an epoch that must be the present one.
+
+**Ran** (Linux, one machine, on Persist 63.6.2):
+
+- 1,000 random steps beside SQLite in four runs, the store closed and opened every 40 steps. After each step every read of
+  section 6 and the rows of nine tables are compared, but for the times. It found two mistakes: entries of
+  `local_blob_received` that stayed after a delete, and one of the part "rows".
+- What a cut leaves of a write and of a delete, made by hand: the piece alone, and the note with the piece. **No power
+  cut was simulated**: the backend's files are the system's, and the store's own tests cut the store.
+- Damage in the key and in the value of a row's record, with the index made again; a takedown of a lost row; writes beside
+  deletes from six threads; eight callers for the first content key; no text in any key.
+- 31 breaks of the code, each caught by the test that is for it. One line that no test missed was taken out.
+- On a mirror ("keys", "fold", "rest" and "audit" on SQLite, the others real): `piece_doors` 20 of 20, and 6 of them fail when a
+  receiver does not compare the hash; `own_copy`, `takedown_v62`, `takedown_chunked` whole. The 32 test files of this group were
+  run once on an earlier state. All that failed there was looked at: tests that ask for SQLite by name, places of the
+  mirror itself, and **six tests that open one address twice**, as two nodes over one file. The new store refuses the second.
+  With a mirror that shares the open store these six pass.
+- The library's own tests with `sqlite test-anchor ceg`: 1,164 pass, 4 are ignored. **The whole suite was not run.**
+
+**Only read:** the look of `discard_trace_blob` beside a put; the costs named "about"; that nobody outside this repository calls
+`sweep_candidates`.
