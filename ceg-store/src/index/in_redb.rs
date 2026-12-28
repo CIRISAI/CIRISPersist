@@ -28,7 +28,7 @@ const FORMAT: u64 = 1;
 type IdNumber = [u8; 40];
 type Table<K, V> = TableDefinition<'static, K, V>;
 
-const ROWS: Table<u64, &[u8; ROW]> = TableDefinition::new("rows");
+const ROWS: Table<u64, &[u8]> = TableDefinition::new("rows");
 const VOICES: Table<&IdNumber, ()> = TableDefinition::new("voices");
 const STATEMENTS: Table<&Id, u64> = TableDefinition::new("statements");
 const NAMED: Table<&IdNumber, ()> = TableDefinition::new("named");
@@ -40,8 +40,8 @@ const WAITING: Table<&IdNumber, ()> = TableDefinition::new("waiting");
 const PROOFS: Table<u64, &[u8]> = TableDefinition::new("proofs");
 /// Space, then key.
 const FACTS: Table<&[u8], &[u8; 12]> = TableDefinition::new("facts");
-/// One value: see `Meta`.
-const META: Table<(), &[u8; 40]> = TableDefinition::new("meta");
+/// One value, at 0: see `Meta`. The tables share few types of keys and values: each type costs some 20 KB of code.
+const META: Table<u64, &[u8]> = TableDefinition::new("meta");
 
 /// Bytes side by side.
 fn join<const N: usize>(parts: &[&[u8]]) -> [u8; N] {
@@ -85,7 +85,8 @@ fn row_bytes(h: &Held) -> [u8; ROW] {
     join(&[&at_bytes(h.at), &[h.erased.into()], &h.first_held.to_be_bytes(), &h.statement, &h.row])
 }
 
-fn row_from(number: Number, b: &[u8; ROW]) -> Held {
+fn row_from(number: Number, b: &[u8]) -> Held {
+    let b: [u8; ROW] = join(&[b]);
     Held {
         number,
         at: at_from(&b[..12]),
@@ -205,7 +206,7 @@ impl<F: Files> RedbIndex<F> {
         let Some(file) = files.open(FILE, false)? else { return Ok(None) };
         let read = || -> Done<_> {
             let db = Self::database(file, cache)?;
-            let meta = db.begin_read()?.open_table(META)?.get(())?.and_then(|b| Meta::from(b.value()));
+            let meta = db.begin_read()?.open_table(META)?.get(0)?.and_then(|b| Meta::from(&join(&[b.value()])));
             Ok(meta.map(|meta| (db, meta)))
         };
         read().map_err(|e| e.0)
@@ -229,7 +230,7 @@ impl<F: Files> RedbIndex<F> {
             t.open_table(WAITING)?;
             t.open_table(PROOFS)?;
             t.open_table(FACTS)?;
-            t.open_table(META)?.insert((), &meta.bytes())?;
+            t.open_table(META)?.insert(0, &meta.bytes()[..])?;
             t.commit()?;
             Ok(db)
         };
@@ -278,7 +279,7 @@ fn last_number(key: &[u8]) -> Number {
     be(&key[key.len() - 8..])
 }
 
-fn held(rows: &impl ReadableTable<u64, &'static [u8; ROW]>, number: Number) -> Done<Held> {
+fn held(rows: &impl ReadableTable<u64, &'static [u8]>, number: Number) -> Done<Held> {
     Ok(row_from(number, rows.get(number)?.ok_or(Fault(damaged()))?.value()))
 }
 
@@ -306,7 +307,7 @@ fn apply(db: &Database, commit: &Commit, mut meta: Meta) -> Done<Meta> {
                     at: e.at,
                     erased: false,
                 };
-                rows.insert(number, &row_bytes(&held))?;
+                rows.insert(number, &row_bytes(&held)[..])?;
                 voices.insert(&numbered(&e.row, number), ())?;
                 if statements.get(&e.statement)?.is_none() {
                     statements.insert(&e.statement, number)?;
@@ -333,7 +334,7 @@ fn apply(db: &Database, commit: &Commit, mut meta: Meta) -> Done<Meta> {
                 for key in voices.range::<&IdNumber>(span(&all(row)))? {
                     let mut held = held(&rows, last_number(key?.0.value()))?;
                     held.erased = true;
-                    rows.insert(held.number, &row_bytes(&held))?;
+                    rows.insert(held.number, &row_bytes(&held)[..])?;
                     proofs.remove(held.number)?;
                 }
             }
@@ -349,10 +350,10 @@ fn apply(db: &Database, commit: &Commit, mut meta: Meta) -> Done<Meta> {
         }
         for (number, at) in &commit.moved {
             let held = Held { at: *at, ..held(&rows, *number)? };
-            rows.insert(*number, &row_bytes(&held))?;
+            rows.insert(*number, &row_bytes(&held)[..])?;
         }
         (meta.covers, meta.covers_facts) = (commit.covers, commit.covers_facts);
-        t.open_table(META)?.insert((), &meta.bytes())?;
+        t.open_table(META)?.insert(0, &meta.bytes()[..])?;
     }
     t.commit()?;
     Ok(meta)

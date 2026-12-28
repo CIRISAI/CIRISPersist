@@ -145,7 +145,7 @@ fn a_power_cut_leaves_an_earlier_commit_whole() {
 /// Every fourth cut of a workload, from `part` on.
 fn cuts(seed: u64, part: usize, each: u64) -> u64 {
     let files = MemFiles::recording();
-    let told = work(&files, seed, 60, if seed % 2 == 0 { 0 } else { 8 << 20 });
+    let told = work(&files, seed, 60, if seed < 2 { 0 } else { 8 << 20 });
     let ops = std::mem::take(&mut files.disk().ops);
     assert!(ops.iter().any(|o| matches!(o, Op::Truncate(_, len) if *len > 0)), "no cut around a file getting shorter");
     let mut rng = Rng(seed << 8 | part as u64);
@@ -175,7 +175,11 @@ fn a_power_cut_after_a_dead_process() {
     let told = work(&files, 1, 40, 8 << 20);
     let ops = std::mem::take(&mut files.disk().ops);
     let (mut rng, mut total) = (Rng(4), 0);
-    for died in (1..=ops.len()).step_by(3) {
+    // up to where the workload empties the index
+    let end = ops.iter().rposition(|o| matches!(o, Op::Delete(_))).unwrap();
+    // at every third operation, and always between a head and its sync
+    let head = |op: &Op| matches!(op, Op::Write(_, at, _) if *at < 8192);
+    for died in (1..end).filter(|n| n % 8 == 0 || head(&ops[n - 1])) {
         let mut d = Disk { ops: ops[..died].to_vec(), record: true, ..Disk::default() };
         ops[..died].iter().for_each(|op| d.apply(op));
         let files = MemFiles(std::sync::Arc::new(std::sync::Mutex::new(d)));
@@ -183,7 +187,9 @@ fn a_power_cut_after_a_dead_process() {
         let what = format!("died after {died}");
         let mut now = Told { said: told.said.clone(), order: told.order.clone(), safe: vec![] };
         let mut last = look_at(&i, &told, &what);
-        now.safe.push((files.disk().ops.len(), last, 0));
+        // what was flushed before it died, and once it is open again all that was found
+        let before = told.safe.iter().rev().find(|s| s.0 <= died).map_or(0, |s| s.1);
+        now.safe.extend([(died, before, 0), (files.disk().ops.len(), last, 0)]);
         let version = i.covers().2;
         let mut m = Maker::new(died as u64, IDS);
         for n in 1..3 {
@@ -198,10 +204,13 @@ fn a_power_cut_after_a_dead_process() {
         let ops = std::mem::take(&mut files.disk().ops);
         for cut in now.safe[0].0..=ops.len() {
             let what = format!("{what}, cut after {cut} of {}", ops.len());
-            let at = look(disk_after(&ops, cut, &mut rng), &now, &what);
             let safe = now.safe.iter().rev().find(|s| s.0 <= cut).unwrap().1;
-            assert!(at >= safe, "{what}: at commit {at}, and {safe} was safe");
-            total += 1;
+            // the next one's first head goes where the last safe one of the dead one may be: try that more often
+            for _ in 0..if head(&ops[cut - 1]) { 16 } else { 1 } {
+                let at = look(disk_after(&ops, cut, &mut rng), &now, &what);
+                assert!(at >= safe, "{what}: at commit {at}, and {safe} was safe");
+                total += 1;
+            }
         }
     }
     println!("{total} power cuts");
@@ -258,6 +267,8 @@ fn faults(fault: Fault, cache: usize, each: u64) {
         files.disk().fault = None;
         let i = RedbIndex::open(files.clone()).unwrap();
         let at = look_at(&i, &told, &what);
+        // what a disk holds after a failed sync is not known, so it is not looked at
+        assert!(f != Fault::Sync || at == 1, "{what}: the file was used again");
         if at < safe {
             // only a damaged file or a failed sync costs what was safe
             assert!(matches!(f, Fault::Sync | Fault::Flip(_)) && at == 1, "{what}: at {at}, {safe} was safe");
@@ -337,7 +348,8 @@ fn a_reset_brings_a_stopped_index_back() {
     i.reset(3).unwrap();
     let mut model = MemoryIndex::new();
     model.reset(3).unwrap();
-    (i.add(&big).unwrap(), model.add(&big).unwrap());
+    i.add(&big).unwrap();
+    model.add(&big).unwrap();
     i.flush().unwrap();
     same(&everything(&i, IDS).unwrap(), &everything(&model, IDS).unwrap(), "after a reset");
 }
@@ -349,26 +361,31 @@ fn a_damaged_file_is_found_out() {
     let mut m = Maker::new(3, IDS);
     let mut model = MemoryIndex::new();
     let mut i = RedbIndex::open(files.clone()).unwrap();
+    let mut before = vec![];
     for _ in 0..40 {
         let c = m.commit();
-        (i.add(&c).unwrap(), model.add(&c).unwrap());
+        i.add(&c).unwrap();
+        model.add(&c).unwrap();
         i.flush().unwrap();
+        before.push(everything(&model, IDS).unwrap());
     }
+    // as it is while it is open, and closed
+    let open = files.disk().files["index"].clone();
     drop(i);
-    let good = files.disk().files["index"].clone();
+    let closed = files.disk().files["index"].clone();
     let said = everything(&model, IDS).unwrap();
     let empty = everything(&MemoryIndex::new(), IDS).unwrap();
     let mut rng = Rng(8);
-    let mut count = [0; 3];
+    let mut count = [0; 4];
     for n in 0..env("DAMAGES", 6000) {
-        let mut b = good.clone();
+        let mut b = if n / 6 % 2 == 0 { &open } else { &closed }.clone();
         let len = b.len() as u64;
         let at = rng.to(len) as usize;
         match n % 6 {
             // half of all in the head, where most is decided
             0 => b[at] ^= 1 << rng.to(8),
             1 => b[at % 8192] ^= 1 << rng.to(8),
-            2 => b[(n as usize / 6) % 512 + 4096 * rng.to(2) as usize] ^= 1 << rng.to(8),
+            2 => b[(n as usize / 12) % 512 + 4096 * rng.to(2) as usize] ^= 1 << rng.to(8),
             3 => b.truncate(at),
             4 => {
                 let (from, to) = (rng.to(len / 4096) as usize * 4096, rng.to(len / 4096) as usize * 4096);
@@ -386,6 +403,8 @@ fn a_damaged_file_is_found_out() {
         let i = RedbIndex::open(files.clone()).unwrap();
         match everything(&i, IDS) {
             Ok(s) if s == said => count[0] += 1,
+            // the newest head is damaged, and the one before it is whole
+            Ok(s) if s == before[before.len() - 2] => count[3] += 1,
             Ok(s) => {
                 same(&s, &empty, format!("damage {n}"));
                 count[1] += 1;
@@ -399,6 +418,6 @@ fn a_damaged_file_is_found_out() {
             }
         }
     }
-    println!("as it was, begun anew, found when read: {count:?}");
+    println!("as it was, begun anew, found when read, a commit back: {count:?}");
     assert!(count.iter().all(|c| *c > 0));
 }

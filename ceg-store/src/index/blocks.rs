@@ -207,7 +207,7 @@ impl<F: File> Blocks<F> {
             return Ok(());
         }
         // redb writes whole pages of this size, and only its head in place
-        if offset % BLOCK as u64 != 0 || data.len() % BLOCK != 0 {
+        if !offset.is_multiple_of(BLOCK as u64) || !data.len().is_multiple_of(BLOCK) {
             return Err(Error::Invalid("the index's engine wrote a part of a block"));
         }
         for (block, bytes) in (offset / BLOCK as u64..).zip(data.chunks_exact(BLOCK)) {
@@ -222,7 +222,7 @@ impl<F: File> Blocks<F> {
     /// The file itself grows when a block is written. When redb's file gets shorter, ours does.
     fn set_len(&self, len: u64) -> Result<()> {
         let s = &mut *self.state()?;
-        if len % BLOCK as u64 != 0 {
+        if !len.is_multiple_of(BLOCK as u64) {
             return Err(Error::Invalid("the index's engine set a length that is not whole blocks"));
         }
         if len < s.len {
