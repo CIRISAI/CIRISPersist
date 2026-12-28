@@ -293,7 +293,7 @@ impl<F: Files> Chain<F> {
             write_two(&*files, FIRST, FIRST_MAGIC, first - 1, first)?;
             lost.push(Damage::of(FIRST.into(), 0, 0));
         }
-        if place.newest.is_none() && place.has_some() {
+        if place.newest.is_none() && place.has_some() && place.salt.is_some() {
             // it is written again below
             lost.push(Damage::of(newest(kind).into(), 0, 0));
         }
