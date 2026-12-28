@@ -15,11 +15,11 @@ use super::{
         TIDYING,
     },
     say::{hex, line, Stop},
-    view::{guarded, Found, NoRule, View},
+    view::{guarded, Found, NoRule, View, FACTS_INDEXED},
 };
 use ceg_store::{
-    check::{Anew, Answer, How},
-    index::{Index, MemoryIndex},
+    check::{Anew, Answer, How, Wrong},
+    index::{Index, Line, MemoryIndex},
     log::{Damage, PIECES},
     types::{Id, Number},
     Error,
@@ -148,6 +148,9 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
     match faults.0.len() {
         0 if matches!(view.index, Found::OtherFormat(_)) => {
             writeln!(out, "what was checked is sound. The index was not checked")?;
+        }
+        0 if view.facts_lost()?.is_some() => {
+            writeln!(out, "what was checked is sound. But facts were lost before, see above")?;
         }
         0 => writeln!(out, "what was checked is sound")?,
         n => writeln!(out, "NOT SOUND: {n} faults")?,
@@ -474,6 +477,20 @@ fn index(view: &View, anew: &Anew, faults: &mut Faults, out: &mut dyn Write) -> 
     if answer.left_out > 0 {
         let n = answer.left_out;
         writeln!(out, "  {n} statements are damaged in the log: of what they say the index was not checked")?;
+    }
+    let first = first(&view.look, Kind::Own)?;
+    let given_up = view.has_said(FACTS_INDEXED)?;
+    let before = answer.differences.len();
+    // that index is right: the log gave the segment up in which these were damaged
+    answer.differences.retain(|d| match (&d.entry, &d.wrong) {
+        (Some(Line::Fact(space, key, at)), Wrong::TooMany) if given_up && at.segment < first => {
+            !matches!(anew.index.fact(*space, key), Ok(None))
+        }
+        _ => true,
+    });
+    if before > answer.differences.len() {
+        let n = before - answer.differences.len();
+        writeln!(out, "  {n} facts were damaged and given up by the log, and only this index still has their keys")?;
     }
     answer.differences.iter().take(TOLD).for_each(|d| faults.add("index", None, d.to_string()));
     if answer.differences.len() > TOLD {

@@ -22,6 +22,11 @@ use std::{
     sync::Arc,
 };
 
+/// The files in which a store writes down for ever that its log of facts lost records: their keys are not known...
+pub const FACTS_LOST: &str = "facts-lost";
+/// ... or the index still names them, and the log has no trace of them.
+pub const FACTS_INDEXED: &str = "facts-indexed";
+
 /// The tool does not know what a statement means.
 pub struct NoRule;
 
@@ -432,6 +437,31 @@ impl View {
         Ok(files)
     }
 
+    /// Whether the store has written one of these two files. Only that it is there counts.
+    pub fn has_said(&self, file: &str) -> Result<bool> {
+        Ok(self.look.on_disk(file)?.is_some())
+    }
+
+    /// Whether the store has written down that facts were lost: what is not there may have been. `None`: it
+    /// has not. The words are for the reader.
+    pub fn facts_lost(&self) -> Result<Option<&'static str>> {
+        Ok(if self.has_said(FACTS_LOST)? {
+            Some("this store has said that facts were lost: what is not there may have been")
+        } else if !self.has_said(FACTS_INDEXED)? {
+            None
+        } else if matches!(self.index, Found::There(_)) {
+            Some(
+                "this store has said that its log may have lost facts that only its index still names. They are known as \
+                 long as that index is kept, so do not remove it. This tool lists facts from the log, without them",
+            )
+        } else {
+            Some(
+                "this store has said that its log may have lost facts that only its index still named, and that index is \
+                 not used here: what is not there may have been",
+            )
+        })
+    }
+
     /// What the reader has to know: that the store was not closed, and what is not as the store would show it.
     pub fn notes(&self, facts: Option<&MemoryIndex>, out: &mut dyn Write) -> std::result::Result<(), Stop> {
         if self.unlocked {
@@ -471,6 +501,9 @@ impl View {
         }
         let mut loose = 0;
         if let Some(facts) = facts {
+            if let Some(said) = self.facts_lost()? {
+                writeln!(out, "note: {said}")?;
+            }
             facts.facts(LOOSE, &[], &mut |_, _| {
                 loose += 1;
                 Walk::On
