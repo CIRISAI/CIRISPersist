@@ -198,14 +198,14 @@ fn cut(part: Option<&str>, disks: u64) {
     // four disks or more for each operation, for the opening is cut after every fourth
     let (changes, each) = match part {
         Some(_) if disks < 5000 => (45, 1100),
-        None if disks < 5000 => (45, 2600),
+        None if disks < 5000 => (40, 4000),
         Some(_) => (80, (disks / 60).max(3000)),
         None => (80, (disks / 60).max(9000)),
     };
     let (mut all, mut seed) = (Report::default(), 0);
     let (mut tidied, mut both, mut reads, mut early) = (0, 0, 0, 0);
     // until the threads have met
-    while all.disks < disks || tidied == 0 || both == 0 {
+    while all.disks < disks || tidied == 0 || all.second_cuts == 0 || part.is_some() && both == 0 {
         seed += 1;
         assert!(seed < 10_000, "too few");
         let (b, plan) = (Beside::new(seed, changes), Plan { seed, ..Plan::disks(each) });
