@@ -162,3 +162,78 @@ fn a_lost_file_is_told_of_with_the_index_kept() {
     }
     assert!(m.covers > (Position::default(), Position::default()));
 }
+
+/// A cut left the mark that says "overwritten" and some of the text behind it.
+fn half_overwritten() -> (Mem, Model, Image, Position) {
+    let (files, mut m) = full();
+    let mut log = open(&files, SETTINGS, m.clone()).unwrap().0 .0;
+    m.add(&log.erase(&[1; 32], &m.voices(&[1; 32]), &TestRule).unwrap());
+    let before = m.covers.0;
+    m.add(&log.erase(&[13; 32], &m.voices(&[13; 32]), &TestRule).unwrap());
+    let mut image = files.image();
+    let at = m.rows[&2].at;
+    let from = (at.offset + at.len) as usize - 300;
+    image.get_mut(&file(at)).unwrap()[from..from + 40].copy_from_slice(&[&text(1)[11..], &[1; 40]].concat()[..40]);
+    assert!(is_there(&image, 1));
+    (files, m, image, before)
+}
+
+/// With the index kept nobody reads that segment. The row is erased once more, or the record of the last erasure is
+/// damaged and the open looks through all of the log for what it was: both take the rest of the text away.
+#[test]
+fn a_half_overwritten_text_goes() {
+    let (_, m, image, before) = half_overwritten();
+    let files = Mem::from(image.clone());
+    let mut log = open(&files, SETTINGS, m.clone()).unwrap().0 .0;
+    log.erase(&[1; 32], &m.voices(&[1; 32]), &TestRule).unwrap();
+    assert!(!is_there(&files.image(), 1), "erased once more");
+    // where nothing is left the next record names no place
+    let len = |files: &Mem| files.image()["log-00000003"].len();
+    let was = len(&files);
+    log.erase(&[1; 32], &m.voices(&[1; 32]), &TestRule).unwrap();
+    assert_eq!(len(&files) - was, 80 + 56, "a head, the end of the commit, and no place");
+    let mut image = image;
+    image.get_mut(&format!("log-{:08}", before.segment)).unwrap()[before.offset as usize + 50] ^= 1;
+    let files = Mem::from(image);
+    let index = Model { covers: (before, m.covers.1), ..m };
+    open(&files, SETTINGS, index).unwrap();
+    assert!(!is_there(&files.image(), 1), "looked for");
+}
+
+/// A segment was tidied and the index has not been told, for the heads that say where two rows went are damaged. The
+/// old place of the one is now the place of the other, as damaged as itself. An erasure of the one takes what
+/// may be its text, wherever it is.
+#[test]
+fn a_damaged_place_in_a_tidied_segment() {
+    let mut tried = false;
+    // the first text goes and all others move by the length of one of them
+    for first in (700..1100).step_by(8) {
+        let files = Mem::default();
+        let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+        for i in 0..14u8 {
+            let mut b = text(i);
+            b.resize(if i == 0 { first } else { b.len() }, 0);
+            let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &b };
+            m.add(&log.put(&[put], &TestRule).unwrap());
+        }
+        m.add(&log.erase(&[0; 32], &m.voices(&[0; 32]), &TestRule).unwrap());
+        let old = m.clone();
+        m.add(&log.tidy(1, m.covers.0).unwrap().unwrap());
+        if m.rows[&4].at != old.rows[&3].at {
+            continue;
+        }
+        tried = true;
+        drop(log);
+        let mut image = files.image();
+        for n in [3, 4] {
+            image.get_mut("log-00000001-b").unwrap()[m.rows[&n].at.offset as usize + 60] ^= 1;
+        }
+        let files = Mem::from(image);
+        let ((mut log, now), _) = open(&files, SETTINGS, old.clone()).unwrap();
+        assert_eq!(now.rows[&3].at, old.rows[&3].at, "nobody could say where it went");
+        assert!(is_there(&files.image(), 2));
+        log.erase(&[2; 32], &now.voices(&[2; 32]), &TestRule).unwrap();
+        assert!(!is_there(&files.image(), 2) && is_there(&files.image(), 4));
+    }
+    assert!(tried);
+}

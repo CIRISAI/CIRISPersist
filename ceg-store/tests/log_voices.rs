@@ -119,6 +119,47 @@ fn the_record_is_damaged() {
     }
 }
 
+/// How many records of an erased voice there are.
+fn records(files: &Image) -> usize {
+    files.values().map(|f| f.chunks(8).filter(|b| b.starts_with(&[0xce, 5, 0, 0])).count()).sum()
+}
+
+/// The record of the last erasure is damaged and is written once more; that of the one before it is there and is not.
+#[test]
+fn only_what_is_lost_is_said_again() {
+    let (files, mut s) = four(1);
+    let e = s.1.rows[&4].clone();
+    let at = s.1.covers.0;
+    s.1.add(&s.0.erase_voice(&ROW, 4, e.at, &TestRule).unwrap());
+    drop(s);
+    let mut image = files.image();
+    assert_eq!(records(&image), 2);
+    image.get_mut(&format!("log-{:08}", at.segment)).unwrap()[at.offset as usize + 50] ^= 1;
+    let files = Mem::from(image);
+    let (s, _) = open(&files, SETTINGS, Model::default()).unwrap();
+    assert!(s.1.erased.iter().eq([&2, &4]));
+    assert_eq!(records(&files.image()), 2);
+}
+
+/// A row is erased, the record of that is damaged, and so is one of its voices with its mark. Nobody can say of that
+/// one whether it was erased; as another one of its row was, it is.
+#[test]
+fn a_damaged_mark_beside_an_erased_voice() {
+    let files = Mem::default();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    [1, 2].into_iter().for_each(|i| put(&mut s, i, ROW));
+    let from = s.1.covers.0;
+    s.1.add(&s.0.erase(&ROW, &s.1.voices(&ROW), &TestRule).unwrap());
+    put(&mut s, 9, [9; 32]);
+    drop(s.0);
+    let mut image = files.image();
+    let f = image.get_mut("log-00000001").unwrap();
+    f[from.offset as usize + 50] ^= 1;
+    f[s.1.rows[&2].at.offset as usize + 25] ^= 1;
+    let (_, m) = open(&Mem::from(image), SETTINGS, Model::default()).unwrap().0;
+    assert!(m.erased.iter().eq([&1, &2]), "{:?}", m.erased);
+}
+
 /// A store that reads its log again into its index joins commits: an erased voice is not dropped.
 #[test]
 fn a_store_that_reads_its_log_again() {
@@ -126,6 +167,9 @@ fn a_store_that_reads_its_log_again() {
     drop(s);
     let settings = ceg_store::store::Settings { log: Settings { ..SETTINGS }, ..Default::default() };
     let (s, _) = TheStore::open(Arc::new(files), || Ok(MemoryIndex::new()), TestRule, settings).unwrap();
+    let index = s.voices(&ROW).unwrap();
+    // the text says it by itself; the index has it from the walk alone
+    assert_eq!(index.iter().map(|held| held.erased).collect::<Vec<_>>(), [false, true, false]);
     let texts: Vec<_> = s.row(&ROW).unwrap().into_iter().map(|v| v.text).collect();
     assert_eq!(texts, [Text::Whole(text(1)), Text::Erased, Text::Whole(text(3))]);
 }
