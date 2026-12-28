@@ -8,10 +8,12 @@ use std::collections::{hash_map::Entry, HashMap, HashSet};
 
 use ceg_store::log::Change;
 use ceg_store::types::{Id, Space};
+use ceg_store::Error as StoreError;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::fold::before;
 use super::spaces::{ATTESTATIONS, PURGE_NOTICES, PURGE_ORDER, ROW_STUBS, TOMBSTONED, TOMBSTONES};
 use super::{not_yet, BackendError, CegBackend, CegStore, Failed};
 use crate::federation::edition2::names::RowId;
@@ -133,6 +135,21 @@ pub(super) fn notices_of(
     Ok(notices.into_iter().map(hex::encode).collect())
 }
 
+/// The newest place in the order of the headers. If the fact that says it is damaged, the order itself says it: without
+/// this no header could be written any more.
+fn newest_place(store: &CegStore) -> Answer<Option<DateTime<Utc>>> {
+    match store.fact(PURGE_NOTICES, LAST) {
+        Err(StoreError::Damaged { .. }) => {
+            let order = store.facts(PURGE_ORDER, &[], usize::MAX)?;
+            let newest = order.last().and_then(|key| key.first_chunk::<8>());
+            let micros = newest.and_then(|n| i64::try_from(u64::from_be_bytes(*n)).ok());
+            Ok(micros.and_then(DateTime::from_timestamp_micros))
+        }
+        Err(e) => Err(e.into()),
+        Ok(_) => read(store, PURGE_NOTICES, LAST),
+    }
+}
+
 /// What one [`CegStore::change`] is to do. It owns its keys and values.
 #[derive(Default)]
 struct Changes(Vec<(Space, Vec<u8>, Option<Vec<u8>>)>);
@@ -167,7 +184,8 @@ fn stub_for(
     if id_of(&notice_id).is_none() || stub.is_empty() {
         return refused("a stub that is empty, or whose notice id is not 64 lowercase hex");
     }
-    if store.fact(ROW_STUBS, &row.0)?.is_none() {
+    // one that is damaged is written anew: the row is still here to make it from, and it must not keep the row alive
+    if before(store.fact(ROW_STUBS, &row.0))?.is_none() {
         changes.put(ROW_STUBS, &[&row.0], written(&Stub { notice_id, stub })?);
     }
     Ok(())
@@ -220,7 +238,7 @@ fn keep(
     let mut changes = Changes::default();
     if new {
         let notice = check_header(header)?;
-        let last = read::<DateTime<Utc>>(store, PURGE_NOTICES, LAST)?;
+        let last = newest_place(store)?;
         // as SQLite asks for it: rising against the places in the table, then cut to microseconds
         let place = micros(crate::federation::types::monotonic_admission_instant(
             crate::host::clock::now(),
@@ -645,6 +663,17 @@ mod between_calls {
         ) {
             let mut all = TODO.lock().unwrap_or_else(PoisonError::into_inner);
             all.push((place(&self.open.store), row.0, Box::new(todo)));
+        }
+
+        /// The first of the two calls that erase a row, and no more: its text goes, the receipts that were merged into
+        /// it stay. A cut there leaves this. How many voices were erased.
+        ///
+        /// # Errors
+        /// The store's.
+        pub async fn erase_only_the_text(&self, row: &RowId) -> Result<usize, crate::store::Error> {
+            let row = row.0;
+            self.store("for_tests", move |store| Ok(store.erase(&row)?))
+                .await
         }
     }
 

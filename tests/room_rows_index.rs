@@ -109,6 +109,15 @@ async fn a_rooms_membership_records_are_found_by_its_group_id() {
     let dir = engine.federation_directory();
     let want = seed(dir.as_ref()).await;
     verify(dir.as_ref(), &want).await;
+    // The rest is about SQL's table and its index. The CEG store's index has no table that could be left behind: a key is
+    // of a statement and goes with it. That it is there after an open:
+    #[cfg(feature = "ceg-under-test")]
+    if matches!(engine.backend(), ciris_persist::BackendDispatch::Ceg(_)) {
+        drop(dir);
+        drop(engine);
+        let engine = Engine::with_signer(signer(), &dsn).await.expect("engine");
+        return verify(engine.federation_directory().as_ref(), &want).await;
+    }
     drop(dir);
     drop(engine);
 

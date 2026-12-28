@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 
 #[path = "on_disk.rs"]
-mod on_disk;
+pub mod on_disk;
 pub use on_disk::found_on_disk;
 
 use ciris_keyring::MlDsa65SoftwareSigner;

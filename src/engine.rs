@@ -1348,6 +1348,17 @@ impl Engine {
         Ok(engine)
     }
 
+    /// **What a host should know of its store, and show**, after an open and from time to time: lost records, damage
+    /// that is served around, files that nothing names. `None` for SQLite and Postgres, where a store is one file or
+    /// one server, and what is lost or damaged there is told as an error.
+    #[cfg(feature = "ceg")]
+    pub fn store_news(&self) -> Option<crate::store::ceg::News> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => Some(b.news()),
+            _ => None,
+        }
+    }
+
     /// Borrow the public [`BackendDispatch`] enum the Engine
     /// composes. Consumers `match` on the variant and call the
     /// concrete backend's trait methods (`FederationDirectory`,

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use ceg_store::log::Change;
 use ceg_store::store::Text;
-use ceg_store::types::Space;
+use ceg_store::types::{Put, Space};
 
 use super::{spaces, CegBackend};
 use crate::federation::edition2::names::RowId;
@@ -103,6 +103,80 @@ impl ForTests<'_> {
         let row = RowId(*row_id);
         self.0
             .statements("for_tests", move |s| Ok(s.erase(&mut s.lock(), &row)?))
+            .await
+    }
+
+    /// Say that this row was first held so many microseconds later, or earlier with a minus. The log keeps what it was
+    /// told once, so the row is erased and put again, and then it is the last in the feed. How many voices it has.
+    ///
+    /// # Errors
+    /// The store's; a voice of it cannot be read.
+    pub async fn held_later(&self, row_id: &[u8; 32], by_us: i64) -> Result<usize, Error> {
+        let row = RowId(*row_id);
+        self.0
+            .statements("for_tests", move |s| {
+                let mut lock = s.lock();
+                let voices: Vec<_> = s.store.voices(&row.0)?;
+                let mut again = vec![];
+                for v in voices.iter().filter(|v| !v.erased) {
+                    let Some(Text::Whole(text)) = s.store.statement(&v.statement)?.map(|v| v.text)
+                    else {
+                        return Err(Error::Backend("ceg: a voice cannot be read".into()).into());
+                    };
+                    let time = v.first_held.saturating_add_signed(by_us);
+                    again.push((v.statement, time, text));
+                }
+                s.erase(&mut lock, &row)?;
+                let puts: Vec<_> = again
+                    .iter()
+                    .map(|(statement, first_held, bytes)| Put {
+                        statement: *statement,
+                        row: row.0,
+                        first_held: *first_held,
+                        bytes,
+                    })
+                    .collect();
+                s.store.put(&puts)?;
+                s.moved([row]);
+                Ok(puts.len())
+            })
+            .await
+    }
+
+    /// Say that this blob came so many milliseconds earlier, and under no row that is known: as before the backend
+    /// noted that.
+    ///
+    /// # Errors
+    /// It is not held; the store's.
+    pub async fn blob_is_older(&self, sha256: &[u8; 32], by_ms: i64) -> Result<(), Error> {
+        let sha = *sha256;
+        self.0
+            .statements("for_tests", move |s| {
+                let _lock = s.lock();
+                let failed = |what: &str| Error::Backend(format!("ceg: an older blob: {what}"));
+                let mut under = s.store.facts(spaces::BLOBS_RECEIVED, &sha, usize::MAX)?;
+                under.retain(|key| key.starts_with(&sha));
+                let row = s.store.fact(spaces::BLOB, &sha)?;
+                let mut row: serde_json::Value = serde_json::from_slice(&row.unwrap_or_default())
+                    .map_err(|e| failed(&e.to_string()))?;
+                let seen = row["first_seen"].as_str().unwrap_or_default();
+                let seen = chrono::DateTime::parse_from_rfc3339(seen)
+                    .map_err(|e| failed(&e.to_string()))?;
+                let seen = seen.with_timezone(&chrono::Utc) - chrono::Duration::milliseconds(by_ms);
+                row["first_seen"] = seen.to_rfc3339().into();
+                let row = row.to_string();
+                let mut changes = vec![Change {
+                    space: spaces::BLOB,
+                    key: &sha,
+                    value: Some(row.as_bytes()),
+                }];
+                changes.extend(under.iter().map(|key| Change {
+                    space: spaces::BLOBS_RECEIVED,
+                    key,
+                    value: None,
+                }));
+                Ok(s.store.change(&changes)?)
+            })
             .await
     }
 
@@ -211,6 +285,73 @@ impl ForTests<'_> {
             .await;
         moved?;
         Ok(voices.len())
+    }
+
+    /// From now on this function of the backend fails before it has done anything, until [`ForTests::works_again`]. It is
+    /// the name with which the function asks for the store, which is its own name.
+    pub fn fails(&self, function: &str) {
+        self.failing().insert(function.to_owned());
+    }
+
+    /// Nothing fails any more by [`ForTests::fails`].
+    pub fn works_again(&self) {
+        self.failing().clear();
+    }
+
+    fn failing(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        let failing = &self.0.open.failing;
+        failing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn may_run<E: super::BackendError>(&self, function: &str) -> Result<(), E> {
+        if self.failing().contains(function) {
+            return Err(E::backend(format!("ceg: {function}: a test lets it fail")));
+        }
+        Ok(())
+    }
+
+    /// Where `text` is held: the names of the spaces that have a fact with it in the key or the value, and
+    /// `statements` or `pieces`.
+    ///
+    /// # Errors
+    /// The store's; a fact cannot be read.
+    pub async fn places_with(&self, text: &str) -> Result<BTreeSet<&'static str>, Error> {
+        let text = text.as_bytes().to_vec();
+        self.0
+            .store("for_tests", move |store| {
+                let has = |bytes: &[u8]| bytes.windows(text.len()).any(|w| w == text);
+                let mut places = BTreeSet::new();
+                for (name, space) in spaces::ALL {
+                    for key in store.facts(*space, &[], usize::MAX)? {
+                        let value = store.fact(*space, &key)?.unwrap_or_default();
+                        if has(&key) || has(&value) {
+                            places.insert(*name);
+                        }
+                    }
+                }
+                for held in store.feed(0, usize::MAX)? {
+                    if let Some(Text::Whole(bytes)) =
+                        store.statement(&held.statement)?.map(|v| v.text)
+                    {
+                        if has(&bytes) {
+                            places.insert("statements");
+                        }
+                    }
+                }
+                for sha in store.pieces(&[0; 32], usize::MAX)? {
+                    let len = store.piece_len(&sha)?.unwrap_or(0);
+                    if store
+                        .read_piece(&sha, 0, len as usize)?
+                        .is_some_and(|b| has(&b))
+                    {
+                        places.insert("pieces");
+                    }
+                }
+                Ok(places)
+            })
+            .await
     }
 
     /// Whether the backend is sure that a fact it does not find is not there (`lost.rs`).

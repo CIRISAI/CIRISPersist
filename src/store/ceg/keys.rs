@@ -67,7 +67,7 @@ struct Revoked {
 }
 
 /// Where a space of the two has the last place in the order of serving it gave: its text. No other key is so short.
-const LAST_PLACE: &[u8] = &[0];
+pub(super) const LAST_PLACE: &[u8] = &[0];
 
 pub(super) fn hash(id: &str) -> [u8; 32] {
     Sha256::digest(id).into()
@@ -219,10 +219,10 @@ impl Revoked {
 }
 
 /// The places in one order of serving: each later than all before it, also where the clock goes back.
-struct Places(Option<DateTime<Utc>>);
+pub(super) struct Places(pub(super) Option<DateTime<Utc>>);
 
 impl Places {
-    fn of(store: &CegStore, space: ceg_store::types::Space) -> Result<Self, StoreError> {
+    pub(super) fn of(store: &CegStore, space: ceg_store::types::Space) -> Result<Self, StoreError> {
         let last = before(store.fact(space, LAST_PLACE))?;
         Ok(Self(
             last.map(|l| decode::<String>(&l))
@@ -232,7 +232,7 @@ impl Places {
         ))
     }
 
-    fn next(&mut self) -> String {
+    pub(super) fn next(&mut self) -> String {
         let next = monotonic_admission_instant(crate::host::clock::now(), self.0);
         self.0 = Some(next);
         text(next)

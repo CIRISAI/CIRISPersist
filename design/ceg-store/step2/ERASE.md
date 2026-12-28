@@ -119,6 +119,8 @@ In the store:
   then erases it. The stub stays the first one, and the words are in no file. The same for `purge_drop_tombstoned_row`.
   A copy shows what was written and not what was synced. That a call of the store has synced when it returns is the store's own proof
   (`ceg-store/PROOF.md`).
+- **A cut between step 3 and step 4 was tried** in the same way: the store's `erase` alone, a copy, an open. In the copy the merged receipt is
+  still in a file. After the open its fact is gone and its bytes are in no file, and the statement put again comes without it.
 - A cut inside step 3 is the store's: its open finishes the erasure or shows none of it.
 - Between 2 and 3 the row reads as "held, with no reason why it waits". The callers use this function only for a small
   file whose withdrawal counts, and none of the reads on that way asks for a fold record.
@@ -266,8 +268,9 @@ where "none" would harm asks `absence.is_sure("<its name>")` before it says "non
 - The error must not be `Unsupported`: `admit.rs` and `withdrawals.rs` take that for "no tombstone". It is `Backend`.
 
 Tested in `when_records_were_lost_none_is_an_error`: before the loss each read says "none", after it each is an error, and what is there is found.
-With each of the six calls taken out, and with the count of `purge_tombstones_of` not looked at, the test failed at the right read. `GoOn` is not
-tested: S's table is not there yet.
+With each of the six calls taken out, and with the count of `purge_tombstones_of` not looked at, the test failed at the right read. That a read
+which may go on says "none", while the others still stop, is tested by letting them go on one after the other. The count is tested in
+`lost.rs` only: nobody outside that file can read it yet.
 
 ## 8. What could be made again from the log of statements
 
@@ -344,3 +347,20 @@ fail without the gate and with a record that stays.
 With the fold records of "keys and fold" the cases `a_purged_row` and `an_erased_row` pass on the new store too, so all of the eight but
 `the_two_nobody_calls` and `headers_in_order`, whose functions stay "not yet". Two mistakes were planted once more: a purge that takes the fold
 record along, and an erasure that leaves it. Each was found by its case.
+
+The two later tests, `receipts_that_outlive_their_row_go_at_the_next_open` and `a_read_that_may_go_on_says_none`, were seen to fail with an open
+that leaves such receipts, and with a read that asks under another's name.
+
+**A fact that is damaged is never "none"** (`a_damaged_fact_is_never_none`). With one byte of its value changed, a header, a tombstone and a stub each
+give the store's "damaged" to whoever reads them. That something is tombstoned stands in a key, so `purge_tombstoned` still finds it. Two
+writes go on over a damaged value, on purpose:
+
+- A drop writes the stub anew if the one that is there is damaged. Else the damage would keep the text of a withdrawn row in the store for ever.
+- A header is written also if the word of the newest place (`last`) is damaged: the place is then read from `PURGE_ORDER`. Else no takedown could be
+  carried out any more.
+
+**A panic between the two calls of a drop** (`a_drop_that_panicked_is_finished_by_the_same_call`): the process goes on and no open comes. The same
+call from another task finishes the drop, for both drops, and other writes go on.
+
+Both were seen to fail: with "damaged" read as "none", with a damaged stub that stops the drop, with a damaged `last` that stops a header, and
+with a second call that does nothing once there is a stub.

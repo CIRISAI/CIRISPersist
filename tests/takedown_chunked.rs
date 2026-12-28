@@ -282,18 +282,11 @@ async fn takedowns_in_a_private_room() {
     sc.takedowns_leave_the_bytes().await;
 }
 
-/// Two purges by the holders of the root: one names the manifest, one the chunks. Each takes away what it names, and not
-/// before its 72 hours.
+/// The clock of the process, so many hours ahead.
 #[cfg(feature = "test-anchor")]
-#[tokio::test]
-async fn a_stewards_purge() {
-    use ciris_persist::ask::produce::{
-        further_voice, steward_purge_notice, Pen, PurgePlacement, StewardPurgeNotice,
-    };
-    use ciris_persist::ask::steward::blob_record;
-    use ciris_persist::federation::edition2::fixture_genesis as fixture;
+fn hours(ahead: i64) {
     use std::sync::atomic::{AtomicI64, Ordering};
-
+    use std::sync::{Arc, OnceLock};
     struct Moved(AtomicI64);
     impl ciris_persist::host::clock::Clock for Moved {
         fn now(&self) -> chrono::DateTime<chrono::Utc> {
@@ -303,24 +296,38 @@ async fn a_stewards_purge() {
             ciris_persist::host::clock::SystemClock.monotonic()
         }
     }
+    static CLOCK: OnceLock<Arc<Moved>> = OnceLock::new();
+    let clock = CLOCK.get_or_init(|| {
+        let clock = Arc::new(Moved(AtomicI64::new(0)));
+        ciris_persist::host::clock::install(clock.clone());
+        clock
+    });
+    clock.0.store(ahead, Ordering::SeqCst);
+}
 
-    let _alone = SERIAL.lock().await;
-    let clock = std::sync::Arc::new(Moved(AtomicI64::new(0)));
-    ciris_persist::host::clock::install(clock.clone());
+/// A node whose root is the test's own.
+#[cfg(feature = "test-anchor")]
+async fn rooted_node(dsn: &str) -> Engine {
+    use ciris_persist::federation::edition2::{fixture_genesis, genesis};
     std::env::set_var("CIRIS_TESTING_MODE", "true");
-    ciris_persist::federation::edition2::genesis::add_test_attestation_root(
-        fixture::mock_attestation_root_der(),
-    );
-    let folder = tempfile::tempdir().unwrap();
+    genesis::add_test_attestation_root(fixture_genesis::mock_attestation_root_der());
     let signer = std::sync::Arc::new(ciris_persist::signing::LocalSigner::from_parts(
         ed25519_dalek::SigningKey::from_bytes(&[0x63; 32]),
         "a node".into(),
         None,
         None,
     ));
-    let node = Engine::with_signer_test_genesis(signer, &dsn(&folder)).await;
-    let sc = scene(folder, node.unwrap(), false).await;
-    let dir = sc.node.federation_directory();
+    Engine::with_signer_test_genesis(signer, dsn).await.unwrap()
+}
+
+/// The holders of the root purge these blobs, and the node carries it out: the tombstones are written. The notice's id.
+#[cfg(feature = "test-anchor")]
+async fn purge(node: &Engine, of: &[[u8; 32]], n: u64) -> String {
+    use ciris_persist::ask::produce::{
+        further_voice, steward_purge_notice, Pen, PurgePlacement, StewardPurgeNotice,
+    };
+    use ciris_persist::federation::edition2::fixture_genesis as fixture;
+    let dir = node.federation_directory();
     let root = ciris_persist::ask::root::in_force(dir.as_ref(), None, None).await;
     let root = root.unwrap();
     let (bundle, lineage) = (root.bundle.unwrap().0, root.family_key_id.unwrap());
@@ -331,51 +338,107 @@ async fn a_stewards_purge() {
     let sign = |seed, d: &ciris_persist::federation::edition2::emit::Draft| {
         d.assemble(fixture::test_key(seed).sign(&d.sig_structure).unwrap())
     };
-
-    let mut purges = vec![];
-    for (n, of) in [&sc.blobs[..1], &sc.blobs[1..]].into_iter().enumerate() {
-        let selection: Vec<String> = of.iter().map(blob_record).collect();
-        let notice = steward_purge_notice(
-            &pen(1),
-            &StewardPurgeNotice {
-                lineage: &lineage,
-                bundle: &bundle,
-                selection: &selection,
-                selection_counts: None,
-                content_holders: &[],
-                jurisdiction: "US",
-                good_faith_statement: "in good faith",
-                claim_text: "it has to go",
-                expires_at_ms: None,
-                placement: PurgePlacement::Commons,
-                asserted_at_ms: fixture::bundle_v2().asserted_at_ms + 4000 + n as u64,
-            },
-        )
-        .unwrap();
-        let first = sign(1, &notice);
-        let second = sign(2, &further_voice(&first, &pen(2)).unwrap());
-        for st in [&first, &second] {
-            sc.node.put_edition2_statement(st, None).await.unwrap();
-        }
-        let notice = RowId::of_statement(&first).unwrap();
-        let origin = ciris_persist::ask::takedown::origin::LOCAL;
-        let done = sc.node.steward_purge_execute(&notice, &selection, origin);
-        let done = done.await.unwrap();
-        assert!(done.tombstoned && done.records == of.len(), "{done:?}");
-        purges.push(done.notice_id);
+    let selection: Vec<String> = of
+        .iter()
+        .map(ciris_persist::ask::steward::blob_record)
+        .collect();
+    let notice = steward_purge_notice(
+        &pen(1),
+        &StewardPurgeNotice {
+            lineage: &lineage,
+            bundle: &bundle,
+            selection: &selection,
+            selection_counts: None,
+            content_holders: &[],
+            jurisdiction: "US",
+            good_faith_statement: "in good faith",
+            claim_text: "it has to go",
+            expires_at_ms: None,
+            placement: PurgePlacement::Commons,
+            asserted_at_ms: fixture::bundle_v2().asserted_at_ms + 4000 + n,
+        },
+    )
+    .unwrap();
+    let first = sign(1, &notice);
+    let second = sign(2, &further_voice(&first, &pen(2)).unwrap());
+    for st in [&first, &second] {
+        node.put_edition2_statement(st, None).await.unwrap();
     }
+    let notice = RowId::of_statement(&first).unwrap();
+    let origin = ciris_persist::ask::takedown::origin::LOCAL;
+    let done = node.steward_purge_execute(&notice, &selection, origin);
+    let done = done.await.unwrap();
+    assert!(done.tombstoned && done.records == of.len(), "{done:?}");
+    done.notice_id
+}
+
+/// Two purges by the holders of the root: one names the manifest, one the chunks. Each takes away what it names, and not
+/// before its 72 hours.
+#[cfg(feature = "test-anchor")]
+#[tokio::test]
+async fn a_stewards_purge() {
+    let _alone = SERIAL.lock().await;
+    hours(0);
+    let folder = tempfile::tempdir().unwrap();
+    let node = rooted_node(&dsn(&folder)).await;
+    let sc = scene(folder, node, false).await;
+    let purges = [
+        purge(&sc.node, &sc.blobs[..1], 0).await,
+        purge(&sc.node, &sc.blobs[1..], 1).await,
+    ];
     for id in &sc.blobs {
         assert!(sc.node.purge_withheld(id).await.unwrap().is_some());
     }
-    clock.0.store(71, Ordering::SeqCst);
+    hours(71);
     assert!(sc.node.purge_finalize(&purges[0]).await.is_err());
     assert_eq!(sc.held().await, [true; 4]);
-    clock.0.store(73, Ordering::SeqCst);
+    hours(73);
     let done = sc.node.purge_finalize(&purges[0]).await.unwrap();
     assert_eq!(done.blobs_evicted, 1);
     assert_eq!(sc.held().await, [false, true, true, true]);
     let done = sc.node.purge_finalize(&purges[1]).await.unwrap();
     assert_eq!(done.blobs_evicted, 3);
     assert_eq!(sc.held().await, [false; 4]);
-    clock.0.store(0, Ordering::SeqCst);
+    hours(0);
+}
+
+/// The new store alone: it lost the row of a chunk and its record of the bytes, and a purge names the chunk. The purge is
+/// carried to its end by its own function: it is marked done, and the bytes are in no file.
+#[cfg(all(feature = "test-anchor", feature = "ceg-under-test"))]
+#[tokio::test]
+async fn a_stewards_purge_of_lost_bytes() {
+    use ciris_persist::store::ceg::{for_tests, CegBackend};
+    let _alone = SERIAL.lock().await;
+    hours(0);
+    let folder = tempfile::tempdir().unwrap();
+    let node = rooted_node(&dsn(&folder)).await;
+    let sc = scene(folder, node, false).await;
+    let chunk = sc.blobs[2];
+    let notice = purge(&sc.node, &[chunk], 0).await;
+    let Scene {
+        folder, node, plan, ..
+    } = sc;
+    drop(node);
+
+    let store = folder.path().join("node.db.ceg");
+    assert!(for_tests::lose_fact(&store, &chunk).unwrap() > 1);
+    // it is kept, so that the node opens this same open store
+    let below = CegBackend::open(&store).await.unwrap();
+    assert!(!below.for_tests().absence_is_sure());
+    assert_eq!(below.for_tests().counts().await.unwrap().pieces, 3);
+    let in_files =
+        || !found_on_disk(folder.path(), &[plan.chunks[1][9_000..9_040].to_vec()]).is_empty();
+    assert!(in_files(), "an open takes nothing in this state");
+    // With every read on `Stop` no node opens in this state. This one is of the genesis, and not of bytes.
+    below.for_tests().let_go_on("fold_held");
+    let node = rooted_node(&dsn(&folder)).await;
+
+    hours(73);
+    let done = node.purge_finalize(&notice).await.unwrap();
+    assert!(!done.voided && !done.already_finalized, "{done:?}");
+    assert_eq!(done.blobs_evicted, 0, "it was not held");
+    assert!(!in_files(), "the bytes are gone");
+    let again = node.purge_finalize(&notice).await.unwrap();
+    assert!(again.already_finalized, "{again:?}");
+    hours(0);
 }

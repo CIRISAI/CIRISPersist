@@ -76,7 +76,19 @@ pub(super) fn forget(row: &RowId) -> Change<'_> {
     }
 }
 
-/// The value that a write is about to replace. One that is damaged is as good as none: the write is what mends it.
+/// **For a write only:** the value that it is about to replace. One that is damaged is as good as none here, for the write is
+/// what mends it. A read must never take this: it hands `Damaged` on, or a lost fact would read as "none".
+///
+/// What the write then does not know of the old value, and why that is safe:
+///
+/// | write | what is lost | why it is safe |
+/// |---|---|---|
+/// | a fold record | since when the row is held | the caller gives all else, and no rule reads that time |
+/// | a key, a revocation | its place in the order of serving, or among those with one instant | the caller gives all else |
+/// | the last place in that order | whether the clock went back since | no function reads the order yet |
+/// | to which subject a revocation's id belongs | that the id was held | no door gives an id a second subject |
+/// | a halt | when it was received | a report. The caller gives the latch, and it has read the old one first: a damaged latch stops it there |
+/// | an answer to a removal request | when it was first given | nobody reads that time |
 pub(super) fn before<T>(found: Result<Option<T>, StoreError>) -> Result<Option<T>, StoreError> {
     match found {
         Err(StoreError::Damaged { .. }) => Ok(None),

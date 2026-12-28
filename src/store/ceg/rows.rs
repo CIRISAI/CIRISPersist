@@ -10,7 +10,7 @@ use ceg_store::types::{Held, Id, Key};
 use ceg_store::Error as StoreError;
 
 use super::held::{New, Statements};
-use super::rule::{names_in, number_of, occurrence_families, typ_of, Keys, Side};
+use super::rule::{names_in, number_of, occurrence_families, typ_of, Keys, Names, Side};
 use super::{not_yet, spaces, CegBackend};
 use crate::ask::rows::{attached_digest, decode_statement};
 use crate::federation::edition2::door::AdmittedRow;
@@ -562,6 +562,29 @@ impl Statements<'_> {
         }
     }
 
+    /// Of the rows whose bytes have these 32 bytes in them, the one that was held first. It reads every statement up to
+    /// that one, as SQLite does: nobody asks it often.
+    fn first_with(&self, digest: &Id) -> Result<Option<RowId>, StoreError> {
+        let mut after = 0;
+        loop {
+            // the times rise with the numbers
+            let page = self.store.feed(after, PART)?;
+            let Some(last) = page.last() else {
+                return Ok(None);
+            };
+            after = last.number;
+            for held in live(page) {
+                let Some(bytes) = self.bytes(self.store.read(&held)?)? else {
+                    continue;
+                };
+                let there = bytes.windows(digest.len()).any(|w| w == digest);
+                if there && typ_of(&bytes).is_none_or(|t| t == ROW_TYP) {
+                    return Ok(Some(RowId(held.row)));
+                }
+            }
+        }
+    }
+
     pub(super) fn at_address(&self, family: &str, address: &str) -> Result<Vec<RowId>, StoreError> {
         if address != NO_ADDRESS {
             return self.list(&[Keys::address(family, address)]);
@@ -650,18 +673,14 @@ impl Statements<'_> {
                 let mut past: Rows = seeds.iter().copied().collect();
                 let mut next: Vec<RowId> = past.iter().copied().collect();
                 while let Some(row) = next.pop() {
-                    let names = self.names(&row)?;
+                    let names = self.names(&row, Names::Past)?;
                     next.extend(names.into_iter().filter(|n| past.insert(*n)));
                 }
                 Ok(past)
             }
             RowSelector::Over(seeds) => self.over(seeds),
             RowSelector::OverIn(seeds, families) => self.over_in(seeds, families),
-            // the part "rows" writes it after the merge of the tag v63.8.0
-            RowSelector::RoomRoster(_) => {
-                super::note("room_roster");
-                Err(StoreError::Invalid("not yet: room_roster"))
-            }
+            RowSelector::RoomRoster(group) => self.rows(&[Keys::roster(group)]),
         }
     }
 
@@ -699,8 +718,11 @@ impl Statements<'_> {
     }
 
     /// The rows a row names. One that is not held names nothing.
-    fn names(&self, row: &RowId) -> Result<Vec<RowId>, StoreError> {
-        Ok(self.voice(row)?.map(|b| names_in(&b)).unwrap_or_default())
+    fn names(&self, row: &RowId, which: Names) -> Result<Vec<RowId>, StoreError> {
+        Ok(self
+            .voice(row)?
+            .map(|b| names_in(&b, which))
+            .unwrap_or_default())
     }
 
     /// Is this a held row, and not a signed object?
@@ -733,8 +755,8 @@ impl Statements<'_> {
     /// [`Self::over`], kept to these families; none given keeps all.
     ///
     /// The rows over somebody's key record are all that this person ever wrote, and the asked families have few rows
-    /// for the most part. From few, the rows they name are followed instead: "over" and "in the past of" are one
-    /// relation. The answer is the same either way.
+    /// for the most part. From few, the rows they name are followed instead, in every role as above. The
+    /// answer is the same either way.
     fn over_in(&self, seeds: &[RowId], families: &[String]) -> Result<Rows, StoreError> {
         if families.is_empty() {
             return self.over(seeds);
@@ -754,7 +776,7 @@ impl Statements<'_> {
             if seeds.contains(&row) || !asked.insert(row) {
                 continue;
             }
-            for named in self.names(&row)? {
+            for named in self.names(&row, Names::All)? {
                 named_by.entry(named).or_default().push(row);
                 next.push(named);
             }
@@ -935,9 +957,11 @@ struct SubjectsOf {
 impl CegBackend {
     pub(crate) async fn first_row_stating(
         &self,
-        _digest: &[u8; 32],
-    ) -> Result<Option<crate::federation::edition2::names::RowId>, crate::federation::Error> {
-        not_yet("first_row_stating")
+        digest: &[u8; 32],
+    ) -> Result<Option<RowId>, crate::federation::Error> {
+        let digest = *digest;
+        self.statements("first_row_stating", move |s| Ok(s.first_with(&digest)?))
+            .await
     }
 }
 
@@ -968,5 +992,4 @@ impl SubjectsOf {
 }
 
 #[cfg(test)]
-#[path = "rows_tests.rs"]
 mod tests;

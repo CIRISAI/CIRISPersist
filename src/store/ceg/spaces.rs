@@ -104,6 +104,43 @@ spaces! {
     HALTS = 35;
     /// The removal requests this device's person has answered (`local_removal_acks`). Key: the request's row id.
     REMOVAL_ACKS = 36;
+
+    // ---- the part "blobs" again
+    /// This device's key pair that others wrap content keys for, as SQLite keeps it. Key: one zero byte. The private
+    /// halves are sealed under the content key.
+    CONTENT_KEM = 37;
+
+    // ---- the part "agent" (AGENT.md). H is SHA-256, K a hash with the content key in it.
+    /// What this place read of a version of an agent's record. Key: the row's id.
+    AGENT_NOTES = 38;
+    /// The same by record. Key: H(agent), the record's name key, the row's id. No value.
+    AGENT_NOTES_NAMED = 39;
+    /// The same by writer and by the set of keys it was given to. Key: H(agent), H(signer, store), the set's digest or
+    /// zeros, the row's id. No value.
+    AGENT_NOTES_GIVEN = 40;
+    /// What the graph shows of a record. Key: H(agent), the record's name key.
+    AGENT_VIEWS = 41;
+    /// The records another agent forgot here. Key: the same. No value.
+    AGENT_BESIDE = 42;
+    /// Where the agent's records began. Key: H(agent).
+    AGENT_ORIGIN = 43;
+    /// How far the agent has read the statements. Key: H(agent).
+    AGENT_FEED = 44;
+    /// A node of the graph. Key: K(scope, node id).
+    GRAPH_NODES = 45;
+    /// An edge. Key: K(edge id).
+    GRAPH_EDGES = 46;
+    /// The edges at a node. Key: K(scope, node id), K(edge id). No value.
+    GRAPH_EDGES_AT = 47;
+
+    // ---- the part "keys and fold", for the group "rest"
+    /// Who announced itself (`announced_peers`). Key: SHA-256 of the key's id. And one that is no note: under one byte 1
+    /// the number of the last note.
+    PEERS = 48;
+    /// Where a key can be reached (`transport_destinations`). Key: SHA-256 of the key's id, SHA-256 of the kind. And two
+    /// that are no note: under one zero byte the last place in the order of serving, under one byte 1 the number of the
+    /// last note.
+    ROUTES = 49;
 }
 
 #[cfg(test)]
