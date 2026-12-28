@@ -208,6 +208,22 @@ pub struct Opening {
     /// flushed since. A power cut does not do that where syncs are kept. Where they are not ([`Store::durability`])
     /// whatever was confirmed last may be gone without a word.
     pub facts_lost: bool,
+    /// Files of bytes that no fact names. There are none unless `facts_lost`, so only then an open looks for them.
+    pub unrecorded: Unrecorded,
+}
+
+/// What an open says of files of bytes whose record was lost. The store neither removes them nor reads them again,
+/// and the hash is not checked: it may be a whole piece, maybe the only copy of it, or one that was never finished.
+/// [`Store::remove_piece`] removes one, and putting the piece again writes it anew.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Unrecorded {
+    /// No facts are known to be lost, so there is none.
+    #[default]
+    Nothing,
+    /// Facts are lost, and these files were found, in no order, each with its length. There may be none.
+    Files(Vec<(Id, u64)>),
+    /// Facts are lost, and this host cannot list its files, or that failed. There may be such files.
+    NotKnown,
 }
 
 /// What only one at a time may change.
@@ -275,6 +291,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         #[cfg(feature = "mistakes")]
         let log_files = Arc::new(LogFiles::new(files.clone(), settings.mistake));
 
+        // before the index or the word of a close is touched
+        log::refuse_newer(&*log_files)?;
         let mended = distrust(&*files, &log_files, settings.log, &rule)?;
         let mut index = index()?;
         let (a, b, version) = index.covers();
@@ -341,7 +359,19 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             lock: None,
         };
         opening.loose = store.remove_loose(&walked.loose)?;
+        if opening.facts_lost {
+            opening.unrecorded = store.unrecorded();
+        }
         Ok((store, opening))
+    }
+
+    /// This is news and nothing depends on it, so an error here does not keep the store from being opened.
+    fn unrecorded(&self) -> Unrecorded {
+        let listed = self.log.read().log.unrecorded_pieces(&|space, key| self.at(space, key));
+        match listed {
+            Ok(Some(files)) => Unrecorded::Files(files),
+            _ => Unrecorded::NotKnown,
+        }
     }
 
     /// Remove the files of pieces that were not finished, or whose removal was not. On a full disk there may
