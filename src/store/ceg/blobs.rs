@@ -13,7 +13,6 @@ pub(crate) struct Bytes {
 
 /// What an open does about bytes before anybody has the store: it removes the pieces that a delete or a write left
 /// behind when it was cut. Nothing yet, since nothing here writes a piece yet. `damage` is what the open told of.
-#[allow(dead_code)] // until `open_now` calls it
 pub(super) fn at_open(
     store: &CegStore,
     damage: &[ceg_store::log::Damage],
