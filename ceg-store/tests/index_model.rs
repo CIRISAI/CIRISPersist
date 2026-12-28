@@ -168,6 +168,24 @@ fn promises(i: &mut dyn Index) {
     assert_eq!([1, 2, 4].map(|n| i.proof(n).unwrap().is_some()), [false, true, false], "erased rows have none");
     assert_eq!(i.proof(2).unwrap().unwrap(), (7, b"proof".to_vec()));
     i.add(&Commit { entries: vec![entry(9, 6, 10, &[99], 3)], ..Commit::default() }).unwrap();
+    // one voice of a row that has another, one twice, and numbers there are not
+    i.set_proof(8, 7, b"proof").unwrap();
+    i.set_proof(9, 7, b"proof").unwrap();
+    i.add(&Commit { erased_voices: vec![2, 8, 8, 3, 99], ..Commit::default() }).unwrap();
+    assert_eq!([2, 8, 9].map(|n| i.proof(n).unwrap().is_some()), [false, false, true]);
+    i.set_proof(8, 7, b"again").unwrap();
+    assert!(i.proof(8).unwrap().is_none());
+    assert_eq!(i.statement(&[5; 32]).unwrap().map(|h| (h.number, h.erased)), Some((8, true)));
+    // 9 came after its row was erased; now it goes alone and one that comes later stays
+    i.add(&Commit { entries: vec![entry(10, 9, 10, &[], 6)], erased_voices: vec![9], ..Commit::default() }).unwrap();
+    let mut voices = vec![];
+    i.voices(&[10; 32], &mut |h| {
+        voices.push((h.number, h.erased));
+        Walk::On
+    })
+    .unwrap();
+    assert_eq!(voices, [(1, true), (4, true), (9, true), (10, false)], "its row is found by the others");
+
     // a number that does not rise, from the last commit or in this one: nothing of it is applied
     for bad in [vec![entry(9, 7, 60, &[], 3)], vec![entry(12, 7, 60, &[], 3), entry(11, 8, 60, &[], 3)]] {
         assert!(matches!(i.add(&Commit { entries: bad, ..Commit::default() }), Err(ceg_store::Error::Invalid(_))));
@@ -179,7 +197,7 @@ fn promises(i: &mut dyn Index) {
         Walk::On
     })
     .unwrap();
-    assert_eq!(said, [(true, 1), (false, 2), (true, 77), (false, 1), (false, 78), (false, 6)]);
+    assert_eq!(said, [(true, 1), (true, 2), (true, 77), (false, 1), (true, 78), (true, 6), (false, 9)]);
     assert_eq!(numbers(|f| i.room(&[9; 16], &[3], f)), [1, 4, 8, 9], "erased rows keep their places");
     assert_eq!(numbers(|f| i.waiting(&[99; 32], f)), [9], "erasing what is not held does not hold it");
 
@@ -188,7 +206,7 @@ fn promises(i: &mut dyn Index) {
     large.extend([u64::MAX - 1, u64::MAX]);
     let entries = large.iter().map(|n| entry(*n, 200, 70, &[98], 7)).collect();
     i.add(&Commit { entries, ..Commit::default() }).unwrap();
-    assert_eq!(numbers(|f| i.feed(9, f)), large);
+    assert_eq!(numbers(|f| i.feed(10, f)), large);
     assert_eq!(numbers(|f| i.feed(u64::MAX - 1, f)), [u64::MAX]);
     assert_eq!(numbers(|f| i.voices(&[70; 32], f)), large);
     assert_eq!(numbers(|f| i.waiting(&[98; 32], f)), large);

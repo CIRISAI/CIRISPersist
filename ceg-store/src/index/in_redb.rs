@@ -319,15 +319,20 @@ fn apply(db: &Database, commit: &Commit, mut meta: Meta) -> Done<Meta> {
                 }
             }
         }
-        if !commit.erased.is_empty() {
+        if !(commit.erased.is_empty() && commit.erased_voices.is_empty()) {
             let mut proofs = t.open_table(PROOFS)?;
+            let mut erased = commit.erased_voices.clone();
             for row in &commit.erased {
                 for key in voices.range(&row[..]..&behind(row)[..])? {
-                    let mut held = held(&rows, number_at(key?.0.value(), row.len()))?;
-                    held.erased = true;
-                    rows.insert(&numbered(&[], held.number)[..], &row_bytes(&held)[..])?;
-                    proofs.remove(&numbered(&[], held.number)[..])?;
+                    erased.push(number_at(key?.0.value(), row.len()));
                 }
+            }
+            for number in erased {
+                // one it does not have is passed over
+                let Some(mut held) = find(&rows, number)? else { continue };
+                held.erased = true;
+                rows.insert(&numbered(&[], number)[..], &row_bytes(&held)[..])?;
+                proofs.remove(&numbered(&[], number)[..])?;
             }
         }
         if !commit.facts.is_empty() {

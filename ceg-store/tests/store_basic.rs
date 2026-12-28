@@ -8,7 +8,7 @@ use ceg_store::{
     types::{Id, Put},
     Error,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use store_common::*;
 
 fn put(statement: u64, row: u64, bytes: &[u8]) -> Put<'_> {
@@ -17,6 +17,10 @@ fn put(statement: u64, row: u64, bytes: &[u8]) -> Put<'_> {
 
 fn texts(voices: Vec<ceg_store::store::Voice>) -> Vec<Text> {
     voices.into_iter().map(|v| v.text).collect()
+}
+
+fn kept(put: ceg_store::Result<Vec<ceg_store::store::Kept>>) -> Vec<(u64, bool)> {
+    put.unwrap().iter().map(|k| (k.number, k.new)).collect()
 }
 
 #[test]
@@ -30,8 +34,8 @@ fn every_read_of_the_design() {
         statement(&[1], &[4], 1, 1, b"the second"),
         statement(&[], &[], 2, 2, b"a second voice"),
     );
-    assert_eq!(s.put(&[put(1, 1, &a)]).unwrap(), [1]);
-    assert_eq!(s.put(&[put(2, 2, &b), put(3, 1, &c)]).unwrap(), [2, 3]);
+    assert_eq!(kept(s.put(&[put(1, 1, &a)])), [(1, true)]);
+    assert_eq!(kept(s.put(&[put(2, 2, &b), put(3, 1, &c)])), [(2, true), (3, true)]);
     let numbers = |held: Vec<ceg_store::types::Held>| held.iter().map(|h| h.number).collect::<Vec<_>>();
     for reopened in [false, true] {
         let again = reopened.then(|| open(&SimFiles::from_disk(files.disk(), false)).unwrap().0);
@@ -62,12 +66,13 @@ fn a_statement_is_written_once() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
     let (a, b) = (statement(&[], &[1], 0, 0, b"one text"), statement(&[], &[1], 0, 0, b"another"));
-    assert_eq!(s.put(&[put(1, 1, &a), put(1, 1, &a), put(2, 1, &b), put(1, 1, &a)]).unwrap(), [1, 1, 2, 1]);
+    let all = [put(1, 1, &a), put(1, 1, &a), put(2, 1, &b), put(1, 1, &a)];
+    assert_eq!(kept(s.put(&all)), [(1, true), (1, false), (2, true), (1, false)]);
     let before = files.operations();
-    assert_eq!(s.put(&[put(2, 1, &b), put(1, 1, &a)]).unwrap(), [2, 1]);
-    assert_eq!(s.put(&[]).unwrap(), []);
+    assert_eq!(kept(s.put(&[put(2, 1, &b), put(1, 1, &a)])), [(2, false), (1, false)]);
+    assert_eq!(kept(s.put(&[])), []);
     assert_eq!(files.operations(), before, "nothing is written for what is held");
-    assert_eq!(s.put(&[put(1, 1, &a), put(3, 1, &b)]).unwrap(), [1, 3]);
+    assert_eq!(kept(s.put(&[put(1, 1, &a), put(3, 1, &b)])), [(1, false), (3, true)]);
 
     // erased, and then put again: that is the caller's to decide, and it can be read
     assert_eq!(s.erase(&id(1)).unwrap(), 3);
@@ -75,10 +80,10 @@ fn a_statement_is_written_once() {
     assert_eq!(s.erase(&id(9)).unwrap(), 0);
     assert_eq!(s.statement(&id(101)).unwrap().unwrap().text, Text::Erased);
     assert!(s.held(&id(101)).unwrap().unwrap().erased);
-    assert_eq!(s.put(&[put(1, 1, &a)]).unwrap(), [4]);
+    assert_eq!(kept(s.put(&[put(1, 1, &a)])), [(4, true)]);
     assert_eq!(s.held(&id(101)).unwrap().unwrap().number, 4);
     assert_eq!(s.statement(&id(101)).unwrap().unwrap().text, Text::Whole(a.clone()));
-    assert_eq!(s.put(&[put(1, 1, &a)]).unwrap(), [4]);
+    assert_eq!(kept(s.put(&[put(1, 1, &a)])), [(4, false)]);
     assert_eq!(texts(s.row(&id(1)).unwrap()).iter().filter(|t| **t == Text::Erased).count(), 3);
 }
 
@@ -282,15 +287,18 @@ fn several_write_at_once() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
     let b = statement(&[1], &[1], 1, 1, b"text");
+    // whoever writes a statement that several give is told so, and nobody else
+    let first = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for t in 0..4u64 {
-            let (s, b) = (&s, &b);
+            let (s, b, first) = (&s, &b, &first);
             scope.spawn(move || {
                 for n in 0..50 {
                     let numbers = s.put(&[put(t << 8 | n << 1, t, b), put(t << 8 | n << 1 | 1, t, b)]).unwrap();
-                    assert_eq!(numbers[1], numbers[0] + 1);
+                    assert!(numbers.iter().all(|k| k.new) && numbers[1].number == numbers[0].number + 1);
                     // the same statement from all of them is kept once
-                    s.put(&[put(1 << 20 | n, 77, b)]).unwrap();
+                    let new = s.put(&[put(1 << 20 | n, 77, b)]).unwrap()[0].new;
+                    first.fetch_add(new.into(), Ordering::Relaxed);
                     let hash: Id = id(t << 8 | n);
                     s.put_piece(&hash, 40, &mut &[t as u8; 40][..]).unwrap();
                 }
@@ -298,6 +306,7 @@ fn several_write_at_once() {
         }
     });
     assert_eq!(s.feed(0, 9999).unwrap().len(), 4 * 100 + 50);
+    assert_eq!(first.into_inner(), 50);
     assert_eq!(s.pieces(&[0; 32], 9999).unwrap().len(), 200);
     assert!(index_is_right(&s, files.disk(), settings()).unwrap());
 }
