@@ -320,7 +320,7 @@ impl CegBackend {
         let (sha, row) = (*sha256, *row);
         self.statements("note_blob_received", move |s| {
             let _one = s.lock();
-            if s.store.has_piece(&sha)? {
+            if super::blobs::is_held(s.store, &sha)? {
                 s.store.change(&[ceg_store::log::Change {
                     space: spaces::BLOBS_RECEIVED,
                     key: &[sha, row.0].concat(),
@@ -556,7 +556,7 @@ impl Statements<'_> {
         }
     }
 
-    fn at_address(&self, family: &str, address: &str) -> Result<Vec<RowId>, StoreError> {
+    pub(super) fn at_address(&self, family: &str, address: &str) -> Result<Vec<RowId>, StoreError> {
         if address != NO_ADDRESS {
             return self.list(&[Keys::address(family, address)]);
         }
