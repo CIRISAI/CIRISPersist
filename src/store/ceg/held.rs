@@ -109,6 +109,22 @@ impl HeldState {
         })
     }
 
+    /// For [`super::for_tests`]: another token, and no change before now is known.
+    #[cfg(feature = "ceg-under-test")]
+    pub(super) fn go_another_way(&self) {
+        let mut moves = self.moves();
+        moves.now.token = random().unwrap();
+        let now = moves.now;
+        moves.changes.clear();
+        moves.changes.push_back((now, RowId([0; 32])));
+    }
+
+    /// The same: the list of changes is empty.
+    #[cfg(feature = "ceg-under-test")]
+    pub(super) fn forget_changes(&self) {
+        self.moves().changes.clear();
+    }
+
     fn merged(&self) -> RwLockReadGuard<'_, Merged> {
         self.merged.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -287,7 +303,7 @@ impl Statements<'_> {
     }
 
     /// Held statements of these rows changed, one change for each.
-    fn moved(&self, rows: impl IntoIterator<Item = RowId>) {
+    pub(super) fn moved(&self, rows: impl IntoIterator<Item = RowId>) {
         let mut moves = self.state.moves();
         for row in rows {
             let seq = moves.now.seq + 1;

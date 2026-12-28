@@ -94,16 +94,37 @@ blobs are in.
 In SQLite one file holds everything. Here the statements can stay while this device's own facts are lost, and then "there is
 none" can do harm: a row without a fold record counts as concluded, a blob without a tombstone as not taken down.
 
-- An open that is told of loss in the log of facts writes one fact, `RECORDS_LOST`, before all else. It lasts; nothing clears it
-  in step 2. A repair is a later piece.
-- **A part asks `self.absence().is_sure("<function>")?`** where "none" would do harm, right after a look that found nothing, or
-  for every answer where a list could lack something. `self.absence()` is a small value and can be taken into the work on
-  the store. The error is the type's `Backend`.
+- **When.** `Opening::facts_lost` of the store, and nothing else. By its words it is true if the log of facts lost records and
+  nobody knows whose: a segment of facts that is gone or lost its end, or whose header is damaged; a record whose key cannot
+  be read, or whose kind is unknown; the note where the facts begin or how far they go; the facts begun anew; damaged
+  records given up by `tidy_facts`, from the next open on. A damaged **value** whose key can be read is not in it: reading
+  that fact says "damaged". It can be true where the index still knows every key.
+- **What it cannot tell of:** the last commits of the last segment of facts, if they are damaged and the index has not seen
+  them. A power cut does not do that where syncs are kept.
+- **How long.** For ever, in step 2: the store writes it down in a file of its own and never takes it back. The backend keeps no mark
+  beside it, and does not remember what the first open told; that is in the log of the program only.
+- **What a read does then** is one table, `READS` in `lost.rs`: `Stop`, an error that names the loss and the read, or `GoOn`, the
+  answer "none" and one more in a count. **Every line says `Stop`.** The default is the lead's, and the owner is
+  asked whether the two reads that every offered row makes should go on. That is what a damaged SQLite database does today: the node
+  stops until it is restored. A node that stops can be restored; what was taken down and served again cannot be taken back.
+- **A part asks `self.absence().is_sure("<read>")?`** right after a look that found nothing, or for every answer where a list
+  could lack something, and adds its line to `READS` and to the table below. A test (`the_table_has_every_read_that_asks`)
+  reads the sources and fails if a read asks and has no line, or has a line and does not ask.
 - An open removes no piece that has no note while it is not sure (`absence.sure()`).
-- The backend counts all damage in the files of the facts as loss, also where only a value is damaged and its key is known.
-  That is on the safe side: an error in place of "none". The store will say more (its D7).
-- Tested: a fact whose record cannot be read any more, after an open that has to read the log again. The state is there, stays
-  after a close and an open, and the statements are still read. With the loss not written down the test fails.
+
+| read | how often it is asked | what `Stop` costs | what `GoOn` risks |
+|---|---|---|---|
+| `the takedowns of a blob` | at every write of bytes | the store takes no new bytes and fetches none | bytes that were taken down are kept and served again |
+| `has_blob` | at every look before a fetch, and before a delete | an error in place of "no", also for a blob just deleted | a withdrawal or a takedown leaves the bytes |
+| `dag_manifests_of_chunk`, `stream_positions_of_chunk` | before the bytes of a chunk are deleted. Asked for every answer | the delete stands still | bytes that a second file needs are deleted |
+| `purge_tombstoned`, `purge_tombstone_notices` | **for every row offered at the door** and every write of a body | every row offered at the door is refused and every write of a body fails, for as long as the state lasts, and in step 2 nothing ends it | something that was taken down can come back when a peer offers it again. For a takedown the held notice is still there; for a steward's purge the list of its records was only in the facts |
+| `the content master` | once at a start, if there is none | no private content is opened or sealed | a new key is made, and all that was sealed under the old one is lost for good |
+
+For who writes a test: `for_tests().let_go_on("<read>")` makes one read go on, and `for_tests::lose_fact(folder, key)` loses a fact.
+
+- Tested: the state is entered when a fact's key is damaged, is there after a close and an open, and is not entered when only a
+  value is damaged. `Stop` and `GoOn` for one read. The table against the sources.
+- **Not built in step 2:** a way to end the state, and a second copy of the few records that are only in a fact (ERASE.md, section 8).
 
 ## The script
 
@@ -244,10 +265,8 @@ tier, author; what is in `federation_blobs` beside the bytes), and never because
 - **A write:** the pieces first, then **one** `change` with the blob's row and every other fact.
 - **A delete:** **one** `change` that takes the facts away **and writes the note "this piece must go"** (`BLOB_GOING`). Then
   the piece, then the note. A delete removes the piece also when the fact is missing.
-- **An open** always removes the pieces that have a note. A piece with neither a row nor a note it removes only if the fact
-  "records lost" (`RECORDS_LOST`) is not there.
-- **An open that tells of damage or loss in the facts**, or begins a lost log anew, writes `RECORDS_LOST` first. Nothing clears
-  it in step 2.
+- **An open** always removes the pieces that have a note. A piece with neither a row nor a note it removes only if the
+  store has lost no facts ("Records lost" above).
 
 The note and the last two points came from the part "blobs" and are decided by the lead. My first version said that an open
 removes every piece without a row. That deletes good bytes: if the log of facts is damaged or lost, every piece looks loose.

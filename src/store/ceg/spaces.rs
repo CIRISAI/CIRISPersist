@@ -73,8 +73,7 @@ spaces! {
     /// The file-tree cache. Key: the blob's hash.
     TREE_CACHE = 24;
     // ---- the shell
-    /// This store has lost facts, and nobody knows which. Key: one zero byte. The value: what the open told, as text.
-    RECORDS_LOST = 25;
+    // 25 was the state "records lost", which the store itself keeps now
 
     // ---- the part "keys and fold"
     /// What the fold said of a row: held and why, or concluded. Key: the row's id.

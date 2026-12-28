@@ -226,7 +226,7 @@ pub(super) fn delete(store: &CegStore, _alone: &Lock, sha: &Sha) -> Result<bool>
 ///
 /// # Errors
 /// Those of the store. Not that the disk is full: the store is open then, and the next open does the rest.
-pub(in crate::store::ceg) fn at_open(store: &CegStore, absence: Absence) -> Result<()> {
+pub(in crate::store::ceg) fn at_open(store: &CegStore, absence: &Absence) -> Result<()> {
     match clear(store, absence) {
         Err(Error::Full) => {
             tracing::warn!("ceg: the disk is full, and bytes that have to go are still in a file");
@@ -236,7 +236,7 @@ pub(in crate::store::ceg) fn at_open(store: &CegStore, absence: Absence) -> Resu
     }
 }
 
-fn clear(store: &CegStore, absence: Absence) -> Result<()> {
+fn clear(store: &CegStore, absence: &Absence) -> Result<()> {
     let kept = !absence.sure();
     let mut noted = 0;
     let notes = under(store, spaces::BLOB_GOING, &[])?;

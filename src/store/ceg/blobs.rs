@@ -45,7 +45,7 @@ fn is_lost_and_taken_down(store: &CegStore, sha: &Sha) -> Done<bool> {
 /// Refuse bytes that a standing takedown names. Under the writer's lock, which whoever writes a takedown holds too.
 fn refuse_tombstoned(
     store: &CegStore,
-    absence: Absence,
+    absence: &Absence,
     sha: &Sha,
     floor: &TombstoneFloor,
 ) -> Done<()> {
@@ -56,7 +56,7 @@ fn refuse_tombstoned(
 /// Whether a standing takedown names these bytes. Where facts were lost, "none" is not believed.
 fn refused_at_write(
     store: &CegStore,
-    absence: Absence,
+    absence: &Absence,
     sha: &Sha,
     floor: &TombstoneFloor,
 ) -> Done<Result<(), TombstonedAtWrite>> {
@@ -172,7 +172,7 @@ fn link(
 /// if none is taken nothing is written, the stream's row neither.
 fn append_chunks(
     s: &Statements,
-    absence: Absence,
+    absence: &Absence,
     batch: blob_admit::PlannedChunkBatch,
 ) -> Done<Vec<(usize, ItemAppended)>> {
     let store = s.store;
@@ -899,7 +899,7 @@ impl CegBackend {
         }
         let absence = self.absence();
         self.statements("store_planned_chunk_batch", move |s| {
-            append_chunks(&s, absence, batch)
+            append_chunks(&s, &absence, batch)
         })
         .await
     }
@@ -980,7 +980,7 @@ impl CegBackend {
             let store = s.store;
             let mut write = Write::new(&s);
             let r = planned.row;
-            refuse_tombstoned(store, absence, &r.sha256, &planned.tombstones)?;
+            refuse_tombstoned(store, &absence, &r.sha256, &planned.tombstones)?;
             write.blob(NewBlob {
                 sha: r.sha256,
                 kind: &r.storage_kind,
@@ -1025,7 +1025,7 @@ impl CegBackend {
             let store = s.store;
             let mut write = Write::new(&s);
             for row in &planned.rows {
-                refuse_tombstoned(store, absence, &row.sha256, &planned.tombstones)?;
+                refuse_tombstoned(store, &absence, &row.sha256, &planned.tombstones)?;
             }
             let manifest = planned.manifest_sha();
             for row in planned.rows {
