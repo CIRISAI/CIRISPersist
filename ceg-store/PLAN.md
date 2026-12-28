@@ -163,7 +163,11 @@ parts D and E must use:
 - **One thing does not fit yet:** if the head of an erasure's own record is damaged and the index is made
   again, the index says `erased: false` for that row while the log gives no bytes. Part B is repairing it in
   `walk`. Until then trust the log's `bytes: None` over `Held.erased`.
-- **No test runs redb over `SystemFiles`** on any system: the large index tests are in memory. E adds one.
+- **No test that runs puts the log or redb on `SystemFiles`**, on any system: the large tests are in memory,
+  and only the ignored measurements open real files. E adds a run of the whole store on `SystemFiles`,
+  short enough for every system.
+- **The fork** (2026-12-28, `ceg-store/step1` at 39a86416): 71 of 71 tests pass on macOS and on Windows,
+  in about 3 min 15 s each. The 72nd, a real full disk, is Linux-only.
 - **Where syncs are not kept** (`Durability::BestEffort`) redb can panic after a cut, since old blocks with
   their old checksums look sound. D's rule there: the index is made again at open unless the store was
   closed cleanly. A drive that lies about syncs stays outside what is modelled.
