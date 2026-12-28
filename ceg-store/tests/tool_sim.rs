@@ -269,6 +269,8 @@ fn an_index_with_wrong_blocks_stops_nothing() {
         let folder = folder(&disk);
         let check = folder.run("check", &[]);
         assert!(check.code < 2, "block {block}: {check:?}");
+        // what the engine says of a file can have the file's bytes in it
+        assert!(!check.out.contains(|c: char| c.is_control() && c != '\n'), "block {block}: {:?}", check.out);
         unsound.fetch_add(check.code as usize, Ordering::Relaxed);
         let export = folder.run_only("export", &[]);
         assert!((export.code, &export.out) == (0, &right), "block {block}: {}", export.err);
