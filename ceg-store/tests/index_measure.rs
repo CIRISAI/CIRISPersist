@@ -92,14 +92,28 @@ fn open_in_a_process_of_its_own() {
         assert!(i.statement(&entry(r.to(last.into())).statement).unwrap().is_some());
     }
     println!("    20,000 statements by id: {:.1?} each; memory at most {} KB", t.elapsed() / 20_000, memory().1);
-    let (room, mut n) = (entry(0).reading.room.unwrap().0, 0);
-    let t = Instant::now();
-    i.room(&room, &[0, 1, 2], &mut |_| {
-        n += 1;
-        Walk::On
-    })
-    .unwrap();
-    println!("    {n} rows of a room in 3 families: {:.1?}; memory at most {} KB", t.elapsed(), memory().1);
+    // for keys and rooms of random rows, so that the large ones come most often
+    let (mut n, t) = (0, Instant::now());
+    for x in 0..2000 {
+        let (key, mut left) = (entry(r.to(last.into())).reading.keys[x % 4], 50);
+        let newest = i.under(&key, &mut |_| {
+            (n, left) = (n + 1, left - 1);
+            [Walk::Stop, Walk::On][usize::from(left > 0)]
+        });
+        newest.unwrap();
+    }
+    println!("    the newest 50 under a key, 2,000 times ({n} rows): {:.1?} each", t.elapsed() / 2000);
+    let (mut n, t) = (0, Instant::now());
+    for _ in 0..20 {
+        let room = entry(r.to(last.into())).reading.room.unwrap().0;
+        i.room(&room, &[0, 1, 2], &mut |_| {
+            n += 1;
+            Walk::On
+        })
+        .unwrap();
+    }
+    println!("    a room in 3 families, 20 times ({n} rows): {:.1?} for 1,000 rows", t.elapsed() * 1000 / n.max(1));
+    println!("    memory at most {} KB", memory().1);
     if std::env::var("DIE").is_ok() {
         // as after a power cut: not closed
         std::process::exit(0);
@@ -136,7 +150,7 @@ fn what_it_costs() {
     }
     drop(i);
     let size = std::fs::metadata(files.dir.join("index")).unwrap().len();
-    println!("{entries} entries in {:.1?}, {} MB, {} bytes each", t.elapsed(), size >> 20, size / entries);
+    println!("{entries} entries in {:.1?}, {size} bytes, {} each", t.elapsed(), size / entries);
 
     open(&files.dir, "opened after a close:", true);
     open(&files.dir, "opened after a process that did not close:", false);
@@ -144,7 +158,7 @@ fn what_it_costs() {
     let mut i = RedbIndex::open(files.clone()).unwrap();
     let mut next = entries;
     for (many, flush_after) in [(1, 1), (1, 16), (1, 64), (64, 64), (1, 256), (1, 1000)] {
-        let (before, t, count) = (files.io(), Instant::now(), (4 * flush_after).max(200));
+        let (before, t, count) = (files.io(), Instant::now(), (10 * flush_after).max(640));
         for n in 0..count / many {
             i.add(&commit(next, many)).unwrap();
             next += many;
@@ -155,8 +169,8 @@ fn what_it_costs() {
         i.flush().unwrap();
         let (now, count) = (files.io(), count / many * many);
         println!(
-            "{many} in a commit, a flush after {flush_after}: {} KB written, {} KB read, {:.1} syncs, {:.1?} for one entry",
-            (now[1] - before[1]) / count / 1024,
+            "{many} in a commit, a flush after {flush_after}: {:.1} KB written, {} KB read, {:.1} syncs, {:.1?} for one entry",
+            (now[1] - before[1]) as f64 / count as f64 / 1024.0,
             (now[0] - before[0]) / count / 1024,
             (now[2] - before[2]) as f64 / count as f64,
             t.elapsed() / count as u32

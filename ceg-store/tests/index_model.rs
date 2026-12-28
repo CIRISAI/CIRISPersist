@@ -182,4 +182,70 @@ fn promises(i: &mut dyn Index) {
     assert_eq!(said, [(true, 1), (false, 2), (true, 77), (false, 1), (false, 78), (false, 6)]);
     assert_eq!(numbers(|f| i.room(&[9; 16], &[3], f)), [1, 4, 8, 9], "erased rows keep their places");
     assert_eq!(numbers(|f| i.waiting(&[99; 32], f)), [9], "erasing what is not held does not hold it");
+
+    // numbers of every length stay in order, in every list, up to the last there is
+    let mut large: Vec<u64> = (1..8).flat_map(|bytes| [(1 << (8 * bytes)) - 1, 1 << (8 * bytes)]).collect();
+    large.extend([u64::MAX - 1, u64::MAX]);
+    let entries = large.iter().map(|n| entry(*n, 200, 70, &[98], 7)).collect();
+    i.add(&Commit { entries, ..Commit::default() }).unwrap();
+    assert_eq!(numbers(|f| i.feed(9, f)), large);
+    assert_eq!(numbers(|f| i.feed(u64::MAX - 1, f)), [u64::MAX]);
+    assert_eq!(numbers(|f| i.voices(&[70; 32], f)), large);
+    assert_eq!(numbers(|f| i.waiting(&[98; 32], f)), large);
+    assert_eq!(numbers(|f| i.room(&[9; 16], &[7], f)), large);
+    i.set_proof(u64::MAX, 1, b"last").unwrap();
+    assert_eq!(i.proof(u64::MAX).unwrap().unwrap().1, b"last");
+    i.add(&Commit { erased: vec![[70; 32]], moved: vec![(1 << 32, at(5))], ..Commit::default() }).unwrap();
+    assert!(i.proof(u64::MAX).unwrap().is_none());
+    let mut told = vec![];
+    i.voices(&[70; 32], &mut |h| {
+        told.push((h.erased, h.at.offset == 5));
+        Walk::On
+    })
+    .unwrap();
+    assert!(told.iter().all(|t| t.0) && told.iter().filter(|t| t.1).count() == 1);
+    let newest: Vec<u64> = large.iter().rev().copied().collect();
+    assert_eq!(numbers(|f| i.namers(&[98; 32], f)), newest);
+    assert_eq!(numbers(|f| i.under(&[1; 16], f))[..large.len()], newest);
+}
+
+/// An index whose file says another format is not read: a new one begins in its place.
+#[test]
+#[cfg(feature = "redb")]
+fn another_format_is_thrown_away() {
+    let files = MemFiles::default();
+    let mut m = Maker::new(5, IDS);
+    let mut i = RedbIndex::open(files.clone()).unwrap();
+    for _ in 0..10 {
+        i.add(&m.commit()).unwrap();
+    }
+    let said = everything(&i, IDS).unwrap();
+    drop(i);
+    let now = files.disk().files["index"].clone();
+    // the format is the last byte of the magic number, at the beginning of both heads, and the checksum is right
+    let with = |format: u8| {
+        let mut b = now.clone();
+        for head in [0, 4096] {
+            let h = &mut b[head..head + 512];
+            h[7] = format;
+            let mut sum = crc32fast::Hasher::new();
+            sum.update(&h[..24]);
+            sum.update(&h[28..]);
+            h[24..28].copy_from_slice(&sum.finalize().to_le_bytes());
+        }
+        MemFiles::with([("index".to_string(), b)].into())
+    };
+    let format = now[7];
+    same(&everything(&RedbIndex::open(with(format)).unwrap(), IDS).unwrap(), &said, "this format");
+    let nothing = everything(&MemoryIndex::new(), IDS).unwrap();
+    for other in [format - 1, format + 1] {
+        let files = with(other);
+        let mut i = RedbIndex::open(files.clone()).unwrap();
+        same(&everything(&i, IDS).unwrap(), &nothing, format!("format {other}"));
+        m.empty();
+        i.add(&m.commit()).unwrap();
+        let after = everything(&i, IDS).unwrap();
+        drop(i);
+        same(&everything(&RedbIndex::open(files).unwrap(), IDS).unwrap(), &after, "made again");
+    }
 }

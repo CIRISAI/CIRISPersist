@@ -274,7 +274,8 @@ mod tests {
     fn the_file_that_goes_is_not_opened() {
         let files = Noted(SimFiles::new(), Mutex::default());
         for generation in [2, 3] {
-            let header = Header { kind: Kind::Statements, segment: 1, generation, previous_end: 0, salt: 1, next: 1 };
+            let header =
+                Header { kind: Kind::Statements, segment: 1, generation, previous_end: 0, salt: 1, next: 1, end: 0 };
             let f = files.0.open(&name(Kind::Statements, 1, generation), true).unwrap().unwrap();
             f.write_at(&header.encode(), 0).unwrap();
         }

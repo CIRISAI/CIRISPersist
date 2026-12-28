@@ -159,7 +159,6 @@ fn where_syncs_are_not_kept_nothing_wrong_is_served() {
 /// What follows from it: if the lost part had the record of an erasure, and the row was put again later, and that is
 /// damaged, the row is called erased and not damaged (`unsaid` in `src/log/walk.rs`).
 #[test]
-#[ignore = "needs a change in src/log: a tidied segment that lost its end is told of by nobody"]
 fn a_tidied_segment_that_lost_its_end_is_told_of() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
