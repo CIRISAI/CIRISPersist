@@ -94,6 +94,10 @@ UNDER = {"AuditService": '#[cfg(feature = "cirisaudit")]'}
 BY_HAND = {
     "AgentRecordNotes": "agent_records.rs", "GraphService": "graph.rs", "DropEdge": "graph.rs",
     "ArmBytesPause": "", "ArmEvictPause": "",  # hooks of SQLite's own tests
+    # Services over SQLite's connection that only Python's layer uses, and with `ceg` there is no Python.
+    **dict.fromkeys(("CorrelationService", "CreationCeremonyService", "DeferralReportService", "IncidentService",
+                     "LegacyMigrationService", "MaintenanceLockService", "SecretsService", "ServiceTokenRevocationService",
+                     "TaskService", "TelemetryService", "ThoughtService", "TicketService", "WaCertService"), ""),
 }
 
 # Short names every file of Rust knows, and short names of a signature itself.
@@ -118,7 +122,7 @@ RULES: list[tuple[str, str]] = [
     ("sealed", r"^BlobFloorStore::store_stream_dek(_grants)?$"),
     ("blobs", r"^(HeldBlobScope|ManifestBlobs|BlobFloorStore|BlobWriteStore|TreeCacheStore|RoomEvictionStore)::"),
     ("blobs", r"^Backend::\w*trace_blob\w*$"),
-    ("blobs", r"^FederationDirectory::dag_\w+$"),
+    ("blobs", r"^FederationDirectory::(dag_\w+|held_blob_is_a_disclosure)$"),
     ("sealed", r"^FederationDirectory::\w*disclosure_seal\w*$"),
     ("sealed", r"^BlobStorage::(\w*at_rest_grant\w*|community_dek_\w+|stream_dek_\w+|stream_key_state|\w*key_grant\w*"
              r"|load_\w+|minter_of_blob|\w*blob_epoch\w*)$"),

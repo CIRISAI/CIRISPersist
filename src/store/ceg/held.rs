@@ -95,18 +95,34 @@ impl HeldState {
             token: random()?,
             seq: 0,
         };
+        // its whole length at once: it is short, and else it grows by leaps while the store is used
+        let mut changes = VecDeque::with_capacity(CHANGES + 1);
+        // So that "since the open" can be answered: this entry is of no change, and its row is never given. A store that
+        // never held a statement has none, as SQLite's list, which begins with the first change.
+        changes.extend(newest.map(|_| (now, RowId([0; 32]))));
         Ok(Self {
             last: Mutex::new(Last(last)),
-            moves: Mutex::new(Moves {
-                now,
-                // So that "since the open" can be answered: this entry is of no change, and its row is never given. A
-                // store that never held a statement has none, as SQLite's list, which begins with the first change.
-                changes: newest.map(|_| (now, RowId([0; 32]))).into_iter().collect(),
-            }),
+            moves: Mutex::new(Moves { now, changes }),
             merged: RwLock::new(merged),
             told: Mutex::default(),
             subjects: Mutex::default(),
         })
+    }
+
+    /// For [`super::for_tests`]: another token, and no change before now is known.
+    #[cfg(feature = "ceg-under-test")]
+    pub(super) fn go_another_way(&self) {
+        let mut moves = self.moves();
+        moves.now.token = random().unwrap();
+        let now = moves.now;
+        moves.changes.clear();
+        moves.changes.push_back((now, RowId([0; 32])));
+    }
+
+    /// The same: the list of changes is empty.
+    #[cfg(feature = "ceg-under-test")]
+    pub(super) fn forget_changes(&self) {
+        self.moves().changes.clear();
     }
 
     fn merged(&self) -> RwLockReadGuard<'_, Merged> {
@@ -156,7 +172,15 @@ impl Statements<'_> {
     /// While it is held, **never**:
     /// - take it again, also not through another function of the backend: that waits for ever;
     /// - wait for anything but the store's own files: no network, no signer, no `block_on`. All other writers wait too;
-    /// - keep it over an `.await`. It lives and ends in the work given to [`super::CegBackend::statements`].
+    /// - keep it over an `.await`. It lives and ends in the work given to [`super::CegBackend::statements`];
+    /// - take it in the rule (`rule.rs`): the store asks the rule while it holds its own log, and whoever has this lock may
+    ///   wait for that log;
+    /// - give the store a reader for a piece that waits for something else. Bytes in memory are fine;
+    /// - call `tidy`, `check` or `flush` of the store. It waits for nobody, but every writer would wait for all of it.
+    ///
+    /// **A panic while it is held does not close it.** The next writer finds the work half done, as after a power cut, but
+    /// in a running process where no open mends it. So each sequence of several calls under it has to bear that: the
+    /// same call made again has to finish it.
     pub(super) fn lock(&self) -> Lock<'_> {
         Lock(
             self.state
@@ -287,7 +311,7 @@ impl Statements<'_> {
     }
 
     /// Held statements of these rows changed, one change for each.
-    fn moved(&self, rows: impl IntoIterator<Item = RowId>) {
+    pub(super) fn moved(&self, rows: impl IntoIterator<Item = RowId>) {
         let mut moves = self.state.moves();
         for row in rows {
             let seq = moves.now.seq + 1;

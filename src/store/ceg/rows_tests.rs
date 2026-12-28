@@ -966,6 +966,49 @@ async fn a_damaged_statement_is_missing_until_it_is_put_again() {
     assert_eq!(since, first, "this device did hold it then");
 }
 
+/// Where facts were lost and nobody knows which, no list of rows is given: one that is missing would let bytes go out, or
+/// be deleted. Out of that state the answer is the list, or that there is none.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blobs_rows_are_not_said_where_facts_were_lost() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (one, two, none) = ([0xA1; 32], [0xB2; 32], [0xC3; 32]);
+    let row = |n: u8| RowId([n; 32]);
+    let fact = |sha: [u8; 32], row: RowId| [sha, row.0].concat();
+    {
+        let ceg = CegBackend::open(folder.path()).await.expect("open");
+        // below the door, which asks whether the blob is held
+        // the last commit of the log is not the one that is lost: damage there reads as a write that was cut
+        for key in [fact(two, row(3)), fact(two, row(2)), fact(one, row(1))] {
+            let put = ceg.open.store.change(&[ceg_store::log::Change {
+                space: spaces::BLOBS_RECEIVED,
+                key: &key,
+                value: Some(&[]),
+            }]);
+            put.expect("put");
+        }
+        let said = |sha| {
+            let ceg = &ceg;
+            async move { ceg.blob_received_under(&sha).await.expect("read") }
+        };
+        assert_eq!(said(one).await, [row(1)]);
+        assert_eq!(said(two).await, [row(2), row(3)]);
+        assert!(said(none).await.is_empty());
+    }
+    let lost = super::super::for_tests::lose_fact(folder.path(), &fact(two, row(3)));
+    assert!(lost.expect("lose") > 0);
+    let ceg = CegBackend::open(folder.path()).await.expect("open");
+    // the one that was lost, one whose list is short now, one that is whole, and one that never was
+    for sha in [two, one, none] {
+        let said = ceg.blob_received_under(&sha).await.expect_err("not known");
+        let said = said.to_string();
+        assert!(
+            said.contains("records lost") && said.contains("blob_received_under"),
+            "{said}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_changes_reach_as_far_back_as_sqlites() {
     let ceg = CegBackend::open_in_memory().await.expect("open");

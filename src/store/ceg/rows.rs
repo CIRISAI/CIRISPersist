@@ -235,9 +235,13 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<Vec<RowId>, crate::federation::Error> {
         let sha = *sha256;
+        let absence = self.absence();
         self.store("blob_received_under", move |store| {
             let mut rows = vec![];
             let mut from = sha.to_vec();
+            // Whoever asks reads the row that is not in the list, also where another one is: the bytes a second row keeps
+            // would be deleted with the first (ROWS.md, section 11). So it is asked for every list and not only for "none".
+            absence.is_sure::<crate::federation::Error>("blob_received_under")?;
             loop {
                 let page = store.facts(spaces::BLOBS_RECEIVED, &from, PART)?;
                 for key in &page {
@@ -931,8 +935,9 @@ struct SubjectsOf {
 impl CegBackend {
     pub(crate) async fn first_row_stating(
         &self,
-        _digest: &[u8; 32],
+        digest: &[u8; 32],
     ) -> Result<Option<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        let _ = digest;
         not_yet("first_row_stating")
     }
 }

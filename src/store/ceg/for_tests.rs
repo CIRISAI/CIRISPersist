@@ -4,16 +4,18 @@
 //! It is behind `ceg-under-test`, the one feature that is never part of a release, and not behind one of its own: a
 //! second such feature would be a second thing to keep out of a node's build.
 //!
-//! Nothing here goes through a function of the backend. So what a part keeps in memory (a generation, a cache) is not
-//! told of a change made here. Make it before the thing is first asked for, or open the store again.
+//! Nothing here goes through a function of the backend. What is erased or damaged here moves the generation, as SQL's
+//! `DELETE` and `UPDATE` do. What else a part keeps in memory is not told: change a fact before it is first asked for,
+//! or open the store again.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use ceg_store::log::Change;
 use ceg_store::store::Text;
-use ceg_store::types::Space;
+use ceg_store::types::{Put, Space};
 
 use super::{spaces, CegBackend};
+use crate::federation::edition2::names::RowId;
 use crate::store::Error;
 
 /// What a store holds.
@@ -98,9 +100,115 @@ impl ForTests<'_> {
     /// # Errors
     /// The store's.
     pub async fn erase_row(&self, row_id: &[u8; 32]) -> Result<usize, Error> {
-        let row = *row_id;
+        let row = RowId(*row_id);
         self.0
-            .store("for_tests", move |store| Ok(store.erase(&row)?))
+            .statements("for_tests", move |s| Ok(s.erase(&mut s.lock(), &row)?))
+            .await
+    }
+
+    /// Say that this row was first held so many microseconds later, or earlier with a minus. The log keeps what it was
+    /// told once, so the row is erased and put again, and then it is the last in the feed. How many voices it has.
+    ///
+    /// # Errors
+    /// The store's; a voice of it cannot be read.
+    pub async fn held_later(&self, row_id: &[u8; 32], by_us: i64) -> Result<usize, Error> {
+        let row = RowId(*row_id);
+        self.0
+            .statements("for_tests", move |s| {
+                let mut lock = s.lock();
+                let voices: Vec<_> = s.store.voices(&row.0)?;
+                let mut again = vec![];
+                for v in voices.iter().filter(|v| !v.erased) {
+                    let Some(Text::Whole(text)) = s.store.statement(&v.statement)?.map(|v| v.text)
+                    else {
+                        return Err(Error::Backend("ceg: a voice cannot be read".into()).into());
+                    };
+                    let time = v.first_held.saturating_add_signed(by_us);
+                    again.push((v.statement, time, text));
+                }
+                s.erase(&mut lock, &row)?;
+                let puts: Vec<_> = again
+                    .iter()
+                    .map(|(statement, first_held, bytes)| Put {
+                        statement: *statement,
+                        row: row.0,
+                        first_held: *first_held,
+                        bytes,
+                    })
+                    .collect();
+                s.store.put(&puts)?;
+                s.moved([row]);
+                Ok(puts.len())
+            })
+            .await
+    }
+
+    /// Say that this blob came so many milliseconds earlier, and under no row that is known: as before the backend
+    /// noted that.
+    ///
+    /// # Errors
+    /// It is not held; the store's.
+    pub async fn blob_is_older(&self, sha256: &[u8; 32], by_ms: i64) -> Result<(), Error> {
+        let sha = *sha256;
+        self.0
+            .statements("for_tests", move |s| {
+                let _lock = s.lock();
+                let failed = |what: &str| Error::Backend(format!("ceg: an older blob: {what}"));
+                let mut under = s.store.facts(spaces::BLOBS_RECEIVED, &sha, usize::MAX)?;
+                under.retain(|key| key.starts_with(&sha));
+                let row = s.store.fact(spaces::BLOB, &sha)?;
+                let mut row: serde_json::Value = serde_json::from_slice(&row.unwrap_or_default())
+                    .map_err(|e| failed(&e.to_string()))?;
+                let seen = row["first_seen"].as_str().unwrap_or_default();
+                let seen = chrono::DateTime::parse_from_rfc3339(seen)
+                    .map_err(|e| failed(&e.to_string()))?;
+                let seen = seen.with_timezone(&chrono::Utc) - chrono::Duration::milliseconds(by_ms);
+                row["first_seen"] = seen.to_rfc3339().into();
+                let row = row.to_string();
+                let mut changes = vec![Change {
+                    space: spaces::BLOB,
+                    key: &sha,
+                    value: Some(row.as_bytes()),
+                }];
+                changes.extend(under.iter().map(|key| Change {
+                    space: spaces::BLOBS_RECEIVED,
+                    key,
+                    value: None,
+                }));
+                Ok(s.store.change(&changes)?)
+            })
+            .await
+    }
+
+    /// The generation of a copy of this store that went another way since: as long, with another token, and it knows
+    /// none of the changes made before.
+    pub fn go_another_way(&self) {
+        self.0.open.held.go_another_way();
+    }
+
+    /// Forget which rows changed, as after more changes than the list holds.
+    pub fn forget_changes(&self) {
+        self.0.open.held.forget_changes();
+    }
+
+    /// Say of every proof kept with a held statement that it was run under these rules. How many there were.
+    ///
+    /// # Errors
+    /// The store's.
+    pub async fn proofs_are_of(&self, rules: &str) -> Result<usize, Error> {
+        let rules = rules.to_owned();
+        self.0
+            .store("for_tests", move |store| {
+                let number = super::rule::number_of(&[&rules]);
+                let mut had = 0;
+                for held in store.feed(0, usize::MAX)? {
+                    if store.proof(held.number)?.is_some() {
+                        store.set_proof(held.number, number, rules.as_bytes())?;
+                        had += 1;
+                    }
+                }
+                Ok(had)
+            })
             .await
     }
 
@@ -167,12 +275,26 @@ impl ForTests<'_> {
         for voice in &voices {
             self.damage_statement(&voice.statement).await?;
         }
+        // as SQL's `UPDATE` does. A disk that goes bad by itself moves nothing
+        let moved: Result<(), Error> = self
+            .0
+            .statements("for_tests", move |s| {
+                s.moved([RowId(row)]);
+                Ok(())
+            })
+            .await;
+        moved?;
         Ok(voices.len())
     }
 
     /// Whether the backend is sure that a fact it does not find is not there (`lost.rs`).
     pub fn absence_is_sure(&self) -> bool {
         self.0.absence().sure()
+    }
+
+    /// From now on this read answers "none" where facts were lost, as if the table in `lost.rs` said so.
+    pub fn let_go_on(&self, read: &str) {
+        self.0.absence().let_go_on(read);
     }
 
     /// Count what the store holds. It is counted from the index and not from the files.
@@ -229,6 +351,14 @@ pub fn lose_fact(folder: &Path, key: &[u8]) -> std::io::Result<usize> {
     }
     std::fs::remove_file(folder.join("index"))?;
     Ok(places)
+}
+
+/// Say of the store in `folder`, which nobody has open, that it lost facts and nobody knows which. None is lost by this.
+///
+/// # Errors
+/// The file cannot be written.
+pub fn say_facts_were_lost(folder: &Path) -> std::io::Result<()> {
+    super::lost::say(folder)
 }
 
 /// Every file under `folder`.
