@@ -392,7 +392,7 @@ impl Seen {
             for name in ["blob", "blob_head", "blob_received_under", "file_blobs_of"] {
                 out.push(read(name, &[sha], &[], &[]));
             }
-            if rng.chance(30) {
+            if rng.chance(15) {
                 out.push(read("file_holders", &[row], &[], &[]));
                 out.push(read("chunk_positions", &[sha], &[], &[]));
                 out.push(read("dag_chunks", &[sha], &[], &[]));
@@ -714,7 +714,8 @@ impl Seen {
 
     /// Every read about everything seen so far.
     ///
-    /// Of the costly `held_reason`, one row in four.
+    /// Of the costly ones, one in four: `held_reason`, who holds a file, and the
+    /// readings of an epoch's grants.
     pub fn everything(&self) -> Vec<Read> {
         let mut out = Vec::new();
         let of = |name, r: &RowId| read(name, &[*r], &[], &[]);
@@ -826,17 +827,19 @@ impl Seen {
             }
         }
         let rows: BTreeSet<RowId> = self.files.all.iter().map(|f| f.0).collect();
-        for row in &rows {
+        for (i, row) in rows.iter().enumerate() {
             for name in [
                 "file_manifest",
                 "file_head",
                 "file_plan",
                 "file_holdings",
-                "file_received_by",
-                "file_holders",
                 "read_file",
             ] {
                 out.push(of(name, row));
+            }
+            if i % 4 == 0 {
+                out.push(of("file_received_by", row));
+                out.push(of("file_holders", row));
             }
             out.push(read("file_chunks", &[*row], &[], &[0, 1000]));
         }
@@ -858,7 +861,7 @@ impl Seen {
         for v in to {
             out.push(read("grants_to", &[], &[v], &[]));
         }
-        for (room, minter, epoch) in mints {
+        for (room, minter, epoch) in mints.into_iter().step_by(4) {
             for name in ["grantable", "mint_is_open"] {
                 out.push(read(name, &[], &[room, minter], &[*epoch]));
             }

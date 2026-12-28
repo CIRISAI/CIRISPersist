@@ -51,7 +51,7 @@ gets a new engine).
 
 After each step the test compares the step's own answer, then about 25 reads: those the step can have
 changed, five more of the store and, every second step, one reading above it. At a world's end it reads
-everything about everything (of `held_reason`, one row in four). With that a run makes about 42 reads a step
+everything about everything (of the costliest, one in four). With that a run makes about 42 reads a step
 of each side.
 
 A `mark` step keeps the generation and the place in the feed. Its answer is the whole feed since the last
