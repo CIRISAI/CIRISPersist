@@ -16,10 +16,10 @@ own facts by space
   4      1 facts, 368 bytes with their records
 large pieces of bytes: 1, together 100000 bytes
 
-  number  first held                   length  state    row                                                               statement
-       1  2023-11-14T22:13:20.101Z          -  erased   0000000000000001abababababababababababababababababababababababab  0000000000000065abababababababababababababababababababababababab
-       2  2023-11-14T22:13:20.102Z          -  erased   0000000000000001abababababababababababababababababababababababab  0000000000000066abababababababababababababababababababababababab
-       3  2023-11-14T22:13:20.103Z         23  held     0000000000000002abababababababababababababababababababababababab  0000000000000067abababababababababababababababababababababababab
-       4  2023-11-14T22:13:20.104Z        300  held     0000000000000003abababababababababababababababababababababababab  0000000000000068abababababababababababababababababababababababab
-       5  2023-11-14T22:13:20.105Z        506  held     0000000000000004abababababababababababababababababababababababab  0000000000000069abababababababababababababababababababababababab
+  number            first held     length  state    row                                                               statement
+       1         1700000000101          -  erased   0000000000000001abababababababababababababababababababababababab  0000000000000065abababababababababababababababababababababababab
+       2         1700000000102          -  erased   0000000000000001abababababababababababababababababababababababab  0000000000000066abababababababababababababababababababababababab
+       3         1700000000103         23  held     0000000000000002abababababababababababababababababababababababab  0000000000000067abababababababababababababababababababababababab
+       4         1700000000104        300  held     0000000000000003abababababababababababababababababababababababab  0000000000000068abababababababababababababababababababababababab
+       5         1700000000105        506  held     0000000000000004abababababababababababababababababababababababab  0000000000000069abababababababababababababababababababababababab
 exit 0
