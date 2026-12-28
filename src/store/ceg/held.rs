@@ -1,0 +1,396 @@
+//! The held statements: every change of them, and what this backend keeps beside the store for them.
+//!
+//! **Whoever puts or erases a statement does it here** ([`CegBackend::statements`]). The store alone does not move
+//! the generation, and Persist would go on serving what it kept.
+//!
+//! - **One lock around every change** ([`Statements::lock`]). A new statement's time is the clock or one more than the
+//!   last, so the times rise with the store's numbers, and the feed's cursor rests on that.
+//! - **The generation**: a random token that is new at each change of a held statement (a new one, a merge of
+//!   receipts, an erasure) and at nothing else, a count of these changes, and the last 4,096 changed rows. It is in
+//!   memory and begins anew at each open. It moves **after** the store's commit: a reader may hold rows newer than
+//!   its token, never older ones.
+//! - **The merged receipts.** Receipts are outside what a statement signs, and a later copy can bring new ones. SQLite
+//!   rewrites the held bytes then and moves the statement to the end of the feed. The log is not rewritten here: the
+//!   receipts and the new time are a fact, and are put into the bytes when these are read.
+//!
+//! `design/ceg-store/step2/ROWS.md`, sections 2, 4 and 6, says why and what a power cut leaves.
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
+
+use ceg_store::log::Change;
+use ceg_store::store::{Text, Voice};
+use ceg_store::types::{Id, Put};
+use ceg_store::Error as StoreError;
+
+use super::{spaces, CegStore};
+use crate::federation::edition2::names::RowId;
+use crate::federation::edition2::receipts;
+use crate::federation::edition2::store::{next_admitted_us, Changed, Generation};
+
+/// So many changes are kept to say what changed since, as SQLite does (V308).
+const CHANGES: usize = 4096;
+
+/// What is kept in memory beside the store. One for each open store.
+pub(super) struct HeldState {
+    last: Mutex<Last>,
+    moves: Mutex<Moves>,
+    merged: RwLock<Merged>,
+    /// Damaged statements that were told of, by number: each is told once.
+    told: Mutex<HashSet<u64>>,
+    pub(super) subjects: Mutex<super::rows::Subjects>,
+}
+
+/// The largest time given to a statement, POSIX microseconds.
+struct Last(Option<i64>);
+
+struct Moves {
+    now: Generation,
+    /// The last changes, the oldest first: the generation each one made and the row it was about.
+    changes: VecDeque<(Generation, RowId)>,
+}
+
+/// The statements whose receipts were merged.
+#[derive(Default)]
+struct Merged {
+    time: HashMap<Id, i64>,
+    order: BTreeSet<(i64, Id)>,
+}
+
+/// The right to change held statements. One at a time has it.
+pub(super) struct Lock<'a>(MutexGuard<'a, Last>);
+
+/// A statement to keep.
+pub(super) struct New<'a> {
+    pub(super) statement: Id,
+    pub(super) row: Id,
+    /// As it was offered.
+    pub(super) bytes: &'a [u8],
+}
+
+impl HeldState {
+    /// For a store that has just been opened, before anybody else has it.
+    pub(super) fn open(store: &CegStore) -> Result<Self, StoreError> {
+        let mut merged = Merged::default();
+        let mut gone = vec![];
+        for key in store.facts(spaces::RECEIPTS, &[], usize::MAX)? {
+            let id = Id::try_from(&key[..]).ok();
+            let held = id.map(|id| store.held(&id)).transpose()?.flatten();
+            let fact = store.fact(spaces::RECEIPTS, &key)?;
+            match (id, fact.as_deref().and_then(decode)) {
+                (Some(id), Some((time, _))) if held.is_some_and(|h| !h.erased) => {
+                    merged.set(id, time);
+                }
+                // its row was erased, and a power cut came before this went too
+                _ => gone.push(key),
+            }
+        }
+        let changes: Vec<_> = gone.iter().map(|key| delete(key)).collect();
+        store.change(&changes)?;
+        let newest = store.newest()?.map(|h| h.first_held as i64);
+        let last = newest.max(merged.order.last().map(|(time, _)| *time));
+        let now = Generation {
+            token: random()?,
+            seq: 0,
+        };
+        Ok(Self {
+            last: Mutex::new(Last(last)),
+            moves: Mutex::new(Moves {
+                now,
+                // So that "since the open" can be answered: this entry is of no change, and its row is never given. A
+                // store that never held a statement has none, as SQLite's list, which begins with the first change.
+                changes: newest.map(|_| (now, RowId([0; 32]))).into_iter().collect(),
+            }),
+            merged: RwLock::new(merged),
+            told: Mutex::default(),
+            subjects: Mutex::default(),
+        })
+    }
+
+    fn merged(&self) -> RwLockReadGuard<'_, Merged> {
+        self.merged.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn moves(&self) -> MutexGuard<'_, Moves> {
+        self.moves.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Merged {
+    fn set(&mut self, id: Id, time: i64) {
+        self.remove(&id);
+        self.time.insert(id, time);
+        self.order.insert((time, id));
+    }
+
+    fn remove(&mut self, id: &Id) {
+        if let Some(time) = self.time.remove(id) {
+            self.order.remove(&(time, *id));
+        }
+    }
+}
+
+/// The store together with what is kept beside it. What a function here does with statements goes through this.
+#[derive(Clone, Copy)]
+pub(super) struct Statements<'a> {
+    pub(super) store: &'a CegStore,
+    pub(super) state: &'a HeldState,
+}
+
+impl Statements<'_> {
+    /// Keep every other change of held statements out until it is dropped.
+    pub(super) fn lock(&self) -> Lock<'_> {
+        Lock(
+            self.state
+                .last
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    /// Keep statements, in one commit. Which of them were new, in the order given.
+    ///
+    /// What is held is what [`receipts::held_bytes`] makes of the offered bytes. A statement that is held already
+    /// takes the receipts it did not have.
+    pub(super) fn put(&self, lock: &mut Lock, new: &[New]) -> Result<Vec<bool>, StoreError> {
+        for n in new {
+            super::erase::before_put(self, lock, &RowId(n.row))?;
+            // receipts of a time before an erasure are not of the statement that comes now
+            if self.merged_time(&n.statement).is_some()
+                && self.store.held(&n.statement)?.is_none_or(|h| h.erased)
+            {
+                self.forget_receipts(&[n.statement])?;
+            }
+        }
+        let bytes: Vec<Vec<u8>> = new.iter().map(|n| receipts::held_bytes(n.bytes)).collect();
+        let puts: Vec<Put> = new
+            .iter()
+            .zip(&bytes)
+            .map(|(n, bytes)| Put {
+                statement: n.statement,
+                row: n.row,
+                first_held: lock.next() as u64,
+                bytes,
+            })
+            .collect();
+        let kept = self.store.put(&puts).inspect_err(|_| {
+            // the commit may be there
+            self.moved(new.iter().map(|n| RowId(n.row)));
+        })?;
+        let written = new.iter().zip(&kept).filter(|(_, k)| k.new);
+        self.moved(written.map(|(n, _)| RowId(n.row)));
+        for (n, _) in new.iter().zip(&kept).filter(|(_, k)| !k.new) {
+            self.merge(lock, n)?;
+        }
+        Ok(kept.iter().map(|k| k.new).collect())
+    }
+
+    /// Take the receipts a later copy of a held statement brings.
+    fn merge(&self, lock: &mut Lock, offered: &New) -> Result<(), StoreError> {
+        if receipts::receipts_of(offered.bytes).is_empty() {
+            return Ok(());
+        }
+        let Some(held) = self.statement(&offered.statement)? else {
+            return Ok(());
+        };
+        let Some(merged) = receipts::merged(&held, offered.bytes) else {
+            return Ok(());
+        };
+        let time = lock.next();
+        let value = encode(time, &receipts::receipts_of(&merged));
+        let changed = self.store.change(&[Change {
+            space: spaces::RECEIPTS,
+            key: &offered.statement,
+            value: Some(&value),
+        }]);
+        if changed.is_ok() {
+            self.state
+                .merged
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .set(offered.statement, time);
+        }
+        self.moved([RowId(offered.row)]);
+        changed
+    }
+
+    /// Erase a row: the text of all its voices, and the receipts that were merged into them. How many voices were
+    /// erased.
+    ///
+    /// A second call after a power cut finds no voice left and still takes the receipts away.
+    pub(super) fn erase(&self, _lock: &mut Lock, row: &RowId) -> Result<usize, StoreError> {
+        let voices = self.store.voices(&row.0)?;
+        let left = voices.iter().filter(|v| !v.erased).count();
+        let erased = self.store.erase(&row.0);
+        self.moved(std::iter::repeat_n(*row, left));
+        let erased = erased?;
+        let ids: BTreeSet<Id> = voices.iter().map(|v| v.statement).collect();
+        self.forget_receipts(&ids.into_iter().collect::<Vec<_>>())?;
+        Ok(erased)
+    }
+
+    fn forget_receipts(&self, statements: &[Id]) -> Result<(), StoreError> {
+        let had: Vec<&Id> = {
+            let merged = self.state.merged();
+            let has = |id: &&Id| merged.time.contains_key(*id);
+            statements.iter().filter(has).collect()
+        };
+        let changes: Vec<_> = had.iter().map(|id| delete(&id[..])).collect();
+        self.store.change(&changes)?;
+        let mut merged = self
+            .state
+            .merged
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        had.into_iter().for_each(|id| merged.remove(id));
+        Ok(())
+    }
+
+    /// Held statements of these rows changed, one change for each.
+    fn moved(&self, rows: impl IntoIterator<Item = RowId>) {
+        let mut moves = self.state.moves();
+        for row in rows {
+            let seq = moves.now.seq + 1;
+            // Without randomness there is no token that is surely new, and none to go on with. The hash of the last
+            // one is new in this store, and only a copy with the same past could have it.
+            let token = random().unwrap_or_else(|_| {
+                use sha2::{Digest, Sha256};
+                let mut token = [0; 16];
+                token.copy_from_slice(&Sha256::digest(moves.now.token)[..16]);
+                token
+            });
+            moves.now = Generation { token, seq };
+            let now = moves.now;
+            moves.changes.push_back((now, row));
+            if moves.changes.len() > CHANGES {
+                moves.changes.pop_front();
+            }
+        }
+    }
+
+    /// So many changes of one row that no store saw.
+    #[cfg(test)]
+    pub(super) fn move_for_a_test(&self, n: usize) {
+        self.moved(std::iter::repeat_n(RowId([1; 32]), n));
+    }
+
+    pub(super) fn generation(&self) -> Generation {
+        self.state.moves().now
+    }
+
+    /// The rows changed after `from`, each once, in order of their first change. `None`: it cannot be said, for
+    /// `from` is too far back or not of this store since its open.
+    pub(super) fn changed_since(&self, from: &Generation) -> Changed {
+        let moves = self.state.moves();
+        if moves.now == *from {
+            return Some((moves.now, vec![]));
+        }
+        let first = moves.changes.front().map_or(0, |(g, _)| g.seq);
+        let at = usize::try_from(from.seq.checked_sub(first)?).ok()?;
+        if moves.changes.get(at)?.0 != *from {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        let changed = moves.changes.iter().skip(at + 1).map(|(_, row)| *row);
+        Some((moves.now, changed.filter(|r| seen.insert(*r)).collect()))
+    }
+
+    /// The bytes of a voice as they are served, with the receipts merged since. `None`: its row was erased, or the
+    /// record is damaged, and to the caller it is missing.
+    pub(super) fn bytes(&self, voice: Voice) -> Result<Option<Vec<u8>>, StoreError> {
+        let bytes = match voice.text {
+            Text::Whole(bytes) => bytes,
+            Text::Erased => return Ok(None),
+            Text::Damaged => {
+                let mut told = self
+                    .state
+                    .told
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if told.insert(voice.held.number) {
+                    tracing::warn!(
+                        statement = %hex::encode(voice.held.statement),
+                        "ceg: a held statement is damaged and counts as missing until it is put again"
+                    );
+                }
+                return Ok(None);
+            }
+        };
+        let id = voice.held.statement;
+        if self.merged_time(&id).is_none() {
+            return Ok(Some(bytes));
+        }
+        let fact = self.store.fact(spaces::RECEIPTS, &id)?;
+        let Some((_, mut all)) = fact.as_deref().and_then(decode) else {
+            return Ok(Some(bytes));
+        };
+        // a copy that was put again after damage may have brought others
+        all.extend(receipts::receipts_of(&bytes));
+        Ok(Some(receipts::with_receipts(&bytes, &all).unwrap_or(bytes)))
+    }
+
+    /// One held statement, as it is served.
+    pub(super) fn statement(&self, id: &Id) -> Result<Option<Vec<u8>>, StoreError> {
+        let voice = self.store.statement(id)?;
+        Ok(voice.map(|v| self.bytes(v)).transpose()?.flatten())
+    }
+
+    /// When a statement was last moved to the end of the feed by a merge, if ever.
+    pub(super) fn merged_time(&self, id: &Id) -> Option<i64> {
+        self.state.merged().time.get(id).copied()
+    }
+
+    /// The statements that a merge has moved, behind this place in the feed, in its order.
+    pub(super) fn merged_after(&self, place: (i64, Id), limit: usize) -> Vec<(i64, Id)> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let merged = self.state.merged();
+        let behind = merged.order.range((Excluded(place), Unbounded));
+        behind.take(limit).copied().collect()
+    }
+}
+
+impl Lock<'_> {
+    /// The time of the next statement: the clock, or one more than the last one given.
+    fn next(&mut self) -> i64 {
+        let next = next_admitted_us(crate::host::clock::now(), self.0 .0);
+        self.0 .0 = Some(next);
+        next
+    }
+}
+
+fn delete(key: &[u8]) -> Change<'_> {
+    Change {
+        space: spaces::RECEIPTS,
+        key,
+        value: None,
+    }
+}
+
+fn random() -> Result<[u8; 16], StoreError> {
+    let mut token = [0; 16];
+    getrandom::getrandom(&mut token)
+        .map_err(|e| StoreError::Io(std::io::Error::other(e.to_string())))?;
+    Ok(token)
+}
+
+/// The time, then each receipt with its length before it.
+fn encode(time: i64, receipts: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = time.to_be_bytes().to_vec();
+    for r in receipts {
+        out.extend((r.len() as u64).to_be_bytes());
+        out.extend(r);
+    }
+    out
+}
+
+fn decode(fact: &[u8]) -> Option<(i64, Vec<Vec<u8>>)> {
+    let (time, mut rest) = fact.split_first_chunk::<8>()?;
+    let mut receipts = vec![];
+    while !rest.is_empty() {
+        let (len, more) = rest.split_first_chunk::<8>()?;
+        let len = usize::try_from(u64::from_be_bytes(*len)).ok()?;
+        let (receipt, more) = more.split_at_checked(len)?;
+        receipts.push(receipt.to_vec());
+        rest = more;
+    }
+    Some((i64::from_be_bytes(*time), receipts))
+}
