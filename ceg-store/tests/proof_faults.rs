@@ -7,11 +7,15 @@ use ceg_store::{
     files::Files,
     log::Change as Fact,
     sim::{
-        harness::{deaths_then_an_opening, faults, faults_then_an_opening, flipped_bits, Found, Report},
+        harness::{
+            deaths_then_an_opening, faults, faults_then_an_opening, flipped_bits, Change, Found, Ledger, Report, Seen,
+            Subject,
+        },
         Rng, SimFiles,
     },
     store::Text,
     types::Put,
+    Error, Result,
 };
 use std::time::Instant;
 use store_common::*;
@@ -23,7 +27,7 @@ fn full() -> bool {
 /// The whole workload for the full numbers. A plain run takes its first steps: puts, facts, erasures, a piece, a
 /// tidying of statements and one of facts.
 fn work(seed: u64) -> Work {
-    Work::new(seed, if full() { 2 * KINDS.len() + 6 } else { 14 })
+    Work::strict(seed, if full() { 2 * KINDS.len() + 6 } else { 14 })
 }
 
 fn clean(what: &str, run: impl Fn(u64) -> Report) {
@@ -98,6 +102,7 @@ fn a_flipped_bit_costs_one_thing_at_most() {
             }
             let (s, _, mut found, _, twice) = open_and_ask(&files).unwrap_or_else(|e| panic!("{place}: {e}"));
             assert!(!twice || name == "index", "{place}");
+            same_again(&s, &files, n % 2 == 0, &open).unwrap_or_else(|e| panic!("{place}: {e}"));
             last.iter().for_each(|l| _ = found.remove(l));
             for (name, value) in &found {
                 assert_eq!(want.get(name), Some(value), "{place}: something wrong is served");
@@ -155,4 +160,42 @@ fn a_flipped_bit_before_an_empty_segment() {
         let (rows, damage, cut) = there(&files);
         assert_eq!((rows, damage, cut), (vec![1, 2, 3, 4], 1, 0), "the index gone: {index_gone}");
     }
+}
+
+/// Three facts, each replaced until there are some segments, and those tidied away.
+struct TidiedFacts;
+
+impl Subject for TidiedFacts {
+    type Store = Sim;
+    fn open(&self, files: &SimFiles) -> Result<Sim> {
+        let (s, opening) = open(files)?;
+        match opening.damage.is_empty() {
+            true => Ok(s),
+            false => Err(Error::Invalid("an open that tells of damage where there is none")),
+        }
+    }
+    fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
+        let (s, mut rng) = (self.open(files)?, Rng(1));
+        for n in 0..9u8 {
+            let (key, value) = ([n % 3], text(&mut rng, 1000));
+            ledger.begin(vec![Change::Put(fact_name(1, &key), value.clone())]);
+            s.change(&[Fact { space: 1, key: &key, value: Some(&value) }])?;
+            ledger.confirm();
+        }
+        (0..4).try_for_each(|_| s.tidy_facts(false).map(drop))
+    }
+    fn look(&self, store: Sim, files: &SimFiles, _: &[Vec<u8>]) -> Result<Seen> {
+        look_at(store, files, settings(), || self.open(files))
+    }
+}
+
+/// The process is killed when `own-first` is written and not synced. The next open reads it, and cuts the segments
+/// before it to nothing without syncing it. After a power cut it is empty and they are too: nothing is lost, but the
+/// open tells of damage, and nothing was damaged.
+#[test]
+#[ignore = "needs a change in src/log: an open acts on `own-first` before it is safe"]
+fn a_process_killed_while_facts_are_tidied() {
+    let r = deaths_then_an_opening(&TidiedFacts, 30).unwrap();
+    println!("{r}");
+    assert!(r.clean(), "{r}");
 }

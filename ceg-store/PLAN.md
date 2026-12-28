@@ -431,6 +431,20 @@ round, short (about 5,000 disks for each of 23 kinds of work, on step1 at 027278
   - *C, 1 %: a sound header that is not where it is needed* (nearly always two hurts). Stays as it is.
   - *E:* the only file of a tidied segment lost with the index kept: the log's walk fails and, from reading
     only, the store makes its index again. Not run.
+- **One more on a disk that keeps syncs, found by part E, with part B (B7):** an open acts on `own-first`
+  before it is safe. A process is killed after it wrote `own-first` and before it synced it; the next open
+  reads it from the system's cache, cuts the facts segments before it to nothing and does not sync
+  `own-first`; then the power goes, and `own-first` is empty and so are those segments. The open after that
+  tells of damage where none was. No fact was lost on any disk tried (14 of 9,021 disks show it; the ignored
+  test `proof_faults::a_process_killed_while_facts_are_tidied`). Asked of part B for all of the log: an
+  open may not remove or cut anything on the word of a file that this open has not made safe.
+- **Part E's harness asks two things more of every disk now** (merged 2026-12-28, 207 tests together): an
+  open of a disk that was only cut and keeps syncs tells of no damage (seen to fail with the sync of a new
+  segment's header out); and an open is the same the second time, for the whole store, with the index kept
+  and deleted (35 of 11,903 disks that keep no syncs differed before B6, none after). A real process is
+  killed in commits of 4 MB until half of one was cut off: in 150 kills 20 times, every batch whole or not
+  there. Disks that do not open on a970b043: none after cuts alone on a disk that keeps syncs; 320 of
+  11,903 that keep no syncs (263 before B6).
 - **Keeping the news of what an open found: not now.** Part B tried it: a fact in a space of the log's own
   for each piece of news, 1,088 bytes, about 150 bytes and one sync at an open that found something. It
   needs a call that says "seen", a reserved space, and changes in the store and the tool, and a power cut
