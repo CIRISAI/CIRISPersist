@@ -356,7 +356,7 @@ impl ForTests<'_> {
 
     /// Whether the backend is sure that a fact it does not find is not there (`lost.rs`).
     pub fn absence_is_sure(&self) -> bool {
-        self.0.absence().sure()
+        self.0.records_lost().is_none()
     }
 
     /// From now on this read answers "none" where facts were lost, as if the table in `lost.rs` said so.

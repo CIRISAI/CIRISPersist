@@ -115,7 +115,7 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 - **How long.** For ever, in step 2: the store writes it down in a file of its own and never takes it back. The backend keeps no mark
   beside it, and does not remember what the first open told; that is in the log of the program only.
 - **What a read does then** is one table, `READS` in `lost.rs`: `Stop`, an error that names the loss and the read, or `GoOn`, the
-  answer "none" and one more in a count. **Every line says `Stop`.** The default is the lead's, and the owner is
+  answer "none" and one more in a count. A host reads the state and the count with `CegBackend::records_lost()`. **Every line says `Stop`.** The default is the lead's, and the owner is
   asked whether the two reads that every offered row makes should go on. That is what a damaged SQLite database does today: the node
   stops until it is restored. A node that stops can be restored; what was taken down and served again cannot be taken back.
 - **A part asks `self.absence().is_sure("<read>")?`** right after a look that found nothing, or for every answer where a list

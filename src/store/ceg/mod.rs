@@ -185,6 +185,14 @@ impl CegBackend {
         known.is_some_and(|known| known.starts_with(&self.open.path))
     }
 
+    /// **For a host to show.** `None`: all is well. A number: this store has lost facts, and nobody knows which
+    /// ([`lost`]). Most reads that find nothing then give an error, and this many since the open were answered "none"
+    /// all the same.
+    pub fn records_lost(&self) -> Option<u64> {
+        let absence = &self.open.absence;
+        (!absence.sure()).then(|| absence.unsure())
+    }
+
     /// Whether a fact that is not found is really not there. **Ask it wherever "none" would do harm**, right after a look
     /// that found nothing: `absence.is_sure("fold_held")?`. It can be taken along into the work on the store.
     pub(crate) fn absence(&self) -> lost::Absence {

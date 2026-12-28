@@ -1127,3 +1127,67 @@ async fn a_batch_under_a_present_epoch_is_not_written_yet() {
         .to_string()
         .contains("not yet: store_planned_chunk_batch"));
 }
+
+/// How long a small write waits while others write blobs of 1 MiB: they have the one lock while the bytes are written and
+/// synced. It prints and checks nothing; the numbers are in `STEP2.md`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement"]
+async fn how_long_a_small_write_waits_for_blobs() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = std::sync::Arc::new(CegBackend::open(folder.path()).await.unwrap());
+    for writers in [0u8, 1, 4] {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let blobs: Vec<_> = (0..writers)
+            .map(|w| {
+                let (ceg, stop) = (ceg.clone(), stop.clone());
+                tokio::spawn(async move {
+                    let (mut n, mut slowest) = (0u32, std::time::Duration::ZERO);
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let mut bytes = vec![w; 1 << 20];
+                        bytes[..4].copy_from_slice(&n.to_be_bytes());
+                        bytes[4] = writers;
+                        let start = std::time::Instant::now();
+                        ceg.store_planned_blob(plain(&bytes)).await.unwrap();
+                        slowest = slowest.max(start.elapsed());
+                        n += 1;
+                    }
+                    (n, slowest)
+                })
+            })
+            .collect();
+        let mut waits = vec![];
+        for n in 0..200u32 {
+            let start = std::time::Instant::now();
+            let key = [&[writers][..], &n.to_be_bytes()].concat();
+            let write = ceg.statements("test", move |s| {
+                let _alone = s.lock();
+                Ok::<_, crate::store::ceg::Failed<crate::store::Error>>(s.store.change(&[Change {
+                    space: spaces::DEVICE,
+                    key: &key,
+                    value: Some(b"small"),
+                }])?)
+            });
+            write.await.unwrap();
+            waits.push(start.elapsed());
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        waits.sort();
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+        let at = |p: usize| ms(waits[waits.len() * p / 100]);
+        let mut wrote = (0, 0.0f64);
+        for b in blobs {
+            let (n, slowest) = b.await.unwrap();
+            wrote = (wrote.0 + n, wrote.1.max(ms(slowest)));
+        }
+        println!(
+            "WAIT {writers} writers of 1 MiB ({} blobs, the slowest {:.0} ms): a small write takes {:.1} ms in the \
+             middle, {:.1} ms for 95 of 100, {:.1} ms at most",
+            wrote.0,
+            wrote.1,
+            at(50),
+            at(95),
+            ms(waits[waits.len() - 1])
+        );
+    }
+}
