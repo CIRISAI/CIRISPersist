@@ -8,6 +8,8 @@ use ceg_store::{
     types::{Held, Id, Number, Put, Reading, Rule},
     Error,
 };
+#[cfg(feature = "check")]
+use index_common::lines_of_the_log;
 use index_common::{env, everything, id, key, same, Rng, FAMILIES};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -162,8 +164,8 @@ impl Work {
         let safe = self.flushed.covers().0;
         let log = self.log.as_mut().unwrap();
         if segment < log.segments().min(safe.segment) {
+            // it need not move anything: a segment can have only records of erasures
             if let Some(c) = log.tidy(segment, safe).unwrap() {
-                assert!(!c.moved.is_empty());
                 self.p.add(&c).unwrap();
             }
         }
@@ -280,6 +282,11 @@ fn both_say_what_the_log_has() {
                 assert_eq!(damage, 0);
                 let all = everything(&w.p.real, IDS).unwrap();
                 same(&everything(&again.real, IDS).unwrap(), &all, what);
+                #[cfg(feature = "check")]
+                assert!(
+                    lines_of_the_log(&again.real).unwrap() == lines_of_the_log(&w.p.real).unwrap(),
+                    "other entries"
+                );
             }
         }
         let t = &w.p.told;
