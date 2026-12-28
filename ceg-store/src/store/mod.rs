@@ -144,6 +144,13 @@ pub struct Settings {
     /// more where it has not (a power cut). At 64 the index writes about a quarter more for each row than at
     /// 256. A host that calls [`Store::flush`] when it has nothing to do leaves few such rows.
     pub flush_every: u32,
+    /// How many bytes of the index's pages are kept in memory; `None` is what the index takes by itself. Whatever
+    /// opens the index goes by it only if it does so with [`Settings::open_index`], as [`Store::open_folder`] does.
+    ///
+    /// It changes no answer and nothing that is safe. With a small one more pages are read from the index's file again
+    /// for each question and each change, and a change may write pages before the flush: a host gives up speed, most of
+    /// it where the system does not have the file in memory either.
+    pub index_cache: Option<usize>,
     /// The mistake a test plants.
     #[cfg(feature = "mistakes")]
     pub mistake: Option<mistakes::Mistake>,
@@ -154,8 +161,20 @@ impl Default for Settings {
         Settings {
             log: log::Settings::default(),
             flush_every: 64,
+            index_cache: None,
             #[cfg(feature = "mistakes")]
             mistake: None,
+        }
+    }
+}
+
+#[cfg(feature = "redb")]
+impl Settings {
+    /// Open the index on these files as it is set here. For [`Store::open`]: `|| settings.open_index(files)`.
+    pub fn open_index<F: Files>(&self, files: F) -> Result<crate::index::RedbIndex<F>> {
+        match self.index_cache {
+            Some(bytes) => crate::index::RedbIndex::open_with_cache(files, bytes),
+            None => crate::index::RedbIndex::open(files),
         }
     }
 }
@@ -247,7 +266,7 @@ impl<R: Rule> Store<crate::files::SystemFiles, crate::index::RedbIndex<crate::fi
         let folder = folder.into();
         let files = crate::files::SystemFiles::new(&folder)?;
         let lock = files.lock()?;
-        let index = || crate::index::RedbIndex::open(crate::files::SystemFiles::new(&folder)?);
+        let index = || settings.open_index(crate::files::SystemFiles::new(&folder)?);
         let (mut store, opening) = Self::open(Arc::new(files), index, rule, settings)?;
         store.lock = Some(Box::new(lock));
         Ok((store, opening))
