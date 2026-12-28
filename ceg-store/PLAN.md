@@ -1,0 +1,138 @@
+# The plan for CIRISPersist#1389: Persist without SQL
+
+The issue has the five steps and their pass/fail targets. The design is `design/ceg-store/README.md`.
+This file says who builds what, in which order, on which branch, and where it is tested.
+One lead session keeps this file and merges. Each part is built by one session of its own.
+
+## Rules for every session
+
+- **Do not start the CIRISAI organisation's CI.** Push only to branches named `ceg-store/...`. No pull
+  request, no tag, no manual workflow run, nothing to `main`, `v62-int*` or `release/62`.
+- Linux tests run in your own machine. macOS and Windows run in the fork (below); the lead pushes there.
+- The Kernel decides; the store keeps and finds. No rule about who may do what goes into the store.
+- No data of a real node in a file, a test or a message.
+- Errors, not panics: nothing may panic on what it reads from a disk. `#![forbid(unsafe_code)]` stays.
+- New dependencies need a reason in your report. The crate must stay under 1 MB in a binary built for size.
+- **Say what is tested and what is only read. A check that has never failed is not a check yet**: for each
+  test that matters, break the code once and see the test fail, and say that you did.
+- Work in `ceg-store/` only, in the files your part owns. Commit in small steps and push often.
+- When you are done, or stopped by something you cannot decide: push, then tell the lead in one message
+  what is done, what is tested, what is only read, and what you would change in the contract.
+
+## The contract
+
+`src/types.rs`, `src/error.rs`, the two traits in `src/files.rs` and the trait in `src/index.rs` are what
+the parts say to each other. They are on `ceg-store/step1` and the same for all.
+
+If your part needs one of them changed, do not work around it. Change it in a commit of its own whose
+message begins `contract:`, keep building, and name it in your report. The lead brings such changes together.
+
+The points of the design that the contract already fixes:
+
+- A record's place is `(segment, offset, length)`. Segments are numbered files; there is no rename and no
+  listing, so the log finds its segments by number and pieces of bytes from its own records.
+- Names and keys are **not** in a record. A `Rule` reads them from the statement; a new version of the
+  rule throws the index away and leaves the log alone.
+- A row's number in order of arrival stands for it in the index. An erased row keeps its number.
+- The index is told of whole commits only (`index::Commit`), after the log has synced them, and says which
+  log position it covers. After a power cut it is at an earlier commit, never a later one.
+- The store checks no signature and no hash.
+
+## Step 1: the store, as a crate of its own
+
+### Wave 1, three parts at once
+
+| part | branch | owns | builds |
+|---|---|---|---|
+| **A** files and the simulator | `ceg-store/a-files-sim` | `src/files/`, `src/sim/`, `src/lock.rs`, `tests/sim_*` | the system's files; a simulated disk; the power-cut and fault harness |
+| **B** the log | `ceg-store/b-log` | `src/log/`, `tests/log_*` | records, segments, commits, recovery, erasure, own facts, tidying, large pieces of bytes |
+| **C** the index | `ceg-store/c-index` | `src/index/`, `tests/index_*` | the index in memory (the model) and in redb, over the file layer |
+
+Each part adds its own `pub mod` line to `src/lib.rs` and nothing else there.
+
+**A. Files and the simulator**
+
+- `SystemFiles`: `Files` over a folder, on Linux, macOS, Windows, Android and iOS. A new file's folder entry is
+  made safe before `open` returns. On macOS a sync must reach the medium (`F_FULLFSYNC`); without `unsafe`
+  in this crate, so find what the standard library does and test it, or say what is missing.
+- A lock (`<store>/lock`) that a second process cannot take, and that a dead process does not keep.
+- `SimFiles`: `Files` in memory that records every write, truncate, delete and sync in order. From the record
+  it makes the disks a power cut can leave after **each** operation: a sync makes the earlier writes of its
+  file safe; every later write is there, missing, or torn (only its first part, or any of its 512-byte
+  sectors by itself). This takes the place of `bench/trace.c` and `LD_PRELOAD`, so it runs on every system.
+- Faults at a chosen operation: a full disk, a short write, a failed sync, one flipped bit in what is read.
+- The harness: given a way to open a store on a `Files`, a workload that says what it confirmed, and a way
+  to look at what is left, it runs every cut and counts what `bench/src/powercut.rs` counts (does not open,
+  wrong bytes, a row missing before a later one, half a commit, index wrong, takes no new row, confirmed
+  rows lost, erased row readable, erased text in a file). It must be able to run 100,000 cuts in a test.
+- Prove the harness on a small store of your own with planted mistakes (no sync; a commit in two writes; no
+  checksum). It must find each, and find nothing in the right version.
+- It does not model a folder entry that was never synced, nor a drive that lies. Model the first if you can.
+
+**B. The log**
+
+- A record: `magic, kind, state, last, length, checksums`, then for a statement its id, the row's id, when it
+  was first held, and the statement. Start from `design/ceg-store/bench/src/ceg.rs`, which says at its top
+  why each step is safe. Write the format down in `src/log/mod.rs` before the code.
+- Segments of a fixed size (a setting; small in tests). A commit never crosses a segment.
+- A commit is one write and one sync, and is confirmed after the sync. At the end of the log a commit counts
+  only whole; what follows the last whole commit is cut off at open.
+- After a failed write or sync the log stops (`Error::Stopped`), and is read again at the next open.
+- Erasure: first a record of its own, synced; then the body overwritten and synced; done again at open if it
+  was interrupted. After it returns, the text is in no file. A damaged record is reported missing
+  (`Error::Damaged`) and never served.
+- This device's own facts: put and delete under a space and a key, in segments of their own. A value that is
+  replaced or deleted is overwritten at once.
+- Tidying: an old segment written anew without what may go (erased bodies, replaced facts), with no rename.
+  A power cut at any point leaves the old or the new, whole. It reports what moved (`index::Commit::moved`).
+- Large pieces of bytes: one file each under `bytes/`, named by its hash, known from a record of the log.
+- Reading for the index: walk whole commits from a `Position` on and give `index::Commit`s (with a `Rule`).
+- Test on a plain in-memory `Files` of your own under `tests/` until part A's is merged.
+
+**C. The index**
+
+- `MemoryIndex`: every table in ordinary maps. It is the model the other is compared with, and it is what
+  tests of the other parts use.
+- `RedbIndex`: the eight tables of README §3.3 in redb, opened over a `Files` through redb's own storage
+  trait, with a cache of 8 MB. An index that does not open is thrown away, not repaired.
+- `add` is seen at once and safe after `flush`; after a cut it is at an earlier commit, whole.
+- "All rows of a room in these families" is one read (`room`).
+- Random commits into both, every read compared after each: at least 100,000 steps, with reopening,
+  erasures, moved records and a reset between.
+- Measure and report: opening with 1,000,000 entries (target under 50 ms and under 16 MB of memory at an
+  8 MB cache), bytes written for one entry, and what redb adds to a binary built with `--profile small`.
+
+### Wave 2, after the lead has merged wave 1 into `ceg-store/step1`
+
+| part | branch | builds |
+|---|---|---|
+| **D** the store | `ceg-store/d-store` | `Store`: open (lock, read the log from where the index is, finish erasures, a new rule's version), put, the reads, erase, tidy, close. The six deliberate mistakes behind the feature `mistakes` |
+| **E** the proof | `ceg-store/e-proof` | step 1's targets as tests, each seen to fail once: 100,000 cuts for every kind of record, a new segment, tidying and a new index; the four faults; the index deleted at any moment; 1,000,000 rows; the size |
+| **F** other systems | (the fork) | the same tests on macOS and Windows; a build for Android, iOS and `wasm32` |
+| **G** a tool | `ceg-store/g-tool` | list, show, check, export: there is no `sqlite3` for this store |
+
+Step 1 is done when every box of the issue's step 1 is ticked by a test that has been seen to fail.
+
+## Steps 2 to 5
+
+They start from the tag `v63.8.0` once it is out, and after Postgres has left (#1390). `src/ask` is left
+alone until step 3.
+
+| step | parts that can run at once |
+|---|---|
+| 2. The statement layer on the store | one part for each store trait that `ask`, `present`, `edition2` and `engine` use; one for the side-by-side test against SQLite (1,000,000 steps); one for Edge's `StorePort` suite |
+| 3. Rooms kept ready | first one part that counts what real rooms hold; then the arena, the per-room answers, and the two timings |
+| 4. Moving a store over | the mover; the comparison before the old file goes; the phone's shape and the small disk |
+| 5. Taking out | the 177 functions with no caller (alone, at any time after the tag); SQLite; the agent's and lens's tables; Python; `federation`, after its callers are counted |
+
+Each step gets its own section here, with branches and owners, when the step before it has passed.
+
+## Tests on other systems: the fork
+
+The fork is `emooreatx/CIRISPersist`. Its Actions do not count against the organisation.
+
+- Work branches go to CIRISAI as `ceg-store/...` and start nothing there.
+- For a run on macOS and Windows the lead pushes to the **fork** a branch `ci/<name>`: the work branch plus
+  one commit that removes the organisation's workflows and adds one small workflow for `ceg-store/`.
+  That commit never goes to CIRISAI.
+- Linux is not run there: the sessions' own machines do it.

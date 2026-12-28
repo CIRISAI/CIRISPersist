@@ -1,0 +1,34 @@
+# The CEG store (CIRISPersist#1389, step 1). A crate of its own: no dependency on ciris-persist,
+# and not part of its build until step 2.
+[workspace]
+
+[package]
+name = "ceg-store"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[features]
+default = ["redb"]
+# the index in redb; without it only the in-memory index of the tests is there
+redb = ["dep:redb"]
+# the six deliberate mistakes the power-cut simulator must find (tests only, never in a release)
+mistakes = []
+
+[dependencies]
+crc32fast = "1"
+redb = { version = "4.4", optional = true }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+# what the store adds to a binary: cargo build --profile small
+[profile.small]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
