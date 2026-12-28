@@ -47,7 +47,7 @@ fn work(files: &MemFiles, seed: u64, steps: u64, cache: usize) -> Told {
             version += 1;
             i.reset(version).unwrap();
             model.reset(version).unwrap();
-            m.held = 0;
+            m.empty();
             last = note(&model, &mut told);
             let ops = files.disk().ops.len();
             told.safe.push((ops, last, version));
@@ -63,7 +63,6 @@ fn work(files: &MemFiles, seed: u64, steps: u64, cache: usize) -> Told {
         // now and then a large one, so that the file grows and frees much
         if step % 17 == 5 {
             (0..60).for_each(|_| commit.entries.push(m.entry()));
-            m.held += 60;
         }
         i.add(&commit).unwrap();
         model.add(&commit).unwrap();
@@ -122,6 +121,7 @@ fn look(files: Files, told: &Told, what: &str) -> u64 {
     let said = told.said.get(&(at, version)).unwrap_or_else(|| panic!("{what}: at no commit there was"));
     same(&everything(&i, IDS).unwrap(), said, what);
     let mut m = Maker::new(at.offset.into(), IDS);
+    m.last = last_number(&i).unwrap();
     let new = Commit { entries: vec![m.entry()], covers: Position { segment: 9999, offset: 1 }, ..Commit::default() };
     i.add(&new).unwrap();
     i.flush().unwrap();
@@ -194,6 +194,7 @@ fn a_power_cut_after_a_dead_process() {
         now.safe.extend([(died, before, 0), (files.disk().ops.len(), last, 0)]);
         let version = i.covers().2;
         let mut m = Maker::new(died as u64, IDS);
+        m.last = last_number(&i).unwrap();
         for n in 1..3 {
             let covers = Position { segment: 9000, offset: n };
             i.add(&Commit { entries: vec![m.entry()], covers, ..Commit::default() }).unwrap();
@@ -305,7 +306,6 @@ fn faulty(files: &MemFiles, seed: u64, steps: u64, cache: usize) -> Result<(), B
         let mut commit = m.commit();
         if step % 7 == 3 {
             (0..40).for_each(|_| commit.entries.push(m.entry()));
-            m.held += 40;
         }
         model.add(&commit).unwrap();
         let at = (model.covers().0, 0);

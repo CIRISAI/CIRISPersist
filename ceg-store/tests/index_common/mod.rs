@@ -358,14 +358,24 @@ pub struct Maker {
     pub rng: Rng,
     /// How many different rows there are to be named, held and erased.
     pub ids: u64,
-    pub held: Number,
+    /// The last number given, and where each record is.
+    pub last: Number,
+    places: BTreeMap<Number, At>,
     at: u32,
     statements: u64,
 }
 
 impl Maker {
     pub fn new(seed: u64, ids: u64) -> Self {
-        Maker { rng: Rng(seed), ids, held: 0, at: 0, statements: 0 }
+        Maker { rng: Rng(seed), ids, last: 0, places: BTreeMap::new(), at: 0, statements: 0 }
+    }
+    /// The index was emptied.
+    pub fn empty(&mut self) {
+        (self.last, self.places) = (0, BTreeMap::new());
+    }
+    /// Is this the number of a record?
+    pub fn has(&self, number: Number) -> bool {
+        self.places.contains_key(&number)
     }
     /// One that asks about what `other` made.
     pub fn asking(seed: u64, other: &Maker) -> Self {
@@ -391,11 +401,16 @@ impl Maker {
         self.statements += 1;
         // now and then a statement that was there before
         let statement = if self.rng.one_in(20) { self.rng.to(self.statements) } else { self.statements };
+        // now and then a number is missing
+        self.last += if self.rng.one_in(6) { 1 + self.rng.to(4) } else { 1 };
+        let at = self.at();
+        self.places.insert(self.last, at);
         Entry {
+            number: self.last,
             statement: id(1 << 40 | statement << 4 | 5),
             row: self.id(),
             first_held: self.rng.next(),
-            at: self.at(),
+            at,
             reading: Reading {
                 names: self.many(3, Self::id),
                 keys: self.many(3, |m| key(m.rng.to(6))),
@@ -405,10 +420,18 @@ impl Maker {
     }
     pub fn commit(&mut self) -> Commit {
         let entries = if self.rng.one_in(4) { vec![] } else { self.many(4, Self::entry) };
-        self.held += entries.len() as Number;
         let erased = if self.rng.one_in(5) { self.many(2, Self::id) } else { vec![] };
-        let moved =
-            if self.held > 0 && self.rng.one_in(6) { self.many(4, |m| (1 + m.rng.to(m.held), m.at())) } else { vec![] };
+        // numbers that are missing or were never given too, and the place a record has already
+        let moved = if self.rng.one_in(6) {
+            self.many(4, |m| {
+                let n = m.rng.to(m.last + 4);
+                let at = m.places.get(&n).copied().filter(|_| m.rng.one_in(3)).unwrap_or_else(|| m.at());
+                m.places.entry(n).and_modify(|x| *x = at);
+                (n, at)
+            })
+        } else {
+            vec![]
+        };
         let facts = if self.rng.one_in(3) {
             self.many(4, |m| {
                 let (space, key) = (m.space(), m.fact_key());
@@ -457,7 +480,7 @@ pub fn some_reads(i: &dyn Index, m: &mut Maker) -> Result<String> {
     let after = match m.rng.to(20) {
         0 => Number::MAX,
         1 => 0,
-        _ => (m.held + 1).saturating_sub(m.rng.to(12)),
+        _ => (m.last + 1).saturating_sub(m.rng.to(12)),
     };
     list(&mut s, limit, |f| i.feed(after, f))?;
     let (a, b, c, d) = (m.id(), m.id(), m.id(), m.id());
@@ -471,7 +494,7 @@ pub fn some_reads(i: &dyn Index, m: &mut Maker) -> Result<String> {
     list(&mut s, limit, |f| i.under(&k, f))?;
     let families = m.many(5, |m| FAMILIES[m.rng.to(5) as usize]);
     list(&mut s, limit, |f| i.room(&room, &families, f))?;
-    let n = m.rng.to(m.held + 2);
+    let n = m.rng.to(m.last + 2);
     writeln!(s, "{:?}", i.proof(n)?).unwrap();
     let (space, key) = (m.space(), m.fact_key());
     writeln!(s, "{:?}", i.fact(space, &key)?).unwrap();
@@ -483,11 +506,11 @@ pub fn some_reads(i: &dyn Index, m: &mut Maker) -> Result<String> {
 pub fn everything(i: &dyn Index, ids: u64) -> Result<String> {
     let all = usize::MAX;
     let mut s = format!("{:?}\n", i.covers());
-    let (mut statements, mut held) = (BTreeSet::new(), 0);
+    let (mut statements, mut last) = (BTreeSet::new(), 0);
     list(&mut s, all, |f| {
         i.feed(0, &mut |h| {
             statements.insert(h.statement);
-            held += 1;
+            last = h.number;
             f(h)
         })
     })?;
@@ -505,13 +528,23 @@ pub fn everything(i: &dyn Index, ids: u64) -> Result<String> {
         list(&mut s, all, |f| i.under(&key(k), f))?;
         list(&mut s, all, |f| i.room(&key(k), &FAMILIES, f))?;
     }
-    for n in 0..held + 2 {
+    for n in 0..last + 2 {
         writeln!(s, "{:?}", i.proof(n)?).unwrap();
     }
-    for space in [0, 1, 2, 255, 256, u16::MAX] {
+    for space in [0, 1, 2, 255, 256, u16::MAX - 1, u16::MAX] {
         list(&mut s, all, |f| i.facts(space, &[], &mut |k, at| f((k.to_vec(), at))))?;
     }
     Ok(s)
+}
+
+/// The highest number it has.
+pub fn last_number(i: &dyn Index) -> Result<Number> {
+    let mut last = 0;
+    i.feed(0, &mut |h| {
+        last = h.number;
+        Walk::On
+    })?;
+    Ok(last)
 }
 
 /// The first line that differs, for a message one can read.

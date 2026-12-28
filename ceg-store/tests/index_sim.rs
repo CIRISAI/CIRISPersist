@@ -10,7 +10,7 @@ use ceg_store::{
     types::Position,
     Error, Result,
 };
-use index_common::{env, everything, Maker};
+use index_common::{env, everything, last_number, Maker};
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicBool, Ordering},
@@ -75,7 +75,7 @@ impl Work {
         for n in 0..steps {
             let before = names(&model).unwrap();
             let step = if n == steps * 2 / 3 {
-                m.held = 0;
+                m.empty();
                 model.reset(1).unwrap();
                 Step::Reset(1)
             } else if n % 13 == 12 {
@@ -84,7 +84,6 @@ impl Work {
                 let mut commit = m.commit();
                 if n % 9 == 5 {
                     (0..60).for_each(|_| commit.entries.push(m.entry()));
-                    m.held += 60;
                 }
                 model.add(&commit).unwrap();
                 Step::Add(commit)
@@ -157,6 +156,7 @@ impl Subject for Work {
     fn look(&self, mut i: Self::Store, files: &SimFiles, _: &[Vec<u8>]) -> Result<Seen> {
         let (found, index_right) = (names(&i)?, self.right(&i)?);
         let mut m = Maker::new(1, IDS);
+        m.last = last_number(&i)?;
         let new = Commit {
             entries: vec![m.entry()],
             facts: vec![Fact::Put(3, vec![], m.at())],

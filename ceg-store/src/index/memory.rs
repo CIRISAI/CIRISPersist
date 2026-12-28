@@ -1,11 +1,14 @@
 //! The index in ordinary maps: the model the other is compared with, and what tests of the other parts use.
 //! It is written to be plainly right, not to be fast.
-use super::{Commit, Fact, Index, Walk};
+use super::{rising, Commit, Fact, Index, Walk};
 use crate::{
-    types::{At, Held, Id, Key, Number, Position, Space},
+    types::{At, Entry, Held, Id, Key, Number, Position, Space},
     Error, Result,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    ops::Bound,
+};
 
 type Numbers = BTreeSet<Number>;
 
@@ -15,7 +18,7 @@ pub struct MemoryIndex {
     covers: Position,
     covers_facts: Position,
     rule_version: u64,
-    rows: Vec<Held>,
+    rows: BTreeMap<Number, Held>,
     voices: BTreeMap<Id, Numbers>,
     statements: HashMap<Id, Number>,
     named: HashMap<Id, Numbers>,
@@ -32,12 +35,8 @@ impl MemoryIndex {
         Self::default()
     }
 
-    fn row(&self, number: Number) -> Option<&Held> {
-        self.rows.get(usize::try_from(number.checked_sub(1)?).ok()?)
-    }
-
     fn walk<'a>(&self, numbers: impl Iterator<Item = &'a Number>, f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
-        for held in numbers.filter_map(|n| self.row(*n)) {
+        for held in numbers.filter_map(|n| self.rows.get(n)) {
             if f(*held) == Walk::Stop {
                 break;
             }
@@ -52,20 +51,11 @@ impl Index for MemoryIndex {
     }
 
     fn add(&mut self, commit: &Commit) -> Result<()> {
-        let last = (self.rows.len() + commit.entries.len()) as Number;
-        if commit.moved.iter().any(|(n, _)| *n == 0 || *n > last) {
-            return Err(Error::Invalid("a moved record with a number the index never gave"));
-        }
+        let last = self.rows.last_key_value().map_or(0, |(n, _)| *n);
+        rising(last, &commit.entries)?;
         for e in &commit.entries {
-            let number = self.rows.len() as Number + 1;
-            self.rows.push(Held {
-                number,
-                statement: e.statement,
-                row: e.row,
-                first_held: e.first_held,
-                at: e.at,
-                erased: false,
-            });
+            let Entry { number, statement, row, first_held, at, .. } = *e;
+            self.rows.insert(number, Held { number, statement, row, first_held, at, erased: false });
             self.voices.entry(e.row).or_default().insert(number);
             self.waiting.remove(&e.row);
             self.statements.entry(e.statement).or_insert(number);
@@ -83,7 +73,7 @@ impl Index for MemoryIndex {
             }
         }
         for n in commit.erased.iter().filter_map(|row| self.voices.get(row)).flatten() {
-            self.rows[*n as usize - 1].erased = true;
+            self.rows.entry(*n).and_modify(|held| held.erased = true);
             self.proofs.remove(n);
         }
         for fact in &commit.facts {
@@ -93,7 +83,7 @@ impl Index for MemoryIndex {
             }
         }
         for (n, at) in &commit.moved {
-            self.rows[*n as usize - 1].at = *at;
+            self.rows.entry(*n).and_modify(|held| held.at = *at);
         }
         (self.covers, self.covers_facts) = (commit.covers, commit.covers_facts);
         Ok(())
@@ -109,8 +99,7 @@ impl Index for MemoryIndex {
     }
 
     fn feed(&self, after: Number, f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
-        let skip = usize::try_from(after).unwrap_or(usize::MAX);
-        for held in self.rows.iter().skip(skip) {
+        for (_, held) in self.rows.range((Bound::Excluded(after), Bound::Unbounded)) {
             if f(*held) == Walk::Stop {
                 break;
             }
@@ -132,7 +121,7 @@ impl Index for MemoryIndex {
     }
 
     fn statement(&self, statement: &Id) -> Result<Option<Held>> {
-        Ok(self.statements.get(statement).and_then(|n| self.row(*n)).copied())
+        Ok(self.statements.get(statement).and_then(|n| self.rows.get(n)).copied())
     }
 
     fn namers(&self, named: &Id, f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
@@ -157,8 +146,8 @@ impl Index for MemoryIndex {
     }
 
     fn set_proof(&mut self, number: Number, rules: u64, proof: &[u8]) -> Result<()> {
-        match self.row(number) {
-            None => Err(Error::Invalid("a proof for a number the index never gave")),
+        match self.rows.get(&number) {
+            None => Err(Error::Invalid("a proof for a number the index does not have")),
             Some(held) if held.erased => Ok(()),
             Some(_) => {
                 self.proofs.insert(number, (rules, proof.to_vec()));
