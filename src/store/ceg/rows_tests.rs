@@ -461,7 +461,14 @@ async fn every_read_answers_as_sqlite_does() {
 
     // erased: a message, a row with three voices, one that others name; then one of them once more
     let three = *rows.last().expect("rows");
-    for row in [rows[4], three, rows[0], rows[4], RowId([0xEE; 32])] {
+    // the one row about its subject
+    let only = rows[27];
+    let about = both
+        .sqlite
+        .edition2_rows_where(&RowSelector::Sub("S-att".into()))
+        .await;
+    assert_eq!(about.expect("read"), [only]);
+    for row in [rows[4], three, rows[0], rows[4], only, RowId([0xEE; 32])] {
         both.erase(row).await;
     }
     both.same().await;
@@ -485,6 +492,14 @@ async fn receipts_are_merged_as_sqlite_does() {
     let (one, two) = (bare(8_000), bare(8_001));
     both.put(&one).await;
     both.put(&with(&two, &[7])).await;
+    // new, with an item that is no receipt: it is held without that
+    let odd = with_receipts(&bare(8_002), &[vec![1, 2, 3], receipt(4)]).expect("one receipt");
+    both.put(&odd).await;
+    let held = both
+        .ceg
+        .edition2_statement(&decoded(&odd).statement_id)
+        .await;
+    assert_eq!(held.expect("read"), Some(with(&bare(8_002), &[4])));
     let first = both.ceg.edition2_first_held_us(&decoded(&one).row_id).await;
     for offered in [
         with(&one, &[1]),
@@ -578,6 +593,9 @@ async fn what_is_over_a_row_is_the_same_from_below_and_from_above() {
     let head = both.put(&row(1, "chat:general", "S", 1, vec![])).await;
     let (mut last, mut over) = (head, BTreeSet::from([head]));
     let chat = vec!["chat:general".to_owned()];
+    // over it too, and of another family
+    let other = row(1, "key:record", "S", 9_000, vec![refs(&[("target", head)])]);
+    both.put(&other).await;
     for n in 0..FEW as u64 + 20 {
         // every third one names nobody here
         let named = [("prev", if n % 3 == 0 { RowId([3; 32]) } else { last })];
