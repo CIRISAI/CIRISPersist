@@ -96,6 +96,8 @@ pub struct Held {
     pub first_held: u64,
     /// Where it is in the log.
     pub at: At,
+    /// Its row was erased: it keeps its number and its places, and there is no text to read.
+    pub erased: bool,
 }
 
 /// A space of this device's own facts: keys, sealed state, encrypted groups, a halt's latch.
