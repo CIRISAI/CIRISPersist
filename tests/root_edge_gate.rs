@@ -106,9 +106,9 @@ async fn edge(node: &Engine, seed: u8, head: Option<&[u8; 32]>, at_ms: u64) -> R
 }
 
 /// The node's own key record, then its `trust:accepts:v1` edge naming `head`.
-async fn accept_naming(node: &Engine, seed: u8, head: &[u8; 32]) {
+async fn accept_naming(node: &Engine, seed: u8, head: &[u8; 32]) -> RowId {
     let at = node_record(node, seed).await;
-    edge(node, seed, Some(head), at + 300_000).await;
+    edge(node, seed, Some(head), at + 300_000).await
 }
 
 /// The heads the node's reader acknowledges (empty: it reads at its anchor).
@@ -129,7 +129,15 @@ enum Raw {
 }
 
 impl Raw {
-    async fn upgrade(&self) {
+    #[cfg_attr(not(feature = "ceg-under-test"), allow(unused_variables))]
+    async fn upgrade(&self, node: &Engine, edge: &RowId) {
+        // No migration runs on the CEG store. Whoever moves a store over from SQLite (step 4) carries these rows, and
+        // this is the fact it writes.
+        #[cfg(feature = "ceg-under-test")]
+        if let ciris_persist::BackendDispatch::Ceg(b) = node.backend() {
+            let put = b.for_tests().put_fact("ROOT_EDGES", &edge.0, &[]);
+            return put.await.expect("carry");
+        }
         match self {
             #[cfg(feature = "sqlite")]
             Raw::Sqlite(path) => {
@@ -159,7 +167,7 @@ async fn off_the_line(dsn: &str, raw: Raw) {
         .await
         .expect("engine");
     let elsewhere = [0xAB; 32];
-    accept_naming(&node, 0xA1, &elsewhere).await;
+    let held = accept_naming(&node, 0xA1, &elsewhere).await;
     assert!(
         acks(&node).await.is_empty(),
         "a new edge naming a head off the anchor's line concludes nothing"
@@ -170,7 +178,7 @@ async fn off_the_line(dsn: &str, raw: Raw) {
         .await
         .unwrap());
     // The same edge, held when the node was upgraded: carried.
-    raw.upgrade().await;
+    raw.upgrade(&node, &held).await;
     assert_eq!(
         acks(&node).await,
         vec![RowId(elsewhere)],
