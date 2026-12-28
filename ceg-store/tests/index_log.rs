@@ -43,6 +43,7 @@ impl Rule for ByBytes {
 struct Told {
     entries: usize,
     erased: usize,
+    erased_voices: usize,
     facts: usize,
     moved: usize,
     /// Moves to where the record is already.
@@ -59,6 +60,7 @@ impl Pair {
     fn add(&mut self, c: &Commit) -> ceg_store::Result<()> {
         self.told.entries += c.entries.len();
         self.told.erased += c.erased.len();
+        self.told.erased_voices += c.erased_voices.len();
         self.told.facts += c.facts.len();
         self.told.moved += c.moved.len();
         let before = held(&self.model);
@@ -131,9 +133,15 @@ impl Work {
     }
 
     fn put(&mut self, n: u64) {
+        let there: Vec<Held> = held(&self.p.model).into_values().collect();
         let r = &mut self.rng;
         let mut puts = vec![];
         for _ in 0..n {
+            // now and then a statement that is there already, erased or not, once more
+            if let Some(h) = there.get(r.to(1 + 8 * there.len() as u64) as usize) {
+                puts.push((h.statement, h.row, r.next(), self.texts[&h.number].0.clone()));
+                continue;
+            }
             let mut b = vec![];
             for (up_to, of) in [(4, IDS), (3, 6)] {
                 let n = r.to(up_to);
@@ -145,6 +153,11 @@ impl Work {
             self.statements += 1;
             puts.push((id(1 << 40 | self.statements << 4 | 5), id(r.to(IDS)), r.next(), b));
         }
+        self.keep(&puts);
+    }
+
+    /// Statement, row, when it was first held, text.
+    fn keep(&mut self, puts: &[(Id, Id, u64, Vec<u8>)]) {
         let log = self.log.as_mut().unwrap();
         self.texts.extend((log.next_number()..).zip(puts.iter().map(|p| (p.3.clone(), false))));
         let puts: Vec<_> =
@@ -189,7 +202,7 @@ impl Work {
     fn step(&mut self) {
         let real = &self.p.real;
         let current = |s: u16, k: &[u8]| real.fact(s, k);
-        match self.rng.to(20) {
+        match self.rng.to(22) {
             0..=6 => {
                 let n = 1 + self.rng.to(4);
                 self.put(n);
@@ -245,8 +258,35 @@ impl Work {
                     self.p.add(&c).unwrap();
                 }
             }
+            20 | 21 => {
+                // any one, erased already or not
+                let numbers: Vec<Number> = self.texts.keys().copied().collect();
+                if !numbers.is_empty() {
+                    let n = self.rng.to(numbers.len() as u64) as usize;
+                    self.erase_voice(numbers[n]);
+                }
+            }
             _ => assert_eq!(self.die_and_open(), 0),
         }
+    }
+
+    /// One voice, and not the others of its row.
+    fn erase_voice(&mut self, number: Number) {
+        let h = held(&self.p.real)[&number];
+        let c = self.log.as_mut().unwrap().erase_voice(&h.row, number, h.at, &ByBytes).unwrap();
+        assert_eq!((&c.erased[..], &c.erased_voices[..]), (&[][..], &[number][..]));
+        self.p.add(&c).unwrap();
+        self.texts.get_mut(&number).unwrap().1 = true;
+    }
+
+    /// An index made from nothing says what the kept one says, and so does one that opens after a dead process.
+    fn check_all_ways(&mut self, what: &str) {
+        self.check(what);
+        let (again, damage) = from_nothing(self.log.as_ref().unwrap());
+        assert_eq!(damage, 0);
+        same(&everything(&again.real, IDS).unwrap(), &everything(&self.p.real, IDS).unwrap(), what);
+        assert_eq!(self.die_and_open(), 0);
+        self.check(what);
     }
 
     /// Every place the index gives is that of the right record, and the numbers are the log's.
@@ -291,7 +331,7 @@ fn both_say_what_the_log_has() {
         }
         let t = &w.p.told;
         println!("seed {seed}: {t:?}");
-        assert!(t.entries * t.erased * t.facts * t.moved > 0);
+        assert!(t.entries * t.erased * t.erased_voices * t.facts * t.moved > 0);
     }
 }
 
@@ -412,4 +452,93 @@ fn a_damaged_head_leaves_a_hole() {
     w.p.agree("one more");
     assert_eq!(held(&w.p.real).len(), want.len() + 1);
     assert!(held(&w.p.real).contains_key(&next));
+}
+
+/// Single voices, erased through the log.
+#[test]
+fn a_voice_is_erased_and_the_others_stay() {
+    let mut w = Work::new(3);
+    let (row, other) = (id(6), id(7));
+    let mut number = 0;
+    // a statement under one key, both in order of arrival and of row id, with a text of its own
+    let mut put = |w: &mut Work, statement: u64, row: Id| {
+        let text = [&[0, 1, 2, 0, 0][..], &Rng(statement).next().to_be_bytes(), &Rng(!statement).next().to_be_bytes()];
+        w.keep(&[(id(statement << 4 | 5), row, 1, text.concat())]);
+        number += 1;
+        number
+    };
+    let rows = |w: &Work| {
+        let mut v = vec![];
+        w.p.real
+            .rows_under(&[key(2)], None, &mut |r| {
+                v.push(*r);
+                Walk::On
+            })
+            .unwrap();
+        v.sort_unstable();
+        v
+    };
+    let listed = |w: &Work, statement: u64| {
+        let mut there = false;
+        w.p.real
+            .statements_from(&id(statement << 4 | 5), &mut |s| {
+                there = *s == id(statement << 4 | 5);
+                Walk::Stop
+            })
+            .unwrap();
+        there
+    };
+    let voices = |w: &Work, row: &Id| {
+        let mut v = vec![];
+        w.p.real
+            .voices(row, &mut |h| {
+                v.push((h.number, h.erased));
+                Walk::On
+            })
+            .unwrap();
+        v
+    };
+    let both = |a: Id, b: Id| if a < b { vec![a, b] } else { vec![b, a] };
+
+    let (a, b, c) = (put(&mut w, 1, row), put(&mut w, 2, row), put(&mut w, 3, row));
+    let d = put(&mut w, 4, other);
+    w.erase_voice(b);
+    w.check_all_ways("the one in the middle");
+    assert_eq!(voices(&w, &row), [(a, false), (b, true), (c, false)]);
+    assert_eq!((listed(&w, 1), listed(&w, 2), rows(&w)), (true, false, both(row, other)));
+    assert!(!w.in_a_file(&w.texts[&b].0) && w.in_a_file(&w.texts[&a].0));
+
+    // a statement that is there twice: each is erased by itself
+    let twice = put(&mut w, 1, row);
+    w.erase_voice(a);
+    w.check_all_ways("the first of two");
+    assert!(listed(&w, 1) && w.in_a_file(&w.texts[&a].0), "the other is there");
+    w.erase_voice(twice);
+    w.check_all_ways("both of them");
+    assert!(!listed(&w, 1) && !w.in_a_file(&w.texts[&a].0));
+
+    // the last voice of a row, and one that comes after it
+    w.erase_voice(c);
+    w.check_all_ways("the last one");
+    assert_eq!(voices(&w, &row), [(a, true), (b, true), (c, true), (twice, true)], "the row is still found");
+    assert_eq!(rows(&w), [other], "and in no list of live rows");
+    let new = put(&mut w, 9, row);
+    w.check_all_ways("a new one");
+    assert_eq!((voices(&w, &row).pop(), rows(&w)), (Some((new, false)), both(row, other)));
+
+    // a segment that holds only such records
+    let many: Vec<Number> = (100..190).map(|n| put(&mut w, n, other)).collect();
+    let before = w.log.as_ref().unwrap().segments();
+    many.iter().for_each(|n| w.erase_voice(*n));
+    assert!(w.log.as_ref().unwrap().segments() > before + 1, "one of them has nothing else");
+    w.flush();
+    let safe = w.flushed.covers().0;
+    let c = w.log.as_mut().unwrap().tidy(before + 1, safe).unwrap().expect("there was something to gain");
+    assert_eq!((c.moved.len(), c.erased_voices.len()), (0, 0), "nothing in it moves");
+    w.p.add(&c).unwrap();
+    w.check_all_ways("its segment tidied");
+    // and those with the statements
+    (1..=before).for_each(|n| w.tidy(n));
+    w.check_all_ways("all tidied");
+    assert_eq!(voices(&w, &other).iter().filter(|v| !v.1).map(|v| v.0).collect::<Vec<_>>(), [d]);
 }
