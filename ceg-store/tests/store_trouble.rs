@@ -27,8 +27,10 @@ fn damage(files: &SimFiles, h: &Held, byte: u64) {
 /// In a statement's text.
 const TEXT: u64 = 125;
 
-/// A damaged statement is missing, is never served, and is taken again.
+/// A damaged statement is missing, is never served, and is taken again. Here the index was told of it before it
+/// was damaged; the index in memory is made again at each open and does not have it then.
 #[test]
+#[cfg(feature = "redb")]
 fn damage_is_missing_until_it_is_put_again() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
@@ -91,24 +93,33 @@ fn erasing_reaches_a_damaged_statement_the_index_never_saw() {
     assert!(!files.disk().0.values().any(|f| f.windows(20).any(|w| w == [b'x'; 20])));
 }
 
-/// The index says that a row is not erased, since the record of its erasure is damaged and it was made again.
-/// The log has no text for it, and that is what counts.
+/// An erasure whose record is damaged, and an index made again. In the first case the log tells the index of it
+/// all the same; in the second (it was the last commit, and its end is damaged too) the index says "not erased".
+/// The log has no text for it either way, and that is what counts.
 #[test]
 fn the_log_is_believed_about_an_erasure() {
-    let files = SimFiles::new();
-    let (s, _) = open(&files).unwrap();
-    let b = statement(&[], &[4], 0, 0, &[b'x'; 200]);
-    s.put(&[put(1, 1, &b)]).unwrap();
-    let end = files.disk().0["log-00000001"].len() as u64;
-    s.erase(&id(1)).unwrap();
-    s.put(&[put(2, 2, &b)]).unwrap();
-    // in the head of the erasure's own record
-    assert!(files.damage("log-00000001", end + 45, 3));
-    drop(s);
-    files.delete("index").unwrap();
-    let (s, _) = open(&files).unwrap();
-    let voice = s.statement(&id(101)).unwrap().unwrap();
-    assert_eq!((voice.text, voice.held.erased), (Text::Erased, true));
+    for last in [false, true] {
+        let files = SimFiles::new();
+        let (s, _) = open(&files).unwrap();
+        let b = statement(&[], &[4], 0, 0, &[b'x'; 200]);
+        s.put(&[put(1, 1, &b)]).unwrap();
+        let end = files.disk().0["log-00000001"].len() as u64;
+        s.erase(&id(1)).unwrap();
+        // in the head of the erasure's own record
+        assert!(files.damage("log-00000001", end + 45, 3));
+        if last {
+            let end = files.disk().0["log-00000001"].len() as u64;
+            assert!(files.damage("log-00000001", end - 10, 3));
+        } else {
+            s.put(&[put(2, 2, &b)]).unwrap();
+        }
+        drop(s);
+        files.delete("index").unwrap();
+        let (s, _) = open(&files).unwrap();
+        assert_eq!(s.held(&id(101)).unwrap().unwrap().erased, !last);
+        let voice = s.statement(&id(101)).unwrap().unwrap();
+        assert_eq!((voice.text, voice.held.erased), (Text::Erased, true));
+    }
 }
 
 /// Tidying changes files the index may have to be read from again: whatever was not flushed is flushed first.
