@@ -8,10 +8,11 @@ use super::{
 };
 use crate::{
     files::{File, Files},
+    turns::Turns,
     types::{At, Id, Space},
     Error, Result,
 };
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 
 /// Reads what is confirmed, from any thread, also while the log is written. A clone reads the same log.
 ///
@@ -33,7 +34,7 @@ pub struct Reader<F: Files> {
     pub(super) statements: Arc<Shared<F>>,
     pub(super) own: Arc<Shared<F>>,
     /// Held to read by everyone who has a piece's file open. In it the piece whose file is going.
-    pub(super) pieces: Arc<RwLock<Option<Id>>>,
+    pub(super) pieces: Arc<Turns<Option<Id>>>,
 }
 
 impl<F: Files> Clone for Reader<F> {
@@ -81,7 +82,7 @@ impl<F: Files> Reader<F> {
     pub fn read_piece(&self, at: At, hash: &Id, from: u64, len: usize) -> Result<Vec<u8>> {
         // Not every system deletes a file that somebody has open, or lets its name be used again. So a file
         // is open only while this is held, and none that is going.
-        let going = self.pieces.read().unwrap_or_else(PoisonError::into_inner);
+        let going = self.pieces.read();
         if *going == Some(*hash) {
             return Err(Error::Damaged { file: pieces::name(hash), at: 0 });
         }
