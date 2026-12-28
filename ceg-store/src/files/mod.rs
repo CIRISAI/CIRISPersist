@@ -100,6 +100,22 @@ pub trait File: Send + Sync + 'static {
     fn size(&self) -> Result<u64>;
 }
 
+/// Is this a folder that [`Files::names`] can be asked for?
+pub(crate) fn check_folder(folder: &str) -> Result<()> {
+    if folder.is_empty() {
+        return Ok(());
+    }
+    check_name(folder)
+}
+
+/// Would [`Files::open`] take this name in this folder?
+pub(crate) fn can_be_in(folder: &str, name: &str) -> bool {
+    match folder {
+        "" => check_name(name).is_ok(),
+        _ => check_name(&format!("{folder}/{name}")).is_ok(),
+    }
+}
+
 /// Names Windows keeps for devices, whatever follows a dot.
 const DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
 

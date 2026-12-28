@@ -79,5 +79,9 @@ fn reads_beside_a_maker_of_pieces() {
     let begin = Instant::now();
     (0..PIECES).for_each(|i| drop(files.open(&name("old", i), false).unwrap().unwrap()));
     println!("the first open of each of {PIECES} pieces: {:?} in all", begin.elapsed());
+    let begin = Instant::now();
+    let folders = files.names("bytes").unwrap().unwrap();
+    let names: usize = folders.iter().map(|f| files.names(&format!("bytes/{f}")).unwrap().unwrap().len()).sum();
+    println!("the names of {names} pieces in {} folders: {:?}", folders.len(), begin.elapsed());
     fs::remove_dir_all(&dir).unwrap();
 }
