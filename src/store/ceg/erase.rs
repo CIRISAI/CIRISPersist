@@ -12,9 +12,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::spaces::{
-    ATTESTATIONS, FOLD, PURGE_NOTICES, PURGE_ORDER, ROW_STUBS, TOMBSTONED, TOMBSTONES,
-};
+use super::spaces::{ATTESTATIONS, PURGE_NOTICES, PURGE_ORDER, ROW_STUBS, TOMBSTONED, TOMBSTONES};
 use super::{not_yet, BackendError, CegBackend, CegStore, Failed};
 use crate::federation::edition2::names::RowId;
 use crate::federation::steward_purge::{PurgeExecution, PurgePutOutcome, PurgeTombstone};
@@ -326,8 +324,9 @@ impl CegBackend {
                 stub_for(s.store, &mut changes, &row, withdrawal, stub)?;
             }
             // also where no voice is held, as SQLite does
-            if has(s.store, FOLD, &row.0)? {
-                changes.delete(FOLD, &row.0);
+            let record = super::fold::forget(&row);
+            if has(s.store, record.space, record.key)? {
+                changes.delete(record.space, record.key);
             }
             changes.done(s.store)?;
             #[cfg(feature = "ceg-under-test")]

@@ -315,7 +315,7 @@ are nearly all of it.** The lists and the words are small enough to be kept twic
 ## 9. The tests
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
-on SQLite. On the new store the five that need no fold record pass too. Five more are there for the new store alone, two of them described at the
+on SQLite. On the new store seven of the nine pass too. Five more are there for the new store alone, two of them described at the
 end; the others are:
 
 - the two drops, without what they do to a fold record;
@@ -350,4 +350,6 @@ text erased before the facts are changed, with a second call that does nothing o
 `the_fold_record_goes_and_an_attestation_stops_the_drop` puts both facts in below every door, since no door writes them yet. It was seen to
 fail without the gate and with a record that stays.
 
-Still to come: the cases `a_purged_row` and `an_erased_row` on the new store, when `put_fold_record` and `fold_state` are written.
+With the fold records of "keys and fold" the cases `a_purged_row` and `an_erased_row` pass on the new store too, so all of the eight but
+`the_two_nobody_calls` and `headers_in_order`, whose functions stay "not yet". Two mistakes were planted once more: a purge that takes the fold
+record along, and an erasure that leaves it. Each was found by its case.

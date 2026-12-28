@@ -625,7 +625,7 @@ on_sqlite!(
     headers_in_order,
 );
 
-/// The cases that ask nothing of the statements' reads.
+/// The cases on the new store: all but those of functions that stay "not yet".
 #[cfg(feature = "ceg")]
 mod ceg {
     use ciris_persist::store::ceg::CegBackend;
@@ -640,6 +640,8 @@ mod ceg {
         )*};
     }
     on_ceg!(
+        a_purged_row,
+        an_erased_row,
         headers_and_tombstones,
         a_refused_header_leaves_nothing,
         many_of_each,

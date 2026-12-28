@@ -68,7 +68,6 @@ fn state_of(store: &CegStore, row: &RowId) -> Result<Option<FoldState>, StoreErr
 }
 
 /// The change that deletes a row's fold record, for whoever drops the row. It does no harm if there is none.
-#[allow(dead_code)] // the part "erase" calls it
 pub(super) fn forget(row: &RowId) -> Change<'_> {
     Change {
         space: spaces::FOLD,
