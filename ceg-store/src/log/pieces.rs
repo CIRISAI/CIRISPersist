@@ -13,16 +13,16 @@ use std::{io::Read, sync::Arc};
 const BLOCK: u64 = 64 << 10;
 
 /// The name of a piece's file: `bytes/`, a folder by the first byte of its hash, and the hash in hex.
-fn name(hash: &Id) -> String {
+pub(super) fn name(hash: &Id) -> String {
     let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
     format!("bytes/{:02x}/{hex}", hash[0])
 }
 
 /// What the log knows of a piece.
-struct Piece {
-    len: u64,
-    block: u64,
-    crcs: Vec<u32>,
+pub(super) struct Piece {
+    pub len: u64,
+    pub block: u64,
+    pub crcs: Vec<u32>,
 }
 
 impl Piece {
@@ -33,7 +33,7 @@ impl Piece {
         b
     }
 
-    fn decode(b: &[u8]) -> Option<Piece> {
+    pub fn decode(b: &[u8]) -> Option<Piece> {
         let mut b = Bytes(b);
         let (len, block) = (b.u64()?, b.u64()?);
         let crcs: Vec<u32> = std::iter::from_fn(|| b.u32()).collect();
@@ -237,49 +237,6 @@ impl<F: Files> Log<F> {
         // the file is there and only the last commit can say so
         let done = self.or_stop(done)?;
         Ok(Commit { facts: begun.facts.into_iter().chain(done.facts).collect(), ..done })
-    }
-
-    /// How long a piece is. `at` is what the index has for it: `index.fact(PIECES, hash)`.
-    pub fn piece_len(&self, at: At, hash: &Id) -> Result<u64> {
-        Ok(self.piece(at, hash)?.len)
-    }
-
-    fn piece(&self, at: At, hash: &Id) -> Result<Piece> {
-        let value = self.fact(at, PIECES, hash)?;
-        Piece::decode(&value).ok_or_else(|| Error::Damaged { file: name(hash), at: 0 })
-    }
-
-    /// Up to `len` bytes of a piece from `from` on, checked block by block.
-    pub fn read_piece(&self, at: At, hash: &Id, from: u64, len: usize) -> Result<Vec<u8>> {
-        let piece = self.piece(at, hash)?;
-        let end = from.saturating_add(len as u64).min(piece.len);
-        let mut out = vec![];
-        if from >= end {
-            return Ok(out);
-        }
-        let damaged = |at| Error::Damaged { file: name(hash), at };
-        let file = self.files.open(&name(hash), false)?.ok_or_else(|| damaged(0))?;
-        if file.size()? < piece.len {
-            return Err(damaged(file.size()?));
-        }
-        for i in from / piece.block..end.div_ceil(piece.block) {
-            let start = i * piece.block;
-            let mut b = vec![0; piece.block.min(piece.len - start) as usize];
-            let mut sound = false;
-            for _ in 0..2 {
-                let n = file.read_at(&mut b, start)?;
-                sound = n == b.len() && piece.crcs.get(i as usize) == Some(&crc32fast::hash(&b));
-                if sound {
-                    break;
-                }
-            }
-            if !sound {
-                return Err(damaged(start));
-            }
-            let part = from.saturating_sub(start) as usize..(end - start).min(b.len() as u64) as usize;
-            out.extend(b.get(part).unwrap_or_default());
-        }
-        Ok(out)
     }
 
     /// Zeros over all of a piece's file, before it is cut to nothing: a file system that keeps its blocks in

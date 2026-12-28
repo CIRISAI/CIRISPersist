@@ -1,15 +1,16 @@
 //! A chain of numbered segments, written at its end. There are two: the statements', and that of this
 //! device's own facts.
 use super::{
-    record::{self, Body, Bytes, Head, Seal, What, ALIGN, END, FIXED, MARK_AT},
+    record::{self, Body, Bytes, Head, What, ALIGN, END, FIXED, MARK_AT},
     scan::{self, Item, Scanner},
+    shared::{find, name, Ends, Segment, Shared},
 };
 use crate::{
     files::{File, Files},
     types::{At, Number, Position},
     Error, Result,
 };
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{ops::RangeInclusive, sync::Arc};
 
 /// Where the first record of a segment begins.
 pub(super) const HEADER: u32 = 1024;
@@ -19,8 +20,6 @@ const HEADER_MAGIC: [u8; 8] = *b"cegstor1";
 const FIRST_MAGIC: [u8; 8] = *b"cegfirst";
 /// No commit is larger, and no segment much larger than two of these: an offset always fits 32 bits.
 pub(super) const MAX_COMMIT: u32 = 1 << 30;
-/// So many files are kept open.
-const OPEN: usize = 32;
 /// A missing segment is stepped over if one of so many after it is there.
 const GAP: u32 = 8;
 
@@ -80,7 +79,7 @@ impl Header {
         (r.u32()? == crc32fast::hash(body)).then_some(h)
     }
 
-    fn read<F: File>(file: &F) -> Result<Option<Header>> {
+    pub fn read<F: File>(file: &F) -> Result<Option<Header>> {
         for _ in 0..2 {
             let mut b = vec![0; HEADER as usize];
             let n = file.read_at(&mut b, 0)?;
@@ -92,16 +91,6 @@ impl Header {
         }
         Ok(None)
     }
-}
-
-/// An open segment.
-pub(super) struct Segment<F> {
-    pub number: u32,
-    pub file: F,
-    pub name: String,
-    pub size: u32,
-    /// `None`: both copies are damaged, or it was never finished.
-    pub header: Option<Header>,
 }
 
 /// A record to be written.
@@ -135,18 +124,23 @@ pub(super) struct Opened {
 }
 
 pub(super) struct Chain<F: Files> {
-    files: Arc<F>,
-    pub kind: Kind,
-    salt: u64,
-    size: u32,
+    /// What the readers have too.
+    pub shared: Arc<Shared<F>>,
+    pub size: u32,
     pub first: u32,
     pub last: u32,
     pub len: u32,
     pub next: Number,
     /// See [`Chain::append`].
     pub intact: bool,
-    /// The longest unused first.
-    open: Mutex<Vec<Arc<Segment<F::File>>>>,
+}
+
+/// All that only reads is there for the readers too.
+impl<F: Files> std::ops::Deref for Chain<F> {
+    type Target = Shared<F>;
+    fn deref(&self) -> &Shared<F> {
+        &self.shared
+    }
 }
 
 /// How long a commit of these records is, if it is not too long.
@@ -171,89 +165,22 @@ pub(super) fn remove<F: Files>(files: &F, name: &str) -> Result<()> {
 }
 
 impl<F: Files> Chain<F> {
-    pub fn name(kind: Kind, segment: u32, generation: u32) -> String {
-        match (kind, generation % 2) {
-            (Kind::Statements, 0) => format!("log-{segment:08}"),
-            (Kind::Statements, _) => format!("log-{segment:08}-b"),
-            (Kind::Own, _) => format!("own-{segment:08}"),
-        }
-    }
-
-    pub fn seal(&self, segment: u32) -> Seal {
-        Seal { salt: self.salt, segment }
-    }
-
     pub fn end(&self) -> Position {
         Position { segment: self.last, offset: self.len }
     }
 
-    /// Open a segment, or `None` if there is none, or one that was never finished.
-    fn find(files: &F, kind: Kind, segment: u32) -> Result<Option<Segment<F::File>>> {
-        let mut best: Option<Segment<F::File>> = None;
-        for generation in 0..if kind == Kind::Statements { 2 } else { 1 } {
-            let name = Self::name(kind, segment, generation);
-            let Some(file) = files.open(&name, false)? else { continue };
-            let size = u32::try_from(file.size()?).unwrap_or(u32::MAX);
-            let header = Header::read(&file)?.filter(|h| h.kind == kind && h.segment == segment);
-            if header.is_none() && size <= HEADER {
-                continue;
-            }
-            let of = |s: &Segment<F::File>| s.header.map(|h| h.generation);
-            let s = Segment { number: segment, file, name, size, header };
-            if best.as_ref().is_none_or(|b| of(b) < of(&s)) {
-                best = Some(s);
-            }
-        }
-        Ok(best)
-    }
-
-    /// A segment of the chain. One that should be there and is not is damage.
-    pub fn segment(&self, n: u32) -> Result<Arc<Segment<F::File>>> {
-        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(i) = open.iter().position(|s| s.number == n) {
-            let s = open.remove(i);
-            open.push(s);
-        } else {
-            let s = Self::find(&self.files, self.kind, n)?;
-            let s = s.ok_or_else(|| Error::Damaged { file: Self::name(self.kind, n, 0), at: 0 })?;
-            if open.len() >= OPEN {
-                open.remove(0);
-            }
-            open.push(Arc::new(s));
-        }
-        open.last().cloned().ok_or(Error::Stopped)
-    }
-
-    pub fn close(&self, n: u32) {
-        self.open.lock().unwrap_or_else(PoisonError::into_inner).retain(|s| s.number != n);
-    }
-
-    /// The end of what counts in a segment.
-    pub fn end_of(&self, s: &Segment<F::File>) -> u32 {
-        if s.number == self.last {
-            self.len
-        } else {
-            s.size
-        }
-    }
-
     /// Open a chain, of which the index covers what is before `covers`, and cut off what was never
-    /// confirmed.
-    pub fn open(files: Arc<F>, kind: Kind, size: u32, salt: u64, covers: Position) -> Result<(Self, Opened)> {
+    /// confirmed. `copy` is what a tidying was writing.
+    pub fn open(
+        files: Arc<F>,
+        kind: Kind,
+        size: u32,
+        salt: u64,
+        covers: Position,
+        copy: Option<(u32, u32)>,
+    ) -> Result<(Self, Opened)> {
         let first = if kind == Kind::Own { read_first(&*files, covers.segment)? } else { 1 };
-        let mut c = Chain {
-            files,
-            kind,
-            salt,
-            size,
-            first,
-            last: 0,
-            len: HEADER,
-            next: 1,
-            intact: false,
-            open: Mutex::new(vec![]),
-        };
-        let there = |n: u32| Ok::<_, Error>(Self::find(&c.files, kind, n)?.is_some());
+        let there = |n: u32| Ok::<_, Error>(find(&*files, kind, n, copy)?.is_some());
         let mut last = if covers.segment >= first && there(covers.segment)? { covers.segment } else { 0 };
         if last == 0 {
             last = first - 1;
@@ -268,15 +195,16 @@ impl<F: Files> Chain<F> {
             break;
         }
         let covers_nothing = covers == Position::default();
+        let salt = if last < first { salt } else { salt_of(&*files, kind, first..=last, copy)? };
+        let shared = Shared::new(files, kind, salt, Ends { first, last, len: HEADER }, copy);
+        let mut c = Chain { shared: Arc::new(shared), size, first, last, len: HEADER, next: 1, intact: false };
         if last < first {
             if !covers_nothing || first > 1 {
-                return Err(Error::Damaged { file: Self::name(kind, first, 0), at: 0 });
+                return Err(Error::Damaged { file: name(kind, first, 0), at: 0 });
             }
             c.begin(first, 0)?;
             return Ok((c, Opened { covers_ok: true, cut: 0, cut_erasure: false, last: vec![] }));
         }
-        c.last = last;
-        c.salt = c.salt_of()?;
         let s = c.segment(last)?;
         let covers_ok = covers_nothing || c.is_place(covers)?;
 
@@ -348,9 +276,7 @@ impl<F: Files> Chain<F> {
                 }
             }
         }
-        drop(of);
-        drop(s);
-        c.close(last);
+        c.publish();
         if here && !after_end && t.last.is_none() && covers.offset > HEADER {
             // the end record of a confirmed commit is damaged: a new one, so that the commit always counts
             c.append(&[])?;
@@ -375,16 +301,6 @@ impl<F: Files> Chain<F> {
             }
             None => Ok(false),
         }
-    }
-
-    /// The salt every checksum of this chain has in it. Each segment says it.
-    fn salt_of(&self) -> Result<u64> {
-        for n in (self.first..=self.last).rev() {
-            if let Some(h) = Self::find(&self.files, self.kind, n)?.and_then(|s| s.header) {
-                return Ok(h.salt);
-            }
-        }
-        Err(Error::Damaged { file: Self::name(self.kind, self.last, 0), at: 0 })
     }
 
     fn last_number(&self, n: u32) -> Result<Number> {
@@ -455,7 +371,7 @@ impl<F: Files> Chain<F> {
 
     /// Begin a segment: its header, by itself, so that a segment with more than a header had a whole one.
     fn begin(&mut self, n: u32, previous_end: u32) -> Result<()> {
-        let name = Self::name(self.kind, n, 0);
+        let name = name(self.kind, n, 0);
         let (kind, salt, next) = (self.kind, self.salt, self.next);
         let header = Header { kind, segment: n, generation: 0, previous_end, salt, next };
         let file = self.files.open(&name, true)?.ok_or(Error::Invalid("a file layer that makes no file"))?;
@@ -464,10 +380,10 @@ impl<F: Files> Chain<F> {
         }
         file.write_at(&header.encode(), 0)?;
         file.sync()?;
-        // the one before was opened when it was shorter
-        self.close(self.last);
+        // it may have been looked at before it was one
         self.close(n);
         (self.last, self.len) = (n, HEADER);
+        self.publish();
         Ok(())
     }
 
@@ -484,10 +400,15 @@ impl<F: Files> Chain<F> {
         at
     }
 
+    /// All that was written so far is synced: readers may have it.
+    fn publish(&self) {
+        self.shared.publish(Ends { first: self.first, last: self.last, len: self.len });
+    }
+
     /// Take back a write that did not fit: a commit's, or the header of the segment it was to be in.
     fn back(&self) -> Result<()> {
         if let Some(next) = self.last.checked_add(1) {
-            remove(&*self.files, &Self::name(self.kind, next, 0))?;
+            remove(&*self.files, &name(self.kind, next, 0))?;
         }
         let s = self.segment(self.last)?;
         s.file.truncate(self.len.into())?;
@@ -519,6 +440,7 @@ impl<F: Files> Chain<F> {
         s.file.sync()?;
         self.len += b.len() as u32;
         self.next = next;
+        self.publish();
         Ok(at)
     }
 
@@ -532,7 +454,8 @@ impl<F: Files> Chain<F> {
             s => s?,
         };
         let end = u64::from(at.offset) + u64::from(at.len);
-        if end > self.end_of(&s).into() || at.offset < HEADER || !at.offset.is_multiple_of(ALIGN as u32) {
+        let last = u64::from(self.end_of(&s)?);
+        if end > last || at.offset < HEADER || !at.offset.is_multiple_of(ALIGN as u32) {
             return Ok(Found::Other);
         }
         let most = (at.len as usize).min(FIXED + 16 + record::MAX_KEY);
@@ -541,8 +464,7 @@ impl<F: Files> Chain<F> {
             Some(_) => Found::Other,
             None => {
                 // only if a record or the end follows is it surely a record's place
-                let ends = end == u64::from(self.end_of(&s));
-                if ends || self.head_at(&s, end as u32, FIXED + 16 + record::MAX_KEY)?.is_some() {
+                if end == last || self.head_at(&s, end as u32, FIXED + 16 + record::MAX_KEY)?.is_some() {
                     Found::Unsound
                 } else {
                     Found::Other
@@ -551,7 +473,8 @@ impl<F: Files> Chain<F> {
         })
     }
 
-    /// Overwrite the bodies of records and sync. Doing it twice is the same as once. A record that is not
+    /// Overwrite the bodies of records and sync. Readers wait for the writes of one record, not for the sync.
+    /// Doing it twice is the same as once. A record that is not
     /// what it should be is left alone; one without a sound head is overwritten whole.
     pub fn wipe<'a>(&self, targets: impl Iterator<Item = (At, &'a [u8])>, is: &dyn Fn(&What) -> bool) -> Result<()> {
         let mut touched: Vec<Arc<Segment<F::File>>> = vec![];
@@ -566,9 +489,11 @@ impl<F: Files> Chain<F> {
                 let mut b = kept.to_vec();
                 b.resize(h.area(), 0);
                 let mark = record::mark(self.seal(at.segment), at.offset, kept);
+                let _alone = self.alone();
                 s.file.write_at(&b, u64::from(at.offset) + u64::from(h.head_len))?;
                 s.file.write_at(&mark, u64::from(at.offset) + u64::from(MARK_AT))?;
             } else {
+                let _alone = self.alone();
                 s.file.write_at(&vec![0; at.len as usize], at.offset.into())?;
             }
             if !touched.iter().any(|t| t.name == s.name) {
@@ -578,48 +503,28 @@ impl<F: Files> Chain<F> {
         touched.iter().try_for_each(|s| s.file.sync())
     }
 
-    /// Read one record and check it.
-    pub fn read(&self, at: At) -> Result<(Head, Body)> {
-        let s = self.segment(at.segment)?;
-        let damaged = || Error::Damaged { file: s.name.clone(), at: at.offset.into() };
-        if u64::from(at.offset) + u64::from(at.len) > self.end_of(&s).into() {
-            return Err(damaged());
-        }
-        for _ in 0..2 {
-            let mut b = vec![0; at.len as usize];
-            let n = s.file.read_at(&mut b, at.offset.into())?;
-            b.truncate(n);
-            let Some(h) = record::decode(self.seal(at.segment), at.offset, &b).filter(|h| h.at == at) else { continue };
-            match h.body(b.get(h.head_len as usize..).unwrap_or_default()) {
-                Body::Damaged => {}
-                body => return Ok((h, body)),
-            }
-        }
-        Err(damaged())
-    }
-
-    /// The error for a record that is not what the index says.
-    pub fn damaged(&self, at: At) -> Error {
-        let file = self.segment(at.segment).map_or_else(|_| Self::name(self.kind, at.segment, 0), |s| s.name.clone());
-        Error::Damaged { file, at: at.offset.into() }
-    }
-
-    /// Everything in a segment.
-    pub fn scan<'s>(&self, s: &'s Segment<F::File>, from: u32) -> Scanner<'s, F::File> {
-        Scanner::new(&s.file, self.seal(s.number), from, self.end_of(s))
-    }
-
     /// Delete every segment before `first`. Nothing in them is needed any more, and the index has all of
     /// what took their place.
     pub fn drop_before(&mut self, first: u32) -> Result<()> {
         write_first(&*self.files, self.first, first)?;
+        self.set_first(first);
         for n in self.first..first {
-            self.close(n);
-            remove(&*self.files, &Self::name(self.kind, n, 0))?;
+            remove(&*self.files, &name(self.kind, n, 0))?;
         }
         self.first = first;
         Ok(())
     }
+}
+
+/// The salt every checksum of a chain has in it. Each segment says it.
+fn salt_of<F: Files>(files: &F, kind: Kind, of: RangeInclusive<u32>, copy: Option<(u32, u32)>) -> Result<u64> {
+    let last = *of.end();
+    for n in of.rev() {
+        if let Some(h) = find(files, kind, n, copy)?.and_then(|s| s.header) {
+            return Ok(h.salt);
+        }
+    }
+    Err(Error::Damaged { file: name(kind, last, 0), at: 0 })
 }
 
 const FIRST: &str = "own-first";
