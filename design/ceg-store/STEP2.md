@@ -117,7 +117,12 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 | `the takedowns of a blob` | at every write of bytes | the store takes no new bytes and fetches none | bytes that were taken down are kept and served again |
 | `has_blob` | at every look before a fetch, and before a delete | an error in place of "no", also for a blob just deleted | a withdrawal or a takedown leaves the bytes |
 | `dag_manifests_of_chunk`, `stream_positions_of_chunk` | before the bytes of a chunk are deleted. Asked for every answer | the delete stands still | bytes that a second file needs are deleted |
-| `purge_tombstoned`, `purge_tombstone_notices` | **for every row offered at the door** and every write of a body | every row offered at the door is refused and every write of a body fails, for as long as the state lasts, and in step 2 nothing ends it | something that was taken down can come back when a peer offers it again. For a takedown the held notice is still there; for a steward's purge the list of its records was only in the facts |
+| `purge_tombstoned` | **for every row offered at the door** and every write of a body | every row offered at the door is refused and every write of a body fails, for as long as the state lasts, and in step 2 nothing ends it | something that was taken down can come back when a peer offers it again. For a takedown the held notice is still there; for a steward's purge the list of its records was only in the facts |
+| `purge_tombstone_notices` | for bytes to be served or kept. Asked for every answer | those bytes are not served | bytes that were taken down are served |
+| `purge_execution` | by the sweep of takedowns, at each takedown, and for a person's own withdrawals | no new takedown, and own withdrawals wait | a person's "keep my copy" is not found, and their file can be cut |
+| `purge_tombstones_of` | seldom, by a finalize | that finalize waits | the finalize closes the purge with everything still held |
+| `purge_drop_tombstoned_row` | seldom | that drop waits | the same, with the text still in a file |
+| `purge_row_stub` | seldom | what names the row cannot be read | the row reads as one that was never held |
 | `fold_held` | 57,824 times in 236 tests, by far the most | nearly everything: the genesis in force cannot be read, for most bundles have no record | a short genesis bundle counts as concluded, and a first one is rooted by its own id |
 | `fold_state` | 42 times in 1 test | no invocation of the accord is taken in, no conclusion of a lifecycle row is read | a judged halt counts as new: it can latch again and begin its fuse anew |
 | `fold_held_page` | 23 times in 4 tests. Asked for every answer | the list of held rows, and what waits for a voice, cannot be shown | a held row is missing and the list looks whole |
@@ -130,8 +135,6 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 
 `fold_held` alone stops nearly everything: most bundles have no fold record, and in this state each of them gives the error. So a
 node in this state does not run, whatever is decided about the other reads.
-
-The two reads of the part "erase" (`purge_…`) have no call yet, and so no line in `READS`.
 
 For who writes a test: `for_tests::say_facts_were_lost(folder)` puts a closed store into the state and loses nothing, `for_tests().let_go_on("<read>")` makes one read go on, and `for_tests::lose_fact(folder, key)` loses a fact.
 

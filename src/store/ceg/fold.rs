@@ -67,6 +67,15 @@ fn state_of(store: &CegStore, row: &RowId) -> Result<Option<FoldState>, StoreErr
     Ok(fold_of(store, row)?.map(|f| f.state(*row)))
 }
 
+/// The change that deletes a row's fold record, for whoever drops the row. It does no harm if there is none.
+pub(super) fn forget(row: &RowId) -> Change<'_> {
+    Change {
+        space: spaces::FOLD,
+        key: &row.0,
+        value: None,
+    }
+}
+
 /// The value that a write is about to replace. One that is damaged is as good as none: the write is what mends it.
 pub(super) fn before<T>(found: Result<Option<T>, StoreError>) -> Result<Option<T>, StoreError> {
     match found {
