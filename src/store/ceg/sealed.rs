@@ -414,7 +414,18 @@ impl CegBackend {
         &self,
         at_rest_sha256: &[u8; 32],
     ) -> Result<Vec<String>, crate::federation::BlobError> {
-        not_yet("list_at_rest_grant_recipients")
+        let at = *at_rest_sha256;
+        self.store("list_at_rest_grant_recipients", move |store| {
+            let mut to = vec![];
+            for k in under(store, spaces::BLOB_GRANT, &at)? {
+                let grant: Option<Grant> = get(store, spaces::BLOB_GRANT, &k)?;
+                to.extend(grant.map(|g| g.to));
+            }
+            to.retain(|to| to != PERSIST_SELF_RECIPIENT);
+            to.sort_unstable();
+            Ok(to)
+        })
+        .await
     }
 
     pub(crate) async fn community_dek_key_grant_dirty(

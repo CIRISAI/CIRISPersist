@@ -145,6 +145,7 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 | `dag_manifests_of_chunk`, `stream_positions_of_chunk` | before the bytes of a chunk are deleted. Asked for every answer | the delete stands still | bytes that a second file needs are deleted |
 | `purge_tombstoned` | **for every row offered at the door** and every write of a body | every row offered at the door is refused and every write of a body fails, for as long as the state lasts, and in step 2 nothing ends it | something that was taken down can come back when a peer offers it again. For a takedown the held notice is still there; for a steward's purge the list of its records was only in the facts |
 | `purge_tombstone_notices` | for bytes to be served or kept. Asked for every answer | those bytes are not served | bytes that were taken down are served |
+| `list_purge_executions_since` | when a peer is served this node's tombstones | no tombstone is served | a page has a gap, the peer goes on behind it and never hears of that takedown |
 | `purge_execution` | by the sweep of takedowns, at each takedown, and for a person's own withdrawals | no new takedown, and own withdrawals wait | a person's "keep my copy" is not found, and their file can be cut |
 | `purge_tombstones_of` | seldom, by a finalize | that finalize waits | the finalize closes the purge with everything still held |
 | `purge_drop_tombstoned_row` | seldom | that drop waits | the same, with the text still in a file |
@@ -383,11 +384,27 @@ On the tag `v63.8.0`, all features but those that need Postgres, Python or a mod
 |---|---|---|
 | 0139b029 | 1,087 | 952 |
 | de4102fd | 1,088 | 1,008 |
-| @NEW@ | @ALL@ | @PASS@ |
+| c8902fea | 1,090 | 1,026 |
+| 76eb4fbb | 1,095 | **1,069** |
 
 On the base before the tag it was 18, 73 and 894 of about 960.
 
-@LEFT@
+At 76eb4fbb every test that takes no address passes, and **no test stops at a missing function**. The 26 that do not pass:
+
+| why | tests |
+|---|---|
+| SQLite itself, kind (i) below | 10: those of the table there, now in `src/store/edition_upgrade_invariants.rs`, `sqlite_conn_model.rs`, `sqlite_upgrade_invariants.rs`, `src/retention` 2, `grant_row_upgrade`, `scan_columns_backfill`, `occurrence_plan`, `person_reads`, `relay_candidates` |
+| they open a bare SQLite backend beside the engine | 2: `bootstrap_hints_follow_acceptance`, `directory_reader_node` |
+| they are in `src/ask` and get their arm in step 3 | 10: `content_grants_invariants` 6, `disclosures_invariants` 4 |
+| **tables that step 5 takes out**: traces and the audit, which this backend does not keep | 4 in `src/retention`: `archive_audit_range_preserves_chain`, `archive_audit_range_rejects_multi_tenant`, `backfill_moves_admission_but_not_the_producer_timestamp_606`, `delete_traces_older_than_caps_rows` |
+
+**The tables that step 5 takes out.** This backend keeps neither trace rows (`trace_events`, `trace_llm_calls`) nor the audit's
+entries. A trace that comes in a batch is a statement: the statement and its bytes are kept, and the answer is "taken", with 0 rows
+inserted. This node's own trace, `keep_trace_local`, has no statement and is refused by name before anything is done.
+`record_entry` is an error, "this store keeps no audit". A host can ask with `Engine::keeps_tables()` (KEYS.md, section 5d).
+
+That does not say that the backend is done. 358 functions still answer "not yet"; no test that takes an address reaches them. Edge's
+own suite may.
 
 `count.py now NOTES LOG` makes the number and the list of missing functions. The sorting is by the error each test gives.
 The rest of this chapter is how the list of functions was found, before a part was written. The mirror it speaks of was

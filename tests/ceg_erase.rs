@@ -550,6 +550,56 @@ async fn headers_in_order(d: &dyn FederationDirectory) {
     assert!(page(from(2), 9).await.is_empty() && page(None, 0).await.is_empty());
     // A smaller id at the same instant gives that one again.
     assert_eq!(page(Some((all[1].admitted_at, hx(0))), 9).await, all[1..]);
+    // The id is a text: one that is no id is compared all the same, and the place counts in microseconds.
+    for (id, first) in [("", 1), ("0", 1), ("z", 2), (&hx(1)[..63], 1)] {
+        let since = all[1].admitted_at + chrono::Duration::nanoseconds(900);
+        assert_eq!(
+            page(Some((since, id.to_owned())), 9).await,
+            all[first..],
+            "{id}"
+        );
+    }
+    assert_eq!(
+        page(
+            Some((DateTime::UNIX_EPOCH - chrono::Duration::days(1), hx(9))),
+            9
+        )
+        .await,
+        all
+    );
+
+    // More than are read at once: every page size gives the same walk.
+    for n in 0..600u16 {
+        let mut id = [0xee; 32];
+        id[..2].copy_from_slice(&(n * 7 % 600).to_be_bytes());
+        let h = PurgeExecution {
+            notice_id: hex::encode(id),
+            ..header(0, 0)
+        };
+        d.put_erasure_execution(&h, &[]).await.expect("put");
+    }
+    let all = page(None, u32::MAX).await;
+    assert_eq!(all.len(), 603);
+    let place = |h: &PurgeExecution| (h.admitted_at, h.notice_id.clone());
+    assert!(all.windows(2).all(|w| place(&w[0]) < place(&w[1])));
+    for limit in [1, 255, 256, 257, 602, 603, 604] {
+        assert_eq!(
+            page(None, limit).await,
+            all[..603.min(limit as usize)],
+            "{limit}"
+        );
+    }
+    for size in [7, 256, 300] {
+        let mut walked = Vec::new();
+        loop {
+            let next = page(walked.last().map(place), size).await;
+            if next.is_empty() {
+                break;
+            }
+            walked.extend(next);
+        }
+        assert_eq!(walked, all, "{size}");
+    }
 }
 
 /// The same purge written by four at once: one of them is the one that kept it.
@@ -640,6 +690,7 @@ mod ceg {
         )*};
     }
     on_ceg!(
+        headers_in_order,
         a_purged_row,
         an_erased_row,
         headers_and_tombstones,
@@ -909,6 +960,17 @@ mod ceg {
                 said(d.purge_row_stub(&hx(8)).await, Option::is_none),
             ),
             ("drop", said(drop.await, |n| *n == 0)),
+            (
+                "list",
+                said(
+                    d.list_purge_executions_since(
+                        Some((at("2100-01-01T00:00:00Z"), String::new())),
+                        9,
+                    )
+                    .await,
+                    Vec::is_empty,
+                ),
+            ),
         ]
     }
 
@@ -976,6 +1038,7 @@ mod ceg {
             "purge_execution",
             "purge_row_stub",
             "purge_drop_tombstoned_row",
+            "list_purge_executions_since",
         ];
         for on in 0..=reads.len() {
             for (at, (read, none)) in says_none(&d, &row).await.into_iter().enumerate() {

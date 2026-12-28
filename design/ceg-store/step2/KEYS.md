@@ -258,28 +258,38 @@ The lead asked for these although no test that takes an address reaches them: th
   damaged one stays until a repair, and that peer's announcements fail meanwhile. A prune passes it over with a warning and goes on.
 - **After a loss of facts** no read here asks whether "none" is sure. Without a note the first key that announces itself is believed, and an older route can come back.
   That is so after a prune too.
-- A listing reads every note, as SQLite walks its table for most of them. With thousands of routes that is some milliseconds; it was not measured.
+- A listing reads every note, as SQLite walks its table for most of them. Measured once, 5,000 routes,
+  an unoptimised build, in memory: 62 ms, and 11 ms on SQLite (`how_long_a_listing_takes`).
 
-## 5d. Traces and the audit
+## 5d. Traces and the audit: tables that step 5 takes out
 
-**Decided:** this backend keeps neither. They are rows of the lens's and the audit's tables and no statements, and step 5 takes them out.
+**Decided by the lead:** this backend keeps neither trace rows (`trace_events`, `trace_llm_calls`) nor the audit's entries. They are rows of the
+lens's and the audit's tables and no statements. What the rows are for is the owner's question; the lead has put it to them.
+
+**A trace itself is a statement of the CEG with its bytes, and those are kept.** Which doors take one, and what became of it (ran on both stores,
+`tests/ceg_traces.rs`):
+
+| door | SQLite | the new store |
+|---|---|---|
+| `Engine::receive_and_persist`, a batch from outside | the statement, the bytes, the rows | the statement and the bytes. "Taken", with 0 rows inserted. The sender hears no error, also when it sends the batch again |
+| `Engine::keep_trace_local`, this node's own trace, which has no statement | the rows | refused before anything is done: "this store keeps no traces" |
+
+- **A host can ask:** `Engine::keeps_tables()` says whether a store keeps trace rows and an audit. "No" for both here. On SQLite and Postgres "yes", for the audit
+  where the feature `cirisaudit` is built in.
+- The docs of `receive_and_persist` name CIRISLensCore and Edge as callers. I did not look into either.
+- The first form of this gave an error at the insert. Then the batch door kept the statement and the bytes and told the sender that it had
+  failed. The test for the sender fails on that form.
 
 | function | the answer |
 |---|---|
+| `insert_trace_events_batch`, `insert_trace_llm_calls_batch` | nothing inserted, and no error |
 | `delete_traces_older_than` | 0 |
-| `insert_trace_events_batch`, `insert_trace_llm_calls_batch` | an error, "this store keeps no traces". For an empty list: nothing inserted |
 | `record_entry` | an error, "this store keeps no audit" |
 | `archive_audit_range` | what SQLite says of a range without entries: nothing archived. A range that ends before it begins is refused |
 | `lookup_audit_archive` | none |
 
 **Who calls `record_entry` in a normal run: nobody in Persist** (read). Only tests call it, and the Python surface. `src/federation/mod.rs` only says in
 a comment that the host should. `Engine::audit_service` hands the service to the host, so a host may.
-
-**Who calls the insert of traces: two doors of the engine**, `receive_and_persist` and `keep_trace_local`. Both ran on both stores (`tests/ceg_traces.rs`).
-
-- **`receive_and_persist` keeps the trace's statement and its bytes first and fails afterwards**, at the rows. So the sender hears of an error for a trace
-  that is held, and will send it again. A batch of sealed traces only does not come to the rows (read).
-- `keep_trace_local` keeps nothing and says so.
 
 ## 6. What was counted
 
@@ -386,6 +396,9 @@ The fifth round, for sections 5c and 5d, 18 more, each caught: ties the other wa
 without its limit, or the newest first; a retired route pruned, or listed; another public key taken; what was known of a peer blanked; a peer
 whose key is held listed; a route replaced by the time alone, or by the same assertion; one forgotten that leads elsewhere; routes not
 in order; a damaged note replaced (two), or stopping a prune; trace rows taken without a word.
+
+The sixth round, 5 more, each caught: the two prunes in the tests of `src/retention/mod.rs` (the newest first; a route that was only asserted); an error at the
+insert of trace rows, which is the first form; this node's own trace taken without a word; and "yes" to the host that asks for trace rows.
 
 **Not tested:** the lock, for its other side, `drop_held_row`, is not written; a power cut on this backend;
 a real loss, which part S tests. `key_walk_needed` passes on the new store as it is written (16 minutes).
