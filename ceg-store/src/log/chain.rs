@@ -694,12 +694,16 @@ impl<F: Files> Chain<F> {
     }
 
     /// Overwrite the bodies of records and sync. Readers wait for the writes of one record, not for the sync.
-    /// Doing it twice is the same as once. A record that is not
-    /// what it should be is left alone; one without a sound head is overwritten whole.
-    pub fn wipe<'a>(&self, targets: impl Iterator<Item = (At, &'a [u8])>, is: &dyn Fn(&What) -> bool) -> Result<()> {
+    /// Doing it twice is the same as once. `is` says of a target, by its place in the list, whether a record is that
+    /// one: if not it is left alone. One without a sound head is overwritten whole.
+    pub fn wipe<'a>(
+        &self,
+        targets: impl Iterator<Item = (At, &'a [u8])>,
+        is: &dyn Fn(usize, &What) -> bool,
+    ) -> Result<()> {
         let mut touched: Vec<Arc<Segment<F::File>>> = vec![];
-        for (at, kept) in targets {
-            let found = self.look(at, is)?;
+        for (i, (at, kept)) in targets.enumerate() {
+            let found = self.look(at, &|w| is(i, w))?;
             if matches!(found, Found::Other | Found::Gone) {
                 continue;
             }
