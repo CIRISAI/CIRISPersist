@@ -430,11 +430,19 @@ fn distrust<F: Files>(
     }
     let (mut same, mut mended) = (false, vec![]);
     if let Some(covers) = closed {
-        if let Ok((log, _)) = Log::open(log_files.clone(), settings, covers) {
-            // the log may have gone on after that close, or have lost its end
-            same = log.covers() == covers;
-            // from its end on there is nothing to read: what is left is what opening found
-            mended = log.walk(log.covers(), rule, &mut |_| Ok(()))?;
+        match Log::open(log_files.clone(), settings, covers) {
+            Ok((log, _)) => {
+                // the log may have gone on after that close, or have lost its end
+                same = log.covers() == covers;
+                // from its end on there is nothing to read: what is left is what opening found
+                mended = log.walk(log.covers(), rule, &mut |_| Ok(()))?;
+            }
+            // a log is lost, and this word may be all that says so: the next open is to know it too
+            Err(e @ Error::Damaged { .. }) => {
+                write_closed(files, covers)?;
+                return Err(e);
+            }
+            Err(_) => {}
         }
     }
     // after damage it is not sure either that the index has the places of the files that were kept

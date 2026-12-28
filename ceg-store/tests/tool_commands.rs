@@ -20,7 +20,7 @@ type Real = Store<SystemFiles, RedbIndex<SystemFiles>, ByBytes>;
 #[allow(clippy::field_reassign_with_default)]
 fn open(folder: &Folder) -> Real {
     let mut settings = Settings::default();
-    settings.log = log::Settings { statements: 2100, facts: 1400, salt: Some(7) };
+    settings.log = log::Settings { statements: 2100, facts: 1400, salt: Some(7), begin_lost_anew: false };
     Store::open_folder(&folder.0, ByBytes(1), settings).unwrap().0
 }
 
@@ -424,15 +424,15 @@ fn an_index_that_is_wrong() {
     assert!(check.code == 1 && check.out.contains("the log lost its end"), "{check:?}");
 }
 
-/// The log of own facts is gone: a store would not open, and the statements are still shown.
+/// The log of own facts is gone: a store refuses to open, and so does the tool.
 #[test]
 fn lost_files() {
     let mut files = closed().files();
     files.retain(|name, _| !name.starts_with("own-"));
     let folder = Folder::of(&files);
     let check = folder.run("check", &[]);
-    assert!(check.code == 1 && check.out.contains("DAMAGED own-00000001 at 0"), "{check:?}");
-    assert_eq!(read_export(&folder.run("export", &[]).out).unwrap().lines.len(), 5);
+    assert!(check.code == 1 && check.err.contains("a damaged record in own-00000001 at 0"), "{check:?}");
+    assert_eq!(folder.run("export", &[]).code, 1);
 
     // a file that ends too early is seen by what the next one says of it
     let mut files = closed().files();
