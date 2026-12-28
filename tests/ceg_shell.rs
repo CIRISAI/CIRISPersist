@@ -102,48 +102,36 @@ async fn a_function_that_is_not_written_says_so_by_its_name() {
     assert!(said.contains("ceg: not yet: store_space"), "{said}");
 }
 
-/// Edge's doors for a file's bytes in steps (`src/engine/piece_doors.rs`) reach this backend too.
+/// Edge's doors for a file's bytes in steps (`src/engine/piece_doors.rs`) reach this backend too: on an empty store
+/// each gives the answer it gives on SQLite, or names the function that is not written yet.
 #[tokio::test]
-async fn the_doors_for_edge_say_which_function_is_not_written() {
+async fn the_doors_for_edge_reach_this_backend() {
+    use ciris_persist::engine::piece_doors::{Begun, NotKept};
+    fn answered<T: std::fmt::Debug, E: std::fmt::Display>(
+        door: &str,
+        answer: Result<T, E>,
+        right: impl Fn(&T) -> bool,
+    ) {
+        match answer {
+            Ok(it) => assert!(right(&it), "{door}: {it:?}"),
+            Err(e) => assert!(e.to_string().contains("ceg: not yet: "), "{door}: {e}"),
+        }
+    }
     let engine = open("ceg::memory:").await.unwrap();
     let row = statements(1).remove(0).row_id;
     let id = [7; 32];
-    let answers = [
-        (
-            "begin_blob",
-            engine
-                .begin_blob(&row, &id, 9)
-                .await
-                .map(|_| ())
-                .unwrap_err()
-                .to_string(),
-        ),
-        (
-            "blob_range",
-            engine
-                .blob_range(&id, 0, 9)
-                .await
-                .map(|_| ())
-                .unwrap_err()
-                .to_string(),
-        ),
-        ("blob", engine.blob(&id).await.unwrap_err().to_string()),
-        (
-            "has_blobs",
-            engine.has_blobs(&[id]).await.unwrap_err().to_string(),
-        ),
-        (
-            "cut_withdrawn_file_blob",
-            engine
-                .cut_withdrawn_file_blob(&row, "node")
-                .await
-                .unwrap_err()
-                .to_string(),
-        ),
-    ];
-    for (door, said) in answers {
-        assert!(said.contains("ceg: not yet: "), "{door}: {said}");
-    }
+    let begun = engine.begin_blob(&row, &id, 9).await;
+    answered("begin_blob", begun, |b| {
+        matches!(b, Begun::Refused(NotKept::NoFileRow))
+    });
+    let part = engine.blob_range(&id, 0, 9).await;
+    answered("blob_range", part, Option::is_none);
+    answered("blob", engine.blob(&id).await, Option::is_none);
+    answered("has_blobs", engine.has_blobs(&[id]).await, |h| {
+        h == &[false]
+    });
+    let cut = engine.cut_withdrawn_file_blob(&row, "node").await;
+    answered("cut_withdrawn_file_blob", cut, |cut| !cut);
 }
 
 /// What tests may do below every door (`src/store/ceg/for_tests.rs`).
@@ -163,7 +151,9 @@ mod below_every_door {
     async fn a_store_is_counted() {
         let engine = open("ceg::memory:").await.unwrap();
         let t = ceg(&engine).for_tests();
-        assert_eq!(t.counts().await.unwrap(), Counts::default());
+        // an engine puts rows of its own when it starts
+        let new = t.counts().await.unwrap();
+        let device = |c: &Counts| c.facts.get("DEVICE").copied().unwrap_or_default();
         let directory = engine.federation_directory();
         for row in statements(2) {
             assert!(directory.put_edition2_statement(&row).await.unwrap());
@@ -172,11 +162,9 @@ mod below_every_door {
         t.put_fact("DEVICE", b"b", b"2").await.unwrap();
         t.put_fact("DEVICE", b"b", b"3").await.unwrap();
         let counts = t.counts().await.unwrap();
-        assert_eq!((counts.statements, counts.erased, counts.pieces), (2, 0, 0));
-        assert_eq!(
-            counts.facts.into_iter().collect::<Vec<_>>(),
-            [("DEVICE", 2)]
-        );
+        assert_eq!(counts.statements, new.statements + 2);
+        assert_eq!((counts.erased, counts.pieces), (new.erased, new.pieces));
+        assert_eq!(device(&counts), device(&new) + 2);
         assert_eq!(
             t.fact("DEVICE", b"b").await.unwrap().as_deref(),
             Some(&b"3"[..])
@@ -185,12 +173,11 @@ mod below_every_door {
         assert_eq!(t.fact("DEVICE", b"b").await.unwrap(), None);
         t.put_piece(b"a piece").await.unwrap();
         let erased = t.erase_row(&statements(1)[0].row_id.0).await.unwrap();
-        let counts = t.counts().await.unwrap();
-        assert_eq!(
-            (counts.statements, counts.erased, counts.pieces),
-            (2 - erased, erased, 1)
-        );
         assert!(erased > 0);
+        let after = t.counts().await.unwrap();
+        assert_eq!(after.statements, counts.statements - erased);
+        assert_eq!(after.erased, counts.erased + erased);
+        assert_eq!(after.pieces, counts.pieces + 1);
         assert!(t.put_fact("NO SUCH SPACE", b"a", b"1").await.is_err());
     }
 

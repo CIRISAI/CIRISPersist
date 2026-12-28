@@ -402,10 +402,12 @@ def write_mirror(copy: Path, stay: list[str]) -> int:
         lines, new, i = (OUT / f"{group}.rs").read_text().split("\n"), [], 0
         while i < len(lines):
             new.append(lines[i])
-            if m := re.match(r"    pub\(crate\) async fn (\w+)", lines[i]):
+            m = re.match(r"    pub\(crate\) async fn (\w+)", lines[i])
+            if m and m[1] in bodies:
                 while not lines[i].endswith("{"):
                     i += 1
                     new.append(lines[i])
+                new += ["        #![allow(unused_variables)]"]
                 while lines[i] != "    }":
                     i += 1
                 new += [f'        super::note("{m[1]}");', f"        {bodies[m[1]]}", "    }"]
