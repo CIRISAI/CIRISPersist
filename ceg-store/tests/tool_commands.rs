@@ -6,7 +6,7 @@ use ceg_store::{
     files::SystemFiles,
     index::RedbIndex,
     log::{self, Change, Log},
-    store::{Settings, Store},
+    store::{Opening, Settings, Store, Unrecorded},
     types::{At, Id, Position, Put, Reading, Rule, Space},
     Error,
 };
@@ -32,10 +32,14 @@ type Real = Store<SystemFiles, RedbIndex<SystemFiles>, Rules>;
 
 // the settings have one field more with the feature "mistakes"
 #[allow(clippy::field_reassign_with_default)]
-fn open(folder: &Folder) -> Real {
+fn open_saying(folder: &Folder, begin_lost_anew: bool) -> (Real, Opening) {
     let mut settings = Settings::default();
-    settings.log = log::Settings { statements: 2100, facts: 1400, salt: Some(7), begin_lost_anew: false };
-    Store::open_folder(&folder.0, Rules, settings).unwrap().0
+    settings.log = log::Settings { statements: 2100, facts: 1400, salt: Some(7), begin_lost_anew };
+    Store::open_folder(&folder.0, Rules, settings).unwrap()
+}
+
+fn open(folder: &Folder) -> Real {
+    open_saying(folder, false).0
 }
 
 fn put(store: &Real, statement: u64, row: u64, bytes: &[u8]) {
@@ -1179,4 +1183,118 @@ fn how_long_it_takes() {
         assert_eq!(child.wait().unwrap().code(), Some(0));
         println!("{command}: {:?}, {n} bytes written", begin.elapsed());
     }
+}
+
+/// Give the headers of a segment the number of another format, in these copies, under a checksum that is right.
+fn with_number(folder: &Folder, name: &str, number: u8, copies: &[usize]) {
+    let mut file = folder.read(name);
+    for h in copies.iter().map(|copy| copy * 512) {
+        file[h + 7] = number;
+        let crc = crc32fast::hash(&file[h..h + 44]).to_le_bytes();
+        file[h + 44..h + 48].copy_from_slice(&crc);
+    }
+    folder.write(name, &file);
+}
+
+/// A log of a newer format is not called damaged, in whichever segment it says so. A store asks the newest only, and that
+/// one may be damaged.
+#[test]
+fn a_newer_log() {
+    let sound = closed();
+    let commands = [("check", &[][..]), ("list", &[]), ("list", &["--pieces"]), ("show", &["1"]), ("export", &[])];
+    for name in ["log-00000001-b", "log-00000002", "log-00000004", "own-00000001", "own-00000005"] {
+        for copies in [&[0, 1][..], &[0], &[1]] {
+            for newest_is_lost in [false, true] {
+                let folder = Folder::of(&sound.files());
+                let newest = if name.starts_with("log") { "log-00000004" } else { "own-00000005" };
+                if newest_is_lost && name != newest {
+                    folder.write(newest, &[0; 1024]);
+                }
+                with_number(&folder, name, b'2', copies);
+                if copies.len() == 1 {
+                    // the other copy cannot be read
+                    let mut file = folder.read(name);
+                    file[(1 - copies[0]) * 512 + 20] ^= 1;
+                    folder.write(name, &file);
+                }
+                for (command, words) in commands {
+                    let said = folder.run(command, words);
+                    let expected = format!(
+                        "ceg-store: this store was written by a newer program, and this tool is too old for it: {name} \
+                         has format 2, and this tool knows 1. Nothing else was looked at\n"
+                    );
+                    assert!(said.code == 2 && said.out.is_empty() && said.err == expected, "{command}: {said:?}");
+                }
+            }
+        }
+    }
+    // the same number under a checksum that is not right is damage, and so is a number that is lower
+    let folder = Folder::of(&sound.files());
+    let mut file = folder.read("log-00000002");
+    file[7] = b'2';
+    folder.write("log-00000002", &file);
+    let check = folder.run("check", &[]);
+    assert!(
+        check.code == 1 && check.out.contains("DAMAGED log-00000002 at 0, 1024 bytes: one of the two"),
+        "{check:?}"
+    );
+    let folder = Folder::of(&sound.files());
+    with_number(&folder, "log-00000002", b'0', &[0]);
+    assert!(folder.run("check", &[]).out.contains("one of the two copies of its header"));
+}
+
+/// Files of bytes whose record is gone are told by hash and length, the same that an open of the store tells.
+#[test]
+fn files_of_bytes_without_a_record() {
+    let folder = Folder::new();
+    let store = open(&folder);
+    fill(&store);
+    store.put_piece(&id(201), 70, &mut &[1; 70][..]).unwrap();
+    store.put_piece(&id(0xFF), 5, &mut &[2; 5][..]).unwrap();
+    let folder = close(&folder, store);
+    let name = |hash: &Id| format!("bytes/{:02x}/{}", hash[0], hex(hash));
+    let listed = |out: &str| -> Vec<(String, u64)> {
+        let lines = out.lines().skip_while(|l| !l.starts_with("files of bytes that no record names: ")).skip(1);
+        let words = lines.map(|l| l.split_whitespace().collect::<Vec<_>>()).take_while(|w| w.len() == 3);
+        words.map(|w| (w[2].to_owned(), w[0].parse().unwrap())).collect()
+    };
+    // nothing is lost: nothing is told
+    let (list, check) = (folder.run("list", &["--pieces"]), folder.run("check", &[]));
+    assert!(!list.out.contains("no record names") && !check.out.contains("no record names"), "{list:?}");
+
+    // one more than there are records, an empty one, and two whose names are none of a store's
+    folder.write(&name(&[9; 32]), &[3; 11]);
+    folder.write(&name(&[8; 32]), &[]);
+    folder.write("bytes/00/a note", b"by hand");
+    folder.write(&format!("bytes/07/{}", hex(&[9; 32])), b"in another folder");
+    let list = folder.run("list", &["--pieces"]);
+    assert_eq!(listed(&list.out), [(hex(&[9; 32]), 11)]);
+    assert!(list.code == 0 && list.out.contains("large pieces of bytes: 3\n"), "{list:?}");
+    let check = folder.run("check", &[]);
+    assert!(check.code == 0 && check.out.contains("note: 1 files of bytes, together 11 bytes, that no"), "{check:?}");
+    assert!(check.out.contains("note: 2 files with something in them under bytes/ whose names are none"), "{check:?}");
+
+    // the facts are lost, with the index and without
+    for index in [true, false] {
+        let mut files = folder.files();
+        files.retain(|name, _| !name.contains("own") && (index || name != "index"));
+        let folder = Folder::of(&files);
+        let list = folder.run("list", &["--pieces"]);
+        assert!(list.code == 1 && list.out.contains("large pieces of bytes: 0\n"), "{list:?}");
+        let copy = Folder::of(&files);
+        let (_store, opening) = open_saying(&copy, true);
+        let Unrecorded::Files(mut told) = opening.unrecorded else { panic!("{:?}", opening.unrecorded) };
+        told.sort();
+        let told: Vec<_> = told.iter().map(|(hash, n)| (hex(hash), *n)).collect();
+        assert_eq!((told.len(), &listed(&list.out)), (4, &told));
+        assert!(folder.run("check", &[]).out.contains("note: 4 files of bytes, together 100086 bytes, that no"));
+    }
+
+    // a file that has to go is one the log knows: the next open removes it
+    let folder = with_log(&folder, |log| {
+        let (mut writer, _) = log.begin_piece(&[7; 32], 100, &|_, _| Ok(None)).unwrap();
+        writer.write(&[1; 50]).unwrap();
+    });
+    let list = folder.run("list", &["--pieces"]);
+    assert!(folder.files().contains_key(&name(&[7; 32])) && listed(&list.out).len() == 1, "{list:?}");
 }

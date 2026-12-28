@@ -141,6 +141,23 @@ fn crc(parts: &[&[u8]]) -> u32 {
     c.finalize()
 }
 
+/// The number of the format, the last byte of a header's first 8.
+pub const LOG_FORMAT: u8 = b'1';
+
+/// If a copy of this segment's header is sound and says a higher format than this tool knows: that format's number. The
+/// first 8 bytes of a header, its length, its two places and its checksum are the same in every format.
+pub fn newer(look: &Look, name: &str) -> Result<Option<char>> {
+    let Some(file) = look.open(name, false)? else { return Ok(None) };
+    let mut b = vec![0; HEADER as usize];
+    file.read_at(&mut b, 0)?;
+    let format = |at| {
+        let h = b.get(at..)?.get(..HEADER_LEN)?;
+        let sound = h.starts_with(b"cegstor") && h[HEADER_LEN - 4..] == crc(&[&h[..HEADER_LEN - 4]]).to_le_bytes();
+        (sound && h[7] > LOG_FORMAT).then_some(h[7].into())
+    };
+    Ok(format(0).or(format(COPY)))
+}
+
 impl Header {
     fn read(b: &[u8], of: Kind, number: u32) -> Option<Header> {
         let b = b.get(..HEADER_LEN)?;
