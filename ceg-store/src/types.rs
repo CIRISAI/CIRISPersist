@@ -54,6 +54,11 @@ pub struct Reading {
     pub names: Vec<Id>,
     /// The keys it is under.
     pub keys: Vec<Key>,
+    /// Keys under which the index gives rows in order of their id, page by page, and not in order of arrival. A key
+    /// may be here and in `keys`; each place costs an entry. The index holds no text of a statement, for what an
+    /// erasure takes away must be in no file: so there is no order by a text here. An erased statement is in none
+    /// of these lists, so the log need not keep them for it.
+    pub by_row: Vec<Key>,
     /// The room it belongs to and its family there, if any: for "all rows of a room in these families".
     pub room: Option<(Key, u16)>,
 }

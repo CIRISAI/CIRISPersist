@@ -20,12 +20,13 @@ pub struct MemoryIndex {
     rule_version: u64,
     rows: BTreeMap<Number, Held>,
     voices: BTreeMap<Id, Numbers>,
-    statements: HashMap<Id, Number>,
+    statements: BTreeMap<Id, Number>,
     named: HashMap<Id, Numbers>,
     keys: HashMap<Key, Numbers>,
+    by_row: BTreeMap<(Key, Id), Numbers>,
     rooms: HashMap<(Key, u16), Numbers>,
     waiting: HashMap<Id, Numbers>,
-    proofs: HashMap<Number, (u64, Vec<u8>)>,
+    proofs: BTreeMap<Number, (u64, Vec<u8>)>,
     facts: BTreeMap<(Space, Vec<u8>), At>,
 }
 
@@ -67,6 +68,9 @@ impl Index for MemoryIndex {
             }
             for key in &e.reading.keys {
                 self.keys.entry(*key).or_default().insert(number);
+            }
+            for key in &e.reading.by_row {
+                self.by_row.entry((*key, row)).or_default().insert(number);
             }
             if let Some(room) = e.reading.room {
                 self.rooms.entry(room).or_default().insert(number);
@@ -125,12 +129,44 @@ impl Index for MemoryIndex {
         Ok(self.statements.get(statement).and_then(|n| self.rows.get(n)).copied())
     }
 
+    fn statements_from(&self, from: &Id, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()> {
+        for (id, first) in self.statements.range(*from..) {
+            // the first of its numbers may be erased and another not
+            let voices = self.rows.get(first).and_then(|h| self.voices.get(&h.row));
+            let mut voices = voices.into_iter().flatten().filter_map(|n| self.rows.get(n));
+            if !voices.any(|h| h.statement == *id && !h.erased) {
+                continue;
+            }
+            if f(id) == Walk::Stop {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn newest(&self) -> Result<Option<Held>> {
+        Ok(self.rows.last_key_value().map(|(_, held)| *held))
+    }
+
     fn namers(&self, named: &Id, f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
         self.walk(self.named.get(named).into_iter().flat_map(|n| n.iter().rev()), f)
     }
 
     fn under(&self, key: &Key, f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
         self.walk(self.keys.get(key).into_iter().flat_map(|n| n.iter().rev()), f)
+    }
+
+    fn rows_under(&self, keys: &[Key], after: Option<&Id>, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()> {
+        let live = |numbers: &Numbers| numbers.iter().any(|n| self.rows.get(n).is_some_and(|h| !h.erased));
+        let from = after.copied().unwrap_or([0; 32]);
+        let under = keys.iter().flat_map(|key| self.by_row.range((*key, from)..=(*key, [0xFF; 32])));
+        let rows: BTreeSet<Id> = under.filter(|(_, numbers)| live(numbers)).map(|((_, row), _)| *row).collect();
+        for row in rows.iter().filter(|row| after.is_none_or(|a| *row > a)) {
+            if f(row) == Walk::Stop {
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn room(&self, room: &Key, families: &[u16], f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
@@ -146,15 +182,21 @@ impl Index for MemoryIndex {
         Ok(self.proofs.get(&number).cloned())
     }
 
-    fn set_proof(&mut self, number: Number, rules: u64, proof: &[u8]) -> Result<()> {
-        match self.rows.get(&number) {
-            None => Err(Error::Invalid("a proof for a number the index does not have")),
-            Some(held) if held.erased => Ok(()),
-            Some(_) => {
-                self.proofs.insert(number, (rules, proof.to_vec()));
-                Ok(())
+    fn set_proofs(&mut self, proofs: &[(Number, u64, &[u8])]) -> Result<()> {
+        if proofs.iter().any(|p| !self.rows.contains_key(&p.0)) {
+            return Err(Error::Invalid("a proof for a number the index does not have"));
+        }
+        for (number, rules, proof) in proofs {
+            if !self.rows[number].erased {
+                self.proofs.insert(*number, (*rules, proof.to_vec()));
             }
         }
+        Ok(())
+    }
+
+    fn proofs_under(&self, rules: u64, after: Number, f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
+        let all = self.proofs.range((Bound::Excluded(after), Bound::Unbounded));
+        self.walk(all.filter(|(_, p)| p.0 == rules).map(|(n, _)| n), f)
     }
 
     fn fact(&self, space: Space, key: &[u8]) -> Result<Option<At>> {
