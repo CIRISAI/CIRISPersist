@@ -56,12 +56,12 @@ fn damage_is_missing_until_it_is_put_again() {
         assert!(matches!(s.fact(1, b"k"), Err(Error::Damaged { .. })), "damaged, and not: there is none");
         assert!(!s.is_stopped());
     }
-    // the index made again has no such statement
+    // the index made again has it too, for an erasure of its row to reach it
     let made = copy(&files);
     made.delete("index").unwrap();
     let (s, opening) = open(&made).unwrap();
     assert_eq!(opening.damage.len(), 2);
-    assert_eq!(s.statement(&id(101)).unwrap(), None);
+    assert_eq!(is_text(&s, 101), Text::Damaged);
 
     let (s, _) = open(&files).unwrap();
     assert_eq!(s.put(&[put(1, 1, &b), put(2, 1, &b)]).unwrap(), [4, 2]);
