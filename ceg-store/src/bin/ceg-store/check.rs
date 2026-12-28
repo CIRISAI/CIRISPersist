@@ -12,7 +12,7 @@
 use super::{
     list::all,
     look::Change,
-    raw::{copies, AsIt, Body, Header, Item, Kind, Record, Segment, What, HEADER, OWN_FIRST, TIDYING},
+    raw::{note, AsIt, Body, Header, Item, Kind, Record, Segment, What, HEADER, NEWEST, OWN_FIRST, TIDYING},
     say::{hex, Stop},
     view::{guarded, Found, NoRule, View},
 };
@@ -58,6 +58,7 @@ impl Faults {
                 "it does not say which file of own facts is the first: what is there says it".into()
             }
             _ if d.file == TIDYING.0 => "no sound note of the last tidying, and a segment with two files".into(),
+            _ if NEWEST.iter().any(|n| n.0 == d.file) => "no sound note of the newest segment of this log".into(),
             (Some(id), _) => format!("statement {} does not match its checksum", hex(id)),
             (None, 0) if d.len == 0 => "the file is missing".into(),
             (None, _) => "bytes that are missing or do not match their checksum".into(),
@@ -92,7 +93,8 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
     for kind in [Kind::Statements, Kind::Own] {
         records(view, kind, &mut faults, out)?;
     }
-    own_first(view, &mut faults, out)?;
+    small(view, &mut faults, out)?;
+    ends(view, &mut faults, out)?;
     two_files(view, &mut faults)?;
     if let Some(e) = &view.trouble {
         let e = match e {
@@ -242,13 +244,53 @@ fn body(r: &Record) -> Option<String> {
     }
 }
 
-/// The file that says which segment of own facts is the first.
-fn own_first(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
-    match copies(&view.look, OWN_FIRST).map_err(Error::Io)? {
-        // one is written after the other, so a cut leaves one of them, and the file as short as the first
-        Some((0, len)) if len > 512 => faults.add("own-first", Some((0, len as u64)), "both of its copies"),
-        Some((0 | 1, _)) => writeln!(out, "note: own-first has not two sound copies, as a power cut may leave it")?,
-        _ => {}
+/// The files that say which segment of a log is the first and which the newest.
+fn small(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
+    for file in [OWN_FIRST, NEWEST[0], NEWEST[1]] {
+        let name = file.0;
+        let Some(note) = note(&view.look, file).map_err(Error::Io)? else { continue };
+        match note.sound.len() {
+            // one is written after the other, so a cut leaves one of them, and the file as short as the first
+            0 if note.len > 512 => faults.add(name, Some((0, note.len as u64)), "both of its copies"),
+            0 | 1 => writeln!(out, "note: {name} has not two sound copies, as a power cut may leave it")?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// How far each log goes: by its note, by its files, and as the log found it. The note is written once a segment has
+/// its header and before its first commit, so it can be one behind, but not if there is a record in that one.
+fn ends(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
+    for (kind, file) in [Kind::Statements, Kind::Own].into_iter().zip(NEWEST) {
+        let log = kind.words();
+        let noted = note(&view.look, file).map_err(Error::Io)?.and_then(|n| n.sound.into_iter().map(|n| n.1).max());
+        let files = view.files(kind)?;
+        let there = files.last().map(|f| f.0);
+        let words = match (noted, there) {
+            (None, None) => "no note of it, and no file".into(),
+            (None, Some(n)) => format!("not noted, and the files end at {n}"),
+            (Some(n), None) => format!("{n} is noted, and there is no file"),
+            (Some(n), Some(m)) if n == m => format!("{n}, as noted"),
+            // the walk tells of what is missing
+            (Some(n), Some(m)) if n > m => format!("{n} is noted, and the files end at {m}"),
+            (Some(n), Some(m)) => format!("{m}, and {n} is noted"),
+        };
+        writeln!(out, "newest segment of {log}: {words}")?;
+        for (n, name) in files.iter().filter(|f| noted.is_some_and(|n| f.0 > n)) {
+            let found = Segment::read(&view.look, kind, *n, AsIt::WillBe)?;
+            if found.is_some_and(|s| s.bytes.len() > HEADER as usize) {
+                faults.add(
+                    file.0,
+                    Some((8, 8)),
+                    format!("it does not know of {name}, in which there is more than a header"),
+                );
+            }
+        }
+    }
+    for (kind, name) in view.beyond()? {
+        let what = format!("{} ends before this segment, so nobody sees what is in it", kind.words());
+        faults.add(&name, None, what);
     }
     Ok(())
 }
