@@ -22,6 +22,7 @@ pub mod files;
 pub mod index;
 #[cfg(any(unix, windows))]
 pub mod lock;
+pub mod log;
 pub mod sim;
 pub mod types;
 

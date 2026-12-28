@@ -1,0 +1,151 @@
+//! Reading a segment from one end to the other, whatever is in it.
+use super::record::{self, Body, Head, Seal, What, ALIGN, FIXED};
+use crate::{files::File, types::Number, Result};
+
+const CHUNK: u64 = 1 << 20;
+
+/// A part of a file in memory.
+struct Window<'a, F: File> {
+    file: &'a F,
+    end: u64,
+    at: u64,
+    buf: Vec<u8>,
+}
+
+impl<F: File> Window<'_, F> {
+    /// `len` bytes at `at`; `None` if the file, or the part that is read, ends before.
+    fn get(&mut self, at: u64, len: usize) -> Result<Option<&[u8]>> {
+        let to = at + len as u64;
+        if to > self.end {
+            return Ok(None);
+        }
+        if at < self.at || to > self.at + self.buf.len() as u64 {
+            self.buf.resize((len as u64).max(CHUNK).min(self.end - at) as usize, 0);
+            self.at = at;
+            let n = self.file.read_at(&mut self.buf, at);
+            self.buf.truncate(*n.as_ref().unwrap_or(&0));
+            n?;
+        }
+        let from = (at - self.at) as usize;
+        Ok(self.buf.get(from..from + len))
+    }
+
+    fn forget(&mut self) {
+        self.buf.clear();
+    }
+}
+
+/// What is found in a segment.
+#[derive(Debug)]
+pub(super) enum Item {
+    /// A record whose head is sound.
+    Record(Head, Body),
+    /// Bytes that are no record; `zero`: there is nothing but zeros in them.
+    Garbage { from: u32, to: u32, zero: bool },
+}
+
+/// Walks the records of a segment. What is damaged is stepped over, never trusted.
+pub(super) struct Scanner<'a, F: File> {
+    win: Window<'a, F>,
+    seal: Seal,
+    at: u32,
+}
+
+impl<'a, F: File> Scanner<'a, F> {
+    pub fn new(file: &'a F, seal: Seal, from: u32, to: u32) -> Self {
+        Scanner { win: Window { file, end: to.into(), at: 0, buf: vec![] }, seal, at: from }
+    }
+
+    fn head(&mut self, at: u32) -> Result<Option<Head>> {
+        let end = self.win.end;
+        let Some(len) = self.win.get(at.into(), FIXED)?.and_then(record::head_len) else { return Ok(None) };
+        let head = self.win.get(at.into(), len)?.and_then(|b| record::decode(self.seal, at, b));
+        Ok(head.filter(|h| u64::from(at) + u64::from(h.at.len) <= end))
+    }
+
+    fn record(&mut self, at: u32) -> Result<Option<(Head, Body)>> {
+        let Some(h) = self.head(at)? else { return Ok(None) };
+        let from = u64::from(at) + u64::from(h.head_len);
+        let body = self.win.get(from, h.area())?.map_or(Body::Damaged, |b| h.body(b));
+        Ok(Some((h, body)))
+    }
+
+    /// What comes next, or `None` at the end. What does not match its checksum is read a second time
+    /// before that is believed.
+    pub fn next(&mut self) -> Result<Option<Item>> {
+        let at = self.at;
+        if u64::from(at) >= self.win.end {
+            return Ok(None);
+        }
+        let mut found = self.record(at)?;
+        if !matches!(&found, Some((_, Body::Whole(_) | Body::Erased(Some(_))))) {
+            self.win.forget();
+            found = self.record(at)?.or(found);
+        }
+        if let Some((h, body)) = found {
+            self.at = at + h.at.len;
+            return Ok(Some(Item::Record(h, body)));
+        }
+        let (mut to, mut zero) = (at, true);
+        while u64::from(to) < self.win.end && (to == at || self.head(to)?.is_none()) {
+            let n = (self.win.end - u64::from(to)).min(ALIGN as u64) as usize;
+            zero &= self.win.get(to.into(), n)?.is_some_and(|b| b.iter().all(|b| *b == 0));
+            to += n as u32;
+        }
+        self.at = to;
+        Ok(Some(Item::Garbage { from: at, to, zero }))
+    }
+}
+
+/// Where the log ends in its last segment.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Tail {
+    /// The first byte after the last whole commit (or where the reading began).
+    pub end: u32,
+    /// Where that commit begins, if there is one.
+    pub last: Option<u32>,
+    /// The next statement's number, by what was read; 0 if nothing says.
+    pub next: Number,
+}
+
+/// Find the last whole commit from `from` on. Nothing before `floor` is ever given up: the index has seen
+/// it confirmed.
+///
+/// A commit is only written after the one before it was synced. So whatever is damaged before a whole
+/// commit was confirmed once, and what follows the last whole commit never was.
+pub(super) fn tail<F: File>(file: &F, seal: Seal, from: u32, floor: u32, to: u32) -> Result<Tail> {
+    let mut s = Scanner::new(file, seal, from, to);
+    let mut t = Tail { end: from.max(floor), ..Tail::default() };
+    // the records since the last commit, and where the last trouble ends
+    let (mut since, mut trouble) = (vec![], from);
+    while let Some(item) = s.next()? {
+        let (h, body) = match item {
+            Item::Record(h, body) => (h, body),
+            Item::Garbage { to, .. } => {
+                trouble = to;
+                continue;
+            }
+        };
+        let end = h.at.offset + h.at.len;
+        if let What::End { start, records, next } = h.what {
+            let count = since.iter().filter(|o| **o >= start).count();
+            if start >= trouble && count == records as usize {
+                t.next = t.next.max(next);
+                if end > t.end {
+                    (t.end, t.last) = (end, Some(start));
+                }
+            }
+            since.clear();
+            continue;
+        }
+        match h.what {
+            What::Statement { number, .. } if end <= floor => t.next = t.next.max(number.saturating_add(1)),
+            _ => {}
+        }
+        since.push(h.at.offset);
+        if body == Body::Damaged {
+            trouble = end;
+        }
+    }
+    Ok(t)
+}
