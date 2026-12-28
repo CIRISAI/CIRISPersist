@@ -23,8 +23,8 @@
 //!   The log would have to give out a reader of its own (the open segments and where each ends), which goes on
 //!   while a commit is written behind that end. What overwrites or moves (erasing, a replaced fact, tidying)
 //!   would still need everybody out for its last step.
-//! - `Index::flush` takes `&mut self`, so every read waits for the sync of the index. redb itself could go on
-//!   reading. The trait would have to take `&self` there.
+//! - `Index::flush` takes `&self` and reads can go on during it, but the store still holds the index's lock
+//!   alone for it, so every read waits for the sync of the index.
 //! - `Log::tidy` is one call for a whole segment. In steps, as a piece of bytes is written, it would hold the
 //!   log only for its two records.
 //!

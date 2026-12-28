@@ -374,3 +374,94 @@ fn no_room_for_a_piece() {
     m.add(&log.put_piece(&[5; 32], 1, &mut &[1u8][..], &|s, k| m.fact(s, k)).unwrap());
     assert_eq!(content(&(log, m)).unwrap().pieces.len(), 1);
 }
+
+/// A disk that a piece has filled: nothing else fits, not even the record that it goes. Giving it up and
+/// removing it work all the same and do not stop the log; and wherever the power is cut meanwhile, nothing
+/// that was confirmed before is lost and nothing of the piece is left once it is gone.
+#[test]
+fn a_disk_the_piece_filled() {
+    use ceg_store::sim::{Rng as SimRng, SimFiles};
+    let bytes = text(&mut Rng(1), 5000);
+    let hash = [5; 32];
+    // so much is in the own segment before: with much, the record needs a new segment
+    for (fill, kind) in (0..12).flat_map(|n| [(n * 260, "give up"), (n * 260, "remove"), (n * 260, "drop")]) {
+        let what = format!("{kind} after {fill}");
+        let files = SimFiles::new();
+        let ((mut log, mut m), _) = open(&files, SETTINGS, Model::default()).unwrap();
+        let v = vec![b'v'; fill];
+        m.add(&log.change(&[Change { space: 1, key: b"k", value: Some(&v) }], &|s, k| m.fact(s, k)).unwrap());
+        let (mut w, c) = log.begin_piece(&hash, 5000, &|s, k| m.fact(s, k)).unwrap();
+        m.add(&c);
+        w.write(&bytes).unwrap();
+        if kind == "remove" {
+            m.add(&log.finish_piece(&mut w, &|s, k| m.fact(s, k)).unwrap());
+        }
+        let before = m.clone();
+        let from = files.record().len();
+        for free in [0, 100] {
+            files.set_free(Some(free));
+            // others see that it is full
+            assert!(!log.is_stopped());
+        }
+        let gone = match kind {
+            "give up" => log.give_up_piece(w, &|s, k| m.fact(s, k)),
+            _ => {
+                drop(w);
+                log.remove_piece(&hash, &|s, k| m.fact(s, k))
+            }
+        };
+        m.add(&gone.unwrap_or_else(|e| panic!("{what}: {e}")));
+        assert!(!log.is_stopped());
+        let c = content(&(log, m.clone())).unwrap();
+        assert!(c.pieces.is_empty() && c.facts[&(1, b"k".to_vec())] == v, "{what}");
+        assert_eq!(left_over(&files.now(), &c), None, "{what}");
+
+        let record = files.record();
+        for after in from..=record.len() {
+            for variant in 0..6 {
+                let disk = record.disk(after, variant, &mut SimRng(after as u64 * 31 + variant));
+                let files = SimFiles::from_disk(disk, false);
+                let ((mut log, mut now), _) = open(&files, SETTINGS, before.clone()).unwrap();
+                assert_eq!(log.fact(now.fact(1, b"k").unwrap().unwrap(), 1, b"k").unwrap(), v);
+                if let Some(at) = now.fact(PIECES, &hash).unwrap() {
+                    // whole, or nothing of it and "damaged"; and then it can be removed
+                    match log.read_piece(at, &hash, 0, 5000) {
+                        Ok(b) => assert_eq!(b, bytes),
+                        Err(Error::Damaged { .. }) => assert_eq!(kind, "remove"),
+                        Err(e) => panic!("{what}: {e}"),
+                    }
+                    now.add(&log.remove_piece(&hash, &|s, k| now.fact(s, k)).unwrap());
+                }
+                let c = content(&(log, now)).unwrap();
+                assert_eq!(left_over(&files.now(), &c), None, "{what}, cut after {after}");
+            }
+        }
+    }
+}
+
+/// What did not fit is gone from the files at once: the log goes on behind its last commit, and neither the
+/// rest of a record nor the beginning of a new segment is left to be read later.
+#[test]
+fn nothing_is_left_of_what_did_not_fit() {
+    use ceg_store::sim::SimFiles;
+    let hash = [5; 32];
+    let mut tried_twice = 0;
+    for (fill, free) in (0..300).step_by(8).flat_map(|fill| (0..500).step_by(40).map(move |free| (2300 + fill, free))) {
+        let files = SimFiles::new();
+        let ((mut log, mut m), _) = open(&files, SETTINGS, Model::default()).unwrap();
+        m.add(&log.change(&[Change { space: 1, key: b"k", value: Some(&vec![1; fill]) }], &|_, _| Ok(None)).unwrap());
+        m.add(&log.put_piece(&hash, 5000, &mut &[2; 5000][..], &|s, k| m.fact(s, k)).unwrap());
+        files.set_free(Some(free as u64));
+        let c = log.remove_piece(&hash, &|s, k| m.fact(s, k)).unwrap();
+        // two facts are told of if there was room, and one if not
+        tried_twice += usize::from(c.facts.len() == 1);
+        m.add(&c);
+        files.set_free(None);
+        let end = m.covers.1;
+        let now = files.now();
+        assert_eq!(now[&format!("own-{:08}", end.segment)].len(), end.offset as usize, "{fill} {free}");
+        assert!(now.get(&format!("own-{:08}", end.segment + 1)).is_none_or(Vec::is_empty), "{fill} {free}");
+        same(&made_again(&log).unwrap(), &m);
+    }
+    assert!(tried_twice > 100, "{tried_twice}");
+}

@@ -98,8 +98,9 @@ pub trait Index: Send {
     /// Apply one commit: seen at once by the reads below, and safe after the next `flush`.
     /// After a power cut the index is at some earlier commit, whole.
     fn add(&mut self, commit: &Commit) -> Result<()>;
-    /// Make everything added so far safe.
-    fn flush(&mut self) -> Result<()>;
+    /// Make everything added so far safe. Reads go on meanwhile, also while the disk syncs, and a second
+    /// flush waits for the first.
+    fn flush(&self) -> Result<()>;
     /// Empty it, for a new rule's version: the store then reads the log into it again.
     fn reset(&mut self, rule_version: u64) -> Result<()>;
 

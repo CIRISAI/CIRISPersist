@@ -226,3 +226,28 @@ fn a_damaged_word_of_a_tidying() {
         content(&store).unwrap();
     }
 }
+
+/// The body of a statement is damaged and the index is made again: the index still has the statement, with
+/// its place, and erasing its row takes what is left of the text.
+#[test]
+fn a_damaged_statement_is_told_of_and_erased() {
+    let (files, (log, m)) = rows(4, 800);
+    drop(log);
+    let mut image = files.image();
+    let place = m.rows[&2].at;
+    image.get_mut("log-00000001").unwrap()[place.offset as usize + 700] ^= 1;
+    let files = Mem::from(image);
+    let ((mut log, mut again), damage) = open(&files, SETTINGS, Model::default()).unwrap();
+    assert!(matches!(&damage[..], [Damage { statement: Some(s), .. }] if *s == [2; 32]), "{damage:?}");
+    assert_eq!(numbers(&again), [1, 2, 3, 4]);
+    let (e, was) = (&again.rows[&2], &m.rows[&2]);
+    assert_eq!((e.at, e.row, e.first_held), (was.at, was.row, was.first_held));
+    assert_eq!(e.reading, Default::default());
+    assert!(matches!(log.statement(place, &[2; 32]), Err(Error::Damaged { .. })));
+    let places = again.voices(&[2; 32]);
+    again.add(&log.erase(&[2; 32], &places, &TestRule).unwrap());
+    let tag = &text_of(2, 800)[11..31];
+    assert!(files.image().values().all(|f| tags(f).all(|t| t != tag)), "the text is left");
+    assert_eq!(log.statement(place, &[2; 32]).unwrap().bytes, None);
+    same(&made_again(&log).unwrap(), &again);
+}

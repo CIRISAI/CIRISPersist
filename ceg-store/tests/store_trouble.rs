@@ -56,12 +56,12 @@ fn damage_is_missing_until_it_is_put_again() {
         assert!(matches!(s.fact(1, b"k"), Err(Error::Damaged { .. })), "damaged, and not: there is none");
         assert!(!s.is_stopped());
     }
-    // the index made again has no such statement
+    // the index made again has it too, for an erasure of its row to reach it
     let made = copy(&files);
     made.delete("index").unwrap();
     let (s, opening) = open(&made).unwrap();
     assert_eq!(opening.damage.len(), 2);
-    assert_eq!(s.statement(&id(101)).unwrap(), None);
+    assert_eq!(is_text(&s, 101), Text::Damaged);
 
     let (s, _) = open(&files).unwrap();
     assert_eq!(s.put(&[put(1, 1, &b), put(2, 1, &b)]).unwrap(), [4, 2]);
@@ -75,10 +75,9 @@ fn damage_is_missing_until_it_is_put_again() {
     assert!(!files.disk().0.values().any(|f| f.windows(20).any(|w| w == [b'x'; 20])));
 }
 
-/// The gap that is left, for the lead: an index made again does not know a statement whose text is damaged,
-/// so erasing its row does not reach what is left of that text. The log knows whose it is: its head is sound.
+/// An index made again knows a statement whose text is damaged, since the log's walk tells of it when its head
+/// is sound. So erasing its row reaches what is left of that text.
 #[test]
-#[ignore = "needs a change in src/log/walk.rs: a damaged statement must be told of, as a damaged fact is"]
 fn erasing_reaches_a_damaged_statement_the_index_never_saw() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
