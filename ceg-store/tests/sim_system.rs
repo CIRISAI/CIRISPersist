@@ -98,10 +98,10 @@ fn a_volume_says_what_is_free_and_that_a_sync_holds() {
 
 #[test]
 fn only_names_every_system_can_have() {
-    for name in ["lock", "log-00000001", "bytes/ab/cd.x", &"a".repeat(64), "com", "common", "null", ".a"] {
+    for name in ["lock", "log-00000001", "bytes/ab/cd.x", &"a".repeat(96), "com", "common", "null", ".a"] {
         assert!(check_name(name).is_ok(), "{name}");
     }
-    let long = "a".repeat(65);
+    let long = "a".repeat(97);
     for name in
         ["", "/a", "a/", "a//b", "..", "a/../b", ".", "a.", "A", "a b", "a\\b", "a:b", "é", "nul", "x/com1.log", &long]
     {

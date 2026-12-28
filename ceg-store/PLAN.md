@@ -37,6 +37,9 @@ The points of the design that the contract already fixes:
 - The index is told of whole commits only (`index::Commit`), after the log has synced them, and says which
   log position it covers. After a power cut it is at an earlier commit, never a later one.
 - The store checks no signature and no hash.
+- A file's name is at most 96 bytes. A piece of bytes is `bytes/<2 hex>/<64 hex>`.
+- A delete may be undone by a power cut (`Files`, in `src/files/mod.rs`). What must be gone is overwritten
+  and synced first, and a file that comes back is known from the log for what it is.
 
 ## Step 1: the store, as a crate of its own
 
