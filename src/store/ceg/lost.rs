@@ -47,6 +47,7 @@ const READS: &[(&str, InState)] = &[
     ("graph delete_node", Stop),
     ("graph get_edges_for_node", Stop),
     ("graph get_node", Stop),
+    ("get_halt_latch", Stop),
     ("has_blob", Stop),
     ("lookup_public_key", Stop),
     ("purge_drop_tombstoned_row", Stop),

@@ -299,7 +299,7 @@ impl AgentRecordNotes for CegBackend {
             let (store, _alone) = (s.store, s.lock());
             let mut batch = Batch::default();
             if let Some(at) = address {
-                let grant = key(&[&at, &hash(PERSIST_SELF_RECIPIENT)]);
+                let grant = super::sealed::grant_key(&at, PERSIST_SELF_RECIPIENT);
                 if is_there(store, spaces::BLOB_GRANT, &grant)? {
                     batch.delete(spaces::BLOB_GRANT, grant);
                 }

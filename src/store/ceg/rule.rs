@@ -11,13 +11,13 @@ use sha2::{Digest, Sha256};
 
 use crate::ask::rows::{attached_digest, decode_statement};
 use crate::federation::edition2::door::AdmittedRow;
-use crate::federation::edition2::index_reads::scan_columns_of;
+use crate::federation::edition2::index_reads::{is_past_name, room_of, scan_columns_of};
 use crate::federation::edition2::liveness::statement_parts;
 use crate::federation::edition2::names::{names_of, RowId};
 use crate::federation::edition2::store::{address_of, placement_of, ROW_TYP};
 
 /// Raise it with every change of what [`CegRule::read`] gives: the index is then made again from the log.
-const REVISION: &str = "rows/1";
+const REVISION: &str = "rows/2";
 
 /// Persist's rule for the store's index.
 pub(crate) struct CegRule;
@@ -48,21 +48,29 @@ pub(super) fn typ_of(statement: &[u8]) -> Option<String> {
     Some(protected.get_int(16)?.as_text()?.to_owned())
 }
 
-/// The rows a row names in any role, and by its `attached_head_digest`. Reads the payload only.
-pub(super) fn names_in(statement: &[u8]) -> Vec<RowId> {
+/// Which names of a row are followed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Names {
+    /// In any role, and by its `attached_head_digest`: what is "over" a row.
+    All,
+    /// Those that are part of its past ([`is_past_name`], v63.7.0).
+    Past,
+}
+
+/// The rows a row names. Reads the header and the payload only.
+pub(super) fn names_in(statement: &[u8], which: Names) -> Vec<RowId> {
     let Some((protected, payload)) = statement_parts(statement) else {
         return vec![];
     };
+    let header = |label| protected.get_int(label).and_then(|t| t.as_text());
     // a signed object names nothing
-    let typ = protected.get_int(16).and_then(|t| t.as_text());
-    if typ.is_some_and(|t| t != ROW_TYP) {
+    if header(16).is_some_and(|t| t != ROW_TYP) {
         return vec![];
     }
-    let mut names: Vec<RowId> = names_of(&payload)
-        .unwrap_or_default()
-        .iter()
-        .map(|n| n.row)
-        .collect();
+    let family = header(-70002).unwrap_or_default();
+    let names = names_of(&payload).unwrap_or_default().into_iter();
+    let followed = names.filter(|n| which == Names::All || is_past_name(family, &n.role));
+    let mut names: Vec<RowId> = followed.map(|n| n.row).collect();
     names.extend(attached_digest(&payload));
     names
 }
@@ -107,6 +115,7 @@ fn read_row(row: &AdmittedRow) -> Reading {
         let named = [&columns.identity_key_id, &columns.occurrence_key_id];
         keys.extend(named.into_iter().flatten().map(|k| Keys::occurrence(k)));
     }
+    keys.extend(room_of(&row.family, &row.payload).map(|group| Keys::roster(&group)));
     if !targets.is_empty() {
         keys.push(Keys::targets());
         keys.extend(targets.into_iter().map(Keys::target));
@@ -165,6 +174,10 @@ impl Keys {
     /// In order of row id: the rows addressed to somebody.
     pub(super) fn recipient(who: &str) -> Key {
         key(8, &[who.as_bytes()])
+    }
+    /// The membership records of a room, by the 32 bytes of its group id.
+    pub(super) fn roster(group: &[u8; 32]) -> Key {
+        key(9, &[group])
     }
     /// The rows of a family that have somebody on this side.
     pub(super) fn in_family(side: Side, family: &str, who: &str) -> Key {

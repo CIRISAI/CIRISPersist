@@ -9,7 +9,7 @@ use super::keys::{hash, instant, text};
 use super::{not_yet, spaces, CegBackend, CegStore};
 use crate::federation::types::ActiveHalt;
 
-/// The halt an accord is under, as SQLite's line in `accord_active_halt` has it. No statement says it: when it was latched
+/// The halt an accord is under and its latch, which stays when no halt stands, as SQLite's line in `accord_active_halt` has it. No statement says it: when it was latched
 /// and how much of its fuse has run are this device's own.
 #[derive(Serialize, Deserialize)]
 struct Halt {
@@ -302,7 +302,8 @@ impl CegBackend {
             if halt.is_none() {
                 absence.is_sure::<crate::federation::Error>("get_active_halt")?;
             }
-            Ok(halt.map(|h| ActiveHalt {
+            // without a halt's id it is the latch alone: no halt stands (`get_halt_latch` gives it)
+            Ok(halt.filter(|h| !h.halt.is_empty()).map(|h| ActiveHalt {
                 family_key_id: h.accord,
                 active_halt_id: h.halt,
                 set_at: instant(&h.set_at),
@@ -1231,7 +1232,15 @@ impl CegBackend {
         &self,
         family_key_id: &str,
     ) -> Result<Option<String>, crate::federation::Error> {
-        not_yet("get_halt_latch")
+        let (accord, absence) = (family_key_id.to_owned(), self.absence());
+        self.store("get_halt_latch", move |store| {
+            let halt = halt_of(store, &accord)?;
+            if halt.is_none() {
+                absence.is_sure::<crate::federation::Error>("get_halt_latch")?;
+            }
+            Ok(halt.and_then(|h| h.latch))
+        })
+        .await
     }
 }
 
@@ -1282,5 +1291,97 @@ mod tests {
         assert_eq!(there.len(), 2, "these are there, whatever was lost");
         let why = ceg.removal_acks_among(&ROWS).await.unwrap_err().to_string();
         assert!(why.contains("removal_acks_among: records lost"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_damaged_answer_is_no_missing_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let (row, at) = (ROWS[0], 1_234_567_890_123);
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        ceg.removal_ack_put(&row, at).await.unwrap();
+        drop(ceg);
+        let (mut found, at_text) = (0, at.to_string());
+        for file in std::fs::read_dir(folder.path()).unwrap() {
+            let file = file.unwrap();
+            if !file.file_name().to_string_lossy().starts_with("own-") {
+                continue;
+            }
+            let mut bytes = std::fs::read(file.path()).unwrap();
+            let place = bytes.windows(13).position(|w| w == at_text.as_bytes());
+            if let Some(place) = place {
+                bytes[place] ^= 1;
+                std::fs::write(file.path(), bytes).unwrap();
+                found += 1;
+            }
+        }
+        assert_eq!(found, 1);
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let why = ceg.removal_acks_among(&[row]).await.unwrap_err();
+        assert!(why.to_string().contains("damaged"), "{why}");
+        // the person can answer again
+        ceg.removal_ack_put(&row, at).await.unwrap();
+        assert_eq!(ceg.removal_acks_among(&[row]).await.unwrap().len(), 1);
+    }
+
+    /// The reads of `fold.rs`, `keys.rs` and this file that must not say "none" lightly.
+    #[cfg(feature = "ceg-under-test")]
+    const READS: [&str; 8] = [
+        "fold_held",
+        "fold_state",
+        "fold_held_page",
+        "lookup_public_key",
+        "revocations_for_subject",
+        "get_active_halt",
+        "get_halt_latch",
+        "removal_acks_among",
+    ];
+
+    /// Whether this read, on a store that has none of it, says "none".
+    #[cfg(feature = "ceg-under-test")]
+    async fn says_none(ceg: &CegBackend, read: &str) -> Result<bool, crate::federation::Error> {
+        let row = &ROWS[0];
+        Ok(match read {
+            "fold_held" => ceg.fold_held(row).await?.is_none(),
+            "fold_state" => ceg.fold_state(row).await?.is_none(),
+            "fold_held_page" => ceg.fold_held_page(None, 9).await?.is_empty(),
+            "lookup_public_key" => ceg.lookup_public_key("a").await?.is_none(),
+            "revocations_for_subject" => {
+                let digest = "ab".repeat(32);
+                ceg.revocations_for_subject(&digest).await?.is_empty()
+            }
+            "get_active_halt" => ceg.get_active_halt("a").await?.is_none(),
+            "get_halt_latch" => ceg.get_halt_latch("a").await?.is_none(),
+            "removal_acks_among" => ceg.removal_acks_among(&[*row]).await?.is_empty(),
+            other => panic!("{other}"),
+        })
+    }
+
+    /// `Stop` is an error, `GoOn` is "none" and is counted, for the one read that is let go on; and where nothing was
+    /// lost nothing is counted.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test]
+    async fn each_read_stops_or_goes_on_where_records_were_lost() {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        for read in READS {
+            assert!(says_none(&ceg, read).await.unwrap(), "{read}");
+        }
+        assert_eq!(ceg.absence().unsure(), 0);
+        drop(ceg);
+        super::super::lost::say(folder.path()).unwrap();
+        for read in READS {
+            let ceg = CegBackend::open(folder.path()).await.unwrap();
+            let why = says_none(&ceg, read).await.unwrap_err().to_string();
+            assert!(why.contains(&format!("{read}: records lost")), "{why}");
+            assert_eq!(ceg.absence().unsure(), 0, "{read}");
+            ceg.absence().let_go_on(read);
+            for n in 1..=2 {
+                assert!(says_none(&ceg, read).await.unwrap(), "{read}");
+                assert_eq!(ceg.absence().unsure(), n, "{read}");
+            }
+            for other in READS.into_iter().filter(|other| *other != read) {
+                assert!(says_none(&ceg, other).await.is_err(), "{read}, {other}");
+            }
+        }
     }
 }
