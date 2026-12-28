@@ -506,6 +506,7 @@ The names of the tests of each kind are in `design/ceg-store/step2/tests/`.
 | `sqlite test-anchor`, the repository's settings | 9 min 14 s | 40 GB | 26 min. `key_walk_needed` takes 20 of them, the last 15 alone |
 | the same with `ceg ceg-under-test`, `CARGO_PROFILE_DEV_DEBUG=0` | 8 min 52 s | 20 GB | 75 s, since most tests stop at once |
 | all features without Postgres and Python, `CARGO_PROFILE_DEV_DEBUG=0` | 7 min 17 s, with the dependencies built | 20 GB | 14 min 50 s without `key_walk_needed` |
+| the same with `ceg ceg-under-test`, after the merges, every test file | 5 min 18 s, with the dependencies built | 22 GB | 77 s: 1,890 passed, 943 failed, which are the 961 that take an address less the 18 |
 
 `CARGO_PROFILE_DEV_DEBUG=0` halves the disk and costs the line numbers in a backtrace. A part needs it, or two feature
 sets do not fit.
