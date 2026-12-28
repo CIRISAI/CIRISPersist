@@ -7,7 +7,7 @@
 //!
 //! - A sync makes the earlier writes and truncates of its file safe. Every later one is there, missing, or
 //!   torn: only a write's first part arrived (and the file grew to its end, or only as far), or any of its
-//!   512-byte sectors by itself, the others being what was there before, or zeros.
+//!   512-byte sectors by itself, or all of them but one, the others being what was there before, or zeros.
 //! - A new file's entry is one operation and making it safe is the next, as [`Files::open`] promises it
 //!   before it returns. Between the two a cut leaves the file there or not, whatever was synced in it.
 //! - A deleted file may be back until the next entry in its folder is made safe: [`Files::delete`] promises
@@ -243,6 +243,29 @@ impl SimFiles {
         self.state().count
     }
 
+    /// The file that each of these operations was done to, as [`SimFiles::operations`] counts them. For a disk
+    /// that records; a folder's sync and what failed are left out.
+    pub fn touched(&self, operations: std::ops::Range<u64>) -> Vec<(u64, String)> {
+        let s = self.state();
+        let mut names: Vec<&str> = self.start.0.keys().map(String::as_str).collect();
+        let mut touched = vec![];
+        for (n, op) in (0..operations.end).zip(&s.ops) {
+            let name = match op {
+                Op::Make { name, .. } => {
+                    names.push(name);
+                    Some(&**name)
+                }
+                Op::Delete { name } => Some(&**name),
+                Op::Write { file, .. } | Op::Truncate { file, .. } | Op::Sync { file } | Op::SyncFailed { file } => {
+                    names.get(*file).copied()
+                }
+                Op::SyncFolder { .. } | Op::Nothing => None,
+            };
+            touched.extend(name.filter(|_| operations.contains(&n)).map(|name| (n, name.to_owned())));
+        }
+        touched
+    }
+
     /// Reads so far that gave at least one byte.
     pub fn reads(&self) -> u64 {
         self.state().reads
@@ -257,6 +280,31 @@ impl SimFiles {
     pub fn disk(&self) -> Disk {
         let s = self.state();
         Disk(s.names.iter().map(|(n, f)| (n.to_string(), s.contents[*f].clone())).collect())
+    }
+}
+
+impl Record {
+    /// The disk as the next process finds it when this one is killed after `after` operations: all that was
+    /// written can be read, and what was not synced can still be lost.
+    pub(crate) fn killed(&self, after: usize) -> SimFiles {
+        let files = SimFiles::from_disk((*self.start).clone(), true);
+        let mut s = files.state();
+        for op in &self.ops[..after] {
+            match op {
+                Op::Make { name, file } => {
+                    debug_assert_eq!(*file, s.contents.len());
+                    s.contents.push(Default::default());
+                    s.names.insert(name.clone(), *file);
+                }
+                Op::Delete { name } => _ = s.names.remove(name),
+                Op::Write { file, at, bytes } => put(Arc::make_mut(&mut s.contents[*file]), *at, bytes),
+                Op::Truncate { file, len } => Arc::make_mut(&mut s.contents[*file]).resize(*len, 0),
+                Op::SyncFolder { .. } | Op::Sync { .. } | Op::SyncFailed { .. } | Op::Nothing => {}
+            }
+            s.record(op.clone());
+        }
+        drop(s);
+        files
     }
 }
 

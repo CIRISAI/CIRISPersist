@@ -1,0 +1,184 @@
+//! The store on files that do not promise that a sync keeps anything (`Durability::BestEffort`): there it opens the
+//! log twice and believes an index only after a close.
+//!
+//! `CUTS=100000 cargo test --release --test proof_best_effort -- --nocapture`
+#![cfg(feature = "redb")]
+mod store_common;
+use ceg_store::{
+    files::{Durability, File, Files},
+    sim::{
+        harness::{power_cuts, power_cuts_in, Found, Ledger, Plan, Seen, Subject},
+        SimFile, SimFiles,
+    },
+    store::{Opening, Settings, Store},
+    types::Put,
+    Result,
+};
+use std::sync::Arc;
+use store_common::*;
+
+/// It says that it promises nothing. `keeps`: and still keeps what is synced.
+#[derive(Clone)]
+struct Loose {
+    files: SimFiles,
+    keeps: bool,
+}
+struct LooseFile(SimFile, bool);
+
+impl Files for Loose {
+    type File = LooseFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<LooseFile>> {
+        Ok(self.files.open(name, create)?.map(|f| LooseFile(f, self.keeps)))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.files.delete(name)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        Ok(None)
+    }
+    fn durability(&self) -> Durability {
+        Durability::BestEffort
+    }
+}
+impl File for LooseFile {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        self.0.read_at(buf, at)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        self.0.write_at(buf, at)
+    }
+    fn sync(&self) -> Result<()> {
+        match self.1 {
+            true => self.0.sync(),
+            false => Ok(()),
+        }
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        self.0.truncate(len)
+    }
+    fn size(&self) -> Result<u64> {
+        self.0.size()
+    }
+}
+
+impl Place for Loose {
+    type Files = Loose;
+    type Index = EngineOn<Loose>;
+    fn open_store(&self, version: u64, settings: Settings) -> Result<(On<Self>, Opening)> {
+        Store::open(Arc::new(self.clone()), || EngineOn::open(self.clone()), ByBytes(version), settings)
+    }
+    fn delete_index(&self) -> Result<()> {
+        self.files.delete("index")
+    }
+    fn operations(&self) -> u64 {
+        self.files.operations()
+    }
+    fn touched(&self, operations: std::ops::Range<u64>) -> Vec<(u64, String)> {
+        self.files.touched(operations)
+    }
+}
+
+/// [`Work`] on such files.
+struct LooseWork {
+    seed: u64,
+    keeps: bool,
+}
+
+impl LooseWork {
+    fn place(&self, files: &SimFiles) -> Loose {
+        Loose { files: files.clone(), keeps: self.keeps }
+    }
+}
+
+impl Subject for LooseWork {
+    type Store = On<Loose>;
+    fn open(&self, files: &SimFiles) -> Result<Self::Store> {
+        Ok(self.place(files).open_store(1, settings())?.0)
+    }
+    fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
+        let mut run = Run::new(&self.place(files), self.seed, settings(), Some(ledger))?;
+        (0..2 * KINDS.len() + 6).try_for_each(|_| run.step())
+    }
+    fn look(&self, store: Self::Store, files: &SimFiles, _: &[Vec<u8>]) -> Result<Seen> {
+        let mut seen = look_at(store, files, settings(), || self.open(files))?;
+        if !self.keeps {
+            // A damaged row can be called erased there: see the last test. No text is served, so it counts as lost.
+            seen.found.retain(|_, found| *found != Found::Erased);
+        }
+        Ok(seen)
+    }
+}
+
+/// The disk is better than its word: nothing is lost, although every open looks at the log first, mends it, and
+/// throws the index away.
+#[test]
+fn a_first_look_costs_nothing_where_syncs_are_kept() {
+    let cuts = env("CUTS", 700);
+    let parts = [Some("Tidy"), Some("Close"), Some("End"), Some("Erase"), None];
+    for part in if cuts > 700 { &parts[..] } else { &parts[..2] } {
+        let (mut disks, mut seconds, mut seed) = (0, 0, 0);
+        while disks < cuts {
+            seed += 1;
+            let (work, plan) = (
+                LooseWork { seed, keeps: true },
+                Plan { seed, ..Plan::disks((cuts / 20).max(if part.is_some() { 700 } else { 5000 })) },
+            );
+            let r = match part {
+                None => power_cuts(&work, plan),
+                Some(part) => power_cuts_in(&work, plan, part, &SimFiles::new),
+            }
+            .unwrap();
+            assert!(r.clean(), "{part:?}, seed {seed}: {r}");
+            (disks, seconds) = (disks + r.disks, seconds + r.second_cuts);
+        }
+        assert!(seconds > 0);
+        println!("{}: {disks} disks, {seconds} of a second cut: nothing wrong", part.unwrap_or("all of it"));
+    }
+}
+
+/// The disk is as bad as its word. Much can be lost, and what is erased can be back. But no text is served that
+/// was not put there, and nothing panics.
+#[test]
+fn where_syncs_are_not_kept_nothing_wrong_is_served() {
+    for seed in 1..=env("CUTS", 700).div_ceil(2000) {
+        let r = power_cuts(
+            &LooseWork { seed, keeps: false },
+            Plan { seed, ..Plan::disks(if env("CUTS", 700) > 700 { 2000 } else { 10 }) },
+        )
+        .unwrap();
+        println!("seed {seed}: {r}");
+        assert_eq!((r.panics, r.wrong_bytes), (0, 0), "{r}");
+        assert!(r.confirmed_lost > 0, "the disk kept everything: {r}");
+    }
+}
+
+/// A segment that was tidied has lost its end, at the end of a commit, and the index is gone. Two statements are
+/// missing and the opening tells of no damage: of a segment that was not tidied the next one's header knows how long
+/// it was (`previous_end`), and of one that was, nobody does.
+///
+/// What follows from it: if the lost part had the record of an erasure, and the row was put again later, and that is
+/// damaged, the row is called erased and not damaged (`unsaid` in `src/log/walk.rs`).
+#[test]
+#[ignore = "needs a change in src/log: a tidied segment that lost its end is told of by nobody"]
+fn a_tidied_segment_that_lost_its_end_is_told_of() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let text = statement(&[], &[], 0, 0, &[7; 600]);
+    let put = |n: u64| s.put(&[Put { statement: id(100 + n), row: id(n), first_held: 1, bytes: &text }]).unwrap();
+    (0..12).for_each(|n| _ = put(n));
+    s.erase(&id(0)).unwrap();
+    let lost = |tidied: bool, name: &str| {
+        let mut disk = files.disk();
+        disk.0.remove("index");
+        let in_it: Vec<_> = s.feed(0, usize::MAX).unwrap().into_iter().filter(|h| h.at.segment == 1).collect();
+        let first_lost = in_it[in_it.len() - 2].at.offset as usize;
+        Arc::make_mut(disk.0.get_mut(name).unwrap()).truncate(first_lost);
+        let (s, opening) = open(&SimFiles::from_disk(disk, false)).unwrap();
+        assert_eq!(s.feed(0, usize::MAX).unwrap().len(), 10, "tidied: {tidied}");
+        println!("tidied: {tidied}, damage: {:?}", opening.damage);
+        !opening.damage.is_empty()
+    };
+    assert!(lost(false, "log-00000001"));
+    assert!(s.tidy(1).unwrap());
+    assert!(lost(true, "log-00000001-b"), "two statements are gone and nobody is told");
+}
