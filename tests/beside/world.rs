@@ -22,6 +22,10 @@ use ciris_persist::ask::produce::{
     FileBody, Founder, Founding, GrantPlacement, GroupKind, KeyRecord, KeyRevocation, Occurrence,
     OccurrenceKind, Pen, Proposal, ResignRefs, Retraction, RoomVoice, TakedownNotice, VoiceEntries,
 };
+use ciris_persist::ask::produce::{
+    age_self_declared, config_set, location_proof, session_claim, ConfigSet, LocationPlacement,
+    LocationProofFacts, SessionClaimFacts,
+};
 use ciris_persist::ask::produce::{claim_withdraw, consent_grant, counted_withdraw, ClaimScope};
 use ciris_persist::ask::produce::{consent_row, ConsentStatement, ReplicationGrant};
 use ciris_persist::ask::produce::{steward_purge_notice, PurgePlacement, StewardPurgeNotice};
@@ -785,8 +789,10 @@ impl World {
             52..=59 => self.make_file(),
             60..=63 => self.make_edit(),
             64..=74 => self.make_withdrawal(),
-            75..=79 => self.make_grant(),
-            80..=83 => self.make_consent(),
+            75 | 76 => self.make_own_claim(),
+            77..=79 => self.make_grant(),
+            80 | 81 => self.make_consent(),
+            82 | 83 => self.make_own_claim(),
             84..=86 => self.make_duty(),
             87..=89 if self.bundle.is_some() && self.rng.chance(50) => self.make_purge(),
             87..=89 => self.make_takedown(),
@@ -1547,6 +1553,76 @@ impl World {
         let st = self.sign(who, &d);
         self.row(&st, "consent:v1", Kind::Claim, who, None);
         self.push("a consent", &st);
+    }
+
+    /// What somebody says of themselves. A row of these families is erased
+    /// whole when it is withdrawn, under a tombstone.
+    fn make_own_claim(&mut self) {
+        let who = *self.rng.of(&self.persons);
+        let pen = self.actors[who].pen.clone();
+        let at = self.lately();
+        let mut by = who;
+        let (what, d) = match self.rng.below(4) {
+            0 => {
+                let band = *self.rng.of(&["minor", "16_17", "adult"]);
+                ("an age band", age_self_declared(&pen, band, at, None))
+            }
+            1 => {
+                let r = self.a_room();
+                let group = self.rooms[r].group.clone();
+                let session = format!("session-{}", self.rng.below(5));
+                let facts = SessionClaimFacts {
+                    community_id: &group,
+                    session_id: &session,
+                    claimed_at_ms: at,
+                    valid_until_ms: at + 1 + self.rng.below(80_000_000),
+                    replaces: None,
+                    voice: RoomVoice::Public,
+                    asserted_at_ms: at,
+                };
+                ("a session claim", session_claim(&pen, &facts))
+            }
+            2 if !self.nodes.is_empty() => {
+                by = *self.rng.of(&self.nodes);
+                let node = self.actors[by].pen.clone();
+                let value = Value::Map(vec![(t("n"), Value::Uint(self.rng.below(1 << 20)))]);
+                let key = *self.rng.of(&["relay", "store"]);
+                let set = ConfigSet {
+                    node: &node.iss,
+                    key,
+                    value: &value,
+                    scope: ClaimScope::SelfCollective,
+                    head: None,
+                    replaces: None,
+                    asserted_at_ms: at,
+                };
+                ("a node's config", config_set(&node, &set))
+            }
+            _ => {
+                let facts = LocationProofFacts {
+                    cell_id: "85283473fffffff",
+                    cell_resolution: 5,
+                    asserted_at_ms: at,
+                    valid_until_ms: Some(at + 1 + self.rng.below(900_000_000)),
+                    placement: LocationPlacement::Commons,
+                };
+                ("a location proof", location_proof(&pen, &facts))
+            }
+        };
+        let d = d.unwrap_or_else(|e| panic!("{what}: {e}"));
+        let st = self.sign(by, &d);
+        self.row(&st, "claim:v1", Kind::Claim, by, None);
+        self.push(what, &st);
+        // Half of them are taken back soon.
+        if self.rng.chance(50) {
+            let pen = self.actors[by].pen.clone();
+            let d = claim_withdraw(&pen, &st, None, self.now()).expect("withdrawal");
+            let w = self.sign(by, &d);
+            self.push("a claim is withdrawn", &w);
+            if self.rng.chance(50) {
+                self.push("a withdrawn row comes again", &st);
+            }
+        }
     }
 
     fn make_duty(&mut self) {

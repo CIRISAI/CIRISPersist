@@ -160,7 +160,6 @@ impl Half {
         });
         self.tell(&m);
         self.hear(0);
-        assert!(!self.gone, "{} does not open", self.url);
     }
 }
 
@@ -182,6 +181,7 @@ impl Pair {
         };
         for h in [&mut p.a, &mut p.b] {
             h.open(now_ms, s.genesis(), &Json::Null);
+            assert!(!h.gone, "{} does not open", h.url);
         }
         p
     }
@@ -259,7 +259,8 @@ impl Pair {
                 *stats.time.entry("  B, reads").or_default() += tb;
                 let e = stats.by_read.entry(part[i].name).or_default();
                 e.0 += 1;
-                e.1 += ta + tb;
+                e.1 += u64::from(a.says());
+                e.2 += ta + tb;
                 stats.reads += 1;
                 if ta > stats.slowest.0 {
                     stats.slowest = (ta, part[i].to_json().to_string());

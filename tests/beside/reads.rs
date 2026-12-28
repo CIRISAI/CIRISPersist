@@ -113,6 +113,20 @@ impl Ans {
         Some((Duration::from_micros(us as u64), a))
     }
 
+    /// Does the answer hold anything? A read that is always empty compares
+    /// nothing, so a run counts these ([`super::run::Stats`]).
+    pub fn says(&self) -> bool {
+        match self {
+            Ans::Ids(v) => !v.is_empty(),
+            Ans::Bytes(v) => !v.is_empty(),
+            Ans::Text(s) => {
+                let bare = s.replace(['"', '(', ')', '[', ']', '{', '}', ' '], "");
+                !matches!(bare.as_str(), "" | "Ok" | "None" | "OkNone" | "Okfalse")
+                    && !s.starts_with("Err(")
+            }
+        }
+    }
+
     /// For a person: as one text.
     fn text(&self) -> String {
         match self {

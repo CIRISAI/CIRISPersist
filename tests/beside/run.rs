@@ -56,8 +56,9 @@ pub struct Stats {
     pub reads: u64,
     /// The time by part. The two sides work at the same time.
     pub time: BTreeMap<&'static str, Duration>,
-    /// By read: how many, and the time of both sides.
-    pub by_read: BTreeMap<&'static str, (u64, Duration)>,
+    /// By read: how many, how many said something ([`Ans::says`]), and the time
+    /// of both sides.
+    pub by_read: BTreeMap<&'static str, (u64, u64, Duration)>,
     /// The slowest read and the slowest step of side A, and what they were.
     pub slowest: (Duration, String),
     pub slowest_step: (Duration, String),

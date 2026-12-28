@@ -122,9 +122,12 @@ fn tell(s: &Setup, stats: &Stats, took: Duration) {
             println!("  not compared: {field}: {why}");
         }
         let mut by: Vec<_> = stats.by_read.iter().collect();
-        by.sort_by_key(|(_, (_, t))| std::cmp::Reverse(*t));
-        for (name, (n, t)) in by {
-            println!("  read {name:<26} {n:>8} times {:8.2} s", t.as_secs_f64());
+        by.sort_by_key(|(_, (_, _, t))| std::cmp::Reverse(*t));
+        for (name, (n, said, t)) in by {
+            println!(
+                "  read {name:<26} {n:>8} times, {said:>8} not empty {:8.2} s",
+                t.as_secs_f64()
+            );
         }
         for (what, (n, t)) in &stats.by_step {
             println!("  step {what:<26} {n:>8} times {:8.2} s", t.as_secs_f64());

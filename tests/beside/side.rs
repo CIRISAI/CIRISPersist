@@ -157,7 +157,7 @@ impl Side {
             // Held already after a kill: then this only names the root again,
             // which the process keeps in memory.
             let c = genesis_of_the_world();
-            install_ceremony_v2(s.dir(), &c)
+            install_ceremony_v2(s.engine().federation_directory().as_ref(), &c)
                 .await
                 .unwrap_or_else(|e| panic!("the test's genesis is not taken: {e}"));
             set_test_reader_anchor(c.object_id);
