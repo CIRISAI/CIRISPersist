@@ -918,6 +918,12 @@ compare names, keys and rooms today; `check` says "not compared" for them.
   `check` compares `statements_from` and `newest` with the log in full, and holds proofs against
   themselves. `show` says of a statement whether it has a proof and under which rules, and gives the
   rows under a key in order of their id; `list --by-id` goes by the log.
+- Done by part G at 28e6d0ff (to be merged). An index that lies in one thing at a time, 16 lies: each
+  is told. On real files, 1,500 blocks altered under a right checksum: 495 are seen; on 5 nothing but
+  the two new reads saw it; the comparison of proofs has so far found only planted lies; **about 1,000
+  are seen by nothing**, some in free pages and some in tables the tool cannot read. A fault of the tool
+  itself was found and repaired: redb's error text can hold raw bytes of the file, and the tool printed
+  them.
 - **A check that takes a rule, behind a feature `check` of the library that is off by default** (so box 6
   pays nothing): part G moves the tool's comparison into the library (`src/check/`) as a function that
   takes a `Rule`; part C adds a walk over whole tables to `Index` (C6), without which the comparison
@@ -1225,6 +1231,41 @@ build of the main crate with one test file at 2 min 39 s (feature `sqlite`, no d
 
 The groups are from the count by name. S's count by running may move functions between them. S proposes the
 final split in `design/ceg-store/STEP2.md`, and the lead fixes it before the other parts start.
+
+### The shell is done, and the split is fixed (part S, 2026-12-28)
+
+`ceg-store/s2-shell` at b03f969 (not yet merged into `ceg-store/step2`: it first takes in the doors for
+Edge and the store as it is now). Reported by part S; the lead has read `design/ceg-store/STEP2.md` and
+has not run the suite.
+- 31 traits, 477 functions, each block written once by a script (`design/ceg-store/step2/shell.py`).
+  The third arm is everywhere in the engine; in the files that existed, lines were only added.
+- One statement goes in through `Engine` and comes back byte for byte, also after a close and an open.
+  Two breaks of the code, each caught by the right test.
+- **The count.** Every test that takes an address stops at `edition2_generation` on an empty shell, so
+  the script also makes a "mirror": a throwaway copy in which every function notes its call and hands it
+  to SQLite. By the mirror: of 941 tests that take an address 890 pass, and of the 1,866 that take none,
+  all. **80 of the 477 functions carry all 890**, and the first 23 let 636 through. On the backend as it
+  is, 18 pass: that is the number to watch.
+- **The split, fixed** (functions a test reaches / all): (1) rows and the rule, 28 of 30; (2) keys and
+  fold, 8 of 142; (3) erase, 9 of 23; (4) blobs and a new file `sealed.rs` for content keys, grants and
+  seals, 29 of 129; rest and audit, 6 of 135, go to whichever of 2 and 3 is done first. Rows starts
+  first: no other part sees a test of its own pass until the reads are in. The others begin with their
+  map.
+- **The 397 functions that no such test reaches stay at "not yet"** until a caller shows itself. Edge's
+  suite, run with the count on, says which it needs.
+- **The first box of step 2 cannot be met as the issue words it** ("every test that takes a store
+  address also runs on this one, and passes"): 50 tests ask for the SQLite backend by name, and one
+  checks that the engine's own database file is refused. Part S lists the 51 in three kinds: a test of
+  SQLite itself, a test of Persist that opens SQLite by habit, and one that needs a twin. **For the
+  owner**, with that list.
+- **CI would fail on this branch if it went to `main` as it is:** `clippy --all-features` turns on `ceg`
+  and `pyo3` together and meets the `compile_error!`, and `scripts/ci_feature_matrix.py` puts the new
+  features into the leg that has Python. Part S writes the smallest change as a patch in
+  `design/ceg-store/step2/`, not applied: nothing under `.github/` or `scripts/` changes without the
+  owner.
+- Six test files do not compile with `ceg` because their `match` has no third arm; they get 12 arms.
+- Baseline on SQLite: `sqlite test-anchor` 2,407 of 2,407; all features without Postgres, Python and
+  `scrub-ner` 2,807 of 2,807, without `key_walk_needed`.
 
 ### Step 2 is done when
 
