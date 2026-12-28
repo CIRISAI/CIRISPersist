@@ -254,6 +254,12 @@ count only if there is no other. The test `a_piece_removed_while_it_is_read_on_r
 a file layer that refuses to delete an open file, so this is checked on every system. For D: `Store::empty`
 in `src/store/pieces.rs` opens a piece's file itself; nobody has checked whether it can be open at a delete.
 
+The tool follows (part G, merged 2026-12-28, 153 tests together): `which_file_of_a_segment_counts` runs 20
+states of a segment's files and the note. One state is left that the log does not settle, and it is not
+repaired: a sound note that names another segment, while a second segment has two files. An open leaves both,
+and no erasure reaches the text in the file that does not count. From reading, no tidying, power cut or
+single wrong bit makes it; copying files into a store by hand can. `check` tells of it as damage.
+
 **After step 1's boxes: a door for reading only.** The tool opens the log over files of its own that keep
 every write in memory, and reads the record format a second time. Part G asks for: `Log::look` (never writes,
 and lists what an open would do); the records one by one with their state; `RedbIndex::look` with the reason
