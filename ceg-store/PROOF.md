@@ -135,6 +135,9 @@ On 5a73ea60 it was 1,002,824 bytes, 2,824 over. What could be cut was tried in a
 
 ## Each check was seen to fail
 
+"Seen to fail" holds for the code it was seen on, and for no other: so all breakages run again on each commit that is named for a merge or a tag.
+(The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1.)
+
 The code was broken in a copy, one way at a time, on c81df24b and 903949f3 (step 1 at 02727840), except where it says
 otherwise:
 
@@ -382,9 +385,9 @@ flush in the middle of an index being made, a new rule over erased rows (all `pr
 - **Only read.** That no file of a piece is open at its removal within one open store. Why about 0.9 ms of a put was
   unexplained in one run with 4 readers that never pause.
 
-## Open: the end of a log can be lost and the open says that all is well
+## Repaired: the end of a log could be lost and the open said that all is well
 
-Found by part S from above the store, on ca99dc40, on a volume that keeps its syncs (`proof_all_is_well`, ignored until the repair). Damage
+Found by part S from above the store, on ca99dc40, on a volume that keeps its syncs (`proof_all_is_well`). Damage
 from any record of the last segment up to the end of that log, and the index gone: all of it is cut off as a commit that was never
 confirmed. `facts_lost` is false, no damage is told; only `cut` says how many bytes went. For facts and for statements, for each number of
 commits that was tried, 1 to 14, for zeros, noise, a shorter file, and one bit in each record: 888 of 888 disks with the index gone are
@@ -393,6 +396,14 @@ silent. With the index kept: 0 of 888.
 Why nothing here had met it: `proof_hurt` hurts one bit, one sector or a whole file, and leaves the last commits out;
 `records_that_became_zeros_...` takes every segment but the last. And where it was met, for the last commit alone, this page called it a
 limit ("One limit" above). It is not one commit: it is as many as the damage reaches.
+
+Repaired in d44c7a14: a file `confirmed` says how far each log is confirmed, in three places. 1,776 disks of a closed store, damaged as above:
+0 silent. No false alarm: 339,288 disks of power cuts with the index gone, 2,184 of them with something torn, 0 alarms.
+**What is left of it**, with the index gone each time:
+- That file is hurt too (`the_word_of_what_is_confirmed_is_hurt_too`, ignored until it is repaired). With one place hurt the last commit can go without a word;
+  with both newer places hurt and the old first one left, all 14 can. If the file is gone, empty, or another store's, it is told of.
+- The store was not closed and the last words did not arrive: as many commits as they are behind can go without a word. How many that is, is under
+  "How late the word of what is confirmed arrives".
 
 ## A proof is checked for what it can no longer see
 
@@ -413,6 +424,9 @@ clean on the code without it. Only its third form fails there, and that one coun
 nobody had asked whether it is one commit. It was all of them.
 
 And one never saw what it was for: the table of hurts took "damaged" as a right answer for any statement, also one that was not hurt.
+- `proof_few_syncs` took two workloads in a plain run. It had been seen to fail with an index that is trusted without a close (S1), and on
+  04f8c975 it no longer was: the log writes more words now, every draw after them is another, and the two workloads had no such disk any more.
+  5 workloads have 1, 10 have 3, 20 have 4, 40 have 10. A plain run takes ten. Nothing had said so but running the breakage again.
 
 ## Three questions that were open
 
@@ -425,6 +439,12 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   disks of five workloads: the disk lost the overwriting of an old value, the end of the log was lost, and a record between said that the
   value is old, or its mark was half written. On b6b34a43: 0 of 27,004, and 813,782 statements and facts asked for.
   `CUTS=10000` takes five workloads; a plain run takes the first alone, and a number of this page that names no more was made with that one.
+  **What a reader of half a commit gets there** (d44c7a14; three workloads, 1,466 such disks, looked at by a
+  change to the harness that is not kept): the open told of damage on all 1,466. What did arrive is shown. What did not arrive reads
+  "damaged" where its head is whole, else it is not there; on 103 of the disks a statement whose erasure did not arrive is whole again,
+  and on 22 a fact has its value from before. A caller who put statements together and may find some of them alone has to ask for all of them.
+  **On files that keep their syncs neither happens**: 296,379 disks of cuts and errors of the disk in the round on 75546726 (`proof_cuts`, `proof_index`,
+  `proof_beside`, `proof_broken`), 0 with half a commit and 0 with an erasure undone.
 - **A volume that does one sync of 2, 3, 5 or 9** (`proof_few_syncs`): the store is closed and the power goes, half of the time with a wrong
   bit in a head of the index too. What really happened is the judge, for the index can know more than a log that lost records.
   The limit that stays: **files that say `Synced` and lie.** How far it reaches, ten workloads on 1ba1cdf6, about 8,600 disks: on 17 the
@@ -450,6 +470,20 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
 
 **No sound head of the index at all** (`proof_faults::with_no_sound_head_the_index_is_made_again`): both damaged, both zeros or noise, or
 all of the file: 11,685 opens on ebdfd613, the index made again each time at the first open, told, and right.
+
+- **Errors of the disk while the index breaks** (`proof_broken::a_fault_...`, the long form, 75546726): 46,536 disks from 8,111 operations of one
+  workload, 739 of them different, nothing wrong; the index was made again 154,843 times. With cuts instead: 40,560 disks, 26,352 different.
+- **How late the word of what is confirmed arrives** (d44c7a14; the real store, ext4 on a loop volume in this Linux machine, the kernel's
+  own settings, 150 s each, the block of the file read under the mount): every 30.8 s, whatever the rate. So it was behind by up to 36 commits at
+  one a second, 308 at 10, 3,075 at 100 and 30,946 at 1,000. That is `dirty_expire` (30 s) and `dirty_writeback` (5 s), and the syncs of
+  the log do not take it along. Not measured: other file systems, macOS, a real loss of power. In the simulator it may never arrive.
+- **Open: a copy made file by file while the store works** (4cb0068f; 24 workloads of 60 steps).
+  *An index of another moment beside the log*, 14,400 mixes: a newer one is never wrong without a word. Of 7,200 older ones 26 are wrong and told of
+  only when asked (whole statements read "damaged"), and with 4 a statement that the log has is not found, without a word. A segment that was
+  tidied twice has its old name again. To be closed.
+  *Every file of another moment*, 28,320 folders in four orders and five speeds: nothing is missing or other than it was without a word; on 134 the open
+  told of nothing and something read "damaged" when asked for, or `Store::check` found the index wrong. Many do not open, with an error.
+  These are not a backup: what was copied while it changed can be lost, and is told as lost.
 
 ## Repaired: a wrong bit in a head of the index's file
 

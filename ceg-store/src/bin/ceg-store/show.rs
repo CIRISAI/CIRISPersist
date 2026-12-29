@@ -133,7 +133,7 @@ fn aside(view: &View, name: &str, out: &mut dyn Write) -> Result<i32, Stop> {
             What::EraseVoice { number, row } => {
                 writeln!(out, "  statement {number} of row {} was erased, at {at}", hex(row))?;
             }
-            What::Put { .. } | What::Delete { .. } => {
+            What::Put { .. } | What::Delete => {
                 let (space, key) = segment.fact(&r).unwrap_or_default();
                 let what =
                     if matches!(r.what, What::Put { .. }) { format!("{len} bytes, {state}") } else { "deleted".into() };

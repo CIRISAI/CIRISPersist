@@ -39,8 +39,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// nothing, but that an index which breaks in it is made again. What an open has mended is not in it any more, such as a
     /// note that was written again: [`super::Opening::damage`] had that. Files of bytes are not read.
     ///
-    /// **For when the news tells of a loss, and not on a timer.** It reads all of the log, and every change waits until it is done: 0.1 s with 200,000 statements of 600 bytes, 0.6 s
-    /// with 1,000,000, if the system has the files in memory. Reads go on, except where they are in doubt.
+    /// **For when the news tells of a loss, and not on a timer.** It reads all of the log, and every change waits until it is
+    /// done: 0.1 s with 200,000 statements of 600 bytes, 0.6 s with 1,000,000, if the system has the files in memory. Reads go
+    /// on, except where they are in doubt.
     pub fn losses(&self) -> Result<Losses> {
         match self.asking(|| self.look_for_losses(true)) {
             Err(Error::IndexBroken) => self.look_for_losses(false),
