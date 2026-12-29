@@ -88,6 +88,12 @@
 //! `Error::Full`, never a wrong answer, and [`Store::read`] goes on. Nothing is deleted for that. With room again the next call has the index back
 //! by itself, and nobody has to do anything. What is stopped or missing, since when and why: [`Store::trouble`].
 //!
+//! **Nor does a full disk keep a store from being opened**, after a power cut or with new damage either. A sound index is not made again for
+//! want of room: where what the log has more does not fit, the store is open and the index waits, as above. The notes that
+//! something was lost take their room from what is kept for erasures. Three cases are left. An index that has to be made and finds no room:
+//! [`Error::NoRoomForIndex`]. An index that has not been flushed once: the same. And [`Error::Full`], if nothing is left of what
+//! is kept for erasures, or if the last word on a fact is lost and what the log has more does not fit: the index would say that there is no such fact.
+//!
 //! **What cannot be caught:** a panic in a program built with `panic = "abort"`, and a second panic during the first.
 //!
 //! So a program built that way compares the sums of its index at every open and refuses one that is a mix of two
@@ -231,6 +237,9 @@ pub struct Opening {
     pub damage: Vec<Damage>,
     /// Files of pieces that were being written or removed, now gone.
     pub loose: usize,
+    /// The disk was full, and this open took room from what is kept for erasures, for it could not be finished without. What is missing there
+    /// now says [`Trouble::reserve_missing`]: nothing, if the open gave it back.
+    pub used_reserve: bool,
     /// **The log of this device's own facts lost confirmed records, and their keys are not known.** Then a fact, or a
     /// piece, that is not found may have been there.
     ///
@@ -266,8 +275,8 @@ pub struct Opening {
     /// confirmed ([`Opening::cut`]), nor damage in the statements.
     ///
     /// It stays true at every later open, for the keys do not come back: the store writes it down in a file `facts-lost`
-    /// before the index can go past the place. If the disk is so full that this cannot be
-    /// written, the open gives `Error::Full`.
+    /// before the index can go past the place, on a full disk with room from what is kept for erasures. If nothing is left of
+    /// that either, the open gives `Error::Full`.
     ///
     /// Nothing takes it back yet. When something does: who says "this is repaired" is Persist, at an operator's act; the
     /// store only records that it was said, when, and with what note. Before that a hole has to be given up
@@ -405,13 +414,19 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         if is_other {
             (a, b) = nothing;
         }
-        let (log, found) = open_log(&log_files, settings.log, (a, b))?;
+        let (mut log, found) = open_log(&log_files, settings.log, (a, b))?;
         let index_broke = index.thrown_away().map(|e| match e {
             // so an index says that its engine panicked
             Error::Invalid(_) => Broke::Panicked,
             e => again::why(e),
         });
-        let mut opening = Opening { cut: found.cut, index_broke, aside: log.aside().to_vec(), ..Opening::default() };
+        let mut opening = Opening {
+            cut: found.cut,
+            index_broke,
+            aside: log.aside().to_vec(),
+            used_reserve: found.used_reserve,
+            ..Opening::default()
+        };
 
         if is_other {
             opening.index_broke = Some(Broke::OtherLog);
@@ -434,12 +449,12 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             names = lost_names(&*files, &index, covered, &mut news)?;
         }
         let mut moving = !names.is_empty();
-        opening.facts_lost = write_down(&*files, &news)?;
+        note(&mut log, &mut opening.used_reserve, &mut || write_down(&*files, &news))?;
+        opening.facts_lost = lost::is_said(&*files, lost::LOST)?;
         names.append(&mut news.named);
-        let mut walked = None;
+        let (mut walked, mut waits) = (None, false);
         if fits {
-            // an index that cannot be brought up to date is made again: it is only a cache
-            walked = again::caught(|| {
+            let brought = again::caught(|| {
                 if tied != Some(salt) {
                     index.tie(salt)?;
                 }
@@ -447,9 +462,26 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 name_again(&log, &mut index, &names, &mut walked)?;
                 flush_if_new(&index, from == nothing, &walked)?;
                 Ok(walked)
-            })
-            .map_err(|e| _ = opening.index_broke.get_or_insert_with(|| again::why(&e)))
-            .ok();
+            });
+            walked = match brought {
+                // A sound index is not deleted for want of room. It is opened again below, as in a store that is open.
+                Err(Error::Full) if covered.is_some() => {
+                    if !names.is_empty() {
+                        // that would not tell it of these, and it would say that they are not there
+                        return Err(Error::Full);
+                    }
+                    waits = true;
+                    // the walk may have gone past some of it
+                    let damage = log.look_through(from, &lost::NoRule, &mut |_| Ok(()))?;
+                    Some(Walked { damage, since: 0, something: false, loose: vec![] })
+                }
+                // one that cannot be brought up to date is made again: it is only a cache
+                Err(e) => {
+                    opening.index_broke.get_or_insert_with(|| again::why(&e));
+                    None
+                }
+                Ok(walked) => Some(walked),
+            };
         }
         let mut walked = match walked {
             Some(it) => it,
@@ -458,11 +490,13 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                     news = lost::news(&log, a, covered, true)?;
                     names = lost_names(&*files, &index, covered, &mut news)?;
                     moving = !names.is_empty();
-                    opening.facts_lost |= write_down(&*files, &news)?;
+                    note(&mut log, &mut opening.used_reserve, &mut || write_down(&*files, &news))?;
+                    opening.facts_lost = lost::is_said(&*files, lost::LOST)?;
                     names.append(&mut news.named);
                 }
                 if moving {
-                    lost::begin_to_move(&*files, (a, b, version))?;
+                    let mut begin = || lost::begin_to_move(&*files, (a, b, version));
+                    note(&mut log, &mut opening.used_reserve, &mut begin)?;
                 }
                 from = nothing;
                 let mut make = || {
@@ -517,6 +551,14 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             mistaken: log_files,
             lock: None,
         };
+        if waits {
+            store.mark_broken(&Error::Full);
+            walked.loose = match store.keys(LOOSE, &[], usize::MAX) {
+                // there is no room yet for what the log has more than it
+                Err(Error::Full) => vec![],
+                keys => keys?.into_iter().filter_map(|key| Id::try_from(key).ok()).collect(),
+            };
+        }
         opening.loose = store.remove_loose(&walked.loose)?;
         if opening.facts_lost {
             opening.unrecorded = store.unrecorded();
@@ -551,11 +593,15 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 done => done?,
             }
         }
-        self.changing(|w| match w.since >= self.settings.flush_every.max(1) {
+        let flushed = self.changing(|w| match w.since >= self.settings.flush_every.max(1) {
             true => self.flush_index(w),
             false => Ok(()),
-        })?;
-        Ok(loose.len())
+        });
+        match flushed {
+            // the index waits for room, and the store is open
+            Err(Error::Full) => Ok(loose.len()),
+            done => done.map(|()| loose.len()),
+        }
     }
 
     /// Whether an earlier error stopped the store: see "After an error" above. [`Store::trouble`] says why.
@@ -733,8 +779,19 @@ fn lost_names<F: Files, I: Index>(
     }
 }
 
-/// Write down what is lost, before anything takes away what says it. Whether facts are lost without a name, now or before.
-fn write_down<F: Files>(files: &F, news: &lost::News) -> Result<bool> {
+/// A note that an open has to write, with room from the log's reserve if there is no other.
+fn note<F: Files>(log: &mut Log<F>, used: &mut bool, write: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+    let mut tries = 0;
+    let written = log.finish_open_with(&mut || {
+        tries += 1;
+        write()
+    });
+    *used |= tries > 1;
+    written
+}
+
+/// Write down what is lost, before anything takes away what says it.
+fn write_down<F: Files>(files: &F, news: &lost::News) -> Result<()> {
     let mut indexed = news.indexed.clone();
     indexed.extend(news.named.iter().filter_map(|f| match f {
         Fact::Put(_, _, at) => Some(6 << 60 | u64::from(at.segment) << 32 | u64::from(at.offset)),
@@ -742,8 +799,7 @@ fn write_down<F: Files>(files: &F, news: &lost::News) -> Result<bool> {
     }));
     lost::say(files, lost::INDEXED, &indexed)?;
     lost::say(files, lost::STATEMENTS, &news.statements)?;
-    lost::say(files, lost::LOST, &news.lost)?;
-    lost::is_said(files, lost::LOST)
+    lost::say(files, lost::LOST, &news.lost)
 }
 
 /// An index that was made from the whole log is made safe at once.
@@ -787,11 +843,10 @@ fn open_log<F: Files>(
 ) -> Result<(Log<F>, log::Opening)> {
     Log::open_saying(files.clone(), settings, covers, &mut |damage| {
         for d in damage.iter().filter(|d| lost::is_of_facts(d)) {
-            lost::say(&**files, lost::what_to_say(d), &[lost::mark(d)])?;
+            log::with_room(&**files, &mut || lost::say(&**files, lost::what_to_say(d), &[lost::mark(d)]))?;
         }
         let statements: Vec<_> = damage.iter().filter(|d| lost::hides_statements(d)).map(lost::mark).collect();
-        lost::say(&**files, lost::STATEMENTS, &statements)?;
-        Ok(())
+        log::with_room(&**files, &mut || lost::say(&**files, lost::STATEMENTS, &statements))
     })
 }
 

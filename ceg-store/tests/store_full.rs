@@ -461,14 +461,17 @@ fn what_the_store_writes_for_itself_is_not_refused() {
         files.disk().0.iter().find(|(n, _)| n.starts_with("own-0")).map(|(n, b)| (n.clone(), b.clone())).unwrap();
     let last = bytes.iter().rposition(|b| *b != 0).unwrap() as u64;
     files.damage(&name, last - 8, 1);
-    files.set_free(Some(1 << 20));
+    // as much as the note takes, to the byte
+    files.set_free(Some(40));
     // the next sync is that of the index's flush
     files.fail_at(files.operations(), Fault::Sync);
-    s.set_proof(398, 1, &[7; 30]).unwrap();
+    let made = s.set_proof(398, 1, &[7; 30]);
+    assert!(matches!(made, Ok(()) | Err(Error::Full)), "{made:?}");
+    assert_eq!((files.disk().0["facts-lost"].len(), kept()), (40, at), "the note, whole, and what is kept");
+    files.set_free(Some(1 << 20));
     all_erased_or_there(&s);
     let news = s.index_news();
-    assert!(news.len() == 1 && news[0].made_again == Some(true), "{news:?}");
-    assert!(news[0].facts_lost && files.disk().0.contains_key("facts-lost"), "{news:?}");
+    assert!(news[0].facts_lost && news.last().unwrap().made_again == Some(true), "{news:?}");
     assert_eq!((s.trouble().reserve_missing, kept()), (before.reserve_missing, at), "an index made again, and a note");
     files.set_free(Some(before.reserve_missing - 1));
     assert!(matches!(put(&s, 400), Err(Error::Full)), "the log takes nothing new");
@@ -478,5 +481,157 @@ fn all_erased_or_there(s: &Sim) {
     for n in 0..400 {
         let text = s.statement(&id(n)).unwrap().unwrap().text;
         assert!(text == Text::Erased || text == Text::Whole(row(n)), "{n}: {text:?}");
+    }
+}
+
+/// The power goes at each third operation of a workload, some of the disk is hurt too, and when the store is opened there is no room
+/// or little. It opens all the same, if its index was ever flushed before. It tells of the damage that an open with room tells of, the index is
+/// not made for want of room, and once there is room everything is as after that other open. With a cache of nothing what the log has behind the index does not fit
+/// anywhere: then the store is open too, and the index waits.
+#[test]
+fn an_open_after_a_cut_on_a_full_disk() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    // before the first flush there is no index on the disk, and to make one takes room
+    put(&s, 5000).unwrap();
+    s.flush().unwrap();
+    let flushed = files.record().len();
+    (0..STEPS).for_each(|n| step(&s, n).unwrap());
+    std::mem::forget(s);
+    let record = files.record();
+    let (mut opened, mut waited, mut hurts) = (0, 0, 0);
+    for cut in (flushed..=record.len()).step_by(3) {
+        for hurt in ["", "newest-own", "own-first", "own-0", "log-0"] {
+            let mut disk = record.disk(cut, cut as u64 % 3, &mut seeded(cut as u64));
+            if !hurt.is_empty() {
+                let used = |b: &[u8]| b.iter().any(|b| *b != 0);
+                let Some((_, b)) = disk.0.iter_mut().rfind(|(n, b)| n.starts_with(hurt) && used(b)) else { continue };
+                let b = std::sync::Arc::make_mut(b);
+                match hurt {
+                    "own-0" | "log-0" => b.iter_mut().skip(60).step_by(700).for_each(|b| *b ^= 0x55),
+                    _ => b.fill(0),
+                }
+                hurts += 1;
+            }
+            for (free, index_cache) in [(0, None), (0, Some(0)), (3000, None), (30_000, Some(0))] {
+                let what =
+                    format!("cut after {cut} of {}, hurt: {hurt}, {free} free, cache {index_cache:?}", record.len());
+                let set = Settings { index_cache, ..settings() };
+                let (roomy, right) = open_as(&SimFiles::from_disk(disk.clone(), false), 1, set).unwrap();
+                let files = SimFiles::from_disk(disk.clone(), false);
+                files.set_free(Some(free));
+                let (s, opening) = open_as(&files, 1, set).unwrap_or_else(|e| panic!("{what}: {e}"));
+                opened += 1;
+                let index = s.trouble().no_index.map(|i| i.why);
+                assert!(index.is_none() || index == Some(Broke::Full) && index_cache == Some(0), "{what}: {index:?}");
+                waited += u32::from(index.is_some());
+                assert_eq!(opening.damage, right.damage, "{what}");
+                assert_eq!(opening.index_made_again, right.index_made_again, "{what}");
+                let lost = |o: &Opening| (o.facts_lost, o.statements_lost);
+                assert_eq!(lost(&opening), lost(&right), "{what}");
+                files.set_free(None);
+                assert_eq!(content(&s).unwrap(), content(&roomy).unwrap(), "{what}");
+                for k in 0..4 {
+                    assert_eq!(format!("{:?}", s.fact(1, &[k])), format!("{:?}", roomy.fact(1, &[k])), "{what}, {k}");
+                }
+                assert!(s.trouble().no_index.is_none() && s.index_news().is_empty(), "{what}");
+            }
+        }
+    }
+    println!("{opened} opens, of them on {hurts} hurt disks four each; the index waited after {waited}");
+    assert!(waited > 20 && hurts > 100);
+}
+
+/// Facts are lost, the old index alone knows their names, and a new rule has it made again without a free byte. That they are on
+/// their way has to be written down first. The open finds room for it, and a lost fact is still "damaged" and not "not there".
+#[test]
+fn names_move_on_a_full_disk() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    fill(&s, 40);
+    for k in 0..30u8 {
+        s.change(&[Change { space: 1, key: &[k], value: Some(&[k; 90]) }]).unwrap();
+    }
+    s.close().unwrap();
+    let mut disk = files.disk();
+    let (_, b) = disk.0.iter_mut().find(|(n, _)| n.starts_with("own-0")).unwrap();
+    std::sync::Arc::make_mut(b).iter_mut().skip(1100).take(900).for_each(|b| *b ^= 0x55);
+    let files = SimFiles::from_disk(disk, false);
+    files.set_free(Some(0));
+    let (s, opening) = open_as(&files, 2, settings()).unwrap();
+    assert!(opening.index_made_again && opening.used_reserve && !opening.damage.is_empty(), "{opening:?}");
+    let left = s.trouble();
+    assert!(left.reserve + left.reserve_missing == RESERVE_WHOLE, "{left:?}");
+    let facts: Vec<_> = (0..30u8).map(|k| s.fact(1, &[k])).collect();
+    assert!(facts.iter().all(|f| matches!(f, Ok(Some(_)) | Err(Error::Damaged { .. }))), "{facts:?}");
+    assert!(facts.iter().filter(|f| f.is_err()).count() > 2, "{facts:?}");
+    all_there(&s, 40, "names that moved");
+}
+
+/// Two disks on which a store does not open while there is no room. It says so with `Error::Full`, and with room it opens, with its
+/// index, and tells of the loss as if nothing had been.
+#[test]
+fn what_does_not_open_loses_nothing() {
+    let set = Settings { index_cache: Some(0), flush_every: 1000, ..settings() };
+    let begun = || {
+        let files = SimFiles::new();
+        let (s, _) = open_as(&files, 1, set).unwrap();
+        fill(&s, 40);
+        s.change(&[Change { space: 1, key: b"k", value: Some(&[1; 90]) }]).unwrap();
+        s.flush().unwrap();
+        let index = files.disk().0["index"].clone();
+        (files, s, index)
+    };
+    // the disk as the power left it, with this many bytes before and in what is looked for destroyed
+    let hurt = |files: &SimFiles, log: &str, what: &[u8], before: usize, len: usize| {
+        let mut disk = files.disk();
+        let (_, b) = disk.0.iter_mut().rfind(|(n, _)| n.starts_with(log)).unwrap();
+        let at = b.windows(what.len()).position(|w| w == what).unwrap() - before;
+        std::sync::Arc::make_mut(b)[at..at + len].iter_mut().for_each(|b| *b ^= 0x55);
+        disk
+    };
+    // A loss that is not written down yet, and nothing is left of what is kept for erasures. It is a hole and no lost end, for that is
+    // cut off and gives room.
+    let (files, s, _) = begun();
+    (40..44).for_each(|n| put(&s, n).unwrap());
+    std::mem::forget(s);
+    let mut no_note = hurt(&files, "log-0", &row(41)[200..299], 400, 400);
+    std::sync::Arc::make_mut(no_note.0.get_mut("reserve").unwrap()).clear();
+    // the last word on a fact is lost, and the index cannot be told what the log has more
+    let (files, s, index) = begun();
+    for value in [[3; 90], [2; 90]] {
+        s.change(&[Change { space: 1, key: b"new", value: Some(&value) }]).unwrap();
+    }
+    (40..400).for_each(|n| put(&s, n).unwrap());
+    std::mem::forget(s);
+    let mut last_word = hurt(&files, "own-0", &[2; 90], 60, 150);
+    // its file as long as at the flush: what it was made longer for since would be given back, and be room
+    last_word.0.insert("index".into(), index);
+
+    for (what, disk) in [("no room for the note", no_note), ("the last word", last_word)] {
+        let (_, right) = open_as(&SimFiles::from_disk(disk.clone(), false), 1, set).unwrap();
+        let files = SimFiles::from_disk(disk, false);
+        files.set_free(Some(0));
+        let refused = open_as(&files, 1, set).map(drop);
+        assert!(matches!(refused, Err(Error::Full)), "{what}: {refused:?}");
+        // an index that is closed cuts its file, and that can be room enough for the next open
+        let again = (0..3).find_map(|_| match open_as(&files, 1, set) {
+            Err(Error::Full) => None,
+            other => Some(other.unwrap()),
+        });
+        println!("{what}: opened later without more room: {}", again.is_some());
+        files.set_free(None);
+        let (s, opening) = again.unwrap_or_else(|| open_as(&files, 1, set).unwrap());
+        assert!(!right.damage.is_empty() && opening.damage == right.damage, "{what}: {opening:?}");
+        assert!(!opening.index_made_again, "{what}");
+        assert_eq!((opening.facts_lost, opening.statements_lost), (right.facts_lost, right.statements_lost), "{what}");
+        for n in 0..40 {
+            assert!(matches!(s.statement(&id(n)).unwrap().unwrap().text, Text::Whole(b) if b == row(n)), "{what}, {n}");
+        }
+        let fact = s.fact(1, if what == "the last word" { b"new" } else { b"k" });
+        match what {
+            "the last word" => assert!(matches!(fact, Err(Error::Damaged { .. })), "{fact:?}"),
+            _ => assert!(opening.statements_lost && fact.unwrap() == Some(vec![1; 90]), "{opening:?}"),
+        }
     }
 }

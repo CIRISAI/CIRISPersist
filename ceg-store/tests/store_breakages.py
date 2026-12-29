@@ -6,7 +6,7 @@
 As `proof_breakages.py`: it works in a git worktree of HEAD that it makes in that folder, with a build folder of its own beside it
 that it removes, and never in this one; what is not committed is not in it. First each test runs on the sound code, and has to pass.
 Then, each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it does not compile, or no test ran). A breakage that no longer fits
-the code is told of before any is run. With `SHIFT=1`, `2`, .. in the environment every test has other workloads: a breakage that is
+the code is told of and the others are tried. The last line counts them. With `SHIFT=1`, `2`, .. in the environment every test has other workloads: a breakage that is
 only seen without it was seen by luck. Remove the folder with `git worktree remove --force <folder>`.
 """
 import atexit
@@ -93,14 +93,25 @@ ALL = [
     ("what is left for erasures is not told", [(A, "self.reserve.store(w.log.reserve(), Ordering::Relaxed);", "")], FULL, "an_erasure"),
     ("nor after a tidying", [(C, "        self.look_at_reserve(&w);\n", "")], FULL, "erasures_and"),
     ("nor how much of it is missing", [(A, "RESERVE_WHOLE.saturating_sub(reserve)", "0")], FULL, "erasures_and"),
-    ("an open says too little room", [(M, "had.unwrap_or(0).max(least_room(next))", "had.unwrap_or(0).max(least_room(next) / 9)"), (M, "at_least: had.max(least_room(rows))", "at_least: had.max(least_room(rows) / 9)")], FULL, "an_open"),
+    ("an open without room makes a sound index again", [(M, "Err(Error::Full) if covered.is_some() => {", "Err(Error::Full) if false => {")], FULL, "after_a_cut"),
+    ("an open whose index waits tells of no damage", [(M, "                    let damage = log.look_through(from, &lost::NoRule, &mut |_| Ok(()))?;\n", "                    let damage = vec![];\n")], FULL, "after_a_cut"),
+    ("nor does it say that the index waits", [(M, "            store.mark_broken(&Error::Full);\n", "")], FULL, "after_a_cut"),
+    ("a note finds no room at an open", [(M, "    let written = log.finish_open_with(&mut || {\n        tries += 1;\n        write()\n    });", "    let written = write();\n    tries += log.next_number() as u32 & 0;")], FULL, "after_a_cut"),
+    ("nor do names on their way", [(M, "note(&mut log, &mut opening.used_reserve, &mut begin)?;", "begin()?;")], FULL, "names_move"),
+    ("nor what is lost and about to be written over", [(M, "log::with_room(&**files, &mut || lost::say(&**files, lost::what_to_say(d), &[lost::mark(d)]))?;", "lost::say(&**files, lost::what_to_say(d), &[lost::mark(d)])?;")], FULL, "after_a_cut"),
+    ("an open does not say that it took of the reserve", [(M, "    *used |= tries > 1;\n", "    _ = (used, tries);\n")], FULL, "names_move"),
+    ("a fact whose last word is lost is not there", [(M, "if !names.is_empty() {\n                        // that", "if false {\n                        // that")], FULL, "loses_nothing"),
 ]
 
 only = sys.argv[2:]
 chosen = [m for m in ALL if not only or any(o in m[0] for o in only)]
 unfit = [(n, f) for n, edits, *_ in chosen for f, a, _ in edits if open(f"{W}/{f}").read().count(a) != 1]
-if unfit or not chosen:
-    sys.exit(f"these no longer fit the code: {unfit}" if unfit else "no such breakage")
+if not chosen:
+    sys.exit("no such breakage")
+for name, f in unfit:
+    print("DOES NOT FIT", name, f, sep=" | ", flush=True)
+planted = len(chosen)
+chosen = [m for m in chosen if m[0] not in [n for n, _ in unfit]]
 
 
 def run(test, which):
@@ -122,9 +133,10 @@ for _, _, test, which in chosen:
         sound[test, which] = run(test, which)
 wrong = {t: said for t, said in sound.items() if said != ([], "")}
 if wrong:
-    sys.exit(f"these fail on the sound code: {wrong}")
+    print(f"these fail on the sound code: {wrong}\n{planted} planted, 0 found, {len(chosen)} not run")
+    sys.exit(1)
 print(f"{len(sound)} calls of the tests pass on the sound code", flush=True)
-bad = 0
+found = 0
 for name, edits, test, which in chosen:
     subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
     for f, a, b in edits:
@@ -133,6 +145,8 @@ for name, edits, test, which in chosen:
     started = time.time()
     failed, broken = run(test, which)
     said = "BROKEN " + broken if broken else "SEEN TO FAIL" if failed else "NOT FOUND"
-    bad += said != "SEEN TO FAIL"
+    found += said == "SEEN TO FAIL"
     print(said, name, ", ".join(failed)[:150], f"{time.time() - started:.0f}s", sep=" | ", flush=True)
-sys.exit(1 if bad else 0)
+stale = planted - len(chosen)
+print(f"{planted} planted, {found} found, {len(chosen) - found} not found or broken, {stale} that did not fit, 0 not run")
+sys.exit(0 if found == planted else 1)

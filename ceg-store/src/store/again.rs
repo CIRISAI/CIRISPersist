@@ -98,13 +98,13 @@ pub struct Trouble {
     /// `Error::Full`: it waits for room, and the next call that needs it when there is more has it back. For any other
     /// reason it is `Error::IndexBroken`, until somebody calls [`Store::index_try_again`].
     pub no_index: Option<Halt>,
-    /// If it waits for room: so many bytes more should be free, at least. 0 if only the end of it has to be told: that takes little.
+    /// If it waits for room: so many bytes should be free, at least, and always more than were free when it was tried last. 0 if only the end of it has to be told: that takes little.
     pub room_at_least: u64,
     /// So often the index found no room for a flush since this store was opened, and went on from its file. Nothing was
     /// lost but proofs that were set since the flush before.
     pub no_room: u32,
-    /// So many bytes are kept back for erasures, so that one finds room for its record on a full disk. They were used, or there
-    /// was no room for them, if this is less than [`crate::log::RESERVE_WHOLE`]; they come back when there is.
+    /// So many bytes are kept back for erasures, so that one finds room for its record on a full disk. An erasure, a tidying
+    /// or an open used them, or there was no room for them, if this is less than [`crate::log::RESERVE_WHOLE`]; they come back when there is.
     pub reserve: u64,
     /// So many bytes are missing from it, as the last change found it. While there is no room for them whatever adds something is
     /// refused with `Error::Full`, also what would fit itself, and erasing goes on. That is the log's want of room, and

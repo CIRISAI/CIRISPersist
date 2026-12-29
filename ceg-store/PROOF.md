@@ -716,6 +716,29 @@ slices made them is an inference.
 is there and **empty**, with later segments among them: a store that was used and lost everything. It was opened as a new store, without a word. Now it refuses, and
 opens when told to go on. Disks with first segments only refuse as often as before (31 and 32 of 6,293 in workload 1; the one more has the store's own note of a loss).
 
+## The store on a full disk (2026-12-29, part D)
+
+On the simulated disk, `store_full`, but for the last line.
+
+| Shown | by | numbers |
+|---|---|---|
+| The open store goes on with everything that needs no room, and with room it takes the next change: not opened anew, no index made, proofs kept | `whoever_is_the_first_without_room`, `full_from_each_operation_on` | 103 amounts of room; full from each of 977 operations on, for one try and for four |
+| Where what the log has more does not fit into the index's cache: "the disk is full", never "not there", and the index is back with the first call that finds room | `where_the_rest_does_not_fit_nobody_gets_a_wrong_answer` | 90 stores, 27 waited |
+| **A store opens after a power cut on a disk without room**, sound or hurt, with the damage told and the index kept | `an_open_after_a_cut_on_a_full_disk` | 4,560 opens, 3,420 of them on hurt disks; in 245 the index waits |
+| **A new rule on a disk without a free byte starts for about five sizes of store in six.** Where it does not, the open names the bytes, and with exactly that many it opens with every row | `a_new_rule_on_a_full_disk` | each number of rows from 1 to 3,000: 2,506 start, 494 do not |
+| What the store writes for itself is not refused because the reserve is short, and takes nothing of it, but for the notes of an open | `what_the_store_writes_for_itself_is_not_refused` | a proof and its flush; a note with room for just its 40 bytes; an index made again |
+| The log's want of room and the index's are told apart | `erasures_and_the_index_want_room_each_for_itself` | |
+| On a volume that is really full | `proof_system::a_volume_that_is_really_full` (part E), tmpfs, on c0bdca67 | |
+
+- **The sizes that do not start lie in bands**: 201 to 214 rows, 595 to 636, 1,568 to 1,700, 1,801 to 1,905, 2,001 to 2,200. It is the size that decides and not chance.
+  These rows came by the hundred; another way of filling may move the bands.
+- **Found by the test of the power cuts, and repaired:** an open deleted a sound index for want of room, and an open that had to write down a loss for the first time was refused.
+- **Not opened on a full disk:** a store whose index was never flushed, or has to be made and finds no room (`NoRoomForIndex`); one with a loss to write down and nothing left of the reserve
+  (in the test the next open found room, for a closed index cuts its file); and one where the last word on a fact is lost and what the log has more does not fit the index's cache.
+  The last two say `Full`, and with room they open with their index and tell all (`what_does_not_open_loses_nothing`).
+- After such an open the number of losses can be too low (1 where an open with room says 2). That something is lost, and what the open found, is told all the same.
+- A disk that says "full" only at a sync stops the store.
+
 ## A full disk: what the log does, and the reserve (2026-12-29)
 
 A write that finds no room is taken back and refused, and the same open log takes the next one when there is room (`src/log/mod.rs`, "A full disk does not

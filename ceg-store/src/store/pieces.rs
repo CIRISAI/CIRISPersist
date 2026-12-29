@@ -53,6 +53,10 @@ impl<F: Files> PieceWriter<F> {
 
     /// Write the next bytes, not more than are missing. After an error of the file nothing more can be
     /// written: give the piece up. The store itself goes on.
+    ///
+    /// `Error::Full` with nothing written, and the piece as it was: what is kept for erasures is not whole
+    /// ([`super::Trouble::reserve_missing`]), and what room there is belongs to that. It can go on once that is whole again. [`Store::flush`],
+    /// [`Store::note_the_end`] and any change that adds something see to it, if there is room. [`Self::missing`] says where it stands.
     pub fn write(&mut self, bytes: &[u8]) -> Result<()> {
         self.writer.write(bytes)
     }
