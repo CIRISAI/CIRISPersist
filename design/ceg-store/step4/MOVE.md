@@ -216,6 +216,15 @@ In three layers, all on the new store after a close and an open, and all before 
 **Layer 1: line by line, both ways, all rows.** For each table of (a) and (b) every line of the old is looked for in the new, with all its columns, and bytes as bytes. Then the other way: each space, the statements and the pieces are counted, and
 **anything that the old store does not have is a difference**. This finds what was lost and what came in too much. It uses the encoders of the backend, so it cannot find a mistake in one of them.
 
+**Everything is moved, also a fact that no function reads any more** (decided by the lead): what is left behind is gone for good with the old file, and a later release may read it again. What nothing can read is compared by this layer alone.
+So it is with three kinds once [CIRISPersist#1407](https://github.com/CIRISAI/CIRISPersist/pull/1407) has taken their reads out of the store's traits. Layer 2 cannot ask them then, and each has two planted mistakes of its own here, **the fact left out** and **the fact moved with one byte changed**:
+
+| facts | table | the read that goes |
+|---|---|---|
+| `BLOB_ROOM` | `federation_blob_associations` | `blob_associations` |
+| `KEEP_EPOCHS` | `federation_community_dek_epoch` | `community_dek_retain_past_epochs` |
+| `DAG_CHUNK`, with `DAG_OF_CHUNK` and `DAG_OF_STREAM` | `federation_dag_chunks` | `dag_chunks_of_manifest` |
+
 **Layer 2: every read of the store, for every argument there is.** The reads go through the two backends as Persist asks them, so this finds a wrong encoding. The start is the list of `tests/beside`, which has 132 reads. Those that ask the store alone:
 
 | reads of `beside` | asked for |
