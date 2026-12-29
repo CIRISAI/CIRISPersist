@@ -20,6 +20,7 @@
 //! | `sealed.rs` | the content master, the keys of rooms and streams, grants, the seals of private words |
 //! | `blobs.rs` | bytes, streams and chunks |
 //! | `rest.rs` | everything else |
+//! | `footprint.rs` | what the store takes on disk |
 //! | `shared.rs` | one open store for a folder in this process |
 //! | `lost.rs` | the state "records lost": when "there is none" cannot be believed |
 //! | `for_tests.rs` | what a test may do below every door (feature `ceg-under-test`) |
@@ -35,6 +36,7 @@
 //! The script and the count are in `design/ceg-store/step2/` and `design/ceg-store/STEP2.md`.
 
 mod files;
+mod footprint;
 #[cfg(feature = "ceg-under-test")]
 pub mod for_tests;
 mod held;
@@ -111,6 +113,8 @@ struct OpenStore {
     held: held::HeldState,
     /// The files of bytes that no fact names, as the open found them.
     unrecorded: ceg_store::store::Unrecorded,
+    /// How long the files of the pieces are together.
+    pieces: Arc<footprint::PieceBytes>,
     /// Whether "there is no such fact" can be believed.
     absence: lost::Absence,
     /// The folder's lock.
@@ -166,6 +170,7 @@ impl CegBackend {
         let open = |place| {
             let files = HostFiles::new(path, durability)?;
             let lock = files.lock()?;
+            let pieces = files.pieces();
             let settings = ceg_store::store::Settings {
                 index_cache: index_cache(),
                 ..Default::default()
@@ -183,6 +188,7 @@ impl CegBackend {
                 store,
                 held,
                 absence,
+                pieces,
                 unrecorded: found.unrecorded,
                 _lock: lock,
                 folder,

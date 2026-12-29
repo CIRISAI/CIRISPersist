@@ -1,20 +1,26 @@
 //! The files of a store: the system's, synced or not.
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ceg_store::files::{Durability, File, Files, SystemFile, SystemFiles};
 use ceg_store::Result;
+
+use super::footprint::PieceBytes;
 
 /// The system's files in a folder. With [`Durability::BestEffort`] nothing is synced: that is for a store that is
 /// to leave nothing behind.
 pub(crate) struct HostFiles {
     files: SystemFiles,
     durability: Durability,
+    pieces: Arc<PieceBytes>,
 }
 
 /// One of them.
 pub(crate) struct HostFile {
     file: SystemFile,
     durability: Durability,
+    /// Of a piece's file, its name and who counts it.
+    piece: Option<(String, Arc<PieceBytes>)>,
 }
 
 impl HostFiles {
@@ -22,11 +28,17 @@ impl HostFiles {
         Ok(Self {
             files: SystemFiles::new(folder)?,
             durability,
+            pieces: Arc::new(PieceBytes::new(folder)),
         })
     }
 
     pub(super) fn lock(&self) -> Result<ceg_store::lock::Lock> {
         self.files.lock()
+    }
+
+    /// The count of the pieces' bytes that this layer keeps.
+    pub(super) fn pieces(&self) -> Arc<PieceBytes> {
+        self.pieces.clone()
     }
 }
 
@@ -35,13 +47,17 @@ impl Files for HostFiles {
 
     fn open(&self, name: &str, create: bool) -> Result<Option<HostFile>> {
         let durability = self.durability;
-        Ok(self
-            .files
-            .open(name, create)?
-            .map(|file| HostFile { file, durability }))
+        Ok(self.files.open(name, create)?.map(|file| HostFile {
+            file,
+            durability,
+            piece: name
+                .starts_with("bytes/")
+                .then(|| (name.to_owned(), self.pieces.clone())),
+        }))
     }
 
     fn delete(&self, name: &str) -> Result<()> {
+        let _changing = self.pieces.changing(name);
         self.files.delete(name)
     }
 
@@ -68,6 +84,7 @@ impl File for HostFile {
     }
 
     fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        let _changing = self.piece.as_ref().and_then(|(n, p)| p.changing(n));
         self.file.write_at(buf, at)
     }
 
@@ -79,6 +96,7 @@ impl File for HostFile {
     }
 
     fn truncate(&self, len: u64) -> Result<()> {
+        let _changing = self.piece.as_ref().and_then(|(n, p)| p.changing(n));
         self.file.truncate(len)
     }
 
