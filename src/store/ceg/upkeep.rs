@@ -279,8 +279,20 @@ mod tests {
         id
     }
 
-    fn small_segments() {
+    /// The variable is the whole process's, and `cargo test` runs these tests beside each other: one that wants the sizes of a node waits for
+    /// those that want small ones.
+    static SIZES: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+    async fn small_segments() -> tokio::sync::RwLockReadGuard<'static, ()> {
+        let sizes = SIZES.read().await;
         std::env::set_var("CIRIS_CEG_SEGMENTS", "65536,16384");
+        sizes
+    }
+
+    async fn a_nodes_segments() -> tokio::sync::RwLockWriteGuard<'static, ()> {
+        let sizes = SIZES.write().await;
+        std::env::remove_var("CIRIS_CEG_SEGMENTS");
+        sizes
     }
 
     async fn work<T: Send + 'static>(
@@ -358,7 +370,7 @@ mod tests {
     /// there, and when all is done a call does nothing.
     #[tokio::test]
     async fn the_room_of_what_was_erased_is_given_back() {
-        small_segments();
+        let _sizes = small_segments().await;
         let folder = tempfile::tempdir().unwrap();
         let ceg = CegBackend::open(folder.path()).await.unwrap();
         fill(&ceg, 0..2000).await;
@@ -413,6 +425,7 @@ mod tests {
     /// With segments as they are for a node, a small store has one, and that is never tidied.
     #[tokio::test]
     async fn a_store_of_one_segment_gets_no_smaller() {
+        let _sizes = a_nodes_segments().await;
         let folder = tempfile::tempdir().unwrap();
         let ceg = CegBackend::open(folder.path()).await.unwrap();
         fill(&ceg, 0..500).await;
@@ -426,7 +439,7 @@ mod tests {
     /// A damaged segment stays as it is and is told of, and the others are tidied. When it is asked again it is still told of.
     #[tokio::test]
     async fn damage_stops_one_segment_and_no_other() {
-        small_segments();
+        let _sizes = small_segments().await;
         let folder = tempfile::tempdir().unwrap();
         {
             let ceg = CegBackend::open(folder.path()).await.unwrap();
@@ -458,7 +471,7 @@ mod tests {
     /// No free byte: no error, and it says why nothing was done. With room again it is done.
     #[tokio::test]
     async fn a_full_disk_is_no_error() {
-        small_segments();
+        let _sizes = small_segments().await;
         let files = SimFiles::new().deletes_are_safe();
         let ceg = CegBackend::open_on(&files).unwrap();
         fill(&ceg, 0..600).await;
@@ -543,5 +556,223 @@ mod tests {
             assert_eq!(there(&sqlite).await, there(&ceg).await);
             assert_eq!(there(&ceg).await.iter().filter(|t| **t).count(), left);
         }
+    }
+
+    /// A row number that lies anywhere, as a hash does.
+    fn anywhere(kind: u8, n: u32) -> [u8; 32] {
+        use sha2::Digest as _;
+        sha2::Sha256::digest([&[kind][..], &n.to_be_bytes()].concat()).into()
+    }
+
+    const ROW: usize = 3000;
+
+    /// One row after the other until `end`, a millisecond between them: how long each took.
+    async fn puts_beside<F: std::future::Future<Output = ()>>(
+        name: &str,
+        put: impl Fn(u32) -> F,
+        next: &mut u32,
+        work: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        let began = std::time::Instant::now();
+        let work = tokio::spawn(work);
+        let mut took = vec![];
+        while !work.is_finished() {
+            let one = std::time::Instant::now();
+            put(*next).await;
+            took.push(one.elapsed().as_secs_f64() * 1000.0);
+            *next += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        work.await.unwrap();
+        took.sort_by(f64::total_cmp);
+        println!(
+            "WAITS {name}: {:.0} ms in all, {} puts, half under {:.1} ms, longest three {:.1?} ms",
+            began.elapsed().as_secs_f64() * 1000.0,
+            took.len(),
+            took[took.len() / 2],
+            &took[took.len().saturating_sub(3)..]
+        );
+    }
+
+    fn rows_to_measure() -> u32 {
+        let asked = std::env::var("CIRIS_CEG_MEASURE_ROWS").ok();
+        asked.map_or(1_000_000, |n| n.parse().unwrap())
+    }
+
+    async fn nothing() {
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    }
+
+    /// How long a put waits beside the upkeep. Measured by hand, in a release build, on a disk:
+    /// `cargo test --release --lib --features ... how_long_a_put_waits -- --ignored --nocapture`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    #[ignore = "a measurement: some GB and minutes"]
+    async fn how_long_a_put_waits() {
+        let _sizes = a_nodes_segments().await;
+        let rows = rows_to_measure();
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = std::sync::Arc::new(CegBackend::open(folder.path()).await.unwrap());
+        let put = |ceg: &std::sync::Arc<CegBackend>, rows: std::ops::Range<u32>| {
+            let ceg = std::sync::Arc::clone(ceg);
+            async move {
+                let put = ceg.statements("test", move |s| {
+                    let new: Vec<_> = (rows)
+                        .map(|n| (anywhere(1, n), anywhere(2, n), vec![n as u8; ROW]))
+                        .collect();
+                    let new: Vec<New> = (new.iter())
+                        .map(|(statement, row, bytes)| New {
+                            statement: *statement,
+                            row: *row,
+                            bytes,
+                        })
+                        .collect();
+                    s.put(&mut s.lock(), &new)?;
+                    Ok::<_, Failed<Error>>(())
+                });
+                put.await.unwrap();
+            }
+        };
+        for from in (0..rows).step_by(500) {
+            put(&ceg, from..(from + 500).min(rows)).await;
+        }
+        // facts of a device, one for each ten rows, a third of them written twice
+        for part in [0..rows / 10, 0..rows / 30] {
+            work(&ceg, move |store| {
+                for from in part.clone().step_by(500) {
+                    let keys: Vec<_> = (from..from + 500).map(|n| anywhere(4, n)).collect();
+                    let changes: Vec<_> = (keys.iter())
+                        .map(|key| Change {
+                            space: spaces::DEVICE,
+                            key,
+                            value: Some(&[7; 200]),
+                        })
+                        .collect();
+                    store.change(&changes)?;
+                }
+                Ok(())
+            })
+            .await;
+        }
+        // one of three in what the first calls look at
+        work(&ceg, move |store| {
+            for n in (0..rows.min(200_000)).step_by(3) {
+                assert_eq!(store.erase(&anywhere(2, n))?, 1);
+            }
+            store.flush()
+        })
+        .await;
+        println!("WAITS {rows} rows, {} bytes", bytes(&ceg).await);
+        let mut next = rows;
+        let one = |n: u32| put(&ceg, n..n + 1);
+        puts_beside("ceg, nothing beside", one, &mut next, nothing()).await;
+        for _ in 0..3 {
+            let of = std::sync::Arc::clone(&ceg);
+            let upkeep = async move {
+                let said = of.maintain().await.unwrap().vacuum;
+                println!("WAITS maintain: {} ms, {}", said.elapsed_ms, said.vacuumed);
+            };
+            puts_beside("ceg, maintain()", one, &mut next, upkeep).await;
+        }
+        // its parts, each alone
+        for part in ["usage", "tidy", "usage_facts", "tidy_facts", "flush"] {
+            let of = std::sync::Arc::clone(&ceg);
+            let alone = async move {
+                work(&of, move |store| {
+                    match part {
+                        "usage" => drop(store.usage(store.segments() - 1)?),
+                        "tidy" => {
+                            let mut last = store.segments();
+                            while last > 1 && !store.tidy(last - 1)? {
+                                last -= 1;
+                            }
+                        }
+                        "usage_facts" => drop(store.usage_facts()?),
+                        "tidy_facts" => drop(store.tidy_facts(false)?),
+                        _ => store.flush()?,
+                    }
+                    Ok(())
+                })
+                .await;
+            };
+            puts_beside(part, one, &mut next, alone).await;
+        }
+    }
+
+    /// The same beside SQLite's own compaction, of as many rows of the table that has the most.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    #[ignore = "a measurement: some GB and minutes"]
+    async fn how_long_a_put_waits_on_sqlite() {
+        use crate::maintenance::sqlite::SqliteMaintenanceBackend;
+        use crate::maintenance::MaintenanceService as _;
+        let rows = rows_to_measure();
+        let folder = tempfile::tempdir().unwrap();
+        let sqlite = crate::store::SqliteBackend::open(folder.path().join("db").to_string_lossy())
+            .await
+            .unwrap();
+        crate::store::Backend::run_migrations(&sqlite)
+            .await
+            .unwrap();
+        let conn = sqlite.conn_handle();
+        let put = |rows: std::ops::Range<u32>| {
+            let conn = conn.lock();
+            conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+            for n in rows {
+                let id = hex::encode(anywhere(1, n));
+                let envelope = format!(r#"{{"dimension":"measured","a":"{}"}}"#, "x".repeat(ROW));
+                conn.prepare_cached(
+                    "INSERT INTO federation_attestations (attestation_id, attesting_key_id, \
+                     attested_key_id, attestation_type, asserted_at, attestation_envelope, \
+                     original_content_hash, scrub_signature_classical, scrub_key_id, \
+                     scrub_timestamp, persist_row_hash, admitted_at) \
+                     VALUES (?1, ?2, ?2, 'measured', ?3, ?4, ?5, 'c2lnbmVk', ?2, ?3, ?1, ?3)",
+                )
+                .unwrap()
+                .execute(rusqlite::params![
+                    id,
+                    format!("key-{}", n % 100),
+                    "2026-01-01T00:00:00Z",
+                    envelope,
+                    &anywhere(2, n)[..]
+                ])
+                .unwrap();
+            }
+            conn.execute_batch("COMMIT").unwrap();
+        };
+        conn.lock()
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+        for from in (0..rows).step_by(500) {
+            put(from..(from + 500).min(rows));
+        }
+        let gone = (0..rows).step_by(3).collect::<Vec<_>>();
+        for part in gone.chunks(500) {
+            let conn = conn.lock();
+            conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+            for n in part {
+                conn.prepare_cached(
+                    "DELETE FROM federation_attestations WHERE attestation_id = ?1",
+                )
+                .unwrap()
+                .execute([hex::encode(anywhere(1, *n))])
+                .unwrap();
+            }
+            conn.execute_batch("COMMIT").unwrap();
+        }
+        let maintenance = SqliteMaintenanceBackend::new(conn.clone());
+        println!(
+            "WAITS {rows} rows, {} bytes",
+            maintenance.footprint(false).total_bytes
+        );
+        let mut next = rows;
+        let one = |n: u32| {
+            put(n..n + 1);
+            std::future::ready(())
+        };
+        puts_beside("sqlite, nothing beside", one, &mut next, nothing()).await;
+        let upkeep = async move {
+            let said = maintenance.maintain().await.unwrap().vacuum;
+            println!("WAITS maintain: {} ms, {}", said.elapsed_ms, said.vacuumed);
+        };
+        puts_beside("sqlite, maintain()", one, &mut next, upkeep).await;
     }
 }

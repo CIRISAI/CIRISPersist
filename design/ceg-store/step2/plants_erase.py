@@ -59,6 +59,7 @@ agent["PLANTS"] = [
     ("drop: a damaged stub stops it", CASES, [(E, "before(store.fact(ROW_STUBS, &row.0))?", "(if IF { store.fact(ROW_STUBS, &row.0) } else { before(store.fact(ROW_STUBS, &row.0)) })?")]),
     ("drop: an empty stub is taken", CASES, [(E, "|| stub.is_empty() {", "|| (stub.is_empty() && !IF) {")]),
     ("drop: a stub for a row that is not held", CASES, [(E, "if s.store.voices(&row.0)?.iter().any(|v| !v.erased) {", "if s.store.voices(&row.0)?.iter().any(|v| !v.erased) || IF {")]),
+    ("drop: a purge writes a stub of a row that is not here", CASES, [(E, "= stub.filter(|_| goes) {", "= stub.filter(|_| goes || IF) {")]),
     ("drop: a withdrawn row goes with no withdrawal held", CASES, [(E, "if s.naming_as(&row, \"target\")?.is_empty()", "if (s.naming_as(&row, \"target\")?.is_empty() && !IF)")]),
     ("drop: a purged row goes with no tombstone", CASES, [(E, "if notices_of(s.store, &plane, &record, 1)?.is_empty() {", "if notices_of(s.store, &plane, &record, 1)?.is_empty() && !IF {")]),
     ("drop: a withdrawn row's text stays", CASES, [(E, ERASES, "            if IF { return Ok(1); }\n" + ERASES, 0)]),
