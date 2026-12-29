@@ -97,6 +97,8 @@ use crate::store::Error as StoreError;
 // v62.0.3 (CIRISPersist#1283) — a large file's bytes: the chunked-file verbs.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod chunk_doors;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub mod piece_doors;
 
 // v62.0.3 — the two reads about one person.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
