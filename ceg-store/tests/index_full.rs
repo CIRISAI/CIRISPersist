@@ -426,3 +426,47 @@ fn an_index_takes_at_least_so_much() {
         assert!(least <= takes && takes < 5 * least, "{rows}: {takes}, {least}");
     }
 }
+
+/// No index or one of no use, and no room to begin one: that is no error of opening. It covers nothing, why the old one was not
+/// used is kept, nothing panics, and `reset` says that the disk is full until there is room. What was begun leaves no file behind, for the
+/// next open would take that for an index that broke.
+#[test]
+fn no_room_is_no_error_of_opening() {
+    let sound = SimFiles::new();
+    drop(Work::new(sound.clone(), 6, CACHE, 60));
+    for (what, damaged) in [("there was none", false), ("it was damaged", true)] {
+        let (mut full, mut begun) = (0, 0);
+        for free in (0..200_000).step_by(4096) {
+            let mut disk = sound.disk();
+            match damaged {
+                true => Arc::make_mut(disk.0.get_mut("index").unwrap()).truncate(5000),
+                false => _ = disk.0.remove("index"),
+            }
+            let files = SimFiles::from_disk(disk, false);
+            files.set_free(Some(free));
+            let mut i = RedbIndex::open(files.clone()).unwrap_or_else(|e| panic!("{what}, {free} free: {e}"));
+            assert_eq!(i.thrown_away().is_some(), damaged, "{what}, {free} free");
+            assert_eq!((i.covers(), i.tied_to()), Default::default());
+            if i.newest().is_ok() {
+                begun += 1;
+                continue;
+            }
+            full += 1;
+            assert!(matches!(i.newest(), Err(Error::Stopped)));
+            assert!(matches!(i.all_facts(&mut |_, _, _| ceg_store::index::Walk::On), Err(Error::Stopped)));
+            assert!(matches!(i.flush(), Err(Error::Stopped)));
+            assert!(i.open_again().is_err());
+            assert!(matches!(i.reset(4), Err(Error::Full)), "{what}, {free} free");
+            assert!(!files.disk().0.contains_key("index"), "{what}, {free} free: a file is left");
+            assert_eq!(i.thrown_away().is_some(), damaged);
+            files.set_free(None);
+            assert!(i.open_again().is_err());
+            i.reset(4).unwrap();
+            assert_eq!((i.covers().2, i.newest().unwrap()), (4, None));
+            i.add(&Maker::new(1, IDS).commit()).unwrap();
+            i.flush().unwrap();
+        }
+        println!("{what}: {full} times no room, {begun} times begun");
+        assert!(full > 5 && begun > 5);
+    }
+}
