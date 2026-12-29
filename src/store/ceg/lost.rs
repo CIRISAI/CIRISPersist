@@ -91,7 +91,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("agent_records_forgotten_beside", LetsThrough, No, "what another agent on this store forgot comes back", None),
     ("agent_records_noted", LetsThrough, Yes, "after a change of owner the former owner's nodes stay in the graph", Some("Engine::agent_graph_sync(true)")),
     ("agent_records_to_grant", HoldsBack, Yes, "a new key of the agent is not given single records", Some("Engine::agent_graph_sync(true)")),
-    ("blackhole_list", LetsThrough, No, "a node that was shut out is let in", Some("the operator says the rule again")),
+    ("blackhole_list", LetsThrough, No, "a node that was shut out is let in", Some("Engine::blackhole_upsert")),
     ("blob_received_under", LetsThrough, No, "bytes are offered wider than they came, or deleted though a row still needs them", None),
     ("community_dek_retain_past_epochs", HoldsBack, No, "how many past keys of a room are kept counts as not said", Some("the host sets it again")),
     ("dag_manifests_of_chunk", LetsThrough, Partly, "a chunk that another file needs is deleted; the bytes of finished manifests say which", None),

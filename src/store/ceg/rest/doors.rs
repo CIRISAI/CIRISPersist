@@ -33,12 +33,8 @@ struct Keep {
     past_epochs: u64,
 }
 
-fn rule_key(identity: &[u8]) -> Vec<u8> {
-    use sha2::Digest as _;
-    sha2::Sha256::digest(identity).to_vec()
-}
-
-/// The rule for this identity. Its fact is found by a hash, for a key can stay when its fact has gone.
+/// The rule for this identity. The identity itself is the key: it is 16 bytes of a hash, and where the value is damaged
+/// the key alone says whose rule it was.
 fn rule(store: &CegStore, at: &[u8]) -> Result<Option<BlackholeRecord>, StoreError> {
     get(store, spaces::BLACKHOLE, at)
 }
@@ -65,15 +61,26 @@ impl CegBackend {
 
     /// The first that was denied first. Two of one instant stand by their identity.
     ///
-    /// A damaged rule makes the whole list an error: left out, it would let through what an operator denied.
+    /// A damaged rule makes the whole list an error: left out, it would let through what an operator denied. The error
+    /// names the identity of each, so that its rule can be said again or removed.
     pub(crate) async fn blackhole_list(&self) -> Result<Vec<BlackholeRecord>, Error> {
         let absence = self.absence();
         self.store("blackhole_list", move |store| {
             absence.may_lack("blackhole_list");
-            let mut all = vec![];
+            let (mut all, mut damaged) = (vec![], vec![]);
             for at in under(store, spaces::BLACKHOLE, &[])? {
-                // one that went since its key was read is left out: reads take no lock
-                all.extend(rule(store, &at)?);
+                match rule(store, &at) {
+                    Err(StoreError::Damaged { .. }) => damaged.push(hex::encode(&at)),
+                    // one that went since its key was read is left out: reads take no lock
+                    rule => all.extend(rule?),
+                }
+            }
+            if !damaged.is_empty() {
+                return Err(Error::Backend(format!(
+                    "ceg: blackhole_list: damaged rules, to be said again or removed: {}",
+                    damaged.join(", ")
+                ))
+                .into());
             }
             all.sort_by(|a, b| (a.added_at, &a.identity_hash).cmp(&(b.added_at, &b.identity_hash)));
             Ok(all)
@@ -93,7 +100,7 @@ impl CegBackend {
         let (identity_hash, reason) = (identity_hash.to_vec(), reason.map(str::to_owned));
         self.statements("blackhole_upsert", move |s| {
             let _alone = s.lock();
-            let at = rule_key(&identity_hash);
+            let at = identity_hash.clone();
             let held = before(rule(s.store, &at))?;
             let (added_at, hits) = held.map_or((now, 0), |r| (r.added_at, r.hits));
             let persist_row_hash =
@@ -114,7 +121,7 @@ impl CegBackend {
     /// Without a word where there is none. A damaged one goes too.
     pub(crate) async fn blackhole_remove(&self, identity_hash: &[u8]) -> Result<(), Error> {
         validate_identity_hash_len(identity_hash)?;
-        let at = rule_key(identity_hash);
+        let at = identity_hash.to_vec();
         self.statements("blackhole_remove", move |s| {
             let _alone = s.lock();
             if is_there(s.store, spaces::BLACKHOLE, &at)? {
@@ -130,7 +137,7 @@ impl CegBackend {
     /// Without a word where there is none.
     pub(crate) async fn blackhole_record_hit(&self, identity_hash: &[u8]) -> Result<(), Error> {
         validate_identity_hash_len(identity_hash)?;
-        let at = rule_key(identity_hash);
+        let at = identity_hash.to_vec();
         self.statements("blackhole_record_hit", move |s| {
             let _alone = s.lock();
             if let Some(mut rule) = rule(s.store, &at)? {

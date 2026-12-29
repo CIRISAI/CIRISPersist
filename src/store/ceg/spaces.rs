@@ -160,7 +160,7 @@ spaces! {
     SCOPE_BLOB = 51;
 
     // ---- the part "agent", for the group "rest" again (DOORS-2.md)
-    /// A transport identity that the operator denies (`blackhole_rules`). Key: SHA-256 of the identity.
+    /// A transport identity that the operator denies (`blackhole_rules`). Key: the identity, 16 bytes of a hash.
     BLACKHOLE = 52;
     /// How many past epochs of a room's keys to keep. Key: SHA-256 of the room's id, SHA-256 of the minter's.
     KEEP_EPOCHS = 53;
