@@ -2200,6 +2200,17 @@ the store's locks.
   Three functions of the store are reached only through these two, so the new backend does not write
   them. This is `edition2`'s and the owner's; nothing here changes it.
 
+- **More functions of today's code that nothing calls** (found by part "blobs"; the lead searched the
+  tag for each name and found the same; only read, nothing run). In v63.8.0:
+  `Engine::check_bytes_concluded` is private and its name stands once; `edition2::fold::hold_bytes` and
+  `release_bytes` stand only in their definitions and in docs; no door leads to `evict_scope_blobs`;
+  two docs of `src/fountain` name `Engine::sweep_consent_decay_once`, and there is no such function.
+  What that means for what a node does today is the owner's question, and the lead told the owner
+  directly; it is not written here. For the refactor: the two reads behind the first are written on
+  the new store all the same and tested through the two writers, since no door leads to them; fountain
+  content is refused by name; and "reachable from a public function" in the sorting above still counts
+  public functions that nobody calls, so part S adds that column.
+
 ### A tidying drops a run of zeros without a word (found by part E; 2026-12-28, 23:40 UTC)
 
 **The full proof run is not started.** Part E's case for a segment that is gone found a fault in the
