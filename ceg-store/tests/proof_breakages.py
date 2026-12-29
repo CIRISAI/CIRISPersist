@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 subprocess.run(["git", "worktree", "add", "-q", "--detach", TOP, "HEAD"], cwd=HERE, check=True)
 W = TOP + "/ceg-store"
 # (name, [(file, text, what it becomes)], [(test, its environment, which of its tests)])
-C,L,P,T,B,R,I,ST,SY,RD='src/log/chain.rs','src/log/mod.rs','src/log/pieces.rs','src/log/tidy.rs','src/index/blocks.rs','src/log/record.rs','src/index/in_redb.rs','src/store/mod.rs','src/files/system.rs','src/store/change.rs'
+C,L,P,T,B,R,I,ST,SY,RD,RD0='src/log/chain.rs','src/log/mod.rs','src/log/pieces.rs','src/log/tidy.rs','src/index/blocks.rs','src/log/record.rs','src/index/in_redb.rs','src/store/mod.rs','src/files/system.rs','src/store/change.rs','src/store/read.rs'
 resync=(C,"if let Some(r) = &again {","if let (Some(r), false) = (&again, true) {")
 cuts=lambda *parts:[('proof_cuts',{'PARTS':p},'') for p in parts]
 M=[
@@ -44,7 +44,7 @@ M=[
 ('open_folder keeps no lock',[(ST,"        store.lock = Some(Box::new(lock));","        drop(lock);")],[('proof_system',{},'the_workload')]),
 ('statements put together are several commits',[(RD,"        let kept = w.log.put(new, &self.rule);","        for p in &new[1..] {\n            let c = w.log.put(&[*p], &self.rule)?;\n            self.tell(w, &c)?;\n        }\n        let new = &new[..1];\n        let kept = w.log.put(new, &self.rule);")],[('proof_system',{'KILLS':'80'},'killed')]),
 ('a cache of 64 MB',[(I,"const CACHE: usize = 8 << 20;","const CACHE: usize = 64 << 20;")],[('proof_million',{},'a_small')]),
-('an index that is always made again',[(ST,"let fits = found.index_fits && version","let fits = false && found.index_fits && version")],[('proof_million',{},'a_small')]),
+('an index that is always made again',[(ST,"let fits = !is_other && found.index_fits && version","let fits = false && found.index_fits && version")],[('proof_million',{},'a_small')]),
 ('a full disk has no error of its own',[(SY,"        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Error::Full,","")],[('proof_system',{'FULL_DIR':FULL},'really_full -- --ignored')]),
 ('what is copied is not overwritten',[(L,"copied.map_or(Ok(()), |c| c.wipe(&self.statements, targets))","copied.map_or(Ok(()), |c| if targets.is_empty() { c.wipe(&self.statements, targets) } else { Ok(()) })")],[('proof_beside',{},'a_cut_in'),('proof_beside',{},'a_cut_while')]),
 ('the note of a tidying is not synced',[(T,"    f.write_at(&both, 0)?;\n    f.sync()","    f.write_at(&both, 0)")],cuts("a tidying's note","a tidying copies")),
@@ -81,6 +81,10 @@ M=[
 ('B2 the caller is not told of a change that is in the log',[(ST,"                _ = self.make_again(w);\n                Ok(())","                _ = self.make_again(w);\n                Err(Error::Stopped)")],[('proof_broken',{},'a_')]),
 ('B3 an index that broke is made again without the log',[('src/store/again.rs',"            follow(&w.log, index, &self.rule, Default::default())?;","            if false { follow(&w.log, index, &self.rule, Default::default())?; }")],[('proof_broken',{},'a_')]),
 ('U2 a newer number is damage',[(C,"let newer = magic.starts_with(b\"cegstor\") && magic > &HEADER_MAGIC[..];","let newer = magic.is_empty() && magic > &HEADER_MAGIC[..];")],[('proof_hurt',{},'newer_program')]),
+('O1 the index of another store is taken for this one\'s',[(ST,"let is_other = !is_ours && (a, b) != nothing;","let is_other = !is_ours && (a, b) == nothing;")],[('proof_index',{},'of_another')]),
+('O2 that it is of another store is not told',[(ST,"            opening.index_broke = Some(Broke::OtherLog);","")],[('proof_index',{},'of_another')]),
+('O3 without an index a statement that was moved is called damaged',[(RD0,"Voice { text: Text::Damaged, .. } => Err(Error::IndexBroken),","Voice { text: Text::Damaged, .. } if false => Err(Error::IndexBroken),")],[('proof_broken',{},'a_whole')]),
+('C1 nobody says how far the log is confirmed',[(C,"        f.write_at(&b, sure_at(self.kind, place))","        _ = (f, place); Ok(())")],[('proof_all_is_well',{},'')]),
 ('built for speed',[('Cargo.toml','opt-level = "z"','opt-level = 3')],[('proof_size',{},'-- --ignored')]),
 ]
 

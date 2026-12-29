@@ -4004,6 +4004,79 @@ A scene it met (the same bytes posted as two files under two stream ids) is run 
 to the store, and a changed row ends the readings whose question it can answer. Each hole of the
 review gets a scene and a planted mistake. The suite on `ceg-store/s3-tips` runs.
 
+### The tie and the witness are in step1; the mover is not; an older copy of the index (2026-12-29, 09:33 UTC)
+
+**`ceg-store/step1` is at 6a94a791:** part D's 3796cf0a, with part B's d44c7a14 in it.
+- The lead's whole check: 482 passed, 0 failed, 29 ignored; the mistakes; clippy in four sets; the
+  mac target; fmt; docs. Size 995,704 bytes, 52,872 left.
+- In it: an index of another store's log is seen and made again (`Broke::OtherLog`); `Store::read`
+  answers `IndexBroken`, never "damaged", where the index was given up; a note that stays for lost
+  statements; the witness `confirmed`.
+**A correction to the section before:** the mover (621e46b2) was staged and never committed. Part
+B's reading found two faults that the lead's reading had not: it wiped a host's own files in the
+store's folder, and a foreign folder there stopped every later wipe. Step 4's new head (fe7582cb)
+takes the store's files by a list of names and tells of the others. One name is missing from that
+list already (`statements-lost`, new with this merge), so the list gets a guard that goes red when
+the store gets a new file. It merges after part B has read it.
+
+**The witness, mended by part B** (commits to come on this head):
+- A close, a flush and the end of an open write the word into all three places, with syncs.
+- **The bound is 32 commits** of a log, by a sync of the store: about 3 syncs more in 100. After a
+  power cut the best word is at most 32 commits behind; with two places hurt as well, 64.
+- **There is no bound in time**, since the store has no clock. Part E measured without the bound:
+  the word reaches the disk every 30.8 s on Linux, whatever the rate (36 to 30,946 commits behind).
+  So the host calls `Store::flush` when nothing was written for a while. Persist's shell does that.
+- A log lost with all its files is told at every open until its files set aside are removed.
+**An older copy of the store's own index** (found by part E; a backup program makes one): 30 of
+7,200 such mixes were wrong without a word, 4 with a statement not found. Part C found the two
+causes in the log and mends them without a new number: 0 of 7,320 wrong; 144 bytes.
+- A folder copied file by file while the store works: of 28,320, none wrong without a word at all;
+  134 told only when asked. **No such copy is a backup.** A way to back up a running node is a
+  question for step 4 or after.
+**The Mac's test:** by part B's reading the turns promise no bound, only a likelihood. A writer
+that is coming must get its turn before a reader that comes back: the test first, then the mend.
+
+**Step 2 on the tag:** "on 63.9" has merged 5af66abc (d1083fef6); its whole suites run.
+- The rule of the start is built (10c7c6dbb): no root in force and statements lost: the built-in
+  root is not put by the store; the start writes down what it found, and only a root ends it.
+- The same bytes posted as two files: a fault up to v63.8.0, mended in v63.9.0 (#1394). Both stores
+  keep the second file on the tag. The test goes onto the branch on the tag.
+- One test of step 2 is not steady (`the_cache_of_file_lists`): the test's fault, a minute that
+  ends between its two runs. Mended for the first commit on the tag.
+**"Beside":** the final run is agreed. A fifth thing is not compared as it stands: nodes shut out
+at one instant have no promised order in SQLite.
+**Step 3:** the review says part A holds (080ec76a). One line of its page is wrong (a stub for a
+row that is not held ends no reading); step 3 closes it. A program that counts what real rooms
+hold is written; it opens the store read-only and prints counts only.
+**Pull requests wait for:** the doors' last sets (part P: `rest` 4,020 of 4,020 with a Postgres
+server, `sqlite` 2,533, `test-anchor` 2,624; five sets to come); step 3's suite on
+`ceg-store/s3-tips`; step 5a's Postgres tests, the build of Edge on it, and the library's size.
+
+### Decided: where a gate's kept answer may promise that it still holds (2026-12-29, 09:36 UTC)
+
+Step 3's part D gives each gate's answer a value that says whether it still holds (`still_good`).
+The Edge lead's condition is that `true` is a promise.
+- The file gates read six things beside rows: whether a blob is here, the rows it came under,
+  erasures and whether they are finished, kept stubs, sealed copies, a stream's manifests and
+  chunks. On SQLite and Postgres none of them moves a count (read by step 3).
+- **No migration with triggers** in 63.x for that: both stores leave, and it costs a row for each
+  blob and chunk on today's path. **And no promise kept by hand** in the doors: one forgotten
+  write breaks it in silence, and it does not see a second process.
+- **So:** on SQLite and Postgres a gate that rests only on rows may promise; a file gate's value
+  always says "ask again", as Edge does today, and a test pins that. On the new store every such
+  change is a commit of one process through one function; the store notes a kind and a key there,
+  and the file gates promise. Step 3 fixes the form with "rows" and "blobs"; they build it on the
+  tag after the first commit there.
+- A value that rests on the clock carries the instant until which it holds.
+**Part A for a pull request** is 080ec76a with 5b814991: the store answers in one read what is
+behind a row, and writes no kept stub for a row that goes nowhere (63.9.0 writes one). It touches
+the store traits, so step 5a's pull request goes first and part A is rebased on it.
+**From the Edge lead, for a small pull request after the doors':** the door for a peer's statement
+compares the row id the sender wrote; Edge books an arrival by the statement id. Part P proposes
+how the door says, or checks, the statement id of what it kept.
+**The same bytes posted as two files:** the end of one posting leaves the other whole, on both
+stores, whichever ends first ("blobs", `tests/same_file_two_rooms.rs`, for the branch on the tag).
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
