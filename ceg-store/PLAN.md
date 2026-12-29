@@ -5065,7 +5065,7 @@ itself), 115 plants all found.
   circle. **To mend, part D:** the open always names more than is free at that moment, and a host's loop
   that frees what was named ends in an open within a stated number of rounds. The texts say "at the least".
 
-## The open on a full disk: no second round, nine steps, and the bytes an open names (21:40 UTC)
+## The open on a full disk: no second round, ten steps, and the bytes an open names (21:40 UTC)
 
 - **Part B, shown red first and mended (no hash named yet; it names one when part D's change is in, so that
   every part runs once):** with the open that began over, 21 of the 39 opens that took from the reserve told
@@ -5075,10 +5075,12 @@ itself), 115 plants all found.
   2), of them 6,129 opens that took from the reserve, 6,089 with something to tell: 0 differences.
   - One open cuts the reserve once at the most, by 8 KB, and gives back what it did not need; at the most
     1,748 bytes were gone for good. The next open takes nothing. `Opening::used_reserve` says it happened.
-  - **A ninth step:** the first test saw only one of eight steps when each was taken out. A wider net (every
-    file of the log lost, empty or short, on a full disk, about 190,000 disks) found a ninth that was missed:
-    where the end of a log is damaged the open begins a segment behind it, and on a full disk that store did
-    not open. Mended. Each of the nine is now seen when it is taken out; they go into the plants as nine.
+  - **A tenth step** (part B corrected its count: nine and a tenth, not eight and a ninth): the first test
+    saw only two of nine steps when each was taken out. A wider net (every file of the log lost, empty or
+    short, on a full disk, about 190,000 disks) found a tenth that was missed: where the end of a log is
+    damaged the open begins a segment behind it, and on a full disk that store did not open. Mended. Each of
+    the ten is now seen when it is taken out; they are in the plants as ten (117 plants in all, 73 + 44).
+    PROOF.md says how they were found and that whoever adds a step must see that test red first.
 - **Part D, built, not pushed:**
   - `NoRoomForIndex { at_least }` always names more than was free. A host that frees exactly what is named
     and opens again gets there after 3 times at the most (960 stores without an index, `SHIFT` 0 to 5), and
