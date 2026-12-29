@@ -402,7 +402,9 @@ fn note_in(look: &Look, (name, magic): (&str, &[u8; 8])) -> Result<Option<Note>>
         let numbers = (r.u32()?, r.u32()?);
         // the note of one log in the place of the other's says nothing
         let is_its_own = NEWEST.iter().position(|n| n.0 == name).is_none_or(|kind| numbers.0 as usize == kind);
-        (b[..8] == *magic && b[16..] == crc(&[&b[..16]]).to_le_bytes() && is_its_own).then_some(numbers)
+        // files of a lost log are set aside before that number
+        let aside = [OWN_FIRST.0, LOG_FIRST.0].contains(&name) && b[..8] == *b"cegaside";
+        ((b[..8] == *magic || aside) && b[16..] == crc(&[&b[..16]]).to_le_bytes() && is_its_own).then_some(numbers)
     };
     Ok(Some(Note { sound: [0, COPY].into_iter().filter_map(read).collect(), len }))
 }

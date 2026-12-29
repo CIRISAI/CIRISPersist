@@ -1,7 +1,7 @@
 //! The log without anything going wrong.
 mod log_common;
 use ceg_store::{
-    log::{Change, Log, Settings, PIECES},
+    log::{Change, Log, Settings, Which, PIECES},
     types::{At, Position, Put, Rule},
     Error,
 };
@@ -261,7 +261,7 @@ fn an_index_that_does_not_fit() {
     }
     // the log is gone and the index says that there was one
     let r = Log::open(Arc::new(Mem::default()), SETTINGS, (c.covers, Position::default()));
-    assert!(matches!(r.map(drop), Err(Error::Damaged { .. })));
+    assert!(matches!(r.map(drop), Err(Error::Lost { log: Which::Statements })));
 }
 
 /// The rule of the tests, so that a test of the tests is not needed: it reads something.

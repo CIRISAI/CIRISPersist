@@ -3438,6 +3438,108 @@ traits gain one function, `streams_of_manifest`, with one migration on the SQLit
 backend, runs both suites and reads whether 63.9.0 answers the Kernel's 22 new trait methods.
 `ceg-store/step2` itself stays on `v63.8.0` until the tag or the owner's word.
 
+### A lost log of facts that opens as "all is well"; the keys rule is built; reports of twelve (2026-12-29, 05:25 UTC)
+
+**A HOLE, found by part S by a run from above the store, open:** damage from near the beginning of
+the facts' log into its LAST commit, with the index gone: the open cuts all of it as "never
+confirmed"; `facts_lost` is false, no damage is told, 0 facts. With whole commits behind the damage
+the store does tell. Nothing above the store can mend it. In S's test the node took itself for one
+that never had a content master. **The bar, given to parts B and D: a log that had confirmed facts
+and lost them never opens as "all is well"; where the store cannot know that what it cuts was never
+confirmed, it says so, lastingly.** Asked before the build: a cheap second witness of the confirmed
+length (so that an ordinary power cut with the index gone need not say "may be lost"); how often the
+state comes up on each kind of volume; the same for the log of statements. Part E: make the disk by
+hand on ca99dc40, say why neither `proof_hurt` nor `proof_best_effort` met it, and the aimed test.
+**Tag B waits for this.**
+
+**The owner's rule for the keys is built by part S (16967b89, whole run under way, not named):**
+nothing is made unasked; what needs the key answers `ContentKeyMissing`; `Signal::KeyMissing` right
+behind the open; `News::keys_missing` (not found / there and not readable / under another master);
+the host's doors `Engine::bring_back_content_master(row)` and `Engine::make_new_content_keys()`;
+`Engine::evidence_of_missing_keys()` (how many facts read whole, which others do not and whether in
+the same file, records lost or not). The damaged record is read twice before it is believed. A
+device that never sealed anything, on a store that lost facts, is asked too. Not there yet: whether
+the direct neighbours are whole and the kind of the damage (both wait for part B's `Damage`).
+- **A correction of the section above:** "no door hands a copy out" holds for Python only. In Rust a
+  host can read the master's row, with the key, through the engine's public backend. So putting a
+  kept key back works today, if the host kept that row.
+- Hardware root (run with a stand-in key, not with hardware): where a held pair opens under the
+  hardware's key, the record is written again without anybody's word and told as mended; where the
+  pair is missing too, the host is asked.
+- Asked of part S: opening tries every master the node holds (as it does for the pairs), so that an
+  old key put back AFTER a new one was ordered opens the old words again; sealing uses the one that
+  counts. A second copy of the master's record (421 bytes, the pair 1,944): not now.
+
+**The measure of the size moves with the folder's path** (part C found it: the sources' paths are in
+the program, for a panic's message): one commit gave 957,400 to 958,024 bytes in four folders. Part
+C's own growths, restated on one folder: the two heads 904 bytes (as the lead measured), the tie 576
+(not 736). Part C commits the repair (`--remap-path-prefix`), after which three folders are 16 bytes
+apart; the budget is restated from that number. Until then: growths on one machine in one folder,
+and for the budget the larger size.
+**Decided, part C: the sum over the block table, written always and checked only where the volume
+promises nothing: YES** (5,264 bytes by a trial). Where syncs are kept nothing changes. Not closed
+by it: a drive that lies and still says it synced.
+
+**Step 2, reported by the parts, not run by the lead:**
+- "erase" 743d8920: a row that waits is withheld from the open on, before any sweep, at the gate and
+  at both doors, with `src/ask` untouched; only on the person's own device (how the node tells is
+  written in `ERASE.md`); where the names of lost facts are known nothing waits; twelve planted
+  mistakes caught.
+- "rows" with "blobs": the four cases of a damaged row whose bytes must not be deleted are green. No
+  part merges another part's branch as a whole from now on; single commits are named to part S.
+- "keys and fold" 69fe5c54: the news line and signal for a halt put in force again (cases 1 to 3);
+  the reads that write, cut on 684 disks; 40 of the 80 functions are cut, 15 reads that write left.
+  To run again on S's commit: a look at old words on a node without its key makes nothing.
+- "agent" da11b731: its tests of forgetting run on SQLite and on the new store with the same
+  answers (`AGENT.md`, section 14). A damaged note after a change of owner: the news is to name the
+  consequence and the host's way out; the mend itself is for the sync, step 3.
+- "beside": 501,013 steps in 480 worlds, no difference, 22,301,904 reads of each side (side B
+  08360190); the end about 07:40 UTC.
+**The fork, ebdfd613:** Intel Mac 414 passed, Windows 411 passed, 0 failed on each; the arm64 Mac
+had no runner (one re-run asked). `index_left` on real files passed on Windows for the first time.
+One kill hit the middle of a large commit and the open cut it off cleanly (the first count above 0).
+The Intel job took 75 of its 120 minutes: to be split in two before it reaches the limit. Next:
+4daeba44 (running), then 51a3f1ab.
+
+### The log's fixes are in; the tool; the fork's job in two halves (2026-12-29, 05:40 UTC)
+
+**Merged and checked by the lead, pushed: part B's 552f2624 (`step1` at 49c005d1)**, on top of part
+C's two heads, part D's index made again in a running store and part G's tool. One conflict, in
+`tests/proof_size/with.rs`, both sides kept. **The whole check: 450 passed, 0 failed, 23 ignored; the
+planted mistakes; clippy in four sets; the Mac; fmt; docs; 987,192 bytes, 61,384 left** (13,872 more
+than before it; part B measured 13,808).
+- The walk's repair: an old value that is still to be overwritten is not named by the index; the
+  last erasure is done also where the segment behind it is lost.
+- The torn mark: a statement or a fact whose mark is neither all zeros nor sound is damaged, also if
+  its body is whole; told with its id or key, never served, the bytes stay. The price, accepted: one
+  wrong bit in the 16 bytes of a live record's mark costs that record, and it is told.
+- A fact whose last word is lost is told of by the record before it, with its key (`Harm::LastWord`,
+  `Damage.fact`); a damage says its kind and what stands sound next to it; the next statement's
+  number is in the facts' commits.
+- The files of a lost log are set aside and the open answers `Error::Lost`; `Store::remove_aside`;
+  `Log::salts` for the tie.
+- By part B, not run by the lead: part E's judges taken from 82ac12b6, CUTS=10000: 0 older values
+  served on 27,004 disks (16 before the repair, 4 before the torn mark); six breaks on purpose, all
+  caught, two of them only after the tests were extended; long runs of `log_twice`, `log_powercut`
+  and `log_sim` in release clean. Part E runs its judges itself on 49c005d1 and merges them in.
+- Asked of part B: the walk's memory (at most 362 MB more for 1,000,000 facts all written anew;
+  2.1 s): when the walk runs and what bounds it. A bar from "blobs", which deletes by the names: the
+  names of lost facts are complete or the store says that they are not.
+- Part B tried the result without part D's `lost::mend`: the tests named pass without it. Part D
+  decides whether it goes.
+**Part G's 34cd7fb4 (merged as 158161d8):** the tool says why an index does not open; it makes none
+in the store's folder. It cannot say that an index broke while a store ran: that lives in the
+running store's memory. A lasting count of index makings: on the list for after the tag.
+**The fork's workflow runs the tests in two halves on each system (891421a0):** A `proof_*`,
+`store_*`, `log_*`; B the unit tests, `index_*`, `sim_*`, `tool_*`, `check_*` and the other steps;
+both fail on a test file that would run in neither. Checked on Linux (42 and 23 programs, the whole
+65; the stray-file step fails with one planted); the first run on the fork, of 49c005d1, tests it.
+**Left for step 1:** the hole of a lost log of facts that opens as "all is well" (parts B and D);
+the tie of the index to its log; the sum over the block table; the repair of the size's measure;
+the note for lost statements and the door for all losses; part E's judges merged in. With the tie
+(576), the sum (5,264) and what the hole and the notes cost, the lead still plans with 35,000 to
+40,000 bytes left.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask

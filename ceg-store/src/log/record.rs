@@ -367,7 +367,9 @@ impl Head {
         let part = |len: u32, crc: u32| area.get(..len as usize).filter(|b| crc32fast::hash(b) == crc);
         match self.mark {
             Mark::Erased { len, crc } => Body::Erased(part(len, crc).map(<[u8]>::to_vec)),
-            // a damaged mark over a body that is whole: the body has not been overwritten
+            // Also if the body is whole: half of a mark can arrive before the zeros over the body do, and be a single bit.
+            // So nobody can say that this was not overwritten, and it is not served. Records of other kinds never are.
+            Mark::Unsound if matches!(self.what, What::Statement { .. } | What::Put { .. }) => Body::Damaged,
             Mark::Live | Mark::Unsound => match part(self.body_len, self.body_crc) {
                 Some(b) if area.len() == self.area() => Body::Whole(b.to_vec()),
                 _ => Body::Damaged,
