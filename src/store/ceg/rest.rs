@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::fold::{before, decode, encode};
 use super::keys::{hash, instant, text};
-use super::{not_yet, spaces, CegBackend, CegStore};
+use super::{not_kept, not_yet, spaces, CegBackend, CegStore};
 use crate::federation::types::ActiveHalt;
 
 /// The halt an accord is under and its latch, which stays when no halt stands, as SQLite's line in `accord_active_halt` has it. No statement says it: when it was latched
@@ -82,7 +82,7 @@ impl CegBackend {
     pub(crate) async fn store_space(
         &self,
     ) -> Result<crate::maintenance::StoreFootprint, crate::maintenance::Error> {
-        not_yet("store_space")
+        self.footprint().await
     }
 
     pub(crate) async fn prune_announced_peers_not_seen_since(
@@ -149,7 +149,7 @@ impl CegBackend {
         limit: i64,
         agent_id_hash: Option<&str>,
     ) -> Result<Vec<(i64, crate::store::types::TraceEventRow)>, crate::store::Error> {
-        not_yet("fetch_trace_events_page")
+        not_kept("fetch_trace_events_page", "trace rows")
     }
 
     pub(crate) async fn put_fountain_content(
@@ -157,7 +157,7 @@ impl CegBackend {
         manifest: &crate::fountain::FountainManifestV1,
         symbols: &[crate::fountain::FountainSymbolV1],
     ) -> Result<(), crate::store::Error> {
-        not_yet("put_fountain_content")
+        not_kept("put_fountain_content", "fountain content")
     }
 
     pub(crate) async fn evict_fountain_content_to_tier(
@@ -166,7 +166,8 @@ impl CegBackend {
         corpus_kind: &str,
         tier: crate::fountain::FountainTier,
     ) -> Result<u64, crate::store::Error> {
-        not_yet("evict_fountain_content_to_tier")
+        // it takes none in (`put_fountain_content`), so there is none to drop
+        Ok(0)
     }
 
     pub(crate) async fn evict_fountain_content_hard_delete(
@@ -174,7 +175,8 @@ impl CegBackend {
         content_id: &str,
         corpus_kind: &str,
     ) -> Result<u64, crate::store::Error> {
-        not_yet("evict_fountain_content_hard_delete")
+        // it takes none in (`put_fountain_content`), so there is none to drop
+        Ok(0)
     }
 
     pub(crate) async fn get_fountain_content(
@@ -182,21 +184,21 @@ impl CegBackend {
         content_id: &str,
         corpus_kind: &str,
     ) -> Result<Option<crate::fountain::FountainContent>, crate::store::Error> {
-        not_yet("get_fountain_content")
+        not_kept("get_fountain_content", "fountain content")
     }
 
     pub(crate) async fn list_held_fountain_content(
         &self,
         publisher_key_id: &str,
     ) -> Result<Vec<crate::fountain::FountainHeldMeta>, crate::store::Error> {
-        not_yet("list_held_fountain_content")
+        not_kept("list_held_fountain_content", "fountain content")
     }
 
     pub(crate) async fn put_installed_storage_budget(
         &self,
         budget: &crate::fountain::storage_contention::InstalledStorageBudget,
     ) -> Result<bool, crate::store::Error> {
-        not_yet("put_installed_storage_budget")
+        not_kept("put_installed_storage_budget", "storage budgets")
     }
 
     pub(crate) async fn get_installed_storage_budget(
@@ -206,20 +208,20 @@ impl CegBackend {
         Option<crate::fountain::storage_contention::InstalledStorageBudget>,
         crate::store::Error,
     > {
-        not_yet("get_installed_storage_budget")
+        not_kept("get_installed_storage_budget", "storage budgets")
     }
 
     pub(crate) async fn list_installed_storage_budgets(
         &self,
     ) -> Result<Vec<crate::fountain::storage_contention::InstalledStorageBudget>, crate::store::Error>
     {
-        not_yet("list_installed_storage_budgets")
+        not_kept("list_installed_storage_budgets", "storage budgets")
     }
 
     pub(crate) async fn list_fountain_decay_candidates(
         &self,
     ) -> Result<Vec<crate::fountain::FountainDecayCandidate>, crate::store::Error> {
-        not_yet("list_fountain_decay_candidates")
+        not_kept("list_fountain_decay_candidates", "fountain content")
     }
 
     pub(crate) async fn put_aggregated_tier(
@@ -229,14 +231,14 @@ impl CegBackend {
         agg: &crate::fountain::AggregationMetaV1,
         aggregated_at_unix_ms: i64,
     ) -> Result<(), crate::store::Error> {
-        not_yet("put_aggregated_tier")
+        not_kept("put_aggregated_tier", "aggregation tiers")
     }
 
     pub(crate) async fn get_aggregation(
         &self,
         aggregate_content_id: &str,
     ) -> Result<Option<crate::fountain::AggregationRecordV1>, crate::store::Error> {
-        not_yet("get_aggregation")
+        not_kept("get_aggregation", "aggregation tiers")
     }
 
     pub(crate) async fn list_aggregations_at_level(
@@ -244,7 +246,7 @@ impl CegBackend {
         level: i64,
         limit: i64,
     ) -> Result<Vec<crate::fountain::AggregationRecordV1>, crate::store::Error> {
-        not_yet("list_aggregations_at_level")
+        not_kept("list_aggregations_at_level", "aggregation tiers")
     }
 
     // FederationDirectory
@@ -253,7 +255,16 @@ impl CegBackend {
         &self,
         hints: &crate::federation::edition2::contact::DialHints,
     ) -> Result<(), crate::federation::Error> {
-        not_yet("put_dial_hints")
+        let (at, value) = (hash(&hints.node), encode(hints));
+        self.statements("put_dial_hints", move |s| {
+            let _alone = s.lock();
+            Ok(s.store.change(&[Change {
+                space: spaces::DIAL_HINTS,
+                key: &at,
+                value: Some(&value?),
+            }])?)
+        })
+        .await
     }
 
     pub(crate) async fn dial_hints_for(
@@ -261,21 +272,58 @@ impl CegBackend {
         node: &str,
     ) -> Result<Option<crate::federation::edition2::contact::DialHints>, crate::federation::Error>
     {
-        not_yet("dial_hints_for")
+        let (at, absence) = (hash(node), self.absence());
+        self.store("dial_hints_for", move |store| {
+            let Some(hints) = store.fact(spaces::DIAL_HINTS, &at)? else {
+                absence.is_sure::<crate::federation::Error>("dial_hints_for")?;
+                return Ok(None);
+            };
+            Ok(Some(decode(&hints)?))
+        })
+        .await
     }
 
     pub(crate) async fn list_dial_hints(
         &self,
     ) -> Result<Vec<crate::federation::edition2::contact::DialHints>, crate::federation::Error>
     {
-        not_yet("list_dial_hints")
+        let absence = self.absence();
+        self.store("list_dial_hints", move |store| {
+            absence.is_sure::<crate::federation::Error>("list_dial_hints")?;
+            let mut all: Vec<crate::federation::edition2::contact::DialHints> = vec![];
+            for at in store.facts(spaces::DIAL_HINTS, &[], usize::MAX)? {
+                // one that went since its key was read is left out: reads take no lock
+                if let Some(hints) = store.fact(spaces::DIAL_HINTS, &at)? {
+                    all.push(decode(&hints)?);
+                }
+            }
+            all.sort_by(|a, b| a.node.cmp(&b.node));
+            Ok(all)
+        })
+        .await
     }
 
     pub(crate) async fn remove_dial_hints(
         &self,
         node: &str,
     ) -> Result<bool, crate::federation::Error> {
-        not_yet("remove_dial_hints")
+        let (at, absence) = (hash(node), self.absence());
+        self.statements("remove_dial_hints", move |s| {
+            let _alone = s.lock();
+            // a damaged one is there too, and goes
+            let there = s.store.facts(spaces::DIAL_HINTS, &at, 1)?;
+            if there.first().is_none_or(|k| k[..] != at) {
+                absence.is_sure::<crate::federation::Error>("remove_dial_hints")?;
+                return Ok(false);
+            }
+            s.store.change(&[Change {
+                space: spaces::DIAL_HINTS,
+                key: &at,
+                value: None,
+            }])?;
+            Ok(true)
+        })
+        .await
     }
 
     pub(crate) async fn list_derived_hex(
@@ -682,7 +730,7 @@ impl CegBackend {
         &self,
         publisher_key_id: &str,
     ) -> Result<Vec<crate::fountain::FountainHeldMeta>, crate::federation::Error> {
-        not_yet("list_held_fountain_content")
+        not_kept("list_held_fountain_content", "fountain content")
     }
 
     pub(crate) async fn evict_fountain_content_to_tier_federation_directory(
@@ -691,7 +739,8 @@ impl CegBackend {
         corpus_kind: &str,
         tier: crate::fountain::FountainTier,
     ) -> Result<u64, crate::federation::Error> {
-        not_yet("evict_fountain_content_to_tier")
+        // it takes none in (`put_fountain_content`), so there is none to drop
+        Ok(0)
     }
 
     pub(crate) async fn evict_fountain_content_hard_delete_federation_directory(
@@ -699,7 +748,8 @@ impl CegBackend {
         content_id: &str,
         corpus_kind: &str,
     ) -> Result<u64, crate::federation::Error> {
-        not_yet("evict_fountain_content_hard_delete")
+        // it takes none in (`put_fountain_content`), so there is none to drop
+        Ok(0)
     }
 
     // BlackholeRules
@@ -878,7 +928,7 @@ impl CegBackend {
         window: crate::read::TimeWindow,
         scope: crate::scope::CallerScope,
     ) -> Result<Vec<String>, crate::read::Error> {
-        not_yet("trace_agents")
+        not_kept("trace_agents", "trace rows")
     }
 
     pub(crate) async fn distinct_requesters(
@@ -886,7 +936,7 @@ impl CegBackend {
         agent_identity_ref: &str,
         window: crate::read::CompletedWindow,
     ) -> Result<u64, crate::read::Error> {
-        not_yet("distinct_requesters")
+        not_kept("distinct_requesters", "trace rows")
     }
 
     pub(crate) async fn served_traces(
@@ -894,7 +944,7 @@ impl CegBackend {
         agent_identity_ref: &str,
         window: crate::read::CompletedWindow,
     ) -> Result<Vec<crate::read::ServedTrace>, crate::read::Error> {
-        not_yet("served_traces")
+        not_kept("served_traces", "trace rows")
     }
 
     pub(crate) async fn get_trace_summary(
@@ -1122,21 +1172,21 @@ impl CegBackend {
         &self,
         filter: crate::derived::EventFilter,
     ) -> Result<Vec<crate::derived::DetectionEvent>, crate::derived::Error> {
-        not_yet("get_detection_events")
+        not_kept("get_detection_events", "table of detection events")
     }
 
     pub(crate) async fn put_edge_detection_event(
         &self,
         event: crate::derived::EdgeDetectionEvent,
     ) -> Result<(), crate::derived::Error> {
-        not_yet("put_edge_detection_event")
+        not_kept("put_edge_detection_event", "table of detection events")
     }
 
     pub(crate) async fn get_edge_detection_events(
         &self,
         filter: crate::derived::EdgeEventFilter,
     ) -> Result<Vec<crate::derived::EdgeDetectionEvent>, crate::derived::Error> {
-        not_yet("get_edge_detection_events")
+        not_kept("get_edge_detection_events", "table of detection events")
     }
 
     pub(crate) async fn put_calibration_bundle(
@@ -1165,7 +1215,7 @@ impl CegBackend {
         &self,
         planned: crate::store::backend_plan::PlannedFountainContent<'_>,
     ) -> Result<(), crate::store::Error> {
-        not_yet("store_planned_fountain_content")
+        not_kept("store_planned_fountain_content", "fountain content")
     }
 
     // DirectoryStore

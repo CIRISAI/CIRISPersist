@@ -357,7 +357,12 @@ impl CegBackend {
         &self,
         agent_id_hash: &str,
     ) -> Result<crate::store::types::ErasureSummary, crate::store::Error> {
-        not_yet("delete_traces_for_agent_id_hash")
+        // The door has dropped the bodies of the agent's traces before it comes here, and the signed rows stay, on
+        // SQLite too. What is counted here is rows of the trace tables, and this store has none.
+        Ok(crate::store::types::ErasureSummary {
+            erased_at: crate::host::clock::now(),
+            ..Default::default()
+        })
     }
 
     // FederationDirectory

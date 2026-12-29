@@ -100,8 +100,13 @@ from the byte it is at (`declared - missing()`).
 
 ### `finish`
 
-In this order: the length and the SHA-256 against the id; the checks of `begin_blob` a second time; then
-`put_file_bytes`, or `put_file_chunk` at every position the manifest names the id at, with all their checks.
+In this order: the length and the SHA-256 against the id; then `put_file_bytes`, or `put_file_chunk` at every
+position the manifest names the id at, with all their checks. Those are asked anew: the row, a withdrawal, the
+manifest, a takedown, and whether the blob is here already.
+
+**The chunk list is not read a second time to find the positions.** They are kept from `begin_blob`. They cannot
+change: a stream has one manifest for good, and another is a `Conflict`, also after the first was deleted. So a
+chunk in steps costs what it cost before: one read of the list, one `put_file_chunk`.
 
 | answer | meaning |
 |---|---|

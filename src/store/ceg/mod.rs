@@ -20,8 +20,11 @@
 //! | `sealed.rs` | the content master, the keys of rooms and streams, grants, the seals of private words |
 //! | `blobs.rs` | bytes, streams and chunks |
 //! | `rest.rs` | everything else |
+//! | `footprint.rs` | what the store takes on disk |
 //! | `shared.rs` | one open store for a folder in this process |
 //! | `lost.rs` | the state "records lost": when "there is none" cannot be believed |
+//! | `cuts.rs` | tests: the power goes at every operation on the files |
+//! | `on_sim.rs` | tests: a store, and an engine, on the simulated disk |
 //! | `for_tests.rs` | what a test may do below every door (feature `ceg-under-test`) |
 //! | `watched.rs` | the store as tests see it: which function writes what, with the lock or without (the same feature) |
 //! | `agent_records.rs` | the notes about an agent's records, which have no place here yet |
@@ -36,6 +39,7 @@
 //! The script and the count are in `design/ceg-store/step2/` and `design/ceg-store/STEP2.md`.
 
 mod files;
+mod footprint;
 #[cfg(feature = "ceg-under-test")]
 pub mod for_tests;
 mod held;
@@ -58,11 +62,15 @@ mod agent_records;
 #[cfg(feature = "cirisaudit")]
 mod audit;
 mod blobs;
+#[cfg(test)]
+mod cuts;
 mod erase;
 mod fold;
 #[cfg(feature = "cirisgraph")]
 mod graph;
 mod keys;
+#[cfg(any(test, feature = "ceg-under-test"))]
+pub mod on_sim;
 mod rest;
 mod rows;
 mod sealed;
@@ -104,6 +112,9 @@ pub struct News {
     /// The files of bytes that nothing names, each with its hash and its length. There are none unless facts were lost.
     /// Such a file may be whole, and the only copy, or one that was never finished. `None`: it could not be found out.
     pub bytes_without_record: Option<Vec<([u8; 32], u64)>>,
+    /// What this open found damaged in the log: a file of the store, where in it, how many bytes. An open tells only of
+    /// the part it read, so it may be empty at the next one, though nothing was mended.
+    pub damage_at_open: Vec<(String, u64, u64)>,
 }
 
 /// How much of its index a store keeps in memory, where a test says so (`CIRIS_CEG_INDEX_CACHE`, in bytes).
@@ -122,6 +133,10 @@ struct OpenStore {
     held: held::HeldState,
     /// The files of bytes that no fact names, as the open found them.
     unrecorded: ceg_store::store::Unrecorded,
+    /// What it found damaged: the file, where, how many bytes.
+    damage: Vec<(String, u64, u64)>,
+    /// How long the files of the pieces are together, where the files are the system's.
+    pieces: Option<Arc<footprint::PieceBytes>>,
     /// Whether "there is no such fact" can be believed.
     absence: lost::Absence,
     /// The folder's lock, where there is a folder.
@@ -141,6 +156,7 @@ impl OpenStore {
     /// Open what is in these files; the store and its index each have a handle on them.
     fn on(files: HostFiles, for_index: HostFiles) -> Result<Self, ceg_store::Error> {
         let lock = files.lock()?;
+        let pieces = files.pieces();
         let settings = ceg_store::store::Settings {
             index_cache: index_cache(),
             ..Default::default()
@@ -158,7 +174,13 @@ impl OpenStore {
             store,
             held,
             absence,
+            pieces,
             unrecorded: found.unrecorded,
+            damage: found
+                .damage
+                .into_iter()
+                .map(|d| (d.file, d.at, d.len))
+                .collect(),
             _lock: lock,
             folder: None,
             path: PathBuf::new(),
@@ -178,6 +200,10 @@ impl CegBackend {
     /// The folder cannot be used, another process has it open, or its log is damaged beyond reading.
     pub async fn open(folder: impl Into<PathBuf>) -> Result<Self, crate::store::Error> {
         let folder = folder.into();
+        #[cfg(any(test, feature = "ceg-under-test"))]
+        if let Some(opened) = Self::open_named(&folder) {
+            return opened;
+        }
         crate::host::rt::dispatch_blocking(move || {
             Self::open_now(&folder, Durability::Synced, None)
         })
@@ -222,17 +248,6 @@ impl CegBackend {
         })
     }
 
-    /// Open the store on a simulated disk, for the tests that cut its power (`cuts.rs`).
-    #[cfg(test)]
-    #[allow(dead_code)] // the tests come with the next commit
-    fn open_on(disk: &ceg_store::sim::SimFiles) -> Result<Self, ceg_store::Error> {
-        let files = || HostFiles::Sim(disk.clone());
-        Ok(Self {
-            open: Arc::new(OpenStore::on(files(), files())?),
-            settings: settings::Settings::default(),
-        })
-    }
-
     /// Whether `file` is, or would be, in the folder of this store, by whatever name. No other file belongs there.
     #[cfg(feature = "encrypted-kv")]
     pub(crate) fn has_in_its_folder(&self, file: &Path) -> bool {
@@ -260,6 +275,7 @@ impl CegBackend {
                 Unrecorded::Files(files) => Some(files.clone()),
                 Unrecorded::NotKnown => None,
             },
+            damage_at_open: self.open.damage.clone(),
         }
     }
 
@@ -408,6 +424,16 @@ fn said<E: BackendError>(function: &str, e: &ceg_store::Error) -> E {
 pub(crate) fn not_yet<T, E: BackendError>(function: &'static str) -> Result<T, E> {
     note(function);
     Err(E::backend(format!("ceg: not yet: {function}")))
+}
+
+/// The answer of a function over a table that this store does not have and will not get: its rows are no statements of the
+/// CEG, and step 5 of CIRISPersist#1389 takes the tables out. It is an error that a host can read and not "none", which
+/// would say that somebody looked. `Engine::keeps_tables` says it beforehand. What only removes such rows answers 0,
+/// which is true. It is not noted: nobody will write it.
+pub(crate) fn not_kept<T, E: BackendError>(function: &str, what: &str) -> Result<T, E> {
+    Err(E::backend(format!(
+        "ceg: {function}: this store keeps no {what}: such rows are not statements of the CEG (CIRISPersist#1389)"
+    )))
 }
 
 /// Add a line to the file that `CIRIS_CEG_NOT_YET` names, if it names one: the function, the process, the test it

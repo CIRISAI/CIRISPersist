@@ -67,6 +67,30 @@ fn state_of(store: &CegStore, row: &RowId) -> Result<Option<FoldState>, StoreErr
     Ok(fold_of(store, row)?.map(|f| f.state(*row)))
 }
 
+/// The rows with a fold record in this slot that are held, or concluded, in order of their ids. It walks over all
+/// records, and they are few: only genesis bundles and the accord's rows have one (`KEYS.md`, section 2).
+fn in_slot(store: &CegStore, slot: &str, held: bool) -> Result<Vec<RowId>, StoreError> {
+    let (mut rows, mut from) = (vec![], vec![]);
+    loop {
+        let keys = store.facts(spaces::FOLD, &from, MAX_HELD_PAGE as usize)?;
+        let Some(last) = keys.last() else {
+            return Ok(rows);
+        };
+        from = just_after(last);
+        for key in keys {
+            let row = <[u8; 32]>::try_from(&key[..])
+                .map(RowId)
+                .map_err(|_| StoreError::Invalid("a fold record under no row"))?;
+            // A damaged record says nothing of its slot, so it may be of this one: an error for every slot.
+            let fold = fold_of(store, &row)?;
+            rows.extend(
+                fold.is_some_and(|f| f.slot == slot && f.held.is_some() == held)
+                    .then_some(row),
+            );
+        }
+    }
+}
+
 /// The change that deletes a row's fold record, for whoever drops the row. It does no harm if there is none.
 pub(super) fn forget(row: &RowId) -> Change<'_> {
     Change {
@@ -236,14 +260,29 @@ impl CegBackend {
         &self,
         slot: &str,
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
-        not_yet("fold_slot_rows")
+        let slot = slot.to_owned();
+        // It does not stop where facts were lost. **That rests on its one caller**, `fold::bytes_servable`: there "none"
+        // leads to `fold_slot_held`, which stops. Another caller has to be looked at anew.
+        self.store("fold_slot_rows", move |store| {
+            Ok(in_slot(store, &slot, false)?)
+        })
+        .await
     }
 
     pub(crate) async fn fold_slot_held(
         &self,
         slot: &str,
     ) -> Result<bool, crate::federation::Error> {
-        not_yet("fold_slot_held")
+        let (slot, absence) = (slot.to_owned(), self.absence());
+        self.store("fold_slot_held", move |store| {
+            let held = !in_slot(store, &slot, true)?.is_empty();
+            if !held {
+                // on a "no" bytes are served
+                absence.is_sure::<crate::federation::Error>("fold_slot_held")?;
+            }
+            Ok(held)
+        })
+        .await
     }
 
     pub(crate) async fn fold_slot_all_rows(

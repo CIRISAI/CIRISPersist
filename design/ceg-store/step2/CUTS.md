@@ -1,0 +1,131 @@
+# A power cut under the backend
+
+The tests are `src/store/ceg/cuts.rs` (the harness) and `cuts/sequences.rs` (the sequences). They run in the crate's own tests only. What this
+page says was run, unless it says "read".
+
+## In short
+
+- 17 sequences, 87 calls of the backend, 1,885 operations on files. After each operation 8 disks: 15,216 disks opened and compared.
+- While a store was opened the power went again: 104,667 times. An open that was cut and made again gives the same store.
+- 1,888 calls that were cut were made again, and each came to the state it has without a cut.
+- **No call that had returned was lost, and no state was found that nothing mends.** One state was found that the map did not name (below).
+- 29 mistakes were planted. 28 are caught, and one cannot be seen here (below).
+- The time: 1 minute in all, with four threads and an unoptimised build.
+
+## How it goes
+
+1. The backend is opened on the simulated disk of the store (`ceg_store::sim`), which writes down each operation. The calls are made one after the
+   other, once.
+2. Behind each operation the disks are made that a cut there can leave: one with nothing that was not synced, one with all of it, and six
+   with a mix, also of torn writes.
+3. On each a backend is opened, and **all that it holds** is compared: each fact with its value, each statement with its bytes as they are
+   served and its place, each piece with its bytes, and the public reads of the group.
+4. A call that had returned has to be there. The one that was under way did not happen, or it happened whole. A third state is an error, unless
+   the sequence names it. A state that is named has to be met in the run too.
+5. If the call did not happen whole, the same call is made again, the store is closed and opened, and it has to be as after the call without a cut.
+   The times may differ, for it is made later.
+6. For one of the 8 disks the opening itself is cut, behind each of its operations.
+
+A text that has to go is searched in every file: right after the call, before any read and any open, and on each disk where the call has happened.
+
+**The model comes from a run of the same code.** So a write that is left out would be left out of the model too. For this each call of several
+writes says by itself what must be there after it and what must not (`leaves`, `takes`, `gone`). That these answers are SQLite's is
+the matter of the other tests, not of this one.
+
+**Three kinds of disk.** The tests take one where a delete is safe, as on Linux. By hand all 17 were run on two others too, 15,016 disks on each, and
+nothing was found: `CIRIS_CUTS_DISK=back`, where a deleted file may be back after the cut, and `by-file`, where a name is safe when its file was synced, as the
+store takes Windows to be.
+
+## The sequences
+
+| sequence | calls | operations | disks | cut again while opened | made again |
+|---|---|---|---|---|---|
+| a genesis that drops voices | 2 | 90 | 728 | 5,163 | 120 |
+| a blob is written and deleted | 6 | 171 | 1,376 | 9,036 | 329 |
+| a file in chunks | 5 | 152 | 1,224 | 8,113 | 420 |
+| a root goes with its children | 5 | 180 | 1,448 | 10,685 | 325 |
+| a purged row is dropped | 6 | 102 | 824 | 5,665 | 38 |
+| a withdrawn row is dropped | 7 | 101 | 816 | 5,646 | 73 |
+| an agent's graph | 7 | 102 | 824 | 5,561 | 46 |
+| an agent's notes | 9 | 106 | 856 | 5,647 | 51 |
+| bytes that a takedown names | 3 | 114 | 920 | 6,349 | 126 |
+| fold records | 4 | 88 | 712 | 5,004 | 31 |
+| keys and revocations | 2 | 83 | 672 | 4,847 | 26 |
+| peers | 6 | 103 | 832 | 5,543 | 41 |
+| routes | 6 | 107 | 864 | 5,705 | 38 |
+| the device's own keys | 2 | 78 | 632 | 4,657 | 26 |
+| the halt and its latch | 5 | 90 | 728 | 5,055 | 37 |
+| statements and receipts | 4 | 85 | 688 | 4,957 | 19 |
+| what is sealed, and the cache | 8 | 133 | 1,072 | 7,034 | 142 |
+
+These calls make more than one write under the lock. The list was made by reading; "rows" builds a count from a run.
+
+| what | its writes | what a cut leaves |
+|---|---|---|
+| `put_edition2_genesis` | each voice that goes, the put, the merged receipts | see below |
+| `drop_erased_row`, `purge_drop_tombstoned_row` | the stub and the fold record, the erasure, the receipts | the stub beside a row that is held; the same call ends it (ERASE.md, section 3). The receipts go at the open |
+| `store_planned_blob`, `store_planned_dag`, `store_planned_chunk_batch` | each piece, the facts | before: the open removes the pieces |
+| `delete_blob`, `tree_cache_delete_blob`, `discard_trace_blob` | the facts, each piece | after: the open removes the pieces |
+| the open itself | noted pieces, their notes, loose pieces, left receipts | the next open does the rest |
+
+All others that are cut here make one `change`: before or after, and nothing between.
+
+## What was found
+
+**A genesis write can be there without the receipts it brought.** `ROWS.md`, section 6, says that there is no gap between a put and the fact of merged
+receipts, since a merge is one `change` and no put. That is true of one statement. A genesis write takes many: if one of them is new
+and another is held and comes with a new receipt, there is a put and then a `change`. A cut between them leaves the new ones without the receipt.
+
+- The same offer again brings the receipt. The held statement then stands behind the new ones in the feed, and not before them.
+- **Can a peer miss it, because its place is later? No** (run). Behind every cut of every sequence two readers of the feed are played, one who had read all
+  before the cut call and one who read between the cut and the same call again. Both go on from where they were, and in the end each has every
+  statement with the bytes the feed has. The reason: a place is always later than all given before, and an open begins behind the last of them. With a merge that
+  keeps the old place the test fails, in both sequences that merge.
+- **Does the order say anything else?** (Read.) Six places in `src/ask` page through the feed: `held_for_identity`, `node_routes_changed_since`,
+  `location_proofs_since`, the rows of a scan, an agent's records, and what is served. Each takes the order as "what I have not seen", and none as who came first. When a
+  statement was first held is another read, and a merge does not change it.
+- **What if the offer never comes again?** Then this device holds the statement without that receipt, as if the peer had not sent it. Nothing finds
+  that by itself: no open and no sweep, for there is nothing to see that is not whole. It costs what the receipt would have been good for. Read:
+  nothing in this crate looks into a held receipt. The comments name `admission_unit_receipt`, for rows of the family `admission:unit`, and there is no such
+  function any more. The functions that could judge one (`read_receipt`, `receipt_rule`) are public and called by nobody here. A host may call them.
+- And a door can bring it only for a voice of a bundle: `put_genesis_bundle` leaves out every row that is held (`admit_named`).
+- So the state is met by the next offer, and harmless without one. The map (`ROWS.md`, section 6) should say it in its words: "a genesis write is one put
+  and then, only if a held voice comes with a new receipt, one `change`". SQLite has one transaction for both.
+
+The harness itself had a fault that a planted mistake showed: it read before it searched the files, and `has_blob` ends a delete that was cut. So
+a delete that left its bytes was not seen. It searches first now.
+
+## The planted mistakes
+
+Each alone, in a copy. "Third" is a third state.
+
+| the mistake | found |
+|---|---|
+| the disk syncs nothing | the store does not open |
+| `drop_erased_row`: the erasure first; no stub; no erasure | third; the stub is missing; the text is in a file |
+| `purge_drop_tombstoned_row`: the same three | the same |
+| a tombstone and its other direction in two changes | third |
+| a blob: the facts before the piece | a read says that its bytes are gone |
+| a delete: the piece before the facts | the same |
+| a delete that leaves the piece | the text is in a file |
+| a delete: the rooms in a change of their own | third |
+| **a delete that writes no note** | **not found, see below** |
+| the open leaves pieces that have a note; the open leaves loose ones | third |
+| an erasure that leaves the receipts; an open that leaves them | the text is in a file; third |
+| new statements put one by one; receipts never written; a genesis that puts before it drops | third; an open says something else; third |
+| a peer and the last number; a route and the last number; a prune one by one | third |
+| keys and revocations one by one; a fold record deleted and written; a halt cleared and set | third |
+| an agent's key and its note; a node's edges and the node; a grant and its seal, each in two | third |
+
+**A delete without its note** leaves a piece without a row. The open removes such a piece anyhow, note or not. The note counts where facts were
+lost, for then loose pieces are kept, and in a process that goes on after a panic. The part "blobs" tests both (`blobs/tests.rs`).
+
+## Not tested here
+
+- The engine. The backend is opened and not `Engine`, so what an engine does at its start is not in it.
+- What is several calls of the backend, each with the lock for itself: a door that puts a row and then its fold record, a sweep. There a cut between two calls
+  leaves the first, as with SQLite. `tests/halt_cut.rs` has one of them.
+- A panic or an error in a running process. That is the part "rows"'s test.
+- A full disk, a failed sync or a flipped bit under the backend. The store has tests for these, the backend has none with this harness.
+- `stamp_at_rest_grant`, `drop_edge`, the hints for a dial, `note_voice_proofs`: each makes one write (read). Proofs may be lost.
+- A real machine that loses its power.

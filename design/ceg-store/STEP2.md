@@ -153,9 +153,11 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 | `fold_held` | 57,824 times in 236 tests, by far the most | nearly everything: the genesis in force cannot be read, for most bundles have no record | a short genesis bundle counts as concluded, and a first one is rooted by its own id |
 | `fold_state` | 42 times in 1 test | no invocation of the accord is taken in, no conclusion of a lifecycle row is read | a judged halt counts as new: it can latch again and begin its fuse anew |
 | `fold_held_page` | 23 times in 4 tests. Asked for every answer | the list of held rows, and what waits for a voice, cannot be shown | a held row is missing and the list looks whole |
+| `fold_slot_held` | by `fold::bytes_servable`, to which no door leads in v63.8.0 | no blob is served to who asks so | bytes are served whose row is held back |
 | `lookup_public_key` | 111 times in 37 tests | a key record of a new key cannot be projected if it was issued by another, and a tree head with an unknown witness gives an error in place of a refusal | little: a missing key refuses, and its record offered again brings it back |
 | `revocations_for_subject` | 4 times in 1 test. Asked for every answer | nobody can ask whether a key is revoked | a revoked key looks as if it were not |
 | `get_active_halt` | reached by 1 test | the state of the accord cannot be read, unless it is halted | a halted node goes on as if there were no halt |
+| `dial_hints_for`, `list_dial_hints`, `remove_dial_hints` | when a contact is dialled by its code, or removed | a node without a hint cannot be asked about, and nobody can be dialled from the list | a contact is not dialled until its code is shown again; a removed one may have left its text (DIAL.md) |
 | the ten reads of an agent's notes, `agent_record_...` | by the 35 tests of `agent_records` and at every sync of an agent | the agent's verbs stop, and nothing else of the node | an agent does not forget what a person asked it to, or takes itself for a new one. `noted`, `feed` and `to_grant` would do no harm (AGENT.md, section 7) |
 | `graph get_node`, `graph get_edges_for_node`, `graph delete_node` | the same. Edges: asked for every answer | the same | the agent knows nothing of a node that was there, and it can be a consent or its end |
 | `get_halt_latch` | reached by 1 test | no row of the accord is taken in, and nobody can ask for a halt | every held halt is applied anew: one that lapsed stands again, and a fuse begins anew. It errs towards the halt |
@@ -175,7 +177,7 @@ For who writes a test: `for_tests::say_facts_were_lost(folder)` puts a closed st
 
 ## What a host is told
 
-`Engine::store_news()` gives a host of this backend three things (`News` in `mod.rs`), and `None` for SQLite and Postgres:
+`Engine::store_news()` gives a host of this backend four things (`News` in `mod.rs`), and `None` for SQLite and Postgres:
 
 | what | from | what the backend does about it |
 |---|---|---|
@@ -187,6 +189,9 @@ For who writes a test: `for_tests::say_facts_were_lost(folder)` puts a closed st
 that (found by the part "blobs"). Then the error of the open names the loss, and there is no engine to ask. A host can
 still open the folder by itself, `CegBackend::open(folder)`, and ask `news()`.
 
+`damage_at_open` is the fourth: what the open found damaged in the log, by file, place and length. An open tells only of the part it
+reads. When the index is made again it reads all, and tells of every hole again.
+
 Since which open facts are lost is not told, for the store does not keep it.
 
 **A folder of a newer Persist** (`Error::Newer`) is refused at the open with the words "This folder was written by a newer
@@ -196,6 +201,16 @@ Persist. Nothing in it is damaged, and nothing was changed". Tested in `tests/ce
 its pages there; SQLite keeps its pages in C, where the test does not look. So on SQLite the test says less than its name, and
 on this backend it would count the pages. It opens the store with no cache (`CIRIS_CEG_INDEX_CACHE`, read only with
 `ceg-under-test`) and so watches what Persist itself keeps, as on SQLite.
+
+## No tidying yet
+
+**No code of a node calls `tidy_facts` or another tidying of the store**, and none does today: only a test in `footprint.rs` does. The
+rule stands until the exact form of a tidying is in the store and the state "records lost" can be ended. A tidying of
+damaged facts with leave can make a store say "facts are lost" though every key is there. `Damaged` from a tidying means: stop
+and tell an operator. Nothing goes on "with leave" by itself.
+
+**So a node on the new store gives no space back after erasures.** The bytes are zeroed and the files do not shrink. Who tidies,
+and when, is not designed. It belongs to step 4's small disk at the latest.
 
 ## The script
 
@@ -386,8 +401,12 @@ On the tag `v63.8.0`, all features but those that need Postgres, Python or a mod
 | de4102fd | 1,088 | 1,008 |
 | c8902fea | 1,090 | 1,026 |
 | 76eb4fbb | 1,095 | **1,069** |
+| 214dde61 | 1,095 | 1,069, the same |
 
-On the base before the tag it was 18, 73 and 894 of about 960.
+**Plain SQLite, without `ceg`, at the same 214dde61 (the code of e34a822c): 3,016 of 3,016 tests pass.** So what the parts changed in
+`src/engine.rs`, `src/retention` and the tests does no harm to the build of today.
+
+On the base before the tag the new backend had 18, 73 and 894 of about 960.
 
 At 76eb4fbb every test that takes no address passes, and **no test stops at a missing function**. The 26 that do not pass:
 
@@ -398,13 +417,41 @@ At 76eb4fbb every test that takes no address passes, and **no test stops at a mi
 | they are in `src/ask` and get their arm in step 3 | 10: `content_grants_invariants` 6, `disclosures_invariants` 4 |
 | **tables that step 5 takes out**: traces and the audit, which this backend does not keep | 4 in `src/retention`: `archive_audit_range_preserves_chain`, `archive_audit_range_rejects_multi_tenant`, `backfill_moves_admission_but_not_the_producer_timestamp_606`, `delete_traces_older_than_caps_rows` |
 
+**Who writes what is left**, of the functions that a door reaches (group c, `step2/NOT-YET-DOORS.md`). Part S keeps this table; a part
+that is free asks for its next lines.
+
+| functions | who | state |
+|---|---|---|
+| dial hints 4 | agent | written |
+| `store_space` | blobs | written |
+| `fold_slot_held`, `fold_slot_rows`, `put_scope_blob`, `get_scope_blob` | blobs | written |
+| on the way of `receive_and_persist` 9: `resolve_identity_for_occurrence`, `admission_community_key_ids`, `admission_family_key_ids`, `lookup_community`, `lookup_family`, `list_identity_occurrences_for`, `list_identity_occurrences_by_occurrence_key` (written), `list_signed_identity_occurrences_for`, `list_identity_occurrence_revocations_for` | agent | in work |
+| `drop_held_row`, `purge_delete_tombstoned_trace` | erase | in work |
+| `accord_skips`, `note_accord_skip`, `clear_accord_skip` | rows | after its threads test |
+| `get_attestation`, `execute_attestation_query`, `list_attestations_referencing`, `key_edition`, `list_canonical_withdrawals`, `record_hard_case`, `community_dek_set_retain_past_epochs` | keys and fold | after its power-cut test |
+| `blackhole_` 5 | open | whoever is free first |
+| trace reads 4, detection events 3, aggregation tiers 3, fountain content 5, storage budgets 3 | part S | **refused by name**, see below |
+
+**What this store does not keep, it refuses by name** (`not_kept` in `mod.rs`): "this store keeps no fountain content: such rows are not
+statements of the CEG". `Engine::keeps_tables()` says it beforehand, and no such call is noted in `CIRIS_CEG_NOT_YET`. The rule for which answer:
+
+- **What writes or reads such rows is an error.** "None" would be true, but a caller takes it for "looked, and there is none": a scoring
+  (`src/ask/scoring.rs`) would count no people for an agent whose traces it was sent, and a publisher would think that its content has faded.
+- **What only removes them answers 0**, which is true, and an erasure must not fail for want of rows: `evict_fountain_content_to_tier`,
+  `evict_fountain_content_hard_delete`, `delete_traces_older_than`, and `delete_traces_for_agent_id_hash`, whose door has dropped the
+  traces' bodies before it asks. The signed trace rows stay, on SQLite too.
+
 **The tables that step 5 takes out.** This backend keeps neither trace rows (`trace_events`, `trace_llm_calls`) nor the audit's
 entries. A trace that comes in a batch is a statement: the statement and its bytes are kept, and the answer is "taken", with 0 rows
 inserted. This node's own trace, `keep_trace_local`, has no statement and is refused by name before anything is done.
 `record_entry` is an error, "this store keeps no audit". A host can ask with `Engine::keeps_tables()` (KEYS.md, section 5d).
 
-That does not say that the backend is done. 358 functions still answer "not yet"; no test that takes an address reaches them. Edge's
-own suite may.
+**What a test does not reach a host can.** Edge's own suite on 4ff2008d met `put_dial_hints`, which no test here had asked for. So
+the functions that are left are sorted by who can reach them, in `step2/NOT-YET-DOORS.md` (`callers.py`, from the compiler's
+own list of calls): (a) nothing calls it, (b) no door reaches it, (c) a `pub` function of `Engine`, `ask`, `present` or `edition2` does.
+
+That does not say that the backend is done. 316 of the 482 functions still answer "not yet", by name in `step2/NOT-YET.md`
+(`shell.py not-yet`); no test that takes an address reaches them. Edge's own suite may.
 
 `count.py now NOTES LOG` makes the number and the list of missing functions. The sorting is by the error each test gives.
 The rest of this chapter is how the list of functions was found, before a part was written. The mirror it speaks of was
@@ -779,7 +826,15 @@ a caller cannot miss it. Many of them are among the 177 that step 5 takes out.
 10. Before you report: `shell.py check` says "0 new, 0 twice"; clippy with `-D warnings`; the whole suite once with
     `-E 'not binary(key_walk_needed)'`, and no fewer tests pass than before. Break your code once for each test you add.
 
+## One merge that is a squash
+
+The part "blobs" at bce0a2c7 (the slot of a blob, the symbols that a host seals) came in as one commit and not as a merge: sentences
+of `BLOBS.md` were taken out before it, on the lead's word.
+
 ## The commands
+
+Before a commit is named, clippy with `-D warnings` runs over the library and all tests in three sets of features: with `ceg
+ceg-under-test`, with `ceg` alone, and without `ceg`. The middle one found tests that did not build, on 2026-12-28.
 
 ```
 # the backend as it is, with the notes

@@ -432,6 +432,83 @@ estimate that 10,000 chunks and some hundred ms are the most today.
 
 **The store has repaired it** (B14). A manifest's facts are one `change`, all or nothing, and there is no marker.
 
+## 7a. What a store takes on disk
+
+`Engine::store_space` (CIRISPersist#1319) answers a `StoreFootprint`. Here it is the sum of the lengths of the store's files. The body
+is in `src/store/ceg/footprint.rs`.
+
+| field | SQLite | here |
+|---|---|---|
+| `database_bytes` | the database file | **all files of the store**: the segments of both logs, the index, the pieces of bytes, the lock and small notes |
+| `wal_bytes`, `shm_bytes` | the `-wal` and `-shm` files | 0. There are none: the log is the store itself |
+| `temp_bytes` | 0 in this reading | 0. The store has no temporary files |
+| `total_bytes` | their sum | the same as `database_bytes` |
+| `free_inside_bytes` | pages that deletes freed; the next writes use them | **0, and it means "not known", not "none"** |
+
+- **Why "free inside" is not known.** An erased text and a replaced fact leave their room in the log until the segment is tidied. The next
+  writes do not use it. `Store::usage` and `usage_facts` know how much it is, but they read whole segments and changes wait for
+  them. The room free in the index's file is not known either. And no function of the backend tidies yet
+  (`vacuum_substrate` and `maintain` say "not yet"). The bytes of a blob that is deleted are not in this: their file goes at once.
+- **How soon a put shows.** When it returns: the log or the piece is written before. A piece that is under way counts with what is written
+  of it. Nothing waits for a sync or for a flush of the index.
+- **The index grows in steps** (ran, 200,000 facts put by thousands): mostly by some 100 KB, and now and then by a third or more of itself at once: 2.4 to
+  4.5 MB, 5.1 to 8.5, 10.5 to 17, 20.9 to 33.6, and hardly at all from 35.7 MB on until the end. A step can come at any put, not only at a flush. So a host that holds the growth
+  against what it put sees at least the bytes it put, and sometimes one step more. It should compare over many rows and not over one.
+- **What it costs** (ran, a build that is not optimised): the first call after an open asks for the length of every piece's file, 0.12 s for
+  100,000 pieces with the system's cache warm. Every later call asks for the few files beside them, 0.05 to 0.09 ms with 70 of them. That is
+  as many segments as about 1,000,000 rows of 4 KB fill (reckoned from 64 MB for each). No log is read.
+- **How the pieces are counted.** The layer of files says each write, cut and delete under `bytes/`, and the count of that folder follows. The
+  first count of a folder takes no lock while it walks. If somebody changed the folder meanwhile, the number is given and
+  not kept, and the next call counts that folder again. No lock of the store or of the backend is taken.
+- **A store "in memory"** is a folder among the system's temporary files, and says what that takes. SQLite says 0.
+- **Rows that are taken away:** the bytes of a withdrawn file are gone from the number at once. SQLite's file stays as large, and its "free inside"
+  rises by as much. Ran on both: `tests/store_space.rs`.
+
+**What the store would have to give for "free inside":** `Store::reclaimable() -> Result<u64>`, the bytes that tidying would give back, kept
+as a running sum with the index and answered without a look into a segment. Each commit knows what it adds: the length of a body that it
+erases, of a fact's record that it replaces or deletes. A tidying takes off what it gave back.
+
+**`Engine::storage_summary` and `storage_summary_with_table_bytes`** say "not yet" here. They give rows, bytes and the oldest and newest time for
+each SQL table. In this repository only the tests of `src/retention` call them, and Python has no door for them (read). Whether a host in Rust calls
+them is not known here. They are not written: there are no tables.
+
+## 7b. The slot of a blob, and the symbols that a host seals
+
+**May the bytes be served: `fold_slot_rows`, `fold_slot_held`.**
+
+- **The way:** `Engine::check_bytes_concluded` (`src/engine.rs:4556`, private) asks `fold::bytes_servable`, and that asks the two.
+- **No door leads here in v63.8.0** (read). `check_bytes_concluded` has no caller, and `hold_bytes`, `release_bytes` and `fold_plane_of`, which could
+  write a record in a slot `blob:<hash>`, have none either. `bytes_servable` is public. The test writes its records with `hold_bytes` and
+  `release_bytes`: it shows that the two reads answer as SQLite's do, and nothing about what a node does.
+- **Here:** both walk over the records in `FOLD` and compare the slot in the value. There is no second space: only genesis bundles and the
+  accord's rows have a record.
+
+| read | a wrong "none" | so |
+|---|---|---|
+| `fold_slot_held` | "no row is held": **the bytes are served** | it stops where facts were lost |
+| `fold_slot_rows` | "none is concluded": the next question is `fold_slot_held`, and at worst the bytes are kept back | it goes on. This rests on that one caller |
+| a damaged record, in either | it cannot be told whose slot it is of | an error, for every blob |
+
+**The symbols: `put_scope_blob`, `get_scope_blob`** (`federation_scope_blobs`), two doors of `Engine`. A host seals a piece of a record itself and
+keeps it here by the record's id and a number. Nothing in this repository calls the doors (read), and no test did.
+
+| space | key | value |
+|---|---|---|
+| `SCOPE_BLOB` | the record's id, the symbol's number in 2 bytes | nonce, tag, epoch, when it came, then the sealed bytes |
+
+- It is one fact and not a piece: an open removes every piece without a row in `BLOB`. A symbol is a part of a file and small. A host that puts very
+  large ones makes the log of facts large.
+- The first one stays. An epoch beyond `i64` is refused with SQLite's words. The room is not kept, as in SQLite.
+- **A decided difference:** SQLite writes the time of every read (`last_accessed_at`), and here a read writes nothing. Nothing can see it, for no
+  door leads to `evict_scope_blobs` in v63.8.0. **Whoever writes that function needs the time of the last read and has to know that it is not
+  there.** Only the time when the symbol came is kept.
+- Where facts were lost, "none" is right: the host fetches it again.
+
+Ran, on both stores: `tests/slots_and_symbols.rs`; the symbols also in the 1,000 steps. For the new store: a damaged record, lost facts.
+
+**Fountain content** is refused by name on this store (decided by the lead). In v63.8.0 its functions are called only by doors that a host calls, in
+Rust and in Python (read).
+
 ## 8. Where SQLite's answer looks odd
 
 I give the same answer in each case.
@@ -454,10 +531,12 @@ I give the same answer in each case.
 - **A damaged piece:** it is held and every read of it is an error. The repair is to fetch it again and put it.
 - **A digest's place without the whole manifest** (section 7): step 3, in `src/ask`. The facts `DAG_OF_CHUNK` are written.
 - `discard_trace_blob` beside a statement that is put, at each step of section 5: read, no test.
+- **"Free inside"** of section 7a: it needs a call of the store.
+- **An eviction of sealed symbols** (section 7b), if a door for it ever comes.
 
 ## 11. What is run and what is read
 
-**Written:** the 37 functions of section 6 and the six beside them. The others say "not yet". `store_planned_chunk_batch` says it for
+**Written:** the 41 functions of section 6 and the six beside them. The others say "not yet". `store_planned_chunk_batch` says it for
 a stream key and for an epoch that must be the present one.
 
 **Ran** (Linux, one machine, on v63.8.0 and the store at 7b1f6606):
