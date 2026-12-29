@@ -223,8 +223,8 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | `bytes_without_record` | files of bytes that nothing names, with hash and length; `None` if it cannot be found out. None unless facts were lost. The backend removes none and takes none back in |
 
 **Beside the news:** `Engine::purges_to_look_at()` lists the purges whose header does not fit their tombstones, or that have none, with what can be
-done. `Engine::words_to_ask()` lists the withdrawn rows that wait for the person's word, and `Engine::erased_bytes_left()` the bytes that were to go
-and are still in a file. All three are ERASE.md's, read much, and are asked only when records were lost.
+done. `Engine::words_to_ask()` lists the withdrawn rows that wait for the person's word, and `Engine::bytes_left()` the bytes that were to go
+and are still in a file, with why; `Engine::delete_bytes_left(hash)` is the word that they may go (BLOBS.md). The three lists read much, and are asked only when records were lost.
 
 Not in it yet: the sound records beside a loss and their times, and the kinds that an older index still names there. The store does not tell them.
 

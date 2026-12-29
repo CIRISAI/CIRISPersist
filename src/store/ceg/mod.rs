@@ -85,6 +85,7 @@ use std::sync::Arc;
 use ceg_store::files::Durability;
 use ceg_store::index::RedbIndex;
 
+pub use blobs::{BytesLeft, WhyLeft};
 pub use damaged::{DamagedStatement, HaltNotApplied};
 pub use erase::{
     ErasedBytes, PurgeRemedy, PurgeToLookAt, PurgeTrouble, WordToAsk, WORD_MAY_BE_LOST,
@@ -197,6 +198,8 @@ struct OpenStore {
     held: held::HeldState,
     /// The words of a person about their own copies that may be lost.
     words: erase::Words,
+    /// The bytes whose delete waits.
+    waits: blobs::Waits,
     /// How long the files of the pieces are together, where the files are the system's.
     pieces: Option<Arc<footprint::PieceBytes>>,
     /// The folder's lock, where there is a folder.
@@ -241,6 +244,7 @@ impl OpenStore {
             store,
             held,
             words: erase::Words::default(),
+            waits: blobs::Waits::default(),
             pieces,
             _lock: lock,
             folder: None,

@@ -6,7 +6,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::blobs::facts::{encode, get, hash, is_there, key, sha_at, under, Batch, Sha, ONLY};
+use super::blobs::facts::{
+    encode, get, hash, is_there, key, or_passed_over, sha_at, under, Batch, Sha, ONLY,
+};
 use super::lost::{Absence, KEM, MASTER};
 use super::{not_yet, spaces, CegBackend, CegStore};
 use crate::federation::at_rest_cascade::{
@@ -479,7 +481,10 @@ impl CegBackend {
         at_rest_sha256: &[u8; 32],
     ) -> Result<Vec<String>, crate::federation::Error> {
         let at = *at_rest_sha256;
+        let absence = self.absence();
         self.store("disclosure_seal_rows_at", move |store| {
+            // asked before bytes are deleted, and a list does not show what it lacks. A damaged one is an error here
+            absence.may_lack("disclosure_seal_rows_at");
             let mut rows = vec![];
             for k in under(store, spaces::SEAL_AT, &at)? {
                 let Some(row) = store.fact(spaces::SEAL_AT, &k)? else {
@@ -498,10 +503,13 @@ impl CegBackend {
     pub(crate) async fn list_disclosure_seals(
         &self,
     ) -> Result<Vec<([u8; 32], [u8; 32], String)>, crate::federation::Error> {
-        self.store("list_disclosure_seals", |store| {
+        let absence = self.absence();
+        self.store("list_disclosure_seals", move |store| {
+            absence.may_lack("list_disclosure_seals");
             let mut seals = vec![];
             for k in under(store, spaces::SEAL, &[])? {
-                if let Some(seal) = get::<Seal>(store, spaces::SEAL, &k)? {
+                let seal = get::<Seal>(store, spaces::SEAL, &k);
+                if let Some(seal) = or_passed_over(seal)? {
                     seals.push((sha_at(&k, 0)?, seal_at(&seal)?, seal.row));
                 }
             }
@@ -639,11 +647,13 @@ impl CegBackend {
         at_rest_sha256: &[u8; 32],
     ) -> Result<Vec<String>, crate::federation::BlobError> {
         let at = *at_rest_sha256;
+        let absence = self.absence();
         self.store("list_at_rest_grant_recipients", move |store| {
+            absence.may_lack("list_at_rest_grant_recipients");
             let mut to = vec![];
             for k in under(store, spaces::BLOB_GRANT, &at)? {
-                let grant: Option<Grant> = get(store, spaces::BLOB_GRANT, &k)?;
-                to.extend(grant.map(|g| g.to));
+                let grant = get::<Grant>(store, spaces::BLOB_GRANT, &k);
+                to.extend(or_passed_over(grant)?.map(|g| g.to));
             }
             to.retain(|to| to != PERSIST_SELF_RECIPIENT);
             to.sort_unstable();

@@ -528,14 +528,23 @@ async fn a_withdrawal_beside_a_file_whose_links_are_lost() {
             .await
             .unwrap();
         let unsure = || {
-            let answers = node.store_news().unwrap().answers;
-            answers.iter().map(|a| a.given).sum::<u64>()
+            let news = node.store_news().unwrap();
+            let given: u64 = news.answers.iter().map(|a| a.given).sum();
+            let waits: Vec<_> = news.waiting.iter().map(|w| (w.read, w.times)).collect();
+            (given, waits)
         };
         let before = unsure();
         node.put_edition2_statement(&withdrawal, None)
             .await
             .unwrap();
-        assert!(unsure() > before, "the withdrawal was told as unsure");
+        let after = unsure();
+        assert!(after.0 > before.0, "the withdrawal was told as unsure");
+        // only here the delete itself has to wait: the other links say the file to whoever asks before it
+        let waits = match lost {
+            "every link" => vec![("a chunk left that a held file may still need", 1)],
+            _ => vec![],
+        };
+        assert_eq!((before.1, after.1), (vec![], waits), "{lost}");
         // the rest of the first file is gone either way
         let held = node.has_blobs(&blobs[1..]).await.unwrap();
         assert_eq!(held, [!its_manifest_too, false, false], "{lost}");
