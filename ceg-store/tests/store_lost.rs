@@ -532,3 +532,59 @@ fn on_a_full_disk() {
         assert!(look(&files, &truth).unwrap().0.facts_lost);
     }
 }
+
+/// A fact whose head is damaged is written anew, and the log writes over the old record. That is no loss: a tidying
+/// without leave goes past it, and nobody says that facts are lost, also when the index is made again.
+#[test]
+fn a_fact_written_anew_is_no_loss() {
+    let (disk, ..) = filled(settings(), true);
+    let files = SimFiles::from_disk(disk, false);
+    let (s, _) = open(&files).unwrap();
+    let keys = s.facts(1, &[], 99).unwrap();
+    let ((file, at), key) = keys.iter().map(|k| (head_of(&s, k, &files.disk()), k.clone())).min().unwrap();
+    s.close().unwrap();
+    assert!(files.damage(&file, at, 1));
+
+    let (s, _) = open(&files).unwrap();
+    assert!(matches!(s.fact(1, &key), Err(Error::Damaged { .. })));
+    s.change(&[change(&key, Some(b"new"))]).unwrap();
+    let right = |s: &Sim| {
+        let found = facts(s);
+        found.len() == keys.len() && found.values().all(|v| v.is_some()) && found[&key].as_deref() == Some(b"new")
+    };
+    for _ in 0..20 {
+        s.tidy_facts(false).unwrap();
+    }
+    assert!(right(&s) && !files.disk().0.contains_key(&file));
+    s.close().unwrap();
+    for files in [without(&files, "index"), files] {
+        let (s, opening) = open(&files).unwrap();
+        assert!(!opening.facts_lost && right(&s) && s.check().unwrap().given_up == 0, "{opening:?}");
+        assert_eq!(said(&files), [false; 2]);
+    }
+}
+
+/// The comparison leaves a damaged record as it is. If it wrote over it as an open does that tells of it, a tidying
+/// would take it afterwards for something that is needed no more, and drop a fact without a word.
+#[test]
+#[ignore = "fails until the comparison walks over the log without writing to it (`Anew::of`)"]
+fn a_comparison_leaves_the_damage_as_it_is() {
+    let (disk, ..) = filled(settings(), true);
+    let files = SimFiles::from_disk(disk, false);
+    let (s, _) = open(&files).unwrap();
+    let keys = s.facts(1, &[], 99).unwrap();
+    let (file, at) = keys.iter().map(|k| head_of(&s, k, &files.disk())).min().unwrap();
+    s.close().unwrap();
+    assert!(files.damage(&file, at, 1));
+    let (s, _) = open(&files).unwrap();
+    let (before, operations) = (files.disk(), files.operations());
+    for _ in 0..2 {
+        let c = s.check().unwrap();
+        assert!(c.found_nothing() && !c.damage.is_empty(), "{c:?}");
+    }
+    let same = files.disk() == before && files.operations() == operations;
+    let stopped = (0..20).any(|_| s.tidy_facts(false).is_err());
+    drop(s);
+    let (_, opening) = open(&without(&files, "index")).unwrap();
+    assert!(same && stopped && opening.facts_lost, "the same: {same}, stopped: {stopped}, {opening:?}");
+}
