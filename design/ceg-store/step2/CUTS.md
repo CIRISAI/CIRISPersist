@@ -299,22 +299,44 @@ some way. The cases above are 24, 13 and 12, but these are cases and not functio
 | a door like one that was cut (7) | `put_build_manifest_bytes` (a file list), `receive_and_persist_with`, `withdraw_canonical_role`, `supersede_canonical`, `agent_graph_put_edge`, `agent_record_put`, `agent_record_forget` | the same writes in the same order |
 | reads (24) | the next table | |
 
-**The reads that write.** Each way from the read to the write was followed in the source (read, not run). All of them also note proofs of voices, which can be lost.
+**The reads that write.** Each way from the read to the write was followed in the source. Six of them were cut (below). All of them also note proofs of voices, which can be lost.
 
 | the read | what it writes on the way |
 |---|---|
 | the 12 `mls_..` reads, `row_payload_opened`, `disclosures_wanted_since` | the content key, if there is none yet; under which row old bytes came, if nobody noted it (`own_content`) |
 | `agent_record_read`, `owner_agent_record_read`, `owner_agent_records` | the content key and the key pair, if there are none yet; the key of a record that it opened, for the next time |
 | `fetch_disclosures`, `statement_for_peer`, `statement_for_peer_by_statement` | as the first line; a grant whose row came before its seal, and the mark on an old one; **and all that follows an admission, for statements that waited in memory for a proof**: words and files stored or cut, grants signed |
-| **`accord_history`** | **the halt's latch**, where a halt is held and was never applied: its time counts from this read |
+| **`accord_history`** | **the halt's latch: it puts a held halt in force** that the latch lacks, and the halt's time counts from this read |
 | `may_sign_by_itself`, `own_copies_waiting`, `removal_asked_of` | nothing. The compiler's list has them for an argument that these calls do not give |
 
-Each of the first two lines is one write that the next read makes again. In the third a cut leaves what a cut in `put_edition2_statement` leaves; what still waited in memory is lost by any start, as the source says, and the
-sweeps are there for it.
+### The reads that write, cut
+
+`tests/ceg_read_cuts.rs`, 684 disks.
+
+- **`accord_history`** (`tests/halt_history.rs`, run on SQLite and on the new store, by the part "rows" too). It is the first question about the accord after a start:
+
+  | what is lost | the node | the time |
+  |---|---|---|
+  | nothing | halted | runs on |
+  | the latch, or the latch and the record that the halt was judged; the signer has a seat in the bundle in force | **halted again by this read**, also after a start | begins anew at the read |
+  | the halt is held and was never judged | the same | the same |
+  | the latch alone; the signer has no seat any more | the same, by the record | the same |
+  | the latch and the record; the signer has no seat | **goes on**, also after a start. The halt is listed as not in force. Only `halt::put_invocation` with the older bundle's roster brings it back | |
+  | the latch, and the statement is damaged | **goes on**, also after a start. The halt is not listed. On SQLite, if the statement has lost its form and not only its signature, the whole history is an error | |
+
+  Cut behind each operation there is one write, whole or not there, and the read asked again says "in force" from every state.
+- **`fetch_disclosures`, `statement_for_peer`, `statement_for_peer_by_statement`**: hidden words that came before the record which proves who wrote them wait in memory. Where the proof has come and nobody looked again,
+  the read stores the words and notes their row, two writes. **After any start they are forgotten**: the read says then that there are no words, and it is ended only by the row coming again. From the state between the
+  two writes the words are given, and the note is made when the row comes again. For a private row these reads do not look at what waits (run: nothing is written).
+- **`row_payload_opened` and `mls_commit_head` on a node that lost its content key**: the read makes a new key, and then it is an error, for the new key does not open the old words. The key is drawn
+  in memory and written in one commit. A cut between leaves nothing at all, and the next read draws another; nothing was sealed under the first, for nobody is given a key before it is written.
+  So on such a node **the new key is made by the first look at old words**, and not by the first thing that needs sealing.
+
+So 6 of the 21 reads that write were cut, and with the 34 doors 40 of the 80 functions.
 
 ## Not tested here
 
-- The other functions of the 80: the tables above. The reads that write are the ones where a cut is least expected, and none of them was cut.
+- The other functions of the 80: the tables above. Of the reads that write, 15: 11 of the `mls_..`, `disclosures_wanted_since`, `agent_record_read`, `owner_agent_record_read`, `owner_agent_records`.
 - A panic or an error in a running process. That is the part "rows"'s test.
 - A full disk, a failed sync or a flipped bit under the backend. The store has tests for these, the backend has none with this harness.
 - `stamp_at_rest_grant`, `drop_edge`, the hints for a dial, `note_voice_proofs`: each makes one write (read). Proofs may be lost.

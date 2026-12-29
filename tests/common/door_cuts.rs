@@ -285,7 +285,10 @@ pub async fn cut_drawing(
             let place = Named::new(&again);
             let engine = start(place.address()).await;
             if let Some(ask) = ask {
-                ask(&engine).await;
+                let said_now = ask(&engine).await;
+                if who == "the door again" && said_now != said {
+                    println!("   asked again it says: {said_now}");
+                }
             }
             let not = lacks(&everything(&engine), &after, &before, anew);
             match not {
