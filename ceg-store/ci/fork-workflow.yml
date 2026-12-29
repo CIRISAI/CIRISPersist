@@ -17,15 +17,20 @@ permissions:
 
 jobs:
   test:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.os }} ${{ matrix.half }}
     strategy:
       fail-fast: false
       matrix:
         # macOS twice: the arm64 runners are often all taken (a job then waits and is cancelled with no
         # step run), and the Intel ones are another pool. Either one shows what the system does with files.
         os: [macos-15, macos-15-intel, windows-latest]
+        # The tests in two halves, each a job of its own on each system: as one job the Intel Mac took
+        # 75 of its 120 minutes, and the tests still grow. A: the test files `proof_*`, `store_*`,
+        # `log_*`. B: the unit tests, `index_*`, `sim_*`, `tool_*`, `check_*`, and every other step.
+        # By the times measured on the fork each half is under 50 minutes on the Intel Mac.
+        half: [A, B]
     runs-on: ${{ matrix.os }}
-    # a slow Windows runner took 32 minutes for what another did in 23, and the Intel Mac 60
+    # a slow Windows runner took 32 minutes for what another did in 23
     timeout-minutes: 120
     defaults:
       run:
@@ -40,24 +45,39 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ceg-store
-      # every test file runs, also after one has failed, and so do the steps after this one:
+      # a test file whose name begins with none of the seven words would run in neither half, and
+      # nobody would see it: so both halves fail on one
+      - name: every test file is in one half
+        shell: bash
+        run: |
+          left=$(ls tests/*.rs | grep -Ev '^tests/(proof|store|log|index|sim|tool|check)_' || true)
+          if [ -n "$left" ]; then echo "in neither half: $left"; exit 1; fi
+      # every test file of the half runs, also after one has failed, and so do the steps after it:
       # one run shows all that fails on a system
-      - name: test
-        run: cargo test --no-fail-fast -- --show-output
-      # the six deliberate mistakes: each must be found, and a plain `cargo test` does not build them
+      - name: test, half A
+        if: ${{ !cancelled() && matrix.half == 'A' }}
+        run: cargo test --no-fail-fast --test 'proof_*' --test 'store_*' --test 'log_*' -- --show-output
+      - name: test, half B
+        if: ${{ !cancelled() && matrix.half == 'B' }}
+        run: cargo test --no-fail-fast --lib --bins --test 'index_*' --test 'sim_*' --test 'tool_*' --test 'check_*' -- --show-output
+      # a plain `cargo test` ran these too, and the halves above cannot name them: there are none today
+      - name: the tests in the docs
+        if: ${{ !cancelled() && matrix.half == 'B' }}
+        run: cargo test --doc
+      # the six deliberate mistakes: each must be found, and without the feature their files are empty
       - name: the six mistakes
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.half == 'B' }}
         run: cargo test --features mistakes --test store_mistakes --test proof_mistakes
       # the store's own wrapper of the files is there only with this feature, so its tests run only here
       - name: the unit tests with the mistakes
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.half == 'B' }}
         run: cargo test --features mistakes --lib
       - name: clippy
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.half == 'B' }}
         run: cargo clippy --all-targets -- -D warnings
       # a known limit of the locks' gate, counted on this system: how many reads pass one writer that
       # waits for its turn, at the gate alone and in the store. It fails today where the machine is busy, and may fail: the number is wanted
       - name: reads that pass a waiting writer (may fail)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.half == 'B' }}
         continue-on-error: true
         run: cargo test --no-fail-fast --lib --test store_threads before_its_turn -- --ignored --nocapture
