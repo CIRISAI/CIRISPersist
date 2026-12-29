@@ -383,9 +383,8 @@ flush in the middle of an index being made, a new rule over erased rows (all `pr
   log, and a record between that says that the value is old. `CUTS=10000` takes five workloads; a plain run takes the first alone, and
   a number of this page that names no more was made with that one.
 - **The names of lost facts on their way to a new index** (`proof_names`): the power goes in the open that takes them along and again in the
-  next one, and every lost fact reads "damaged" or the open says that facts are lost; no sound fact is touched. But
-  `Store::check` takes any wrong line of an index for a lost fact, once the store has lost one (`check_tells_a_wrong_index_from_a_lost_fact`,
-  ignored; ebdfd613).
+  next one, and every lost fact reads "damaged" or the open says that facts are lost; no sound fact is touched. `Store::check` tells a wrong line of an
+  index from a lost fact (`check_tells_a_wrong_index_from_a_lost_fact`; not on ebdfd613, repaired in 4daeba44).
 - **An old value of a fact does not come back** when the record that deleted or replaced it is lost with the index: 8,064 disks with
   a cut at any moment before, 54,746 such records destroyed, none came back; and 496 hurts to records of deletions alone.
 

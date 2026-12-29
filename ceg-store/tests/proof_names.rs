@@ -141,7 +141,6 @@ fn a_cut_after_a_cut_while_names_are_moving_hides_no_loss() {
 /// says was deleted, or a key that never was, at a place where the log has a sound record of another. The check has to
 /// tell that from the lost facts, for it is the index that is wrong.
 #[test]
-#[ignore = "fails on ebdfd613: `Store::take_given_up` asks only whether the log knows no value for the key"]
 fn check_tells_a_wrong_index_from_a_lost_fact() {
     let (mut disk, truth) = filled(0);
     let own: Vec<String> = disk.0.keys().filter(|n| n.starts_with("own-0")).cloned().collect();
