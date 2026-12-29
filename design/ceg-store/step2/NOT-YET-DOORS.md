@@ -1,13 +1,13 @@
 # Which doors reach what still answers "not yet"
 
-Made by `callers.py` from the compiler's MIR: do not change it by hand. 346 functions.
+Made by `callers.py` from the compiler's MIR: do not change it by hand. 342 functions.
 
 | group | functions |
 |---|---|
 | (a) nothing in the crate calls it, but a backend's own functions | 282 |
 | (b) called, but from no `pub` function of `Engine`, `ask`, `present` or `edition2` | 15 |
-| (c) reached from one of these | 49 |
-| of (c): from a door that Edge's adapter names | 1 |
+| (c) reached from one of these | 45 |
+| of (c): from a door that Edge's adapter names | 0 |
 
 SQLite's versions of (c) call 5 more of (a) and (b) inside: `attesting_identity_type`, `list_communities_for_member`, `list_families_for_member`, `store_planned_fountain_content`, `store_planned_hard_case`. Whoever writes (c) in SQLite's way
 needs them too.
@@ -17,13 +17,12 @@ crate sees that. Edge's adapter names seven functions there, and all are written
 
 "Reached" means that there is a way through the code, not that a host ever takes it.
 
-Beside these: `count_edges`, `count_nodes`, `count_nodes_by_type`, `delete_node`, `evict_fountain_content_hard_delete_federation_directory`, `evict_fountain_content_to_tier_federation_directory`, `list_held_fountain_content_federation_directory`, `pinned_blob_bytes`, `put_edition2_genesis`, `query_nodes`, `storage_summary`, `storage_summary_with_table_bytes`, `store_planned_chunk_batch`, `store_space`, `traverse_k_hop`. They are in no trait, or say "not yet" on one way through them.
+Beside these: `count_edges`, `count_nodes`, `count_nodes_by_type`, `delete_node`, `evict_fountain_content_hard_delete_federation_directory`, `evict_fountain_content_to_tier_federation_directory`, `list_held_fountain_content_federation_directory`, `pinned_blob_bytes`, `put_edition2_genesis`, `query_nodes`, `storage_summary`, `storage_summary_with_table_bytes`, `store_planned_chunk_batch`, `traverse_k_hop`. They are in no trait, or say "not yet" on one way through them.
 
 ## (c), from a door that Edge's adapter names
 
 | function | trait | Edge's doors that reach it | SQLite's version also calls |
 |---|---|---|---|
-| `put_dial_hints` | `FederationDirectory` | `record_dial_hints` | - |
 
 ## (c), the others
 
@@ -40,7 +39,6 @@ Beside these: `count_edges`, `count_nodes`, `count_nodes_by_type`, `delete_node`
 | `clear_accord_skip` | `FederationDirectory` | `ack_accord_rescan` | `ack_rescan` | - |
 | `community_dek_set_retain_past_epochs` | `BlobStorage` | `community_dek_set_retain_past_epochs` | - | - |
 | `delete_traces_for_agent_id_hash` | `Backend` | `delete_traces_for_agent_id_hash` | - | - |
-| `dial_hints_for` | `FederationDirectory` | `dial_hints_for` | `dial_hints_for` | - |
 | `distinct_requesters` | `ReadEngine` | `distinct_requesters` | `people_count` | - |
 | `drop_held_row` | `FederationDirectory` | - | `lapse_short_counted_rows` | - |
 | `evict_fountain_content_hard_delete` | `FederationDirectory` | `evict_fountain_content_hard_delete` | - | - |
@@ -59,7 +57,6 @@ Beside these: `count_edges`, `count_nodes`, `count_nodes_by_type`, `delete_node`
 | `list_aggregations_at_level` | `Backend` | `list_aggregations_at_level` | - | - |
 | `list_attestations_referencing` | `FederationDirectory` | - | `delegation_row`, `proposal_withdrawn` | - |
 | `list_canonical_withdrawals` | `FederationDirectory` | `list_canonical_withdrawals` | - | - |
-| `list_dial_hints` | `FederationDirectory` | `list_dial_hints` | `list_dial_hints` | - |
 | `list_held_fountain_content` | `FederationDirectory` | `list_held_fountain_content` | - | - |
 | `list_identity_occurrence_revocations_for` | `FederationDirectory` | `receive_and_persist`, `receive_and_persist_with` | `delivered_to_requester`, `proposal_withdrawn` | - |
 | `list_identity_occurrences_by_occurrence_key` | `FederationDirectory` | `receive_and_persist`, `receive_and_persist_with` | `delivered_to_requester`, `proposal_withdrawn` | - |
@@ -73,7 +70,6 @@ Beside these: `count_edges`, `count_nodes`, `count_nodes_by_type`, `delete_node`
 | `put_fountain_content` | `Backend` | `put_fountain_content` | - | `store_planned_fountain_content` |
 | `put_scope_blob` | `BlobStorage` | `put_scope_blob` | - | - |
 | `record_hard_case` | `FederationDirectory` | `record_equivocations` | - | `attesting_identity_type`, `store_planned_hard_case` |
-| `remove_dial_hints` | `FederationDirectory` | `remove_dial_hints` | `remove_dial_hints` | - |
 | `resolve_identity_for_occurrence` | `Backend` | `receive_and_persist`, `receive_and_persist_with` | - | `list_identity_occurrence_revocations_for`, `list_identity_occurrences_by_occurrence_key`, `list_identity_occurrences_for`, `list_signed_identity_occurrences_for` |
 | `served_traces` | `ReadEngine` | `distinct_requesters`, `owner_change_in` | `owner_change_in`, `people_count` | - |
 | `trace_agents` | `ReadEngine` | `trace_agents` | - | - |

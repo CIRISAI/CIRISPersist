@@ -82,7 +82,7 @@ impl CegBackend {
     pub(crate) async fn store_space(
         &self,
     ) -> Result<crate::maintenance::StoreFootprint, crate::maintenance::Error> {
-        not_yet("store_space")
+        self.footprint().await
     }
 
     pub(crate) async fn prune_announced_peers_not_seen_since(

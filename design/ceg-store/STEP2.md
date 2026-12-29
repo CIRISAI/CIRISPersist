@@ -176,7 +176,7 @@ For who writes a test: `for_tests::say_facts_were_lost(folder)` puts a closed st
 
 ## What a host is told
 
-`Engine::store_news()` gives a host of this backend three things (`News` in `mod.rs`), and `None` for SQLite and Postgres:
+`Engine::store_news()` gives a host of this backend four things (`News` in `mod.rs`), and `None` for SQLite and Postgres:
 
 | what | from | what the backend does about it |
 |---|---|---|
@@ -188,6 +188,9 @@ For who writes a test: `for_tests::say_facts_were_lost(folder)` puts a closed st
 that (found by the part "blobs"). Then the error of the open names the loss, and there is no engine to ask. A host can
 still open the folder by itself, `CegBackend::open(folder)`, and ask `news()`.
 
+`damage_at_open` is the fourth: what the open found damaged in the log, by file, place and length. An open tells only of the part it
+reads. When the index is made again it reads all, and tells of every hole again.
+
 Since which open facts are lost is not told, for the store does not keep it.
 
 **A folder of a newer Persist** (`Error::Newer`) is refused at the open with the words "This folder was written by a newer
@@ -197,6 +200,16 @@ Persist. Nothing in it is damaged, and nothing was changed". Tested in `tests/ce
 its pages there; SQLite keeps its pages in C, where the test does not look. So on SQLite the test says less than its name, and
 on this backend it would count the pages. It opens the store with no cache (`CIRIS_CEG_INDEX_CACHE`, read only with
 `ceg-under-test`) and so watches what Persist itself keeps, as on SQLite.
+
+## No tidying yet
+
+**No code of a node calls `tidy_facts` or another tidying of the store**, and none does today: only a test in `footprint.rs` does. The
+rule stands until the exact form of a tidying is in the store and the state "records lost" can be ended. A tidying of
+damaged facts with leave can make a store say "facts are lost" though every key is there. `Damaged` from a tidying means: stop
+and tell an operator. Nothing goes on "with leave" by itself.
+
+**So a node on the new store gives no space back after erasures.** The bytes are zeroed and the files do not shrink. Who tidies,
+and when, is not designed. It belongs to step 4's small disk at the latest.
 
 ## The script
 
@@ -412,7 +425,7 @@ inserted. This node's own trace, `keep_trace_local`, has no statement and is ref
 the functions that are left are sorted by who can reach them, in `step2/NOT-YET-DOORS.md` (`callers.py`, from the compiler's
 own list of calls): (a) nothing calls it, (b) no door reaches it, (c) a `pub` function of `Engine`, `ask`, `present` or `edition2` does.
 
-That does not say that the backend is done. 349 of the 482 functions still answer "not yet", by name in `step2/NOT-YET.md`
+That does not say that the backend is done. 345 of the 482 functions still answer "not yet", by name in `step2/NOT-YET.md`
 (`shell.py not-yet`); no test that takes an address reaches them. Edge's own suite may.
 
 `count.py now NOTES LOG` makes the number and the list of missing functions. The sorting is by the error each test gives.
