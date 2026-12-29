@@ -5241,6 +5241,103 @@ in the test. With one room the two chunked tests in which the first answer is lo
 timer). Its file times are from one room from now on: under 4 s for 3 MB to two devices. Its rule stands: an empty list of holders
 is believed, but for a peer under this node's own key.
 
+## The hash waits for two mends; the lead's check on `90a25589` (23:25 UTC)
+
+**The lead's whole check on `90a25589`** (part B's head, with parts C, D and G in it), run by the lead: `cargo test --no-fail-fast`
+598 passed, 0 failed, 30 ignored; the planted mistakes of the simulator under `--features mistakes` pass; clippy in four sets, the
+check for the Mac target, fmt and docs pass; **size 1,025,472 bytes over the empty program (1,315,856 less 290,384), 23,104 left.**
+The suite's one number is 598 with that command; the 13 more that part B counts are the planted mistakes under their own command.
+
+**Mend 1: what an open found and mended is told by the next open that succeeds, if this one does not.** The lead's question from
+reading was answered by a test of part E, `proof_full::what_a_refused_open_found_is_told_by_the_next`, and it is red: of 1,626
+opens that were refused for want of room (1,598 `NoRoomForIndex`, 28 `Full`), 754 tell less at the next open with room than an
+open with room at once. Never different: what is read, `facts_lost`, `statements_lost`, `loose`, `aside`, `unrecorded`,
+`index_made_again`. So no data is wrong; evidence of damage is dropped: a note that was hurt and mended, the bytes cut from a
+torn tail (60), why the index broke (20), and in 2 cases that a log was begun anew. `counts` differs with the first in 476.
+
+Decided: it is written down in a note of the store, right after the log's open returns, at every place where the store opens the
+log, and once more where the open is about to give an error for what is known only later. It is taken away only at the end of an
+open that succeeds. Not carried by the error: a process on a full disk is the one most likely to be killed before anybody reads
+an error. A kill anywhere behind the log's open loses nothing then either, which was a gap before this round.
+
+Part B answered by runs on `90a25589` what the next open can no longer find (90,328 opens): the bytes cut (6,962 times, told
+again never); an `End` of the last segment where only the index knew that more was there (1,918; told again with the same index in
+1,896, without it never); two cases of `Segment` by reading; and `BegunAnew` in one case, told once by design (syncs not kept, the
+first segment gone, the facts with a header and nothing else: a first open that was cut short leaves just that). What the next
+open finds again by itself: a segment gone in the middle or noted (9,008, all told again), a header that cannot be read (2,192).
+**One exception is accepted and goes into PROOF.md:** if the log's own open ends in an error after the end was cut off, the number
+of bytes cut is lost.
+
+Part C changed the index for it (`e31545f0`, two commits): no room to begin an index is no error of opening it; it is a stopped
+index that covers nothing, and its `reset` says `Full` until there is room. So the store no longer opens the log only to count
+rows. Part E pushed the merge of all parts, `0642e48df` (600 passed, 0 failed on the merge under it; the red test ignored with
+its reason). Part D builds on it. Part E widens the test: a kill right behind the refused open, an error that is not for want of
+room, the `End` that only the index knew.
+
+**Mend 2: an open that made the next open impossible, where syncs are not kept.** Part B's power cuts in quantity on `90a25589`
+found it: 3 of 45,066 disks, all one disk. The headers of the tidied copy of segment 1, of segment 2 and of the facts had not
+arrived; the first open finished the tidying and deleted the old copy of segment 1, and with it the last header that held the
+number every checksum needs. The next open said "the log of statements is lost whole" though the records were there. The fault is
+old: the commit named before, and `6991f548`, do the same with that disk. The mend: the file `confirmed` has that number in each
+of its words; where no header says it the log tries those, and a sound record has to prove it. About 15 lines, 368 bytes.
+
+Decided: into this hash, on top of part D's head. Conditions: the disk as a made scene that fails on `90a25589`; tests that it
+brings back nothing that was given up or erased (a log begun anew whose new headers are gone while `confirmed` still has a word
+of the old number; no erased text after a tidying with all headers gone; a number that no sound record proves is not used); the
+six tests that made a lost log by wiping headers changed without being made weaker; and a store read in full this way tells the
+host that headers were lost.
+
+**The size.** With mend 2, 22,736 bytes are left before mend 1's note. The mark of 20,000 binds what is added for comfort or
+speed, not the mend of a fault; the limit of 1,048,576 binds everything. Under the mark, nothing else goes in before something
+goes out.
+
+**For after the hash:** one number in `Opening` for the mends that are told to nobody today (one of two copies of a note or a
+header, a word of `confirmed` in one of its three places, the last commit written once more). Part B's guess: 200 to 400 bytes.
+A copy torn by a power cut and one with a wrong bit look the same, so 1 after a power cut is normal and a number at every open
+is not.
+
+## Step 3: the count of the facts; a door for one owed file (23:25 UTC)
+
+**Part A is at `7a8ab2f32` on `ceg-store/s3-part-a`, tree `dc2a40f9`.** The count over the whole `test-anchor` suite (2,600
+passed, 18 skipped, with counting added): 37,384 readings were to be kept; 1,866 of them had read a fact beside the rows, and it
+was `purge_row_stub` in every one. No other of the 23 functions. 1,272 were not to be kept already. So: `put` does not keep a
+reading that read a fact; `purge_row_stub` notes nothing, for a stub is written only of a row that goes, in the same transaction,
+and is never deleted, and a row that goes ends every kept reading; `first_row_stating` goes through the door that is good for one
+state; `Change::len` counts the rooms and the families over. On Postgres this rests on reading the calls, not on a count. The
+lead read the commit and picked it. The pull request waits for the whole suite on that tree (about five and a half hours) and
+all 17 planted mistakes in one counted line.
+
+**Edge's times, one room, old path against the doors, in turn** (24 devices each, 3 MB in chunks): `main` on Persist v63.9.0
+least 3.90, middle 4.29, most 5.04 s; the doors 3.78, 4.68, 5.67 s; one blob 2.11 against 2.12 s. The doors cost nothing that one
+run can show. About 1.6 s of each is Edge's own wait: it cannot know when a file becomes owed but by `Engine::owed_files`, which
+is a scan.
+
+**Planned, after part A and after the states for each store, each a small pull request:** the uncounted read; then, if a measure
+shows that it pays, the scan leaving out the rows whose blob is held before it loads any row; then `owed_file` for one row, the
+scan's loop body as one function that the scan calls; then, for a row just admitted, the held file rows for which "owed" or
+"holders" may have changed, or "all" where that cannot be told. "Owed" and "can be pulled now" are two questions in the store: a
+receipt of another node changes the holders and not "owed", and a content grant changes neither.
+
+## Step 2 at 23:25 UTC
+
+**Part S is at `75ba0ef33`.** On `6e6a5094b`: 3,451 of 3,467 pass; 14 fail by name (10 for SQLite itself, 4 on tables not kept);
+the other 2 compared with SQLite, which at v63.9.0 still writes a stub for a row not held, and are mended. Built: a refused
+change moves nothing (`a_refused_change_moves_nothing`: 90 sizes of free room, four kinds of change); a read does not fail
+because its note cannot be written, with the table "What a read writes" in STEP2.md. The first content key of a device stays an
+error: a key that is not kept would be lost with all that is sealed under it.
+
+**Decided: whoever closes a purge does not ask the lenient question.** On a full disk "are these bytes held" answers no where
+their removal could not be finished, which is right for giving them. But "final" says that the bytes are gone. So the new store
+has a strict question too, "is nothing of them left", in which an unfinished removal is "still there"; the close of a purge asks
+that one, writes no "final" and gives no error, and the next sweep or the upkeep tries again. On SQLite the question does not
+arise in this form: there the read fails on a full disk and the close with it.
+
+**"Beside", 50 further loss worlds** (on `1399788dd`): all pass, 0 untold; 311,843 answers compared three times; 47,318
+questions about withdrawn rows at the gate, 0 given away. Unequal after the open 352, after two takedown sweeps 411, each told by
+the answer itself, by the news that name the function, or by `purges_to_look_at()`. Not shown: the three rules made after the run
+before were not used in these worlds, and a members' removal carried out once more was not met in 150 worlds. Ordered: a scene
+that makes each of those cases, with a planted difference that the rule must not cover.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
