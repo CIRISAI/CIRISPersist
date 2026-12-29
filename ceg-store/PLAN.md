@@ -5296,6 +5296,36 @@ header, a word of `confirmed` in one of its three places, the last commit writte
 A copy torn by a power cut and one with a wrong bit look the same, so 1 after a power cut is normal and a number at every open
 is not.
 
+## A third mend, and the rule made whole (23:45 UTC)
+
+Part E's wider test is on `ceg-store/e-proof` at `17f841573` (tests and PROOF.md alone).
+
+**Mend 3: a kill in an open can cost confirmed statements that are whole, and nothing says so.** Test
+`proof_full::a_kill_in_the_open_that_cuts_the_end_takes_nothing_confirmed`, red. Three things at once: the last confirmed commit
+is damaged; behind it lies the torn end of another; the process is killed between two operations of the open that cuts that end
+off. Smallest case: statements 1 and 2, then 3, 4 and 5 in one commit, all confirmed; the power goes in 6; 60 bytes hurt at 3.
+An open at once keeps 4 and 5. Killed in that open, the next one has neither, with `damage` empty and `statements_lost` false.
+The torn end is what says that the commit before it was confirmed; the open cuts it off and only later writes that word. 67 made
+disks, 5,349 opens after a kill, 24 did it. The fault is old. Part B mends it in this hash, red first, and goes through every
+place in the log's open that cuts, overwrites or deletes: **an open destroys no witness before its word is safe.**
+
+**Mend 1 is wider than a refused open.** A kill or a power cut in an open loses what it found too, also with room and no fault.
+How many next opens told all: refused once, twice, or once and killed behind it, 374 of 648 each; no room and killed in it 488
+of 648, a power cut in it 497 of 648; room and killed in it 834 of 1,236, a power cut in it 807 of 1,236; a sync that fails 301
+of 421; a short write 298 of 394. Missing as before: `damage` (notes), `cut`, why the index broke, `counts`.
+
+**So the rule, for the log and the store alike: nothing an open finds is mended, cut, deleted or made again before it is written
+down, and it is told by the next open that succeeds.** The note is written before the first write that mends. The log tells of a
+cut before it is made, as it does of a hurt note: the exception that was accepted for the bytes cut is gone. Why the index broke
+is written down before the index is reset or made again. An item that is written down and then found again is one item. An open
+that finds nothing writes nothing.
+
+Counted by name and not red: 26 times names of lost facts or pieces that only the index had were gone after a kill, a cut or an
+error in the remaking of the index; `facts_lost` said so each time, and no value was other.
+
+Wanted before the hash is named: part E's test with `FULL=1`; and the kill at every place of an open for a smaller set of disks,
+not one place chosen for each disk, or a made scene for each window that part B's list names.
+
 ## Step 3: the count of the facts; a door for one owed file (23:25 UTC)
 
 **Part A is at `7a8ab2f32` on `ceg-store/s3-part-a`, tree `dc2a40f9`.** The count over the whole `test-anchor` suite (2,600
