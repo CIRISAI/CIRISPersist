@@ -44,16 +44,8 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Open("every route of every occurrence: the boot reload, grows with the federation"),
     ),
     (
-        "list_all_transport_destinations_unfolded",
-        Bound::Open("every stored route before the one-live-key fold (#1122): grows with the federation"),
-    ),
-    (
         "list_announced_peers",
         Bound::Open("every live announced-peer bookmark: grows with the federation"),
-    ),
-    (
-        "list_attestations_by_dimension_citing",
-        Bound::Schema("one attester's reports under one exact dimension citing one blob"),
     ),
     ("list_attestations_for_migration", Bound::Paged),
     (
@@ -101,7 +93,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         "list_dial_hints",
         Bound::Open("every node this node holds signed dial hints for: grows with the peers it has met"),
     ),
-    ("list_expired_attestation_ids", Bound::Paged),
     (
         "list_families_for_member",
         Bound::Schema("the families one member belongs to"),
@@ -196,7 +187,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         "list_signed_transport_destinations_for",
         Bound::Schema("the signed twin of list_transport_destinations_for: one row per transport kind"),
     ),
-    ("list_signed_transport_destinations_since", Bound::Paged),
     (
         "list_targeted_by_dimension_prefix",
         Bound::Open("one group's rows under a dimension prefix: grows with the group's history"),
@@ -206,16 +196,8 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Schema("the claimants of ONE destination hash (competing claims, one per claimant)"),
     ),
     (
-        "list_transport_destinations_by_destination_unfolded",
-        Bound::Schema("the stored claimants of ONE destination hash, before the #1122 fold"),
-    ),
-    (
         "list_transport_destinations_for",
         Bound::Schema("one occurrence's LIVE routes: at most one per transport kind (#443)"),
-    ),
-    (
-        "list_transport_destinations_for_unfolded",
-        Bound::Schema("one occurrence's stored live routes, before the #1122 fold"),
     ),
     ("list_widening_candidates", Bound::Paged),
 ];

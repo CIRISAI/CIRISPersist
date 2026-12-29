@@ -72,14 +72,6 @@ DELEGATED_DEFAULTS = (
     # `project_key_grant_row` were listed here while they defaulted to a
     # silent no-op; v62.0.0 (PX-fix1) made each an `Unsupported` leaf, found
     # automatically.
-    # v55.0.0 (CIRISPersist#989) — the key-grant held-owner hook: a leaf the
-    # sqlite / postgres backends override (the held content's author); it
-    # composes no trait method.
-    "key_grant_held_owner",
-    # #973 (CC 3.2 T4a) — defaulted "none held", overridden by every backend;
-    # the trust-root reads ask it for every unlabelled `delegates_to`, so
-    # through the double it must reach the backend's held set.
-    "trust_direction_held_among",
     # v62.0.0 (wave P1c) — the edition-2 statement store's leaves: each
     # defaulted a `Backend` refusal or "none held", overridden by sqlite and
     # postgres, composing no trait method. Before this, the double answered
@@ -119,7 +111,7 @@ DELEGATED_DEFAULTS = (
     "dag_streams_naming",
     # v62.0.0 (wave G0) — the fold store's reads (`fold_held`,
     # `fold_held_page`, `fold_dependents`, `fold_state`, `fold_slot_rows`,
-    # `fold_any_refolding`, `fold_slot_held`) were listed here while they
+    # `fold_slot_held`) were listed here while they
     # defaulted "none held"; v62.0.0 (PX-fix1) made each an `Unsupported`
     # leaf, found automatically.
 )

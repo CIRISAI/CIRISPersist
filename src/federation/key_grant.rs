@@ -933,7 +933,7 @@ where
 }
 
 /// The sqlite / postgres body of
-/// [`FederationDirectory::key_grant_held_owner`]: the held blob's author
+/// `FederationDirectory::key_grant_held_owner`: the held blob's author
 /// (content), the recorded owner of the held stream (stream), else `None`.
 pub async fn held_owner<B>(backend: &B, axis: &KeyGrantAxis) -> Result<Option<String>, Error>
 where

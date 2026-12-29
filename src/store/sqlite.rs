@@ -3227,18 +3227,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             .await
     }
 
-    async fn put_fold_reason(
-        &self,
-        row_id: &crate::federation::edition2::names::RowId,
-        held: Option<(String, String)>,
-    ) -> Result<bool, crate::federation::Error> {
-        let row_id = *row_id;
-        self.write(move |conn| {
-            crate::federation::edition2::fold::put_reason_sqlite(conn, &row_id, held.as_ref())
-        })
-        .await
-    }
-
     async fn drop_erased_row(
         &self,
         row_id: &crate::federation::edition2::names::RowId,
@@ -3291,11 +3279,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
         let slot = slot.to_owned();
         self.read(move |conn| crate::federation::edition2::fold::slot_all_rows_sqlite(conn, &slot))
-            .await
-    }
-
-    async fn fold_any_refolding(&self) -> Result<bool, crate::federation::Error> {
-        self.read(crate::federation::edition2::fold::any_refolding_sqlite)
             .await
     }
 
@@ -3367,34 +3350,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         let node = node.to_owned();
         self.write(move |conn| crate::federation::edition2::contact::remove_sqlite(conn, &node))
             .await
-    }
-
-    async fn clear_occurrence_projection(
-        &self,
-        identity_key_id: &str,
-        occurrence_key_id: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        let (identity, occurrence) = (identity_key_id.to_owned(), occurrence_key_id.to_owned());
-        self.write(move |conn| {
-            crate::federation::edition2::fold::clear_occurrence_sqlite(conn, &identity, &occurrence)
-        })
-        .await
-    }
-
-    async fn unconclude_attestation(
-        &self,
-        attestation_id: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        // v62.0.0 (wave G0) — the helper-removed projections first, then the
-        // row (its FK-cascaded projections follow); the statements stay held.
-        crate::federation::FederationDirectory::purge_attestation_projections(self, attestation_id)
-            .await?;
-        crate::federation::attestation_admit::AttestationStore::delete_attestation(
-            self,
-            attestation_id,
-            None,
-        )
-        .await
     }
 
     async fn put_edition2_genesis(
@@ -3586,26 +3541,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         })
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("purge_trace_ids_signed_by: {e}")))
-    }
-
-    async fn purge_trace_row_counts(
-        &self,
-        trace_ids: &[String],
-    ) -> Result<(u64, u64), crate::federation::Error> {
-        let ids = trace_ids.to_vec();
-        self.read(move |conn| -> Result<(u64, u64), rusqlite::Error> {
-            let mut ev = conn.prepare("SELECT COUNT(*) FROM trace_events WHERE trace_id = ?1")?;
-            let mut calls =
-                conn.prepare("SELECT COUNT(*) FROM trace_llm_calls WHERE trace_id = ?1")?;
-            let (mut e, mut c) = (0u64, 0u64);
-            for id in &ids {
-                e += ev.query_row([id], |r| r.get::<_, i64>(0))? as u64;
-                c += calls.query_row([id], |r| r.get::<_, i64>(0))? as u64;
-            }
-            Ok((e, c))
-        })
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("purge_trace_row_counts: {e}")))
     }
 
     async fn purge_put_execution(
@@ -3905,115 +3840,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .map_err(|e| crate::federation::Error::Backend(format!("list_purge_executions_since: {e}")))
     }
 
-    async fn purge_delete_tombstoned_attestation(
-        &self,
-        attestation_id: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        let id = attestation_id.to_owned();
-        // The door's own gate, in the statement: only a row a purge tombstone
-        // names is deleted, and never the accountability record (Codex on PR
-        // #1057: a tombstone is void for it) nor, INTERIM, a row a person is
-        // the subject of (Codex round 4). `attestation_subjects` follows by
-        // ON DELETE CASCADE.
-        let sql = format!(
-            "DELETE FROM federation_attestations WHERE attestation_id = ?1 \
-               AND EXISTS (SELECT 1 FROM purge_tombstones \
-                           WHERE plane = 'attestation' AND record_ref = ?1) \
-               AND NOT {} AND NOT {}",
-            crate::federation::migration::accountability_record_sql("dimension"),
-            // v62.0.0 (WD-fix1) — the person-subject void, lifted only by an
-            // admitted withdrawal's descent re-derived here from stored rows.
-            crate::federation::steward_purge::person_void_sql(
-                "federation_attestations",
-                "",
-                crate::federation::attestation_query::Dialect::Sqlite,
-            )
-        );
-        self.write_erasing(move |conn| -> Result<usize, rusqlite::Error> {
-            conn.execute(&sql, [&id])
-        })
-        .await
-        .map(|n| n > 0)
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("purge_delete_tombstoned_attestation: {e}"))
-        })
-    }
-
-    async fn list_withdrawals_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::ServedAttestation>, crate::federation::Error> {
-        // v62.0.0 (WD-fix1) — the withdrawn-content sweep's read: every held
-        // withdrawal in admission order, no serve rule.
-        // A row-value seek on the partial index (`''` before every instant
-        // and id when there is no cursor): a tick reads its page, not the
-        // withdrawals before it (EXPLAIN QUERY PLAN in WD-fix1.md).
-        let since_at = since
-            .as_ref()
-            .map_or_else(String::new, |(t, _)| t.to_rfc3339());
-        let since_id = since
-            .as_ref()
-            .map_or_else(String::new, |(_, id)| id.clone());
-        let sql = format!(
-            "SELECT attestation_id, attesting_key_id, attested_key_id, attestation_type, \
-                weight, asserted_at, expires_at, attestation_envelope, \
-                original_content_hash, scrub_signature_classical, scrub_signature_pqc, \
-                scrub_key_id, scrub_timestamp, pqc_completed_at, persist_row_hash, \
-                subject_key_ids, withdraws_admission_rule, cohort_scope, tier, promoted_at, \
-                additional_scrubs, admitted_at AS _pos \
-             FROM federation_attestations \
-             WHERE attestation_type IN ('{w}', '{r}') \
-               AND (admitted_at, attestation_id) > (?1, ?2) \
-             ORDER BY admitted_at ASC, attestation_id ASC LIMIT ?3",
-            w = crate::federation::types::attestation_type::WITHDRAWS,
-            r = crate::federation::types::attestation_type::RECANTS,
-        );
-        let (read, _) = self
-            .read_measured(move |conn| -> Result<Vec<_>, rusqlite::Error> {
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(rusqlite::params![since_at, since_id, limit], |row| {
-                    let pos: String = row.get("_pos")?;
-                    Ok(crate::federation::ServedAttestation {
-                        attestation: sqlite_row_to_attestation(row)?,
-                        admitted_at: parse_rfc3339(&pos),
-                    })
-                })?;
-                rows.collect()
-            })
-            .await;
-        read.map_err(|e| crate::federation::Error::Backend(format!("list_withdrawals_since: {e}")))
-    }
-
-    async fn purge_delete_tombstoned_statements(
-        &self,
-        attestation_id: &str,
-    ) -> Result<u64, crate::federation::Error> {
-        // v62.0.0 (WD-fix1) — the door's own gate, in the statement: a row an
-        // `attestation` tombstone names whose attestation row is already gone
-        // (so a void the attestation door kept keeps its statements too).
-        let mut row_id = [0u8; 32];
-        if hex::decode_to_slice(attestation_id, &mut row_id).is_err() {
-            return Ok(0);
-        }
-        let id = attestation_id.to_owned();
-        self.write_erasing(move |conn| -> Result<usize, rusqlite::Error> {
-            conn.execute(
-                "DELETE FROM ceg_statements WHERE row_id = ?1 \
-                   AND EXISTS (SELECT 1 FROM purge_tombstones \
-                               WHERE plane = 'attestation' AND record_ref = ?2) \
-                   AND NOT EXISTS (SELECT 1 FROM federation_attestations \
-                                   WHERE attestation_id = ?2)",
-                rusqlite::params![row_id.to_vec(), id],
-            )
-        })
-        .await
-        .map(|n| n as u64)
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("purge_delete_tombstoned_statements: {e}"))
-        })
-    }
-
     async fn purge_delete_tombstoned_trace(
         &self,
         trace_id: &str,
@@ -4094,51 +3920,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     fn withdraws_delegation_depth(&self) -> usize {
         self.withdraws_delegation_depth
             .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    async fn withdraws_admission_depth(
-        &self,
-        attestation_id: &str,
-    ) -> Result<Option<usize>, crate::federation::Error> {
-        let id = attestation_id.to_owned();
-        self.read(move |conn| {
-            conn.query_row(
-                "SELECT depth FROM federation_withdraws_admission_depths WHERE attestation_id = ?1",
-                rusqlite::params![id],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()
-        })
-        .await
-        .map(|d| d.and_then(|d| usize::try_from(d).ok()))
-        .map_err(|e| crate::federation::Error::Backend(format!("withdraws_admission_depth: {e}")))
-    }
-
-    async fn trust_direction_held_among(
-        &self,
-        attestation_ids: &[String],
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        if attestation_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let ids = serde_json::to_string(attestation_ids).map_err(|e| {
-            crate::federation::Error::Backend(format!("trust_direction_held_among: {e}"))
-        })?;
-        self.read(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT attestation_id FROM federation_trust_direction_held \
-                  WHERE attestation_id IN (SELECT value FROM json_each(?1)) \
-                  ORDER BY attestation_id",
-            )?;
-            let rows = stmt
-                .query_map(rusqlite::params![ids], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
-        .await
-        .map_err(|e: rusqlite::Error| {
-            crate::federation::Error::Backend(format!("trust_direction_held_among: {e}"))
-        })
     }
 
     fn node_key_id(&self) -> Option<String> {
@@ -4269,17 +4050,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         )
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("lookup_role_withdrawal: {e}")))
-    }
-
-    /// v55.0.0 (CIRISPersist#989) — the key-grant sealer rule's held-state
-    /// leg: the held blob's author, the recorded owner of the held stream.
-    async fn key_grant_held_owner(
-        &self,
-        axis: &crate::federation::key_grant::KeyGrantAxis,
-    ) -> Result<Option<String>, crate::federation::Error> {
-        // v60.0.0 (CIRISPersist#934 step 4) — the one shared read.
-        let owner = crate::federation::key_grant::held_owner(self, axis).await?;
-        Ok(owner)
     }
 
     /// v56.0.0 (CIRISPersist#1001) — the shared plan's one statement
@@ -4457,42 +4227,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
                 crate::observe::StoreBackend::Sqlite,
                 crate::observe::Door::ListAttestationsByDimensionCiting,
                 dimension,
-                rows,
-                bytes,
-            )
-        })
-    }
-
-    async fn list_attestations_by_dimension_citing(
-        &self,
-        attesting_key_id: &str,
-        dimension: &str,
-        evidence_ref: &str,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        let binds: Vec<SqlValue> = vec![
-            SqlValue::Text(attesting_key_id.to_owned()),
-            SqlValue::Text(dimension.to_owned()),
-            SqlValue::Text(evidence_ref.to_owned()),
-        ];
-        let sql = sqlite_by_dimension_citing_sql();
-        let (read, bytes) = self
-            .read_measured(
-                move |conn| -> Result<Vec<crate::federation::Attestation>, rusqlite::Error> {
-                    let mut stmt = conn.prepare(&sql)?;
-                    let rows =
-                        stmt.query_map(params_from_iter(binds.iter()), sqlite_row_to_attestation)?;
-                    rows.collect()
-                },
-            )
-            .await;
-        read.map_err(|e| {
-            crate::federation::Error::Backend(format!("list_attestations_by_dimension_citing: {e}"))
-        })
-        .inspect(|rows| {
-            crate::observe::record_read(
-                crate::observe::StoreBackend::Sqlite,
-                crate::observe::Door::ListAttestationsByDimensionCiting,
-                attesting_key_id,
                 rows,
                 bytes,
             )
@@ -4764,21 +4498,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         Ok(hashes)
     }
 
-    /// v38.4.0 (CIRISPersist#768) — expired ids, oldest first, bounded.
-    async fn list_expired_attestation_ids(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-        limit: usize,
-        offset: usize,
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        // v60.0.0 (CIRISPersist#934 step 4) — the reaper's selection is shared.
-        let ids = crate::federation::sweep_plan::list_expired_attestation_ids_planned(
-            self, now, limit, offset,
-        )
-        .await?;
-        Ok(ids)
-    }
-
     async fn dag_streams_naming(
         &self,
         sha256: &[u8; 32],
@@ -4886,59 +4605,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         })
     }
 
-    async fn attestations_binding_content_with_placements(
-        &self,
-        content_sha256: &str,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        // v61.4.0 (CIRISPersist#1260) — `attestations_binding_content` plus the
-        // `supersedes` placements into a room, in one scan. The same LIKE
-        // prefilter, then the shared predicate in Rust.
-        let sha = content_sha256.to_owned();
-        let like = format!("%{sha}%");
-        let (read, bytes) = self.read_measured(move |conn| -> Result<Vec<crate::federation::Attestation>, rusqlite::Error> {
-            let mut stmt = conn.prepare(
-                "SELECT attestation_id, attesting_key_id, attested_key_id, attestation_type, \
-                        weight, asserted_at, expires_at, attestation_envelope, \
-                        original_content_hash, scrub_signature_classical, scrub_signature_pqc, \
-                        scrub_key_id, scrub_timestamp, pqc_completed_at, persist_row_hash, \
-                        subject_key_ids, withdraws_admission_rule, cohort_scope, tier, promoted_at, additional_scrubs \
-                     FROM federation_attestations \
-                     WHERE tier = 'federation' \
-                        AND (attestation_type = 'scores' \
-                             OR (attestation_type = 'supersedes' \
-                                 AND cohort_scope IN ('community', 'affiliations'))) \
-                        AND attestation_envelope LIKE ?1 \
-                     ORDER BY asserted_at DESC",
-            )?;
-            let rows = stmt.query_map([&like], sqlite_row_to_attestation)?;
-            rows.collect::<Result<Vec<_>, _>>()
-        }).await;
-        read.map(|atts| {
-            atts.into_iter()
-                .filter(|a| {
-                    crate::federation::admission::envelope_binds_content(
-                        &a.attestation_envelope,
-                        &sha,
-                    )
-                })
-                .collect::<Vec<_>>()
-        })
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!(
-                "attestations_binding_content_with_placements: {e}"
-            ))
-        })
-        .inspect(|rows| {
-            crate::observe::record_read(
-                crate::observe::StoreBackend::Sqlite,
-                crate::observe::Door::AttestationsBindingContentWithPlacements,
-                content_sha256,
-                rows,
-                bytes,
-            )
-        })
-    }
-
     async fn put_revocation(
         &self,
         _revocation: crate::federation::SignedRevocation,
@@ -4975,23 +4641,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     }
 
     // ── CEG 0.7 identity_occurrence + family (v3.12.0, #153) ───────
-
-    async fn store_projected_trust(
-        &self,
-        row: crate::federation::TrustRow,
-    ) -> Result<bool, crate::federation::Error> {
-        // v62.0.0 (wave T2) — the `grant_trust` door's own store.
-        crate::federation::consent_admit::ConsentStore::store_planned_trust_grant(self, row).await
-    }
-
-    async fn retract_projected_trust(
-        &self,
-        key: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), crate::federation::Error> {
-        // v62.0.0 (wave T2) — the `revoke_trust` door's own store.
-        crate::federation::consent_admit::ConsentStore::store_trust_revocation(self, key, at).await
-    }
 
     async fn put_delivery_receipt_edition2(
         &self,
@@ -5608,33 +5257,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         })
     }
 
-    async fn list_transport_destinations_for_unfolded(
-        &self,
-        occurrence_key_id: &str,
-    ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        let occ = occurrence_key_id.to_owned();
-        self.read(
-            move |conn| -> Result<Vec<crate::federation::TransportDestination>, rusqlite::Error> {
-                // #443 — live routes only: retired tombstones are excluded from
-                // every list_* read (they still gossip via the signed read).
-                let mut stmt = conn.prepare(
-                "SELECT occurrence_key_id, transport_kind, destination, asserted_at, last_seen_at, \
-                    transport_ed25519_pubkey_base64, transport_x25519_pubkey_base64, \
-                    binding_provenance, epoch, retired_at \
-                 FROM transport_destinations \
-                 WHERE occurrence_key_id = ?1 AND retired_at IS NULL \
-                 ORDER BY transport_kind",
-            )?;
-                let rows = stmt.query_map([&occ], sqlite_row_to_transport_destination)?;
-                rows.collect()
-            },
-        )
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("list_transport_destinations_for: {e}"))
-        })
-    }
-
     async fn list_signed_transport_destinations_for(
         &self,
         occurrence_key_id: &str,
@@ -5664,82 +5286,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             crate::federation::Error::Backend(format!(
                 "list_signed_transport_destinations_for: {e}"
             ))
-        })
-    }
-
-    async fn list_all_transport_destinations_unfolded(
-        &self,
-    ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        self.read(
-            move |conn| -> Result<Vec<crate::federation::TransportDestination>, rusqlite::Error> {
-                // #443 — live routes only, ordered by the route key (the restore
-                // order is deterministic; one row per (occ, kind) is structural).
-                let mut stmt = conn.prepare(
-                "SELECT occurrence_key_id, transport_kind, destination, asserted_at, last_seen_at, \
-                    transport_ed25519_pubkey_base64, transport_x25519_pubkey_base64, \
-                    binding_provenance, epoch, retired_at \
-                 FROM transport_destinations \
-                 WHERE retired_at IS NULL \
-                 ORDER BY occurrence_key_id, transport_kind",
-            )?;
-                let rows = stmt.query_map([], sqlite_row_to_transport_destination)?;
-                rows.collect()
-            },
-        )
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("list_all_transport_destinations: {e}"))
-        })
-    }
-
-    async fn list_transport_destinations_by_destination_unfolded(
-        &self,
-        destination: &str,
-    ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        let dest = destination.to_owned();
-        self.read(
-            move |conn| -> Result<Vec<crate::federation::TransportDestination>, rusqlite::Error> {
-                // #443 — live routes only.
-                let mut stmt = conn.prepare(
-                "SELECT occurrence_key_id, transport_kind, destination, asserted_at, last_seen_at, \
-                    transport_ed25519_pubkey_base64, transport_x25519_pubkey_base64, \
-                    binding_provenance, epoch, retired_at \
-                 FROM transport_destinations \
-                 WHERE destination = ?1 AND retired_at IS NULL \
-                 ORDER BY occurrence_key_id, transport_kind",
-            )?;
-                let rows = stmt.query_map([&dest], sqlite_row_to_transport_destination)?;
-                rows.collect()
-            },
-        )
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!(
-                "list_transport_destinations_by_destination: {e}"
-            ))
-        })
-    }
-
-    async fn remove_transport_destination(
-        &self,
-        occurrence_key_id: &str,
-        transport_kind: &str,
-        destination: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        let occ = occurrence_key_id.to_owned();
-        let kind = transport_kind.to_owned();
-        let dest = destination.to_owned();
-        self.write(move |conn| -> Result<bool, rusqlite::Error> {
-            let n = conn.execute(
-                "DELETE FROM transport_destinations \
-                 WHERE occurrence_key_id = ?1 AND transport_kind = ?2 AND destination = ?3",
-                rusqlite::params![occ, kind, dest],
-            )?;
-            Ok(n > 0)
-        })
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("remove_transport_destination: {e}"))
         })
     }
 
@@ -6117,86 +5663,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
 
     // ─── v21.1.0 (CIRISPersist#507c) — bulk signed-since reads for the 5
     //     PRIMARY signed planes.
-
-    async fn list_signed_transport_destinations_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::ServedTransportDestination>, crate::federation::Error> {
-        let since_at = since.as_ref().map(|(t, _)| t.to_rfc3339());
-        let (since_a, since_b) = match since.as_ref() {
-            Some((_, id)) => {
-                let [a, b] = crate::federation::types::split_resume_id::<2>(id);
-                (Some(a.to_owned()), Some(b.to_owned()))
-            }
-            None => (None, None),
-        };
-        self.read(move |conn| -> Result<Vec<_>, rusqlite::Error> {
-            // Signed-put rows only; RETIRED rows ARE included — tombstones
-            // must gossip, matching `list_signed_transport_destinations_for`.
-            // v36.0.0 (#668) — and the retire doors MOVE the serve position,
-            // so a consumer past the row is served the tombstone.
-            let mut stmt = conn.prepare(&format!(
-                "SELECT occurrence_key_id, transport_kind, destination, asserted_at, last_seen_at, \
-                    transport_ed25519_pubkey_base64, transport_x25519_pubkey_base64, \
-                    binding_provenance, epoch, retired_at, \
-                    attesting_key_id, signed_envelope, signature, {pos} AS _pos \
-                 FROM transport_destinations \
-                 WHERE (?1 IS NULL OR {pos} > ?1 OR ({pos} = ?1 AND \
-                        (occurrence_key_id > ?2 OR (occurrence_key_id = ?2 \
-                         AND transport_kind > ?3)))) \
-                   AND attesting_key_id IS NOT NULL \
-                   AND signed_envelope IS NOT NULL \
-                   AND signature IS NOT NULL \
-                 ORDER BY {pos} ASC, occurrence_key_id ASC, transport_kind ASC \
-                 LIMIT ?4",
-                pos = POS_ASSERTED,
-            ))?;
-            let rows = stmt.query_map(
-                rusqlite::params![since_at, since_a, since_b, limit],
-                |row| {
-                    let pos: String = row.get("_pos")?;
-                    Ok(crate::federation::ServedTransportDestination {
-                        destination: sqlite_row_to_signed_transport_destination(row)?,
-                        admitted_at: parse_rfc3339(&pos),
-                    })
-                },
-            )?;
-            rows.collect()
-        })
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!(
-                "list_signed_transport_destinations_since: {e}"
-            ))
-        })
-    }
-
-    async fn attestation_type_census(
-        &self,
-    ) -> Result<Vec<crate::federation::row_type::AttestationTypeCount>, crate::federation::Error>
-    {
-        self.read(|conn| -> Result<Vec<_>, rusqlite::Error> {
-            let mut stmt = conn.prepare(
-                "SELECT attestation_type, COUNT(*), MIN(asserted_at), MAX(asserted_at) \
-                   FROM federation_attestations GROUP BY attestation_type \
-                  ORDER BY attestation_type",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                let oldest: String = r.get(2)?;
-                let newest: String = r.get(3)?;
-                Ok(crate::federation::row_type::AttestationTypeCount {
-                    attestation_type: r.get(0)?,
-                    count: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
-                    oldest: parse_rfc3339(&oldest),
-                    newest: parse_rfc3339(&newest),
-                })
-            })?;
-            rows.collect()
-        })
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("attestation_type_census: {e}")))
-    }
 
     async fn list_attestations_since(
         &self,
@@ -13116,34 +12582,6 @@ impl crate::federation::attestation_admit::AttestationStore for SqliteBackend {
         .map_err(|e| crate::federation::Error::Backend(format!("trace_agent_id_hash: {e}")))
     }
 
-    async fn delete_attestation(
-        &self,
-        attestation_id: &str,
-        only_if_hash: Option<&str>,
-    ) -> Result<bool, crate::federation::Error> {
-        let id = attestation_id.to_owned();
-        let expected = only_if_hash.map(str::to_owned);
-        // `attestation_subjects` follows via `ON DELETE CASCADE` (V106). The
-        // re-bake's compare-and-delete is ONE statement (#665 review).
-        let n = self
-            .write(move |conn| -> Result<usize, rusqlite::Error> {
-                match expected {
-                    None => conn.execute(
-                        "DELETE FROM federation_attestations WHERE attestation_id = ?1",
-                        rusqlite::params![id],
-                    ),
-                    Some(h) => conn.execute(
-                        "DELETE FROM federation_attestations \
-                         WHERE attestation_id = ?1 AND persist_row_hash = ?2",
-                        rusqlite::params![id, h],
-                    ),
-                }
-            })
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("delete_attestation: {e}")))?;
-        Ok(n > 0)
-    }
-
     async fn set_aside_form_refused(
         &self,
         row: &crate::federation::Attestation,
@@ -13416,28 +12854,6 @@ pub(crate) fn sqlite_held_blob_claim_window_sql() -> String {
             AND NOT (storage_kind = 'inline' AND size_bytes > {}) \
             ORDER BY sha256 LIMIT ?2) b",
         crate::federation::trace_blob_floor::EDGE_MAX_BLOB_LEN
-    )
-}
-
-/// v61 — `list_attestations_by_dimension_citing`'s statement (`?1` the
-/// attester, `?2` the dimension, `?3` the cited blob), spelled once so the
-/// plan witness reads the statement the door runs.
-///
-/// Pinned to V180's index with INDEXED BY. Unpinned, the planner took V004's
-/// `federation_attestations_attesting (attesting_key_id, asserted_at DESC)`
-/// because it also yields `ORDER BY asserted_at DESC` (the sort-avoidance
-/// heuristic; dropping the ORDER BY alone flips the plan), and walked the
-/// attester's whole history. `ORDER BY +asserted_at` flips it without
-/// statistics but not reliably with them, so the pin is the fix; it also
-/// fails loudly if the index is ever renamed.
-pub(crate) fn sqlite_by_dimension_citing_sql() -> String {
-    format!(
-        "SELECT {SQLITE_ATTESTATION_COLUMNS} FROM federation_attestations \
-           INDEXED BY federation_attestations_attester_dimension_citation \
-         WHERE attesting_key_id = ?1 AND dimension = ?2 \
-           AND json_extract(attestation_envelope, '$.evidence_refs[0]') = ?3 \
-           AND tier = 'federation' \
-         ORDER BY asserted_at DESC"
     )
 }
 
@@ -19958,50 +19374,6 @@ fn sqlite_binds(binds: Vec<crate::federation::attestation_query::Bind>) -> Vec<S
         .collect()
 }
 
-/// v60.0.0 (CIRISPersist#934 step 4) — the sweeps' executor on sqlite.
-/// Storage only: the selections are `federation::sweep_plan`'s.
-#[async_trait::async_trait]
-impl crate::federation::sweep_plan::SweepStore for SqliteBackend {
-    async fn read_expired_attestation_ids(
-        &self,
-        selection: crate::federation::sweep_plan::ExpiredSelection,
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        let stmt = selection.render(crate::federation::attestation_query::Dialect::Sqlite);
-        let binds = sqlite_binds(stmt.binds);
-        let sql = stmt.sql;
-        self.read(move |conn| -> Result<Vec<String>, rusqlite::Error> {
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(params_from_iter(binds.iter()), |r| r.get(0))?;
-            rows.collect()
-        })
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("list_expired_attestation_ids: {e}"))
-        })
-    }
-
-    async fn evict_known_wire_hashes_before(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(u64, u64), crate::federation::Error> {
-        // Same fixed width as the insert path, or the range delete compares a
-        // 6-digit stored value against a 9-digit cutoff and stops being
-        // chronological at exactly the boundary it exists to enforce.
-        let cutoff_s = cutoff.to_rfc3339_opts(chrono::SecondsFormat::Micros, false);
-        self.write(move |conn| -> Result<(u64, u64), rusqlite::Error> {
-            let evicted = conn.execute(
-                "DELETE FROM known_wire_hashes WHERE last_advertised_at < ?1",
-                rusqlite::params![cutoff_s],
-            )?;
-            let remaining: i64 =
-                conn.query_row("SELECT COUNT(*) FROM known_wire_hashes", [], |r| r.get(0))?;
-            Ok((evicted as u64, remaining.max(0) as u64))
-        })
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("evict_known_wire_hashes: {e}")))
-    }
-}
-
 /// v60.0.0 (CIRISPersist#934 step 4) — the room leg's executor on sqlite:
 /// the read, the shared selection and the delete in one transaction.
 #[async_trait::async_trait]
@@ -21848,66 +21220,6 @@ impl crate::federation::consent_admit::ConsentStore for SqliteBackend {
         })
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("revoke_trust granter read: {e}")))
-    }
-
-    async fn store_trust_revocation(
-        &self,
-        key: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), crate::federation::Error> {
-        let key = key.to_owned();
-        let at = at.to_rfc3339();
-        // julianday() so the SQLite-native CURRENT_TIMESTAMP shape and the
-        // chrono RFC 3339 shape compare correctly.
-        self.write(move |conn| -> Result<usize, rusqlite::Error> {
-            conn.execute(
-                "UPDATE federation_keys \
-                 SET expires_at = ?2 \
-                 WHERE key_id = ?1 \
-                   AND trusted_by IS NOT NULL \
-                   AND (expires_at IS NULL OR julianday(expires_at) > julianday(?2))",
-                rusqlite::params![key, at],
-            )
-        })
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("revoke_trust: {e}")))?;
-        Ok(())
-    }
-
-    async fn store_planned_trust_grant(
-        &self,
-        row: crate::federation::TrustRow,
-    ) -> Result<bool, crate::federation::Error> {
-        // SQLite has no array type: the domains are a JSON-array TEXT column.
-        let trust_domains_text: Option<String> = row
-            .trust_domains
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("trust_domains serialize: {e}"))
-            })?;
-        let n = self
-            .write(move |conn| -> Result<usize, rusqlite::Error> {
-                conn.execute(
-                    "UPDATE federation_keys \
-                     SET trust_type = ?2, trust_relationship = ?3, trust_domains = ?4, \
-                         trusted_by = ?5, trusted_at = ?6, expires_at = ?7 \
-                     WHERE key_id = ?1",
-                    rusqlite::params![
-                        row.key,
-                        row.trust_type.as_str(),
-                        row.trust_relationship.as_str(),
-                        trust_domains_text,
-                        row.trusted_by,
-                        row.trusted_at.to_rfc3339(),
-                        row.expires_at.map(|t| t.to_rfc3339()),
-                    ],
-                )
-            })
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("grant_trust UPDATE: {e}")))?;
-        Ok(n > 0)
     }
 
     async fn read_consent_peer_rows(

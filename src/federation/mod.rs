@@ -1724,22 +1724,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v62.0.0 (wave G0 fix4) — set ONLY the reason of a row's fold state
-    /// (`reason`, `detail`, `since_us`; `None` = concluded), keeping its
-    /// reads, arrival, plane and slot: the re-fold's `refolding` marker and
-    /// its restore. `false` when the row has no fold state. A directory with
-    /// no fold store refuses.
-    async fn put_fold_reason(
-        &self,
-        row_id: &edition2::names::RowId,
-        held: Option<(String, String)>,
-    ) -> Result<bool, Error> {
-        let _ = (row_id, held);
-        Err(Error::Unsupported {
-            method: "put_fold_reason",
-        })
-    }
-
     /// v62.0.0 (KR-fix20; CC 2.4.1.1 rule 0) — **drop a HELD row the door
     /// now refuses for good**: hard-delete its statements
     /// (`ceg_statements`), its names (`ceg_row_names`) and its fold record
@@ -1822,15 +1806,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v62.0.0 (wave G0 v4) — is any row left `refolding` (an interrupted
-    /// re-fold, repaired at open)? Refuses by default (`Unsupported`,
-    /// PX-fix1); the proxy routes it (`FoldAnyRefolding`).
-    async fn fold_any_refolding(&self) -> Result<bool, Error> {
-        Err(Error::Unsupported {
-            method: "fold_any_refolding",
-        })
-    }
-
     /// v62.0.0 (RL-fix1, lead ruling (B); CC 5.4) — record the FIRST skip of
     /// an accord row on a feed while this node holds no accord root
     /// (`edition2::accord_rescan`): `(plane, peer)` keeps its first
@@ -1908,21 +1883,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v62.0.0 (wave G0 v4) — take one occurrence pair's current-state row
-    /// out of `federation_identity_occurrences` (its history stays): the
-    /// occurrence plane's un-project hook (`edition2::fold::Plane`). `false`
-    /// when none was there. A directory with no edition-2 store refuses.
-    async fn clear_occurrence_projection(
-        &self,
-        identity_key_id: &str,
-        occurrence_key_id: &str,
-    ) -> Result<bool, Error> {
-        let _ = (identity_key_id, occurrence_key_id);
-        Err(Error::Unsupported {
-            method: "clear_occurrence_projection",
-        })
-    }
-
     /// v62.0.0 (wave G0) — re-ask the attestation plane's gates about a
     /// CONCLUDED row, writing nothing: the plan
     /// (`attestation_admit::plan_put_attestation`) without its held-re-offer
@@ -1933,18 +1893,6 @@ pub trait FederationDirectory: Send + Sync {
         let _ = row;
         Err(Error::Unsupported {
             method: "recheck_attestation",
-        })
-    }
-
-    /// v62.0.0 (wave G0) — take a row the fold no longer concludes out of
-    /// `federation_attestations`: its helper-removed projections
-    /// ([`Self::purge_attestation_projections`]), then the row (FK-cascaded
-    /// projections follow). Its statements stay held in `ceg_statements`.
-    /// `false` when no row was there.
-    async fn unconclude_attestation(&self, attestation_id: &str) -> Result<bool, Error> {
-        let _ = attestation_id;
-        Err(Error::Unsupported {
-            method: "unconclude_attestation",
         })
     }
 
@@ -2065,36 +2013,6 @@ pub trait FederationDirectory: Send + Sync {
     /// never past the 16 ceiling.
     fn withdraws_delegation_depth(&self) -> usize {
         topology::DEFAULT_DELEGATION_DEPTH
-    }
-
-    /// v50.0.0 (CIRISPersist#928, review H2, V157) — the depth a stored
-    /// `withdraws` was admitted under, as recorded at admission. `None` when
-    /// nothing was recorded: a row stored before V157 (backfilled with 16) or
-    /// by a door that records nothing, which the read-time re-derivation takes
-    /// as the 16 ceiling — the only depth such a row can have been admitted at.
-    async fn withdraws_admission_depth(
-        &self,
-        attestation_id: &str,
-    ) -> Result<Option<usize>, Error> {
-        let _ = attestation_id;
-        Ok(None)
-    }
-
-    /// CIRISPersist#973 (CC 3.2 T4a, "bundle only"; V167) — was this
-    /// `delegates_to` row, carrying no `trust:{job}` label, already held when
-    /// this node began enforcing the rule that an unlabelled row is no charter
-    /// and no acceptance edge? "Unlabelled rows a node already holds keep
-    /// their reading under T4." The set is recorded once, by the V167
-    /// migration, and never grows afterwards. Returns the subset of
-    /// `attestation_ids` that is held, in one read. The default answers with
-    /// none: a directory that recorded nothing holds nothing under the old
-    /// reading.
-    async fn trust_direction_held_among(
-        &self,
-        attestation_ids: &[String],
-    ) -> Result<Vec<String>, Error> {
-        let _ = attestation_ids;
-        Ok(Vec::new())
     }
 
     /// v13.0.1 (CIRISPersist#375) — the **upgrade-aware, `owner_of`-gated
@@ -2266,26 +2184,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v55.0.0 (CIRISPersist#989, CC 3.3.2 rc7) — **whose content does this
-    /// node hold under a key-grant axis?** The author of the blob it holds at
-    /// `at_rest_sha256` (content axis), the owner it recorded for `stream_id`
-    /// (stream axis), `None` on the epoch axis or when nothing is held. The
-    /// sealer rule's held-state leg
-    /// ([`key_grant::check_sealer`](crate::federation::key_grant::check_sealer)):
-    /// where this node holds the content, the row's signer must speak for its
-    /// author.
-    ///
-    /// The default is `None`: a directory with no blob plane holds no content.
-    /// The sqlite and postgres backends answer from their blob and stream
-    /// tables.
-    async fn key_grant_held_owner(
-        &self,
-        axis: &key_grant::KeyGrantAxis,
-    ) -> Result<Option<String>, Error> {
-        let _ = axis;
-        Ok(None)
-    }
-
     /// v47.2.0 (CIRISPersist#853, `FSD/BYTES_PLANE_TOMBSTONE.md` §3.2) — every
     /// federation-tier STRUCTURAL COMPOSER naming `target_attestation_id` in
     /// its envelope's `references_attestation_id` (`withdraws` / `recants` /
@@ -2402,20 +2300,6 @@ pub trait FederationDirectory: Send + Sync {
         out.sort_by_key(|a| std::cmp::Reverse(a.asserted_at));
         Ok(out)
     }
-
-    /// v53.1.6 — the federation-tier rows `attesting_key_id` authored under
-    /// exactly `dimension` whose envelope's `evidence_refs` FIRST element is
-    /// `evidence_ref` — a device's `custody:ack:v1` reports about one blob.
-    /// Ordered by `asserted_at` DESC. Served by V180's
-    /// `(attesting_key_id, dimension, evidence_refs[0])`. v56.0.0
-    /// (CIRISPersist#1001): required — its default composed over a retired
-    /// dimension read, and no default may read wider than its own query.
-    async fn list_attestations_by_dimension_citing(
-        &self,
-        attesting_key_id: &str,
-        dimension: &str,
-        evidence_ref: &str,
-    ) -> Result<Vec<Attestation>, Error>;
 
     /// v55.0.0 (CIRISPersist#989, V190) — the federation-tier rows of ANY
     /// attester under exactly `dimension` whose envelope's `evidence_refs`
@@ -2624,35 +2508,6 @@ pub trait FederationDirectory: Send + Sync {
     // return types differ (`Vec<String>` vs `Vec<KnownWireHash>`) so the
     // union takes an explicit projection rather than a swapped variable.
 
-    /// v38.4.0 (CIRISPersist#768) — the ids of attestations whose producer
-    /// stated an expiry that has now passed, oldest first, bounded.
-    ///
-    /// Backends override; the default refuses rather than silently reporting
-    /// "nothing expired", which is the shape that would make
-    /// [`Self::reap_expired_attestations`] a check that cannot fail.
-    ///
-    /// Implementations MUST exclude the types the purge door refuses
-    /// structurally (`supersedes` / `withdraws` / `recants` /
-    /// `delegates_to`). Paging past refusals bounds a short immovable
-    /// prefix, but only bounded-ly: with a batch of one and seventeen
-    /// expired withdrawals ahead of a purgeable row, every sweep would
-    /// exhaust its page cap on the same prefix and never reach it
-    /// (PR #769 review round 2). Not offering what the door will certainly
-    /// refuse removes the prefix instead of walking it. Dimension-based
-    /// exclusions are still discovered at the door and still paged past —
-    /// this narrows the common case, it does not replace the gate.
-    async fn list_expired_attestation_ids(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-        limit: usize,
-        offset: usize,
-    ) -> Result<Vec<String>, Error> {
-        let _ = (now, limit, offset);
-        Err(Error::Unsupported {
-            method: "list_expired_attestation_ids",
-        })
-    }
-
     /// v38.4.0 (CIRISPersist#768, PR #769 review) — remove the node-local
     /// PROJECTIONS an attestation owns, after its row is purged.
     ///
@@ -2719,43 +2574,6 @@ pub trait FederationDirectory: Send + Sync {
         &self,
         content_sha256: &str,
     ) -> Result<Vec<Attestation>, Error>;
-
-    /// v61.4.0 (CIRISPersist#1260; CC 4.5.3, CC 4.5.5, CC 4.4.3.3.1) — the
-    /// rows that bind `content_sha256` **for the duty question**: every row
-    /// [`Self::attestations_binding_content`] returns, and also every
-    /// federation-tier `supersedes` row at `community` or `affiliations` scope
-    /// whose envelope binds the digest (the same
-    /// [`admission::envelope_binds_content`] predicate). One scan, newest
-    /// first.
-    ///
-    /// A room's message or file reaches its room as a `supersedes` widening
-    /// of the author's `self` row (CC 4.4.3.3.1): the widening reuses the
-    /// body, `evidence_refs` included, at the room's scope. The `self` row
-    /// never replicates, so a member's node holds the widening alone. Read
-    /// without it, room content binds to no community and no room moderator
-    /// holds `takedown` or `review` over it.
-    ///
-    /// Only the takedown binding (`takedown_tombstone::content_binding`,
-    /// deleted in v62.0.3: the rule crate reads the notice's content row)
-    /// read this. The bytes plane and `subject_of_content` keep
-    /// [`Self::attestations_binding_content`].
-    ///
-    /// # Default impl rationale
-    ///
-    /// `Unsupported`, as the 61.1.0 reads are, so a directory implemented
-    /// outside this crate (a host's wrapper) still compiles on a minor
-    /// release and answers loudly rather than with a binding that silently
-    /// omits the room. sqlite and postgres override it, each with its own
-    /// prefilter and the shared predicate.
-    async fn attestations_binding_content_with_placements(
-        &self,
-        content_sha256: &str,
-    ) -> Result<Vec<Attestation>, Error> {
-        let _ = content_sha256;
-        Err(Error::Unsupported {
-            method: "attestations_binding_content_with_placements",
-        })
-    }
 
     /// v53.1.0 (CIRISPersist#979, CC 2.3) — **the sealed manifests a held
     /// chunk belongs to**: every manifest the V176 relation names for
@@ -2842,34 +2660,6 @@ pub trait FederationDirectory: Send + Sync {
         let _ = receipt;
         Err(Error::Unsupported {
             method: "put_delivery_receipt_edition2",
-        })
-    }
-
-    /// v62.0.0 (wave T2; CC 3.2 T3, CC 4.4.3.34) — **write the v1.3 trust
-    /// plane's row for a key from its admitted `trust:accepts` edge**
-    /// (`edition2::typed::project_trust_for`): the same store the
-    /// `grant_trust` door ends in (`federation_keys.trusted_by` / `trust_*`).
-    /// `false` when the key has no `federation_keys` row. Storage only; the
-    /// edge was judged by the edition-2 door and the attestation gates.
-    /// Default `Unsupported`; sqlite and postgres override.
-    async fn store_projected_trust(&self, row: TrustRow) -> Result<bool, Error> {
-        let _ = row;
-        Err(Error::Unsupported {
-            method: "store_projected_trust",
-        })
-    }
-
-    /// v62.0.0 (wave T2) — expire `key`'s projected trust row at `at` (the
-    /// granter's `withdraws` of its `trust:accepts` edge): the store the
-    /// `revoke_trust` door ends in. Idempotent. Default `Unsupported`.
-    async fn retract_projected_trust(
-        &self,
-        key: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), Error> {
-        let _ = (key, at);
-        Err(Error::Unsupported {
-            method: "retract_projected_trust",
         })
     }
 
@@ -3390,26 +3180,6 @@ pub trait FederationDirectory: Send + Sync {
     //     for `federation_keys` specifically — always-required so no
     //     filter applies at all.
 
-    /// v21.1.0 (CIRISPersist#507c) — bulk-list the full
-    /// [`self_at_login::SignedTransportDestination`] wrappers since a
-    /// cursor — the bulk-read mirror of
-    /// [`Self::list_signed_transport_destinations_for`]. Pair-cursor
-    /// contract per [`Self::list_signed_families_since`] (#668); the resume id
-    /// is the compound of `(occurrence_key_id, transport_kind)`. `limit`
-    /// caps the page.
-    ///
-    /// **Signed rows only** (trusted-local NULL-signature rows omitted).
-    /// RETIRED rows ARE included — tombstones must gossip, matching
-    /// [`Self::list_signed_transport_destinations_for`] — and v36.0.0
-    /// (#668) the retire doors MOVE the serve position, so a consumer whose
-    /// cursor had already passed the row is served the tombstone rather than
-    /// keeping the live route forever.
-    async fn list_signed_transport_destinations_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<ServedTransportDestination>, Error>;
-
     /// v21.2.0 (CIRISPersist#507c) — bulk-list [`Attestation`] rows since a
     /// cursor, **federation tier only** (`WHERE tier = 'federation'`) — the
     /// E5 invariant: a `local`-tier row is producer-only-authority and must
@@ -3471,14 +3241,6 @@ pub trait FederationDirectory: Send + Sync {
         let _ = key_id;
         Err(Error::Unsupported {
             method: "purge_trace_ids_signed_by",
-        })
-    }
-
-    /// `(trace_events rows, trace_llm_calls rows)` held for `trace_ids`.
-    async fn purge_trace_row_counts(&self, trace_ids: &[String]) -> Result<(u64, u64), Error> {
-        let _ = trace_ids;
-        Err(Error::Unsupported {
-            method: "purge_trace_row_counts",
         })
     }
 
@@ -3641,48 +3403,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// Hard-delete ONE attestation row — only if a purge tombstone names it
-    /// (the door's own gate, in the same statement). `Ok(true)` if removed.
-    async fn purge_delete_tombstoned_attestation(
-        &self,
-        attestation_id: &str,
-    ) -> Result<bool, Error> {
-        let _ = attestation_id;
-        Err(Error::Unsupported {
-            method: "purge_delete_tombstoned_attestation",
-        })
-    }
-
-    /// v62.0.0 (WD-fix1) — the held `withdraws` / `recants` rows admitted
-    /// after `since` (THIS node's `admitted_at`, then `attestation_id`), in
-    /// that order, at most `limit`: every tier, no serve rule (the
-    /// withdrawn-content sweep's read, never a serve). Bounded by the
-    /// withdrawals held, through the partial index on those two types
-    /// (WD-fix1.schema). Refuses by default.
-    async fn list_withdrawals_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<ServedAttestation>, Error> {
-        let _ = (since, limit);
-        Err(Error::Unsupported {
-            method: "list_withdrawals_since",
-        })
-    }
-
-    /// v62.0.0 (WD-fix1) — hard-delete the held edition-2 statements of the
-    /// row `attestation_id` (its row statement and every further voice) —
-    /// only if an `attestation` purge tombstone names the row AND its
-    /// attestation row is gone (the door's own gate, in the same statement):
-    /// a row the delete door kept (a void) keeps its statements. The number
-    /// deleted; 0 when the gate holds nothing to delete.
-    async fn purge_delete_tombstoned_statements(&self, attestation_id: &str) -> Result<u64, Error> {
-        let _ = attestation_id;
-        Err(Error::Unsupported {
-            method: "purge_delete_tombstoned_statements",
-        })
-    }
-
     /// v62.0.3 (CC 4.5.3, CC 5.3, CC 2.4.1.1) — drop a row WHOLE (its row
     /// statement and every further voice, with its name and room-content
     /// index entries): a small file's row (a `file:v1` row carrying its
@@ -3736,13 +3456,6 @@ pub trait FederationDirectory: Send + Sync {
             method: "purge_mark_finalized",
         })
     }
-
-    /// v53.0.0 (CIRISPersist#975, CC 2.4 ask 4) — every stored
-    /// `attestation_type` with its row count and `asserted_at` span, every
-    /// tier. The inventory [`row_type::row_type_report`] filters to the types
-    /// the closed slot does not register. Bounded by the number of DISTINCT
-    /// types, not rows.
-    async fn attestation_type_census(&self) -> Result<Vec<row_type::AttestationTypeCount>, Error>;
 
     // ─── v21.1.0 (CIRISPersist#507b) — the shared signed-wire content-hash
     //     index (V111 `signed_wire_index`). One shared table covers every
@@ -4387,7 +4100,7 @@ pub trait FederationDirectory: Send + Sync {
     /// v61 (CIRISPersist#1122) — one destination, one live key: a route a
     /// newer route on its destination by a tied key displaces is not returned
     /// ([`transport_routes::fold_one_live_key`] over
-    /// [`Self::list_transport_destinations_for_unfolded`]).
+    /// `Self::list_transport_destinations_for_unfolded`).
     async fn list_transport_destinations_for(
         &self,
         _occurrence_key_id: &str,
@@ -4395,63 +4108,6 @@ pub trait FederationDirectory: Send + Sync {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
             method: "list_transport_destinations_for",
-        })
-    }
-
-    /// The backend's stored live routes of `occurrence_key_id`, before the
-    /// one-live-key fold. Default impl errors; backends override.
-    async fn list_transport_destinations_for_unfolded(
-        &self,
-        occurrence_key_id: &str,
-    ) -> Result<Vec<self_at_login::TransportDestination>, Error> {
-        let _ = occurrence_key_id;
-        Err(Error::Unsupported {
-            method: "list_transport_destinations_for_unfolded",
-        })
-    }
-
-    /// Every stored live route, before the one-live-key fold. Default impl
-    /// errors; backends override.
-    async fn list_all_transport_destinations_unfolded(
-        &self,
-    ) -> Result<Vec<self_at_login::TransportDestination>, Error> {
-        Err(Error::Backend(
-            "list_all_transport_destinations not implemented for this backend".into(),
-        ))
-    }
-
-    /// Every stored live claimant of `destination`, before the one-live-key
-    /// fold. Default impl errors; backends override.
-    async fn list_transport_destinations_by_destination_unfolded(
-        &self,
-        destination: &str,
-    ) -> Result<Vec<self_at_login::TransportDestination>, Error> {
-        let _ = destination;
-        Err(Error::Backend(
-            "list_transport_destinations_by_destination not implemented for this backend".into(),
-        ))
-    }
-
-    /// v6.5.0 — drop one reachable address (e.g. a stale relay). Returns
-    /// `true` if a row was removed, `false` if absent (idempotent).
-    ///
-    /// **LOCAL-ONLY DELETE (#443)** — this is a node-local hygiene operation
-    /// that does NOT replicate: a peer that gossiped the route will offer it
-    /// again, and a plain delete carries no anti-resurrection state. Route
-    /// RETIREMENT on the mesh is a signed put with `retired_at` set and a
-    /// higher `(epoch, asserted_at)` via
-    /// [`Self::put_signed_transport_destination`] — the durable tombstone the
-    /// monotonic guard defends. Default impl errors; the three backends
-    /// override.
-    async fn remove_transport_destination(
-        &self,
-        occurrence_key_id: &str,
-        transport_kind: &str,
-        destination: &str,
-    ) -> Result<bool, Error> {
-        let _ = (occurrence_key_id, transport_kind, destination);
-        Err(Error::Unsupported {
-            method: "remove_transport_destination",
         })
     }
 

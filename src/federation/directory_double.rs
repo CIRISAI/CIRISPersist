@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 148 delegations, generated. Every one: fault first, then delegate.
+// 129 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -202,12 +202,6 @@ impl FederationDirectory for FaultInjectingDirectory {
     fn as_dyn_directory(&self) -> &dyn FederationDirectory {
         self
     }
-    async fn attestation_type_census(&self) -> Result<Vec<row_type::AttestationTypeCount>, Error> {
-        if let Some(e) = self.faulted("attestation_type_census") {
-            return Err(e);
-        }
-        self.inner.attestation_type_census().await
-    }
     async fn attestations_binding_content(
         &self,
         content_sha256: &str,
@@ -217,17 +211,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner
             .attestations_binding_content(content_sha256)
-            .await
-    }
-    async fn attestations_binding_content_with_placements(
-        &self,
-        content_sha256: &str,
-    ) -> Result<Vec<Attestation>, Error> {
-        if let Some(e) = self.faulted("attestations_binding_content_with_placements") {
-            return Err(e);
-        }
-        self.inner
-            .attestations_binding_content_with_placements(content_sha256)
             .await
     }
     async fn blob_received_under(
@@ -262,18 +245,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner
             .clear_active_halt(family_key_id, active_halt_id)
-            .await
-    }
-    async fn clear_occurrence_projection(
-        &self,
-        identity_key_id: &str,
-        occurrence_key_id: &str,
-    ) -> Result<bool, Error> {
-        if let Some(e) = self.faulted("clear_occurrence_projection") {
-            return Err(e);
-        }
-        self.inner
-            .clear_occurrence_projection(identity_key_id, occurrence_key_id)
             .await
     }
     async fn cosign_alias(&self, attestation_id: &str) -> Result<Option<(String, String)>, Error> {
@@ -609,12 +580,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.first_row_stating(digest).await
     }
-    async fn fold_any_refolding(&self) -> Result<bool, Error> {
-        if let Some(e) = self.faulted("fold_any_refolding") {
-            return Err(e);
-        }
-        self.inner.fold_any_refolding().await
-    }
     async fn fold_dependents(
         &self,
         read_keys: &[String],
@@ -707,33 +672,11 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.held_blob_is_a_disclosure(sha256).await
     }
-    async fn key_grant_held_owner(
-        &self,
-        axis: &key_grant::KeyGrantAxis,
-    ) -> Result<Option<String>, Error> {
-        if let Some(e) = self.faulted("key_grant_held_owner") {
-            return Err(e);
-        }
-        self.inner.key_grant_held_owner(axis).await
-    }
     async fn list_announced_peers(&self) -> Result<Vec<types::AnnouncedPeer>, Error> {
         if let Some(e) = self.faulted("list_announced_peers") {
             return Err(e);
         }
         self.inner.list_announced_peers().await
-    }
-    async fn list_attestations_by_dimension_citing(
-        &self,
-        attesting_key_id: &str,
-        dimension: &str,
-        evidence_ref: &str,
-    ) -> Result<Vec<Attestation>, Error> {
-        if let Some(e) = self.faulted("list_attestations_by_dimension_citing") {
-            return Err(e);
-        }
-        self.inner
-            .list_attestations_by_dimension_citing(attesting_key_id, dimension, evidence_ref)
-            .await
     }
     async fn list_attestations_citing_by_dimension(
         &self,
@@ -854,19 +797,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.list_disclosure_seals().await
-    }
-    async fn list_expired_attestation_ids(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-        limit: usize,
-        offset: usize,
-    ) -> Result<Vec<String>, Error> {
-        if let Some(e) = self.faulted("list_expired_attestation_ids") {
-            return Err(e);
-        }
-        self.inner
-            .list_expired_attestation_ids(now, limit, offset)
-            .await
     }
     async fn list_families_for_member(
         &self,
@@ -1083,18 +1013,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .list_signed_location_proofs_since(since, limit)
             .await
     }
-    async fn list_signed_transport_destinations_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<ServedTransportDestination>, Error> {
-        if let Some(e) = self.faulted("list_signed_transport_destinations_since") {
-            return Err(e);
-        }
-        self.inner
-            .list_signed_transport_destinations_since(since, limit)
-            .await
-    }
     async fn list_targeted_by_dimension_prefix(
         &self,
         cohort_scopes: &[&str],
@@ -1108,17 +1026,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .list_targeted_by_dimension_prefix(cohort_scopes, cohort_target, dimension_prefix)
             .await
     }
-    async fn list_transport_destinations_for_unfolded(
-        &self,
-        occurrence_key_id: &str,
-    ) -> Result<Vec<self_at_login::TransportDestination>, Error> {
-        if let Some(e) = self.faulted("list_transport_destinations_for_unfolded") {
-            return Err(e);
-        }
-        self.inner
-            .list_transport_destinations_for_unfolded(occurrence_key_id)
-            .await
-    }
     async fn list_widening_candidates(
         &self,
         after_attestation_id: Option<&str>,
@@ -1130,16 +1037,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .list_widening_candidates(after_attestation_id, limit)
             .await
-    }
-    async fn list_withdrawals_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<ServedAttestation>, Error> {
-        if let Some(e) = self.faulted("list_withdrawals_since") {
-            return Err(e);
-        }
-        self.inner.list_withdrawals_since(since, limit).await
     }
     async fn lookup_community(&self, community_key_id: &str) -> Result<Option<Community>, Error> {
         if let Some(e) = self.faulted("lookup_community") {
@@ -1206,25 +1103,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner
             .purge_attestation_projections(attestation_id)
-            .await
-    }
-    async fn purge_delete_tombstoned_attestation(
-        &self,
-        attestation_id: &str,
-    ) -> Result<bool, Error> {
-        if let Some(e) = self.faulted("purge_delete_tombstoned_attestation") {
-            return Err(e);
-        }
-        self.inner
-            .purge_delete_tombstoned_attestation(attestation_id)
-            .await
-    }
-    async fn purge_delete_tombstoned_statements(&self, attestation_id: &str) -> Result<u64, Error> {
-        if let Some(e) = self.faulted("purge_delete_tombstoned_statements") {
-            return Err(e);
-        }
-        self.inner
-            .purge_delete_tombstoned_statements(attestation_id)
             .await
     }
     async fn purge_delete_tombstoned_trace(&self, trace_id: &str) -> Result<(u64, u64), Error> {
@@ -1334,12 +1212,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.purge_trace_ids_signed_by(key_id).await
     }
-    async fn purge_trace_row_counts(&self, trace_ids: &[String]) -> Result<(u64, u64), Error> {
-        if let Some(e) = self.faulted("purge_trace_row_counts") {
-            return Err(e);
-        }
-        self.inner.purge_trace_row_counts(trace_ids).await
-    }
     async fn put_delivery_receipt_edition2(
         &self,
         receipt: stream_receipt::DeliveryReceipt,
@@ -1409,16 +1281,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .put_erasure_execution(execution, tombstones)
             .await
     }
-    async fn put_fold_reason(
-        &self,
-        row_id: &edition2::names::RowId,
-        held: Option<(String, String)>,
-    ) -> Result<bool, Error> {
-        if let Some(e) = self.faulted("put_fold_reason") {
-            return Err(e);
-        }
-        self.inner.put_fold_reason(row_id, held).await
-    }
     async fn put_fold_record(&self, rec: &edition2::fold::FoldRecord) -> Result<(), Error> {
         if let Some(e) = self.faulted("put_fold_record") {
             return Err(e);
@@ -1475,29 +1337,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.remove_dial_hints(node).await
-    }
-    async fn remove_transport_destination(
-        &self,
-        occurrence_key_id: &str,
-        transport_kind: &str,
-        destination: &str,
-    ) -> Result<bool, Error> {
-        if let Some(e) = self.faulted("remove_transport_destination") {
-            return Err(e);
-        }
-        self.inner
-            .remove_transport_destination(occurrence_key_id, transport_kind, destination)
-            .await
-    }
-    async fn retract_projected_trust(
-        &self,
-        key: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("retract_projected_trust") {
-            return Err(e);
-        }
-        self.inner.retract_projected_trust(key, at).await
     }
     async fn revocations_for_subject(
         &self,
@@ -1564,32 +1403,11 @@ impl FederationDirectory for FaultInjectingDirectory {
             .settle_self_roster_proposal(proposal_id, outcome, settled_at)
             .await
     }
-    async fn store_projected_trust(&self, row: TrustRow) -> Result<bool, Error> {
-        if let Some(e) = self.faulted("store_projected_trust") {
-            return Err(e);
-        }
-        self.inner.store_projected_trust(row).await
-    }
     async fn trace_id_of_blob(&self, sha256: &[u8; 32]) -> Result<Option<String>, Error> {
         if let Some(e) = self.faulted("trace_id_of_blob") {
             return Err(e);
         }
         self.inner.trace_id_of_blob(sha256).await
-    }
-    async fn trust_direction_held_among(
-        &self,
-        attestation_ids: &[String],
-    ) -> Result<Vec<String>, Error> {
-        if let Some(e) = self.faulted("trust_direction_held_among") {
-            return Err(e);
-        }
-        self.inner.trust_direction_held_among(attestation_ids).await
-    }
-    async fn unconclude_attestation(&self, attestation_id: &str) -> Result<bool, Error> {
-        if let Some(e) = self.faulted("unconclude_attestation") {
-            return Err(e);
-        }
-        self.inner.unconclude_attestation(attestation_id).await
     }
     async fn upsert_edition2_key_projection(
         &self,

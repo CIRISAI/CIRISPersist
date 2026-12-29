@@ -355,7 +355,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("list_consent_peers_planned", Class::Plan),
     ("live_consent_grants_planned", Class::Plan),
     ("consent_revocations_planned", Class::Plan),
-    ("list_expired_attestation_ids_planned", Class::Plan),
     ("evict_room_chunks_planned", Class::Plan),
     ("list_key_plane_wire_hashes_planned", Class::Plan),
     ("held_owner", Class::Plan),
@@ -396,10 +395,8 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // traits): each fails only on the substrate's own terms. A `false` from a
     // consent write is "no key row", which the PLAN words as the refusal.
     ("store_planned_consent_role", Class::Plumbing),
-    ("store_planned_trust_grant", Class::Plumbing),
     // v62.0.0 (wave GC2) — the revocation's storage, now propagated ahead of
     // the trust graph's re-fold.
-    ("store_trust_revocation", Class::Plumbing),
     ("read_consent_peer_rows", Class::Plumbing),
     ("read_live_consent_grant_candidates", Class::Plumbing),
     ("read_consent_revocation_candidates", Class::Plumbing),
@@ -559,7 +556,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("store_planned_reseal", Class::Plumbing),
     // Doors 5 and 6, the two purges: shared doors over one executor delete.
     ("purge_attestation_planned", Class::Plan),
-    ("delete_attestation", Class::Plumbing),
     // v62.0.0 (wave G0) — `unconclude_attestation` removes a row the fold no
     // longer concludes: its helper-removed projections first. Storage; it
     // refuses nothing about the caller's input.
@@ -1524,7 +1520,7 @@ mod tests {
     /// The traits whose impls are compared, and where each trait's **default**
     /// bodies live. A backend that does not override a defaulted method runs
     /// the default, so the default's gate sequence is what it contributes.
-    const TRAITS: [(&str, &str); 17] = [
+    const TRAITS: [(&str, &str); 16] = [
         // v61 (CIRISPersist#934, S4b) — the group supersede.
         (
             "GroupSupersedeStore",
@@ -1559,7 +1555,6 @@ mod tests {
         // v60.0.0 (CIRISPersist#934 step 4) — the consent plane's and the
         // sweeps' executors.
         ("ConsentStore", "src/federation/consent_admit.rs"),
-        ("SweepStore", "src/federation/sweep_plan.rs"),
         ("RoomEvictionStore", "src/federation/sweep_plan.rs"),
     ];
 
@@ -1761,7 +1756,7 @@ mod tests {
     /// a selection runs NO gate (a selection that starts refusing is a door
     /// in disguise, and belongs in [`SHARED_PLANS`]), and every selection is
     /// named by at least one door (a selection no door runs is dead code).
-    const SHARED_SELECTIONS: [(&str, &str); 5] = [
+    const SHARED_SELECTIONS: [(&str, &str); 4] = [
         (
             "src/federation/consent_admit.rs",
             "list_consent_peers_planned",
@@ -1774,10 +1769,6 @@ mod tests {
             "src/federation/consent_admit.rs",
             "consent_revocations_planned",
         ),
-        (
-            "src/federation/sweep_plan.rs",
-            "list_expired_attestation_ids_planned",
-        ),
         ("src/federation/sweep_plan.rs", "evict_room_chunks_planned"),
     ];
 
@@ -1788,14 +1779,9 @@ mod tests {
     /// this list on the commit that moves its decision into a plan, and
     /// cannot drift back: a gate added to one backend's copy fails
     /// [`shared_doors_decide_nothing_in_a_backend`].
-    const SHARED_DOORS: [(&str, &str, &str); 40] = [
+    const SHARED_DOORS: [(&str, &str, &str); 37] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance,
         // decoded by the row mapper both doors read through.
-        (
-            "FederationDirectory",
-            "list_signed_transport_destinations_since",
-            "stored_binding_provenance",
-        ),
         (
             "TransportStore",
             "store_planned_signed_destination",
@@ -1939,12 +1925,6 @@ mod tests {
             "list_consent_revocations",
             "consent_revocations_planned",
         ),
-        // The sweeps' selections.
-        (
-            "FederationDirectory",
-            "list_expired_attestation_ids",
-            "list_expired_attestation_ids_planned",
-        ),
         (
             "BlobStorage",
             "stream_dek_evict_room_chunks",
@@ -1956,8 +1936,6 @@ mod tests {
             "list_key_plane_wire_hashes_since",
             "list_key_plane_wire_hashes_planned",
         ),
-        // The key-grant doors.
-        ("FederationDirectory", "key_grant_held_owner", "held_owner"),
         // v60.0.0 (CIRISPersist#934 step 3) — the key-record write doors.
         (
             "FederationDirectory",
@@ -3024,11 +3002,7 @@ mod tests {
     ];
 
     /// The plan fns [`PLAN_INSTANTS`] covers: `(file, fn)`.
-    const INSTANT_PLANS: [(&str, &str); 10] = [
-        // v60.0.0 (CIRISPersist#934 step 4) — the consent planners and the
-        // reaper's selection: none reads the clock (the trust grant's
-        // `trusted_at` is the door's one `received_at`).
-        ("src/federation/sweep_plan.rs", "plan_expired"),
+    const INSTANT_PLANS: [(&str, &str); 9] = [
         // v60.0.0 (CIRISPersist#934 step 3) — the key-record write planners
         // that read an instant.
         ("src/federation/key_plane.rs", "plan_key_put"),

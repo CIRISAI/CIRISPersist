@@ -42,7 +42,7 @@
 use chrono::{DateTime, Utc};
 
 use super::attestation_query::QueryRows;
-use super::types::{self, Attestation, SignedTrustGrant, TrustRow};
+use super::types::{self, Attestation, SignedTrustGrant};
 use super::{Error, FederationDirectory};
 
 /// Which consent projection a read walks, and the key it pins.
@@ -96,17 +96,9 @@ impl PlannedConsentRole {
 /// Storage only — every refusal and every membership decision is the plan's.
 #[async_trait::async_trait]
 pub(crate) trait ConsentStore: Send + Sync {
-    /// Write the trust columns of `row.key`'s `federation_keys` row (or the
-    /// memory backend's trust map). `false` when the key has no row.
-    async fn store_planned_trust_grant(&self, row: TrustRow) -> Result<bool, Error>;
-
     /// v61 (CIRISPersist#934, S4a) — the STORED granter of `key`'s live
     /// trust grant (`trusted_by`), if any.
     async fn trust_granter(&self, key: &str) -> Result<Option<String>, Error>;
-
-    /// v61 (CIRISPersist#934, S4a) — expire `key`'s trust grant at `at`,
-    /// unless it already expired by then (an idempotent no-op).
-    async fn store_trust_revocation(&self, key: &str, at: DateTime<Utc>) -> Result<(), Error>;
 
     /// Every projection row the read pins, as stored: unordered, duplicates
     /// kept (the fold sorts and dedups).

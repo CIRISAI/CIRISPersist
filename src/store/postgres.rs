@@ -299,58 +299,6 @@ impl crate::federation::group_plane::GroupPlaneStore for PostgresBackend {
     }
 }
 
-/// v60.0.0 (CIRISPersist#934 step 4) — the sweeps' executor on postgres.
-/// Storage only: the selections are `federation::sweep_plan`'s.
-#[async_trait::async_trait]
-impl crate::federation::sweep_plan::SweepStore for PostgresBackend {
-    async fn read_expired_attestation_ids(
-        &self,
-        selection: crate::federation::sweep_plan::ExpiredSelection,
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        let client = self.checkout().await.map_err(|e| {
-            crate::federation::Error::Backend(format!("list_expired_attestation_ids pool: {e}"))
-        })?;
-        let rows = pg_query_statement(
-            &**client,
-            selection.render(crate::federation::attestation_query::Dialect::Postgres),
-        )
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("list_expired_attestation_ids: {e}"))
-        })?;
-        rows.iter()
-            .map(|r| r.safe_get_with("attestation_id", crate::federation::Error::Backend))
-            .collect()
-    }
-
-    async fn evict_known_wire_hashes_before(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(u64, u64), crate::federation::Error> {
-        let client = self.checkout().await.map_err(|e| {
-            crate::federation::Error::Backend(format!("evict_known_wire_hashes pool: {e}"))
-        })?;
-        let evicted = client
-            .execute(
-                "DELETE FROM cirislens.known_wire_hashes WHERE last_advertised_at < $1",
-                &[&cutoff],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("evict_known_wire_hashes: {e}"))
-            })?;
-        let row = client
-            .query_one("SELECT COUNT(*) FROM cirislens.known_wire_hashes", &[])
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("evict_known_wire_hashes count: {e}"))
-            })?;
-        let remaining: i64 =
-            row.safe_get_with::<i64, _, _, _>("count", crate::federation::Error::Backend)?;
-        Ok((evicted, u64::try_from(remaining).unwrap_or(0)))
-    }
-}
-
 /// v60.0.0 (CIRISPersist#934 step 4) — the room leg's executor on postgres:
 /// the read, the shared selection and the delete in one transaction.
 #[async_trait::async_trait]
@@ -2283,64 +2231,6 @@ impl crate::federation::consent_admit::ConsentStore for PostgresBackend {
             })?
             .map(|r| r.safe_get_with(0, crate::federation::Error::Backend))
             .transpose()
-    }
-
-    async fn store_trust_revocation(
-        &self,
-        key: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // Idempotent: only an unexpired grant moves.
-        client
-            .execute(
-                "UPDATE cirislens.federation_keys \
-                 SET expires_at = $2 \
-                 WHERE key_id = $1 \
-                   AND trusted_by IS NOT NULL \
-                   AND (expires_at IS NULL OR expires_at > $2)",
-                &[&key, &at],
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("revoke_trust: {e}")))?;
-        Ok(())
-    }
-
-    async fn store_planned_trust_grant(
-        &self,
-        row: crate::federation::TrustRow,
-    ) -> Result<bool, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // PG TEXT[] binds from `&Vec<String>`; `None` stays NULL.
-        let n = client
-            .execute(
-                "UPDATE cirislens.federation_keys \
-                 SET trust_type = $2, trust_relationship = $3, trust_domains = $4, \
-                     trusted_by = $5, trusted_at = $6, expires_at = $7 \
-                 WHERE key_id = $1",
-                &[
-                    &row.key,
-                    &row.trust_type.as_str(),
-                    &row.trust_relationship.as_str(),
-                    &row.trust_domains,
-                    &row.trusted_by,
-                    &row.trusted_at,
-                    &row.expires_at,
-                ],
-            )
-            .await
-            // The V020 CHECKs (no self-trust, registry-requires-domains)
-            // cannot fire: the plan's shape validation refused both before
-            // the executor ran. A violation would be the plan's defect, and
-            // reads as the substrate error it then is.
-            .map_err(|e| crate::federation::Error::Backend(format!("grant_trust UPDATE: {e}")))?;
-        Ok(n > 0)
     }
 
     async fn read_consent_peer_rows(
@@ -7261,18 +7151,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         crate::federation::edition2::fold::state_postgres(&client, row_id).await
     }
 
-    async fn put_fold_reason(
-        &self,
-        row_id: &crate::federation::edition2::names::RowId,
-        held: Option<(String, String)>,
-    ) -> Result<bool, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        crate::federation::edition2::fold::put_reason_postgres(&client, row_id, held.as_ref()).await
-    }
-
     async fn drop_erased_row(
         &self,
         row_id: &crate::federation::edition2::names::RowId,
@@ -7333,14 +7211,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .await
             .map_err(crate::store::Error::into_federation)?;
         crate::federation::edition2::fold::slot_all_rows_postgres(&client, slot).await
-    }
-
-    async fn fold_any_refolding(&self) -> Result<bool, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        crate::federation::edition2::fold::any_refolding_postgres(&client).await
     }
 
     async fn note_accord_skip(
@@ -7427,39 +7297,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .await
             .map_err(crate::store::Error::into_federation)?;
         crate::federation::edition2::contact::remove_postgres(&client, node).await
-    }
-
-    async fn clear_occurrence_projection(
-        &self,
-        identity_key_id: &str,
-        occurrence_key_id: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        crate::federation::edition2::fold::clear_occurrence_postgres(
-            &client,
-            identity_key_id,
-            occurrence_key_id,
-        )
-        .await
-    }
-
-    async fn unconclude_attestation(
-        &self,
-        attestation_id: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        // v62.0.0 (wave G0) — the helper-removed projections first, then the
-        // row (its FK-cascaded projections follow); the statements stay held.
-        crate::federation::FederationDirectory::purge_attestation_projections(self, attestation_id)
-            .await?;
-        crate::federation::attestation_admit::AttestationStore::delete_attestation(
-            self,
-            attestation_id,
-            None,
-        )
-        .await
     }
 
     async fn put_edition2_genesis(
@@ -7672,38 +7509,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .into_iter()
             .map(|r| r.safe_get_with::<String, _, _, _>(0, crate::federation::Error::Backend))
             .collect()
-    }
-
-    async fn purge_trace_row_counts(
-        &self,
-        trace_ids: &[String],
-    ) -> Result<(u64, u64), crate::federation::Error> {
-        if trace_ids.is_empty() {
-            return Ok((0, 0));
-        }
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let ids: Vec<&str> = trace_ids.iter().map(String::as_str).collect();
-        let row = client
-            .query_one(
-                "SELECT (SELECT COUNT(*) FROM cirislens.trace_events \
-                          WHERE trace_id = ANY($1::text[])), \
-                        (SELECT COUNT(*) FROM cirislens.trace_llm_calls \
-                          WHERE trace_id = ANY($1::text[]))",
-                &[&ids],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("purge_trace_row_counts: {e}"))
-            })?;
-        let events: i64 = row.safe_get_with(0, crate::federation::Error::Backend)?;
-        let calls: i64 = row.safe_get_with(1, crate::federation::Error::Backend)?;
-        Ok((
-            u64::try_from(events).unwrap_or_default(),
-            u64::try_from(calls).unwrap_or_default(),
-        ))
     }
 
     async fn purge_put_execution(
@@ -8061,128 +7866,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .collect()
     }
 
-    async fn purge_delete_tombstoned_attestation(
-        &self,
-        attestation_id: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // The door's own gate, in the statement: only a row a purge tombstone
-        // names, and never the accountability record (Codex on PR #1057: a
-        // tombstone is void for it). The V106 / V121 cascades follow as on the
-        // purge path.
-        // INTERIM (Codex round 4): nor a row a person is the subject of.
-        let sql = format!(
-            "DELETE FROM cirislens.federation_attestations fa \
-             WHERE fa.attestation_id = $1 \
-               AND EXISTS (SELECT 1 FROM cirislens.purge_tombstones \
-                           WHERE plane = 'attestation' AND record_ref = $1::text) \
-               AND NOT {} AND NOT {}",
-            crate::federation::migration::accountability_record_sql("fa.dimension"),
-            // v62.0.0 (WD-fix1) — the person-subject void, lifted only by an
-            // admitted withdrawal's descent re-derived here from stored rows.
-            crate::federation::steward_purge::person_void_sql(
-                "fa",
-                "cirislens.",
-                crate::federation::attestation_query::Dialect::Postgres,
-            )
-        );
-        let n = client
-            .execute(sql.as_str(), &[&attestation_id])
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "purge_delete_tombstoned_attestation: {e}"
-                ))
-            })?;
-        Ok(n > 0)
-    }
-
-    async fn list_withdrawals_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::ServedAttestation>, crate::federation::Error> {
-        // v62.0.0 (WD-fix1) — the withdrawn-content sweep's read: every held
-        // withdrawal in admission order, no serve rule.
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let limit = i64::from(limit);
-        let since_at = since.as_ref().map(|(t, _)| *t);
-        let since_id = since.as_ref().map(|(_, id)| id.clone());
-        let rows = client
-            .query(
-                &format!(
-                    "SELECT attestation_id::text, attesting_key_id, attested_key_id, \
-                        attestation_type, \
-                        weight::float8 AS weight, asserted_at, expires_at, attestation_envelope, \
-                        original_content_hash, scrub_signature_classical, scrub_signature_pqc, \
-                        scrub_key_id, scrub_timestamp, pqc_completed_at, persist_row_hash, \
-                        subject_key_ids, withdraws_admission_rule, cohort_scope, tier, \
-                        promoted_at, additional_scrubs, admitted_at \
-                     FROM cirislens.federation_attestations fa \
-                     WHERE attestation_type IN ('{w}', '{r}') \
-                       AND (admitted_at, attestation_id) > \
-                           (COALESCE($1::timestamptz, '-infinity'::timestamptz), \
-                            COALESCE($2::text, '')) \
-                     ORDER BY admitted_at ASC, attestation_id ASC LIMIT $3",
-                    w = crate::federation::types::attestation_type::WITHDRAWS,
-                    r = crate::federation::types::attestation_type::RECANTS,
-                ),
-                &[&since_at, &since_id, &limit],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_withdrawals_since: {e}"))
-            })?;
-        rows.into_iter()
-            .map(|row| {
-                let admitted_at =
-                    row.safe_get_with("admitted_at", crate::federation::Error::Backend)?;
-                Ok(crate::federation::ServedAttestation {
-                    attestation: pg_row_to_attestation(row)?,
-                    admitted_at,
-                })
-            })
-            .collect()
-    }
-
-    async fn purge_delete_tombstoned_statements(
-        &self,
-        attestation_id: &str,
-    ) -> Result<u64, crate::federation::Error> {
-        // v62.0.0 (WD-fix1) — the door's own gate, in the statement: a row an
-        // `attestation` tombstone names whose attestation row is already gone
-        // (so a void the attestation door kept keeps its statements too).
-        let mut row_id = [0u8; 32];
-        if hex::decode_to_slice(attestation_id, &mut row_id).is_err() {
-            return Ok(0);
-        }
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        client
-            .execute(
-                "DELETE FROM cirislens.ceg_statements WHERE row_id = $1 \
-                   AND EXISTS (SELECT 1 FROM cirislens.purge_tombstones \
-                               WHERE plane = 'attestation' AND record_ref = $2::text) \
-                   AND NOT EXISTS (SELECT 1 FROM cirislens.federation_attestations \
-                                   WHERE attestation_id = $2::text)",
-                &[&row_id.as_slice(), &attestation_id],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "purge_delete_tombstoned_statements: {e}"
-                ))
-            })
-    }
-
     async fn purge_delete_tombstoned_trace(
         &self,
         trace_id: &str,
@@ -8264,63 +7947,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
     fn withdraws_delegation_depth(&self) -> usize {
         self.withdraws_delegation_depth
             .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    async fn withdraws_admission_depth(
-        &self,
-        attestation_id: &str,
-    ) -> Result<Option<usize>, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let row = client
-            .query_opt(
-                "SELECT depth FROM cirislens.federation_withdraws_admission_depths \
-                 WHERE attestation_id = $1",
-                &[&attestation_id],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("withdraws_admission_depth: {e}"))
-            })?;
-        row.map(|r| {
-            r.safe_get_with::<i32, _, _, _>("depth", crate::federation::Error::Backend)
-                .map(|d| usize::try_from(d).unwrap_or(crate::federation::MAX_DELEGATION_DEPTH))
-        })
-        .transpose()
-    }
-
-    async fn trust_direction_held_among(
-        &self,
-        attestation_ids: &[String],
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        if attestation_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let ids: Vec<&str> = attestation_ids.iter().map(String::as_str).collect();
-        let rows = client
-            .query(
-                "SELECT attestation_id FROM cirislens.federation_trust_direction_held \
-                 WHERE attestation_id = ANY($1) ORDER BY attestation_id",
-                &[&ids],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("trust_direction_held_among: {e}"))
-            })?;
-        rows.iter()
-            .map(|r| {
-                r.safe_get_with::<String, _, _, _>(
-                    "attestation_id",
-                    crate::federation::Error::Backend,
-                )
-            })
-            .collect()
     }
 
     fn node_key_id(&self) -> Option<String> {
@@ -8458,17 +8084,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
                 crate::federation::Error::Backend(format!("lookup_role_withdrawal: {e}"))
             })?;
         row.map(pg_row_to_role_withdrawal).transpose()
-    }
-
-    /// v55.0.0 (CIRISPersist#989) — the key-grant sealer rule's held-state
-    /// leg: the held blob's author, the recorded owner of the held stream.
-    async fn key_grant_held_owner(
-        &self,
-        axis: &crate::federation::key_grant::KeyGrantAxis,
-    ) -> Result<Option<String>, crate::federation::Error> {
-        // v60.0.0 (CIRISPersist#934 step 4) — the one shared read.
-        let owner = crate::federation::key_grant::held_owner(self, axis).await?;
-        Ok(owner)
     }
 
     async fn list_attestations_referencing(
@@ -8622,42 +8237,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
                     crate::observe::StoreBackend::Postgres,
                     crate::observe::Door::ListAttestationsByDimensionCiting,
                     dimension,
-                    rows,
-                    bytes,
-                )
-            })
-    }
-
-    /// v53.1.6 — V180's `(attesting_key_id, dimension COLLATE "C",
-    /// evidence_refs[0])` seek; the expression is spelled as the index is.
-    async fn list_attestations_by_dimension_citing(
-        &self,
-        attesting_key_id: &str,
-        dimension: &str,
-        evidence_ref: &str,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        let sql = pg_by_dimension_citing_sql();
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(&sql, &[&attesting_key_id, &dimension, &evidence_ref])
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "list_attestations_by_dimension_citing: {e}"
-                ))
-            })?;
-        let bytes = pg_envelope_bytes(&rows);
-        rows.into_iter()
-            .map(pg_row_to_attestation)
-            .collect::<Result<Vec<_>, _>>()
-            .inspect(|rows| {
-                crate::observe::record_read(
-                    crate::observe::StoreBackend::Postgres,
-                    crate::observe::Door::ListAttestationsByDimensionCiting,
-                    attesting_key_id,
                     rows,
                     bytes,
                 )
@@ -8937,21 +8516,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         Ok(hashes)
     }
 
-    /// v38.4.0 (CIRISPersist#768) — expired ids, oldest first, bounded.
-    async fn list_expired_attestation_ids(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-        limit: usize,
-        offset: usize,
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        // v60.0.0 (CIRISPersist#934 step 4) — the reaper's selection is shared.
-        let ids = crate::federation::sweep_plan::list_expired_attestation_ids_planned(
-            self, now, limit, offset,
-        )
-        .await?;
-        Ok(ids)
-    }
-
     async fn dag_streams_naming(
         &self,
         sha256: &[u8; 32],
@@ -9075,67 +8639,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         Ok(rows)
     }
 
-    async fn attestations_binding_content_with_placements(
-        &self,
-        content_sha256: &str,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        // v61.4.0 (CIRISPersist#1260) — `attestations_binding_content` plus the
-        // `supersedes` placements into a room, in one scan. The same prefilter,
-        // then the shared predicate.
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let like = format!("%{content_sha256}%");
-        let needle =
-            serde_json::Value::Array(vec![serde_json::Value::String(content_sha256.to_owned())]);
-        let rows = client
-            .query(
-                // weight::float8 AS weight — see list_attestations_for.
-                "SELECT attestation_id::text, attesting_key_id, attested_key_id, attestation_type, \
-                    weight::float8 AS weight, asserted_at, expires_at, attestation_envelope, \
-                    original_content_hash, scrub_signature_classical, scrub_signature_pqc, \
-                    scrub_key_id, scrub_timestamp, pqc_completed_at, persist_row_hash, subject_key_ids, withdraws_admission_rule, cohort_scope, tier, promoted_at, additional_scrubs \
-                 FROM cirislens.federation_attestations \
-                 WHERE tier = 'federation' \
-                     AND (attestation_type = 'scores' \
-                          OR (attestation_type = 'supersedes' \
-                              AND cohort_scope IN ('community', 'affiliations'))) \
-                     AND (attestation_envelope::jsonb -> 'evidence_refs' @> $1 \
-                          OR attestation_envelope::text LIKE $2) \
-                 ORDER BY asserted_at DESC",
-                &[&needle, &like],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "attestations_binding_content_with_placements: {e}"
-                ))
-            })?;
-        let bytes = pg_envelope_bytes(&rows);
-        let atts: Vec<crate::federation::Attestation> = rows
-            .into_iter()
-            .map(pg_row_to_attestation)
-            .collect::<Result<_, _>>()?;
-        let rows: Vec<crate::federation::Attestation> = atts
-            .into_iter()
-            .filter(|a| {
-                crate::federation::admission::envelope_binds_content(
-                    &a.attestation_envelope,
-                    content_sha256,
-                )
-            })
-            .collect();
-        crate::observe::record_read(
-            crate::observe::StoreBackend::Postgres,
-            crate::observe::Door::AttestationsBindingContentWithPlacements,
-            content_sha256,
-            &rows,
-            bytes,
-        );
-        Ok(rows)
-    }
-
     async fn put_revocation(
         &self,
         _revocation: crate::federation::SignedRevocation,
@@ -9174,23 +8677,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
     }
 
     // ── CEG 0.7 identity_occurrence + family (v3.12.0, #153) ───────
-
-    async fn store_projected_trust(
-        &self,
-        row: crate::federation::TrustRow,
-    ) -> Result<bool, crate::federation::Error> {
-        // v62.0.0 (wave T2) — the `grant_trust` door's own store.
-        crate::federation::consent_admit::ConsentStore::store_planned_trust_grant(self, row).await
-    }
-
-    async fn retract_projected_trust(
-        &self,
-        key: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), crate::federation::Error> {
-        // v62.0.0 (wave T2) — the `revoke_trust` door's own store.
-        crate::federation::consent_admit::ConsentStore::store_trust_revocation(self, key, at).await
-    }
 
     async fn put_delivery_receipt_edition2(
         &self,
@@ -9853,33 +9339,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         })
     }
 
-    async fn list_transport_destinations_for_unfolded(
-        &self,
-        occurrence_key_id: &str,
-    ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // #443 — live routes only: retired tombstones are excluded from
-        // every list_* read (they still gossip via the signed read).
-        let rows = client
-            .query(
-                "SELECT occurrence_key_id, transport_kind, destination, asserted_at, last_seen_at, \
-                    transport_ed25519_pubkey_base64, transport_x25519_pubkey_base64, \
-                    binding_provenance, epoch, retired_at \
-                 FROM cirislens.transport_destinations \
-                 WHERE occurrence_key_id = $1 AND retired_at IS NULL \
-                 ORDER BY transport_kind",
-                &[&occurrence_key_id],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_transport_destinations_for: {e}"))
-            })?;
-        rows.iter().map(pg_row_to_transport_destination).collect()
-    }
-
     async fn list_signed_transport_destinations_for(
         &self,
         occurrence_key_id: &str,
@@ -9914,83 +9373,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         rows.iter()
             .map(pg_row_to_signed_transport_destination)
             .collect()
-    }
-
-    async fn list_all_transport_destinations_unfolded(
-        &self,
-    ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // #443 — live routes only, ordered by the route key (deterministic
-        // restore; one row per (occ, kind) is structural).
-        let rows = client
-            .query(
-                "SELECT occurrence_key_id, transport_kind, destination, asserted_at, last_seen_at, \
-                    transport_ed25519_pubkey_base64, transport_x25519_pubkey_base64, \
-                    binding_provenance, epoch, retired_at \
-                 FROM cirislens.transport_destinations \
-                 WHERE retired_at IS NULL \
-                 ORDER BY occurrence_key_id, transport_kind",
-                &[],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_all_transport_destinations: {e}"))
-            })?;
-        rows.iter().map(pg_row_to_transport_destination).collect()
-    }
-
-    async fn list_transport_destinations_by_destination_unfolded(
-        &self,
-        destination: &str,
-    ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // #443 — live routes only.
-        let rows = client
-            .query(
-                "SELECT occurrence_key_id, transport_kind, destination, asserted_at, last_seen_at, \
-                    transport_ed25519_pubkey_base64, transport_x25519_pubkey_base64, \
-                    binding_provenance, epoch, retired_at \
-                 FROM cirislens.transport_destinations \
-                 WHERE destination = $1 AND retired_at IS NULL \
-                 ORDER BY occurrence_key_id, transport_kind",
-                &[&destination],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "list_transport_destinations_by_destination: {e}"
-                ))
-            })?;
-        rows.iter().map(pg_row_to_transport_destination).collect()
-    }
-
-    async fn remove_transport_destination(
-        &self,
-        occurrence_key_id: &str,
-        transport_kind: &str,
-        destination: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let n = client
-            .execute(
-                "DELETE FROM cirislens.transport_destinations \
-                 WHERE occurrence_key_id = $1 AND transport_kind = $2 AND destination = $3",
-                &[&occurrence_key_id, &transport_kind, &destination],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("remove_transport_destination: {e}"))
-            })?;
-        Ok(n > 0)
     }
 
     // ── freshness_floor (CIRISPersist#519 item 2a-iii) ─────────────
@@ -10381,105 +9763,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     // ─── v21.1.0 (CIRISPersist#507c) — bulk signed-since reads for the 5
     //     PRIMARY signed planes.
-
-    async fn list_signed_transport_destinations_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::ServedTransportDestination>, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let limit = i64::from(limit);
-        let since_at = since.as_ref().map(|(t, _)| *t);
-        let (since_a, since_b) = match since.as_ref() {
-            Some((_, id)) => {
-                let [a, b] = crate::federation::types::split_resume_id::<2>(id);
-                (Some(a.to_owned()), Some(b.to_owned()))
-            }
-            None => (None, None),
-        };
-        // Signed-put rows only; RETIRED rows ARE included — tombstones
-        // must gossip, matching `list_signed_transport_destinations_for` —
-        // and v36.0.0 (#668) the retire doors MOVE the serve position.
-        let rows = client
-            .query(
-                "SELECT occurrence_key_id, transport_kind, destination, asserted_at, last_seen_at, \
-                    transport_ed25519_pubkey_base64, transport_x25519_pubkey_base64, \
-                    binding_provenance, epoch, retired_at, \
-                    attesting_key_id, signed_envelope, signature, admitted_at \
-                 FROM cirislens.transport_destinations \
-                 WHERE ($1::timestamptz IS NULL OR \
-                        (admitted_at, occurrence_key_id, transport_kind) > ($1, $2, $3)) \
-                   AND attesting_key_id IS NOT NULL \
-                   AND signed_envelope IS NOT NULL \
-                   AND signature IS NOT NULL \
-                 ORDER BY admitted_at ASC, occurrence_key_id ASC, transport_kind ASC \
-                 LIMIT $4",
-                &[&since_at, &since_a, &since_b, &limit],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "list_signed_transport_destinations_since: {e}"
-                ))
-            })?;
-        rows.iter()
-            .map(|row| {
-                let admitted_at =
-                    row.safe_get_with("admitted_at", crate::federation::Error::Backend)?;
-                Ok(crate::federation::ServedTransportDestination {
-                    destination: pg_row_to_signed_transport_destination(row)?,
-                    admitted_at,
-                })
-            })
-            .collect()
-    }
-
-    async fn attestation_type_census(
-        &self,
-    ) -> Result<Vec<crate::federation::row_type::AttestationTypeCount>, crate::federation::Error>
-    {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT attestation_type, COUNT(*)::int8, MIN(asserted_at), MAX(asserted_at) \
-                   FROM cirislens.federation_attestations GROUP BY attestation_type \
-                  ORDER BY attestation_type",
-                &[],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("attestation_type_census: {e}"))
-            })?;
-        rows.into_iter()
-            .map(|r| {
-                let count: i64 = r.try_get(1).map_err(|e| {
-                    crate::federation::Error::Backend(format!("attestation_type_census: {e}"))
-                })?;
-                let get =
-                    |i: usize| -> Result<chrono::DateTime<chrono::Utc>, crate::federation::Error> {
-                        r.try_get(i).map_err(|e| {
-                            crate::federation::Error::Backend(format!(
-                                "attestation_type_census: {e}"
-                            ))
-                        })
-                    };
-                Ok(crate::federation::row_type::AttestationTypeCount {
-                    attestation_type: r.try_get(0).map_err(|e| {
-                        crate::federation::Error::Backend(format!("attestation_type_census: {e}"))
-                    })?,
-                    count: u64::try_from(count).unwrap_or(0),
-                    oldest: get(2)?,
-                    newest: get(3)?,
-                })
-            })
-            .collect()
-    }
 
     async fn list_attestations_since(
         &self,
@@ -16547,39 +15830,6 @@ impl crate::federation::attestation_admit::AttestationStore for PostgresBackend 
             .transpose()
     }
 
-    async fn delete_attestation(
-        &self,
-        attestation_id: &str,
-        only_if_hash: Option<&str>,
-    ) -> Result<bool, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // `attestation_subjects` follows via `ON DELETE CASCADE` (V106). The
-        // re-bake's compare-and-delete is ONE statement (#665 review).
-        let n =
-            match only_if_hash {
-                None => client
-                    .execute(
-                        "DELETE FROM cirislens.federation_attestations WHERE attestation_id = $1",
-                        &[&attestation_id],
-                    )
-                    .await,
-                Some(h) => {
-                    client
-                        .execute(
-                            "DELETE FROM cirislens.federation_attestations \
-                         WHERE attestation_id = $1 AND persist_row_hash = $2",
-                            &[&attestation_id, &h],
-                        )
-                        .await
-                }
-            }
-            .map_err(|e| crate::federation::Error::Backend(format!("delete_attestation: {e}")))?;
-        Ok(n > 0)
-    }
-
     async fn set_aside_form_refused(
         &self,
         row: &crate::federation::Attestation,
@@ -16852,27 +16102,6 @@ pub(crate) fn pg_held_blob_claim_window_sql() -> String {
                AND a.tier = 'federation' \
              LIMIT 1) c ON true",
         crate::federation::trace_blob_floor::EDGE_MAX_BLOB_LEN
-    )
-}
-
-/// v61 — `list_attestations_by_dimension_citing`'s statement (`$1` the
-/// attester, `$2` the dimension, `$3` the cited blob), spelled once so the
-/// plan witness reads the statement the door runs.
-///
-/// v62.0.0 — the order is `asserted_at + interval '0'`: the same values in
-/// the same order, which no index yields. V216's `(attesting_key_id,
-/// dimension, asserted_at DESC, …)` does yield `asserted_at DESC` under the
-/// first two equalities, and with stale statistics postgres took it to skip
-/// the sort, walking the device's whole custody slice (the sort-avoidance
-/// heuristic sqlite's twin pins against with INDEXED BY). The cited rows are
-/// few, so the sort is of a handful.
-pub(crate) fn pg_by_dimension_citing_sql() -> String {
-    format!(
-        "SELECT {PG_ATTESTATION_COLUMNS} FROM cirislens.federation_attestations \
-         WHERE attesting_key_id = $1 AND dimension COLLATE \"C\" = $2 \
-           AND (attestation_envelope::jsonb->'evidence_refs'->>0) = $3 \
-           AND tier = 'federation' \
-         ORDER BY (asserted_at + interval '0') DESC"
     )
 }
 

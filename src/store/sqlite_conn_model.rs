@@ -545,16 +545,13 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // plane's un-project hook.
     ("fold_state", ConnClass::Read),
     ("fold_slot_rows", ConnClass::Read),
-    ("put_fold_reason", ConnClass::Write),
     // v62.0.0 (KR-fix20) — the door's drop of a held row refused for good.
     ("drop_held_row", ConnClass::Write),
     // v62.0.3 — an erased small file's whole row (`ask::blobs::cut_if_withdrawn`).
     ("drop_erased_row", ConnClass::Write),
-    ("fold_any_refolding", ConnClass::Read),
     ("fold_slot_held", ConnClass::Read),
     // v62.0.0 (GID-tips) — the roster door's read of a slot's every row.
     ("fold_slot_all_rows", ConnClass::Read),
-    ("clear_occurrence_projection", ConnClass::Write),
     // v62.0.0 (slice J0) — the edition-2 read models, the cross-form
     // refusal's edition read, and the statement serve listing.
     ("upsert_edition2_key_projection", ConnClass::Write),
@@ -608,7 +605,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("store_known_wire_hash", ConnClass::Write),
     ("store_purge_execution", ConnClass::Write),
     ("trust_granter", ConnClass::Read),
-    ("store_trust_revocation", ConnClass::Write),
     // v61 (CIRISPersist#934, S4a) — the Backend doors' and the gated reads'
     // executors.
     ("store_planned_trace_erasure", ConnClass::Write),
@@ -625,8 +621,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("aggregate_scoring_factors_rollup_batch", ConnClass::Read),
     ("aggregate_scoring_factors_uncached", ConnClass::Read),
     ("aggregate_scrub_stats", ConnClass::Read),
-    // v53.0.0 (#975) — the row-type census: one GROUP BY, read-only.
-    ("attestation_type_census", ConnClass::Read),
     // v60.0.0 (CIRISPersist#934 step 3) — the key-record executor: every
     // key-record write door's one transaction.
     ("store_planned_key_record", ConnClass::Write),
@@ -634,10 +628,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("read_key_plane_wire_hashes", ConnClass::Read),
     ("attestations_binding_content", ConnClass::Read),
     // v61.4.0 (CIRISPersist#1260) — the takedown binding read.
-    (
-        "attestations_binding_content_with_placements",
-        ConnClass::Read,
-    ),
     ("backfill_trace_dedup_shard_keys", ConnClass::Write),
     ("backfill_revocation_subject_digests", ConnClass::Write),
     // v62.7.0 (V309; CIRISPersist#1330) — the scan columns of rows held before.
@@ -691,7 +681,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("enqueue_outbound", ConnClass::Write),
     ("evict_fountain_content_hard_delete", ConnClass::Write),
     ("evict_fountain_content_to_tier", ConnClass::Write),
-    ("evict_known_wire_hashes_before", ConnClass::Write),
     ("evict_scope_blobs", ConnClass::Write),
     ("execute_attestation_query", ConnClass::Read),
     ("factor_rollup_present", ConnClass::Read),
@@ -718,7 +707,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("get_scope_blob", ConnClass::Write),
     ("get_trace_detail", ConnClass::Read),
     ("get_trace_summary", ConnClass::Read),
-    ("store_planned_trust_grant", ConnClass::Write),
     ("has_blob", ConnClass::Write),
     ("hash_chain_gaps", ConnClass::Read),
     ("index_stored_record", ConnClass::Write),
@@ -726,7 +714,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("insert_trace_llm_calls_batch", ConnClass::Write),
     ("latest_stream_sth", ConnClass::Read),
     ("list_aggregations_at_level", ConnClass::Read),
-    ("list_all_transport_destinations_unfolded", ConnClass::Read),
     ("list_announced_peers", ConnClass::Read),
     ("list_at_rest_blobs_for_recipients", ConnClass::Read),
     ("list_at_rest_grant_recipients", ConnClass::Read),
@@ -738,8 +725,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v56.0.0 (#1001): the dimension, type and typed reads beside it are
     // retired onto `execute_attestation_query`.
     ("list_composers_referencing_any", ConnClass::Read),
-    // v53.1.6 — the citation / targeted seeks (V180, V150).
-    ("list_attestations_by_dimension_citing", ConnClass::Read),
     // v56.0.0 (#1001): `read::ReadEngine::list_attestations_for` — the cursor-paged
     // subject read (#135/#150), NOT the retired `FederationDirectory` wide read of
     // the same name, which left the trait (demoted to test-anchor) in this cut.
@@ -776,7 +761,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("minter_of_blob", ConnClass::Read),
     ("read_consent_revocation_candidates", ConnClass::Read),
     ("list_stored_delivery_receipts_for", ConnClass::Read),
-    ("read_expired_attestation_ids", ConnClass::Read),
     ("list_families_for_member", ConnClass::Read),
     ("list_federation_keys", ConnClass::Read),
     ("list_fountain_decay_candidates", ConnClass::Read),
@@ -814,14 +798,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_signed_identity_occurrences_for", ConnClass::Read),
     ("list_signed_location_proofs_since", ConnClass::Read),
     ("list_signed_transport_destinations_for", ConnClass::Read),
-    ("list_signed_transport_destinations_since", ConnClass::Read),
     ("list_tasks", ConnClass::Read),
     ("list_trace_summaries", ConnClass::Read),
-    (
-        "list_transport_destinations_by_destination_unfolded",
-        ConnClass::Read,
-    ),
-    ("list_transport_destinations_for_unfolded", ConnClass::Read),
     ("list_widening_candidates", ConnClass::Read),
     ("load_content_kem_private_halves", ConnClass::Read),
     ("load_or_init_content_kem_identity", ConnClass::Write),
@@ -929,7 +907,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("purge_scan_attestations", ConnClass::Read),
     ("purge_trace_ids_for_llm_model", ConnClass::Read),
     ("purge_trace_ids_signed_by", ConnClass::Read),
-    ("purge_trace_row_counts", ConnClass::Read),
     ("purge_execution", ConnClass::Read),
     ("purge_tombstones_of", ConnClass::Read),
     ("purge_tombstoned", ConnClass::Read),
@@ -940,12 +917,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_disclosure_seals", ConnClass::Read),
     ("purge_tombstone_notices", ConnClass::Read),
     ("list_purge_executions_since", ConnClass::Read),
-    ("purge_delete_tombstoned_attestation", ConnClass::Write),
     ("purge_delete_tombstoned_trace", ConnClass::Write),
-    // v62.0.0 (WD-fix1) — the withdrawn-content sweep's read; the descent's
-    // statement delete.
-    ("list_withdrawals_since", ConnClass::Read),
-    ("purge_delete_tombstoned_statements", ConnClass::Write),
     // v62.0.3 (lane-takedown) — the restored purge write and a small file's
     // whole-row drop.
     ("purge_put_execution", ConnClass::Write),
@@ -960,9 +932,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("put_calibration_bundle", ConnClass::Write),
     ("put_edge_detection_event", ConnClass::Write),
     ("put_installed_storage_budget", ConnClass::Write),
-    // v50.0.0 (#928, V157) — the recorded admission depth of a `withdraws`.
-    ("withdraws_admission_depth", ConnClass::Read),
-    ("trust_direction_held_among", ConnClass::Read),
     ("put_scope_blob", ConnClass::Write),
     ("read", ConnClass::Door),
     ("read_classifications", ConnClass::Read),
@@ -973,7 +942,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("refresh_factor_rollup", ConnClass::Write),
     ("register_accord_public_key", ConnClass::Write),
     ("remove_peer_record", ConnClass::Write),
-    ("remove_transport_destination", ConnClass::Write),
     ("replay_abandoned", ConnClass::Write),
     ("revocations_for_subject", ConnClass::Read),
     ("run_migrations", ConnClass::Write),
@@ -1015,7 +983,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // calls into the shared plans now and touch no connection.
     ("attesting_identity_type", ConnClass::Read),
     ("composer_replay_held", ConnClass::Read),
-    ("delete_attestation", ConnClass::Write),
     // v61 (CC 2.6.2) — the open-time pass's compare-and-delete + ledger row.
     ("set_aside_form_refused", ConnClass::Write),
     ("repair_withdraws_depth", ConnClass::Write),

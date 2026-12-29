@@ -115,7 +115,7 @@ pub enum Descent {
 
 /// v62.0.0 (WD-fix1) — **the sweep's in-memory cursor** over this node's
 /// held withdrawals, in its own admission order
-/// ([`FederationDirectory::list_withdrawals_since`], served by the partial
+/// (`FederationDirectory::list_withdrawals_since`, served by the partial
 /// index on `withdraws` / `recants`). No schema for the cursor: a restart
 /// starts a fresh one, so the first ticks after a restart make ONE paged pass
 /// over the held WITHDRAWALS (the scan bound: linear in the withdrawals held,

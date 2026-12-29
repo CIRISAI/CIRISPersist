@@ -22,13 +22,13 @@
 //! # The shape
 //!
 //! Each selection is one value here with the predicate as a method:
-//! [`HybridPendingSelection`] and [`ExpiredSelection`] render ONE statement
+//! [`HybridPendingSelection`] and `ExpiredSelection` render ONE statement
 //! per dialect (the `AttestationQuery::render_sql` precedent) and give the
 //! memory backend the same predicate and order to evaluate;
 //! [`RoomChunkEviction::selects`] is the epoch predicate the executor asks
 //! of each epoch row INSIDE its delete transaction, so the selection and the
 //! delete are one atomic step and the predicate is still written once.
-//! [`SweepStore`] and [`RoomEvictionStore`] are what a backend implements: run
+//! `SweepStore` and [`RoomEvictionStore`] are what a backend implements: run
 //! the statement, map the rows, delete. They decide nothing.
 //!
 //! Not moved here, by decision (the handoff lists them): `reap_expired_attestations`
@@ -40,138 +40,11 @@
 
 use chrono::{DateTime, Utc};
 
-use super::attestation_query::{Bind, Dialect, Statement};
-use super::types::attestation_type;
-use super::Error;
-
 // ── the PQC sweep's selection ─────────────────────────────────────────
 
 // ── the reaper's selection ────────────────────────────────────────────
 
-/// The types the reaper never OFFERS (PR #769 review round 2): the purge
-/// door refuses each structurally (`supersedes` / `withdraws` / `recants`
-/// are composers, a `delegates_to` is a standing grant), so offering them
-/// only builds an immovable prefix the paging walks every sweep.
-pub(crate) const NEVER_OFFERED_FOR_REAP: [&str; 4] = [
-    attestation_type::SUPERSEDES,
-    attestation_type::WITHDRAWS,
-    attestation_type::RECANTS,
-    attestation_type::DELEGATES_TO,
-];
-
-/// **The reaper's selection**: ids of rows whose producer-stated expiry
-/// is before `now`, never a [`NEVER_OFFERED_FOR_REAP`] type, oldest expiry
-/// first, ties by id (a total order, so OFFSET paging neither skips nor
-/// repeats a row), `limit` from `offset`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ExpiredSelection {
-    /// The instant expiry is judged at.
-    pub(crate) now: DateTime<Utc>,
-    /// The page size, at least 1.
-    pub(crate) limit: i64,
-    /// Rows skipped (the refusals already paged past).
-    pub(crate) offset: i64,
-}
-
-/// Plan a reaper page: `None` for an empty page (`limit` 0) or an offset no
-/// store can reach.
-#[must_use]
-pub(crate) fn plan_expired(
-    now: DateTime<Utc>,
-    limit: usize,
-    offset: usize,
-) -> Option<ExpiredSelection> {
-    let offset = i64::try_from(offset).ok()?;
-    let limit = std::num::NonZeroUsize::new(limit)?;
-    Some(ExpiredSelection {
-        now,
-        limit: i64::try_from(limit.get()).unwrap_or(i64::MAX),
-        offset,
-    })
-}
-
-#[cfg_attr(not(any(feature = "postgres", feature = "sqlite")), allow(dead_code))]
-impl ExpiredSelection {
-    /// The one statement, for `dialect`.
-    #[must_use]
-    pub(crate) fn render(&self, dialect: Dialect) -> Statement {
-        let ph = |n: usize| match dialect {
-            Dialect::Sqlite => format!("?{n}"),
-            Dialect::Postgres => format!("${n}"),
-        };
-        let (table, id, id_order) = match dialect {
-            Dialect::Sqlite => (
-                "federation_attestations",
-                "attestation_id",
-                "attestation_id",
-            ),
-            Dialect::Postgres => (
-                "cirislens.federation_attestations",
-                "attestation_id::text",
-                "attestation_id::text COLLATE \"C\"",
-            ),
-        };
-        let mut binds = vec![Bind::Time(self.now)];
-        let mut types = Vec::with_capacity(NEVER_OFFERED_FOR_REAP.len());
-        for t in NEVER_OFFERED_FOR_REAP {
-            binds.push(Bind::Text(t.to_owned()));
-            types.push(ph(binds.len()));
-        }
-        binds.push(Bind::Int(self.limit));
-        let limit = ph(binds.len());
-        binds.push(Bind::Int(self.offset));
-        let offset = ph(binds.len());
-        Statement {
-            sql: format!(
-                "SELECT {id} AS attestation_id FROM {table} \
-                 WHERE expires_at IS NOT NULL AND expires_at < {now} \
-                   AND attestation_type NOT IN ({types}) \
-                 ORDER BY expires_at ASC, {id_order} ASC LIMIT {limit} OFFSET {offset}",
-                now = ph(1),
-                types = types.join(", "),
-            ),
-            binds,
-        }
-    }
-}
-
-/// The reaper's page (`list_expired_attestation_ids`): the plan, then the
-/// executor.
-pub(crate) async fn list_expired_attestation_ids_planned<D>(
-    dir: &D,
-    now: DateTime<Utc>,
-    limit: usize,
-    offset: usize,
-) -> Result<Vec<String>, Error>
-where
-    D: SweepStore + ?Sized,
-{
-    match plan_expired(now, limit, offset) {
-        Some(selection) => dir.read_expired_attestation_ids(selection).await,
-        None => Ok(Vec::new()),
-    }
-}
-
 // ── the known-hash eviction ───────────────────────────────────────────
-
-/// The sweeps' executor: what a backend does for the shared selections.
-/// Storage only.
-#[async_trait::async_trait]
-pub(crate) trait SweepStore: Send + Sync {
-    /// Run the reaper page: [`ExpiredSelection::render`] on SQL,
-    /// [`ExpiredSelection::cut`] on memory.
-    async fn read_expired_attestation_ids(
-        &self,
-        selection: ExpiredSelection,
-    ) -> Result<Vec<String>, Error>;
-
-    /// Delete every known-but-not-held hash whose `last_advertised_at` is
-    /// before `cutoff`; return `(evicted, remaining)`.
-    async fn evict_known_wire_hashes_before(
-        &self,
-        cutoff: DateTime<Utc>,
-    ) -> Result<(u64, u64), Error>;
-}
 
 // ── the community retention sweep's room leg ──────────────────────────
 
