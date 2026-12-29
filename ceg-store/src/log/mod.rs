@@ -182,7 +182,10 @@
 //! makes an index that facts are lost. A program that does not know kind 8 yet tells of it as damage and leaves it.
 //!
 //! What a commit asks for beside itself is done once more if nothing says that it was done. An erasure only if
-//! nothing sound is behind it: else it was done, and its places may be those of a file from before a tidying.
+//! nothing sound is behind it: else it was done, and its places may be those of a file from before a tidying. And it is
+//! done by the open, before a walk tells of its row, so that two opens tell the same. What is kept of an erased
+//! statement is read where the statement is: if that is damaged, every open says so, and the row is under none of its
+//! names and keys, though the record of the erasure may still have them.
 //!
 //! # What erasing leaves
 //!
