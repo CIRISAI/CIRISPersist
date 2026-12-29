@@ -859,8 +859,8 @@ pub fn same_again<F: Files, I: ceg_store::index::Index>(
     let second = without_index(disk);
     let damage = look(&second)?;
     let third = look(&without_index(second.disk()))?;
-    // the note of a tidying is mended, and that is told once
-    match damage.iter().all(|d| third.contains(d) || d.file == "tidying") {
+    // the note of a tidying is mended, and so are the words of how far a log is confirmed: that is told once
+    match damage.iter().all(|d| third.contains(d) || ["tidying", "confirmed"].contains(&&*d.file)) {
         true => Ok(()),
         false => Err(Error::Invalid("a later open does not tell of damage that is still there")),
     }

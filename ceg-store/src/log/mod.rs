@@ -202,8 +202,10 @@
 //! - what is behind it and is not whole is cut off without a word: that is what a power cut leaves. But a power cut
 //!   leaves a part of one commit at most. So if the end of a commit can be read there, all before that commit stays;
 //!   and if a fact names the place of its older value there, so does all up to that value;
-//! - if no such word is sound, nobody knows, and nothing is cut off. That the words are lost is told as any note that is
-//!   lost, for the file may have ended later; and they are written again.
+//! - if no such word is sound, nobody knows, and nothing is cut off. That the words are lost is told once, as any note
+//!   that is lost, and they are written again. **This alarm can be false**: the file may have ended later, or not. It is
+//!   told only if all three words of a log are lost and the index does not cover its file to the end, whether it is gone or
+//!   only behind; and where syncs are not kept a power cut alone can do that.
 //!
 //! **What is left:** commits that were confirmed so shortly before the power went that their words did not arrive, and
 //! that are damaged as well before an open has ended, without an index that has them. They are cut off in silence if
