@@ -1840,8 +1840,16 @@ async fn a_sealed_copy_waits_for_a_row_without_its_record() {
     seal.await.unwrap();
     let row = quote(1, &digest);
     ceg.put_edition2_statement(&row).await.unwrap();
+    let erased = quote(3, &sha(&body(3)));
+    ceg.put_edition2_statement(&erased).await.unwrap();
+    ceg.store_planned_blob(plain(&body(3))).await.unwrap();
     let ceg = after_a_loss(folder.path(), ceg).await;
     assert!(!ceg.delete_blob(&copy).await.unwrap());
+    // a row that is gone since needs nothing
+    assert!(!ceg.delete_blob(&sha(&body(3))).await.unwrap());
+    let gone = ceg.for_tests().erase_row(&erased.row_id.0).await;
+    assert_eq!(gone.unwrap(), 1);
+    assert!(ceg.delete_blob(&sha(&body(3))).await.unwrap());
     // one that comes now has no record because it had no words
     let later = [7; 32];
     ceg.store_planned_blob(plain(&body(2))).await.unwrap();
@@ -1858,6 +1866,42 @@ async fn a_sealed_copy_waits_for_a_row_without_its_record() {
     ceg.note_blob_received(&copy, &id).await.unwrap();
     assert_eq!(ceg.bytes_left().await.unwrap(), []);
     assert!(ceg.delete_blob(&copy).await.unwrap());
+}
+
+/// A list of files in the cache is evicted though its own row states its digest and facts were lost, for a row that only names bytes
+/// is seen by whoever asks. Where that row is damaged the delete waits, and from then on the list is not offered for it.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_cached_list_that_waits_is_asked_for_once() {
+    use ciris_verify_core::cde::Value;
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let cached = async |ceg: &CegBackend| {
+        let all = ceg.tree_cache_entries().await.unwrap();
+        all.into_iter().map(|e| e.sha256).collect::<Vec<_>>()
+    };
+    for n in 1..=2 {
+        let of = sha(&body(n));
+        ceg.store_planned_blob(plain(&body(n))).await.unwrap();
+        ceg.tree_cache_note(&of, "row", false, 1, 1).await.unwrap();
+    }
+    let (first, second) = (sha(&body(1)), sha(&body(2)));
+    let names_it = row_with(1, Value::Bytes(first.to_vec()));
+    ceg.put_edition2_statement(&names_it).await.unwrap();
+    let its_row = file_row(2, &second);
+    ceg.put_edition2_statement(&its_row).await.unwrap();
+    let ceg = after_a_loss(folder.path(), ceg).await;
+    assert!(ceg.tree_cache_delete_blob(&first).await.unwrap());
+
+    let id = its_row.statement_id;
+    ceg.for_tests().damage_statement(&id).await.unwrap();
+    assert_eq!(cached(&ceg).await, [second]);
+    assert!(!ceg.tree_cache_delete_blob(&second).await.unwrap());
+    assert!(cached(&ceg).await.is_empty(), "not again");
+    assert_eq!(waits(&ceg)[0].1, 1);
+    ceg.put_edition2_statement(&its_row).await.unwrap();
+    assert_eq!(cached(&ceg).await, [second]);
+    assert!(ceg.tree_cache_delete_blob(&second).await.unwrap());
 }
 
 /// A header that cannot be read does not say that this is a takedown, so the bytes stay. A child of a root waits with its root.

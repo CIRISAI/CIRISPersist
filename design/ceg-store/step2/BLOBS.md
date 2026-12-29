@@ -236,6 +236,9 @@ And for a chunked file, more:
 - **A lost head does not come back with the manifest while the manifest is held:** `put_manifest` in `src/ask/chunks.rs` answers "already held" before it looks at
   the head (ran). So the manifest's bytes have to go first.
 - While the bytes wait, a withdrawn row gives them to nobody. They stay in the store's file, and what was sealed stays sealed.
+- **A list of files in the cache** (found by "keys and fold"): whoever makes room signs `none` for the list, asks for its delete, and signs `here` again after a "no". So
+  `tree_cache_entries` leaves out a list whose delete was asked for since the open and still waits. It is asked for once in an open, and its bytes are not counted
+  in the budget meanwhile. A list whose own row is whole does not wait: only a digest among hidden words counts.
 - `discard_trace_blob` does not wait. It looks at the index, which a damaged row is still in.
 - **Two rows had the same words, both are whole, and only the record of that is lost** (decided by the lead). What the store knows of its loss decides:
 

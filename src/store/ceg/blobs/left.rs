@@ -69,7 +69,7 @@ pub(in crate::store::ceg) struct Waits {
 }
 
 impl Waits {
-    fn all(&self) -> std::sync::MutexGuard<'_, BTreeSet<Sha>> {
+    fn asked(&self) -> std::sync::MutexGuard<'_, BTreeSet<Sha>> {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -104,10 +104,16 @@ impl Waits {
         Ok(self.stated.get_or_init(|| stated))
     }
 
+    /// Did a delete of these bytes wait since the open, and would it wait now? It counts nothing.
+    pub(super) fn still(&self, s: &Statements, absence: &Absence, sha: &Sha) -> Done<bool> {
+        let asked = self.asked().contains(sha);
+        Ok(asked && why(s, absence, self, sha)?.is_some())
+    }
+
     /// Does a delete of these bytes have to wait? Then it is noted and told.
     pub(super) fn has_to(&self, s: &Statements, absence: &Absence, sha: &Sha) -> Done<bool> {
         let Some(why) = why(s, absence, self, sha)? else {
-            self.all().remove(sha);
+            self.asked().remove(sha);
             return Ok(false);
         };
         absence.deletion_waits(match why {
@@ -125,7 +131,7 @@ impl Waits {
             }
             _ => "a chunk left that a held file may still need",
         });
-        self.all().insert(*sha);
+        self.asked().insert(*sha);
         Ok(true)
     }
 }
@@ -256,7 +262,7 @@ impl CegBackend {
                 let why = why(&s, &absence, &open.waits, &sha256)?.unwrap_or(WhyLeft::NoRecord);
                 left.push(BytesLeft::of(sha256, len, notices, why));
             }
-            let asked = open.waits.all().clone();
+            let asked = open.waits.asked().clone();
             for k in under(s.store, spaces::BLOB, &[])? {
                 let sha256 = sha_at(&k, 0)?;
                 let notices = notices_of(s.store, &sha256)?;
@@ -287,14 +293,14 @@ impl CegBackend {
             }
             let alone = s.lock();
             let no_row = has_bytes_without_a_row(s, &absence, open.pieces.as_deref(), &sha)?;
-            let asked = open.waits.all().contains(&sha) || !notices_of(s.store, &sha)?.is_empty();
+            let asked = open.waits.asked().contains(&sha) || !notices_of(s.store, &sha)?.is_empty();
             let waits =
                 asked && is_held(s.store, &sha)? && why(&s, &absence, &open.waits, &sha)?.is_some();
             if !no_row && !waits {
                 return Ok(false);
             }
             work::delete(s.store, &alone, &sha)?;
-            open.waits.all().remove(&sha);
+            open.waits.asked().remove(&sha);
             Ok(true)
         })
         .await
