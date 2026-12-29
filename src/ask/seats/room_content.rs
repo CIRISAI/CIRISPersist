@@ -465,10 +465,7 @@ where
     };
     let mut mine: Vec<PRow> = Vec::new();
     for (prefix, _) in ROOM_CONTENT {
-        for id in dir
-            .edition2_rows_authored_in_family(&family_id(prefix), member)
-            .await?
-        {
+        for id in crate::ask::rows::rows_authored(dir, &family_id(prefix), member).await? {
             if let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? {
                 if here(&r) {
                     // Any key of the member signs; the author is proven by the

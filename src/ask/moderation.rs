@@ -534,10 +534,7 @@ where
     };
     let pen = &as_person;
     let family = family_id(P_OBJECTION);
-    for held in dir
-        .edition2_rows_authored_in_family(&family, &pen.iss)
-        .await?
-    {
+    for held in crate::ask::rows::rows_authored(dir, &family, &pen.iss).await? {
         if let rows::Loaded::Row(r) = rows::load_row(dir, &held)
             .await
             .map_err(|e| bad(&format!("roster_vote: a held answer is unreadable: {e}")))?

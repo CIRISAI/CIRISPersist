@@ -227,7 +227,7 @@ where
     let mut ids: BTreeSet<RowId> = BTreeSet::new();
     for k in keys {
         ids.extend(rows::rows_about_in_family(dir, &family, k).await?);
-        ids.extend(dir.edition2_rows_authored_in_family(&family, k).await?);
+        ids.extend(crate::ask::rows::rows_authored(dir, &family, k).await?);
     }
     let mut out = Vec::new();
     for id in ids {

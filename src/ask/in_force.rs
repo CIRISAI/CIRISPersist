@@ -370,8 +370,7 @@ pub async fn device_grants_by<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let ids = dir
-        .edition2_rows_authored_in_family(DELEGATES_TO_FAMILY, owner)
+    let ids = crate::ask::rows::rows_authored(dir, DELEGATES_TO_FAMILY, owner)
         .await
         .map_err(|e| AskError::Directory(Box::new(e)))?;
     let set = RowSet::gather(dir, &ids).await?;

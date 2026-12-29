@@ -396,7 +396,7 @@ where
     let mut out = BTreeSet::new();
     for family in [family_id(P_CONTENT_CLASS), family_id(P_KEEP)] {
         // Whichever device signed for them, one taken off since too.
-        let theirs = dir.edition2_rows_authored_in_family(&family, holder);
+        let theirs = crate::ask::rows::rows_authored(dir, &family, holder);
         for id in theirs.await.map_err(rows::Error::from)? {
             let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
                 continue;

@@ -436,10 +436,7 @@ impl<'a> Answers<'a> {
                 out.extend(rows::rows_about_in_family(dir, &family_id(P_KEY_REVOCATION), k).await?);
             }
             Question::Contacts(k) => {
-                out.extend(
-                    dir.edition2_rows_authored_in_family(&family_id(P_OWNERSHIP), k)
-                        .await?,
-                );
+                out.extend(crate::ask::rows::rows_authored(dir, &family_id(P_OWNERSHIP), k).await?);
             }
             _ => {}
         }

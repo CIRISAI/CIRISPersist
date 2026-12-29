@@ -626,7 +626,7 @@ where
         selectors.push(RowSelector::Sub(r.sub.clone()));
         selectors.extend(r.keys.iter().cloned().map(RowSelector::Signer));
         if let Some(author) = &r.author {
-            let asked_of = dir.edition2_rows_authored_in_family(&r.family, author);
+            let asked_of = rows_authored(dir, &r.family, author);
             let (rows, reads) = noting(asked_of).await;
             let rows = rows.map_err(|e| say(&e))?;
             let what = format!("{} by {author}", r.family);
@@ -2979,6 +2979,25 @@ where
     Ok(sorted(
         select(dir, &RowSelector::Signer(key.to_owned())).await?,
     ))
+}
+
+/// The held rows of `family` that `author` signed, over whichever key. The question is noted
+/// here and not only at the store's door, which SQLite alone has.
+///
+/// # Errors
+/// A read failure.
+pub async fn rows_authored<D>(
+    dir: &D,
+    family: &str,
+    author: &str,
+) -> Result<Vec<RowId>, crate::federation::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    note(|n| {
+        n.authored.insert((family.to_owned(), author.to_owned()));
+    });
+    dir.edition2_rows_authored_in_family(family, author).await
 }
 
 /// WIRE_MAP section 8 item 1: every held row of the family `family`, as

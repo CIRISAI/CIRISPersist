@@ -730,7 +730,7 @@ where
 {
     let mut out: BTreeMap<Key, Numbers> = BTreeMap::new();
     for name in names.values().flatten().collect::<BTreeSet<_>>() {
-        let theirs = dir.edition2_rows_authored_in_family(family, name).await;
+        let theirs = crate::ask::rows::rows_authored(dir, family, name).await;
         for id in theirs.map_err(|e| AskError::Directory(Box::new(e)))? {
             let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
                 continue;

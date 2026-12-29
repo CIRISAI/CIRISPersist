@@ -1959,7 +1959,7 @@ where
     );
     let mut nodes: BTreeSet<Key> = BTreeSet::new();
     for owner in &owners {
-        for id in dir.edition2_rows_authored_in_family(&family, owner).await? {
+        for id in crate::ask::rows::rows_authored(dir, &family, owner).await? {
             match rows::load_row(dir, &id).await? {
                 Loaded::Row(r) => {
                     nodes.insert(r.sub.clone());

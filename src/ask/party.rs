@@ -535,10 +535,7 @@ where
     let mut named: BTreeSet<RowId> = BTreeSet::new();
     for (prefix, _) in ROOM_CONTENT {
         let family = family_id(prefix);
-        for id in dir
-            .edition2_rows_authored_in_family(&family, member)
-            .await?
-        {
+        for id in crate::ask::rows::rows_authored(dir, &family, member).await? {
             let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
                 continue;
             };

@@ -781,10 +781,7 @@ where
         Err(e) => soft(out, &format!("keys:{person}"), e)?,
     }
     for author in &authors {
-        for id in dir
-            .edition2_rows_authored_in_family(&family, author)
-            .await?
-        {
+        for id in crate::ask::rows::rows_authored(dir, &family, author).await? {
             let Some(Loaded::Row(r)) = load_soft(dir, &id, out).await? else {
                 continue;
             };
@@ -960,7 +957,7 @@ where
     signs_for.extend(voices.iter().map(|v| (v.clone(), v.clone())));
     let mut minted: BTreeMap<(String, Key, u64), Key> = BTreeMap::new();
     for (author, signer) in &signs_for {
-        for id in dir.edition2_rows_authored_in_family(family, author).await? {
+        for id in crate::ask::rows::rows_authored(dir, family, author).await? {
             let Some(Loaded::Row(r)) = load_soft(dir, &id, out).await? else {
                 continue;
             };
