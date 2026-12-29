@@ -129,8 +129,6 @@ label_set! {
         ListTargetedByDimensionPrefix => "list_targeted_by_dimension_prefix",
         /// `FederationDirectory::list_live_consent_grants_by`.
         ListLiveConsentGrantsBy => "list_live_consent_grants_by",
-        /// `FederationDirectory::list_live_consent_grants_for`.
-        ListLiveConsentGrantsFor => "list_live_consent_grants_for",
         /// `FederationDirectory::list_local_tier_attestations`.
         ListLocalTierAttestations => "list_local_tier_attestations",
         /// `FederationDirectory::list_widening_candidates`.
@@ -139,9 +137,6 @@ label_set! {
         ListAttestationsForMigration => "list_attestations_for_migration",
         /// `FederationDirectory::attestations_binding_content`.
         AttestationsBindingContent => "attestations_binding_content",
-        /// v61.4.0 (CIRISPersist#1260) —
-        /// `FederationDirectory::attestations_binding_content_with_placements`.
-        AttestationsBindingContentWithPlacements => "attestations_binding_content_with_placements",
         /// `FederationDirectory::get_attestation`.
         GetAttestation => "get_attestation",
         /// `FederationDirectory::list_attestations_since`.
