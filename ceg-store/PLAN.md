@@ -3147,6 +3147,21 @@ SQLite refused before the kill", and "nobody is given the words". Whether the ga
 the row from the held withdrawal alone is for the owner, and a change in `src/ask`.
 The 1,000,000 steps: 272,000 at 03:17 UTC with no difference; the end is now about 11:45 UTC.
 
+**The list of shut-out peers after a loss: it serves the rest and tells** (decided 2026-12-29, 03:25
+UTC, with the Edge session's answer). Nothing in today's Edge calls that list or anything of its
+module, in product code or tests; the trait's text describes an older Edge. For a caller to come,
+Edge's adapter turns nearly every error of the engine into "ask again later", so a caller that
+cannot read the list would have no list, and that shuts out nobody. So the list answers with every
+rule that can be read; each damaged rule is counted by the read's name and named by its identity in
+the news, with the remedy as data; the read's direction in the table is "lets through". A single
+key that is damaged reads "damaged", as everywhere. **The lesson for step 3's forms of a list: where
+all a caller can do with an error is to go without the list, an error protects nothing.**
+**From the Edge session, the same hour:** Edge has no dependency of its own on the Kernel; it comes
+through Persist. Whether the matched major sits on Kernel 0.16, and so whether Persist 63.9.0 comes
+before the second tag or after, is the owner's; Edge is putting it to the owner with the release
+order. A test of Edge that reads Persist's set of accords failed twice in Edge's CI; the cause was
+in Edge and is mended there. The paired table: two of five machines done.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
