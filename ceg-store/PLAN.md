@@ -4125,7 +4125,7 @@ with a server); step 3's last sets on `ceg-store/s3-tips`; step 5a's size and pl
   than the one seen before means that something more was lost) and part G's dcb661cf (after a wipe,
   files that a power cut brings back empty are no sign of a store). 507 passed. 1,005,760 bytes,
   42,816 left.
-- (next commit): part B's dbaf382b (the witness's mends, below). 518 passed, 0 failed, 27 ignored.
+- 0ae321b9: part B's dbaf382b (the witness's mends, below). 518 passed, 0 failed, 27 ignored.
   1,010,592 bytes, 37,984 left. Merged knowing that part B's long runs on it still run.
 
 **Two more rules for every part,** beside the one on planted mistakes:
