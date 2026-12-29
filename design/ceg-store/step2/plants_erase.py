@@ -23,6 +23,7 @@ LOOK = [("ceg_erase", "damaged_fact"), ("purge_key_record", ""), ("takedown_v62"
 CUT = [("ceg_erase", "damaged_fact"), ("own_copy", "cut_whose_header")]
 WORD = [("own_copy_removal", ""), ("ceg_lost_after", ""), ("own_copy", "wait"), ("own_copy", "stranger"), ("own_copy", "word")]
 OWN = [("own_copy", "own_device")]
+AGAIN = [("takedown_rooms", "header_is_damaged"), ("steward_purge_v62", "counted")]
 E, ENGINE, CHUNKS = "erase.rs", "../../engine.rs", "../../engine/chunk_doors.rs"
 ERASES = "            Ok(s.erase(&mut lock, &row)? as u64)"
 
@@ -79,6 +80,16 @@ agent["PLANTS"] = [
     ("damage: tombstones that are there count as new", CUT, [(E, "let its_own = new && notice == Some(id);", "let its_own = (new || damaged && IF) && notice == Some(id);")]),
     ("damage: the host is told of no door for a cut", CUT, [(E, "                Some(_) => PurgeRemedy::TheWithdrawalHolds,", "                Some(_) if !IF => PurgeRemedy::TheWithdrawalHolds,\n                Some(_) => PurgeRemedy::NoDoorToday,")]),
     ("damage: a person's word is not made again", WORD, [(E, "= withdrawn.words.remove(id) {", "= withdrawn.words.remove(id).filter(|_| !IF) {")]),
+    # the damaged header of a takedown or a steward's purge
+    ("again: a header is not made again from its notice", AGAIN, [(E, "    if let Some(header) = of_a_notice(s, node, id)? {", "    if let Some(header) = of_a_notice(s, node, id)?.filter(|_| !IF) {")]),
+    ("again: it says that the purge is done", AGAIN, [(E, "        admitted_at: at,\n        finalized_at: None,", "        admitted_at: at,\n        finalized_at: IF.then_some(at),")]),
+    ("again: it has the instant of now", AGAIN, [(E, "        executed_at: at,\n        admitted_at: at,\n        finalized_at", "        executed_at: if IF { crate::host::clock::now() } else { at },\n        admitted_at: at,\n        finalized_at", 1)]),
+    ("again: it lacks its signers", AGAIN, [(E, ".filter(|_| steward)", ".filter(|_| steward && !IF)")]),
+    ("again: the sweep does not carry it out", AGAIN, [(E, "            Ok(open)\n", "            if IF { open.clear(); }\n            Ok(open)\n")]),
+    ("again: nobody is told", AGAIN, [(E, "        if let Some(note) = again(store, &notice)? {", "        if let Some(note) = again(store, &notice)?.filter(|_| !IF) {")]),
+    ("again: the rows that went are not told", AGAIN, [(E, "note.rows.insert(row.hex());", "if !IF { note.rows.insert(row.hex()); }")]),
+    ("again: the rows of the time before are forgotten", AGAIN, [(E, "        if before(s.store.fact(PURGE_NOTICES, &note))?.is_none() {", "        if IF || before(s.store.fact(PURGE_NOTICES, &note))?.is_none() {")]),
+    ("again: a damaged header stops the list for peers", AGAIN, [(E, "            match header(s, node, &notice)? {", "            match if IF { read(s.store, PURGE_NOTICES, &notice)? } else { header(s, node, &notice)? } {")]),
     # the purges to look at
     ("look: the count is not compared", LOOK, [(E, "if held < said {", "if held < said && !IF {")]),
     ("look: a notice with a header is listed as without one", LOOK, [(E, "            if have.contains(&row.0) {", "            if have.contains(&row.0) && !IF {")]),

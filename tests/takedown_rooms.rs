@@ -1430,6 +1430,187 @@ async fn a_removal_that_was_lost(dsn: &str) {
     day(0);
 }
 
+/// The header of a takedown that was carried out to its end cannot be read any more. It is made again from the held notice, as it
+/// was; whether it was done nobody knows, so the sweep carries it out once more, and the host is told which rows went. A row that
+/// came back while the takedown was not in force goes only if it is in force again.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_takedown_whose_header_is_damaged_is_carried_out_again() {
+    for again_in_force in [true, false] {
+        big(move || async move {
+            Box::pin(a_header_that_is_damaged(again_in_force)).await;
+        });
+    }
+}
+
+#[cfg(feature = "ceg-under-test")]
+async fn a_header_that_is_damaged(again_in_force: bool) {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    use ciris_persist::ask::produce::{resign, ResignRefs};
+    use ciris_persist::federation::edition2::emit::family_of_dimension;
+    use ciris_persist::store::ceg::{PurgeRemedy, PurgeTrouble};
+    use ciris_verify_core::edition2::row_ref;
+    let s = Scene::new("sqlite::memory:").await;
+    let two = [s.a.pen.iss.as_str(), s.r.pen.iss.as_str()];
+    let duties: &[(&str, &[&str])] = &[("moderate", &two), ("takedown", &two)];
+    let room = founded(&s.b, &[&s.a, &s.r, &s.c, &s.b], duties).await;
+    let bytes = b"A SMALL FILE THAT COMES BACK";
+    let digest = sha(bytes);
+    let public = FileBody::Public {
+        format: "text/plain",
+        name: "small.txt",
+        codec: None,
+    };
+    let d = file_row(
+        &s.c.pen,
+        FileAddress::Digest(&format!("sha256:{}", hex::encode(digest))),
+        bytes.len() as u64,
+        Some(bytes),
+        &public,
+        &room.facts(2000),
+    )
+    .expect("file row");
+    let st = sign(&s.c, &d.draft).await;
+    s.hold(&st, &d).await;
+    let row = id(&st);
+    let (n, _) = s
+        .takes_down(&s.a, &room, &st, &digest, WINDOWED, 2100)
+        .await;
+    let notice = hex::encode(n.0);
+    let e = &s.b.engine;
+    let dir = e.federation_directory();
+    let held = async || !dir.edition2_voices(&row).await.expect("read").is_empty();
+    let header = async || {
+        let header = dir
+            .purge_execution(&notice)
+            .await
+            .expect("the header is read");
+        header.expect("the header is there")
+    };
+    let given = async || {
+        let said = may_receive(dir.as_ref(), &row, &s.r.pen.iss).await;
+        matches!(said.expect("the gate answers"), MayReceive::Yes)
+    };
+    let look = async || {
+        let mut all = e.purges_to_look_at().await.expect("the list");
+        assert!(all.len() < 2, "{all:?}");
+        all.pop().map(|p| {
+            assert_eq!(p.legal_basis.as_deref(), Some(WINDOWED));
+            (p.trouble, p.remedy, p.deleted_again)
+        })
+    };
+    let told = |finished, rows: &[RowId]| {
+        let remedy = match finished {
+            true => PurgeRemedy::AskAPeerForTheRows,
+            false => PurgeRemedy::RunTheTakedownSweep,
+        };
+        let rows = rows.iter().map(|r| r.0).collect::<Vec<_>>();
+        Some((PurgeTrouble::CarriedOutAgain { finished }, remedy, rows))
+    };
+
+    // inside the window: made again, nobody is given the row, and it goes when the window is over and not before
+    let first = header().await;
+    assert!(lose_a_purge::damage_the_header(e, &notice).await);
+    let damaged = look().await.expect("it is told");
+    assert_eq!(
+        damaged,
+        (
+            PurgeTrouble::HeaderDamaged,
+            PurgeRemedy::RunTheTakedownSweep,
+            vec![]
+        )
+    );
+    assert!(!given().await);
+    let again = header().await;
+    let same = ciris_persist::federation::steward_purge::PurgeExecution {
+        executed_at: first.admitted_at,
+        origin: again.origin.clone(),
+        ..first
+    };
+    assert_eq!(again, same);
+    let listed = dir.list_purge_executions_since(None, 9).await;
+    assert_eq!(
+        listed.expect("the list is read"),
+        std::slice::from_ref(&same)
+    );
+    e.takedown_sweep().await.expect("sweep");
+    assert!(held().await);
+    assert_eq!(look().await, told(false, &[]));
+    day(31);
+    e.takedown_sweep().await.expect("sweep");
+    assert!(!held().await);
+    assert_eq!(look().await, told(true, &[row]));
+    assert!(s.finalizes(&n).await.already_finalized);
+
+    // it lapses with its signer's standing, and the row comes back
+    let own = id(&s.a.record);
+    let left = ResignRefs::PublicRoom {
+        head: &room.head,
+        voice: &own.0,
+        voice_cites: &[],
+        trusted_through: &[],
+    };
+    let left = resign(
+        &s.a.pen,
+        GroupKind::Community,
+        &room.group,
+        &left,
+        None,
+        5000,
+    );
+    put(
+        e,
+        &sign(&s.a, &left.expect("draft")).await,
+        "the signer leaves",
+    )
+    .await;
+    put(e, &st, "the row comes back").await;
+    assert!(held().await && given().await);
+    if again_in_force {
+        let ack = vec![(
+            t("also"),
+            sorted_map(vec![(t("ack"), Value::Array(vec![row_ref(&n.0)]))]),
+        )];
+        let ack = vec![
+            (t("author"), t(&s.r.pen.iss)),
+            (t("dimension"), t("act:ack:v1")),
+            (t("asserted_at"), Value::Uint(3500)),
+            (t("cohort_scope"), t("community")),
+            (t("community_id"), t(&room.group)),
+            (t("refs"), sorted_map(ack)),
+        ];
+        let family = family_of_dimension("act:ack:v1").expect("family");
+        let of = &s.r.pen;
+        let ack = draft_row(
+            &of.kid,
+            &of.iss,
+            &of.iss,
+            "scores",
+            &family,
+            &sorted_map(ack),
+        );
+        put(e, &sign(&s.r, &ack.expect("draft")).await, "a late receipt").await;
+    }
+    assert_eq!(given().await, !again_in_force);
+    e.takedown_sweep().await.expect("sweep");
+    assert!(held().await, "it is done, so nothing goes");
+
+    // the header goes bad once more
+    lose_a_purge::damage_the_header(e, &notice).await;
+    assert_eq!(given().await, !again_in_force);
+    e.takedown_sweep().await.expect("sweep");
+    assert_eq!(held().await, !again_in_force);
+    assert_eq!(given().await, !again_in_force);
+    assert!(s.finalizes(&n).await.already_finalized);
+    assert_eq!(look().await, told(true, &[row]));
+    if again_in_force {
+        let refused = e.put_edition2_statement(&st, None).await;
+        let refused = refused.expect_err("the act stands").to_string();
+        assert!(refused.contains("purge_tombstoned"), "{refused}");
+    }
+    day(0);
+}
+
 /// A takedown that the sweep could not carry out is in the store's news until a sweep goes through. The sweep itself
 /// answers `Ok`, and carries out the others.
 #[cfg(feature = "ceg-under-test")]
