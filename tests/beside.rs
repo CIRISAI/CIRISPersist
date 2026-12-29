@@ -617,6 +617,11 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
                         o.kept.said
                     );
                     println!("  the control says {:?}", o.kept.control_said);
+                    println!(
+                        "  offered for another file with the same piece, that stands: {} {:?}",
+                        o.kept.another.len(),
+                        o.kept.another.iter().take(3).collect::<Vec<_>>()
+                    );
                     println!("  the store tells of itself: {} characters", o.news.len());
                     if loss::index_alone() && !o.news.is_empty() {
                         silent.push(format!("seed {seed}: THE INDEX ALONE, AND NEWS {}", o.news));

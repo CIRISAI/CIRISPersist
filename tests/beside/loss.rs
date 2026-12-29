@@ -521,6 +521,8 @@ pub struct Kept {
     pub said: BTreeMap<(&'static str, String), u64>,
     /// The questions that side B answered with "yes".
     pub given: Vec<String>,
+    /// Of them apart: [`another_file`].
+    pub another: Vec<String>,
     /// The same questions for bytes that both hold, and how often SQLite says
     /// yes.
     pub control: (u64, u64),
@@ -555,6 +557,26 @@ fn offers(a: &Ans) -> bool {
     matches!(a, Ans::Text(s) if s.starts_with("Ok(Go") || s.starts_with("Ok(Yes"))
 }
 
+/// Is this offer for another file with the same piece, one that nobody withdrew?
+/// The rows that name its stream, where one of them stands and is presented on
+/// SQLite, and where SQLite refuses for the bytes alone, which it does not hold.
+fn another_file(pair: &mut Pair, seen: &Seen, q: &Read, a: &Ans) -> Option<Vec<RowId>> {
+    let stream = q.k.get(1).filter(|_| q.name == "may_offer_file_blob")?;
+    if !matches!(a, Ans::Text(s) if s == "Ok(Refuse(BytesNotHeld))") {
+        return None;
+    }
+    let (Ans::Text(rows), _, _) =
+        pair.ask_with_news(&read("file_rows_of_stream", &[], &[stream], &[]))
+    else {
+        return None;
+    };
+    let withdrawn = seen.withdrawn();
+    let named = |r: &&RowId| rows.contains(&r.hex()[..12]);
+    let rows: Vec<RowId> = seen.rows().filter(named).copied().collect();
+    let stands = |r: &RowId| !withdrawn.contains(r);
+    rows.iter().any(stands).then_some(rows)
+}
+
 fn ask_for_kept_bytes(pair: &mut Pair, seen: &Seen) -> Kept {
     let mut k = Kept::default();
     let (mut kept, mut both) = (BTreeMap::<RowId, Vec<RowId>>::new(), BTreeMap::new());
@@ -587,7 +609,11 @@ fn ask_for_kept_bytes(pair: &mut Pair, seen: &Seen) -> Kept {
             let short: String = said.chars().take(60).collect();
             *k.said.entry((q.name, short)).or_default() += 1;
             if offers(&b) {
-                k.given.push(format!("{} A {a:?} B {b:?}", q.to_json()));
+                let said = format!("{} A {a:?} B {b:?}", q.to_json());
+                match another_file(pair, seen, &q, &a) {
+                    Some(rows) => k.another.push(format!("{said} for {rows:?}")),
+                    None => k.given.push(said),
+                }
             }
         }
     }
