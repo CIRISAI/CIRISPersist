@@ -20,7 +20,7 @@ NEWS = "binary(halt_history) or binary(halt_lost)"
 START = "binary(ceg_lost_start)"
 KEYS = "binary(ceg_keys)"
 ACKS = "test(ceg::rest)"
-CUTS = "test(ceg::cuts)"
+CUTS = "test(the_halt_and_its_latch)"
 ENGINE = "../../engine.rs"
 
 shell["PLANTS"] = [
