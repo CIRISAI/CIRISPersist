@@ -457,6 +457,8 @@ So "none" is the wrong answer to damage. What is done, all in `src/store/ceg/hal
    stands, counts nothing and writes nothing. When the error has passed, the halts are as they were, with their time. If the latch was asked for during the error and is written after it, the write is refused, for it would lack what is in the record.
    **An error that was there at the open, and still is when somebody asks, counts as damage that stays** (2). So a start that asks for the halts itself, while the error lasts, writes the name down.
    **For a host:** if you start a node on a disk that cannot be read, you may find it halted when the disk can be read again. Then `halt_records_damaged` names the accord, and you end the halt by its name (3).
+   **A held halt whose signer has no seat any more, when its record goes.** On 63.9.0 no door brings such a halt back (run there by the part "on 63.9"). Here, if both copies are *damaged*, the fixed name stands in its place (run,
+   `a_halt_that_only_the_record_told_of`). If both are *lost without a trace*, no name stands: the halt is not in force, and only `halts_not_applied` names it, if its statement is held.
 6. **A fold record of a row of the accord's families** (the invocations and the lifecycle) that is damaged answers "none", counted by the name of its read. An error for one of them stopped
    every later halt of the accord. For every other family it is an error, as before.
 
