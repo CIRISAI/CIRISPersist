@@ -50,7 +50,6 @@ fn filled(files: &SimFiles) -> (Sim, BTreeMap<u64, [Vec<u8>; 2]>) {
 
 /// Each kind of change until the first one that is refused.
 #[test]
-#[ignore = "needs the reserve of part B, 0d58354a: take this off with it"]
 fn what_erases_is_taken_and_what_adds_is_refused() {
     for kind in ["rows", "voices", "facts", "pieces"] {
         let files = SimFiles::new();
@@ -167,7 +166,6 @@ fn what_erases_is_taken_and_what_adds_is_refused() {
 
 /// The record of this erasure is larger than all of the reserve: it is refused whole, and what is kept for others stays.
 #[test]
-#[ignore = "needs the reserve of part B, 0d58354a: take this off with it"]
 fn an_erasure_larger_than_the_reserve_takes_none_of_it() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
@@ -270,7 +268,6 @@ fn erases(seed: u64, opened_full: bool, taken: Option<u64>) -> Erases {
 }
 
 #[test]
-#[ignore = "needs the reserve of part B, 0d58354a: take this off with it"]
 fn a_power_cut_while_there_is_not_a_free_byte() {
     let full = std::env::var("FULL").is_ok();
     for seed in 1..=if full { 20 } else { 2 } {
@@ -286,7 +283,6 @@ fn a_power_cut_while_there_is_not_a_free_byte() {
 
 /// Somebody else takes the room just when it was made: at each operation of all that. What erases is done whole or refused whole.
 #[test]
-#[ignore = "needs the reserve of part B, 0d58354a: take this off with it"]
 fn somebody_else_takes_the_room() {
     let full = std::env::var("FULL").is_ok();
     let (mut tried, mut wrong) = (0, vec![]);
@@ -313,7 +309,6 @@ fn put(s: &Sim, n: u64, size: usize) -> Result<()> {
 /// The reserve belongs to erasures, also what one of them has freed and not used. So as many erasures are taken while messages keep
 /// coming in as without them, and no message is taken while the reserve is not whole.
 #[test]
-#[ignore = "0d58354a: an erasure cuts 8 KB off the reserve and what it does not use is anybody's: 8 erasures and not 169"]
 fn messages_that_keep_coming_take_nothing_from_erasures() {
     let count = |size: Option<usize>| {
         let files = SimFiles::new();
@@ -364,7 +359,6 @@ fn messages_that_keep_coming_take_nothing_from_erasures() {
 /// The reserve is at 40 KB and the disk has 10 KB: too few to make it whole. So nothing that adds is taken, though it would fit. With
 /// room the next one makes the reserve whole first, and only then writes its own record.
 #[test]
-#[ignore = "0d58354a: a change that adds something does not make the reserve whole"]
 fn what_adds_makes_the_reserve_whole_first() {
     for what in ["a message", "a fact", "a piece", "a mixed change"] {
         let files = SimFiles::new();
