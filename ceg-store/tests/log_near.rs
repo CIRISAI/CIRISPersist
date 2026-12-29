@@ -170,3 +170,82 @@ fn the_other_kinds() {
     let d = one(&image, Settings { begin_lost_anew: true, ..SETTINGS }, &Model::default(), "anew");
     assert_eq!((d.kind, numbers(&d)), (Harm::BegunAnew, (None, None)));
 }
+
+/// The last word on a fact is lost: with its head, with the end of the log, with its segment, or because the disk kept no
+/// syncs. The record that it took the place of says so, and whose it is; no other fact is named.
+#[test]
+fn a_lost_last_word_is_told_by_the_one_before() {
+    let files = Mem::default();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    put(&mut s, 1);
+    set(&mut s, 7);
+    put(&mut s, 2);
+    set(&mut s, 8);
+    let old = s.1.facts[&(1, vec![7])];
+    set(&mut s, 8);
+    set(&mut s, 9);
+    let before = files.image();
+    for deleted in [false, true] {
+        let files = Mem::from(before.clone());
+        let mut s = open(&files, SETTINGS, s.1.clone()).unwrap().0;
+        let value = (!deleted).then_some(&b"the last"[..]);
+        let c = s.0.change(&[Change { space: 1, key: &[7], value }], &|space, k| s.1.fact(space, k)).unwrap();
+        s.1.add(&c);
+        assert!(s.1.covers.1.segment > 1);
+        let last = file("own", At { segment: s.1.covers.1.segment, offset: 0, len: 0 });
+        drop(s);
+        let whole = files.image();
+        assert_eq!(open(&files, SETTINGS, Model::default()).unwrap().1, []);
+        let begin = before.get(&last).map_or(1024, Vec::len);
+        for how in ["cut off", "torn", "a head"] {
+            let mut image = whole.clone();
+            let f = image.get_mut(&last).unwrap();
+            match how {
+                "cut off" => f.truncate(begin),
+                "torn" => f.truncate(begin + 20),
+                _ => f[begin + 45] ^= 1,
+            }
+            for time in 0..2 {
+                let (s, damage) = open(&Mem::from(image.clone()), SETTINGS, Model::default()).unwrap();
+                let told: Vec<_> = damage.iter().filter(|d| d.kind == Harm::LastWord).collect();
+                let [d] = &told[..] else { panic!("deleted {deleted}, {how}, {time}: {damage:?}") };
+                assert_eq!(
+                    (d.fact.clone(), d.at, d.file.clone()),
+                    (Some((1, vec![7])), old.offset.into(), file("own", old))
+                );
+                assert_eq!(s.1.fact(1, &[7]).unwrap(), None);
+                image = whole.clone();
+                image.get_mut(&last).unwrap().truncate(begin);
+            }
+        }
+    }
+}
+
+/// A value that is damaged while its key can be read is told with that key, also without an index.
+#[test]
+fn a_damaged_value_is_told_with_its_key() {
+    let (whole, m) = full();
+    let at = m.facts[&(1, vec![4])];
+    let mut image = whole;
+    image.get_mut(&file("own", at)).unwrap()[(at.offset + at.len) as usize - 9] ^= 1;
+    let d = one(&image, SETTINGS, &Model::default(), "a value");
+    assert_eq!((d.kind, d.fact), (Harm::Record, Some((1, vec![4]))));
+}
+
+/// Pieces that come and go leave no such word behind, whatever becomes of the notes of their files.
+#[test]
+fn pieces_leave_no_last_word() {
+    let files = Mem::default();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    put(&mut s, 1);
+    for i in 0..6 {
+        let c = s.0.put_piece(&[i; 32], 5, &mut &b"piece"[..], &|space, k| s.1.fact(space, k)).unwrap();
+        s.1.add(&c);
+        if i % 2 == 0 {
+            let c = s.0.remove_piece(&[i; 32], &|space, k| s.1.fact(space, k)).unwrap();
+            s.1.add(&c);
+        }
+    }
+    drop(s);
+    assert_eq!(open(&files, SETTINGS, Model::default()).unwrap().1, []);
+}

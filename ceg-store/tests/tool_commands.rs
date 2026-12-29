@@ -689,7 +689,10 @@ fn an_index_that_knows_more() {
     let check = Folder::of(&files).run("check", &[]);
     let told = "DAMAGED own-00000001 at 1168, 80 bytes: no record";
     assert!(check.code == 1 && check.out.contains(told), "{check:?}");
-    assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+    // and the value that it had taken the place of says that something newer is lost
+    let older = "DAMAGED own-00000001 at 1024, 88 bytes: a fact was overwritten here because something newer came";
+    assert!(check.out.contains(older), "{check:?}");
+    assert!(check.out.ends_with("NOT SOUND: 2 faults\n"), "{check:?}");
 }
 
 /// The only header of a log is lost. The other log says the salt of the checksums, and all is there.
@@ -763,7 +766,9 @@ fn the_notes_of_the_newest_segments() {
         let (check, _) = look(&files);
         has(&check, format!("{line}{log}: {newest} is noted, and the files end at {}\n", newest - 1));
         has(&check, format!("DAMAGED {segment} at 0: the file is missing\n"));
-        assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+        // an older value in the log of facts says that something newer is lost
+        let faults = if log == "statements" { 1 } else { 2 };
+        assert!(check.out.ends_with(&format!("NOT SOUND: {faults} faults\n")), "{check:?}");
     }
 }
 
@@ -1432,7 +1437,8 @@ fn a_place_that_was_written_over() {
     let check = folder.run("check", &[]);
     let told = format!("DAMAGED own-00000001 at {at}, ");
     assert!(check.out.lines().any(|l| l.starts_with(&told) && l.ends_with(WRITTEN_OVER)), "{check:?}");
-    assert!(check.code == 1 && check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+    // and the value before it says that something newer is lost
+    assert!(check.code == 1 && check.out.ends_with("NOT SOUND: 2 faults\n"), "{check:?}");
     let list = folder.run("list", &[]);
     let line = list.out.lines().find(|l| l.starts_with("  own-00000001")).unwrap();
     assert!(line.ends_with(" 0 values in it, and 1 places in which nothing can be read"), "{list:?}");

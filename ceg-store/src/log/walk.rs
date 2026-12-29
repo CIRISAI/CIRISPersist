@@ -3,12 +3,12 @@ use super::{
     chain::{Chain, Kind, HEADER},
     record::{self, Body, Head, Mark, What},
     scan::{Hole, Item},
-    Between, Damage, Harm, Log, Neighbour,
+    Between, Damage, Harm, Log, Neighbour, LOOSE, PIECES,
 };
 use crate::{
     files::Files,
     index::{Commit, Fact},
-    types::{At, Entry, Id, Number, Position, Reading, Rule},
+    types::{At, Entry, Id, Number, Position, Reading, Rule, Space},
     Error, Result,
 };
 use std::collections::HashMap;
@@ -104,6 +104,8 @@ impl<F: Files> Log<F> {
         let mut undone = vec![];
         // What no fact is any more. Mostly the index does not have it, so it goes along with the next one that is told.
         let mut over = vec![];
+        // Those of them for which nothing newer has come yet.
+        let mut last_words = LastWords::default();
         let mut near = Near { last: None, open: damaged.len() };
         for n in from.segment..=chain.last {
             let s = match chain.segment(n) {
@@ -227,18 +229,24 @@ impl<F: Files> Log<F> {
                     }
                     What::Put { space, key, .. } => {
                         if body == Body::Damaged {
-                            note(Harm::Record, at.offset, to, None);
+                            let d = near.of(Harm::Record, s.name.clone(), at.offset.into(), at.len.into());
+                            damaged.push(Damage { fact: Some((space, key.clone())), ..d });
                         }
                         // One that was overwritten had something newer behind it, and what is older than both does not count
                         // any more, also if that newer one is lost and the older one is still to be overwritten.
                         if matches!(body, Body::Erased(_)) {
+                            let len = u64::from(at.len);
+                            let d = near.of(Harm::LastWord, s.name.clone(), at.offset.into(), len);
+                            last_words.waits_for(space, &key, d);
                             over.push(Fact::Deleted(space, key));
                         } else {
+                            last_words.came(space, &key);
                             c.facts.append(&mut over);
                             c.facts.push(Fact::Put(space, key, at));
                         }
                     }
                     What::Delete { space, key, .. } => {
+                        last_words.came(space, &key);
                         c.facts.append(&mut over);
                         c.facts.push(Fact::Deleted(space, key));
                     }
@@ -271,6 +279,7 @@ impl<F: Files> Log<F> {
                 damaged.push(near.of(Harm::End, s.name.clone(), size.into(), len));
             }
         }
+        damaged.extend(last_words.found.into_iter().flatten());
         if !over.is_empty() {
             tell(Commit { facts: over, ..Commit::default() }, chain.end())?;
         }
@@ -317,6 +326,32 @@ impl<F: Files> Log<F> {
             }
         }
         Ok(unsaid)
+    }
+}
+
+/// The facts that were overwritten, in the order of the log, until something newer comes for their keys.
+#[derive(Default)]
+struct LastWords {
+    waiting: HashMap<(Space, Vec<u8>), usize>,
+    found: Vec<Option<Damage>>,
+}
+
+impl LastWords {
+    fn waits_for(&mut self, space: Space, key: &[u8], d: Damage) {
+        self.came(space, key);
+        self.waiting.insert((space, key.to_vec()), self.found.len());
+        self.found.push(Some(Damage { fact: Some((space, key.to_vec())), ..d }));
+    }
+
+    fn came(&mut self, space: Space, key: &[u8]) {
+        // the record of a piece says too that its file is no loose one any more
+        let too = (space == PIECES).then_some(LOOSE);
+        for space in [Some(space), too].into_iter().flatten() {
+            let i = self.waiting.remove(&(space, key.to_vec()));
+            if let Some(d) = i.and_then(|i| self.found.get_mut(i)) {
+                *d = None;
+            }
+        }
     }
 }
 

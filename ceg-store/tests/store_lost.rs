@@ -157,8 +157,8 @@ fn no_fact_is_missing_without_a_word() {
                     n.lost > if index { 10 } else { 100 } && n.damaged_and_not_lost > if index { 50 } else { 5 },
                     "{n:?}"
                 );
-                // what the words of `facts_lost` say that it cannot tell of is so
-                assert_eq!(n.untold > 0, !(close && index), "{n:?}");
+                // each fact here had an older value, which says that something newer is lost
+                assert_eq!(n.untold, 0, "{n:?}");
             });
         }
     });

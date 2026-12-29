@@ -223,9 +223,9 @@ pub struct Opening {
     /// ([`Store::tidy_facts`]), or the next open that makes the index again finds it once more. It errs to the careful side:
     /// what was given up counts, should the index be lost, also if each of its keys was written anew since.
     ///
-    /// **What it cannot tell of**, for nothing says that it was there: the last commits of the last segment, if that
-    /// lost its end or is damaged there, and the index has not seen them, because it is gone too or was not
-    /// flushed since. A power cut does not do that where syncs are kept. Where they are not ([`Store::durability`])
+    /// **What it cannot tell of**, for nothing says that it was there: a fact that was new in the last commits of the last
+    /// segment, if that lost its end or is damaged there, and the index has not seen them, because it is gone too or
+    /// was not flushed since. If the fact had an older value in the log, that one says it ([`log::Harm::LastWord`]). A power cut does not do that where syncs are kept. Where they are not ([`Store::durability`])
     /// whatever was confirmed last may be gone without a word.
     pub facts_lost: bool,
     /// Files of bytes that no fact names. An open looks for them only if `facts_lost`: a file is made after the fact that

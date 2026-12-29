@@ -329,6 +329,7 @@ fn a_lost_statement_that_was_put_again() {
             at: 4096,
             len: 200,
             statement: None,
+            fact: None,
             between: Default::default(),
         }];
         anew.damage.truncate(damaged.into());
@@ -408,6 +409,7 @@ fn a_damaged_statement_is_left_out() {
         at: 2048 + 150,
         len: 8,
         statement: Some([2; 32]),
+        fact: None,
         between: Default::default(),
     };
     let (index, _) = model(vec![], RULE);
@@ -438,6 +440,7 @@ fn a_damaged_statement_is_left_out() {
         at: 4096,
         len: 200,
         statement: None,
+        fact: None,
         between: Default::default(),
     }];
     let mut answer = Answer::default();

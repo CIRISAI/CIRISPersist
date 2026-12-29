@@ -317,6 +317,8 @@ pub struct Damage {
     pub len: u64,
     /// The statement, if its head still says so.
     pub statement: Option<Id>,
+    /// The space and the key of the fact, if a head still says so.
+    pub fact: Option<(Space, Vec<u8>)>,
     /// What stands sound before and behind it, as far as the walk that found it has read.
     pub between: Between,
 }
@@ -338,6 +340,11 @@ pub enum Harm {
     Note,
     /// The log was lost whole and is begun anew: see [`Settings::begin_lost_anew`].
     BegunAnew,
+    /// The last word on a fact is gone. This record of it was overwritten because something newer came for its key, a value
+    /// or a deletion, and nothing newer is in the log. It says so also where nothing else does: without an index, and
+    /// if the end of the log is lost. Of a key in [`LOOSE`] it may be that a large piece was finished, or that it was removed.
+    /// It is not said any more once [`Log::tidy_facts`] has given up the segment that this record is in.
+    LastWord,
     /// A sound record of a kind that this program does not know. It is not harmed, but what it says is not heeded.
     Unknown,
 }
@@ -367,7 +374,7 @@ pub struct Neighbour {
 
 impl Damage {
     fn of(kind: Harm, file: String, at: u64, len: u64) -> Self {
-        Damage { kind, file, at, len, statement: None, between: Between::default() }
+        Damage { kind, file, at, len, statement: None, fact: None, between: Between::default() }
     }
 }
 
