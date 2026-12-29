@@ -458,6 +458,9 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
 - `a_hurt_takes_nothing_but_what_it_is_in` again: on 7fd41462, 64 of the 65 breakages were seen, and Z4 was not. Workload 16, chosen for it, had
   no such places any more, for a tidying writes one record more now; number 4 of the first 30 had. So it no longer rests on a number: after two whole workloads
   there are 60 with the one hurt that shows it. With the breakage in, 120 have it at 11 places, 40 at 3.
+- **Luck is measured now, and not read.** `SHIFT=1`, `2`, .. gives every test other workloads. All 68 breakages on 96119d02 with `SHIFT=1`: 66 found, 2 not. T1, "a torn mark
+  says that nothing was overwritten", needed a rare disk among 6,000 of three workloads; `a_text_whose_mark_is_torn_is_not_served` makes the torn marks now, all 128 ways, and waits
+  for none. L2, "a panic of redb in an open is not caught": such a panic comes about 0.7 times in a workload (44 in 60), and the test had two; it has ten.
 
 ## Three questions that were open
 
