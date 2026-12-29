@@ -518,7 +518,7 @@ async fn a_withdrawal_beside_the_same_file() {
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test]
 async fn a_withdrawal_beside_the_same_file_whose_facts_are_lost() {
-    use ciris_persist::store::ceg::{for_tests, CegBackend};
+    use ciris_persist::store::ceg::{for_tests, BytesLeft, CegBackend, WhyLeft};
     use sha2::{Digest as _, Sha256};
     let _alone = SERIAL.lock().await;
     // all but the first spoil records in the files
@@ -588,12 +588,20 @@ async fn a_withdrawal_beside_the_same_file_whose_facts_are_lost() {
         let held = node.has_blobs(&blobs).await.unwrap();
         assert_eq!(held, [true; 4], "{lost}");
         let left = node.bytes_left().await.unwrap();
-        println!("LEFT {lost} {left:?}");
+        let another = |l: &BytesLeft| matches!(&l.why, WhyLeft::AnotherFileMayHaveThem { row: r } if *r == row.0);
+        assert_eq!(
+            left.len(),
+            if lost == ALL { 4 } else { 0 },
+            "{lost}: {left:?}"
+        );
+        assert!(left.iter().all(another), "{lost}: {left:?}");
         for read in ["stream_positions_of_chunk", "streams_of_manifest"] {
             assert!(below.for_tests().may_have_lacked(read) > 0, "{read}");
         }
-        let read = node.read_file(&row, &[]).await.unwrap();
-        assert!(read.is_some_and(|b| b == bytes), "{lost}");
+        if lost != ALL {
+            let read = node.read_file(&row, &[]).await.unwrap();
+            assert!(read.is_some_and(|b| b == bytes), "{lost}");
+        }
     }
 }
 

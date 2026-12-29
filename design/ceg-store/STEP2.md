@@ -949,6 +949,12 @@ that brings up its own word alone, without the index.
 
 Not on a store that leaves nothing behind, nor on the simulated disk of the power-cut tests, whose operations are counted.
 
+**What can wait is written then too** (`later.rs`). Some changes of facts may be lost in a crash, for they can be made again, and are not worth a
+sync: `store.later(..)`. They wait in memory and go with the next change of facts, whoever makes it, in the same commit; or before this flush, or at
+the end; or by themselves when 4,096 wait. No read of the store sees them meanwhile: ask `store.waiting(space)` first and the store after it. For one key the
+last word counts. The first who use it are the proofs of statements: a proof kept in the index alone was made again with another outcome when only the index was
+lost.
+
 ## What is checked before a commit is named
 
 - The whole suite in a build folder that nothing else uses, with nothing else building or running beside it. Two worktrees with one folder replace each

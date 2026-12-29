@@ -170,6 +170,13 @@ spaces! {
     /// All names of the graph and of the agents' records are being made anew under another content master. Key: one zero byte. No
     /// value. It is written before the first name, and goes in the write that keeps the master.
     NAMES_UNDER_WAY = 54;
+
+    // 55 is promised to step 4 (what was left at the move)
+
+    // ---- the part "rows" again. It is written later (`later.rs`)
+    /// This statement was proven a voice of its issuer. Key: the number of the rules, 8 bytes, the high byte first, then the
+    /// statement's id. No value.
+    VOICE_PROOF = 56;
 }
 
 #[cfg(test)]
