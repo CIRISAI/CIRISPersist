@@ -178,9 +178,7 @@ async fn a_slot_that_cannot_be_read_serves_nothing() {
     for_tests::say_facts_were_lost(&store).unwrap();
     let ceg = CegBackend::open(&store).await.unwrap();
     assert!(!bytes_servable(&ceg, &blob).await.unwrap(), "it is there");
-    let said = bytes_servable(&ceg, &[2; 32])
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(said.contains("records lost"), "{said}");
+    assert_eq!(ceg.for_tests().may_have_lacked("fold_slot_held"), 0);
+    assert!(bytes_servable(&ceg, &[2; 32]).await.unwrap());
+    assert_eq!(ceg.for_tests().may_have_lacked("fold_slot_held"), 1);
 }

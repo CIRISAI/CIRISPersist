@@ -1017,12 +1017,12 @@ async fn a_damaged_statement_is_missing_until_it_is_put_again() {
     assert_eq!(since, first, "this device did hold it then");
 }
 
-/// Where facts were lost and nobody knows which, no list of rows is given: one that is missing would let bytes go out, or
-/// be deleted. Out of that state the answer is the list, or that there is none.
+/// Where facts were lost and nobody knows which, the list of rows is what is left, and each such answer is counted: one that
+/// is missing lets bytes go out, or be deleted. Out of that state nothing is counted.
 #[cfg(feature = "ceg-under-test")]
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_blobs_rows_are_not_said_where_facts_were_lost() {
+async fn a_blobs_rows_are_counted_where_facts_were_lost() {
     for index_is_kept in [false, true] {
         a_blobs_rows_with_lost_facts(index_is_kept).await;
     }
@@ -1070,7 +1070,7 @@ async fn a_blobs_rows_with_lost_facts(index_is_kept: bool) {
     }
     let ceg = CegBackend::open(folder.path()).await.expect("open");
     if index_is_kept {
-        assert_eq!(ceg.news().records_lost, None);
+        assert!(!ceg.news().records_lost);
         // the index knows every key, and these facts have nothing but a key
         for (sha, rows) in [
             (one, vec![row(1)]),
@@ -1081,14 +1081,14 @@ async fn a_blobs_rows_with_lost_facts(index_is_kept: bool) {
         }
         return;
     }
-    // the one that was lost, one whose list is short now, one that is whole, and one that never was
-    for sha in [two, one, none] {
-        let said = ceg.blob_received_under(&sha).await.expect_err("not known");
-        let said = said.to_string();
-        assert!(
-            said.contains("records lost") && said.contains("blob_received_under"),
-            "{said}"
-        );
+    // the one that was lost, one that is whole, and one that never was: nobody can tell them apart
+    for (n, (sha, rows)) in [(two, vec![row(2)]), (one, vec![row(1)]), (none, vec![])]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(ceg.blob_received_under(&sha).await.expect("read"), rows);
+        let given = ceg.absence().given("blob_received_under");
+        assert_eq!(given, n as u64 + 1);
     }
 }
 

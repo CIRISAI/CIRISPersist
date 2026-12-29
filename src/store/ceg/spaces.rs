@@ -14,8 +14,15 @@ macro_rules! spaces {
     ($($(#[$words:meta])* $name:ident = $number:literal;)*) => {
         $($(#[$words])* pub(crate) const $name: Space = $number;)*
         /// Every space, with its name.
-        pub(crate) const ALL: &[(&str, Space)] = &[$((stringify!($name), $name)),*];
+        pub(crate) const ALL: &[(&'static str, Space)] = &[$((stringify!($name), $name)),*];
     };
+}
+
+/// The name of a kind of fact.
+pub(super) fn name_of(space: Space) -> &'static str {
+    ALL.iter()
+        .find(|(_, s)| *s == space)
+        .map_or("the store's own", |(name, _)| name)
 }
 
 spaces! {

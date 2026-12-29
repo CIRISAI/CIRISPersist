@@ -22,7 +22,8 @@
 //! | `rest.rs` | everything else |
 //! | `footprint.rs` | what the store takes on disk |
 //! | `shared.rs` | one open store for a folder in this process |
-//! | `lost.rs` | the state "records lost": when "there is none" cannot be believed |
+//! | `lost.rs` | what is lost or damaged, and how a host hears of it |
+//! | `noted.rs` | the store, where a damaged fact that is met is counted |
 //! | `cuts.rs` | tests: the power goes at every operation on the files |
 //! | `on_sim.rs` | tests: a store, and an engine, on the simulated disk |
 //! | `for_tests.rs` | what a test may do below every door (feature `ceg-under-test`) |
@@ -44,6 +45,7 @@ mod footprint;
 pub mod for_tests;
 mod held;
 mod lost;
+mod noted;
 mod rule;
 mod settings;
 mod shared;
@@ -83,6 +85,9 @@ use ceg_store::index::RedbIndex;
 
 pub use erase::{PurgeRemedy, PurgeToLookAt, PurgeTrouble};
 use files::{HostFiles, TemporaryFolder};
+pub use lost::{
+    Again, Answers, DamagedKind, Errs, Mended, NewKey, Place, Remedy, Signal, Unfinished,
+};
 use rule::CegRule;
 
 /// The store as this crate uses it.
@@ -90,7 +95,7 @@ use rule::CegRule;
 pub(crate) use watched::CegStore;
 /// The store as this crate uses it.
 #[cfg(not(feature = "ceg-under-test"))]
-pub(crate) type CegStore = ceg_store::store::Store<HostFiles, RedbIndex<HostFiles>, CegRule>;
+pub(crate) type CegStore = noted::Noted;
 
 /// Persist's backend on the CEG store. Open it with an address of [`crate::Engine`]: `ceg://<folder>` or
 /// `ceg::memory:`.
@@ -101,21 +106,55 @@ pub struct CegBackend {
     settings: settings::Settings,
 }
 
-/// What a host should know of a store that is open, and show. This backend mends none of it by itself.
+/// **What a host should know of a store that is open**, as data to judge by: what is lost, what is damaged, which answers
+/// may be wrong and which way. This backend goes on serving, and mends none of it by itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct News {
-    /// `None`: all is well. A number: this store has lost facts, for good, and nobody knows which. Most reads that find
-    /// nothing give an error then, and so many since the open said "none" all the same. The store has to be restored.
-    pub records_lost: Option<u64>,
+    /// This store has lost facts of its own, for good, and nobody knows which. So it does not know any more what it does
+    /// not hold.
+    pub records_lost: bool,
+    /// When the store first found that, by the time of the file in which it wrote it down.
+    pub records_lost_since: Option<chrono::DateTime<chrono::Utc>>,
+    /// **The keys this device made anew because the old ones were lost.** The gravest of all, so it is named first: what was
+    /// sealed under an old one is shut for good.
+    pub new_keys: Vec<NewKey>,
+    /// Each read whose "none" can be wrong then: which way it errs, whether what was lost can be made again, and how many
+    /// such answers were given since the open. All are here, also those that gave none.
+    pub answers: Vec<Answers>,
+    /// What this open found damaged in the log. An open tells only of the part it read, so it may be empty at the next
+    /// one, though nothing was mended.
+    pub damage_at_open: Vec<Place>,
+    /// The records that were met since the open, are there, and cannot be read, by their kind. A damaged statement counts as
+    /// missing until a peer offers it again.
+    pub damaged: Vec<DamagedKind>,
+    /// Works over the whole store that did not go through the last time: `withdrawal_sweep`, or a step of the open. What they
+    /// were to cut or to end is still there.
+    pub unfinished: Vec<Unfinished>,
+    /// What the store mended by itself since the open. Nothing is to be done for it.
+    pub mended: Vec<Mended>,
     /// So many statements are served with the receipts they came with, because those that were merged in later are
     /// damaged. A peer that has them mends it.
     pub served_without_merged_receipts: usize,
     /// The files of bytes that nothing names, each with its hash and its length. There are none unless facts were lost.
     /// Such a file may be whole, and the only copy, or one that was never finished. `None`: it could not be found out.
     pub bytes_without_record: Option<Vec<([u8; 32], u64)>>,
-    /// What this open found damaged in the log: a file of the store, where in it, how many bytes. An open tells only of
-    /// the part it read, so it may be empty at the next one, though nothing was mended.
-    pub damage_at_open: Vec<(String, u64, u64)>,
+}
+
+impl News {
+    /// Nothing is lost, and nothing damaged was met.
+    #[must_use]
+    pub fn is_well(&self) -> bool {
+        !self.records_lost
+            && self.damage_at_open.is_empty()
+            && self.damaged.is_empty()
+            && self.new_keys.is_empty()
+            && self.unfinished.is_empty()
+            && self.served_without_merged_receipts == 0
+            && self
+                .bytes_without_record
+                .as_ref()
+                .is_some_and(Vec::is_empty)
+    }
 }
 
 /// How much of its index a store keeps in memory, where a test says so (`CIRIS_CEG_INDEX_CACHE`, in bytes).
@@ -132,14 +171,8 @@ struct OpenStore {
     store: CegStore,
     /// What is kept in memory for the held statements.
     held: held::HeldState,
-    /// The files of bytes that no fact names, as the open found them.
-    unrecorded: ceg_store::store::Unrecorded,
-    /// What it found damaged: the file, where, how many bytes.
-    damage: Vec<(String, u64, u64)>,
     /// How long the files of the pieces are together, where the files are the system's.
     pieces: Option<Arc<footprint::PieceBytes>>,
-    /// Whether "there is no such fact" can be believed.
-    absence: lost::Absence,
     /// The folder's lock, where there is a folder.
     _lock: Option<ceg_store::lock::Lock>,
     /// The folder of a store that is to leave nothing behind.
@@ -154,8 +187,13 @@ struct OpenStore {
 }
 
 impl OpenStore {
-    /// Open what is in these files; the store and its index each have a handle on them.
-    fn on(files: HostFiles, for_index: HostFiles) -> Result<Self, ceg_store::Error> {
+    /// Open what is in these files; the store and its index each have a handle on them. `folder`: where they are, if they
+    /// are on the machine's disk.
+    fn on(
+        files: HostFiles,
+        for_index: HostFiles,
+        folder: Option<&Path>,
+    ) -> Result<Self, ceg_store::Error> {
         let lock = files.lock()?;
         let pieces = files.pieces();
         let settings = ceg_store::store::Settings {
@@ -163,26 +201,20 @@ impl OpenStore {
             ..Default::default()
         };
         let index = || settings.open_index(for_index);
-        let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings)?;
-        for d in &found.damage {
-            tracing::warn!(damage = ?d, "ceg: a part of the log cannot be read");
-        }
+        let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings, folder)?;
         // before anybody has the store, and this before the others
-        let absence = lost::Absence::new(found.facts_lost);
-        blobs::at_open(&store, &absence)?;
+        // a new key is the first thing a host hears of
+        sealed::at_open(&store, store.absence())?;
+        if found.index_made_again {
+            store.absence().mended("the index");
+        }
+        blobs::at_open(&store, store.absence())?;
         erase::at_open(&store)?;
         let held = held::HeldState::open(&store)?;
         Ok(Self {
             store,
             held,
-            absence,
             pieces,
-            unrecorded: found.unrecorded,
-            damage: found
-                .damage
-                .into_iter()
-                .map(|d| (d.file, d.at, d.len))
-                .collect(),
             _lock: lock,
             folder: None,
             path: PathBuf::new(),
@@ -237,7 +269,7 @@ impl CegBackend {
         let open = |place| {
             let files = HostFiles::new(path, durability)?;
             let index = HostFiles::new(path, durability)?;
-            let mut open = OpenStore::on(files, index)?;
+            let mut open = OpenStore::on(files, index, Some(path))?;
             open.folder = folder;
             open.path = path.canonicalize()?;
             open._place = Some(place);
@@ -267,24 +299,25 @@ impl CegBackend {
 
     /// What the host should know of this store now.
     pub fn news(&self) -> News {
-        use ceg_store::store::Unrecorded;
-        let absence = &self.open.absence;
-        News {
-            records_lost: (!absence.sure()).then(|| absence.unsure()),
-            served_without_merged_receipts: self.open.held.without_merged_receipts(),
-            bytes_without_record: match &self.open.unrecorded {
-                Unrecorded::Nothing => Some(vec![]),
-                Unrecorded::Files(files) => Some(files.clone()),
-                Unrecorded::NotKnown => None,
-            },
-            damage_at_open: self.open.damage.clone(),
-        }
+        let around = self.open.held.without_merged_receipts();
+        self.open.store.absence().news(around)
     }
 
-    /// Whether a fact that is not found is really not there. **Ask it wherever "none" would do harm**, right after a look
-    /// that found nothing: `absence.is_sure("fold_held")?`. It can be taken along into the work on the store.
+    /// `work` has run over the store and could not do `left` things ([`News::unfinished`]).
+    pub(crate) fn unfinished(&self, work: &'static str, left: u64) {
+        self.open.store.absence().unfinished(work, left);
+    }
+
+    /// The messages to the host, from now on; those that were sent since the open are there at once ([`lost`]).
+    pub fn signals(&self) -> tokio::sync::mpsc::UnboundedReceiver<Signal> {
+        self.open.store.absence().signals()
+    }
+
+    /// Whether a fact that is not found is really not there. **Say it wherever "none" may do harm**, right after a look
+    /// that found nothing and before the answer: `absence.may_lack("fold_held")`. It can be taken along into the work on
+    /// the store.
     pub(crate) fn absence(&self) -> lost::Absence {
-        self.open.absence.clone()
+        self.open.store.absence().clone()
     }
 
     /// **The one way to the store.** Its calls block (a write waits for a sync), so `work` runs where the SQLite

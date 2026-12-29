@@ -404,3 +404,52 @@ insert of trace rows, which is the first form; this node's own trace taken witho
 a real loss, which part S tests. `key_walk_needed` passes on the new store as it is written (16 minutes).
 On SQLite itself nothing was broken: its version of the questions was only seen to
 pass.
+
+## 11. After lost records a node keeps serving: the kinds of this part
+
+The owner decided on 2026-12-29 that a node goes on and says so loudly. For each read of this part: which way a wrong "none" errs, and whether the kind can be
+made again from the statements that are held (section 9 has the detail; "read" but where it says "run").
+
+| read | a wrong "none" | why | made again |
+|---|---|---|---|
+| `lookup_public_key` | holds back | a key that is not known opens nothing | **yes**, from the key's `key:record` rows by `project_recorded_key` |
+| `revocations_for_subject` | **lets through** | a revoked key looks as if it were not | **partly**: what the Kernel honours today. One that was honoured once and is not now stays lost |
+| `fold_held`, `fold_held_page`: a bundle short of its count | lets through, and little | its voices are read as a concluded bundle's. **Run: it is still not in force**, for the count is asked again of the voices. `STEP2.md` said that a first one is rooted by its own id; that was read, and is wrong for a short one | **partly**: short or not can be asked again; since when, and that it was concluded once, not |
+| ... a row of the accord's lifecycle that is short | **lets through** | a lift that is short reads as concluded | **yes**, from its voices and the roster |
+| ... an invocation held as a replay | **lets through** | the replay reads as a new one | **yes**, by `replay_fold` |
+| `fold_state`: a halt that was judged | holds back | it is judged anew and can latch again: it errs towards the halt | **no** |
+| `get_active_halt` | **lets through** | a halted node goes on | **partly**: the held halts are applied again, by the latch's own reading |
+| `get_halt_latch` | holds back | a halt that lapsed stands again, and its fuse runs anew | **partly**: not how much of a fuse has run |
+| `removal_acks_among` | holds back | the device stays silent; the person can answer again | **no** |
+| peers and routes (they do not ask) | a hint | they are announced again | **no** |
+
+**The worst of them are `get_active_halt` and `revocations_for_subject`.** Both can be made again in part, and that part is what counts today. They come first.
+
+### The start of a node and its genesis
+
+The start asks `import_baked_genesis` whether to put the genesis that is built in. It reads the held voices of bundles, and those are **statements**. Run, in
+`tests/ceg_lost_start.rs`:
+
+| what was lost | what the start does |
+|---|---|
+| any facts | it finds the genesis in the statements: "already held". No second one |
+| the hold of a bundle short of its count | the bundle roots nothing; the start puts the one that is built in, as it would with the hold |
+| **the voices of another root's genesis, damaged** | **it finds none and puts the one that is built in.** When a peer brings the right one again both are in force. (Read: of two families `store_root_family` takes the one that is built in) |
+
+So the danger is not in the lost facts, and the state "records lost" does not tell of it: **damage in the statements** does it. A store of SQLite with a damaged page
+gives an error there. This store passes a damaged statement over as missing.
+
+**The rule I propose**, for `Engine::import_baked_genesis_at_boot`, on this backend only and before the question is asked:
+
+1. The statements have no damage that the store knows of: as today.
+2. They have, and a bundle can be read that is in force: as today.
+3. They have, and none can be read. The index still names a damaged statement, with its type and its row, and a voice's row is its bundle's id:
+   - every bundle it names is the one that is built in: put it. That mends the damaged voices;
+   - it names another: **put nothing.** The node opens without a root and says so, with the id. A peer that offers the bundle again mends it.
+4. They have, none can be read, and none is named, for the index was made again: nobody knows whether there was one. **Put nothing** either, but for one case: the
+   owner's held acceptance (`trust:accepts`) names the root that is built in.
+
+A node without a root trusts nothing and goes on; one with a wrong root trusts the wrong people. The host can still put the bundle by its own call.
+
+**What is needed for 4:** the store tells of damage in the statements only in the open that reads that part of the log. The next open does not know of it any more,
+and would put the genesis. So this loss needs a lasting note, as `facts-lost` is one for the facts.

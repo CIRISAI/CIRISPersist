@@ -41,8 +41,6 @@ pub(super) struct HeldState {
     last: Mutex<Last>,
     moves: Mutex<Moves>,
     merged: RwLock<Merged>,
-    /// Damaged statements that were told of, by number: each is told once.
-    told: Mutex<HashSet<u64>>,
     pub(super) subjects: Mutex<super::rows::Subjects>,
     #[cfg(test)]
     panics: Mutex<Option<Step>>,
@@ -125,7 +123,6 @@ impl HeldState {
             last: Mutex::new(Last(last)),
             moves: Mutex::new(Moves { now, changes }),
             merged: RwLock::new(merged),
-            told: Mutex::default(),
             subjects: Mutex::default(),
             #[cfg(test)]
             panics: Mutex::default(),
@@ -473,12 +470,7 @@ impl<'a> Statements<'a> {
             Text::Whole(bytes) => bytes,
             Text::Erased => return Ok(None),
             Text::Damaged => {
-                let mut told = self
-                    .state
-                    .told
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                if told.insert(voice.held.number) {
+                if self.store.absence().damaged_statement(voice.held.statement) {
                     tracing::warn!(
                         statement = %hex::encode(voice.held.statement),
                         "ceg: a held statement is damaged and counts as missing until it is put again"

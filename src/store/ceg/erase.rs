@@ -126,7 +126,7 @@ fn after_id(store: &CegStore, space: Space, id: &Id, limit: usize) -> Answer<Vec
 }
 
 /// The notices whose tombstone names this record, sorted, at most `limit`. Whoever takes an empty answer for "not taken
-/// down" asks [`super::lost::Absence::is_sure`] first: that is not asked here.
+/// down" says so to [`super::lost::Absence::may_lack`] first: that is not done here.
 pub(super) fn notices_of(
     store: &CegStore,
     plane: &str,
@@ -284,19 +284,25 @@ pub(super) fn at_open(store: &CegStore) -> Result<(), StoreError> {
         store.erase(&row.0)?;
         dropped(store, &row)
     };
+    let mut left = 0;
     for key in store.facts(ROWS_DROPPING, &[], usize::MAX)? {
         match finish(&key) {
             Ok(()) => {}
             Err(Failed::Store(e)) if store.is_stopped() => return Err(e),
             // a damaged fold record, say: the row stays as it is, and the note for the next open
             Err(Failed::Store(e)) => {
+                left += 1;
                 tracing::warn!(error = %e, "ceg: a held row was not dropped to the end")
             }
             Err(Failed::Own(e)) => {
+                left += 1;
                 tracing::warn!(error = %e, "ceg: a held row was not dropped to the end")
             }
         }
     }
+    store
+        .absence()
+        .unfinished("drop_held_row, at the open", left);
     Ok(())
 }
 
@@ -689,7 +695,7 @@ impl CegBackend {
             // the door's own gate
             if notices_of(s.store, &plane, &record, 1)?.is_empty() {
                 // with a 0 a finalize would go on and close the purge, with the row still held
-                absence.is_sure::<Error>("purge_drop_tombstoned_row")?;
+                absence.may_lack("purge_drop_tombstoned_row");
                 return Ok(0);
             }
             let mut changes = Changes::default();
@@ -716,7 +722,7 @@ impl CegBackend {
         self.store("purge_row_stub", move |store| {
             let kept = read::<Stub>(store, ROW_STUBS, &id)?;
             if kept.is_none() {
-                absence.is_sure::<Error>("purge_row_stub")?;
+                absence.may_lack("purge_row_stub");
             }
             Ok(kept.map(|kept| kept.stub))
         })
@@ -735,7 +741,7 @@ impl CegBackend {
         self.store("purge_execution", move |store| {
             let header = read(store, PURGE_NOTICES, &id)?;
             if header.is_none() {
-                absence.is_sure::<Error>("purge_execution")?;
+                absence.may_lack("purge_execution");
             }
             Ok(header)
         })
@@ -759,7 +765,7 @@ impl CegBackend {
             // whole if there are as many as the header says; a finalize that hears of too few closes the purge
             let header = read::<PurgeExecution>(store, PURGE_NOTICES, &id)?;
             if header.is_none_or(|h| h.record_count != all.len() as u64) {
-                absence.is_sure::<Error>("purge_tombstones_of")?;
+                absence.may_lack("purge_tombstones_of");
             }
             all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));
             Ok(all.into_iter().map(|kept| kept.tombstone).collect())
@@ -792,7 +798,7 @@ impl CegBackend {
         self.store("purge_tombstoned", move |store| {
             let first = notices_of(store, &plane, &record, 1)?.pop();
             if first.is_none() {
-                absence.is_sure::<Error>("purge_tombstoned")?;
+                absence.may_lack("purge_tombstoned");
             }
             Ok(first)
         })
@@ -808,7 +814,7 @@ impl CegBackend {
         let absence = self.absence();
         self.store("purge_tombstone_notices", move |store| {
             // also where there are some: whoever asks looks at each of them, whether it still stands
-            absence.is_sure::<Error>("purge_tombstone_notices")?;
+            absence.may_lack("purge_tombstone_notices");
             notices_of(store, &plane, &record, usize::MAX)
         })
         .await
@@ -823,7 +829,7 @@ impl CegBackend {
         let absence = self.absence();
         self.store("list_purge_executions_since", move |store| {
             // a peer that is given a page with a gap goes on behind it, and never hears of the one that is missing
-            absence.is_sure::<Error>("list_purge_executions_since")?;
+            absence.may_lack("list_purge_executions_since");
             headers_since(store, since.as_ref(), limit as usize)
         })
         .await

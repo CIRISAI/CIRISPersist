@@ -191,7 +191,7 @@ impl CegBackend {
         self.store("fold_held", move |store| {
             let state = state_of(store, &row)?;
             if state.is_none() {
-                absence.is_sure::<crate::federation::Error>("fold_held")?;
+                absence.may_lack("fold_held");
             }
             Ok(state.and_then(|f| f.held))
         })
@@ -206,7 +206,7 @@ impl CegBackend {
         let (after, absence) = (after.copied(), self.absence());
         self.store("fold_held_page", move |store| {
             // a page with rows in it can lack one too
-            absence.is_sure::<crate::federation::Error>("fold_held_page")?;
+            absence.may_lack("fold_held_page");
             let limit = limit.min(MAX_HELD_PAGE) as usize;
             let mut from = after.map_or_else(Vec::new, |a| just_after(&a.0));
             let mut page = vec![];
@@ -246,7 +246,7 @@ impl CegBackend {
         self.store("fold_state", move |store| {
             let state = state_of(store, &row)?;
             if state.is_none() {
-                absence.is_sure::<crate::federation::Error>("fold_state")?;
+                absence.may_lack("fold_state");
             }
             Ok(state)
         })
@@ -283,7 +283,7 @@ impl CegBackend {
             let held = !in_slot(store, &slot, true)?.is_empty();
             if !held {
                 // on a "no" bytes are served
-                absence.is_sure::<crate::federation::Error>("fold_slot_held")?;
+                absence.may_lack("fold_slot_held");
             }
             Ok(held)
         })

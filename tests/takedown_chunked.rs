@@ -429,14 +429,12 @@ async fn a_stewards_purge_of_lost_bytes() {
     let in_files =
         || !found_on_disk(folder.path(), &[plan.chunks[1][9_000..9_040].to_vec()]).is_empty();
     assert!(in_files(), "an open takes nothing in this state");
-    // With every read on `Stop` no node opens in this state. This one is of the genesis, and not of bytes.
-    below.for_tests().let_go_on("fold_held");
     let node = rooted_node(&dsn(&folder)).await;
 
     hours(73);
     let done = node.purge_finalize(&notice).await.unwrap();
     assert!(!done.voided && !done.already_finalized, "{done:?}");
-    assert_eq!(done.blobs_evicted, 0, "it was not held");
+    assert_eq!(done.blobs_evicted, 1);
     assert!(!in_files(), "the bytes are gone");
     let again = node.purge_finalize(&notice).await.unwrap();
     assert!(again.already_finalized, "{again:?}");
