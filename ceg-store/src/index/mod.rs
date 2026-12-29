@@ -226,4 +226,19 @@ pub trait Index: Send {
     fn fact(&self, space: Space, key: &[u8]) -> Result<Option<crate::types::At>>;
     /// Table 8 again: the keys of a space from `from` on, in order.
     fn facts(&self, space: Space, from: &[u8], f: &mut dyn FnMut(&[u8], crate::types::At) -> Walk) -> Result<()>;
+    /// Table 8 again: every fact of every space, in order of space and key. It reads all of the table. It says nothing
+    /// of what the log has behind [`Index::covers`], and a fact that was deleted is not in it.
+    fn all_facts(&self, f: &mut dyn FnMut(Space, &[u8], crate::types::At) -> Walk) -> Result<()> {
+        let mut walk = Walk::On;
+        for space in 0..=Space::MAX {
+            self.facts(space, &[], &mut |key, at| {
+                walk = f(space, key, at);
+                walk
+            })?;
+            if walk == Walk::Stop {
+                break;
+            }
+        }
+        Ok(())
+    }
 }
