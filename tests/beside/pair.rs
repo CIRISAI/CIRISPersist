@@ -3,10 +3,12 @@
 use super::reads::{Ans, Read};
 use super::rules::{compare, Places, Verdict, ENDED, PLACE_TWICE, PROOF_WAITED};
 use super::run::{Setup, Stats};
+use super::seen::Seen;
 use super::side::{in_memory, receive, send};
 use super::world::{Op, Step};
 use ciris_persist::federation::edition2::names::RowId;
 use serde_json::{json, Value as Json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
@@ -254,9 +256,7 @@ impl Pair {
     /// The statements whose proof side A has and side B has not.
     fn missing(&mut self, stats: &mut Stats) -> Vec<RowId> {
         let q = super::reads::read("voice_proofs", &[], &[], &[]);
-        let m = json!({ "ask": [q.to_json()], "now_ms": self.now_ms });
-        let ((_, a), (_, b)) = self.both(&m, 1, stats).pop().expect("one answer");
-        let (Ans::Ids(a), Ans::Ids(b)) = (a, b) else {
+        let (Ans::Ids(a), Ans::Ids(b)) = self.one(&q, stats) else {
             return Vec::new();
         };
         a.into_iter().filter(|p| !b.contains(p)).collect()
@@ -269,30 +269,72 @@ impl Pair {
 
     /// Every read was asked and equal: does side B have the proofs again that a
     /// kill at once had lost? A proof side A has dropped since does not count.
-    pub fn all_was_read(&mut self, stats: &mut Stats) {
+    ///
+    /// Where one is still missing, look which reading brings it: the full read
+    /// asks who received a file for one file of four only ([`Seen::everything`]),
+    /// so those are asked here for each file. The answers are compared too.
+    pub fn all_was_read(&mut self, seen: &Seen, stats: &mut Stats) -> Option<(Read, Ans, Ans)> {
         self.read_all = false;
-        let lost = std::mem::take(&mut self.lost);
-        if !lost.is_empty() {
-            let still = self.missing(stats);
-            for p in lost.iter().filter(|p| still.contains(p)) {
-                let q = super::reads::read("statement", &[*p], &[], &[]);
-                let m = json!({ "ask": [q.to_json()], "now_ms": self.now_ms });
-                let ((_, a), (_, b)) = self.both(&m, 1, stats).pop().expect("one answer");
-                let same = if a == b { "the same" } else { "not the same" };
-                println!(
-                    "  no proof again on side B, the statement is {same}: {} {a:?}",
-                    p.hex()
-                );
-            }
-            Self::at_a_kill(
-                if lost.iter().any(|p| still.contains(p)) {
-                    "a lost proof is still missing after all was read"
-                } else {
-                    "the lost proofs are there again, all reads equal"
-                },
-                stats,
-            );
+        let mut lost = std::mem::take(&mut self.lost);
+        if lost.is_empty() {
+            return None;
         }
+        let still = self.missing(stats);
+        lost.retain(|p| still.contains(p));
+        if lost.is_empty() {
+            Self::at_a_kill("the lost proofs are there again, all reads equal", stats);
+            return None;
+        }
+        let rows: BTreeSet<RowId> = seen.files().map(|f| f.0).collect();
+        for name in ["file_received_by", "file_holders"] {
+            for row in &rows {
+                let q = super::reads::read(name, &[*row], &[], &[]);
+                if let Some((_, a, b)) = self.ask(std::slice::from_ref(&q), stats) {
+                    return Some((q, a, b));
+                }
+                let still = self.missing(stats);
+                if lost.iter().any(|p| !still.contains(p)) {
+                    let what = format!("a lost proof came again only with {name}, equal");
+                    Self::at_a_kill(&what, stats);
+                }
+                lost.retain(|p| still.contains(p));
+                if lost.is_empty() {
+                    return None;
+                }
+            }
+        }
+        Self::at_a_kill("a lost proof did not come again with any reading", stats);
+        for p in &lost {
+            // Which row is it of, and what became of that row?
+            let mut of = None;
+            for row in seen.rows() {
+                let q = super::reads::read("voices", &[*row], &[], &[]);
+                let (a, _) = self.one(&q, stats);
+                let is_it = |b: &Vec<u8>| Sha256::digest(b)[..] == p.0;
+                if matches!(&a, Ans::Bytes(v) if v.iter().any(is_it)) {
+                    of = Some(*row);
+                }
+            }
+            let (st, _) = self.one(&super::reads::read("statement", &[*p], &[], &[]), stats);
+            println!("  no proof again on side B: {} {st:?}", p.hex());
+            let Some(row) = of else {
+                println!("  no row this world knows has it");
+                continue;
+            };
+            for name in ["withheld_row", "tombstoned", "withdrawals", "load_row"] {
+                let (a, b) = self.one(&super::reads::read(name, &[row], &[], &[]), stats);
+                println!("  {} {name}: {a:?}, side B {b:?}", row.hex());
+            }
+            let there = !self.missing(stats).contains(p);
+            println!("  after load_row the proof is there: {there}");
+        }
+        None
+    }
+
+    fn one(&mut self, q: &Read, stats: &mut Stats) -> (Ans, Ans) {
+        let m = json!({ "ask": [q.to_json()], "now_ms": self.now_ms });
+        let ((_, a), (_, b)) = self.both(&m, 1, stats).pop().expect("one answer");
+        (a, b)
     }
 
     /// Give the step to both.

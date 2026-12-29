@@ -259,7 +259,19 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
             return (stats, Ok(None));
         }
         if all {
-            pair.all_was_read(&mut stats);
+            if let Some((read, a, b)) = pair.all_was_read(&seen, &mut stats) {
+                let place = Where::Read(read);
+                let f = Found {
+                    at: step,
+                    place,
+                    a,
+                    b,
+                };
+                return (stats, Err(Box::new((f, given))));
+            }
+            if pair.ended {
+                return (stats, Ok(None));
+            }
         }
     }
     // The end: read everything.
@@ -278,7 +290,16 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
             return (stats, Err(Box::new((f, given))));
         }
         if !pair.ended {
-            pair.all_was_read(&mut stats);
+            if let Some((read, a, b)) = pair.all_was_read(&seen, &mut stats) {
+                let place = Where::Read(read);
+                let f = Found {
+                    at: step,
+                    place,
+                    a,
+                    b,
+                };
+                return (stats, Err(Box::new((f, given))));
+            }
         }
     }
     stats.fired = pair.fired();
