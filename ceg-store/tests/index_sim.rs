@@ -10,7 +10,7 @@ use ceg_store::{
     types::Position,
     Error, Result,
 };
-use index_common::{env, everything, last_number, Maker};
+use index_common::{env, everything, last_number, shifted, Maker};
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicBool, Ordering},
@@ -178,7 +178,7 @@ fn a_power_cut_leaves_an_earlier_commit_whole() {
     let disks = env("CUTS", 8000);
     for (seed, cache) in [(1, 8 << 20), (2, 0)] {
         let work = Work::new(seed, 45, cache);
-        let report = power_cuts(&work, Plan { seed, ..Plan::disks(disks / 2) }).unwrap();
+        let report = power_cuts(&work, Plan { seed: shifted(seed), ..Plan::disks(disks / 2) }).unwrap();
         println!("cache {cache}: {report}");
         assert!(report.clean(), "{report}");
         assert!(work.shrank.load(Ordering::Relaxed), "no cut around a file getting shorter");

@@ -38,6 +38,13 @@ impl Rng {
     }
 }
 
+/// The seed of a workload. With `SHIFT=1`, `2`, .. every test has other workloads than in a plain run, as with `seeded` of the
+/// store's tests: what finds a mistake only without that rests on luck. What makes the ids and the rows is not shifted, nor a
+/// disk that is known by its number.
+pub fn shifted(seed: u64) -> u64 {
+    seed.wrapping_add(env("SHIFT", 0) * 1_000_003)
+}
+
 pub fn env(name: &str, or: u64) -> u64 {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
 }
@@ -385,6 +392,10 @@ pub struct Maker {
 
 impl Maker {
     pub fn new(seed: u64, ids: u64) -> Self {
+        Self::exactly(shifted(seed), ids)
+    }
+    /// The same, whatever `SHIFT` says.
+    pub fn exactly(seed: u64, ids: u64) -> Self {
         Maker { rng: Rng(seed), ids, last: 0, places: BTreeMap::new(), at: 0, statements: 0, rows: BTreeMap::new() }
     }
     /// The index was emptied.
@@ -397,7 +408,7 @@ impl Maker {
     }
     /// One that asks about what `other` made.
     pub fn asking(seed: u64, other: &Maker) -> Self {
-        Maker { rng: Rng(seed), ..other.clone() }
+        Maker { rng: Rng(shifted(seed)), ..other.clone() }
     }
     pub fn at(&mut self) -> At {
         self.at += 1;

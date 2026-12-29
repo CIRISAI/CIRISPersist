@@ -284,7 +284,7 @@ fn readers_that_never_stop_get_the_models_answers() {
                 .map(|reader| {
                     let (both, asked, flushing, during, stop) = (&both, &asked, &flushing, &during, &stop);
                     s.spawn(move || {
-                        let mut rng = Rng(seed << 8 | reader);
+                        let mut rng = Rng(shifted(seed << 8 | reader));
                         let mut times = Times::default();
                         while !stop() {
                             let lock = times.of("waited for its turn", || both.read());

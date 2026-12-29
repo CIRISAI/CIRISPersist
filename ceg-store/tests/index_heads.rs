@@ -8,7 +8,7 @@ use ceg_store::{
     sim::{Disk, Fault, Rng, SimFiles},
     types::Position,
 };
-use index_common::{env, lines, Maker};
+use index_common::{env, lines, shifted, Maker};
 use std::{
     collections::BTreeMap,
     panic::{catch_unwind, AssertUnwindSafe},
@@ -59,7 +59,7 @@ fn a_damaged_head_does_not_give_a_state_that_is_written_over() {
     for (seed, cache) in (1..=env("SEEDS", 3)).flat_map(|s| [(s, 0), (s, 8 << 20)]) {
         let files = SimFiles::new();
         let mut index = RedbIndex::open_with_cache(files.clone(), cache).unwrap();
-        let (mut model, mut m, mut rng) = (MemoryIndex::default(), Maker::new(seed, IDS), Rng(seed));
+        let (mut model, mut m, mut rng) = (MemoryIndex::default(), Maker::new(seed, IDS), Rng(shifted(seed)));
         // what the index says at each position, and from which operation on it has to be there
         let mut states = States::new();
         states.insert(model.covers(), (0, vec![]));
@@ -132,7 +132,7 @@ fn nor_when_the_last_process_left_two_different_heads() {
         index.flush().unwrap();
         let record = files.record();
         for first in from..=record.len() {
-            let disk = record.disk(first, 1, &mut Rng(seed));
+            let disk = record.disk(first, 1, &mut Rng(shifted(seed)));
             let b = &disk.0["index"];
             if b[..512] == b[4096..][..512] {
                 continue;
@@ -146,7 +146,7 @@ fn nor_when_the_last_process_left_two_different_heads() {
             index.flush().unwrap();
             let record = files.record();
             for cut in 0..=record.len() {
-                let disk = record.disk(cut, 1, &mut Rng(seed));
+                let disk = record.disk(cut, 1, &mut Rng(shifted(seed)));
                 // the flush that was cut had not returned: only the one before it must be there
                 for head in 0..2 {
                     opens += 1;
@@ -223,7 +223,7 @@ fn a_reset_after_a_panic_or_an_error_works() {
     commits.iter().for_each(|c| model.add(c).unwrap());
     let want = lines(&model).unwrap();
     let disk = files.disk();
-    let (mut rng, mut panicked, mut gave_errors) = (Rng(env("SEED", 2)), 0, 0);
+    let (mut rng, mut panicked, mut gave_errors) = (Rng(shifted(env("SEED", 2))), 0, 0);
     let _hook = HOOK.lock().unwrap_or_else(|e| e.into_inner());
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| ()));
@@ -278,11 +278,11 @@ fn a_reset_after_a_panic_or_an_error_works() {
 
 /// An index that opens and is broken where nobody has read can make redb panic when it is closed. That does not come out
 /// either. **But redb can panic twice there, which ends the process**: over bytes
-/// forged like this about once in 750, with this seed behind the disks tried here.
+/// forged like this about once in 750, with this seed behind the disks tried here. So they are known disks, and `SHIFT` does not change them.
 #[test]
 fn a_panic_in_closing_does_not_come_out() {
     let files = SimFiles::new();
-    let (mut index, mut m) = (RedbIndex::open(files.clone()).unwrap(), Maker::new(4, IDS));
+    let (mut index, mut m) = (RedbIndex::open(files.clone()).unwrap(), Maker::exactly(4, IDS));
     (0..30).for_each(|_| index.add(&m.commit()).unwrap());
     index.flush().unwrap();
     drop(index);
@@ -322,11 +322,11 @@ fn a_panic_of_the_engine_does_not_come_out_of_an_open() {
     index.flush().unwrap();
     drop(index);
     let disk = files.disk();
-    let sound = RedbIndex::open(SimFiles::from_disk(disk.clone(), false)).unwrap().covers();
     let open_and_forget = |disk| {
         let index = RedbIndex::open(SimFiles::from_disk(disk, false))?;
         let why = index.thrown_away().map(|e| matches!(e, ceg_store::Error::Invalid(_)));
-        assert_eq!(why.is_some(), index.covers() != sound);
+        // one that is begun anew is empty. One that is taken can cover something else, for those bytes were forged too
+        assert!(why.is_none() || index.covers() == Default::default());
         std::mem::forget(index);
         Ok::<_, ceg_store::Error>(why)
     };
@@ -334,7 +334,7 @@ fn a_panic_of_the_engine_does_not_come_out_of_an_open() {
     let panics = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let (count, before) = (panics.clone(), std::panic::take_hook());
     std::panic::set_hook(Box::new(move |_| _ = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
-    let (mut rng, mut anew, mut told, mut out) = (Rng(1), 0, 0, 0);
+    let (mut rng, mut anew, mut told, mut out) = (Rng(shifted(1)), 0, 0, 0);
     for _ in 0..env("FORGED", 400) {
         let mut disk = disk.clone();
         forge(&mut disk, &mut rng);

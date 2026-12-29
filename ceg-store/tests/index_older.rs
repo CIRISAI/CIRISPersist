@@ -3,7 +3,7 @@
 #![cfg(feature = "redb")]
 mod store_common;
 use ceg_store::{
-    sim::{Disk, Rng, SimFiles},
+    sim::{Disk, SimFiles},
     store::{Broke, Text},
     types::Put,
 };
@@ -151,7 +151,7 @@ fn tidied_once_more(times: u64) {
     let mut both = 0;
     for after in from..record.len() {
         for variant in 0..4 {
-            let disk = record.disk(after, variant, &mut Rng(variant));
+            let disk = record.disk(after, variant, &mut seeded(variant));
             let there = |n: &str| disk.0.get(n).is_some_and(|b| !b.is_empty());
             // the word of this tidying is behind, and goes with what is behind: then one file alone may be left
             if there("log-00000001") && there("log-00000001-b") {

@@ -6,7 +6,7 @@ use ceg_store::{
     sim::SimFiles,
     Error,
 };
-use index_common::{everything, lines, same, Maker, Rng};
+use index_common::{everything, lines, same, shifted, Maker, Rng};
 
 const IDS: u64 = 3000;
 /// Small, so that a read has to make room.
@@ -87,7 +87,7 @@ fn afterwards_it_is_as_if_never_set() {
 
 #[test]
 fn damage_is_found_and_left() {
-    let mut r = Rng(3);
+    let mut r = Rng(shifted(3));
     let (mut found, mut emptied) = (0, 0);
     for round in 0..60 {
         let files = SimFiles::new();

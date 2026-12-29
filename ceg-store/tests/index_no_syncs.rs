@@ -13,7 +13,7 @@ use ceg_store::{
     types::Position,
     Result,
 };
-use index_common::{env, lines, Maker};
+use index_common::{env, lines, shifted, Maker};
 use std::{
     collections::BTreeMap,
     io::Write,
@@ -100,7 +100,7 @@ fn look(disk: Disk, states: &States, promises_nothing: bool) -> &'static str {
 fn work(seed: u64, one_of: u64) -> (Record, States) {
     let files = SimFiles::new();
     let mut index = RedbIndex::open(NoSyncs(files.clone(), one_of, Arc::default())).unwrap();
-    let (mut model, mut m, mut states) = (MemoryIndex::default(), Maker::new(seed, 60), States::new());
+    let (mut model, mut m, mut states) = (MemoryIndex::default(), Maker::exactly(seed, 60), States::new());
     for n in 1..=60 {
         let mut commit = m.commit();
         commit.covers = Position { segment: 1, offset: n };
@@ -126,6 +126,7 @@ fn a_disk(record: &Record, seed: u64, n: u64, damaged: bool) -> Option<Disk> {
     Some(disk)
 }
 
+/// A known disk, by its number: `SHIFT` does not change it.
 /// The one disk of 16,806 on which the index was wrong and said nothing, before the head had a sum of all the sums.
 #[test]
 fn a_mix_of_two_times_is_seen() {
@@ -141,7 +142,7 @@ fn a_mix_of_two_times_is_seen() {
 #[ignore = "started by the one below"]
 fn a_part() {
     let Ok(damaged) = std::env::var("DAMAGED") else { return };
-    let (seed, from) = (env("SEED", 1), env("FROM", 0));
+    let (seed, from) = (shifted(env("SEED", 1)), env("FROM", 0));
     let (record, states) = work(seed, env("ONE_OF", 7));
     std::panic::set_hook(Box::new(|_| ()));
     let mut out = std::fs::OpenOptions::new().append(true).open(std::env::var("OUT").unwrap()).unwrap();

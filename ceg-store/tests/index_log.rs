@@ -8,9 +8,9 @@ use ceg_store::{
     types::{Held, Id, Number, Put, Reading, Rule},
     Error,
 };
-#[cfg(feature = "check")]
-use index_common::lines_of_the_log;
 use index_common::{env, everything, id, key, same, Rng, FAMILIES};
+#[cfg(feature = "check")]
+use index_common::{lines_of_the_log, shifted};
 use std::{collections::BTreeMap, sync::Arc};
 
 const IDS: u64 = 24;
@@ -128,7 +128,7 @@ impl Work {
         let log = Log::open(Arc::new(files.clone()), SETTINGS, Default::default()).unwrap().0;
         let p = Pair { real, model: MemoryIndex::new(), told: Told::default() };
         let (texts, values, pieces) = Default::default();
-        let (log, flushed, rng) = (Some(log), MemoryIndex::new(), Rng(seed));
+        let (log, flushed, rng) = (Some(log), MemoryIndex::new(), Rng(shifted(seed)));
         Work { files, log, p, flushed, texts, values, pieces, rng, statements: 0 }
     }
 
