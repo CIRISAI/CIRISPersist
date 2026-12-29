@@ -1113,10 +1113,8 @@ fn its_own_index_is_never_another_ones() {
             silent.push(gone);
         }
     }
-    // The note of the statements alone is left, or the folder is empty: known, and no more than these two.
-    let mut but_newest_log = all.to_vec();
-    but_newest_log.retain(|n| *n != "newest-log");
-    assert_eq!(silent, [but_newest_log, all.to_vec()]);
+    // The folder is empty: known, and no more than this one.
+    assert_eq!(silent, [all.to_vec()]);
 }
 
 /// The files of the facts are there and begin at the 30th; the statements and all that says where the facts begin are gone. That
@@ -1162,6 +1160,24 @@ fn whole_facts_and_nothing_that_names_them() {
             assert_eq!(s.fact(1, &[9; 5]).unwrap().unwrap(), [1; 300], "{what}");
             assert!((0..9u8).all(|n| s.fact(1, &[b'o', n]).unwrap().is_none()), "{what}: a name of the other store");
         }
+    }
+}
+
+/// All that is left is the note of the statements' newest segment, the first or a later one. There were facts too then, and the
+/// loss of both is told.
+#[test]
+fn the_note_of_the_statements_says_that_the_facts_are_gone() {
+    let mut anew = settings();
+    (anew.log.begin_lost_anew, anew.log.salt) = (true, Some(8));
+    let (one, more) = (filled(settings(), true).0, statements(true));
+    assert!(!one.0.contains_key("log-00000002") && more.0.contains_key("log-00000002"));
+    for mut disk in [one, more] {
+        disk.0.retain(|n, _| n == "newest-log");
+        assert_eq!(disk.0.len(), 1);
+        let files = SimFiles::from_disk(disk, false);
+        assert!(matches!(open(&files).map(drop), Err(Error::Lost { .. })));
+        let (_, opening) = open_as(&files, 1, anew).unwrap();
+        assert!(opening.statements_lost && opening.facts_lost, "{opening:?}");
     }
 }
 

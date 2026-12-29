@@ -523,6 +523,8 @@ fn draw_salt() -> u64 {
 /// first of the facts. So with its header alone and no note, nothing was ever in either.
 fn is_unused<F: Files>(files: &F, statements: &Place) -> Result<bool> {
     let mut used = statements.is_sure() || statements.has_some();
+    // the note of the statements' newest segment says it too, where that log is gone
+    used = used || !statements.is_there && chain::is_said(files, statements.newest);
     let notes = [chain::first_note(Kind::Own), chain::first_note(Kind::Statements), tidy::NOTE];
     for note in notes.iter().chain(crate::store::NOTES) {
         used = used || files.open(note, false)?.map_or(Ok(0), |f| f.size())? > 0;
