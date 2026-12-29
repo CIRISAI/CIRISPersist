@@ -217,13 +217,16 @@ In three layers, all on the new store after a close and an open, and all before 
 **anything that the old store does not have is a difference**. This finds what was lost and what came in too much. It uses the encoders of the backend, so it cannot find a mistake in one of them.
 
 **Everything is moved, also a fact that no function reads any more** (decided by the lead): what is left behind is gone for good with the old file, and a later release may read it again. What nothing can read is compared by this layer alone.
-So it is with three kinds once [CIRISPersist#1407](https://github.com/CIRISAI/CIRISPersist/pull/1407) has taken their reads out of the store's traits. Layer 2 cannot ask them then, and each has two planted mistakes of its own here, **the fact left out** and **the fact moved with one byte changed**:
+[CIRISPersist#1407](https://github.com/CIRISAI/CIRISPersist/pull/1407) takes reads out of the store's traits that layer 2 was to ask (looked up by name at 61d3b543, nothing run):
 
-| facts | table | the read that goes |
+| facts | table | the reads that go |
 |---|---|---|
-| `BLOB_ROOM` | `federation_blob_associations` | `blob_associations` |
+| `BLOB_ROOM` | `federation_blob_associations` | `blob_associations`; no `SELECT` is left on the table |
 | `KEEP_EPOCHS` | `federation_community_dek_epoch` | `community_dek_retain_past_epochs` |
 | `DAG_CHUNK`, with `DAG_OF_CHUNK` and `DAG_OF_STREAM` | `federation_dag_chunks` | `dag_chunks_of_manifest` |
+| `ROUTES` | `transport_destinations` | the three lists: `list_all_transport_destinations_unfolded`, `list_transport_destinations_for_unfolded`, `list_transport_destinations_by_destination_unfolded` |
+
+`STREAM_COUNT` (`federation_stream_epoch_counts`) had no read before. Such a list is out of date soon, so **the test of this layer goes over every space**: one fact taken out of the copy, and one fact with one byte changed, and the move has to stop at each (FACTS.md, the tests, no. 6).
 
 **Layer 2: every read of the store, for every argument there is.** The reads go through the two backends as Persist asks them, so this finds a wrong encoding. The start is the list of `tests/beside`, which has 132 reads. Those that ask the store alone:
 

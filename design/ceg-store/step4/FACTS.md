@@ -17,7 +17,7 @@ It begins when step 2 stands on 63.9.0. The owner of a space is read from the he
 3. **The edges** named below.
 4. **A line that does not read** is an error. The plant: a default in its place.
 5. No text of a person in a key: the search that the part has already, over the moved facts.
-6. **Two planted mistakes for `BLOB_ROOM`, `KEEP_EPOCHS` and the three `DAG_` spaces:** the fact left out, and the fact moved with one byte changed. Their reads go (MOVE.md, section 3), so the comparison line by line is the only one that sees them.
+6. **Written by the mover, for every space, by a loop over all of them and not from a list:** a moved store with at least one fact in each space; one fact taken out of the copy, and then one with one byte of its value changed (of its key, where it has no value). The move has to stop at each and name the space. A space without a fact in the test's store fails the test. So it does not matter which reads there still are.
 
 ## The list
 
