@@ -294,7 +294,7 @@ Three things read rows and note too little today, because no kept reading asks t
 
 It is not the gate that decides which column holds, but what the reading asked: one that met a fact has met it, whatever gate it was. A message row can be told by rows alone; a small file's row asks for a tombstone.
 
-**The note of the new store** (with the part "blobs", which read it against `store/ceg`; "rows" has not answered yet). Each change of a fact is made by one process under the store's lock. It adds to a list in memory, apart from the one of the statements, so that a chunk that is kept ends no reading that rests on rows. An
+**The note of the new store** (with the parts "blobs" and "rows", which both read it against `store/ceg`). Each change of a fact is made by one process under the store's lock. It adds to a list in memory, apart from the one of the statements, so that a chunk that is kept ends no reading that rests on rows. An
 entry has a count, a kind and a key of 32 bytes. It means: an answer to a question about (kind, key) may be another. One entry too many costs a question more; one too few breaks the promise.
 
 | kind | key | an entry when |
@@ -302,7 +302,7 @@ entry has a count, a kind and a key of 32 bytes. It means: an answer to a questi
 | `Blob` | digest | a blob comes or goes. A delete takes the children of a root along: one for **each** |
 | `CameUnder` | digest | the record of the rows it came under is added to, or goes with the blob |
 | `Erasure` | notice | an erasure is written down, or finished |
-| `Tombstone`, a kind for each plane | what is erased | it is written |
+| `Tombstone` | the store's own hash of the plane and what is erased | it is written |
 | `Stub` | row | it is written |
 | `Seal` | the member's digest, and the address of the sealed bytes, for both are asked | a seal comes, goes, or gives way to a new one (then the old address too) |
 | `Stream` | SHA-256 of the stream's id | its list, head or producer changes. **Not when a chunk comes**: the gates of a chunk read no more of the stream than this, so the answer for chunk 7 lives through chunk 8 |
@@ -312,6 +312,26 @@ entry has a count, a kind and a key of 32 bytes. It means: an answer to a questi
 - It is not on the disk: no value outlives the process. It begins anew, with a new token, at each open, **and whenever the index is made again or a damaged record is met for the first time while the store runs**: then an answer can be another though nothing was changed.
 - It reaches back 65,536 entries, not 4,096: one list of some thousand chunks makes an entry for each. Past that the answer is "cannot say", once.
 - After lost records a file without its row counts as here until it is removed. That removal comes after the commit, so it makes an entry of its own.
+
+**Where the note is made** (from "rows", who read it in the new store; not built). Every fact goes through one function, `CegStore::change(&[Change])` in `store/ceg/noted.rs`. The kind can be told from the space that is written, so no caller has to remember to tell:
+
+| space | entry |
+|---|---|
+| `BLOB` | `Blob` |
+| `BLOBS_RECEIVED` | `CameUnder` |
+| `PURGE_NOTICES`, but for the keys `last` and `lost` | `Erasure` |
+| `TOMBSTONED` | `Tombstone`. The key there is a hash of plane and record already, so one kind is enough; the reader must make the same hash |
+| `ROW_STUBS` | `Stub` |
+| `SEAL`, `SEAL_AT` | `Seal` |
+| `STREAM`, `STREAM_HEAD`, `DAG_OF_STREAM` | `Stream` |
+| `STREAM_CHUNK` | `Place` |
+| `STREAM_OF_CHUNK`, `DAG_OF_CHUNK`, `CHILD_ROOT` | `Named` |
+
+`put_piece` and `remove_piece` change what is held without that function and make a `Blob` entry of their own. `begun` and `ended` go round all three, and round `put`, `erase` and `erase_voice`. Open: whether `ROOT_CHILD` and `DAG_CHUNK` need an entry ("blobs" is to say). 65,536 entries are about 3 MB.
+
+**The check that none is missed:** in a test build the store notes each space that a gate read, and the test fails if one of them is not in the table above.
+
+**Two questions search the text of every statement** (`first_row_stating`, `held_blob_is_a_disclosure`), so no key can stand for them. A value that asked one is good for one state of the rows.
 
 **The moment between the change and the note.** A commit makes the change readable before the list in memory can say so. An entry made before the commit leaves the same hole for a value that is read between the two. So there are **two counters: `begun`, moved before each change, and `ended`, moved after it**, also after an error or a panic, for
 the change may be there. A value can hold only if both were equal when its question was asked and `begun` has not moved up to the `catch_up` that saw it. `still_good` is true only if `begun` has not moved since the last `catch_up`. It reads two numbers and waits for nobody.
