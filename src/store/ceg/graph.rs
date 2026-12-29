@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::blobs::facts::{encode, get, is_there, key, sha_at, under, Batch, Sha};
+use super::fold::before;
 use super::{not_yet, spaces, CegBackend, CegStore};
 use crate::graph::records::DropEdge;
 use crate::graph::types::{
@@ -263,7 +264,8 @@ impl GraphService for CegBackend {
         self.statements("graph upsert_edge", move |s| {
             let (store, _alone) = (s.store, s.lock());
             let at = keyed.edge(&new.id);
-            if is_there(store, spaces::GRAPH_EDGES, &at)? {
+            // a damaged one is written anew
+            if before(get::<Edge>(store, spaces::GRAPH_EDGES, &at))?.is_some() {
                 return Ok(());
             }
             let mut batch = Batch::default();
@@ -336,8 +338,9 @@ impl GraphService for CegBackend {
             absence.may_lack("graph get_edges_for_node");
             let mut edges = vec![];
             for k in under(store, spaces::GRAPH_EDGES_AT, &at)? {
-                // one that went since its key was read is left out
-                edges.extend(get::<Edge>(store, spaces::GRAPH_EDGES, &sha_at(&k, 32)?)?);
+                // one that went since its key was read is left out, and so is a damaged one
+                let edge = get::<Edge>(store, spaces::GRAPH_EDGES, &sha_at(&k, 32)?);
+                edges.extend(before(edge)?);
             }
             edges.retain(|e| {
                 let that_way = match direction {

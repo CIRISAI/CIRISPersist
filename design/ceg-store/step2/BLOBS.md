@@ -233,7 +233,7 @@ And for a chunked file, more:
 - **`CegBackend::bytes_left()` is the one list**: hash, length, notices, why, remedy. It also has the bytes that a tombstone names and no record does.
   It says a wait after a new open where a tombstone names the bytes, and for the others when the next `Engine::withdrawal_sweep` has asked again.
 - **What ends the wait:** the damaged statement comes again from a peer and reads whole, and the next sweep decides as ever; or somebody judges it gone
-  and says `CegBackend::delete_bytes_left(hash)`, which takes only what is in the list.
+  and says `Engine::delete_bytes_left(hash)`, which takes only what is in the list.
 - **A lost head does not come back with the manifest while the manifest is held:** `put_manifest` in `src/ask/chunks.rs` answers "already held" before it looks at
   the head (ran). So the manifest's bytes have to go first.
 - While the bytes wait, a withdrawn row gives them to nobody. They stay in the store's file, and what was sealed stays sealed.

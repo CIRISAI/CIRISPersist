@@ -945,7 +945,7 @@ async fn after_a_loss(
     let ciris_persist::BackendDispatch::Ceg(b) = node.backend() else {
         panic!("the CEG store")
     };
-    let left = node.erased_bytes_left().await.expect("read");
+    let left = b.erased_bytes_left().await.expect("read");
     assert_eq!(left.len(), usize::from(more));
     assert_eq!(scan.count(mark.as_bytes()).await.1, usize::from(more));
     for file in left {

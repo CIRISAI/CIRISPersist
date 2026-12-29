@@ -217,14 +217,15 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | `damage_at_open` | file, place, length, and the statement if its head still says so. An open tells only of the part it reads; when the index is made again it reads all |
 | `damaged` | the damaged records met since the open, by kind and with their keys, and what mends them. A damaged statement counts as missing until a peer offers it again |
 | `unfinished` | works over the whole store that did not go through the last time they ran, with how many things they could not do and the first error: `withdrawal_sweep`, `takedown_sweep` (it stops at the first error), `drop_held_row, at the open`. In the state "records lost" their reads go on and are counted like all others |
+| `halts_from_now` | the accords of which a halt was noted while no record of one could be read, with the time. If it was put in force again from its signed statement, its fuse counts from that time |
 | `waiting` | the deletions that were held up, by the read they rest on |
 | `mended` | what the store mended by itself since the open |
 | `served_without_merged_receipts` | **the one exception from "damaged is never none"**: the statement is whole and signed, so it is served with the receipts it came with, at its first place (or, if the damage is met while the store is open, at the place the merge gave it, until the next open. ROWS.md, section 13). An error for its key would fail every page of the feed for ever |
 | `bytes_without_record` | files of bytes that nothing names, with hash and length; `None` if it cannot be found out. None unless facts were lost. The backend removes none and takes none back in |
 
 **Beside the news:** `Engine::purges_to_look_at()` lists the purges whose header does not fit their tombstones, or that have none, with what can be
-done. `Engine::words_to_ask()` lists the withdrawn rows that wait for the person's word, and `Engine::erased_bytes_left()` the bytes that were to go
-and are still in a file. All three are ERASE.md's, read much, and are asked only when records were lost.
+done. `Engine::words_to_ask()` lists the withdrawn rows that wait for the person's word, and `Engine::bytes_left()` the bytes that were to go
+and are still in a file, with why; `Engine::delete_bytes_left(hash)` is the word that they may go (BLOBS.md). The three lists read much, and are asked only when records were lost.
 
 Not in it yet: the sound records beside a loss and their times, and the kinds that an older index still names there. The store does not tell them.
 

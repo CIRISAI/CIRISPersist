@@ -12,8 +12,10 @@ mod door_cuts;
 #[allow(unused_imports)]
 mod erase_scene;
 
+#[path = "common/file_scene.rs"]
+mod file_scene;
+
 use ceg_store::sim::SimFiles;
-use ciris_persist::ask::chunks::{plan_file, PlannedFile};
 use ciris_persist::ask::produce::{
     file_row, found_room, takedown_notice, ContentFacts, FileAddress, FileBody, Founder, Founding,
     GroupKind, RoomVoice, TakedownNotice,
@@ -23,6 +25,7 @@ use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use door_cuts::*;
 use erase_scene::*;
+use file_scene::file;
 use sha2::Digest as _;
 use std::sync::Arc;
 
@@ -105,62 +108,13 @@ async fn words_arrive_and_are_withdrawn() {
     .is(&["put_edition2_statement", "put_erasure_execution"], &[]);
 }
 
-/// A file's row in a room, and the author's withdrawal of it.
-async fn file(a: &Person, bytes: &[u8], chunked: bool) -> FileScene {
-    let (room, _, head, founded) = chat_in_room(a, a, "the room", 14).await;
-    let facts = ContentFacts {
-        kind: GroupKind::Community,
-        group: &founded.group,
-        head: &head,
-        prev: None,
-        further_prev: &[],
-        answers: None,
-        voice: RoomVoice::Public,
-        asserted_at_ms: 2500,
-    };
-    let body = FileBody::Public {
-        format: "application/octet-stream",
-        name: "f.bin",
-        codec: None,
-    };
-    let digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(bytes)));
-    let stream = format!("file-{}", hex::encode([9; 32]));
-    let plan = plan_file(&stream, bytes, 20_000, None).expect("plan");
-    let address = if chunked {
-        FileAddress::Stream(&stream)
-    } else {
-        FileAddress::Digest(&digest)
-    };
-    let drafted =
-        file_row(&a.pen, address, bytes.len() as u64, None, &body, &facts).expect("a file's row");
-    let row = a.engine.sign_draft(&drafted.draft).await.expect("signed");
-    let sth = a
-        .engine
-        .sign_stream_sth(&stream, &plan.leaves(), plan.chunks.len() as u64)
-        .await
-        .expect("a head");
-    FileScene {
-        known: puts(&[&a.record, &room, &row]),
-        withdrawal: puts(&[&withdraw_chat(a, &row, &head).await]),
-        id: RowId::of_statement(&row).expect("a row"),
-        plan: Arc::new(plan),
-        sth: Arc::new(sth),
-    }
-}
-
-struct FileScene {
-    known: Door,
-    withdrawal: Door,
-    id: RowId,
-    plan: Arc<PlannedFile>,
-    sth: Arc<ciris_verify_core::transparency::SignedTreeHead>,
-}
-
 #[tokio::test]
 async fn a_file_comes_and_goes() {
     let a = person(0xF1, M).await;
     let bytes: Vec<u8> = b"THE-FILE ".iter().copied().cycle().take(30_000).collect();
     let f = file(&a, &bytes, false).await;
+    let known = puts(&f.known.iter().collect::<Vec<_>>());
+    let withdrawal = puts(&[&f.withdrawn]);
     let id = f.id;
     let put: Door = Box::new(move |e| {
         let bytes = bytes.clone();
@@ -175,7 +129,7 @@ async fn a_file_comes_and_goes() {
         "a file's bytes",
         &new_disk(),
         &node(0xF3),
-        &[&f.known],
+        &[&known],
         &put,
         &[],
     )
@@ -185,8 +139,8 @@ async fn a_file_comes_and_goes() {
         "the file is withdrawn",
         &new_disk(),
         &node(0xF3),
-        &[&f.known, &put],
-        &f.withdrawal,
+        &[&known, &put],
+        &withdrawal,
         &[],
     )
     .await
@@ -207,6 +161,8 @@ async fn a_file_in_chunks_comes_and_goes() {
         .flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes())
         .collect();
     let f = file(&a, &bytes, true).await;
+    let known = puts(&f.known.iter().collect::<Vec<_>>());
+    let withdrawal = puts(&[&f.withdrawn]);
     let (id, plan, sth) = (f.id, f.plan.clone(), f.sth.clone());
     let manifest: Door = Box::new(move |e| {
         let (plan, sth) = (plan.clone(), sth.clone());
@@ -235,7 +191,7 @@ async fn a_file_in_chunks_comes_and_goes() {
         "a file's manifest",
         &new_disk(),
         &node(0xF3),
-        &[&f.known],
+        &[&known],
         &manifest,
         &[],
     )
@@ -245,7 +201,7 @@ async fn a_file_in_chunks_comes_and_goes() {
         "its chunks",
         &new_disk(),
         &node(0xF3),
-        &[&f.known, &manifest],
+        &[&known, &manifest],
         &chunks,
         &[],
     )
@@ -262,8 +218,8 @@ async fn a_file_in_chunks_comes_and_goes() {
         "the chunked file is withdrawn",
         &new_disk(),
         &node(0xF3),
-        &[&f.known, &manifest, &chunks],
-        &f.withdrawal,
+        &[&known, &manifest, &chunks],
+        &withdrawal,
         &[],
     )
     .await

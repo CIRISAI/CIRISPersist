@@ -1512,18 +1512,35 @@ impl Engine {
         }
     }
 
-    /// **Bytes that were to be erased and are still in a file**, because the record that said whose they are was lost. Nobody is
-    /// given them. Each has its remedy. Empty for SQLite and Postgres.
+    /// **Bytes that were to go and are still in a file**, each with why it waits and what ends the wait: something that this node
+    /// still holds, or may have held, may need them. It looks at every blob, so ask when [`Self::store_news`] has something in
+    /// `waiting` or says that records were lost. Empty for SQLite and Postgres.
     ///
     /// # Errors
     /// The store's.
     #[cfg(feature = "ceg")]
-    pub async fn erased_bytes_left(
+    pub async fn bytes_left(
         &self,
-    ) -> Result<Vec<crate::store::ceg::ErasedBytes>, crate::federation::Error> {
+    ) -> Result<Vec<crate::store::ceg::BytesLeft>, crate::federation::BlobError> {
         match &self.backend {
-            BackendDispatch::Ceg(b) => b.erased_bytes_left().await,
+            BackendDispatch::Ceg(b) => b.bytes_left().await,
             _ => Ok(vec![]),
+        }
+    }
+
+    /// **Somebody has judged that nothing needs these bytes any more**: they go now, for good. Only what is in
+    /// [`Self::bytes_left`] goes. For all else, and for SQLite and Postgres, the answer is `false` and nothing was done.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn delete_bytes_left(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<bool, crate::federation::BlobError> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.delete_bytes_left(sha256).await,
+            _ => Ok(false),
         }
     }
 

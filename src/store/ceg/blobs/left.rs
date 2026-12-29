@@ -300,19 +300,19 @@ impl BytesLeft {
     fn of(sha256: Sha, len: u64, notices: Vec<String>, why: WhyLeft) -> Self {
         let remedy = match why {
             WhyLeft::NoRecord => {
-                "judge whether another row needs them, then CegBackend::delete_bytes_left with this hash"
+                "judge whether another row needs them, then Engine::delete_bytes_left with this hash"
             }
             WhyLeft::AFileMayNeedThem { .. } => {
-                "judge whether the file of this manifest is still wanted, then CegBackend::delete_bytes_left with this hash"
+                "judge whether the file of this manifest is still wanted, then Engine::delete_bytes_left with this hash"
             }
             WhyLeft::ItsRecordIsLost { .. } | WhyLeft::ItsRecordMayBeLost { .. } => {
-                "this row offered again with its words, and they are its; or judge that it never had them, then CegBackend::delete_bytes_left with this hash"
+                "this row offered again with its words, and they are its; or judge that it never had them, then Engine::delete_bytes_left with this hash"
             }
             WhyLeft::NobodyKnowsWhoseStream { .. } => {
-                "judge whose file it is. If it is to stay: CegBackend::delete_bytes_left with the hash of its manifest alone, and the manifest offered again with its head, which is not taken in while that is held. If not: with each hash"
+                "judge whose file it is. If it is to stay: Engine::delete_bytes_left with the hash of its manifest alone, and the manifest offered again with its head, which is not taken in while that is held. If not: with each hash"
             }
             WhyLeft::ADamagedRowMayNeedThem { .. } => {
-                "the damaged row offered again, then Engine::withdrawal_sweep; or judge that row, then CegBackend::delete_bytes_left with this hash"
+                "the damaged row offered again, then Engine::withdrawal_sweep; or judge that row, then Engine::delete_bytes_left with this hash"
             }
         };
         Self {

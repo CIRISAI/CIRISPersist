@@ -242,7 +242,8 @@ mod ceg {
         assert!(places > 0, "{text} is in no fact");
     }
 
-    /// A damaged hint is an error and never "none"; a new code mends it, and it can be removed.
+    /// A damaged hint is an error to who asks for its node, and the list serves the rest. The host is told of it by its key. A
+    /// new code mends it, and it can be removed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_damaged_hint_is_never_none() {
         let home = tempfile::tempdir().unwrap();
@@ -258,7 +259,11 @@ mod ceg {
             damage(&folder, "770001");
             let new = CegBackend::open(&folder).await.unwrap();
             assert!(new.dial_hints_for(&node(1)).await.is_err());
-            assert!(new.list_dial_hints().await.is_err());
+            let left = new.list_dial_hints().await.unwrap();
+            assert_eq!(left.iter().map(|h| &h.node).collect::<Vec<_>>(), [&node(2)]);
+            let told = new.news().damaged;
+            assert_eq!((told.len(), told[0].kind), (1, "DIAL_HINTS"));
+            assert_eq!(told[0].keys, [Sha256::digest(node(1)).to_vec()]);
             assert!(new.dial_hints_for(&node(2)).await.unwrap().is_some());
             if mend {
                 let again = hints(&node(1), &[(1, b"new")]);

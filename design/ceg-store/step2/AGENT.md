@@ -222,8 +222,8 @@ wider and no narrower**, but each step costs a sync, where SQLite in WAL may los
 
 ## 7. Records lost: where "there is none" would harm
 
-**Decided: every read stops**, 13 of them (`READS` in `lost.rs`), as for the whole backend until the owner answers. Each was seen to stop, and each to be missed by the test when it did not.
-The last column is this part's proposal for that answer: three reads could go on without harm.
+**Decided by the owner: no read stops.** Each of the 13 answers, and each answer that may be wrong is counted by the read's name and signalled before it goes out (`lost.rs`). What a wrong "none"
+means here (the last column is what was proposed before that decision):
 
 | read | "none" would mean | harm | my proposal |
 |---|---|---|---|
@@ -238,7 +238,7 @@ The last column is this part's proposal for that answer: three reads could go on
 | `feed` | nothing was read yet | no: everything is looked at | GoOn |
 | `to_grant` | nothing is owed | little: `writers` before it stops already | GoOn |
 
-A stop here stops the agent's verbs and nothing else of the node. **What a repair can do is more than elsewhere**: notes, feed and the nodes with a record come back by one full sync. The
+**What a repair can do is more than elsewhere**: notes, feed and the nodes with a record come back by one full sync. The
 views do not.
 
 ## 8. The line to step 5
@@ -306,7 +306,7 @@ no fault in the answer, only work. On the new store it should look first.
 
 1. The line of section 8: the 16 and the 6.
 2. The key of a node has the content master in it.
-3. Every read stops in a store that lost facts.
+3. No read stops in a store that lost facts (the owner's decision; first it was: every read stops).
 4. The faults of today's Persist are for the owner and are not mended in the backend.
 
 **Open, for the owner:** two processes on one database (section 9); whether the graph stays at step 5, and who lists an agent's nodes then (section 8); the table of section 7.
@@ -317,7 +317,7 @@ no fault in the answer, only work. On the new store it should look first.
 |---|---|---|
 | the same answers as SQLite | `src/store/ceg/agent_tests.rs` | 1,500 random calls of the 22 functions to both, every read compared at each 25th step and at five closes and opens; and the answers by name |
 | the files, the keys, the master | the same | section 5 |
-| a damaged fact is never "none" | the same | 13 calls that meet one are an error; others are not touched; a note, a cursor and an origin written anew are whole again; what is damaged can be deleted, with every key it is found by |
+| a damaged fact | the same, and `tests/ceg_agent_damage.rs` through the doors | section 13 |
 | a store that lost facts | the same | section 7 |
 | four writers at once expect one version | the same | one is taken |
 | today's faults | `tests/ceg_agent_probe.rs` | four on both stores, eight on SQLite alone |
@@ -331,3 +331,31 @@ function that is not written (`insert_trace_events_batch`, `record_entry`), and 
 lines in `rows_tests.rs` are left.
 
 **Not tested:** a power cut on these functions; what the doors leave when they stop between two calls, but for the view; a master of the hardware kind; how long a sync takes with many records.
+
+## 13. One fact is damaged
+
+Its key is known and its value is not. The store tells the host of each by kind and key, whoever meets it (`noted.rs`). **What is served then was tried through the doors** (`tests/ceg_agent_damage.rs`),
+because the rule "a read of a known key says damaged" would here often keep the very call from running that writes the fact anew.
+
+| what is damaged | what the read answers | what the agent sees | what mends it |
+|---|---|---|---|
+| a note | `agent_record_noted`: none, so that the row is opened again. The lists `agent_records_noted`, `_writers`, `_to_grant`: the rest. **`agent_record_versions`: an error** | no verb touches that record: neither a put nor a forget | `agent_graph_sync(true)` |
+| the note of a row that is **gone from the store** | the same | that record stays an error, `failed` counts it at each full sync; all else goes on | **nothing.** See below |
+| how far the agent has read (feed), where its records began (origin) | none; `agent_record_readers`: the rest | nothing | the next sync |
+| what the graph shows of a record (view) | none; or "forgotten beside", if that is noted, for that stands in a key | its node counts as changed here without a record (`unrecorded`) | the agent puts the node again |
+| a node | an error | the node can be forgotten and not put; `failed` | the host deletes it from the graph alone (`GraphService::delete_node`), then `agent_graph_sync(true)`. Its edges are not shown again |
+| an edge | `get_edges_for_node`: the rest | the edge is missing. No sync and no `agent_graph_put_edge` brings it, for its record is as it was | the graph's own `upsert_edge` with its id. Before, it wrote nothing where the key was there |
+
+**A forgetting.** While its note is damaged no older version counts, at no step up to the mending (ran). That is why the versions are an error and not "the rest".
+
+**A forgetting whose row is gone.** The proposal was to leave out a damaged note whose row the store does not hold any more, if no older version comes back by it. It does: **where the row of a forgetting is
+gone, the version from before is shown again by the next full sync, also with a whole note** (ran on the new store; it is what `read_over` does with a dropped row). A damaged note does not say
+whether it was a forgetting. So nothing is left out, and the record stays an error.
+To end that needs a door that drops one damaged record by its key, for whoever has judged it. There is none, and none is designed yet.
+
+**After a change of owner** a damaged note of the former owner's time is not written anew, for its row is not opened any more (`learn`), and the list from which the former owner's nodes are taken out lacks it (read).
+
+**What rests on "there is none" and deletes for good:** none of this part's reads (read: the callers in `ask::agent_records` and `engine::agent_doors`, and for the hints and the group of `DOORS-2.md` the doors themselves). A version
+that is missing lets another stay that would have been withdrawn, not the other way round.
+
+**The tests:** `tests/ceg_agent_damage.rs`, 7 through the doors; two in `src/store/ceg/agent_tests.rs`; those of the hints and of `DOORS-2.md`. 18 mistakes were planted, one at a time, and each was caught.

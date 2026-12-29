@@ -220,7 +220,7 @@ async fn withdrawn_words(the_other_row: &str) {
     }
     let news = b.engine.store_news().expect("news");
     let waits: Vec<_> = news.waiting.iter().map(|w| w.read).collect();
-    let left = store.bytes_left().await.expect("list");
+    let left = b.engine.bytes_left().await.expect("list");
     if !damaged {
         assert_eq!((waits, left), (vec![], vec![]), "{the_other_row}");
         assert_eq!(files_with(folder.path(), WORDS), usize::from(there));
@@ -245,7 +245,7 @@ async fn withdrawn_words(the_other_row: &str) {
     assert_eq!(files_with(folder.path(), WORDS), 1, "and they stay there");
     match the_other_row {
         "damaged, and judged" => {
-            assert!(store.delete_bytes_left(&digest).await.expect("delete"));
+            assert!(b.engine.delete_bytes_left(&digest).await.expect("delete"));
             assert_eq!(files_with(folder.path(), WORDS), 0);
         }
         "damaged, and offered again" => {
@@ -268,7 +268,7 @@ async fn withdrawn_words(the_other_row: &str) {
         }
         other => panic!("{other}"),
     }
-    assert_eq!(store.bytes_left().await.expect("list"), []);
+    assert_eq!(b.engine.bytes_left().await.expect("list"), []);
 }
 
 /// Both rows are whole and had the same words, and the record that `a`'s row had them is lost. `m` withdraws. What the store
@@ -340,10 +340,9 @@ async fn withdrawn_words_and_a_lost_record(case: &str) {
     for p in [&a, &b, &m] {
         assert!(!gives(&b, p, &quote, WORDS).await, "{case}: to nobody");
     }
-    let store = below(&b);
     let waiting = b.engine.store_news().expect("news").waiting;
     let waits: Vec<_> = waiting.iter().map(|w| w.read).collect();
-    let left = store.bytes_left().await.expect("list");
+    let left = b.engine.bytes_left().await.expect("list");
     let row = id(&first).0;
     let (name, why) = match case {
         "named" => (
@@ -379,11 +378,11 @@ async fn withdrawn_words_and_a_lost_record(case: &str) {
             assert_eq!(files_with(folder.path(), WORDS), 0, "{case}");
         }
         _ => {
-            assert!(store.delete_bytes_left(&digest).await.expect("delete"));
+            assert!(b.engine.delete_bytes_left(&digest).await.expect("delete"));
             assert_eq!(files_with(folder.path(), WORDS), 0, "{case}");
         }
     }
-    assert_eq!(store.bytes_left().await.expect("list"), [], "{case}");
+    assert_eq!(b.engine.bytes_left().await.expect("list"), [], "{case}");
 }
 
 /// A large file of `a`'s, and a file row of `m`'s that names its stream. What says whose the stream is, is lost; then `m` withdraws.
@@ -468,7 +467,7 @@ async fn withdrawn_file(head_is: &str) {
         let held = b.engine.file_holdings(&its).await.expect("holdings");
         held.is_some_and(|h| h.whole())
     };
-    let left = below(&b).bytes_left().await.expect("list");
+    let left = b.engine.bytes_left().await.expect("list");
     let news = b.engine.store_news().expect("news");
     if head_is == "not among the lost" {
         assert_eq!((left, news.waiting), (vec![], vec![]));
@@ -493,7 +492,7 @@ async fn withdrawn_file(head_is: &str) {
         assert!(matches!(again, ManifestOutcome::AlreadyHeld(_)));
         assert!(!whole().await, "the head is not taken in with it");
         let manifest = plan.manifest_sha256;
-        let gone = below(&b).delete_bytes_left(&manifest).await;
+        let gone = b.engine.delete_bytes_left(&manifest).await;
         assert!(gone.expect("delete"));
         let again = b
             .engine
@@ -506,7 +505,7 @@ async fn withdrawn_file(head_is: &str) {
     }
     let held = b.engine.file_holdings(&its).await.expect("holdings");
     assert!(whole().await, "it is a's: {held:?}");
-    assert_eq!(below(&b).bytes_left().await.expect("list"), []);
+    assert_eq!(b.engine.bytes_left().await.expect("list"), []);
 }
 
 fn dsn_of_none() -> String {
