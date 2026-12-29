@@ -32,6 +32,9 @@ pub struct Losses {
     pub facts_lost: bool,
     /// How many losses that makes: [`super::Opening::counts`].
     pub counts: lost::Counts,
+    /// So many commits in a row could not write how far the log is confirmed, as on a full disk: [`crate::log::Log::words_missed`].
+    /// Nothing is lost, but damage to them could be cut off in silence later. [`Store::note_the_end`] tries again.
+    pub words_missed: u32,
 }
 
 impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
@@ -97,6 +100,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         }
         found.counts = lost::counts(&*self.files)?;
         (found.statements_lost, found.facts_lost) = (found.counts.statements > 0, found.counts.facts > 0);
+        found.words_missed = w.log.words_missed();
         found.damage = damage;
         Ok(found)
     }
