@@ -30,6 +30,8 @@ pub struct Losses {
     pub statements_lost: bool,
     /// The same of the facts: [`super::Opening::facts_lost`].
     pub facts_lost: bool,
+    /// How many losses that makes: [`super::Opening::counts`].
+    pub counts: lost::Counts,
 }
 
 impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
@@ -37,8 +39,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// nothing, but that an index which breaks in it is made again. What an open has mended is not in it any more, such as a
     /// note that was written again: [`super::Opening::damage`] had that. Files of bytes are not read.
     ///
-    /// **It reads all of the log, and every change waits until it is done**: 0.1 s with 200,000 statements of 600 bytes, 0.6 s
-    /// with 1,000,000, if the system has the files in memory. Reads go on, except where they are in doubt.
+    /// **For when the news tells of a loss, and not on a timer.** It reads all of the log, and every change waits until it is
+    /// done: 0.1 s with 200,000 statements of 600 bytes, 0.6 s with 1,000,000, if the system has the files in memory. Reads go
+    /// on, except where they are in doubt.
     pub fn losses(&self) -> Result<Losses> {
         match self.asking(|| self.look_for_losses(true)) {
             Err(Error::IndexBroken) => self.look_for_losses(false),
@@ -68,6 +71,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                     Walk::On
                 })?;
                 index.all_facts(&mut |space, key, at| {
+                    // A name has a place that says nothing any more. No disk was found on which another record lies just there.
                     if at.len == 0 || places.binary_search(&(at.segment, at.offset)).is_err() {
                         found.facts.push((space, key.to_vec()));
                     }
@@ -91,8 +95,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 }
             }
         }
-        found.statements_lost = lost::is_said(&*self.files, lost::STATEMENTS)?;
-        found.facts_lost = lost::is_said(&*self.files, lost::LOST)?;
+        found.counts = lost::counts(&*self.files)?;
+        (found.statements_lost, found.facts_lost) = (found.counts.statements > 0, found.counts.facts > 0);
         found.damage = damage;
         Ok(found)
     }

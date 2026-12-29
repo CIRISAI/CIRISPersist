@@ -794,6 +794,8 @@ mod no_sync {
         let at = open_best(&copy(&files)).unwrap().0.newest().unwrap().unwrap().at;
         let mut disk = files.disk();
         Arc::make_mut(disk.0.get_mut("log-00000001").unwrap()).truncate(at.offset as usize);
+        // nor is there the log's own word of how far it is confirmed
+        assert!(disk.0.remove("confirmed").is_some());
         let files = SimFiles::from_disk(disk, false);
         for close in [false, true, false] {
             let (s, opening) = open_best(&files).unwrap();
