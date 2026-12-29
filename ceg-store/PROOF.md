@@ -671,8 +671,8 @@ open whether an index is of this store. From the commit that brought this (betwe
 
 Files opened (`tests/log_opens.rs`): 51 by the look at a new store and 106 by its open. Where the store was used and it is lost where
 its facts begin, or all their files are, some 65,600 by the look and as many by the open: that is what the many names are for.
-Since then a store that looks new is asked for four more notes, and its open looks for `reserve`, makes it, and looks how much of it arrived: 55 and 113. (0d58354a had 112, without that last look.) The next open: 36 by the
-look and 73. The two lost cases: 65,574 and 65,619; 65,572 and 65,609.
+Since then a store that looks new is asked for four more notes, and its open looks for `reserve`, makes it, and looks how much of it arrived, and how long it was before: 55 and 114. (0d58354a had 112, without these two looks; ea49cda8 had 113.) The next open: 36 by the
+look and 74. The two lost cases: 65,574 and 65,620; 65,572 and 65,610.
 
 ## The lock: how many reads may pass a change that waits (2026-12-29)
 
@@ -746,6 +746,9 @@ opens 21 told less or other than with room (40 bytes cut off, and 0 said). Now, 
 with `SHIFT` 1 and 2 besides:
 - `every_cut_opens_on_a_full_disk`, a mixed workload cut at each step, and damaged besides: 78,764, 85,538 and 81,398 disks; 6,129 opens took from the reserve, 6,089 of them had something to tell; 0 differ.
 - `a_lost_file_and_a_full_disk`, each file of the log lost, empty or short: 65,877, 66,294 and 57,486 disks; 0 differ. It found a ninth step that needs room, a segment behind a damaged end.
+- **How the steps were found, and the test for the next one.** There were eight, and with each taken out by itself `every_cut_opens_on_a_full_disk` went red for one only. So
+  `a_lost_file_and_a_full_disk` was made, and it found the ninth. Now each is seen by it when it is taken out (the plants "step N of the open does not ask for room"; the ninth stands there as 10,
+  for `begin` is called at three places). **Whoever adds a step that writes at an open has to see this test red first.**
 - One open cuts the reserve once at the most, by 8 KB, and gives back what it did not need: 1,748 bytes were gone for good at the most. The next open takes nothing. `Opening::used_reserve` says that an open took some (not where a look at the log before the open did it: `log::salts`).
 
 This asks the log. Of the store with its index part E asks it (`proof_full::after_every_cut_it_opens_on_a_full_disk`): it opens, or says `NoRoomForIndex`, or it is new and has nothing in it.
