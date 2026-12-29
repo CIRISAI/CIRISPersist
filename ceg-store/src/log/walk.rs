@@ -3,12 +3,12 @@ use super::{
     chain::{Chain, Kind, HEADER},
     record::{self, Body, Head, Mark, What},
     scan::{Hole, Item},
-    Damage, Log,
+    shared, Between, Damage, Harm, Log, Neighbour, LOOSE, PIECES,
 };
 use crate::{
     files::Files,
     index::{Commit, Fact},
-    types::{At, Entry, Id, Number, Position, Reading, Rule},
+    types::{At, Entry, Id, Number, Position, Reading, Rule, Space},
     Error, Result,
 };
 use std::collections::HashMap;
@@ -96,16 +96,21 @@ impl<F: Files> Log<F> {
         // nothing before `from` is read, but its files have to be there
         for n in chain.first..from.segment {
             if let Err(Error::Damaged { file, at }) = chain.segment(n) {
-                damaged.push(Damage::of(file, at, 0));
+                damaged.push(Damage::of(Harm::Segment, file, at, 0));
             }
         }
         // The old values of facts in commits that are not whole. An erasure is not done here: the open has done the last
         // one, before anybody was told of its row, and those before it were done when they were written.
         let mut undone = vec![];
+        // What no fact is any more. Mostly the index does not have it, so it goes along with the next one that is told.
+        let mut over = vec![];
+        // Those of them for which nothing newer has come yet.
+        let mut last_words = LastWords::default();
+        let mut near = Near { last: None, open: damaged.len() };
         for n in from.segment..=chain.last {
             let s = match chain.segment(n) {
                 Err(Error::Damaged { file, at }) => {
-                    damaged.push(Damage::of(file, at, 0));
+                    damaged.push(near.of(Harm::Segment, file, at, 0));
                     (before, damage) = (None, true);
                     continue;
                 }
@@ -115,29 +120,48 @@ impl<F: Files> Log<F> {
                 if size < h.previous_end {
                     let len = u64::from(h.previous_end - size);
                     damage = true;
-                    damaged.push(Damage::of(file, size.into(), len));
+                    damaged.push(near.of(Harm::End, file, size.into(), len));
                 }
             }
             let size = chain.end_of(&s)?;
             before = s.header.filter(|h| h.generation == 0).map(|_| (s.name.clone(), size));
             if s.header.is_none() {
-                damaged.push(Damage::of(s.name.clone(), 0, HEADER.into()));
+                damaged.push(near.of(Harm::Header, s.name.clone(), 0, HEADER.into()));
             }
             let start = if n == from.segment { from.offset } else { HEADER };
+            if start > HEADER {
+                // what is nearest to that header is not read
+                near.open = damaged.len();
+            }
             let mut scan = chain.scan(&s, start)?;
             let (mut c, mut some, mut end) = (Commit::default(), false, start);
             let mut holes = vec![];
             // what the records of this commit ask for beside themselves
             let (mut asked, mut whole) = (vec![], true);
             while let Some(item) = scan.next()? {
-                let mut note = |at: u32, to: u32, statement| {
+                let seen = match &item {
+                    Item::Record(Head { what: What::Statement { number, first_held, .. }, .. }, _) => {
+                        Some(Neighbour { number: *number, first_held: Some(*first_held) })
+                    }
+                    // 1: nothing had a number yet, or a program wrote it that did not say so
+                    Item::Record(Head { what: What::End { next, .. }, .. }, _)
+                        if chain.kind == Kind::Own && *next > 1 =>
+                    {
+                        Some(Neighbour { number: *next, first_held: None })
+                    }
+                    _ => None,
+                };
+                if seen.is_some() {
+                    near.meets(damaged, seen);
+                }
+                let mut note = |kind, at: u32, to: u32, statement| {
                     let len = u64::from(to.saturating_sub(at));
-                    damaged.push(Damage { file: s.name.clone(), at: at.into(), len, statement });
+                    damaged.push(Damage { statement, ..near.of(kind, s.name.clone(), at.into(), len) });
                 };
                 let (h, body) = match item {
                     Item::Record(h, body) => (h, body),
                     Item::Garbage { from, to, hole } => {
-                        note(from, to, None);
+                        note(Harm::Hole, from, to, None);
                         if hole != Hole::Blank {
                             holes.push((from, to));
                         }
@@ -192,12 +216,12 @@ impl<F: Files> Log<F> {
                         let reading = match body {
                             Body::Whole(b) => rule.read(&b),
                             Body::Erased(kept) => kept.and_then(|b| record::decode_reading(&b)).unwrap_or_else(|| {
-                                note(at.offset, to, Some(statement));
+                                note(Harm::Record, at.offset, to, Some(statement));
                                 Reading::default()
                             }),
                             // told of all the same: an erasure of its row has to reach what is left of it
                             Body::Damaged => {
-                                note(at.offset, to, Some(statement));
+                                note(Harm::Record, at.offset, to, Some(statement));
                                 Reading::default()
                             }
                         };
@@ -205,13 +229,26 @@ impl<F: Files> Log<F> {
                     }
                     What::Put { space, key, .. } => {
                         if body == Body::Damaged {
-                            note(at.offset, to, None);
+                            let d = near.of(Harm::Record, s.name.clone(), at.offset.into(), at.len.into());
+                            damaged.push(Damage { fact: Some((space, key.clone())), ..d });
                         }
-                        if !matches!(body, Body::Erased(_)) {
+                        // One that was overwritten had something newer behind it, and what is older than both does not count
+                        // any more, also if that newer one is lost and the older one is still to be overwritten.
+                        if matches!(body, Body::Erased(_)) {
+                            last_words.came(space, &key);
+                            last_words.0.insert((space, key.clone()), (at, near.last));
+                            over.push(Fact::Deleted(space, key));
+                        } else {
+                            last_words.came(space, &key);
+                            c.facts.append(&mut over);
                             c.facts.push(Fact::Put(space, key, at));
                         }
                     }
-                    What::Delete { space, key, .. } => c.facts.push(Fact::Deleted(space, key)),
+                    What::Delete { space, key, .. } => {
+                        last_words.came(space, &key);
+                        c.facts.append(&mut over);
+                        c.facts.push(Fact::Deleted(space, key));
+                    }
                     What::Erase { row } => c.erased.push(row),
                     What::EraseVoice { number, .. } => c.erased_voices.push(number),
                     What::TidyDone { segment, .. } => {
@@ -220,12 +257,13 @@ impl<F: Files> Log<F> {
                             c.moved.extend(self.places(segment)?);
                         }
                     }
-                    What::Blank | What::Other(_) => note(at.offset, to, None),
+                    What::Blank | What::Other(_) => note(Harm::Unknown, at.offset, to, None),
                     What::End { .. } => {
                         tell(std::mem::take(&mut c), Position { segment: n, offset: to })?;
                         some = false;
                     }
                 }
+                near.last = seen.or(near.last);
             }
             if mend {
                 chain.fill(&s, &holes, &scan.left)?;
@@ -237,8 +275,12 @@ impl<F: Files> Log<F> {
             if let Some(h) = s.header.filter(|h| h.generation > 0 && h.end > size) {
                 damage = true;
                 let len = u64::from(h.end - size);
-                damaged.push(Damage::of(s.name.clone(), size.into(), len));
+                damaged.push(near.of(Harm::End, s.name.clone(), size.into(), len));
             }
+        }
+        damaged.extend(last_words.left());
+        if !over.is_empty() {
+            tell(Commit { facts: over, ..Commit::default() }, chain.end())?;
         }
         // It is told all the same, so it has to be done: a commit that is not whole may be the last one, and a cut may
         // have come before that.
@@ -251,7 +293,7 @@ impl<F: Files> Log<F> {
     /// Where every statement is in the tidied segments before this one.
     fn tidied_before(&self, chain: &Chain<F>, segment: u32) -> Result<Vec<(Number, At)>> {
         let mut places = vec![];
-        for n in (1..segment).filter(|_| chain.kind == Kind::Statements) {
+        for n in (chain.first..segment).filter(|_| chain.kind == Kind::Statements) {
             match chain.segment(n) {
                 Ok(s) if s.header.is_none_or(|h| h.generation > 0) => places.extend(self.places(n)?),
                 Ok(_) | Err(Error::Damaged { .. }) => {}
@@ -283,6 +325,64 @@ impl<F: Files> Log<F> {
             }
         }
         Ok(unsaid)
+    }
+}
+
+/// The facts that were overwritten, until something newer comes for their keys: where, and what stands before that.
+#[derive(Default)]
+struct LastWords(HashMap<(Space, Vec<u8>), (At, Option<Neighbour>)>);
+
+impl LastWords {
+    fn came(&mut self, space: Space, key: &[u8]) {
+        self.0.remove(&(space, key.to_vec()));
+        if space == PIECES {
+            // the record of a piece says too that its file is no loose one any more
+            self.0.remove(&(LOOSE, key.to_vec()));
+        }
+    }
+
+    /// Those for which nothing newer came, in the order of the log.
+    fn left(self) -> Vec<Damage> {
+        let of = |(fact, (at, before)): (_, (At, _))| {
+            let d = Damage::of(Harm::LastWord, shared::name(Kind::Own, at.segment, 0), at.offset.into(), at.len.into());
+            Damage { fact: Some(fact), between: Between { before, after: None }, ..d }
+        };
+        let mut all: Vec<_> = self.0.into_iter().map(of).collect();
+        // A comb sort: std's costs 4 KB of code here, and mostly there is nothing to sort.
+        let (mut gap, mut swapped) = (all.len(), true);
+        while gap > 1 || swapped {
+            (gap, swapped) = ((gap * 10 / 13).max(1), false);
+            for i in gap..all.len() {
+                let is_after = match (all.get(i - gap), all.get(i)) {
+                    (Some(a), Some(b)) => (&a.file, a.at) > (&b.file, b.at),
+                    _ => false,
+                };
+                if is_after {
+                    all.swap(i - gap, i);
+                    swapped = true;
+                }
+            }
+        }
+        all
+    }
+}
+
+/// What stands sound next to a damage.
+struct Near {
+    last: Option<Neighbour>,
+    /// From here on in the list no damage has met what is behind it.
+    open: usize,
+}
+
+impl Near {
+    fn of(&self, kind: Harm, file: String, at: u64, len: u64) -> Damage {
+        let between = Between { before: self.last, after: None };
+        Damage { between, ..Damage::of(kind, file, at, len) }
+    }
+
+    fn meets(&mut self, damaged: &mut [Damage], next: Option<Neighbour>) {
+        damaged.iter_mut().skip(self.open).for_each(|d| d.between.after = next);
+        self.open = damaged.len();
     }
 }
 

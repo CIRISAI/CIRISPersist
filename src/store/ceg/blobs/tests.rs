@@ -1655,13 +1655,22 @@ fn waits(ceg: &CegBackend) -> Vec<(&'static str, u64)> {
 /// A signed file row that names these bytes.
 #[cfg(feature = "ceg-under-test")]
 fn file_row(n: u64, of: &Sha) -> crate::federation::edition2::door::AdmittedRow {
+    let digest = format!("sha256:{}", hex::encode(of));
+    row_with(n, ciris_verify_core::cde::Value::Text(digest))
+}
+
+/// A signed file row that states this as its digest.
+#[cfg(feature = "ceg-under-test")]
+fn row_with(
+    n: u64,
+    digest: ciris_verify_core::cde::Value,
+) -> crate::federation::edition2::door::AdmittedRow {
     use ciris_verify_core::cde::Value;
     use ciris_verify_core::namespace_match::family_id;
     let t = |s: &str| Value::Text(s.to_owned());
     let seeds = (&[0x54; 32], &[1; 32]);
     let key = ciris_crypto::composite::CompositeSigningKey::from_seeds(seeds.0, seeds.1);
     let me = "urn:ietf:params:oauth:ckt:sha-256:me";
-    let digest = t(&format!("sha256:{}", hex::encode(of)));
     let payload = Value::Map(vec![
         (t("asserted_at"), Value::Uint(1_000 + n)),
         (t("author"), t(me)),
@@ -1761,6 +1770,33 @@ async fn a_delete_waits_for_a_damaged_row() {
         assert_eq!(files_with(folder.path(), &body(n)), 0, "{end}");
         assert_eq!(ceg.bytes_left().await.unwrap(), [], "{end}");
     }
+}
+
+/// Words that are kept as a sealed copy, at an address that is not their digest. Where facts were lost and nobody knows which, the
+/// delete of the copy waits for a held row that has the digest in it, until the record says that the row had them.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_sealed_copy_waits_for_a_row_without_its_record() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let (copy, digest) = (sha(&body(1)), [9; 32]);
+    ceg.store_planned_blob(plain(&body(1))).await.unwrap();
+    let of = hex::encode([8; 32]);
+    let seal = ceg.put_disclosure_seal(&digest, &copy, &of, "wrapped", "self");
+    seal.await.unwrap();
+    let ceg = after_a_loss(folder.path(), ceg).await;
+    let bytes = ciris_verify_core::cde::Value::Bytes(digest.to_vec());
+    let row = row_with(1, bytes);
+    ceg.put_edition2_statement(&row).await.unwrap();
+    assert!(!ceg.delete_blob(&copy).await.unwrap());
+    let left = ceg.bytes_left().await.unwrap();
+    let row = row.row_id.0;
+    assert_eq!(left[0].why, WhyLeft::ItsRecordMayBeLost { row });
+    // on record: whoever deletes has heard of it
+    let id = crate::federation::edition2::names::RowId(row);
+    ceg.note_blob_received(&copy, &id).await.unwrap();
+    assert_eq!(ceg.bytes_left().await.unwrap(), []);
+    assert!(ceg.delete_blob(&copy).await.unwrap());
 }
 
 /// A header that cannot be read does not say that this is a takedown, so the bytes stay. A child of a root waits with its root.

@@ -146,16 +146,15 @@ pub(super) fn notices_of(
     Ok(notices.into_iter().map(hex::encode).collect())
 }
 
-/// The legal basis in this notice's header. `None`: there is no header, or it cannot be read.
-pub(super) fn basis_of(store: &CegStore, notice: &str) -> Answer<Option<String>> {
+/// This notice's header. `None`: there is none, or it cannot be read.
+pub(super) fn header_of(store: &CegStore, notice: &str) -> Answer<Option<PurgeExecution>> {
     let Some(id) = id_of(notice) else {
         return Ok(None);
     };
-    let header = match read::<PurgeExecution>(store, PURGE_NOTICES, &id) {
-        Err(super::Failed::Store(StoreError::Damaged { .. })) => None,
-        header => header?,
-    };
-    Ok(header.map(|h| h.legal_basis))
+    match read(store, PURGE_NOTICES, &id) {
+        Err(super::Failed::Store(StoreError::Damaged { .. })) => Ok(None),
+        header => header,
+    }
 }
 
 /// The newest place in the order of the headers. If the fact that says it is damaged, the order itself says it: without

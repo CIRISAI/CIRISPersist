@@ -14,10 +14,10 @@ use crate::federation::BlobError;
 
 /// The key of one blob, wrapped for one recipient. The text is kept as it came: nothing here opens it.
 #[derive(Serialize, Deserialize)]
-struct Grant {
+pub(super) struct Grant {
     to: String,
-    algorithm: String,
-    wrapped: String,
+    pub(super) algorithm: String,
+    pub(super) wrapped: String,
     scope: String,
     row: Option<String>,
     made: String,

@@ -20,7 +20,7 @@ use super::{
 use ceg_store::{
     check::{Anew, Answer, How, Wrong},
     index::{Index, Line, MemoryIndex},
-    log::{Damage, PIECES},
+    log::{Damage, Harm, PIECES},
     types::{Id, Number},
     Error,
 };
@@ -69,6 +69,9 @@ impl Faults {
             _ if NEWEST.iter().any(|n| n.0 == d.file) => {
                 format!("no sound note of the newest segment of this log ({NO_SYNCS})")
             }
+            _ if d.kind == Harm::LastWord => {
+                "a fact was overwritten here because something newer came for its key, and that is lost".into()
+            }
             (Some(id), _) => format!("statement {} does not match its checksum", hex(id)),
             (None, 0) if d.len == 0 => "the file is missing".into(),
             (None, _) => "bytes that are missing or do not match their checksum".into(),
@@ -78,7 +81,10 @@ impl Faults {
 
     fn add_error(&mut self, e: Error, or: &str) -> Result<(), Stop> {
         match e {
-            Error::Damaged { file, at } => self.add_new(&Damage { file, at, len: 0, statement: None }),
+            Error::Damaged { file, at } => {
+                let (kind, between) = (Harm::Record, Default::default());
+                self.add_new(&Damage { kind, file, at, len: 0, statement: None, fact: None, between })
+            }
             Error::Invalid(what) => self.add(or, None, what),
             e => return Err(e.into()),
         }
@@ -453,8 +459,9 @@ fn index(view: &View, anew: &Anew, faults: &mut Faults, out: &mut dyn Write) -> 
                 "index: it has format {f}, which this tool does not know, so it was not checked"
             )?);
         }
-        Found::Unusable => {
-            faults.add("index", None, "it does not open: damaged, or the power went when it was begun");
+        Found::Unusable(why) => {
+            let why = why.as_ref().map(|why| format!(" ({why})")).unwrap_or_default();
+            faults.add("index", None, format!("it does not open{why}: damaged, or the power went when it was begun"));
             return Ok(writeln!(out, "index: it does not open, so nothing was compared")?);
         }
         // it is not the index's fault, and the log tells of what is lost
@@ -519,6 +526,10 @@ fn index(view: &View, anew: &Anew, faults: &mut Faults, out: &mut dyn Write) -> 
     }
     if let Some(e) = done.err().or(answer.broke_off) {
         writeln!(out, "  and what is not named here was not compared, for the index could not be read to its end")?;
+        writeln!(
+            out,
+            "  a store that meets this makes its index again from the log, and the proofs in it are gone then"
+        )?;
         match e {
             Error::Damaged { file, at } => {
                 faults.add(&file, Some((at, 0)), "a block that does not match its checksum, or an entry that is none");

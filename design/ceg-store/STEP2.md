@@ -129,7 +129,7 @@ which. So the news names that direction apart from the others.
 - **What it cannot tell of:** the last commits of the last segment of facts, if they are damaged and the index has not seen them. **That can be the whole
   log:** damage from near the beginning into the last commit, with the index gone, is cut off as "never confirmed", and the store says that all is
   well (run: 3,952 bytes of facts, both keys among them). Then this node takes itself for one that never had a content master and makes one
-  unasked. It is told to the lead; the mending is the store's.
+  unasked. The mending is the store's, and it is asked for.
 - **No read and no write stops.** Whoever looked for a fact and found none says `absence.may_lack("<read>")` **before it answers**, and for every
   answer where a list could lack something. That counts the answer under its own name, with the time of the first, and puts the signal
   into the host's queue. A part adds its line to `READS` in `lost.rs`. A test (`the_table_has_every_read_that_may_lack`) compares the lines
@@ -166,22 +166,33 @@ the content master, which seals private words and files here, and the pair that 
   the master in use does not open it. A device that never had one, on a store that lost nothing, makes it at the first need, as today. On a store that
   lost facts such a device cannot know that it never had one, and asks too.
 - **What needs the key gives an error of its own**, `BlobError::ContentKeyMissing` (`KVError::ContentKeyMissing` at `open_mls_state`). Everything else goes
-  on. A private note that is put meanwhile is kept as a row without its words (BLOBS.md, section 4b).
+  on. **What a host can rely on:** the names of these two kinds; what they carry, a `KeyMissing` with `what` (`the content master` or `the content KEM
+  identity`) and `how` (`HowMissing::NotFound`, `CannotBeRead { file, at }`, `UnderAnotherMaster`); and the two doors below. After new keys,
+  `open_mls_state` gives `KVError::ContentMasterMadeAnew { made, remedy, source }` for a file of the old master that is not back. The words of the texts are
+  not a contract. A private note that is put meanwhile is kept as a row without its words (BLOBS.md, section 4b).
 - **The host hears of it first:** `Signal::KeyMissing`, right behind `AtOpen` or when it is met, and `News::keys_missing`.
 - **What there is to judge by:** `Engine::evidence_of_missing_keys()` says how many facts can be read, which others cannot and whether they lie in the
   same file, and whether records were lost besides. A checksum finds damage and not who did it; but one damaged record among whole ones is
   not what a disk does by chance. Not in it yet, for the store does not tell it: whether the direct neighbours are whole, of which kind the damage is,
   and when the record was last read whole.
 - **`Engine::bring_back_content_master(row)`**: the host puts the old one back from a copy. It is refused if it is not this store's, as far as the pair
-  shows it. Then all is as before.
-- **`Engine::make_new_content_keys()`**: the host orders new ones for those that are missing. Then `Signal::NewKey` and `News::new_keys`, at every later
-  open too. What was sealed before stays shut; the rooms' kept state with it; and the host signs a new `identity:occurrence` row with the new public
+  shows it. Then all is as before. **To be able to do it the host has to keep the master's row from before:** `key_kind`, the key in base64, and
+  the descriptor (`ContentMasterRow`). In Rust it reads it through `Engine::backend()` with `BlobStorage::load_or_init_content_master_row`; no door is
+  made for it, and Python has none. The pair needs no copy of its own as long as its record is there, for it is sealed under the master.
+- **`Engine::make_new_content_keys()`**: the host orders new ones for those that are missing. One write with both records, so a cut leaves both or none. Then `Signal::NewKey` and `News::new_keys`, at every later
+  open too. What was sealed before stays shut until the old master is back; the rooms' kept state too; and the host signs a new `identity:occurrence` row with the new public
   halves (`Engine::local_identity_aggregate`), since peers wrap for the old pair until then.
 - **Nothing is written over.** An ordered key lies behind the old place: at the number of the newest statement when it was made, then the time. The last
   one is in use. Lost facts do not take that number back, and a clock that is set back does not either. (A plain 1, 2, 3 would not do: after a second
   loss nobody sees that there was a 1.) Known gap: two losses, no statement taken between them, the clock set back, and the older key restored.
-- **An old record that reads whole again beside a new one** (the fault was not the disk's) is said by `NewKey::old_is_there` at every open. The new one counts,
-  and what was sealed under the old one stays shut: no door reads with both.
+- **The old master comes back after new keys were ordered.** The new one still counts. The content keys that the old one wrapped are wrapped anew under
+  the new one (`wrap_anew_from_old_masters`), so the old words open again and no reader has to know of two masters. Cost: every wrapped key is
+  read once, and one of the old master's is written once; 512 at a time under the lock. A cut leaves some of them for the next call.
+- **An old record that reads whole again beside a new one** (the fault was not the disk's) is said by `NewKey::old_is_there` at every open, and
+  `Engine::wrap_anew_from_old_masters()` does the same for it.
+- **What does not come back with it:** what peers wrapped for the old pair and send now (the readers take one pair, in `src/ask`).
+  **And the names:** the graph and the agent's records are found by names made with the master. After new keys
+  they are not found by the old ones. The part "agent" is on it.
 - **The hardware's master:** its record says only that it is the hardware's, and the same key is derived again. Where the pair opens under it the record is
   written anew and told as mended; nobody has to decide that, for no key changes. No seed is made for it. Run with a stand-in for the hardware's
   key, not with hardware. Where the pair is missing too, nothing proves that it is the same key, and the host is asked.
@@ -191,7 +202,7 @@ the content master, which seals private words and files here, and the pair that 
 **The kept state of rooms (`Engine::open_mls_state`) is not in this store.** It is a SQLite file of its own at a path the host names, and only
 its key comes from the content master. So nothing this store loses reads there as "this node is not in the group". While the master is missing its open
 says so; under a new master it gives `KVError::ContentMasterMadeAnew`, with what the open itself said as its source. No byte of the file changes, and
-with the old master back it opens (`tests/ceg_lost_keys.rs`). Not run: a hardware master, and a damaged file of rooms: damage there is SQLite's to
+with the old master back it opens, also beside a new one: each file stays under the master it was made with (`tests/ceg_lost_keys.rs`). Not run: a hardware master, and a damaged file of rooms: damage there is SQLite's to
 tell, and this store's news says nothing of it.
 
 **A node does not start on a disk where a whole log is lost** ("a damaged record in own-..."). That is known, against the owner's word, and

@@ -88,9 +88,9 @@ fn a_cut_in_each_kind_of_work_loses_nothing() {
             (cuts / 100).max(match *part {
                 // four for each operation, or the opening is never cut
                 "NewRule" => 700,
-                "a put" | "a batch" | "a new segment" | "Erase" | "PieceGivenUp" | "NoIndex" => 520,
+                "a put" | "a batch" | "a new segment" | "Erase" | "PieceGivenUp" | "NoIndex" => 760,
                 _ if cuts > 150 => 700,
-                _ => 170,
+                _ => 250,
             }),
         );
         println!(

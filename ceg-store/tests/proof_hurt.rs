@@ -615,10 +615,11 @@ fn files_lost_in_the_middle_are_told_of_with_the_index_kept() {
     assert_eq!(lost_files(|at_the_end, gone| !at_the_end && !gone), 0);
 }
 
-/// A log begun anew leaves nothing of the lost one: here the header of its only file is there no more and the other log
-/// is gone, so nobody has the salt, and the records are sound for nobody.
+/// A log begun anew sets the files of the lost one aside: here the header of its only file is there no more and the other
+/// log is gone, so nobody has the salt, and the records are sound for nobody. Its texts are where the open says, and in no
+/// other file; and once that is removed they are nowhere.
 #[test]
-fn a_log_begun_anew_leaves_no_text_of_the_old_one() {
+fn a_log_begun_anew_sets_the_old_one_aside() {
     let (_, store) = stores().into_iter().nth(1).unwrap();
     let mut anew = settings();
     (anew.log.statements, anew.log.facts, anew.log.begin_lost_anew) = (64 << 20, 4 << 20, true);
@@ -627,12 +628,18 @@ fn a_log_begun_anew_leaves_no_text_of_the_old_one() {
     disk.0.retain(|n, _| !n.starts_with("own-") && n != "index");
     assert!(left(&disk, &store.truth));
     assert!(open_any(&disk, true).is_err(), "it opened by itself");
+    let before = disk.0.get("log-00000001").cloned();
     let files = SimFiles::from_disk(disk, false);
     let (s, opening) = open_as(&files, 1, anew).unwrap();
     println!("{opening:?}");
     assert!(!opening.damage.is_empty());
+    let named: Vec<_> = opening.aside.iter().map(|a| a.file.clone()).collect();
+    assert_eq!(named, ["log-00000001"]);
+    let mut others = files.disk();
+    assert_eq!(others.0.remove("log-00000001"), before);
+    assert!(!left(&others, &store.truth), "a text of the lost log is in another file");
+    s.remove_aside(ceg_store::log::Which::Statements).unwrap();
     assert!(!left(&files.disk(), &store.truth), "a text of the lost log is in a file");
-    drop(s);
 }
 
 /// The search for what an erasure left looks into the index's file too: a text that is put there is found.

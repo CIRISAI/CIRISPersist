@@ -690,15 +690,16 @@ impl Meanwhile {
             confirm();
             for segment in 1..s.segments() {
                 let live = |segment: Option<u32>| {
-                    let held = s.feed(0, usize::MAX).unwrap();
-                    held.into_iter().find(|h| !h.erased && segment.is_none_or(|n| h.at.segment == n)).map(|h| h.row)
+                    let held = s.feed(0, usize::MAX)?;
+                    let there = |h: &ceg_store::types::Held| !h.erased && segment.is_none_or(|n| h.at.segment == n);
+                    Ok::<_, ceg_store::Error>(held.into_iter().find(there).map(|h| h.row))
                 };
                 // something to gain, and something copied by the time it is erased
-                let Some(row) = live(Some(segment)) else { continue };
+                let Some(row) = live(Some(segment))? else { continue };
                 work.erase(&s, row, &mut begin)?;
                 confirm();
                 let there = Self::tidy(&files, &s, segment, || {
-                    if let Some(row) = live(Some(segment)).or(live(None)) {
+                    if let Some(row) = live(Some(segment))?.or(live(None)?) {
                         work.erase(&s, row, &mut begin)?;
                         confirm();
                     }

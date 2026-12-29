@@ -160,6 +160,11 @@ pub trait Index: Send {
     /// The log positions it covers (statements, own facts) and the rule's version it was made under.
     /// A fresh index covers `Position::default()`.
     fn covers(&self) -> (Position, Position, u64);
+    /// Why the file that was there was not used when this index was opened, and a new one was begun. `None`: it was used,
+    /// or there was none. A panic of the engine is `Error::Invalid`.
+    fn thrown_away(&self) -> Option<&Error> {
+        None
+    }
     /// Apply one commit: seen at once by the reads below, and safe after the next `flush`.
     /// After a power cut the index is at some earlier commit, whole.
     fn add(&mut self, commit: &Commit) -> Result<()>;
@@ -212,7 +217,7 @@ pub trait Index: Send {
     fn lines(&self, table: Table, f: &mut dyn FnMut(Line) -> Walk) -> Result<()>;
     /// While `leave` is true the index changes nothing in its file: not to make room in its cache, and not when it
     /// finds the file damaged. It answers as ever, and stops at the damage as ever; the file is then emptied by whoever
-    /// opens it next and reads the damage. A `flush` meanwhile is `Error::Invalid`. Whoever sets it keeps every
+    /// opens it next and reads the damage. A `flush` or a `reset` meanwhile is `Error::Invalid`. Whoever sets it keeps every
     /// change out.
     ///
     /// After `leave_file(false)` the index is as if it had never been set: what could not be written meanwhile was kept in

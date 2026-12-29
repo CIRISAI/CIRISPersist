@@ -269,6 +269,18 @@ In the same file, on both stores again: 6,036 disks, 74 states between. A sweep 
 door says "here" at the beginning, and notes it. A chunk kept at its first place and not at the second: asked again the door takes the bytes once more, and then has it at both. The part "erase" also cut
 these on SQLite; its result is not in a file that I found, so I ran them myself.
 
+**Something happens between `begin_blob` and `finish`**, and the power goes (asked for by the part "erase"; on the new store, and the first two on SQLite in `tests/halves_on_sqlite.rs` with the same ends):
+
+| meanwhile | what a cut leaves | ended by |
+|---|---|---|
+| the takedown of the bytes is carried out | no bytes, from any state. The purge may be left open, as in 3 | closing it |
+| the row of a whole file is withdrawn | **the bytes can be there**: `finish` stores them, notes their row, and then sees the withdrawal and deletes them (5 writes, 4 states between) | the start of the host, the bytes sent again |
+| the row of a file in chunks is withdrawn | no bytes of the chunk that came | the same |
+| a second receiver brought the same chunk, which is at two places | one copy, and a place that is not filled yet | the bytes sent again; then both places have it |
+
+Whoever sends the bytes once more is refused from every state in which the takedown is carried out or the withdrawal is held. Bytes that such a cut leaves of a withdrawn file lie there until the host says its keys: no peer is
+given them (`may_serve` says no), and `file_bytes` gives them to the node itself (run). After the last chunk nothing more is written, so there is no half between "all are here" and what follows.
+
 **After a start a node does not know which keys are its device's until its host says so**, and until then a withdrawal waits: `withdrawal_sweep` and `cut_withdrawn_file_chunks` cut nothing and say so. The host
 says its keys at each start, and that runs the sweep. So a cut in these two is ended by the start of the host, from every state: no bytes are left (run).
 
@@ -311,7 +323,7 @@ some way. The cases above are 24, 13 and 12, but these are cases and not functio
 
 ### The reads that write, cut
 
-`tests/ceg_read_cuts.rs`, 684 disks.
+`tests/ceg_read_cuts.rs`.
 
 - **`accord_history`** (`tests/halt_history.rs`, run on SQLite and on the new store, by the part "rows" too). It is the first question about the accord after a start:
 
@@ -330,11 +342,21 @@ some way. The cases above are 24, 13 and 12, but these are cases and not functio
 
   Cut behind each operation there is one write, whole or not there, and the read asked again says "in force" from every state.
 - **`fetch_disclosures`, `statement_for_peer`, `statement_for_peer_by_statement`**: hidden words that came before the record which proves who wrote them wait in memory. Where the proof has come and nobody looked again,
-  the read stores the words and notes their row, two writes. **After any start they are forgotten**: the read says then that there are no words, and it is ended only by the row coming again. From the state between the
+  the read stores the words and notes their row, two writes. **After any start they are forgotten**, before the proof comes or after it, cut or not: the read says then that there are no words, and it is ended only by the row coming again. Run on SQLite and on the
+  new store (`tests/words_that_wait.rs`). From the state between the
   two writes the words are given, and the note is made when the row comes again. For a private row these reads do not look at what waits (run: nothing is written).
-- **`row_payload_opened` and `mls_commit_head` on a node that lost its content key**: the read makes a new key, and then it is an error, for the new key does not open the old words. The key is drawn
-  in memory and written in one commit. A cut between leaves nothing at all, and the next read draws another; nothing was sealed under the first, for nobody is given a key before it is written.
-  So on such a node **the new key is made by the first look at old words**, and not by the first thing that needs sealing.
+- **`row_payload_opened` and `mls_commit_head` on a node that lost its content key**: they write nothing and say `ContentKeyMissing`; the news has the key in `keys_missing`. (Until the owner's decision of 2026-12-29 the first
+  look at old words made a new key.) Where a device never had a key, the first need makes one, in one write; a cut leaves none, and nothing was sealed under the one that was drawn.
+
+### The host's two doors for a lost key
+
+`the_host_decides_about_a_lost_key` in `tests/ceg_read_cuts.rs`, with only the master lost and with the pair lost too.
+
+- `bring_back_content_master`: one write, whole or not there. Asked again it says that the old key counts, and the old words are read.
+- `make_new_content_keys`: **two writes, the master and then the pair.** The order asked again makes the pair, and then all is as after the whole order. But between the two (KNOWN, pinned by the test, told to part S):
+  - the new master counts already. A host that brings the old one back then hears `false`, and **the old words stay shut though the order never came to its end**;
+  - where the old pair is still there, **the next start says that nothing is missing**. The first need of the pair says it. Where the pair was lost too, the start says it.
+  One write with both records would leave neither.
 
 So 6 of the 21 reads that write were cut, and with the 34 doors 40 of the 80 functions.
 
