@@ -1,6 +1,6 @@
 # Step 4: moving a store over
 
-The design, before any code of it. It moves the SQLite store of Persist 63.9.0 into the CEG store.
+The design, with the lead's decisions of 2026-12-29 in it (section 8). It moves the SQLite store of Persist 63.9.0 into the CEG store.
 
 **How to read a claim.** "Ran" means that a script or test in `measure/` showed it. "Read" means read in the code and not run. A claim without a
 mark is read. Line numbers are of 6e032ead (`ceg-store/s2-on-639`, on `v63.9.0-kernel16` at 82beaad3). The store crate is that of `ceg-store/step1`
@@ -15,9 +15,9 @@ at 03ab3d0d. 63.9.0 has no tag yet, so every list here has to be made again on t
 - **All is compared before the mark**: each line of each moved table, and every read of the store for every argument there is. A difference stops
   the move, and the old store stays in use.
 - **After the mark the old file is emptied before a node serves.** Otherwise an erasure in the new store would leave the text in the old file.
-  So there is no way back after the mark. Section 8, question 2.
-- **For a node whose agent, lens or audit keeps rows in the same file the change must wait.** The new store has no place for these tables, and the engine cannot use both files.
-  Section 8, question 1.
+  So there is no way back after the mark. A rehearsal does all but the mark.
+- **The host says which of the agent's, the lens's and the audit's tables it still uses through this engine.** One that it uses stops the move. What is in the others stays in the old file.
+- **Built so far: the look that writes nothing** (`src/store/moving/look.rs`, `examples/look_before_move.rs`). It counts all tables and says what would stop a move.
 - Moving and comparing the statements took 14 s for 17,000 rows and 90 s for 100,000 on one cloud machine (ran). A phone was not measured.
 
 ## 1. What is moved
@@ -31,7 +31,7 @@ The migrations V300 to V320 make **152 tables** (ran, `measure/tables.py`). The 
 | (c) needed, and without a place in the new store | 2 | needs a space first. Until then a row there stops the move |
 | (d) made again | 6 | not moved. What they answer is compared |
 | (e) left open by the issue | 46 | stay in the old file |
-| (f) nobody writes them in 63.9.0 | 58 | must be empty. A row there stops the move, with the table's name and the count |
+| (f) nobody writes them in 63.9.0 | 58 | 12 are still read: a row there stops the move. A row in the 46 others stays in the old file, is counted and told |
 
 **The rule: no row without an answer.** The move counts the rows of all 152 tables first. A table that it does not know stops it too.
 
@@ -98,20 +98,37 @@ The migrations V300 to V320 make **152 tables** (ran, `measure/tables.py`). The 
 - **Telemetry, 2:** `cirisgraph_consolidation_locks`, `cirisgraph_telemetry_metrics`.
 - **Others, 7:** `content_manifest`, `content_symbols`, `content_aggregation` (fountain content), `storage_budget_installed`, `accord_public_keys`, `retention_policies`, `store_edition_deletions`.
 
-**What that means for "before the old file goes":** the file can go only when all 46 are empty. `trace_events_factor_rollup_meta` has one row in every new store (ran), and `store_edition_deletions` has one on each node that
-came from before v62; neither says that somebody uses the file. With a row in any other the file has to stay, without what was moved. And then the engine
-needs both files at once. It cannot do that today: it has one backend (`src/engine.rs:10340`), and the new one refuses these tables by name (`Engine::keeps_tables`).
-**So such a node must not change over yet.** The move counts these rows first and says "waits for: <table>, <rows>", before it writes anything.
+**The host says which groups it still uses through this engine** (`Uses`, and the groups in `src/store/moving/tables.rs`; they are finer than the lines above).
+
+| the host says of a group | what the move does |
+|---|---|
+| "I use it" | no move: "waits for: <group>". Nothing is written. So the engine never needs two files; it has one backend (`src/engine.rs:10340`), and the new one refuses these tables by name |
+| "I do not use it any more" | its rows are left over. They stay in the old file, are counted and told, and stop nothing. The file stays, emptied of what was moved, and the host says when it goes |
+| nothing, and there are rows | no move: the host has to say |
+
+`trace_events_factor_rollup_meta` has one row in every new store (ran) and `store_edition_deletions` one on a node that came from before v62. Neither stops a move.
+
+**What is left over is out of the reach of every later erasure.** On SQLite a steward's purge that names a trace deletes its rows. The new store keeps none and answers 0, and nobody looks into the old file any more. So a host that says "not used" of the traces
+has to delete the file, or the answer of the call must say at every start that these rows are there. The same holds for the texts in (f).
 
 ### (f) Nobody writes them
 
-58 tables; `tables.py` prints them from its list `no writer`. Found by looking for each table's name behind `INSERT`, `UPDATE` and `DELETE` in `src`, and for who calls these functions. They are what is left of the earlier forms: families, communities, occurrences,
-consent peers, cosigns, the outbound queue, goals, peer metadata, stream and room keys. An earlier 62.x may have written some. Whether real nodes have such rows I do not know: section 8, question 4.
+58 tables, what is left of the earlier forms. `measure/tables.py --earlier` prints each with who reads it, whether a row can hold somebody's text, and its columns.
+
+- **12 are still read, so a row there stops the move.** A door of the engine leads to 10: `canonical_role_withdrawal`, `federation_community_dek`, `federation_community_dek_member_grants`, `federation_communities`, `federation_community_membership_widenings`, `federation_families`,
+  `federation_family_membership_widenings`, `federation_identity_occurrences`, `federation_identity_occurrence_revocations`, `federation_stream_deks`. A public function that no door reaches leads to 2: `federation_cosign_aliases`, `federation_role_withdrawals`.
+- **46 are read by nobody in this crate.** Their rows change no answer. They are told as "a table of an earlier form holds N rows that this release neither reads nor erases".
+- **13 of the 58 can hold a statement or evidence, 7 more can hold words** (a name, a note, a reason).
+
+How it was found: each table's name behind `INSERT`, `UPDATE`, `DELETE` and `SELECT` in `src`, and the callers as `step2/NOT-YET-DOORS.md` has them from the compiler. Two limits: a host can call the store's traits itself, which no search here sees; and SQL that puts a table's name together
+is not found by its name. One such place is known: the two ledgers, `cirisnode_credits_ledger` and `cirisnode_expertise_ledger` (`src/store/sqlite.rs:16942`), are a projection of attestations of the earlier form, which nobody writes.
 
 ## 2. The order
 
 The host calls one door, for example `move_store(old address, new folder, how to tell)`, at each start and before it opens an engine. It answers which address to open. After the move the call is one short look.
 The new folder lies beside the old file, for example `<old file>.ceg`.
+
+**A rehearsal** is the same call with "do not mark": steps 0 to 6, then the copy is wiped. The answer says what a real move would have done: the counts, what would stop it, the room, the times, and each difference as a hash and a length. A node can be tried with it without risk.
 
 | step | what | written to |
 |---|---|---|
@@ -139,6 +156,19 @@ So no earlier Persist takes the emptied file for a new node and makes itself a n
 | yes, or the old file is gone | "in use" | the new one |
 | yes | none, or no folder | **neither. An error that says so.** The old one is not opened and no new move begins: it may be empty |
 | no | "in use" | the same error: somebody put an old file back |
+
+**The number 9000.** SQLite's migrations end with step 5, and since V300 there were 21 of them, one for each number. None can come near 9000 before.
+
+**The release after step 5 has no SQLite** and cannot read the mark. What it does with each line:
+
+| it is given | it finds | it |
+|---|---|---|
+| the new folder | the note "in use" | opens it. The old file is no matter to it |
+| the new folder | the note "a copy" | refuses: "this store was not moved to its end. Start the last release that moves (<its name>) once". The mark may be there or not; it cannot know |
+| an SQLite address | a file, and no folder beside it or a folder "a copy" | refuses with the same words. It begins no new store |
+| an SQLite address | a file, and the folder with "in use" | refuses, and names the folder to open |
+
+**Postgres:** this moves an SQLite store only. An agent on Postgres goes to SQLite first (#1390).
 
 The backend's own open refuses a folder with the note "a copy", so a host that opens the new address too early gets an error and not half a store.
 
@@ -186,10 +216,14 @@ In three layers, all on the new store after a close and an open, and all before 
 **Every kind of question is also asked once for something that is in neither store.** Both must say "none".
 
 **Not asked for every row: `where_past`, `where_over`, `where_over_in`.** One such question walks a large part of the store. At 100,000 rows one `where_past` took 0.45 s on both stores together (ran, 20 of them), so all would take half a day.
-Each step of such a walk is a question that is asked for every row (`heads`, `naming`, `where_naming`). So the move walks each of the three once from every row that no held row names or that names none, up to 100 of each, and says how many it asked. **In layers 1 and 2 this is the one place with less than all rows.**
+Each step of such a walk is a question that is asked for every row (`heads`, `naming`, `where_naming`). So the move asks the three from **at most 100 starts, chosen by shape and the same on every run**: the row with the longest chain below it and the one with the longest above it, the widest fan each way, a row that names one not held, one that is named and not held, a merged one, one whose row is under a tombstone, one with several voices, a signed object,
+the first and the last row; the rest is filled with the next longest and widest. **In layers 1 and 2 this is the one place with less than all rows.**
+
+*How far it reaches.* A wrong name, a missing row or a wrong key is found all the same, by the reads that are asked for every row. **What can pass is a mistake in the walk's own code that shows in a shape which none of the starts has**: a walk that ends too early at some width, that visits a row twice, or that follows a name of one role
+wrongly where only a chain of two such names tells. A switch asks all rows, for tests and for a host that has the time. A test plants a wrong walk from a row outside the chosen ones, and shows that the short form does not see it and the long one does.
 
 **Layer 3: the readings above the store.** Those of `src/ask`, `src/present` and the engine (`room`, `may_receive`, `person_keys` and the rest) get everything from the reads of layer 2, the clock and the caller. If layer 2 is equal they must be. They are asked as a second look, with one fixed time: each that takes one argument for
-every argument, `may_receive` for each row with its author, its recipient and the members of its room. All pairs would be the rows times the people. How long this takes is not measured. If it is long I propose that it is a switch, on in tests and off on a phone.
+every argument, `may_receive` for each row with its author, its recipient and the members of its room. All pairs would be the rows times the people. How long this takes is not measured. It is in the product and on. It is measured at both sizes before anybody proposes a switch. A switch would be the host's, and the answer then says what was not compared.
 
 **What counts as the same:** the whole answer with its order, an error with its text. Two exceptions, each with its own test:
 
@@ -250,7 +284,7 @@ The way is the same whether the file is to stay or to go, and each step is a tra
 Ran: a file of 633 MB with 100,000 rows had no trace of their text after step 1, and 2.9 MB after step 3. The write-ahead file was never above 19 MB, where dropping a table in one step makes it as large as the table. Free pages with text from a time without
 `secure_delete` had none after step 2.
 
-If nothing of list (e) is left, the rest is a small file with the mark. **I propose to leave it there** and not to delete it: an older Persist that is started again finds the mark and stops. Without the file it would begin an empty node with a new content key.
+If nothing of lists (e) and (f) is left, the rest is a small file with the mark. **It stays there** and is not deleted: an older Persist that is started again finds the mark and stops. Without the file it would begin an empty node with a new content key.
 
 **What the design promises:** when the call returns with "moved", no moved text is in the old file, its write-ahead file, or free pages of it, and no power cut brings it back.
 **What it cannot promise:** old cells of flash, blocks that a file system or an earlier `VACUUM` gave back, snapshots and backups. Persist does not promise that for any erasure today. A backup of the old file is the host's to delete, and the answer of the call says that.
@@ -299,62 +333,85 @@ After every stop the same is asked: exactly one store is in use, all its answers
 | an erasure that comes during the move: by a second process (refused, not confirmed); after a stop, in the old store, and then the move again; between the mark and the end | the copy kept when the old store is opened |
 | the text of an erased row is not in the copy either, after a stop and an open of the old store | the copy deleted and not written over |
 | a damaged old store: a page, one statement's bytes, a blob whose hash is wrong, a row that does not decode, a lost index entry | the ids not checked; an error of a read taken for "none" |
+| each kind of damage left out by order, then an open: the loss is told | left out without an order |
+| a walk from a row outside the chosen starts: not seen by the short form, seen by "all rows" | this is the plant itself |
+| a rehearsal: nothing is left of the copy, no mark, and the answer is that of the real move after it | the mark written; the copy left |
 | a damaged copy: a wrong bit, a lost segment, facts lost | the copy believed because its note is there |
 | started twice at once; started with another process on the old file; a second reader | the count before the lock |
-| every table: one row in each of (c), (e), (f), one at a time | the table left out of the count |
+| every table: rows in each, one table at a time. **Built** (`tests/move_look.rs`) | the table left out of the count |
 | every read of layers 1 and 2: one answer changed on the new side, one row left out, one too many | these are the plants themselves, by the wrapper of `tests/beside/planted.rs` |
 | worlds of `tests/beside` made on SQLite, moved at a random step, then gone on with beside an SQLite that was not moved | the place of a merged statement taken from `first_held_us` |
 | the room state opens after the move; a node with a lost master stays one with a lost master | a new master made when none is found |
 | cursors of a peer and of an agent from before the move | the statements put in order of their ids |
 
-**What is damaged in the old store** stops the move, by name, before the copy. The old store then goes on as it does today. Whether a host may order "leave these out" is question 5.
+**What is damaged in the old store** stops the move, and the old store goes on as it does today. The answer tells each: the table, the id or key, the kind, and what losing it means:
 
-## 7. What it needs, and who can build it
+| kind | what losing it means |
+|---|---|
+| a statement of somebody else | a peer may send it again |
+| a statement of this node's own | the only copy |
+| a tombstone, or its header | what it withheld can come back |
+| a piece | these bytes |
+| a key, or a grant | what is sealed under it stays closed |
+| any other fact | its line in the table `READS` of `src/store/ceg/lost.rs` |
 
-**From the store crate:**
+Then the app decides: a door "go on without these", with their names. **Nothing is left out unasked**, and an order for one that is not damaged is refused. What was left out is written into the new store as a known loss and told at every open, by the signal for lost records. Its form is part S's.
 
-1. A way to wipe a whole folder that no store has open: write over, sync, delete, and do the rest after a cut. It can be a function beside `SystemFiles`.
-2. Free room on a volume before the folder is there. `SystemFiles::new` makes the folder (`ceg-store/src/files/system.rs:113`).
+## 7. What it needs, and who builds it
 
-Nothing else: `put` takes batches and the caller's time, `change` many facts, `set_proofs` many proofs, `flush_every` and `index_cache` are settings, and `Store::check` can be asked after the copy.
+**In the store crate**, written on this branch behind a feature `mover` that is not in the default set, read by part B before it is merged: wipe a whole folder that no store has open (it takes the lock first, writes over, syncs, deletes, and does the rest after a cut), and the free room of the volume where a folder will be.
 
 **From the backend (`src/store/ceg/`):**
 
-1. For each space of (b) a function "a line of SQLite, as a fact", beside the encoder of the part that owns the space, so that there is one encoding. The spaces for the children of a manifest have no writer yet.
-2. Spaces for `ceg_accord_rescan` and `ceg_roster_proposals`, with their functions, and for signed routes if they are to be carried.
+1. For each space "a line of SQLite, as a fact", beside the encoder of the part that owns the space, so that there is one encoding. The list is `FACTS.md`.
+2. Spaces for `ceg_accord_rescan` and `ceg_roster_proposals`, with their functions.
 3. An open for the mover that does not do what an open does otherwise. `blobs::at_open` removes pieces without a row, which is right for a store in use and wrong for half a copy, if a cut falls between a piece and its fact.
 4. The note `copy` / `in use` / `the old file is empty` in the space `DEVICE`, and an open that refuses "a copy".
 5. The look for a copy in `build_backend` before an SQLite address is opened.
-6. Two signals: "moved" and "the old file still holds text". And a public door beside `Engine`.
+6. The signals: "moved", "the old file still holds text", and the known loss (part S).
 
-**From the comparison (`tests/beside`):** `reads.rs`, `bytes.rs`, `secrets.rs` and `roots.rs` as a module that the mover can use too. It is test code today, and the move needs layer 2 in the product.
+| what | who |
+|---|---|
+| A. the look that writes nothing | step 4. **Built** |
+| B. "steps": which store is in use, statements and pieces, the rehearsal, the mark, the emptying, the room, the kills and cuts | step 4 |
+| C. "facts" | the parts of step 2, each for its own spaces, after step 2 stands on 63.9.0 |
+| D. "answers": layer 2 as a module | the part "beside", after its long run |
 
-**In three parts at once:**
+**Windows and Mac:** SQLite's lock, the deletion of an open file, and "write over, then delete" differ there. Nothing of the move counts as shown on them until it ran there. To be run on the fork: `tests/move_look.rs` now; later the table of "which store is in use", the lock with two processes, the wiping, the emptying, and the kills.
 
-| part | builds | begins with |
-|---|---|---|
-| "steps" | section 2, the statements and pieces, the mark, the emptying, the room; the kills and cuts | the table "which store is in use" as a test |
-| "facts" | every space of (b) and (c), the count of the 152 tables, layer 1 | one row in every table |
-| "answers" | layers 2 and 3, the list of what each read is asked for, the planted differences, the worlds that are moved and go on | the reads that `beside` lacks |
+## 8. What was decided, and what is open
 
-They meet in two things, to be written first: the list of tables with their class, and a type for one step that can be told, stopped and gone on with. The phone and the small disk come after "steps" and "facts".
+Decided by the lead on 2026-12-29:
 
-## 8. Open questions, the heaviest first
+1. The host says which groups of (e) it uses. No engine with two files.
+2. No way back after the mark, and a rehearsal beside it.
+3. The host waits and serves nothing. It is told after each batch and can stop between two.
+4. Of the 58 tables those that something reads stop the move; the others are told.
+5. A damaged row stops the move by itself. The app decides, by name.
+6. Built on one process for each store. **The owner's question is still open.**
+7. The small file with the mark stays.
+8. Layer 3 is in the product and on.
+9. The number is 9000.
 
-1. **The agent's and the lens's tables.** A node with rows there cannot change over until the engine can use the new store for the statements and the old file for these tables, or until step 5 has given them a place. Which of the two? Also, `ceg` cannot be built with the Python surface (`src/lib.rs:63`), so a host in Python cannot run the move at all.
-2. **There is no way back after the mark.** The other choice, to keep the old file for some days, means that an erasure in that time leaves the text on the disk. I propose no way back, since all answers were compared before. This is for the owner.
-3. **The host waits, and serves nothing meanwhile.** I propose that. The other way, a copy beside a serving node, needs every erasure to reach the copy too.
-4. **Rows in the 58 tables that nobody writes.** I propose that they stop the move, and that the lead then decides table by table. It would help to know, as counts only, whether real nodes have any.
-5. **A damaged row in the old store.** By this design it stops the move for ever, and the old store serves on. May a host order "leave out these, by name"?
-6. **One process.** The move wants everybody else off the old file, and afterwards the new store refuses a second process. For hosts where the agent, Edge and a lens each open the file this is the end of that way. It is the owner's open question already.
-7. **The small file with the mark stays**, so that an older release stops. Or shall it go?
-8. **Layer 3** on every node, or in tests only?
-9. The number 9000 of the mark: it must stay above every migration to come.
+Open: which groups the Server and the Agent in use still call, and how many processes open the file (the part "step 5a" asks); and who deletes the traces that are left over when a purge names them (section 1, (e)).
+
+## 8a. The look that writes nothing
+
+`cargo run --release --features ceg,host --example look_before_move -- <store.db> [--uses a,b] [--left c,d]`. It prints names of tables and numbers. In Rust: `ciris_persist::store::moving::look::look`.
+
+- **How the file is opened** depends on the write-ahead file (ran, on closed, serving and killed stores). With nothing in it the database is opened as one that nobody changes, and no file is touched. With something in it that way would give an old answer or none, so the look reads as any reader does.
+  Then the database and the write-ahead file stay as they are, and SQLite writes its marks into the `-shm` file, or makes that file where a killed node left none.
+- **Each count is a read of its own**, so that no long read keeps a serving node from cutting its write-ahead file, which is how an erasure ends.
+- **It does not see:** damage, whether the ids fit the bytes, whether the times rise, other processes that have the file open. The real move looks at these.
+- Tests: `tests/move_look.rs`, nine. 24 mistakes were planted and each was caught, among them: the write-ahead file not looked for, a read left open, a table out of the list, each condition of a row without a place, a word of a row in the output.
+  They were planted in a small crate that has the same two source files and the same test on a store made from the migrations; Persist's own build runs the nine tests without a plant.
 
 ## 9. What was run and what was only read
 
 **Ran** (`measure/README.md` says how): the 152 tables and their lists; the order and the cursors of the feed; statements moved, and 19 reads of them compared for every argument (`where_past` and `where_over` for 20 rows each), at 2,000, 17,000 and 100,000 rows; the mark on 63.9.0's code; where SQLite keeps deleted text; the exclusive lock; the emptying of the two files, and of free pages.
 The scripts for deleted text, the lock and the emptying used Python's SQLite 3.55, and the tests the system's 3.45.1.
+
+**Ran since:** the look of section 8a.
 
 **Only read:** everything about the other facts and their encodings, the pieces, layer 3, what a stop leaves, who writes each table, `sqlite_stat4`. **Not tried at all:** a power cut or a kill, a full disk, a read-only root, a phone, Windows, a Mac, a store of a real node. A browser's store
 (`HostStoreProfile::SingleProcess`) is not in this design.

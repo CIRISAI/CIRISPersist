@@ -1130,3 +1130,8 @@ overflow-checks = true
 # that system SQLite, so the hook and its witnesses are off there.
 [target.'cfg(not(target_os = "macos"))'.dev-dependencies]
 rusqlite = { version = "0.41", features = ["hooks"] }
+
+# CIRISPersist#1389, step 4: what a move would meet; it writes nothing.
+[[example]]
+name = "look_before_move"
+required-features = ["ceg"]

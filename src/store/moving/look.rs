@@ -1,0 +1,417 @@
+//! **What would a move of this file meet?** Counts by table, what would stop the move, and the room it needs.
+//!
+//! - **It writes neither the database nor its write-ahead file**, and runs no migration. It may run beside a node that uses the file.
+//!   Then it reads as any reader does, and leaves its marks in the `-shm` file, which holds nothing but such marks.
+//!   Where no write-ahead file is there it touches nothing at all.
+//! - **Each count is a read of its own.** A long one would keep the node from cutting its write-ahead file, and that is how an
+//!   erasure ends. So on a node that is working the counts are of slightly different moments.
+//! - **It says names of tables and numbers, never what is in a row.**
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags};
+
+use super::tables::{Class, Group, Holds, ReadBy, FROM, TABLES};
+
+/// The history's version that says "moved". No migration of SQLite reaches it.
+pub const MARK: i32 = 9000;
+
+/// Of a statement beside its bytes: the head of its record, its entries in the index, and the steps in which that grows.
+const FOR_EACH_STATEMENT: u64 = 2_500;
+/// Of any other line. A guess, to be measured with the code for the facts.
+const FOR_EACH_LINE: u64 = 1_000;
+/// For a step of the index, and for the write-ahead file while the old file is emptied.
+const BESIDE: u64 = 64_000_000;
+
+/// The rows of a moved table that the new store has no place for: the table, the condition, and what they are.
+const NOT_PLACED: [(&str, &str, &str); 5] = [
+    (
+        "ceg_statements",
+        "index_v = 2",
+        "a statement that does not decode",
+    ),
+    (
+        "federation_keys",
+        "edition <> 2",
+        "a key of an earlier form",
+    ),
+    (
+        "federation_attestations",
+        "tier <> 'local' OR dimension IS NULL OR substr(dimension, 1, 10) <> 'hard_case:'",
+        "an attestation that is no hard case",
+    ),
+    (
+        "transport_destinations",
+        "signed_envelope IS NOT NULL",
+        "a signed route",
+    ),
+    (
+        "federation_community_dek_epoch",
+        "epoch > 0",
+        "an epoch of a room's earlier keys",
+    ),
+];
+
+/// What the host says of the tables that stay in the old file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Uses {
+    /// The groups it still uses through this engine.
+    pub used: Vec<Group>,
+    /// Those it does not use any more. What is in them is left over.
+    pub not_used: Vec<Group>,
+}
+
+/// Why nothing could be counted.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// There is no such file.
+    #[error("there is no file at this path")]
+    NotThere,
+    /// It holds no history of Persist's migrations, or is no database.
+    #[error("this is no store of Persist")]
+    NotPersists,
+    /// SQLite's error.
+    #[error("sqlite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    /// The system's.
+    #[error("the file: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// A reason for which a move would not begin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// It was moved already.
+    Moved,
+    /// Another version than the move starts from.
+    Version(i32),
+    /// A table that this release does not know.
+    Unknown(String, u64),
+    /// A table that is needed and has no place in the new store.
+    WithoutPlace(&'static str, u64),
+    /// Some rows of a moved table have no place.
+    NotPlaced(&'static str, &'static str, u64),
+    /// Of an earlier form, and something still reads it.
+    StillRead(&'static str, u64),
+    /// The host uses this group.
+    InUse(Group),
+    /// There are rows, and the host has not said whether it uses the group.
+    NotSaid(Group, u64),
+    /// Too little room.
+    NoRoom,
+    /// The system does not say how much is free.
+    RoomUnknown,
+}
+
+/// What is there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Look {
+    /// The last migration of the file.
+    pub version: i32,
+    /// The rows of each table that is there, by name.
+    pub tables: Vec<(&'static str, Class, u64)>,
+    /// Tables of the list that are not there: the file is of an earlier version.
+    pub missing: Vec<&'static str>,
+    /// The bytes of the statements.
+    pub statement_bytes: u64,
+    /// The bytes of the blobs that are kept in the file.
+    pub blob_bytes: u64,
+    /// The length of the database file.
+    pub file_bytes: u64,
+    /// What a move needs beside the old file.
+    pub need: u64,
+    /// What is free there, if the system says.
+    pub free: Option<u64>,
+    /// What would stop a move. Empty: nothing that this look can see.
+    pub stops: Vec<Stop>,
+}
+
+/// Look at the SQLite store at `path`.
+///
+/// # Errors
+/// The file is not there, is no store of Persist, or cannot be read.
+pub fn look(path: &Path, uses: &Uses) -> Result<Look, Error> {
+    if !path.is_file() {
+        return Err(Error::NotThere);
+    }
+    // a file without a write-ahead file is whole in itself, until somebody opens it
+    if !has_wal(path)? {
+        let seen = read(path, uses, true);
+        if !has_wal(path)? {
+            return seen;
+        }
+    }
+    read(path, uses, false)
+}
+
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    name.into()
+}
+
+/// Is something in the write-ahead file, which a read of the database alone would not see?
+fn has_wal(path: &Path) -> std::io::Result<bool> {
+    match std::fs::metadata(beside(path, "-wal")) {
+        Ok(m) => Ok(m.len() > 0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn open(path: &Path, untouched: bool) -> Result<Connection, Error> {
+    let path = std::path::absolute(path)?;
+    let mut name = String::from("file:");
+    let text = path.to_string_lossy().replace('\\', "/");
+    if !text.starts_with('/') {
+        name.push('/');
+    }
+    for c in text.chars() {
+        match c {
+            '%' => name.push_str("%25"),
+            '?' => name.push_str("%3f"),
+            '#' => name.push_str("%23"),
+            c => name.push(c),
+        }
+    }
+    name.push_str("?mode=ro");
+    if untouched {
+        name.push_str("&immutable=1");
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let c = Connection::open_with_flags(name, flags)?;
+    c.busy_timeout(Duration::from_secs(5))?;
+    c.execute_batch("PRAGMA query_only = ON; PRAGMA temp_store = MEMORY;")?;
+    Ok(c)
+}
+
+fn read(path: &Path, uses: &Uses, untouched: bool) -> Result<Look, Error> {
+    let c = open(path, untouched)?;
+    let number = |sql: &str| -> rusqlite::Result<u64> {
+        let n: Option<i64> = c.query_row(sql, [], |r| r.get(0))?;
+        Ok(n.unwrap_or(0).unsigned_abs())
+    };
+    let there: Vec<String> =
+        match c.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name") {
+            Ok(mut st) => st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?,
+            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {
+                return Err(Error::NotPersists)
+            }
+            Err(e) => return Err(e.into()),
+        };
+    const HISTORY: &str = "refinery_schema_history";
+    if !there.iter().any(|t| t == HISTORY) {
+        return Err(Error::NotPersists);
+    }
+    let version: Option<i32> =
+        c.query_row(&format!("SELECT max(version) FROM {HISTORY}"), [], |r| {
+            r.get(0)
+        })?;
+    let version = version.ok_or(Error::NotPersists)?;
+
+    let (mut tables, mut missing, mut stops) = (vec![], vec![], vec![]);
+    match version {
+        MARK => stops.push(Stop::Moved),
+        FROM => {}
+        other => stops.push(Stop::Version(other)),
+    }
+    for name in &there {
+        let known = TABLES.iter().any(|(t, _)| t == name);
+        if !known && name != HISTORY && !name.starts_with("sqlite_") {
+            let quoted = name.replace('"', "\"\"");
+            stops.push(Stop::Unknown(
+                name.clone(),
+                number(&format!("SELECT count(*) FROM \"{quoted}\""))?,
+            ));
+        }
+    }
+    let mut of_groups = vec![0; Group::ALL.len()];
+    for (name, class) in TABLES {
+        if !there.iter().any(|t| t == name) {
+            missing.push(name);
+            continue;
+        }
+        let rows = number(&format!("SELECT count(*) FROM {name}"))?;
+        tables.push((name, class, rows));
+        match class {
+            _ if rows == 0 => {}
+            Class::WithoutPlace => stops.push(Stop::WithoutPlace(name, rows)),
+            Class::Earlier {
+                read_by: ReadBy::Door | ReadBy::Public,
+                ..
+            } => stops.push(Stop::StillRead(name, rows)),
+            Class::Host(group) => {
+                for (n, g) in of_groups.iter_mut().zip(Group::ALL) {
+                    *n += if g == group { rows } else { 0 };
+                }
+            }
+            _ => {}
+        }
+    }
+    // an earlier version may lack a column that is asked for
+    if version == FROM {
+        for (table, which, what) in NOT_PLACED {
+            let n = number(&format!("SELECT count(*) FROM {table} WHERE {which}"))?;
+            if n > 0 {
+                stops.push(Stop::NotPlaced(table, what, n));
+            }
+        }
+    }
+    for (group, rows) in Group::ALL.into_iter().zip(of_groups) {
+        if uses.used.contains(&group) {
+            stops.push(Stop::InUse(group));
+        } else if rows > 0 && !uses.not_used.contains(&group) {
+            stops.push(Stop::NotSaid(group, rows));
+        }
+    }
+
+    let bytes_of = |table: &str, column: &str| {
+        if there.iter().any(|t| t == table) {
+            number(&format!("SELECT sum(length({column})) FROM {table}"))
+        } else {
+            Ok(0)
+        }
+    };
+    let statement_bytes = bytes_of("ceg_statements", "bytes")?;
+    let blob_bytes = bytes_of("federation_blobs", "bytes_inline")?;
+    let rows_of = |class| -> u64 { tables.iter().filter(|t| t.1 == class).map(|t| t.2).sum() };
+    let need = statement_bytes
+        + FOR_EACH_STATEMENT * rows_of(Class::Statements)
+        + blob_bytes
+        + blob_bytes / 100
+        + FOR_EACH_LINE * (rows_of(Class::Facts) + rows_of(Class::WithoutPlace))
+        + BESIDE;
+    let folder = std::path::absolute(path)?;
+    let free = folder.parent().and_then(free_in);
+    match free {
+        // what is moved already needs no room
+        _ if version == MARK => {}
+        None => stops.push(Stop::RoomUnknown),
+        Some(free) if free < need => stops.push(Stop::NoRoom),
+        Some(_) => {}
+    }
+    Ok(Look {
+        version,
+        tables,
+        missing,
+        statement_bytes,
+        blob_bytes,
+        file_bytes: std::fs::metadata(path)?.len(),
+        need,
+        free,
+        stops,
+    })
+}
+
+#[cfg(feature = "host")]
+fn free_in(folder: &Path) -> Option<u64> {
+    use crate::federation::FreeBytesSource as _;
+    crate::federation::StatvfsFreeBytes.free_bytes(folder).ok()
+}
+
+#[cfg(not(feature = "host"))]
+fn free_in(_: &Path) -> Option<u64> {
+    None
+}
+
+impl fmt::Display for Stop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Moved => write!(f, "it was moved already: this is what is left of the old file"),
+            Self::Version(v) if *v < 300 => write!(
+                f,
+                "V{v} is a store of the first edition, which no release since v62 reads"
+            ),
+            Self::Version(v) => write!(
+                f,
+                "the file is at V{v} and the move starts from V{FROM}. The counts are of what is there"
+            ),
+            Self::Unknown(t, n) => write!(f, "{t}: {n} rows, a table that this release does not know"),
+            Self::WithoutPlace(t, n) => {
+                write!(f, "{t}: {n} rows, and the new store has no place for them yet")
+            }
+            Self::NotPlaced(t, what, n) => {
+                write!(f, "{t}: {n} rows without a place in the new store ({what})")
+            }
+            Self::StillRead(t, n) => write!(
+                f,
+                "{t}: {n} rows of an earlier form that this release still reads"
+            ),
+            Self::InUse(g) => write!(f, "waits for: {}, which the host still uses", g.name()),
+            Self::NotSaid(g, n) => write!(
+                f,
+                "{}: {n} rows. The host has to say whether it still uses them",
+                g.name()
+            ),
+            Self::NoRoom => write!(f, "too little room"),
+            Self::RoomUnknown => write!(f, "the system does not say how much room is free"),
+        }
+    }
+}
+
+impl fmt::Display for Look {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        type Which = fn(Class) -> bool;
+        let parts: [(&str, Which); 6] = [
+            ("the statements", |c| c == Class::Statements),
+            ("this device's facts and bytes", |c| c == Class::Facts),
+            ("needed, without a place yet", |c| c == Class::WithoutPlace),
+            ("made again", |c| c == Class::MadeAgain),
+            ("stay in the old file", |c| {
+                matches!(c, Class::Host(_) | Class::Own)
+            }),
+            ("of an earlier form", |c| matches!(c, Class::Earlier { .. })),
+        ];
+        writeln!(f, "V{}, a file of {} bytes", self.version, self.file_bytes)?;
+        for (title, which) in parts {
+            let of: Vec<_> = self.tables.iter().filter(|t| which(t.1)).collect();
+            let rows: u64 = of.iter().map(|t| t.2).sum();
+            writeln!(f, "\n{title}: {} tables, {rows} rows", of.len())?;
+            for (name, class, rows) in of.into_iter().filter(|t| t.2 > 0) {
+                write!(f, "  {rows:>10}  {name}")?;
+                match class {
+                    Class::Host(g) => write!(f, "  ({})", g.name())?,
+                    Class::Earlier { read_by, text } => {
+                        let read = match read_by {
+                            ReadBy::Door => "still read",
+                            ReadBy::Public => "a public function reads it",
+                            ReadBy::Nobody => "this release neither reads nor erases it",
+                        };
+                        let text = match text {
+                            Holds::Statement => "can hold a statement's text",
+                            Holds::Words => "can hold words",
+                            Holds::Neither => "holds no text",
+                        };
+                        write!(f, "  ({read}; {text})")?;
+                    }
+                    _ => {}
+                }
+                writeln!(f)?;
+            }
+        }
+        if !self.missing.is_empty() {
+            writeln!(f, "\nnot there: {}", self.missing.join(", "))?;
+        }
+        writeln!(
+            f,
+            "\nbytes of statements {}, of blobs {}",
+            self.statement_bytes, self.blob_bytes
+        )?;
+        write!(f, "room: a move needs {} bytes, ", self.need)?;
+        match self.free {
+            Some(free) => writeln!(f, "{free} are free")?,
+            None => writeln!(f, "and how much is free is not known")?,
+        }
+        if self.stops.is_empty() {
+            return writeln!(
+                f,
+                "\nnothing that can be counted would stop a move. Damage was not looked for"
+            );
+        }
+        writeln!(f, "\nwould stop a move:")?;
+        self.stops.iter().try_for_each(|s| writeln!(f, "  {s}"))
+    }
+}
