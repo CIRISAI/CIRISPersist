@@ -351,8 +351,13 @@ fn what_the_log_took_back_is_no_difference() {
     let done = files.operations();
     assert!(s.begin_piece(&id(3), 5).is_err() && !s.is_stopped());
     assert!(files.operations() > done, "the log was not written to");
+    let (disk, done) = (files.disk(), files.operations());
     let found = s.check().unwrap();
     assert!(found.found_nothing(), "{found:?}");
+    assert!(files.disk() == disk && files.operations() == done, "it wrote something");
+    // and the store goes on
+    s.put(&[put(2, 2, b"\0\0\0\0")]).unwrap();
+    assert!(s.check().unwrap().found_nothing());
 }
 
 /// Damage in the log is told of, and is no difference: the kept index knows more of that statement.
