@@ -278,14 +278,47 @@ READ in `ask/blobs.rs`, `ask/chunks.rs`, `ask/takedown.rs`, `ask/withdrawals.rs`
 
 Three things read rows and note too little today, because no kept reading asks them: `made_here` and `answered` (what the first asker found is not noted for the second), and the audience context, which is one for the whole store and is good for one state.
 
-#### How a changed fact is seen: to be decided by the lead
+#### How a changed fact is seen (decided by the lead)
 
-- **(a) Written down by the store.** One more log beside `ceg_changes`: a count, a kind and a key for each change of the tables above, by triggers, in the change's own transaction. `catch_up` reads two counts instead of one. It sees another process, and a write that somebody adds later cannot be forgotten. It needs a
-  migration of SQLite and Postgres, a like log in the new store (which has the writes in one place), and one more small row for each blob and chunk that is kept.
-- **(b) In the process.** The doors that write a fact tell the values. No migration. It does not see another process, and each new write has to be remembered by hand: one forgotten is a promise broken in silence.
-- **I propose (a).** The generation of the statements stays apart, so that a chunk that is kept ends none of the readings that are kept by it.
+**The promise is given only where the store can keep it by itself.** No migration of SQLite or Postgres, for both leave; and no list of doors that must remember to tell, for one forgotten is a promise broken in silence.
 
-**The test, before the code:** a file is go; a takedown is carried out here; `still_good` must be false after `catch_up`. The same for each line of the table. And in random worlds: whenever `still_good` is true, the full question gives the same answer.
+| | an answer that rests on rows alone | an answer that rests on a fact of the table above |
+|---|---|---|
+| SQLite, Postgres | `still_good` may be true: rows move a count | **`still_good` is always false.** The form is there, and Edge asks again as today. A test pins it |
+| the new store | may be true | may be true: the store notes each such change at its commit |
+
+It is not the gate that decides which column holds, but what the reading asked: one that met a fact has met it, whatever gate it was. A message row can be told by rows alone; a small file's row asks for a tombstone.
+
+**The note of the new store.** Each change of a fact is made by one process, in one function, under the store's lock. At that commit it adds to a log like the one of the statements:
+
+| | |
+|---|---|
+| **count** | goes up by one for each entry. Apart from the count of the statements, so that a chunk that is kept ends no reading that rests on rows |
+| **kind** | `Blob`, `CameUnder`, `Erasure`, `Tombstone`, `Stub`, `Seal`, `Stream` |
+| **key** | 32 bytes: the digest for `Blob`, `CameUnder` and `Seal`; the notice for `Erasure`; the row for `Stub`; what is erased for `Tombstone`, a digest or a row, so its plane is part of the kind; for `Stream` the SHA-256 of the stream's id |
+
+- **What an entry means:** an answer to a question about (kind, key) may be another. Too many entries cost a question more; one too few breaks the promise.
+- A deletion is an entry like a new fact: a blob that goes, a seal that is taken away.
+- It is written **in the commit of the change**, never after it. A reader that sees the change and not the entry must not be possible.
+- It need not be on the disk. A value does not outlive the process, so the log may begin anew at each open, with a new token. It reaches back as far as the statements' log, 4,096 entries; past that the answer is "cannot say".
+
+**The door in the directory trait**, with a default for every store that keeps no such log:
+
+```rust
+/// The facts changed since `since`, and the mark now. `Ok(None)`: this store cannot say.
+async fn facts_changed_since(&self, since: Option<&FactMark>)
+    -> Result<Option<(FactMark, Vec<(FactKind, [u8; 32])>)>, Error> { Ok(None) }
+```
+
+`Ok(None)` makes every value that rests on a fact false at once. SQLite and Postgres keep the default.
+
+**The clock.** An answer that reads it holds from one instant to another. The reading notes each instant at which it would turn: when a statement about a minor ends, when a window closes. The value carries the nearest one before and the nearest one after the instant it was asked at, and `still_good` is false outside
+the two, also when the clock was set back. A reading that asks the clock and cannot name such an instant gives a value that is false.
+
+**The test, before the code.** On today's stores: a file gate's value is false at once and stays false; a value of a message's gate is true, stays true when a message comes to another room, and is false when the peer's key is revoked. On the new store: a file is go, a takedown is carried out here, the value is false; the same for each line of the table
+of facts. In random worlds, whenever `still_good` is true the full question gives the same answer.
+
+**What this is on the tag:** the names and the form for every gate, the promise for the answers that rest on rows, `false` for the others. No migration.
 
 ### 4.5 What the store must offer
 
@@ -356,7 +389,7 @@ Each has a test and a mistake to be planted. A and E can begin at once and side 
 | **A** (built, for review) | the notes, `Change`, and the seat readings ended by them (4.1) | new `ask/touches.rs`; `ask/rows.rs`, `ask/seats/kept_sets.rs`, `ask/seats.rs` | `tests/kept_readings_random.rs`: every room asked after every row, each kept reading made again and compared; and for each world **every held row that answers a question touches a reading that asked it**. Three readers beside a writer. The scenes of 4.2, a long talk behind a removal, a stub of a row not held. `kept_seat_readings`: no gather when another room is founded | each line of 4.1 taken out in turn, and "every row ends everything" against the count of gathers |
 | **B** | one budget over all rooms | `ask/seats/kept_sets.rs` | with G. What B had beside it is in A | with G |
 | **C** | the newest rows of a member, carried on | `ask/party.rs`, `ask/seats/room_content.rs` | after each random row the kept list is the same as a full read: branches, two devices, a withdrawal, an erasure, a late row. Under 1 ms at 3,000 | `further_prev` is not taken away; an erasure does not drop it |
-| **D** | the answer that says how long it holds (4.4) | `ask/touches.rs`, `ask/blobs.rs`, `ask/chunks.rs`, `ask/audience.rs`, `engine`; with (a) the two SQL stores and the new one | a takedown carried out after the value was given; each fact of 4.4; random worlds: where `still_good` is true the full question answers the same. Then Edge's test with 8 receivers and its file test | each fact left out in turn; a peer's revoked key does not end its values |
+| **D** | the answer that says how long it holds (4.4). On the tag: the form, and the promise for answers that rest on rows. On the new store: the log of facts, by "rows" and "blobs" | `ask/touches.rs`, `ask/blobs.rs`, `ask/chunks.rs`, `ask/audience.rs`, `engine`; `store/ceg` | a takedown carried out after the value was given; each fact of 4.4; random worlds: where `still_good` is true the full question answers the same. Then Edge's test with 8 receivers and its file test | each fact left out in turn; a peer's revoked key does not end its values |
 | **E** | the room in the rule, the key (room, author), `edition2_rows_of_room` with its default | `store/ceg/rule.rs`, `rows.rs`, the trait | both stores side by side over random admissions, and after the index was deleted; no two families of one number | the rule reads `family_id` before `community_id`; the reader trusts the family's number |
 | **F** | reports, pages, files and MLS off the whole scan | `ask/moderation.rs`, `claims.rs`, `mls.rs` | each answer as before over the existing tests, and the counters `scans_built` and `scans_advanced` stay still | a ballot that states no room of its own is left out |
 | **G** | the budget | with B | rooms past the budget: memory stays under it, the answers are the same, the last used stay | a room's keys are not weighed |
@@ -376,8 +409,7 @@ Each has a test and a mistake to be planted. A and E can begin at once and side 
 4. SQLite gets the default of `edition2_rows_of_room` only.
 5. Part J keeps the order.
 6. Whether a row that names a row of a room is of that room is asked of the Constitution (CIRISConstitution#333). Until then: of the room it states and of the room of the row it names.
-
-**Open:** how a changed fact is seen, (a) or (b) of 4.4.
+7. Part D: the promise only where the store can keep it by itself; no migration in 63.x (4.4).
 
 ## 7. Not looked at
 
