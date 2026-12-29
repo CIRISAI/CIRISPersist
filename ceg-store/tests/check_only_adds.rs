@@ -52,8 +52,11 @@ fn sources(at: &Path, found: &mut Vec<(String, String)>) {
 fn nothing_is_there_only_without_it() {
     let mut all = vec![];
     sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
-    let uses = all.iter().filter(|(_, s)| s.contains("feature = \"check\"")).count();
-    assert!(uses > 3, "it looks in the wrong place: {uses} of {} files name the feature", all.len());
+    for (feature, least) in [("check", 4), ("mover", 1)] {
+        let named = format!("feature = \"{feature}\"");
+        let uses = all.iter().filter(|(_, s)| s.contains(&named)).count();
+        assert!(uses >= least, "it looks in the wrong place: {uses} of {} files name `{feature}`", all.len());
+    }
     let wrong: Vec<_> = all.iter().flat_map(|(path, source)| wrong(path, source)).collect();
     assert!(wrong.is_empty(), "compiled only when `check` is off, or not known to be harmless:\n{}", wrong.join("\n"));
 }
@@ -72,11 +75,15 @@ fn it_sees_every_spelling() {
         "#[cfg_attr(not(feature = \"check\"), inline)] fn a() {}",
         "if cfg!(feature = \"check\") { a() } else { b() }",
         "#![cfg(not(feature = \"check\"))]",
-        "#[cfg(not(feature = \"mover\"))] fn a() {}",
-        "if cfg!(feature = \"mover\") { a() } else { b() }",
         "#[cfg(not(all(feature = \"redb\", feature = \"check\", any(unix, windows))))] fn main() { eprintln!(\"\") }",
     ];
     for bad in bad {
-        assert!(!wrong("src/a.rs", bad).is_empty(), "{bad}");
+        // each of them for every feature that only adds, and for a name that nobody knows
+        for name in ["check", "mover", "no-such"] {
+            let bad = bad.replace("check", name);
+            assert!(!wrong("src/a.rs", &bad).is_empty(), "{bad}");
+        }
     }
+    assert!(wrong("src/a.rs", "#[cfg(feature = \"mover\")] fn a() {}").is_empty());
+    assert!(!wrong("src/a.rs", "#[cfg(feature = \"no-such\")] fn a() {}").is_empty());
 }
