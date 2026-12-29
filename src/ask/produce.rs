@@ -6100,6 +6100,205 @@ pub fn reachability_observation_withdraw(
     )
 }
 
+/// The `{digest, size}` of some bytes (CC 5.3.2.11), as a
+/// [`ResultObservation`] names the bytes its call sent and received.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BytesDescriptor<'a> {
+    /// SHA-256 over the bytes.
+    pub digest: &'a Digest32,
+    /// How many bytes.
+    pub size: u64,
+}
+
+impl BytesDescriptor<'_> {
+    fn value(&self) -> Value {
+        sorted_map(vec![
+            (
+                t("digest"),
+                ciris_verify_core::edition2::hash_digest_value(self.digest),
+            ),
+            (t("size"), Value::Uint(self.size)),
+        ])
+    }
+}
+
+/// What a node's adapter was answered (CC 3.1.9.4, the
+/// `observation:result:{kind}:v1` family). The row is the signing node's own:
+/// there is no subject parameter, so a row about, or on behalf of, another key
+/// cannot be drafted. An adapter has no key, and the row says nothing of who
+/// owns the endpoint.
+///
+/// **A SECRET STANDS AS ITS REFERENCE, NEVER AS ITS VALUE** (CC 3.1.9.4, CC
+/// 2.7.11), and that is the caller's to do: persist sees digests alone and
+/// cannot tell. Compute `call` and `request` over a form in which each secret (an
+/// API key, a token, a signed URL's signature) is replaced by its reference. A
+/// digest over the value lets whoever holds the row test guesses of it.
+/// `endpoint` stands in clear: give it no query, no credentials and nothing a
+/// person asked.
+#[derive(Clone, Copy, Debug)]
+pub struct ResultObservation<'a> {
+    /// `{kind}`: `llm`, `search` or `http`.
+    pub kind: &'a str,
+    /// `call`: the call's fingerprint (CC 2.7.11, `CEG-call/2`).
+    pub call: &'a Digest32,
+    /// `unit`: the adapter's digest, as its `admission:unit` row or the node's
+    /// attested build names it. Persist does not look for either.
+    pub unit: &'a Digest32,
+    /// `endpoint`: what was asked, a label. Never a federation key.
+    pub endpoint: &'a str,
+    /// `request`: the bytes sent, each secret as its reference (above).
+    pub request: BytesDescriptor<'a>,
+    /// `response`: the bytes received. Of a call nothing came back from, the
+    /// digest of no bytes and the size 0.
+    pub response: BytesDescriptor<'a>,
+    /// `status`: `answered`, `refused` or `failed`.
+    pub status: &'a str,
+    /// Evidence beside the response, whose digest the producer always cites
+    /// itself: the request's digest where the node keeps those bytes, or an
+    /// endpoint's own signature over its response.
+    pub further_evidence: &'a [Digest32],
+    /// `asserted_at`, POSIX ms: the instant of the answer.
+    pub asserted_at_ms: u64,
+    /// Where the row is placed. `self`, unless the node's OWNER chose wider: a
+    /// request can hold a person's question, and widening is never the adapter's
+    /// act (CC 3.1.9.4). Persist cannot see whose choice it was.
+    pub at: BindingScope<'a>,
+    /// `refs.head` (CC 2.4.1.1). At `self` or in the commons: for a node that has
+    /// an owner the binding it signs under
+    /// ([`crate::Engine::trace_owner_heads`] answers it for a node's key too),
+    /// `None` for one that has none. In a room or a family: the roster version,
+    /// REQUIRED.
+    pub head: Option<&'a Digest32>,
+    /// The signer's own earlier row that this one replaces, as its statement:
+    /// of the same kind and at the same placement. `None` for a row that stands
+    /// beside what is held.
+    pub replaces: Option<&'a [u8]>,
+}
+
+/// **WHAT AN ADAPTER WAS ANSWERED** (CIRISPersist#1362):
+/// `observation:result:{kind}:v1`, first-person (CC 3.1.9.4):
+/// `attesting_key_id` = `attested_key_id` = `sub` = `pen.iss`,
+/// `witness_relation: self`, no `subject_key_ids`. The host signs the draft with
+/// the NODE's key (`Engine::sign_draft`) and lands it
+/// (`Engine::put_edition2_statement`). The bytes need not be held here.
+///
+/// THE ENCODING. The text names the members and not their form, and the family has
+/// no rule in `family_payloads_v2.cddl`. Chosen here: `call` and `unit` are
+/// `hash-digest`s (as `call_fingerprint` and `admission:unit`'s `unit` are),
+/// `request` and `response` are `{"digest": hash-digest, "size": uint}`, and
+/// `status` stands as its word beside the `score` it maps to (`+1` / `0` / `-1`).
+/// `evidence_refs` holds content hashes (CC 5.3.2.11), the response's among them.
+///
+/// OPEN IN THE TEXT, so the caller's to keep the same on every node: what "the
+/// bytes of the request" are for a call that sends none of its own (an HTTP GET),
+/// and whether the response is taken before or after its `Content-Encoding` is
+/// undone.
+///
+/// HOW A ROW ENDS. Two rows of one call stand beside each other (`pick=union`).
+/// [`ResultObservation::replaces`] drafts a `supersedes` instead. The family's card
+/// gives it no other way back; the signer may still withdraw its own row (CC
+/// 2.4.1.1 rule 1) with [`claim_withdraw`].
+///
+/// # Errors
+/// `InvalidArgument` for a `kind` or a `status` outside its three words, an empty
+/// `endpoint` or one that is a federation key id, no `head` in a room or a family
+/// (`act_names_no_head`), and a `replaces` that is not the signer's own row of this
+/// kind at this placement; `edition2_payload_invalid` when persist's payload check
+/// refuses it.
+pub fn result_observation(pen: &Pen, o: &ResultObservation<'_>) -> Result<Draft, Error> {
+    use crate::federation::edition2::head_rule::{head_kind, Placement, SignerCapacity};
+    use ciris_verify_core::edition2::hash_digest_value;
+    let bad = |m: &str| Error::InvalidArgument(format!("result_observation: {m}"));
+    if !matches!(o.kind, "llm" | "search" | "http") {
+        return Err(bad("`kind` is llm, search or http"));
+    }
+    // Millionths, as every score is written.
+    let score = match o.status {
+        "answered" => Value::Uint(1_000_000),
+        "refused" => Value::Uint(0),
+        "failed" => Value::Nint(999_999),
+        _ => return Err(bad("`status` is answered, refused or failed")),
+    };
+    if o.endpoint.is_empty() {
+        return Err(bad("`endpoint` names what was asked"));
+    }
+    if o.endpoint.starts_with("urn:ietf:params:oauth:ckt:") {
+        return Err(bad(
+            "`endpoint` is a label, not a federation key (CC 3.1.9.4)",
+        ));
+    }
+    let dimension = format!("observation:result:{}:v1", o.kind);
+    let family = stage_family(&dimension)?;
+    let (cohort, group) = o.at.members();
+    // Whether the node has an owner is not known here, so only what is asked of
+    // every signer is required: a roster version in a room or a family.
+    let asked = head_kind(
+        &family,
+        Some(o.kind),
+        Placement::of_scope(Some(cohort)),
+        SignerCapacity::Person,
+    );
+    if o.head.is_none() && asked.requires_a_head() {
+        return Err(bad(
+            "act_names_no_head: a row in a room or a family names the roster version in `refs.head`",
+        ));
+    }
+    let target = match o.replaces {
+        None => None,
+        Some(st) => {
+            let id = renewal_target(pen, &family, &pen.iss, &dimension, st)?;
+            let earlier = TargetRow::read(st)?;
+            if earlier.text("cohort_scope").as_deref() != Some(cohort)
+                || group.is_some_and(|(k, v)| earlier.text(k).as_deref() != Some(v))
+            {
+                return Err(bad("a replacement stays where the earlier row is placed"));
+            }
+            Some(id)
+        }
+    };
+    let mut evidence: Vec<Value> = std::iter::once(o.response.digest)
+        .chain(o.further_evidence)
+        .map(hash_digest_value)
+        .collect();
+    evidence.sort_by_key(cde::encode);
+    evidence.dedup();
+    let mut m: Vec<(Value, Value)> = vec![
+        (t("dimension"), t(&dimension)),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(o.asserted_at_ms)),
+        (t("witness_relation"), t("self")),
+        (t("cohort_scope"), t(cohort)),
+        (t("call"), hash_digest_value(o.call)),
+        (t("unit"), hash_digest_value(o.unit)),
+        (t("endpoint"), t(o.endpoint)),
+        (t("request"), o.request.value()),
+        (t("response"), o.response.value()),
+        (t("status"), t(o.status)),
+        (t("score"), score),
+        (t("evidence_refs"), Value::Array(evidence)),
+    ];
+    if let Some((member, v)) = group {
+        m.push((t(member), t(v)));
+    }
+    if o.head.is_some() || target.is_some() {
+        m.push((
+            t("refs"),
+            Refs {
+                head: o.head,
+                target: target.as_ref(),
+                ..Refs::default()
+            }
+            .value(),
+        ));
+    }
+    let row_type = if target.is_some() {
+        attestation_type::SUPERSEDES
+    } else {
+        attestation_type::SCORES
+    };
+    finish(pen, &pen.iss, row_type, &family, m)
+}
+
 // ---------------------------------------------------------------------------
 // v62.10.0 — the three rows Server 0.6.10 writes through the retired
 // `put_attestation_authored` / `emit_attestation_self`: a device grant, a

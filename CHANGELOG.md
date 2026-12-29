@@ -5,6 +5,22 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [Unreleased]
+
+### Added
+- **`ask::produce::result_observation` drafts the record of what a node's adapter was
+  answered** (`observation:result:{kind}:v1`, `kind` being `llm`, `search` or `http`;
+  CC 3.1.9.4, CIRISPersist#1362). Give it the call's fingerprint, the adapter's digest,
+  the endpoint's label, the `{digest, size}` of what was sent and received, and
+  `answered`, `refused` or `failed`. Sign the draft with the node's key and land it with
+  `put_edition2_statement`. Three things are the caller's:
+  - **Compute the digests over a form in which each secret stands as its reference.**
+    Persist sees digests alone and cannot tell.
+  - For a node that has an owner, pass the binding that `Engine::trace_owner_heads`
+    answers as `head`.
+  - Place it wider than `self` only where the node's owner chose so.
+  The bytes themselves need not be held here, and persist does not hold them under the row.
+
 ## [63.9.0] - 2026-12-29
 
 **Back the store up before the first open: the upgrade is one-way.** Migration V320
