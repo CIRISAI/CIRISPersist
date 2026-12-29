@@ -14,7 +14,7 @@ use crate::{
     files::{File, Files},
     index::{Fact, Index, Walk},
     log::{Damage, Log},
-    types::{Position, Rule, Space},
+    types::{At, Position, Rule, Space},
     Error, Result,
 };
 use std::collections::HashSet;
@@ -113,12 +113,16 @@ pub(super) fn news<F: Files>(log: &Log<F>, rule: &dyn Rule, covered: Option<Posi
 
 /// The facts that an index has and the log has lost: with their places, which say nothing any more. The index is about to
 /// be made again, and the new one would not know them. An error: it cannot say all of them.
+///
+/// A name has a place of no length: no record is that short, so reading it says "damaged", and the log overwrites
+/// nothing there when the fact is changed.
 pub(super) fn names<I: Index>(index: &I, news: &News) -> Result<Vec<Fact>> {
     let mut names = vec![];
     index.all_facts(&mut |space, key, at| {
         let is_there = news.read.contains(&(at.segment, at.offset));
         if !is_there && !news.deleted.contains(&(space, key.to_vec())) {
-            names.push(Fact::Put(space, key.to_vec(), at));
+            // its place says nothing any more: something else may come to lie there
+            names.push(Fact::Put(space, key.to_vec(), At { len: 0, ..at }));
         }
         Walk::On
     })?;

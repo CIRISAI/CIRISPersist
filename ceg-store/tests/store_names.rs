@@ -163,14 +163,31 @@ fn an_index_that_does_not_fit_gives_its_names() {
             assert!(s.has_piece(&id(7)).unwrap(), "{how}");
             assert!(s.check().unwrap().found_nothing(), "{how}: {:?}", s.check().unwrap().answer.differences);
         }
-        // the log grows over the places that the names have
-        let (s, _) = open_as(&files, 1, anew()).unwrap();
+        // the log grows over the places that the names had
+        let (mut s, _) = open_as(&files, 1, anew()).unwrap();
         for n in 0..30u8 {
             s.change(&[change(&[200 + n % 3], Some(&[n; 200]))]).unwrap();
         }
         let mut now = truth.clone();
         (27..30u8).for_each(|n| _ = now.insert(vec![200 + n % 3], vec![n; 200]));
         assert_eq!(look(&s, &now, &lost, how).len(), 0, "{how}, and the log goes on");
+        // whatever lies in those places now, a name can be written anew and deleted, and so can the piece
+        for (n, key) in lost.iter().enumerate() {
+            let value = (n % 2 == 0).then_some(&b"anew"[..]);
+            s.change(&[change(key, value)]).unwrap_or_else(|e| panic!("{how}: {key:?}: {e}"));
+            match value {
+                Some(v) => _ = now.insert(key.clone(), v.to_vec()),
+                None => _ = now.remove(key),
+            }
+        }
+        assert!(s.remove_piece(&id(7)).unwrap() && !s.has_piece(&id(7)).unwrap(), "{how}");
+        assert!(s.put_piece(&id(7), 3, &mut &b"new"[..]).unwrap());
+        for rule in [1, 2] {
+            look(&s, &now, &[], how);
+            assert_eq!(s.read_piece(&id(7), 0, 9).unwrap().unwrap(), b"new");
+            drop(s);
+            s = open_as(&files, rule, anew()).unwrap().0;
+        }
     }
 }
 
