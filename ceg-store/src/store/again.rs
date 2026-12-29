@@ -359,7 +359,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         let mut news = lost::news(&w.log, Position::default(), None, true)?;
         lost_names(&*self.files, &*index, None, &mut news)?;
         *lost = (!news.lost.is_empty(), !news.statements.is_empty());
-        write_down(&*self.files, &news)?;
+        write_down(&*self.files, &news, true)?;
         Ok(caught(|| {
             #[cfg(feature = "check")]
             index.leave_file(false);

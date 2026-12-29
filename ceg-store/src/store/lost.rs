@@ -47,19 +47,15 @@ pub(super) fn marks<F: Files>(files: &F, what: &str) -> Result<Vec<u64>> {
 const MOST: usize = 1 << 20;
 
 /// Write down that these are lost. One that is there already is not written again, so that the same loss found again is no new
-/// one. On a full disk an empty file says it too; `Error::Full` if there is no room even for that.
-pub(super) fn say<F: Files>(files: &F, what: &str, lost: &[u64]) -> Result<()> {
+/// one. With `last` there is no more room to be had, and an empty file says it too; `Error::Full` if there is no room
+/// even for that.
+pub(super) fn say<F: Files>(files: &F, what: &str, lost: &[u64], last: bool) -> Result<()> {
     if lost.is_empty() {
         return Ok(());
     }
     let mut all = marks(files, what)?;
     let (had, before) = (!all.is_empty(), all.len());
-    for mark in lost {
-        let mut mark = *mark;
-        // a note is written anew, so one that is lost was not lost before
-        while mark >> 60 == 7 && all.contains(&mark) {
-            mark += 1;
-        }
+    for &mark in lost {
         if !all.contains(&mark) && (all.len() + 1) * 8 + BEGIN.len() <= MOST {
             all.push(mark);
         }
@@ -71,9 +67,25 @@ pub(super) fn say<F: Files>(files: &F, what: &str, lost: &[u64]) -> Result<()> {
     // the old ones again at their places: what a cut leaves of this is no less than there was
     let bytes: Vec<u8> = BEGIN.iter().copied().chain(all.iter().flat_map(|m| m.to_le_bytes())).collect();
     match f.write_at(&bytes, 0) {
-        Ok(()) | Err(Error::Full) => f.sync(),
+        Err(Error::Full) if last => f.sync(),
+        Err(Error::Full) if !had => {
+            // a part of it would be taken for a loss that was there before
+            drop(f);
+            files.delete(what)?;
+            Err(Error::Full)
+        }
+        Ok(()) => f.sync(),
         failed => failed,
     }
+}
+
+/// The mark of a loss that is new. A note is written anew, so one that is lost was not lost before, and counts again.
+pub(super) fn new_mark<F: Files>(files: &F, what: &str, d: &Damage) -> Result<u64> {
+    let (mut mark, all) = (mark(d), marks(files, what)?);
+    while mark >> 60 == 7 && all.contains(&mark) {
+        mark += 1;
+    }
+    Ok(mark)
 }
 
 /// By this a loss is known again: what it is, and where.
@@ -99,7 +111,7 @@ pub(super) fn mark_of(kind: Harm, file: &str, at: u64) -> u64 {
 /// How many losses are written down of which nobody has the names. They only grow: **a number that is higher than the one seen
 /// before means that something more was lost since**, for example an answer that was given to the loss before. The same loss
 /// found again does not count again, nor does an index that is made again. One loss can count for several, and for more
-/// later, as when a hole grows, or a note that is lost and found so in several steps of one open.
+/// later, as when a hole grows.
 ///
 /// **On a full disk the number can miss a new loss, so whoever goes by the number also looks whether this open told of one**:
 /// [`super::Opening::damage`]. It is told there all the same, and [`super::Losses`] lists it.
@@ -184,6 +196,17 @@ pub(super) struct News {
     read: Vec<(u32, u32)>,
     /// What was deleted after the place that the index covers.
     deleted: Vec<Fact>,
+}
+
+impl News {
+    /// The marks of those that the log names itself.
+    pub fn named_marks(&self) -> Vec<u64> {
+        let mark = |f: &Fact| match f {
+            Fact::Put(_, _, at) => Some(6 << 60 | u64::from(at.segment) << 32 | u64::from(at.offset)),
+            Fact::Deleted(..) => None,
+        };
+        self.named.iter().filter_map(mark).collect()
+    }
 }
 
 /// It only looks: what cannot be read is written over by the walk that comes after this, and by then the store has
@@ -287,12 +310,13 @@ pub(super) fn begin_to_move<F: Files>(files: &F, index: Covers) -> Result<()> {
     f.sync()
 }
 
-pub(super) fn have_moved<F: Files>(files: &F) -> Result<()> {
-    if let Some(f) = files.open(MOVING, false)? {
+/// Empty first: a file that was deleted may come back so.
+pub(super) fn take_away<F: Files>(files: &F, what: &str) -> Result<()> {
+    if let Some(f) = files.open(what, false)? {
         f.truncate(0)?;
         f.sync()?;
         drop(f);
-        files.delete(MOVING)?;
+        files.delete(what)?;
     }
     Ok(())
 }

@@ -94,6 +94,10 @@
 //! [`Error::NoRoomForIndex`]. An index that has not been flushed once: the same. And [`Error::Full`], if nothing is left of what
 //! is kept for erasures, or if the last word on a fact is lost and what the log has more does not fit: the index would say that there is no such fact.
 //!
+//! **An open that gives an error, or is killed, takes nothing of what it found with it.** It has mended by then what it could, and the next open finds that sound.
+//! So it is written down, in the file `not-told`, and the next open that succeeds tells it: [`Opening::damage`], [`Opening::cut`] and
+//! [`Opening::index_broke`]. A host needs to do nothing for that.
+//!
 //! **What cannot be caught:** a panic in a program built with `panic = "abort"`, and a second panic during the first.
 //!
 //! So a program built that way compares the sums of its index at every open and refuses one that is a mix of two
@@ -133,6 +137,7 @@ mod again;
 mod change;
 #[cfg(feature = "check")]
 mod check;
+mod found;
 mod losses;
 mod lost;
 #[cfg(feature = "mistakes")]
@@ -144,6 +149,7 @@ pub use again::{Broke, Halt, IndexNews, Trouble};
 pub use change::Kept;
 #[cfg(feature = "check")]
 pub use check::Checked;
+use found::Found;
 pub use losses::Losses;
 pub use lost::Counts;
 pub use pieces::PieceWriter;
@@ -396,14 +402,30 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
         // before the index or the word of a close is touched
         log::refuse_newer(&*log_files)?;
-        let mended = distrust(&*files, &log_files, settings.log, &rule)?;
+        // what an earlier open found and did not tell, for it gave an error or was killed
+        let mut found = Found::read(&*files)?;
+        let opened = Self::open_now(files.clone(), log_files, index, rule, settings, &mut found);
+        match &opened {
+            Ok(_) => found.told(&*files),
+            // the error counts, also if there is no room for this: then what is new in it is not told
+            Err(_) => _ = log::with_room(&*files, &mut || found.write(&*files)),
+        }
+        opened
+    }
+
+    fn open_now(
+        files: Arc<F>,
+        log_files: Arc<LogFiles<F>>,
+        index: impl FnOnce() -> Result<I>,
+        rule: R,
+        settings: Settings,
+        evidence: &mut Found,
+    ) -> Result<(Self, Opening)> {
+        let mended = distrust(&*files, &log_files, settings.log, evidence)?;
         let (had, free) = (room_for(&*files, 0), files.free_space().ok().flatten());
         let mut index = match index() {
-            Err(Error::Full) => {
-                // how many rows there are the log says, if there is room to open it
-                let rows = open_log(&log_files, settings.log, Default::default()).map_or(0, |l| l.0.next_number());
-                return Err(Error::NoRoomForIndex { at_least: more_than(free, had.max(least_room(rows))) });
-            }
+            // How many rows there are only the log could say, and that is not opened for this: an open of it finds things.
+            Err(Error::Full) => return Err(Error::NoRoomForIndex { at_least: more_than(free, had) }),
             index => index?,
         };
         let (mut a, mut b, version) = index.covers();
@@ -416,33 +438,42 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         if is_other {
             (a, b) = nothing;
         }
-        let (mut log, found) = open_log(&log_files, settings.log, (a, b))?;
-        let index_broke = index.thrown_away().map(|e| match e {
-            // so an index says that its engine panicked
-            Error::Invalid(_) => Broke::Panicked,
-            e => again::why(e),
-        });
+        if let (Some(e), false) = (index.thrown_away(), evidence.making) {
+            // its file is gone already
+            evidence.making = true;
+            evidence.broke = Some(match e {
+                // so an index says that its engine panicked
+                Error::Invalid(_) => Broke::Panicked,
+                e => again::why(e),
+            });
+        }
+        let (mut log, found) = open_log(&log_files, settings.log, (a, b), evidence)?;
+        if !evidence.making && is_other {
+            evidence.broke = Some(Broke::OtherLog);
+        } else if !evidence.making && found.index_is_older {
+            evidence.broke = Some(Broke::Older);
+        }
         let mut opening = Opening {
-            cut: found.cut,
-            index_broke,
+            cut: evidence.cut(),
             aside: log.aside().to_vec(),
             used_reserve: found.used_reserve,
             ..Opening::default()
         };
 
-        if is_other {
-            opening.index_broke = Some(Broke::OtherLog);
-        } else if found.index_is_older {
-            opening.index_broke = Some(Broke::Older);
-        }
         let salt = log.salts().0;
         let mut from = (a, b);
         // before the index is told of anything: once it covers a place, no open tells of damage there
         let covered = (b != nothing.1).then_some(b);
         let fits = !is_other && found.index_fits && version == rule.version();
         let mut news = lost::news(&log, a, covered, !fits)?;
-        news.statements.extend(mended.iter().filter(|d| lost::hides_statements(d)).map(lost::mark));
-        news.lost.extend(mended.iter().filter(|d| lost::is_of_facts(d)).map(lost::mark));
+        // the index was not looked at, so nobody has the names of what was lost then
+        for d in evidence.losses().filter(|_| mended) {
+            if lost::is_of_facts(d) {
+                news.lost.push(lost::mark(d));
+            } else if lost::hides_statements(d) {
+                news.statements.push(lost::mark(d));
+            }
+        }
         if lost::were_dropped(&*files, (a, b, version))? {
             news.lost.append(&mut lost::marks(&*files, lost::INDEXED)?);
         }
@@ -451,7 +482,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             names = lost_names(&*files, &index, covered, &mut news)?;
         }
         let mut moving = !names.is_empty();
-        note(&mut log, &mut opening.used_reserve, &mut || write_down(&*files, &news))?;
+        note(&mut log, &mut opening.used_reserve, &mut |last| write_down(&*files, &news, last))?;
         opening.facts_lost = lost::is_said(&*files, lost::LOST)?;
         names.append(&mut news.named);
         let (mut walked, mut waits) = (None, false);
@@ -479,7 +510,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 }
                 // one that cannot be brought up to date is made again: it is only a cache
                 Err(e) => {
-                    opening.index_broke.get_or_insert_with(|| again::why(&e));
+                    if !matches!(e, Error::Full | Error::Stopped) {
+                        evidence.broke.get_or_insert_with(|| again::why(&e));
+                    }
                     None
                 }
                 Ok(walked) => Some(walked),
@@ -492,15 +525,15 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                     news = lost::news(&log, a, covered, true)?;
                     names = lost_names(&*files, &index, covered, &mut news)?;
                     moving = !names.is_empty();
-                    note(&mut log, &mut opening.used_reserve, &mut || write_down(&*files, &news))?;
+                    note(&mut log, &mut opening.used_reserve, &mut |last| write_down(&*files, &news, last))?;
                     opening.facts_lost = lost::is_said(&*files, lost::LOST)?;
                     names.append(&mut news.named);
                 }
                 if moving {
-                    let mut begin = || lost::begin_to_move(&*files, (a, b, version));
+                    let mut begin = |_| lost::begin_to_move(&*files, (a, b, version));
                     note(&mut log, &mut opening.used_reserve, &mut begin)?;
                 }
-                from = nothing;
+                (from, evidence.making) = (nothing, true);
                 let mut make = || {
                     again::caught(|| {
                         index.reset(rule.version())?;
@@ -530,13 +563,11 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         opening.counts = lost::counts(&*files)?;
         opening.statements_lost = opening.counts.statements > 0;
         // the names are safe, or it is written down that they are lost
-        lost::have_moved(&*files)?;
+        lost::take_away(&*files, lost::MOVING)?;
         opening.damage = walked.damage;
-        for damage in mended {
-            if !opening.damage.contains(&damage) {
-                opening.damage.push(damage);
-            }
-        }
+        // not taken out: an error may still come
+        found::add(&mut opening.damage, evidence.losses().cloned());
+        opening.index_broke = evidence.broke.clone().or(opening.index_broke);
 
         let reserve = log.reserve();
         let store = Store {
@@ -775,7 +806,9 @@ fn lost_names<F: Files, I: Index>(
             Ok(names)
         }
         Err(_) => {
-            news.lost.append(&mut lost::marks(files, lost::INDEXED)?);
+            // but not those that the log itself still names
+            let known = news.named_marks();
+            news.lost.extend(lost::marks(files, lost::INDEXED)?.into_iter().filter(|m| !known.contains(m)));
             news.lost.append(&mut news.held);
             news.lost.push(0);
             Ok(vec![])
@@ -783,27 +816,35 @@ fn lost_names<F: Files, I: Index>(
     }
 }
 
-/// A note that an open has to write, with room from the log's reserve if there is no other.
-fn note<F: Files>(log: &mut Log<F>, used: &mut bool, write: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+/// A note that an open has to write, with room from the log's reserve if there is no other. It is told when nothing is left of that.
+fn note<F: Files>(log: &mut Log<F>, used: &mut bool, write: &mut dyn FnMut(bool) -> Result<()>) -> Result<()> {
     let mut tries = 0;
     let written = log.finish_open_with(&mut || {
         tries += 1;
-        write()
+        write(false)
     });
     *used |= tries > 1;
-    written
+    match written {
+        Err(Error::Full) => write(true),
+        written => written,
+    }
+}
+
+/// The same before there is a log.
+fn before_the_log<F: Files>(files: &F, write: &mut dyn FnMut(bool) -> Result<()>) -> Result<()> {
+    match log::with_room(files, &mut || write(false)) {
+        Err(Error::Full) => write(true),
+        written => written,
+    }
 }
 
 /// Write down what is lost, before anything takes away what says it.
-fn write_down<F: Files>(files: &F, news: &lost::News) -> Result<()> {
+fn write_down<F: Files>(files: &F, news: &lost::News, last: bool) -> Result<()> {
     let mut indexed = news.indexed.clone();
-    indexed.extend(news.named.iter().filter_map(|f| match f {
-        Fact::Put(_, _, at) => Some(6 << 60 | u64::from(at.segment) << 32 | u64::from(at.offset)),
-        Fact::Deleted(..) => None,
-    }));
-    lost::say(files, lost::INDEXED, &indexed)?;
-    lost::say(files, lost::STATEMENTS, &news.statements)?;
-    lost::say(files, lost::LOST, &news.lost)
+    indexed.extend(news.named_marks());
+    lost::say(files, lost::INDEXED, &indexed, last)?;
+    lost::say(files, lost::STATEMENTS, &news.statements, last)?;
+    lost::say(files, lost::LOST, &news.lost, last)
 }
 
 /// An index that was made from the whole log is made safe at once.
@@ -844,14 +885,30 @@ fn open_log<F: Files>(
     files: &Arc<F>,
     settings: log::Settings,
     covers: (Position, Position),
+    evidence: &mut Found,
 ) -> Result<(Log<F>, log::Opening)> {
-    Log::open_saying(files.clone(), settings, covers, &mut |damage| {
+    let (mut log, mut opening) = Log::open_saying(files.clone(), settings, covers, &mut |damage| {
+        // what an open before this one wrote down and did not mend is no new loss
+        let known = evidence.damage.clone();
+        found::add(&mut evidence.damage, damage.iter().cloned());
+        log::with_room(&**files, &mut || evidence.write(&**files))?;
         for d in damage.iter().filter(|d| d.kind != log::Harm::Cut && lost::is_of_facts(d)) {
-            log::with_room(&**files, &mut || lost::say(&**files, lost::what_to_say(d), &[lost::mark(d)]))?;
+            let what = lost::what_to_say(d);
+            let mark = match known.contains(d) {
+                true => lost::mark(d),
+                false => lost::new_mark(&**files, what, d)?,
+            };
+            before_the_log(&**files, &mut |last| lost::say(&**files, what, &[mark], last))?;
         }
         let statements: Vec<_> = damage.iter().filter(|d| lost::hides_statements(d)).map(lost::mark).collect();
-        log::with_room(&**files, &mut || lost::say(&**files, lost::STATEMENTS, &statements))
-    })
+        before_the_log(&**files, &mut |last| lost::say(&**files, lost::STATEMENTS, &statements, last))
+    })?;
+    // From its end on there is nothing to read: this is what opening it found, and no later open may find it.
+    found::add(&mut evidence.damage, log.look_through(log.covers(), &lost::NoRule, &mut |_| Ok(()))?);
+    if evidence.is_news() {
+        note(&mut log, &mut opening.used_reserve, &mut |_| evidence.write(&**files))?;
+    }
+    Ok((log, opening))
 }
 
 /// So many bytes an index takes at least: as many as the file that is there, or what the rows take alone.
@@ -875,27 +932,25 @@ fn more_than(free: Option<u64>, least: u64) -> u64 {
 /// On a disk that does not keep syncs: delete an index the store was not closed with, before anybody reads it.
 ///
 /// For that the log is opened once before it is opened for good. What it finds damaged and mends then is not
-/// found again, so it is given back here.
+/// found again, so it is in the evidence. True: it looked.
 fn distrust<F: Files>(
     files: &F,
     log_files: &Arc<LogFiles<F>>,
     settings: log::Settings,
-    rule: &dyn Rule,
-) -> Result<Vec<Damage>> {
+    evidence: &mut Found,
+) -> Result<bool> {
     let closed = take_closed(files)?;
     // the system's files know what a sync promises only once a file that is there was opened
     let nothing_to_ask = files.open(INDEX, false)?.is_none() && closed.is_none();
     if nothing_to_ask || files.durability() == Durability::Synced {
-        return Ok(vec![]);
+        return Ok(false);
     }
-    let (mut same, mut mended) = (false, vec![]);
+    let mut same = false;
     if let Some(covers) = closed {
-        match open_log(log_files, settings, covers) {
+        match open_log(log_files, settings, covers, evidence) {
             Ok((log, _)) => {
                 // the log may have gone on after that close, or have lost its end
                 same = log.covers() == covers;
-                // from its end on there is nothing to read: what is left is what opening found
-                mended = log.walk(log.covers(), rule, &mut |_| Ok(()))?;
             }
             // a log is lost, and this word may be all that says so: the next open is to know it too
             Err(e @ (Error::Lost { .. } | Error::Damaged { .. })) => {
@@ -906,11 +961,11 @@ fn distrust<F: Files>(
         }
     }
     // after damage it is not sure either that the index has the places of the files that were kept
-    // (that a log was begun anew is told at every open, and it is no news)
-    if !same || mended.iter().any(|d| d.kind != log::Harm::BegunAnew) {
+    // (that a log was begun anew is told at every open, and it is no news; but once only, where it may have been a first open that was cut)
+    if !same || evidence.losses().any(|d| d.kind != log::Harm::BegunAnew) {
         files.delete(INDEX)?;
     }
-    Ok(mended)
+    Ok(true)
 }
 
 fn write_closed<F: Files>(files: &F, covers: (Position, Position)) -> Result<()> {
