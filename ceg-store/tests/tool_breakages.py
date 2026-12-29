@@ -120,7 +120,8 @@ M = [
     ("the words of one log count for both", [(RAW, "((kind as usize * WORDS + i) * COPY) as u64", "(i * COPY) as u64")], [SIM]),
     ("words of another log count", [(CHECK, "salt.is_none_or(|salt| word.0 == salt)", "true")], [SIM]),
     ("torn words are told at the wrong place", [(CHECK, "let at = (kind as u64 * 1536, 1536);", "let at = (0, 1536);")], [SIM]),
-    ("the words alone are no store", [(VIEW, "|| name == CONFIRMED)", ")")], [CMD]),
+    ("the words alone are no store", [(VIEW, " || name == CONFIRMED;", ";")], [CMD]),
+    ("an empty file is a sign of a store", [(VIEW, "if is_one && entry.metadata()?.len() > 0 {", "if is_one {")], [CMD]),
     # the store, where the tool's tests are the ones to see it
     ("store: without a word all is cut off", [(CHAIN, "            None => all,\n        };\n        let floor", "            None => HEADER,\n        };\n        let floor")], [SIM]),
     ("store: what is read behind the word counts for nothing", [(CHAIN, "if t.sure > t.end && t.sure <= s.size {", "if false {")], [SIM]),
