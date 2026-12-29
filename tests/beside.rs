@@ -615,6 +615,9 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
                         o.kept.said
                     );
                     println!("  the control says {:?}", o.kept.control_said);
+                    if !o.news.is_empty() {
+                        silent.push(format!("seed {seed}: THE INDEX ALONE, AND NEWS {}", o.news));
+                    }
                     let given = o.kept.given.iter().take(3);
                     silent.extend(given.map(|t| format!("seed {seed}: BYTES OFFERED {t}")));
                     let w = o.word;

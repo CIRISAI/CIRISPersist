@@ -13,6 +13,7 @@ use ciris_persist::federation::edition2::store::{address_of, placement_of};
 use ciris_persist::federation::erasable::{digests, split};
 use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::{identity_ref, IDENTITY_REF_PREFIX};
+use ciris_verify_core::transparency::SignedTreeHead;
 use serde_json::Value as Json;
 use std::collections::BTreeSet;
 
@@ -171,6 +172,8 @@ pub struct Seen {
     /// Files whose bytes are apart: `(row, an address of its bytes)`.
     files: Once<(RowId, RowId)>,
     streams: Once<String>,
+    /// The roots of their signed heads, as hex, and whose file it is.
+    heads: Vec<(RowId, String)>,
     /// Who signed a receipt of custody.
     custodians: Once<(RowId, String)>,
     /// Key grants: the row, to whom, and `(room, minter, epoch)`.
@@ -215,8 +218,11 @@ impl Seen {
             self.files.add((row, sha));
             self.shas.add(sha);
         }
-        if let Op::Manifest(_, _, head) = &s.op {
+        if let Op::Manifest(row, _, head) = &s.op {
             let head: Json = serde_json::from_str(head).expect("a head");
+            let sth = serde_json::from_value(head.clone());
+            let sth: SignedTreeHead = sth.expect("a signed head");
+            self.heads.push((*row, hex::encode(sth.root_hash)));
             let id = head["log_id"]
                 .as_str()
                 .and_then(|s| s.strip_prefix("stream:"));
@@ -992,6 +998,14 @@ impl Seen {
     #[cfg(feature = "ceg")]
     pub fn keys(&self) -> impl Iterator<Item = &String> {
         self.keys.all.iter()
+    }
+
+    /// The roots of the heads of files that were withdrawn.
+    #[cfg(feature = "ceg")]
+    pub fn withdrawn_heads(&self) -> Vec<String> {
+        let gone = |h: &&(RowId, String)| self.withdrawn.all.contains(&h.0);
+        let heads = self.heads.iter().filter(gone);
+        heads.map(|h| h.1.clone()).collect()
     }
 
     /// The rows that a withdrawal names as its target.

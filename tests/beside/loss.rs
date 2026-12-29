@@ -179,6 +179,11 @@ pub async fn about_itself(engine: &ciris_persist::Engine, what: &str) -> Ans {
                 .map(|b| RowId(b.sha256))
                 .collect(),
         ),
+        // Empty where nothing is lost and nothing damaged was met.
+        "news" => {
+            let news = engine.store_news().filter(|n| !n.is_well());
+            Ans::Text(news.map(|n| format!("{n:?}")).unwrap_or_default())
+        }
         other => panic!("nothing is called {other}"),
     }
 }
@@ -284,8 +289,17 @@ fn how(q: &Read, a: &Ans, b: &Ans, heard: &Heard, waits: &BTreeSet<RowId>) -> Ho
     How::Silent
 }
 
+/// Is this run one where the index goes and no fact is spoilt?
+fn index_alone() -> bool {
+    std::env::var("BESIDE_LOSE").is_ok_and(|l| l == "index")
+}
+
 /// Spoil the facts of the store at `url` in some places.
-fn spoil(url: &str, rng: &mut Rng) {
+///
+/// With `BESIDE_LOSE=heads` the places are the signed heads of files that were
+/// withdrawn (`heads`, their roots): then the store cannot say whose the stream
+/// is, and bytes that SQLite deletes wait there.
+fn spoil(url: &str, heads: &[String], rng: &mut Rng) {
     let folder = Path::new(url.strip_prefix("ceg://").expect("a store in a folder"));
     let mut facts: Vec<_> = std::fs::read_dir(folder)
         .expect("the store's folder")
@@ -295,7 +309,7 @@ fn spoil(url: &str, rng: &mut Rng) {
             name.starts_with("own-0")
         })
         .collect();
-    if std::env::var("BESIDE_LOSE").is_ok_and(|l| l == "index") {
+    if index_alone() {
         // The index alone, which is a cache: nothing may change by it.
         std::fs::remove_file(folder.join("index")).expect("the index goes");
         return;
@@ -309,8 +323,22 @@ fn spoil(url: &str, rng: &mut Rng) {
         .iter()
         .rposition(|b| *b != 0)
         .expect("facts are there");
-    for _ in 0..1 + rng.below(3) {
-        let at = used / 10 + rng.usize(used * 7 / 10);
+    let mut places: Vec<usize> = Vec::new();
+    if std::env::var("BESIDE_LOSE").is_ok_and(|l| l == "heads") {
+        for h in heads {
+            let h = h.as_bytes();
+            places.extend((0..used.saturating_sub(64)).filter(|i| bytes[*i..].starts_with(h)));
+        }
+    }
+    if places.is_empty() {
+        places.extend((0..1 + rng.below(3)).map(|_| used / 10 + rng.usize(used * 7 / 10)));
+    }
+    println!(
+        "  {} withdrawn files; spoilt in {} places",
+        heads.len(),
+        places.len()
+    );
+    for at in places {
         for b in &mut bytes[at..at + 40] {
             *b ^= 0xA7;
         }
@@ -664,6 +692,8 @@ pub struct Outcome {
     /// Before side B's first sweep, where no cut has gone through since the loss,
     /// and after it.
     pub gate: [Gate; 2],
+    /// What the store told where the index alone was lost: it has to be nothing.
+    pub news: String,
     pub kept: Kept,
     pub word: Word,
 }
@@ -694,7 +724,8 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
             was.words.1 += u64::from(with_words(&b));
         }
     }
-    pair.kill_and(|url| spoil(url, &mut rng))?;
+    let heads = seen.withdrawn_heads();
+    pair.kill_and(|url| spoil(url, &heads, &mut rng))?;
     // The control: rows that nobody withdrew and that are held with their words,
     // asked for by keys that SQLite's gate lets have them.
     let (mut asked, mut rows_with) = (0, 0);
@@ -745,6 +776,11 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
     // A device has a person in the worlds of `keys_of_this_device`; half of
     // those keep.
     let keep = seed % 8 == 2;
+    // Without the index alone nothing is lost, so the store has nothing to tell.
+    let mut news = String::new();
+    if let (true, Ans::Text(n)) = (index_alone(), pair.ask_b_itself("news")) {
+        news = n;
+    }
     let kept = ask_for_kept_bytes(pair, seen);
     let word = after_the_word(pair, seen, keep);
     Ok(Outcome {
@@ -753,6 +789,7 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
         waiting,
         answered,
         gate,
+        news,
         kept,
         word,
     })
