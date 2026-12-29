@@ -8,24 +8,25 @@
 //! whole, and is refused with [`Error::Full`] if there is no room for that. So nothing new is taken out of room that an erasure freed: a full
 //! disk takes nothing new until there is room, and erasing works. While it is whole that costs a look at a number in memory. It is
 //! filled at an open, in [`Log::note_the_end`], and at the end of what gives room back: a tidying, and a piece that is removed. A
-//! tidying neither needs it nor uses it.
+//! tidying neither needs it nor uses it, but for one thing: where whole segments of facts can go, and there is no room for the note that says so, that
+//! note is written with room from the reserve. What goes gives more back in the same call.
 //!
 //! **What is in it says nothing**, and so does its length: nothing is read from it, and any state of it that a power cut leaves
 //! is right. Its bytes are not zeros and not alike, for some file systems keep no blocks for such.
 //!
 //! What it does not do:
-//! - It does not hold the room between the cut and the record, if somebody else takes it just then: another program, the index, or a
-//!   piece that was begun before the disk was full, whose bytes go to its file without asking the log.
+//! - It does not hold the room between the cut and the record, if somebody else takes it just then: another program, or the index.
+//!   Whoever writes a piece asks whether the reserve is whole; only a write that is on its way in another thread just then can take some.
 //! - **It does not make room, and neither does erasing**, which writes over old bytes and adds a record. Room comes back from
 //!   [`Log::remove_piece`], from [`Log::tidy_facts`] where whole segments are needed no more, and from [`Log::tidy`], which writes what is
-//!   needed of a segment anew first and is refused on a full disk. The first tidying of facts of all makes a note of 532 bytes first, and
-//!   without room for that it is refused too. So on a disk that stays full some 150 to 400 erasures are possible, by how many voices a row has.
+//!   needed of a segment anew first and is refused on a full disk. So on a disk that stays full some 150 to 400 erasures are possible, by how many voices a row has.
 use super::{chain, Log, Which};
 use crate::{
     files::{File, Files},
     types::At,
     Error, Result,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) const RESERVE: &str = "reserve";
 /// How long it is when it is whole.
@@ -47,7 +48,7 @@ impl<F: Files> Log<F> {
 
     fn measure_reserve(&mut self) {
         let there = self.files.open(RESERVE, false).and_then(|f| f.map_or(Ok(0), |f| f.size()));
-        self.reserve = there.map_or(0, |n| n.min(RESERVE_WHOLE));
+        self.set_reserve(there.map_or(0, |n| n.min(RESERVE_WHOLE)));
     }
 
     /// Fill it as far as there is room. False: it is not whole. What went wrong with that is nobody's error.
@@ -73,20 +74,29 @@ impl<F: Files> Log<F> {
         self.measure_reserve();
         if whole && !safe {
             // nobody knows how much of it takes room: it is written again the next time
-            self.reserve = had;
+            self.set_reserve(had);
         }
         self.reserve >= RESERVE_WHOLE
     }
 
+    fn set_reserve(&mut self, n: u64) {
+        self.reserve = n;
+        self.instance.0.store(n < RESERVE_WHOLE, Ordering::Release);
+    }
+
     /// Give up a part of it. False: there is nothing left.
-    fn give_room(&mut self) -> bool {
-        let less = self.reserve.saturating_sub(STEP);
+    pub(super) fn give_room(&mut self) -> bool {
+        let had = self.reserve;
+        // before there is room for them, those who write pieces are told
+        self.set_reserve(had.saturating_sub(STEP));
         let cut = self.files.open(RESERVE, false).and_then(|f| match f {
-            Some(f) if self.reserve > 0 => f.truncate(less).and_then(|()| f.sync()).map(|()| true),
+            Some(f) if had > 0 => f.truncate(self.reserve).and_then(|()| f.sync()).map(|()| true),
             _ => Ok(false),
         });
-        // if that went wrong nobody knows what is left
-        self.reserve = if cut.is_ok() { less } else { 0 };
+        if cut.is_err() {
+            // nobody knows what is left
+            self.set_reserve(0);
+        }
         cut.unwrap_or(false)
     }
 
@@ -121,6 +131,16 @@ impl<F: Files> Log<F> {
             self.fill_reserve();
         }
         done
+    }
+}
+
+/// Which log this is, for those who write pieces; and whether its reserve is not whole, for they do not ask the log.
+#[derive(Default)]
+pub(super) struct Mark(AtomicBool);
+
+impl Mark {
+    pub fn is_short(&self) -> bool {
+        self.0.load(Ordering::Acquire)
     }
 }
 

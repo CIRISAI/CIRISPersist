@@ -132,6 +132,8 @@ fn a_full_disk_refuses_and_the_same_log_goes_on() {
                 assert!(matches!(log.put(&[row(&[7; 900])], &TestRule), Err(Error::Full)), "{what}");
                 assert!(!log.is_stopped(), "{what}: the second time");
                 assert!(w.files.heal());
+                // as the host does a while after a change: so that a piece that is being written goes on too
+                log.note_the_end().unwrap();
                 // the file of a piece whose writer is gone, and a piece that was freed before there was no room to say so
                 let was = &w.marks.last().unwrap().content;
                 let freed = was.pieces.keys().find(|h| w.kind == REMOVE && !log.has_piece_file(h).unwrap()).copied();
