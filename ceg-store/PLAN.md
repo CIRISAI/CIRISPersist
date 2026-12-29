@@ -2259,6 +2259,16 @@ for, and both start the organisation's CI.
 | **B. The new store behind a feature** | the crate `ceg-store/`, `src/store/ceg/`, the features `ceg` and `ceg-under-test`, the third arms in tests, the patch to the CI | step 1's six boxes and step 2's four conditions | nothing changes unless the feature is on; with it a node can run on the new store |
 | **C. Persist without SQL** | steps 3 to 5: rooms kept ready, the mover, SQLite taken out | each step's own conditions, not yet written | the refactor as the issue names it |
 
+**What stands between today and A (2026-12-29, 00:05 UTC):** one change and one run. The receiver keeps
+what `begin_blob` found, so that `finish` does not read the chunk list again: Edge's paired runs have the
+doors level with the tag's adopt on two fast machines (0.97 and 1.04 of its time) and behind on a slow
+one (about 1.19; 38 receivers in time against 51). The part "erase" makes it on a new branch
+`ceg-store/doors-a`, which is `v63.8.0` and the doors only, on SQLite, with the rule written first for
+what `finish` must still look at again (a takedown or another receiver between begin and finish). Then
+the whole suite once on that branch, which nobody has run with the doors on the tag, and Edge's paired
+run again. Edge moves its CIRISVerify pin to v27.4.0 with tag A. The pull request and the tag are the
+owner's to ask for.
+
 **What stands between today and B, counted (2026-12-28, 23:00 UTC):**
 - Step 1: the store's code is merged and checked on Linux. Left: **the repair of the tidying that drops
   a run of zeros without a word** (above); then part E's full proof run, about 9 hours, on the commit
