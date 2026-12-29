@@ -3501,6 +3501,45 @@ One kill hit the middle of a large commit and the open cut it off cleanly (the f
 The Intel job took 75 of its 120 minutes: to be split in two before it reaches the limit. Next:
 4daeba44 (running), then 51a3f1ab.
 
+### The log's fixes are in; the tool; the fork's job in two halves (2026-12-29, 05:40 UTC)
+
+**Merged and checked by the lead, pushed: part B's 552f2624 (`step1` at 49c005d1)**, on top of part
+C's two heads, part D's index made again in a running store and part G's tool. One conflict, in
+`tests/proof_size/with.rs`, both sides kept. **The whole check: 450 passed, 0 failed, 23 ignored; the
+planted mistakes; clippy in four sets; the Mac; fmt; docs; 987,192 bytes, 61,384 left** (13,872 more
+than before it; part B measured 13,808).
+- The walk's repair: an old value that is still to be overwritten is not named by the index; the
+  last erasure is done also where the segment behind it is lost.
+- The torn mark: a statement or a fact whose mark is neither all zeros nor sound is damaged, also if
+  its body is whole; told with its id or key, never served, the bytes stay. The price, accepted: one
+  wrong bit in the 16 bytes of a live record's mark costs that record, and it is told.
+- A fact whose last word is lost is told of by the record before it, with its key (`Harm::LastWord`,
+  `Damage.fact`); a damage says its kind and what stands sound next to it; the next statement's
+  number is in the facts' commits.
+- The files of a lost log are set aside and the open answers `Error::Lost`; `Store::remove_aside`;
+  `Log::salts` for the tie.
+- By part B, not run by the lead: part E's judges taken from 82ac12b6, CUTS=10000: 0 older values
+  served on 27,004 disks (16 before the repair, 4 before the torn mark); six breaks on purpose, all
+  caught, two of them only after the tests were extended; long runs of `log_twice`, `log_powercut`
+  and `log_sim` in release clean. Part E runs its judges itself on 49c005d1 and merges them in.
+- Asked of part B: the walk's memory (at most 362 MB more for 1,000,000 facts all written anew;
+  2.1 s): when the walk runs and what bounds it. A bar from "blobs", which deletes by the names: the
+  names of lost facts are complete or the store says that they are not.
+- Part B tried the result without part D's `lost::mend`: the tests named pass without it. Part D
+  decides whether it goes.
+**Part G's 34cd7fb4 (merged as 158161d8):** the tool says why an index does not open; it makes none
+in the store's folder. It cannot say that an index broke while a store ran: that lives in the
+running store's memory. A lasting count of index makings: on the list for after the tag.
+**The fork's workflow runs the tests in two halves on each system (891421a0):** A `proof_*`,
+`store_*`, `log_*`; B the unit tests, `index_*`, `sim_*`, `tool_*`, `check_*` and the other steps;
+both fail on a test file that would run in neither. Checked on Linux (42 and 23 programs, the whole
+65; the stray-file step fails with one planted); the first run on the fork, of 49c005d1, tests it.
+**Left for step 1:** the hole of a lost log of facts that opens as "all is well" (parts B and D);
+the tie of the index to its log; the sum over the block table; the repair of the size's measure;
+the note for lost statements and the door for all losses; part E's judges merged in. With the tie
+(576), the sum (5,264) and what the hole and the notes cost, the lead still plans with 35,000 to
+40,000 bytes left.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
