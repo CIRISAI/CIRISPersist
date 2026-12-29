@@ -889,7 +889,7 @@ async fn to_ask(node: &ciris_persist::Engine) -> Vec<RowId> {
 /// lose, so its cut goes on. In how many files the words are left at the end.
 #[cfg(feature = "ceg-under-test")]
 async fn after_a_loss(sc: &Scene, scan: &Scan, mark: &str, row: &RowId, more: bool) -> usize {
-    use ciris_persist::federation::BlobStorage as _;
+    use ciris_persist::store::ceg::WhyLeft;
     let node = &sc.n.engine;
     let ciris_persist::BackendDispatch::Ceg(b) = node.backend() else {
         panic!("the CEG store")
@@ -911,12 +911,13 @@ async fn after_a_loss(sc: &Scene, scan: &Scan, mark: &str, row: &RowId, more: bo
     assert!(to_ask(node).await.is_empty());
     // Without that record nobody knows that the words were this row's, so the sweep does not delete them. They are withheld,
     // and the store names the file and what takes it away.
-    let left = b.erased_bytes_left().await.expect("read");
+    let left = node.bytes_left().await.expect("read");
     assert_eq!(left.len(), usize::from(more));
     assert_eq!(scan.count(mark.as_bytes()).await.1, usize::from(more));
     for file in left {
-        assert_eq!(file.notices.len(), 1);
-        b.delete_blob(&file.sha256).await.expect("the remedy");
+        assert_eq!((file.notices.len(), file.why), (1, WhyLeft::NoRecord));
+        let gone = node.delete_bytes_left(&file.sha256).await;
+        assert!(gone.expect("the remedy"));
         assert_eq!(scan.count(mark.as_bytes()).await.1, 0);
     }
     0
