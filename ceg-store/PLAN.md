@@ -5368,6 +5368,59 @@ the answer itself, by the news that name the function, or by `purges_to_look_at(
 before were not used in these worlds, and a members' removal carried out once more was not met in 150 worlds. Ordered: a scene
 that makes each of those cases, with a planted difference that the rule must not cover.
 
+## The note is built; no exception by name; the size (00:05 UTC, 30 December)
+
+**Part D's note is built** (`ae98382b4` on `ceg-store/d-store`, merged by part E as `bcec3326f`): a file `not-told`, written
+before the log writes over anything, once more right after the log is open, and once more when the open gives any error. Items
+are only added at its end, each with a checksum. The next open that succeeds tells each once and takes the file away.
+**After a refused open, once, twice in a row, and once with a kill behind it, the next open tells all: 648 of 648 each** (374
+before the note). The count of losses was a fault of its own: one lost note was counted up to three times; it counts once.
+
+**No exception by name.** Part E's test counted four after a kill, a power cut or a failed sync in an open: how much was cut off
+(47), why the index was given up (68), fewer losses counted than there are (70), a damage told without its neighbours (8). All
+four are red from now on, and so is what the walk over the log finds once the index is safe past it (19 of 134 kills in a made
+scene). The rule: the next open that succeeds tells the same as an open that was not disturbed. **Where the note cannot be
+written, also not with room from the reserve, the open does not mend and gives `Full`**, so the next open finds it again.
+
+**Part C's index looks before it changes** (`9f0f822c` on `ceg-store/c-index`): until an open has found the index's file of use,
+nothing in that file changes: the engine's head is kept in memory, a write of a block is refused, a damaged file is not emptied.
+So the store can write down why an index is given up before the index is gone. Read by the lead, both files; found sound. Asked:
+how often the two guards fired over the cut tests (it must be 0), since they are a claim about the engine; the number of sound
+indexes that cuts cost (321 of 13,548 before); what the open gives where accepting finds no room.
+
+**Part B's first mend is pushed** (`32bd629d` on `ceg-store/b-log`): the lost number. Stricter than proposed: the newest word of
+`confirmed`, only if a second place says the same number, and only if a sound record proves it. 228 mixes of old and new words:
+a lost log never comes back. The power cuts again: 45,091 disks where syncs are not kept, 0 second opens unlike the first. For
+the other two (the kill that costs confirmed statements; the cut told before it is made) part B builds a test that kills the
+open after each operation on disks with every kind of hurt.
+
+**The size.** 1,032,760 bytes with the note (15,816 left); with part C's change 1,033,440, **15,136 left**; part B's first mend
+is 368 more. This is under the mark of 20,000, and it is let in because it mends faults. **After the hash nothing goes into step
+1 before a round for size**: the twenty largest functions of the build that `proof_size` measures, and what `Store::open`
+(15 KB) says twice.
+
+## Step 2 at 00:05 UTC
+
+**"Rows": way (a) is done** (`76efc1ef` on part S's `75ba0ef3`): "126 planted, 126 found, 0 not found, 0 that did not fit, 0 not
+run"; the suite 2,972 of 2,984, the 12 known. The look at an open takes 12 statements: at 1,000,000 it is 4.0 to 6.6 ms, the
+middle 4.9, and 10 to 25 ms where the files are not in memory. **It is a weak net:** the chance that one open misses a change
+that reads 1 in 10 of the statements otherwise is 28 %, 1 in 100 is 89 %, 1 in 1,000 is 99 %. The two hashes at test time are
+the guard. Ordered as a commit of its own: a look beside the work after the open, 1,000 statements by chance from the log's
+files, which also follows a long list to its end and finds a statement that the index does not hold; a finding is told, the
+store keeps serving, and the index is made again at the next open. With it the miss at 1 in 1,000 is 37 % for one open.
+
+The whole Engine at 1,000,000 statements: with a root in force 17 to 26 ms, without one 1.5 to 1.9 s. Two kinds of node are
+large and without a root: one opened before genesis, and one whose bundle is damaged or lost.
+
+**"Beside": the made scenes found two things.** A rule that was too narrow (`CutMadeAgain`: a cut's header can also be written
+anew whole, with a later instant). And a step never taken: the worlds never carried out a members' removal, so **the first
+million did not compare it**. It is in the worlds now on both sides. Ordered before the final million: a count, for every
+function the new backend answers itself and every kind of step, of how often the worlds call it and compare its answers, with
+every zero by name; and for the steps that erase, how often they in fact removed something.
+
+On the full disk (part S's `16a2609f7`, 20 worlds): the new store alone leaves no read without an answer, and a refused step
+moves neither the generation nor the list of changes.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
