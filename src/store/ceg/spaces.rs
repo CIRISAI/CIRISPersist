@@ -145,6 +145,11 @@ spaces! {
     // ---- the part "agent", for the group "rest" (DIAL.md)
     /// How a node can be dialled, from a code this device was shown (`ceg_dial_hints`). Key: SHA-256 of the node's id.
     DIAL_HINTS = 50;
+
+    // ---- the part "blobs" again
+    /// A symbol of a record that the host sealed itself (`federation_scope_blobs`). Key: the record's id, 32 bytes, then
+    /// the symbol's number, 2 bytes, the high byte first.
+    SCOPE_BLOB = 51;
 }
 
 #[cfg(test)]

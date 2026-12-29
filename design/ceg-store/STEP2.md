@@ -153,6 +153,7 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 | `fold_held` | 57,824 times in 236 tests, by far the most | nearly everything: the genesis in force cannot be read, for most bundles have no record | a short genesis bundle counts as concluded, and a first one is rooted by its own id |
 | `fold_state` | 42 times in 1 test | no invocation of the accord is taken in, no conclusion of a lifecycle row is read | a judged halt counts as new: it can latch again and begin its fuse anew |
 | `fold_held_page` | 23 times in 4 tests. Asked for every answer | the list of held rows, and what waits for a voice, cannot be shown | a held row is missing and the list looks whole |
+| `fold_slot_held` | by `fold::bytes_servable`, to which no door leads in v63.8.0 | no blob is served to who asks so | bytes are served whose row is held back |
 | `lookup_public_key` | 111 times in 37 tests | a key record of a new key cannot be projected if it was issued by another, and a tree head with an unknown witness gives an error in place of a refusal | little: a missing key refuses, and its record offered again brings it back |
 | `revocations_for_subject` | 4 times in 1 test. Asked for every answer | nobody can ask whether a key is revoked | a revoked key looks as if it were not |
 | `get_active_halt` | reached by 1 test | the state of the accord cannot be read, unless it is halted | a halted node goes on as if there were no halt |
@@ -800,6 +801,11 @@ a caller cannot miss it. Many of them are among the 177 that step 5 takes out.
    To search a store's files for a text a test uses `tests/common/on_disk.rs` (`found_on_disk(folder, &marks)`).
 10. Before you report: `shell.py check` says "0 new, 0 twice"; clippy with `-D warnings`; the whole suite once with
     `-E 'not binary(key_walk_needed)'`, and no fewer tests pass than before. Break your code once for each test you add.
+
+## One merge that is a squash
+
+The part "blobs" at bce0a2c7 (the slot of a blob, the symbols that a host seals) came in as one commit and not as a merge: sentences
+of `BLOBS.md` were taken out before it, on the lead's word.
 
 ## The commands
 

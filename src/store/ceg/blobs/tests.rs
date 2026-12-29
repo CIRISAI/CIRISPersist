@@ -16,7 +16,7 @@ use crate::federation::blobs::{
     prepare_manifest_row, ChunkManifest, ChunkRef, ManifestBlobs, StreamClaim,
 };
 use crate::federation::steward_purge::{ReversedTakedowns, TombstoneFloor};
-use crate::federation::{BlobError, EpochBinding};
+use crate::federation::{BlobError, EpochBinding, GroupDekRef};
 use crate::store::sqlite::SqliteBackend;
 
 fn sha(b: &[u8]) -> Sha {
@@ -218,7 +218,7 @@ where
         0 => manifest_sha(rng.below(4) as usize),
         _ => sha(&body(rng.below(BODIES))),
     };
-    match rng.below(16) {
+    match rng.below(17) {
         0 | 1 => {
             let n = rng.below(BODIES);
             let planned = planned_blob(rng, n);
@@ -288,6 +288,17 @@ where
                 .put_disclosure_seal(&digest, &at, row, wrapped, "self")
                 .await;
             format!("seal {}", say(got))
+        }
+        16 => {
+            let (n, symbol) = (rng.below(3), [0, 1, 256][rng.below(3) as usize]);
+            let epoch = [0, 7, u64::MAX][rng.below(3) as usize];
+            let sealed = body(rng.below(BODIES));
+            let (nonce, tag) = ([rng.below(9) as u8; 24], [rng.below(9) as u8; 16]);
+            let of = GroupDekRef::new("a-room".into(), epoch);
+            let got = d
+                .put_scope_blob(sha(&[n as u8]), symbol, nonce, sealed, tag, of)
+                .await;
+            format!("symbol {}", say(got))
         }
         13 | 14 => {
             let sha = blob(rng);
@@ -397,6 +408,12 @@ where
             "seal {n} {}",
             say(d.disclosure_seal_of(&sha(&[n])).await)
         ));
+    }
+    for n in 0..3u8 {
+        for symbol in [0, 1, 2, 256] {
+            let got = d.get_scope_blob(sha(&[n]), symbol).await;
+            out.push(format!("symbol {n} {symbol} {}", say(got)));
+        }
     }
     for n in 0..3 {
         let at = sha(&body(n));
@@ -585,7 +602,7 @@ async fn the_same_answers_as_sqlite() {
     println!("{did:?}");
     for kind in [
         "blob", "dag", "chunks", "delete", "head", "note", "touch", "seal", "grant", "received",
-        "stamp",
+        "stamp", "symbol",
     ] {
         assert!(did.get(kind).is_some_and(|n| *n > 10), "{kind}: {did:?}");
     }
@@ -610,7 +627,7 @@ async fn no_text_in_a_key(ceg: &CegBackend) {
         .unwrap();
     assert!(keys.len() > 20);
     for (space, k) in keys {
-        assert!([1, 32, 40, 64, 72].contains(&k.len()), "{space}: {k:?}");
+        assert!([1, 32, 34, 40, 64, 72].contains(&k.len()), "{space}: {k:?}");
         for text in STREAMS
             .iter()
             .chain(&PEOPLE)
@@ -1375,11 +1392,17 @@ async fn a_damaged_fact_is_never_none() {
         let damaged = tempfile::tempdir().unwrap();
         copy(folder.path(), damaged.path());
         let log = damaged.path().join("own-00000001");
-        // the value stands behind its key, and the last copy is the one that counts
-        let fact = [&k[..], &value].concat();
+        // the value stands behind its key, which is filled up to 8 bytes, and the last copy is the one that counts
+        let fact = [
+            &k[..],
+            &vec![0; k.len().next_multiple_of(8) - k.len()],
+            &value,
+        ]
+        .concat();
         let mut bad = whole.clone();
         let at = bad.windows(fact.len()).rposition(|w| w == fact);
-        bad[at.unwrap() + k.len() + value.len() / 2] ^= 1;
+        let at = at.unwrap_or_else(|| panic!("{name}: a value of {} bytes", value.len()));
+        bad[at + fact.len() - value.len().div_ceil(2)] ^= 1;
         std::fs::write(&log, bad).unwrap();
         let ceg = CegBackend::open(damaged.path()).await.unwrap();
         assert!(ceg.absence().sure(), "{name}: nothing is lost");

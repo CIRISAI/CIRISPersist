@@ -472,6 +472,43 @@ erases, of a fact's record that it replaces or deletes. A tidying takes off what
 each SQL table. In this repository only the tests of `src/retention` call them, and Python has no door for them (read). Whether a host in Rust calls
 them is not known here. They are not written: there are no tables.
 
+## 7b. The slot of a blob, and the symbols that a host seals
+
+**May the bytes be served: `fold_slot_rows`, `fold_slot_held`.**
+
+- **The way:** `Engine::check_bytes_concluded` (`src/engine.rs:4556`, private) asks `fold::bytes_servable`, and that asks the two.
+- **No door leads here in v63.8.0** (read). `check_bytes_concluded` has no caller, and `hold_bytes`, `release_bytes` and `fold_plane_of`, which could
+  write a record in a slot `blob:<hash>`, have none either. `bytes_servable` is public. The test writes its records with `hold_bytes` and
+  `release_bytes`: it shows that the two reads answer as SQLite's do, and nothing about what a node does.
+- **Here:** both walk over the records in `FOLD` and compare the slot in the value. There is no second space: only genesis bundles and the
+  accord's rows have a record.
+
+| read | a wrong "none" | so |
+|---|---|---|
+| `fold_slot_held` | "no row is held": **the bytes are served** | it stops where facts were lost |
+| `fold_slot_rows` | "none is concluded": the next question is `fold_slot_held`, and at worst the bytes are kept back | it goes on. This rests on that one caller |
+| a damaged record, in either | it cannot be told whose slot it is of | an error, for every blob |
+
+**The symbols: `put_scope_blob`, `get_scope_blob`** (`federation_scope_blobs`), two doors of `Engine`. A host seals a piece of a record itself and
+keeps it here by the record's id and a number. Nothing in this repository calls the doors (read), and no test did.
+
+| space | key | value |
+|---|---|---|
+| `SCOPE_BLOB` | the record's id, the symbol's number in 2 bytes | nonce, tag, epoch, when it came, then the sealed bytes |
+
+- It is one fact and not a piece: an open removes every piece without a row in `BLOB`. A symbol is a part of a file and small. A host that puts very
+  large ones makes the log of facts large.
+- The first one stays. An epoch beyond `i64` is refused with SQLite's words. The room is not kept, as in SQLite.
+- **A decided difference:** SQLite writes the time of every read (`last_accessed_at`), and here a read writes nothing. Nothing can see it, for no
+  door leads to `evict_scope_blobs` in v63.8.0. **Whoever writes that function needs the time of the last read and has to know that it is not
+  there.** Only the time when the symbol came is kept.
+- Where facts were lost, "none" is right: the host fetches it again.
+
+Ran, on both stores: `tests/slots_and_symbols.rs`; the symbols also in the 1,000 steps. For the new store: a damaged record, lost facts.
+
+**Fountain content** is refused by name on this store (decided by the lead). In v63.8.0 its functions are called only by doors that a host calls, in
+Rust and in Python (read).
+
 ## 8. Where SQLite's answer looks odd
 
 I give the same answer in each case.
@@ -495,10 +532,11 @@ I give the same answer in each case.
 - **A digest's place without the whole manifest** (section 7): step 3, in `src/ask`. The facts `DAG_OF_CHUNK` are written.
 - `discard_trace_blob` beside a statement that is put, at each step of section 5: read, no test.
 - **"Free inside"** of section 7a: it needs a call of the store.
+- **An eviction of sealed symbols** (section 7b), if a door for it ever comes.
 
 ## 11. What is run and what is read
 
-**Written:** the 37 functions of section 6 and the six beside them. The others say "not yet". `store_planned_chunk_batch` says it for
+**Written:** the 41 functions of section 6 and the six beside them. The others say "not yet". `store_planned_chunk_batch` says it for
 a stream key and for an epoch that must be the present one.
 
 **Ran** (Linux, one machine, on v63.8.0 and the store at 7b1f6606):

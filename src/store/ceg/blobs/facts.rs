@@ -140,6 +140,43 @@ pub(super) struct Cached {
     pub minute: i64,
 }
 
+/// The key of a symbol that the host sealed.
+pub(super) fn symbol_key(record: &Sha, symbol: u16) -> Vec<u8> {
+    key(&[record, &symbol.to_be_bytes()])
+}
+
+/// The value: nonce, tag, epoch, then the sealed bytes to the end. When it came is before them, though nothing reads it
+/// yet: an eviction will need an age.
+pub(super) fn symbol_value(
+    nonce: &[u8; 24],
+    tag: &[u8; 16],
+    epoch: i64,
+    came_ms: i64,
+    sealed: &[u8],
+) -> Vec<u8> {
+    [&nonce[..], tag, &number(epoch), &number(came_ms), sealed].concat()
+}
+
+pub(super) fn symbol_of(
+    symbol_index: u16,
+    value: &[u8],
+) -> Result<crate::federation::ScopeBlobSymbol> {
+    let read = || {
+        let (nonce, rest) = value.split_first_chunk()?;
+        let (tag, rest) = rest.split_first_chunk()?;
+        let (epoch, rest) = rest.split_first_chunk()?;
+        let (_came, sealed) = rest.split_first_chunk::<8>()?;
+        Some(crate::federation::ScopeBlobSymbol {
+            symbol_index,
+            nonce: *nonce,
+            ciphertext: sealed.to_vec(),
+            tag: *tag,
+            group_dek_epoch: u64::from_be_bytes(*epoch),
+        })
+    };
+    read().ok_or(Error::Invalid("a sealed symbol"))
+}
+
 /// The value of a link: the chunk, then the stream's id.
 pub(super) fn link_value(chunk: &Sha, stream: &str) -> Vec<u8> {
     [chunk, stream.as_bytes()].concat()
