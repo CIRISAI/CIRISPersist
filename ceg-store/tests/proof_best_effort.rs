@@ -153,6 +153,7 @@ impl LooseWork {
         let opened = self.place(&files).open_store(1, anew);
         if let Ok((_, opening)) = &opened {
             assert!(!opening.damage.is_empty(), "a log was begun anew and nobody is told");
+            assert!(opening.facts_lost || !why.contains("own"), "the facts were begun anew and nobody is told");
         }
         let done = opened.and_then(|(store, _)| look_at(store, &files, settings(), || self.open(&files)));
         let right = done.is_ok_and(|seen| seen.takes_a_new_row && seen.index_right);

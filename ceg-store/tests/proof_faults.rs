@@ -17,7 +17,7 @@ use ceg_store::{
     types::Put,
     Error, Result,
 };
-use std::{collections::BTreeMap, time::Instant};
+use std::{collections::BTreeMap, sync::Mutex, time::Instant};
 use store_common::*;
 
 fn full() -> bool {
@@ -113,11 +113,37 @@ fn record_name(files: &SimFiles, after: usize) -> String {
 #[test]
 fn a_flipped_bit_at_any_moment() {
     for seed in 1..=if full() { 10 } else { 1 } {
-        let r = flipped_bits(&Work::new(seed, 46), if full() { 10_000 } else { 600 }, seed).unwrap();
+        let work = Asked(Work::new(seed, 46), Mutex::default());
+        let r = flipped_bits(&work, if full() { 10_000 } else { 600 }, seed).unwrap();
         println!("a flipped bit, seed {seed}: {r}");
         assert!(r.served_nothing_wrong(), "{r}");
         // a new row is always taken where the store opens
         assert_eq!(r.takes_no_new_row, 0, "{r}");
+        // a call fails for a wrong bit in the index alone: then the store has to be opened once more
+        let failed = work.1.into_inner().unwrap();
+        println!("  a call failed: {failed:?}");
+        assert!(failed.keys().all(|why| why.contains("damaged record in index")), "{failed:?}");
+    }
+}
+
+/// [`Work`], and why its looks failed.
+struct Asked(Work, Mutex<BTreeMap<String, u64>>);
+
+impl Subject for Asked {
+    type Store = Sim;
+    fn open(&self, files: &SimFiles) -> Result<Sim> {
+        self.0.open(files)
+    }
+    fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
+        self.0.work(files, ledger)
+    }
+    fn look(&self, store: Sim, files: &SimFiles, begun: &[Vec<u8>]) -> Result<Seen> {
+        let seen = self.0.look(store, files, begun);
+        if let Err(e) = &seen {
+            let why = e.to_string();
+            *self.1.lock().unwrap().entry(why.split(" at ").next().unwrap_or("").to_owned()).or_default() += 1;
+        }
+        seen
     }
 }
 
