@@ -341,15 +341,17 @@ impl CegBackend {
         &self,
         ids: &[RowId],
     ) -> Result<std::collections::BTreeSet<RowId>, crate::federation::Error> {
-        let (ids, absence) = (ids.to_vec(), self.absence());
+        let ids = ids.to_vec();
+        let absence = self.absence();
         self.store("root_edges_carried", move |store| {
             let mut carried = BTreeSet::new();
-            for id in ids {
+            for id in &ids {
                 if store.fact(spaces::ROOT_EDGES, &id.0)?.is_some() {
-                    carried.insert(id);
-                } else {
-                    absence.may_lack("root_edges_carried");
+                    carried.insert(*id);
                 }
+            }
+            if ids.iter().any(|id| !carried.contains(id)) {
+                absence.may_lack("root_edges_carried");
             }
             Ok(carried)
         })

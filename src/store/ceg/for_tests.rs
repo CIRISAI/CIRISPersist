@@ -335,6 +335,12 @@ impl ForTests<'_> {
         self.0.open.store.pause_before_bytes(micros);
     }
 
+    /// The next read of bytes does this first, after it has looked at their row and with no lock. It is on a thread for
+    /// blocking work, so it may wait for this backend.
+    pub fn before_bytes(&self, todo: impl FnOnce() + Send + 'static) {
+        self.0.open.store.before_bytes(Box::new(todo));
+    }
+
     /// Is a panic still planted, that no call came to?
     pub fn is_to_panic(&self) -> bool {
         self.0.open.store.is_to_panic()
