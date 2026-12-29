@@ -59,6 +59,8 @@ pub(super) enum What {
         records: u32,
         next: Number,
     },
+    /// Nothing can be read here any more, and this was written over it: see [`encode_blank`].
+    Blank,
     /// A sound record of a kind that this program does not know: a newer one wrote it. It is no garbage.
     Other(u8),
 }
@@ -145,6 +147,7 @@ impl What {
             What::EraseVoice { .. } => 5,
             What::TidyDone { .. } => 6,
             What::End { .. } => 7,
+            What::Blank => 8,
             What::Other(kind) => *kind,
         }
     }
@@ -157,7 +160,7 @@ impl What {
             What::EraseVoice { .. } => 40,
             What::TidyDone { .. } => 8,
             What::End { .. } => 16,
-            What::Other(_) => 0,
+            What::Blank | What::Other(_) => 0,
         }
     }
 
@@ -184,7 +187,7 @@ impl What {
                 out.extend(segment.to_le_bytes());
                 out.extend(generation.to_le_bytes());
             }
-            What::Other(_) => {}
+            What::Blank | What::Other(_) => {}
             What::End { start, records, next } => {
                 out.extend(start.to_le_bytes());
                 out.extend(records.to_le_bytes());
@@ -224,6 +227,7 @@ impl What {
             5 => What::EraseVoice { number: b.u64()?, row: b.array()? },
             6 => What::TidyDone { segment: b.u32()?, generation: b.u32()? },
             7 => What::End { start: b.u32()?, records: b.u32()?, next: b.u64()? },
+            8 => What::Blank,
             _ => What::Other(kind),
         })
     }
@@ -295,6 +299,15 @@ pub(super) fn encode(out: &mut Vec<u8>, seal: Seal, offset: u32, what: &What, bo
     At { segment: seal.segment, offset, len: len as u32 }
 }
 
+/// What is written over `len` bytes in which nothing can be read: zeros, behind a head that says that the log did it. Zeros
+/// without that head are none of its doing: something else took what was there. `None`: too short for a head.
+pub(super) fn encode_blank(seal: Seal, offset: u32, len: u32) -> Option<Vec<u8>> {
+    let body = vec![0; (len as usize).checked_sub(FIXED).filter(|n| n % ALIGN == 0)?];
+    let mut out = Vec::with_capacity(len as usize);
+    encode(&mut out, seal, offset, &What::Blank, &body, 0);
+    Some(out)
+}
+
 /// Append a record whose body is overwritten already, with what is kept of it.
 pub(super) fn encode_erased(out: &mut Vec<u8>, seal: Seal, offset: u32, what: &What, kept: &[u8]) -> At {
     let s = out.len();
@@ -354,7 +367,9 @@ impl Head {
         let part = |len: u32, crc: u32| area.get(..len as usize).filter(|b| crc32fast::hash(b) == crc);
         match self.mark {
             Mark::Erased { len, crc } => Body::Erased(part(len, crc).map(<[u8]>::to_vec)),
-            // a damaged mark over a body that is whole: the body has not been overwritten
+            // Also if the body is whole: half of a mark can arrive before the zeros over the body do, and be a single bit.
+            // So nobody can say that this was not overwritten, and it is not served. Records of other kinds never are.
+            Mark::Unsound if matches!(self.what, What::Statement { .. } | What::Put { .. }) => Body::Damaged,
             Mark::Live | Mark::Unsound => match part(self.body_len, self.body_crc) {
                 Some(b) if area.len() == self.area() => Body::Whole(b.to_vec()),
                 _ => Body::Damaged,

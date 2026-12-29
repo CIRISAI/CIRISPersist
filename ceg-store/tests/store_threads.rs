@@ -690,15 +690,16 @@ impl Meanwhile {
             confirm();
             for segment in 1..s.segments() {
                 let live = |segment: Option<u32>| {
-                    let held = s.feed(0, usize::MAX).unwrap();
-                    held.into_iter().find(|h| !h.erased && segment.is_none_or(|n| h.at.segment == n)).map(|h| h.row)
+                    let held = s.feed(0, usize::MAX)?;
+                    let there = |h: &ceg_store::types::Held| !h.erased && segment.is_none_or(|n| h.at.segment == n);
+                    Ok::<_, ceg_store::Error>(held.into_iter().find(there).map(|h| h.row))
                 };
                 // something to gain, and something copied by the time it is erased
-                let Some(row) = live(Some(segment)) else { continue };
+                let Some(row) = live(Some(segment))? else { continue };
                 work.erase(&s, row, &mut begin)?;
                 confirm();
                 let there = Self::tidy(&files, &s, segment, || {
-                    if let Some(row) = live(Some(segment)).or(live(None)) {
+                    if let Some(row) = live(Some(segment))?.or(live(None)?) {
                         work.erase(&s, row, &mut begin)?;
                         confirm();
                     }
@@ -811,6 +812,60 @@ fn readers_do_not_keep_a_writer_out() {
     println!("rounds of each reader before them {before:?}, and at the end {:?}", rounds());
     assert!(!before.contains(&0), "a reader did not begin");
     assert!(longest.len() == 9 && longest.values().all(|t| *t < TOO_LONG), "{longest:?}");
+}
+
+/// When each reader began and when its first reads came back, beside changes that do not wait for it. **Nothing is asked of
+/// the order**: it is printed, to tell a reader that the system let run late from one that the store kept waiting. Twice on
+/// Windows 60 such changes were done before any of four readers had finished a round. That count was 0, and a reader
+/// that the store keeps waiting is counted when the changes end: so none of the four had even begun. Then "ran at" here is
+/// later than the changes.
+#[test]
+fn when_readers_get_in_beside_changes() {
+    for run in 1..=5 {
+        let s = open_watched(&Watched::new(&SimFiles::new())).unwrap();
+        let mut work = Work::new(9);
+        let quiet = &mut |_: &Truth, _: Doubt, _: Changes| {};
+        (0..100).for_each(|_| work.put(&s, 10, quiet).unwrap());
+        let done = AtomicBool::new(false);
+        let begun = Instant::now();
+        let (changes, readers) = std::thread::scope(|scope| {
+            let readers: Vec<_> = (0..4)
+                .map(|t| {
+                    let (s, done) = (&s, &done);
+                    scope.spawn(move || {
+                        // it runs; it has asked the index; the bytes of a row; a long list
+                        let mut at = [begun.elapsed(); 4];
+                        s.held(&id(1000)).unwrap();
+                        at[1] = begun.elapsed();
+                        s.row(&id(t)).unwrap();
+                        at[2] = begun.elapsed();
+                        s.feed(0, usize::MAX).unwrap();
+                        at[3] = begun.elapsed();
+                        let (mut reads, mut longest) = (3, Duration::ZERO);
+                        while !done.load(Ordering::Acquire) {
+                            let t = Instant::now();
+                            s.feed(0, usize::MAX).unwrap();
+                            longest = longest.max(t.elapsed());
+                            reads += 1;
+                        }
+                        (at, reads, longest)
+                    })
+                })
+                .collect();
+            let first = begun.elapsed();
+            (0..60).for_each(|step| work.step(&s, step, quiet).unwrap());
+            let changes = (first, begun.elapsed());
+            done.store(true, Ordering::Release);
+            (changes, readers.into_iter().map(|r| r.join().unwrap()).collect::<Vec<_>>())
+        });
+        println!("run {run}: 60 changes from {:.1?} to {:.1?}", changes.0, changes.1);
+        for ([ran, index, bytes, list], reads, longest) in readers {
+            println!(
+                "    a reader ran at {ran:.1?}, had the index at {index:.1?}, a row's bytes at {bytes:.1?}, a list at \
+                 {list:.1?}; {reads} reads in all, the longest later one {longest:.1?}"
+            );
+        }
+    }
 }
 
 /// The other way: one who changes the store again and again without a pause does not keep readers out for [`TOO_LONG`].

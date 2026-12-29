@@ -47,10 +47,14 @@ pub enum What {
         statement: Id,
         row: Id,
     },
+    /// `old`: the segment and the place of the value before it, if there was one.
     Put {
         space: Space,
+        old: Option<(u32, u32)>,
     },
-    Delete,
+    Delete {
+        old: Option<(u32, u32)>,
+    },
     Erase {
         row: Id,
     },
@@ -64,6 +68,8 @@ pub enum What {
         start: u32,
         records: u32,
     },
+    /// Nothing can be read here any more. [`Segment::items`] gives it as a hole and not as a record.
+    WrittenOver,
     /// A sound record of a kind this tool does not know: a newer program wrote it.
     Other(u8),
 }
@@ -97,12 +103,24 @@ pub struct Record {
 
 pub enum Item {
     Record(Record),
-    /// Bytes in which there is no sound head. `zero`: there is nothing but zeros in them.
+    /// Bytes that are no record.
     Garbage {
         from: u32,
         to: u32,
-        zero: bool,
+        hole: Hole,
     },
+}
+
+/// What is in bytes that are no record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hole {
+    /// Something in which there is no sound head.
+    Unreadable,
+    /// Nothing but zeros, and nothing says that a store wrote them.
+    Zeros,
+    /// The record of kind 8: a store could not read what was here, or had to erase it unread. It wrote over it, and says so.
+    /// It is never counted among the records of a commit.
+    WrittenOver,
 }
 
 /// One segment, all of it in memory.
@@ -228,6 +246,27 @@ impl Segment {
         Self::names(kind, number).iter().any(|n| n == name).then_some((kind, number))
     }
 
+    /// One file as it lies on the disk, whatever log or segment counts: for files that a store has set aside.
+    pub fn of_file(look: &Look, name: &str) -> Result<Option<Segment>> {
+        let (Some((kind, number)), Some(file)) = (Self::of_name(name), Look::new(look.root()).open(name, false)?)
+        else {
+            return Ok(None);
+        };
+        let mut bytes = vec![0; file.size()?.min(u32::MAX.into()) as usize];
+        file.read_at(&mut bytes, 0)?;
+        let headers = [0, COPY].map(|at| Header::read(bytes.get(at..)?, kind, number));
+        Ok(Some(Segment { number, name: name.into(), headers, bytes }))
+    }
+
+    /// The space and the key of a record of a fact.
+    pub fn fact(&self, r: &Record) -> Option<(Space, &[u8])> {
+        let head = self.bytes.get(r.at.offset as usize..)?.get(FIXED..r.head_len as usize)?;
+        let mut f = Bytes(head);
+        let (space, len) = (f.u16()?, f.u16()?);
+        // behind them the place of the older value
+        Some((space, head.get(16..16 + usize::from(len))?))
+    }
+
     /// The file of a segment that counts, as the log found it: `look` knows which of two it would remove.
     /// `None`: there is none.
     pub fn read(look: &Look, kind: Kind, number: u32, as_it: AsIt) -> Result<Option<Segment>> {
@@ -267,7 +306,13 @@ impl Segment {
             let from = at;
             if let Some(r) = self.record(salt, at) {
                 at += r.at.len as usize;
-                return Some(Item::Record(r));
+                let (from, to) = (from as u32, at as u32);
+                return Some(match (&r.what, r.body) {
+                    // only its head came to the disk, before what it was to write over
+                    (What::WrittenOver, Body::Damaged) => Item::Garbage { from, to, hole: Hole::Unreadable },
+                    (What::WrittenOver, _) => Item::Garbage { from, to, hole: Hole::WrittenOver },
+                    _ => Item::Record(r),
+                });
             }
             at += ALIGN;
             while at < self.bytes.len() && self.head(salt, at).is_none() {
@@ -275,7 +320,8 @@ impl Segment {
             }
             at = at.min(self.bytes.len());
             let zero = self.bytes.get(from..at).is_some_and(|b| b.iter().all(|b| *b == 0));
-            Some(Item::Garbage { from: from as u32, to: at as u32, zero })
+            let hole = if zero { Hole::Zeros } else { Hole::Unreadable };
+            Some(Item::Garbage { from: from as u32, to: at as u32, hole })
         })
     }
 
@@ -336,12 +382,20 @@ impl Segment {
         let mut f = Bytes(fields);
         Some(match kind {
             1 => What::Statement { number: f.u64()?, first_held: f.u64()?, statement: f.array()?, row: f.array()? },
-            2 => What::Put { space: f.u16()? },
-            3 => What::Delete,
+            2 | 3 => {
+                let (space, _, segment, offset) = (f.u16()?, f.u16()?, f.u32()?, f.u32()?);
+                let old = (segment > 0).then_some((segment, offset));
+                if kind == 2 {
+                    What::Put { space, old }
+                } else {
+                    What::Delete { old }
+                }
+            }
             4 => What::Erase { row: f.array()? },
             5 => What::EraseVoice { number: f.u64()?, row: f.array()? },
             6 => What::Tidied,
             7 => What::End { start: f.u32()?, records: f.u32()? },
+            8 => What::WrittenOver,
             0 => return None,
             _ => What::Other(kind),
         })
@@ -380,7 +434,9 @@ fn note_in(look: &Look, (name, magic): (&str, &[u8; 8])) -> Result<Option<Note>>
         let numbers = (r.u32()?, r.u32()?);
         // the note of one log in the place of the other's says nothing
         let is_its_own = NEWEST.iter().position(|n| n.0 == name).is_none_or(|kind| numbers.0 as usize == kind);
-        (b[..8] == *magic && b[16..] == crc(&[&b[..16]]).to_le_bytes() && is_its_own).then_some(numbers)
+        // files of a lost log are set aside before that number
+        let aside = [OWN_FIRST.0, LOG_FIRST.0].contains(&name) && b[..8] == *b"cegaside";
+        ((b[..8] == *magic || aside) && b[16..] == crc(&[&b[..16]]).to_le_bytes() && is_its_own).then_some(numbers)
     };
     Ok(Some(Note { sound: [0, COPY].into_iter().filter_map(read).collect(), len }))
 }
