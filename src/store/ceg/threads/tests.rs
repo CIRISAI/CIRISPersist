@@ -422,7 +422,7 @@ struct Op {
     c: u64,
 }
 
-const KINDS: u64 = 36;
+const KINDS: u64 = 37;
 
 /// Make the write. **One call of the backend that changes something**, so that it has one turn.
 async fn write<D: All>(d: &D, op: Op) -> String {
@@ -557,6 +557,8 @@ async fn write<D: All>(d: &D, op: Op) -> String {
                 _ => say(d.put_transport_destination(&r).await),
             }
         }
+        // it goes only if its fold record says that it waits
+        36 => say(d.drop_held_row(&row).await),
         33 => {
             let digest = sha(format!("words {of} {a}").as_bytes());
             let row = format!("r{b}");
@@ -951,6 +953,7 @@ fn write_functions() -> BTreeSet<&'static str> {
         "put_edition2_genesis",
         "put_disclosure_seal",
         "drop_erased_row",
+        "drop_held_row",
         "put_erasure_execution",
         "purge_drop_tombstoned_row",
         "purge_mark_finalized",
@@ -1073,6 +1076,7 @@ async fn writes_that_always_meet_are_as_in_one_order() {
         // statements and what erases them
         (&[0, 3, 5, 7, 11], 2, 60),
         (&[0, 3, 8, 9, 10], 2, 60),
+        (&[0, 3, 11, 36], 2, 90),
         (&[0, 34, 35], 2, 60),
         // bytes, and a file row that keeps them
         (BYTES, 2, 60),
@@ -1386,6 +1390,12 @@ const SCENES: &[Scene] = &[
             (11, 0, 0, 1),
         ],
         (7, 0, 1, 1),
+    ),
+    (
+        "drop_held_row",
+        // two voices, receipts for one, and a fold record that says the row waits
+        &[(0, 0, 0, 0), (0, 0, 1, 0), (3, 0, 1, 2), (11, 0, 0, 0)],
+        (36, 0, 0, 0),
     ),
     (
         "purge_drop_tombstoned_row",
