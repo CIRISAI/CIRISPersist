@@ -277,9 +277,12 @@ pub enum KVError {
     /// (`HardwareRootError`), never read from a message. A room id is not a
     /// passphrase.
     HardwareCustodyUnavailable(String),
-    /// CIRISPersist#1389, the CEG store only — **the content master this file was keyed from is lost, and the node made itself a
-    /// new one.** The file is whole and was not touched; it opens again under the old master. The device is not out of its
-    /// rooms: it cannot read what it kept of them.
+    /// CIRISPersist#1389, the CEG store only — **the content master this file is keyed from is lost or cannot be read**, and none
+    /// is made in its place until the host decides. The file was not touched, and opens when the master is back.
+    #[cfg(feature = "ceg")]
+    ContentKeyMissing(crate::store::ceg::KeyMissing),
+    /// CIRISPersist#1389, the CEG store only — **the content master this file was keyed from was lost, and the host ordered a new
+    /// one.** The file is whole and was not touched. The device is not out of its rooms: it cannot read what it kept of them.
     #[cfg(feature = "ceg")]
     ContentMasterMadeAnew {
         /// When the new master was made.
@@ -295,14 +298,16 @@ impl std::fmt::Display for KVError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             #[cfg(feature = "ceg")]
+            KVError::ContentKeyMissing(missing) => write!(f, "encrypted-kv: {missing}"),
+            #[cfg(feature = "ceg")]
             KVError::ContentMasterMadeAnew {
                 made,
                 remedy,
                 source,
             } => write!(
                 f,
-                "encrypted-kv: the content master this store is keyed from was lost with other records, and a new one was \
-                 made at {made}. The file is not touched. {remedy}. ({source})"
+                "encrypted-kv: the content master this store is keyed from was missing, and a new one was \
+                 ordered at {made}. The file is not touched. {remedy}. ({source})"
             ),
             KVError::WrongPassphrase => write!(
                 f,
@@ -327,6 +332,8 @@ impl std::error::Error for KVError {
         match self {
             #[cfg(feature = "ceg")]
             KVError::ContentMasterMadeAnew { source, .. } => Some(source),
+            #[cfg(feature = "ceg")]
+            KVError::ContentKeyMissing(missing) => Some(missing),
             _ => None,
         }
     }

@@ -158,8 +158,6 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("stream_manifests", HoldsBack, Partly, "a large file has no list of its chunks, and is not shown", Some("the file's manifest offered again with its head")),
     ("stream_positions_of_chunk", LetsThrough, Partly, "a chunk that another stream needs is deleted", None),
     ("stream_producer", LetsThrough, No, "whose a stream is is not known: a row of somebody else that names it counts as its own", Some("the bytes of its manifest deleted (CegBackend::delete_blob, which waits, then delete_bytes_left), and the manifest offered again with its head")),
-    ("the content KEM identity", HoldsBack, No, "a new key pair is made; what others wrapped for the old one stays shut", Some("the host signs a new identity:occurrence row with the new encryption_pubkeys (Engine::local_identity_aggregate)")),
-    ("the content master", HoldsBack, No, "a new key is made; what was sealed under the old one stays shut, and Engine::open_mls_state refuses its file", None),
     ("the takedowns of a blob", LetsThrough, Partly, "bytes that were taken down are kept and served again", None),
     ("tree_cache_entries", Hint, No, "cached bytes are not counted, and are never made room of", None),
 ];
@@ -178,8 +176,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
     ]),
     ("a proof that is lost is made again from the statement", &["note_voice_proofs", "voice_proofs"]),
     ("it asks other functions of this backend, and those say it", &[
-        "attesting_identity_type", "load_content_kem_private_halves",
-        "load_or_init_content_kem_identity", "load_or_init_content_master", "manifest_blob", "purge_delete_tombstoned_trace",
+        "attesting_identity_type", "manifest_blob", "purge_delete_tombstoned_trace",
         "stream_named_digests", "trace_blob_held", "trace_id_of_blob",
     ]),
     ("nothing is ever kept of it, so none is true", &[
@@ -197,12 +194,17 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
     ("it counts what there is on the disk", &[
         "storage_summary", "storage_summary_with_table_bytes", "store_space",
     ]),
+    ("where the key may be lost it gives an error of its own, and never none", &[
+        "bring_back_content_master", "load_content_kem_private_halves", "load_or_init_content_kem_identity",
+        "load_or_init_content_master", "load_or_init_content_master_row", "make_new_content_keys", "pair",
+    ]),
     ("it looks for what was lost or damaged", &[
+        "evidence_of_missing_keys",
         "bytes_left", "damaged_statements", "erased_bytes_left", "halts_not_applied", "purges_to_look_at", "words_to_ask",
     ]),
     ("it writes, and answers only what it did", &[
         "agent_record_gone", "agent_record_granted", "agent_record_note", "blackhole_prune_expired", "blackhole_record_hit",
-        "blackhole_remove", "blackhole_upsert", "bring_back_content_master", "clear_active_halt",
+        "blackhole_remove", "blackhole_upsert", "clear_active_halt",
         "community_dek_set_retain_past_epochs", "delete_blob", "delete_blob_unless_claimed", "delete_bytes_left", "discard_trace_blob",
         "drop_edge", "drop_erased_row", "drop_held_row", "note_blob_received", "prune", "purge_mark_finalized", "purge_put_execution",
         "put_at_rest_grant", "put_dial_hints", "put_disclosure_seal", "put_edition2_object", "put_edition2_statement",
@@ -242,8 +244,13 @@ pub enum Signal {
         /// The read it rests on.
         read: &'static str,
     },
-    /// **This device made itself a new key, for the old one is lost** ([`NewKey`]). It comes before every answer that uses the
-    /// key, and at each later open again.
+    /// **A key that this device made for itself is missing**, and what needs it does not go on ([`super::KeyMissing`]). It comes
+    /// right behind `AtOpen`, or when it is met.
+    KeyMissing {
+        /// Which key.
+        what: &'static str,
+    },
+    /// The host ordered a new key, now or before this open ([`NewKey`]).
     NewKey {
         /// Which key.
         what: &'static str,
@@ -302,15 +309,15 @@ pub struct Answers {
     pub first: Option<DateTime<Utc>>,
 }
 
-/// A key that this device made for itself because the old one was lost with other records. A node that cannot seal does not
-/// serve, so it goes on with a new one; the old one is written over by nothing.
+/// A key that the host ordered because the old one was missing. The old record is written over by nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NewKey {
     /// `the content master` or `the content KEM identity`.
     pub what: &'static str,
     /// When it was made.
     pub made: DateTime<Utc>,
-    /// The old one is there too: somebody restored it. The new one is the one in use.
+    /// An older one is there too and can be read: somebody brought it back, or a fault that made it unreadable has gone. The new
+    /// one is the one in use, and what was sealed under the older one stays shut.
     pub old_is_there: bool,
     /// What it means.
     pub because: &'static str,
@@ -416,6 +423,7 @@ struct Met {
     /// The damaged facts, each once.
     facts: BTreeSet<(Space, Vec<u8>)>,
     statements: BTreeSet<[u8; 32]>,
+    keys_missing: Vec<super::KeyMissing>,
     new_keys: Vec<NewKey>,
     mended: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
     unfinished: BTreeMap<&'static str, (u64, Option<String>)>,
@@ -529,12 +537,31 @@ impl Absence {
         }
     }
 
-    /// A new key was made after the old one was lost, now or before this open. Say it before the key is used.
+    /// A key is missing.
+    pub(super) fn key_missing(&self, missing: super::KeyMissing) {
+        let mut met = self.met();
+        if met.keys_missing.contains(&missing) {
+            return;
+        }
+        tracing::error!(%missing, "ceg: A KEY OF THIS DEVICE IS MISSING");
+        let what = missing.what;
+        met.keys_missing.retain(|m| m.what != what);
+        met.keys_missing.push(missing);
+        met.send(Signal::KeyMissing { what });
+    }
+
+    /// It is there again.
+    pub(super) fn key_is_there(&self, what: &'static str) {
+        self.met().keys_missing.retain(|m| m.what != what);
+    }
+
+    /// The host ordered a new key, now or before this open. Say it before the key is used.
     pub(super) fn new_key(&self, what: &'static str, made: DateTime<Utc>, old_is_there: bool) {
         let because = NEW_KEYS.iter().find(|(k, _)| *k == what);
         let because = because.map_or("", |(_, because)| *because);
-        tracing::error!(what, %made, old_is_there, because, "ceg: RECORDS LOST: a new key was made");
+        tracing::error!(what, %made, old_is_there, because, "ceg: a new key is in the place of one that was missing");
         let mut met = self.met();
+        met.keys_missing.retain(|m| m.what != what);
         met.new_keys.push(NewKey {
             what,
             made,
@@ -659,6 +686,16 @@ impl Absence {
         known.into_iter().collect()
     }
 
+    /// These facts were written anew or deleted: none of them is damaged any more.
+    pub(super) fn written(&self, changes: &[ceg_store::log::Change]) {
+        let mut met = self.met();
+        if !met.facts.is_empty() {
+            for c in changes {
+                met.facts.remove(&(c.space, c.key.to_vec()));
+            }
+        }
+    }
+
     /// This statement is held and cannot be read. Whether that is new.
     pub(super) fn damaged_statement(&self, statement: [u8; 32]) -> bool {
         let mut met = self.met();
@@ -704,6 +741,7 @@ impl Absence {
             halts_in_force_anew: met.halts.clone(),
             records_lost: self.0.lost,
             records_lost_since: self.0.since,
+            keys_missing: met.keys_missing.clone(),
             new_keys: met.new_keys.clone(),
             answers: READS
                 .iter()
@@ -824,7 +862,7 @@ mod tests {
             for f in text.split("\n    pub(crate) async fn ").skip(1) {
                 let name = f.split(['(', '<']).next().unwrap();
                 let body = f.split("\n    }\n").next().unwrap();
-                let says = [".may_lack(", "not_yet(", "not_kept("];
+                let says = [".may_lack(", ".left_out(", "not_yet(", "not_kept("];
                 if !says.iter().any(|s| body.contains(s)) {
                     quiet.insert(name.to_owned());
                 }
@@ -847,6 +885,7 @@ mod tests {
         let mut says = BTreeSet::new();
         for text in sources() {
             let code: String = text.lines().flat_map(|l| [l.trim(), " "]).collect();
+            let code = code.replace(".left_out(", ".may_lack(");
             for call in code.split(".may_lack").skip(1) {
                 let read = call.split('"').nth(1);
                 says.insert(read.expect("the name of the read, as text").to_owned());
