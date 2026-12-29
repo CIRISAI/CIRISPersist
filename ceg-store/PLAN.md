@@ -3875,6 +3875,18 @@ function that is an error on every backend do not stop a move.
   home that runs an agent until those tables have another home. This is told to the owner.
 - One process for a store: the lead goes on with it, as the lock has it. The owner has the
   question and can say otherwise.
+- **Corrected at 07:40 UTC:** a second process does open a home's store today. The Server's
+  command line does it for `config set` and `config get` (`open_engine_for_cli`,
+  `src/compose.rs:3463` at `next/0.7.10`; read by the lead), beside a running node, and
+  `src/graph_config.rs` counts on that. With the new store such a command would get "another
+  process holds the store". What it should do then is asked in CIRISAI/CIRISServer#1163. Step 4's
+  move counts on such a process coming while it runs.
+- **The hosts use nearly every group of the 46 tables** (step 5's search for names in the Agent's
+  `main` and the Server's `next/0.7.10`; nothing run): traces, audit, secrets, tickets,
+  certificates, revocations, the agent's work and telemetry are called through the Python doors of
+  `Engine`. The Agent imports only `ciris_server`, which hosts Persist's own `Engine` class. So the
+  Python surface cannot leave while those doors are called. `Engine::receive_and_persist` has a
+  caller in the Server.
 
 **Step 5, the functions nothing calls.** A function stays where a document of this repository
 names it as a protection, as evidence, or as the means of a rule, whether anything calls it or not:
