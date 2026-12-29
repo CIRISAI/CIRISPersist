@@ -176,14 +176,17 @@ const MADE_ANEW: [&str; 12] = [
 
 /// Is this as after the whole door? `None`: yes. Else what is not. What was there `before` and the door took away or replaced
 /// has to be gone, of every kind.
-pub fn lacks(now: &Look, whole: &Look, before: &Look) -> Option<String> {
+pub fn lacks(now: &Look, whole: &Look, before: &Look, anew: &[&str]) -> Option<String> {
     let (now, whole, before) = (timeless(now), timeless(whole), timeless(before));
     let mut old = before.iter().filter(|l| whole.binary_search(l).is_err());
     let stays = old.any(|l| now.binary_search(l).is_ok());
     let kept = |look: &Look| -> Look {
         let facts = look.iter().filter(|l| !l.starts_with("statement "));
         facts
-            .filter(|l| !MADE_ANEW.contains(&&*kind(l)))
+            .filter(|l| {
+                let kind = kind(l);
+                !MADE_ANEW.contains(&&*kind) && !anew.contains(&&*kind)
+            })
             .cloned()
             .collect()
     };
@@ -230,6 +233,19 @@ pub async fn cut(
     door: &Door,
     others: &[(&str, &Door)],
 ) -> Found {
+    cut_drawing(door_name, files, start, prepare, door, others, &[]).await
+}
+
+/// [`cut`] for a door that draws these kinds of things at random too, so that of them only the number is compared.
+pub async fn cut_drawing(
+    door_name: &str,
+    files: &SimFiles,
+    start: &Start,
+    prepare: &[&Door],
+    door: &Door,
+    others: &[(&str, &Door)],
+    anew: &[&str],
+) -> Found {
     let place = Named::new(files);
     let engine = start(place.address()).await;
     for p in prepare {
@@ -271,7 +287,7 @@ pub async fn cut(
             if let Some(ask) = ask {
                 ask(&engine).await;
             }
-            let not = lacks(&everything(&engine), &after, &before);
+            let not = lacks(&everything(&engine), &after, &before, anew);
             match not {
                 None => ends.push(who.to_owned()),
                 Some(not) if who == "the door again" => left = Some(not),
@@ -297,6 +313,13 @@ pub async fn cut(
 }
 
 impl Found {
+    /// The writes sorted by name: a sweep goes by the ids of rows, and some of them are drawn.
+    #[must_use]
+    pub fn in_any_order(mut self) -> Self {
+        self.writes.sort();
+        self
+    }
+
     /// The door makes these writes (functions of the backend, in order), so a cut between them was tried; and every state is
     /// brought to its end by something, but for those that `for_good` names with what they lack.
     pub fn is(&self, writes: &[&str], for_good: &[(&str, &str)]) {
