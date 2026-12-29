@@ -1088,12 +1088,9 @@ async fn a_row_that_waits_is_read_on_its_own_device() {
         put.expect("the withdrawal is held");
         // what the device reads of a withdrawn row whose cut waits, with nothing lost
         let before = read(&sc).await;
-        println!(
-            "{size:?} {} {}",
-            before.0.contains(MARK),
-            before.1.is_some()
-        );
         assert!(size.is_some() || before.0.contains(MARK));
+        let has_a_file = matches!(size, Some(Size::OneBlob | Size::Chunks));
+        assert_eq!(before.1.is_some(), has_a_file, "{size:?}");
         sc.n = person(204, "sqlite::memory:").await;
         let ceg = home.path().join("other.db.ceg");
         ciris_persist::store::ceg::for_tests::say_facts_were_lost(&ceg).expect("said");

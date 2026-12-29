@@ -351,7 +351,8 @@ left the person's list since, a "none" would cut the person's own words. So `pur
 **From the open on nobody is given a row that waits:** the gate says No to every key (`purge_tombstone_notices` has a mark for it, which reads as a notice
 that stands), `Engine::statement_for_peer` has nothing, and the door by the statement's id asks the gate. Edge at its tag v47.10.1 calls only the door by the
 statement's id, at one place (read by the Edge session). After the answer "keep" the row is a kept copy as
-any other and answers as on SQLite. A withdrawal withholds a row only if it is by a person the row is of: a stranger's does nothing.
+any other and answers as on SQLite. On the device itself its person reads it as before, so that they can say whether it stays
+(`a_row_that_waits_is_read_on_its_own_device`). A withdrawal withholds a row only if it is by a person the row is of: a stranger's does nothing.
 
 **A node that is not told its device's keys.** Each row that was withdrawn by its author before the loss, and not cut yet, waits there until the host tells the
 keys or answers for the row. Nothing of it is deleted and nothing of it is given out. What is withdrawn after the loss waits for the keys too, as on
