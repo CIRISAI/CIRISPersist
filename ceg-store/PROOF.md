@@ -379,6 +379,18 @@ flush in the middle of an index being made, a new rule over erased rows (all `pr
 - **Only read.** That no file of a piece is open at its removal within one open store. Why about 0.9 ms of a put was
   unexplained in one run with 4 readers that never pause.
 
+## Open: the end of a log can be lost and the open says that all is well
+
+Found by part S from above the store, on ca99dc40, on a volume that keeps its syncs (`proof_all_is_well`, ignored until the repair). Damage
+from any record of the last segment up to the end of that log, and the index gone: all of it is cut off as a commit that was never
+confirmed. `facts_lost` is false, no damage is told; only `cut` says how many bytes went. For facts and for statements, for each number of
+commits that was tried, 1 to 14, for zeros, noise, a shorter file, and one bit in each record: 888 of 888 disks with the index gone are
+silent. With the index kept: 0 of 888.
+
+Why nothing here had met it: `proof_hurt` hurts one bit, one sector or a whole file, and leaves the last commits out;
+`records_that_became_zeros_...` takes every segment but the last. And where it was met, for the last commit alone, this page called it a
+limit ("One limit" above). It is not one commit: it is as many as the damage reaches.
+
 ## A proof is checked for what it can no longer see
 
 A test that found a fault once can go blind while it stays green, for the work it looks at changes. So `proof_breakages.py` breaks
