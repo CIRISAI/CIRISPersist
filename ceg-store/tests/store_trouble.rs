@@ -693,6 +693,18 @@ mod no_sync {
         Store::open(Arc::new(files.clone()), index, ByBytes(1), settings())
     }
 
+    /// A first open that was cut short may leave the note of the statements' first segment alone. That is still a new store.
+    #[test]
+    fn where_syncs_are_not_kept_the_first_note_alone_says_nothing() {
+        let files = SimFiles::new();
+        drop(open_best(&files).unwrap());
+        let mut disk = files.disk();
+        disk.0.retain(|name, _| name == "newest-log");
+        assert_eq!(disk.0.len(), 1);
+        let (_, opening) = open_best(&SimFiles::from_disk(disk, false)).unwrap();
+        assert!(!opening.statements_lost && !opening.facts_lost, "{opening:?}");
+    }
+
     #[test]
     fn where_syncs_are_not_kept_only_a_closed_index_is_believed() {
         let files = SimFiles::new();

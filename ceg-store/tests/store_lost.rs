@@ -806,16 +806,39 @@ fn a_new_rule_does_not_take_the_lost_statements_along() {
     assert!(left < 37 && there(2, true) == left && there(1, true) == left);
 }
 
-/// A close leaves the word safe that says how far each log was confirmed: no power cut after it takes anything of that.
+/// A close, a flush and the smaller call each leave the word safe that says how far the logs were confirmed: no power cut after
+/// it takes anything of that. A change alone does not.
 #[test]
 fn a_close_says_how_far_the_logs_go() {
-    let files = SimFiles::new();
-    let (s, _) = open_as(&files, 1, settings()).unwrap();
-    s.change(&[change(b"key", Some(b"value"))]).unwrap();
-    s.close().unwrap();
-    let (record, now) = (files.record(), files.disk().0["confirmed"].clone());
-    for v in 0..12 {
-        assert!(record.disk(record.len(), v, &mut ceg_store::sim::Rng(v)).0.get("confirmed") == Some(&now), "disk {v}");
+    for how in ["close", "flush", "note_the_end", "nothing"] {
+        let files = SimFiles::new();
+        let (s, _) = open_as(&files, 1, settings()).unwrap();
+        s.change(&[change(b"key", Some(b"value"))]).unwrap();
+        let store = match how {
+            "close" => {
+                s.close().unwrap();
+                None
+            }
+            "flush" => {
+                s.flush().unwrap();
+                Some(s)
+            }
+            "note_the_end" => {
+                s.note_the_end().unwrap();
+                Some(s)
+            }
+            _ => Some(s),
+        };
+        let (record, now) = (files.record(), files.disk().0["confirmed"].clone());
+        let safe = (0..12).all(|v| {
+            let disk = record.disk(record.len(), v, &mut ceg_store::sim::Rng(v));
+            disk.0.get("confirmed") == Some(&now)
+        });
+        // three times the same word for each log
+        let all_say_it =
+            now.chunks(512).map(|w| &w[..32]).collect::<Vec<_>>().chunks(3).all(|w| w[0] == w[1] && w[1] == w[2]);
+        assert_eq!((safe, all_say_it), (how != "nothing", how != "nothing"), "{how}");
+        drop(store);
     }
 }
 
@@ -1090,10 +1113,8 @@ fn its_own_index_is_never_another_ones() {
             silent.push(gone);
         }
     }
-    // The note of the statements alone is left, or the folder is empty: known, and no more than these two.
-    let mut but_newest_log = all.to_vec();
-    but_newest_log.retain(|n| *n != "newest-log");
-    assert_eq!(silent, [but_newest_log, all.to_vec()]);
+    // The folder is empty: known, and no more than this one.
+    assert_eq!(silent, [all.to_vec()]);
 }
 
 /// The files of the facts are there and begin at the 30th; the statements and all that says where the facts begin are gone. That
@@ -1139,6 +1160,24 @@ fn whole_facts_and_nothing_that_names_them() {
             assert_eq!(s.fact(1, &[9; 5]).unwrap().unwrap(), [1; 300], "{what}");
             assert!((0..9u8).all(|n| s.fact(1, &[b'o', n]).unwrap().is_none()), "{what}: a name of the other store");
         }
+    }
+}
+
+/// All that is left is the note of the statements' newest segment, the first or a later one. There were facts too then, and the
+/// loss of both is told.
+#[test]
+fn the_note_of_the_statements_says_that_the_facts_are_gone() {
+    let mut anew = settings();
+    (anew.log.begin_lost_anew, anew.log.salt) = (true, Some(8));
+    let (one, more) = (filled(settings(), true).0, statements(true));
+    assert!(!one.0.contains_key("log-00000002") && more.0.contains_key("log-00000002"));
+    for mut disk in [one, more] {
+        disk.0.retain(|n, _| n == "newest-log");
+        assert_eq!(disk.0.len(), 1);
+        let files = SimFiles::from_disk(disk, false);
+        assert!(matches!(open(&files).map(drop), Err(Error::Lost { .. })));
+        let (_, opening) = open_as(&files, 1, anew).unwrap();
+        assert!(opening.statements_lost && opening.facts_lost, "{opening:?}");
     }
 }
 
