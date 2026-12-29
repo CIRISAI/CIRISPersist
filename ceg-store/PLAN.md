@@ -3609,6 +3609,52 @@ first stream (no compiler says it; mended on the trial); tests of step 2 that he
 changes, not only merged.
 **"Beside":** 601,186 steps in 575 worlds, no difference (side B 08360190).
 
+### Step 2 goes onto 63.9.0; Edge's suite passes; the doors read against 63.9.0 (2026-12-29, 06:15 UTC)
+
+**The trial of step 2 on 63.9.0 has ended** (`ceg-store/s2-on-639` at 6e032ead, 63.9.0 taken at
+82beaad3; the page is `design/ceg-store/step2/ON-63.9.md`). By that part, not run by the lead:
+SQLite alone 2,657 of 2,657; the new store 2,781 of 2,805, the 24 all among the known 26 (the other
+two are not in that build). `src/ask` and `tests/ask_moderation.rs` are 63.9.0's to the letter.
+Twelve places where 63.9.0 changes an answer on purpose: three in the new backend, found by
+reading, each now with a test that fails with the fault planted; nine in tests of step 2. Read: the
+whole diff of `src/store`, the migrations, three files of `src/federation`, parts of four files of
+`src/ask`. NOT read: the rest of `src/ask`, `src/present`, `edition2`; that reading is its next
+work. Of the Kernel's 22 new trait methods 63.9.0 answers 21, and the one left has a default that
+gives the same answer.
+**How step 2 moves:** part S names one more commit on `v63.8.0`, the last there; the lead merges it
+into `ceg-store/step2` with the whole check; "on 63.9" merges that onto 63.9.0, mends what does not
+fit and runs both suites; the lead checks it and moves `ceg-store/step2` to it. From then on every
+part of step 2 works on 63.9.0.
+**Open from it, with "blobs":** one manifest in two streams, the facts of the second stream lost:
+a withdrawal of the first file then deletes bytes that the second file needs. The owner's rule
+decides it (such a deletion waits and is told); "blobs" runs the case on its head.
+A key's form changed in the new backend (the stream is part of it): no conversion is owed, since no
+store of the new kind exists outside tests. From the first release that has it, such a change needs
+a conversion or a new rule number.
+
+**Edge's own suite on the new backend passes** (the Edge session, on `ceg-store/step2` 4d4c2aa0,
+one machine, a debug build): the store suite 234 passed, 0 failed, 11 ignored; the whole library
+2,688 passed, with 14 failures that are not the store's (8 slow file tests that fail there on
+SQLite too; 6 that lost their test program by that session's own slip and passed in the first run).
+Its not-yet file holds only `@address` lines. Not run: Windows, macOS, release, more than one
+process on one store. **This is the first time the third box of the issue's step 2 is met.**
+
+**The doors on 63.9.0** (part P, `ceg-store/doors-a-on-639`, merged with 82beaad3 without a
+conflict): 63.9.0 lets `put_chunk` refuse a large file that is taken down, and `begin_blob` gave two
+answers that were wrong beside it: "already held" for a chunk still held inside the window of a
+takedown, and a wait without an end after a takedown that destroyed the bytes and the list. Both
+are now the refusal that `put_file_chunk` gives. "One manifest, one stream" is assumed by none of
+the doors (read through each). Two new tests, each break caught. The whole suite there is still to
+run. Asked of Edge: what its side does with that refusal.
+**The fork, 4daeba44:** Intel Mac 414 passed, Windows 411 passed, 0 failed on each; the arm64 Mac
+had no runner. 49c005d1 is running there, the first run on the workflow in two halves.
+**Merged:** part G's 43923af5, words only (`step1` at 03ab3d0d; the tool's tests, clippy, fmt, docs).
+**"Beside":** 700,186 steps in 668 worlds, no difference.
+**A correction of a fact told earlier:** hidden words that wait for the record which proves their
+writer are forgotten by a start (run on both stores). For a row of a room, `disclosures_wanted_since`
+lists the row and a host that asks can fetch the words from a peer; for a person's own row the list
+leaves it out. Asked of Edge: when it asks that list.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
