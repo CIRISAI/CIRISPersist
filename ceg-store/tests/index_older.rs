@@ -33,7 +33,7 @@ fn work(files: &SimFiles, seed: u64, steps: u64, mut each: impl FnMut()) {
         run.step().unwrap();
         run.kind(Kind::Erase).unwrap();
         for segment in 1..12 {
-            if (n * 7 + segment * 3 + seed).is_multiple_of(2 + seed % 6) && (seed % 4 > 0 || n % 5 == 4) {
+            if (n * 7 + segment * 3 + seed).is_multiple_of(2 + seed % 6) && (!seed.is_multiple_of(4) || n % 5 == 4) {
                 // one that is in use, or not there
                 _ = run.store().tidy(segment as u32);
             }
