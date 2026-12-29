@@ -224,6 +224,8 @@ And for a chunked file, more:
 |---|---|---|
 | a held row that cannot be read, and that names them or had them (`damaged_row_that_needs`, part "rows") | always, no record has to be lost | "bytes left: a damaged row may still need them", or "withdrawn words left: a damaged row may still need them" where a withdrawal's tombstone names them |
 | a held manifest that lists the chunk, and nothing says of which stream it is. It is a public file's, for a sealed one names its stream | where facts were lost | "a chunk left that a held file may still need" |
+| a held row that had the words too, and the record of it is lost | where the store knows that this record was lost | "words left: the record that another row had them is lost" |
+| a held row that has the digest in it, and no record that it had the words | where facts were lost and nobody knows which | "words left: another row states their digest, and its record may be lost" |
 | the stream that the chunk or the manifest is of, where no head of it is held. The head says whose the stream is. Without it the withdrawal of anybody's file row that names the stream would take the file | where facts were lost | "bytes of a stream left: whose it is may be lost" |
 
 - **A takedown or a purge that names the bytes takes them all the same.** It is told from a withdrawal by the `legal_basis` in the header of the notice. A
@@ -236,10 +238,21 @@ And for a chunked file, more:
   the head (ran). So the manifest's bytes have to go first.
 - While the bytes wait, a withdrawn row gives them to nobody. They stay in the store's file, and what was sealed stays sealed.
 - `discard_trace_blob` does not wait. It looks at the index, which a damaged row is still in.
-- **Not covered:** two rows had the same words, and the record of that is lost for the row that stays (`BLOBS_RECEIVED`). Then the withdrawal of the other one
-  deletes them (ran once, not kept as a test). Where the store says that facts were lost, the count of `blob_received_under` tells.
+- **Two rows had the same words, both are whole, and only the record of that is lost** (decided by the lead). What the store knows of its loss decides:
 
-Ran, through the engine: `tests/ceg_bytes_left.rs` (words with one row, with two, with a damaged one and each end of the wait; a file whose head is lost),
+  | the store says | the withdrawal of the first row |
+  |---|---|
+  | which facts are lost, and this record is one | waits |
+  | which facts are lost, and this record is not one | takes them: it is not in doubt |
+  | that facts are lost, and nobody knows which | waits, if a held row has the digest in it and no record |
+  | nothing | takes them |
+
+  A row whose words are withdrawn does not count: the header of its notice names it. In the third case **a row that only quotes the digest looks the same** as one that
+  had the words, so it holds the delete up too. Its count has a name of its own. To find such a row every held statement is read, with the lock held.
+  Nothing outside the tests gives the store the names of its lost facts yet. In the same way a stream without a head does not wait where the
+  names say that no head of it was lost.
+
+Ran, through the engine: `tests/ceg_bytes_left.rs` (words with one row, with two, with a damaged one, or one whose record is lost, and each end of the wait; a file whose head is lost),
 `tests/ceg_damaged_row.rs` (part "rows"), `a_withdrawal_beside_a_file_whose_links_are_lost`. On the store alone: `a_delete_waits_for_a_damaged_row`,
 `a_delete_waits_where_the_header_is_damaged_and_for_a_child`, `a_lost_link_is_read_from_the_manifest`.
 
@@ -276,7 +289,7 @@ the writes `what_records_lost_counts`.
 |---|---|
 | `dag_manifests_of_chunk`, `stream_positions_of_chunk`, `dag_streams_naming` | yes: a chunk that another file needs. The manifests are read, and what they cannot say waits |
 | `stream_producer` | yes: somebody else's withdrawal takes the stream. The delete waits |
-| `disclosure_seal_rows_at`, `blob_received_under` | yes: words that another row had too. Not covered, see above |
+| `disclosure_seal_rows_at`, `blob_received_under` | yes: words that another row had too. The delete waits |
 | the children of a root in `delete_blob` | none is written yet. Whoever writes `store_planned_seal` looks at it |
 | all others | no. They hold back; some leave bytes of a withdrawn row in a file: `has_blob`, `stream_chunks`, `stream_manifests`, `disclosure_seal_of`, and for words from before the record `blob_first_seen_ms` and `held_blob_is_a_disclosure` |
 
@@ -599,8 +612,6 @@ I give the same answer in each case.
   whose links are lost; sealed words whose `SEAL` is lost. The withdrawal is held, so a repair of the facts can ask for the
   cut again.
 - **A lost head of a stream while its manifest is held** (section 4a): `put_manifest` in `src/ask/chunks.rs` would have to take the head in too. Step 3.
-- **Words that came with two rows, and the record of the one that stays is lost** (section 4a). Not decided. What the store could see: another held row states
-  their digest and has no record that they came with it.
 - **A damaged piece:** it is held and every read of it is an error. The repair is to fetch it again and put it.
 - **A digest's place without the whole manifest** (section 7): step 3, in `src/ask`. The facts `DAG_OF_CHUNK` are written.
 - `discard_trace_blob` beside a statement that is put, at each step of section 5: read, no test.

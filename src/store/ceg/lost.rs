@@ -154,7 +154,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("tree_cache_entries", Hint, No, "cached bytes are not counted, and are never made room of", None),
 ];
 
-/// **Each other function that looks and does not write**, by the reason why it does not say it. A new one that is neither here
+/// **Each other function**, by the reason why it does not say it. A new one that is neither here
 /// nor in [`READS`] fails a test.
 #[cfg(test)]
 #[rustfmt::skip]
@@ -168,9 +168,9 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
     ]),
     ("a proof that is lost is made again from the statement", &["note_voice_proofs", "voice_proofs"]),
     ("it asks other functions of this backend, and those say it", &[
-        "attesting_identity_type", "delete_blob_unless_claimed", "load_content_kem_private_halves",
+        "attesting_identity_type", "load_content_kem_private_halves",
         "load_or_init_content_kem_identity", "load_or_init_content_master", "manifest_blob", "purge_delete_tombstoned_trace",
-        "store_trace_blob", "stream_named_digests", "trace_blob_held", "trace_id_of_blob", "tree_cache_delete_blob",
+        "stream_named_digests", "trace_blob_held", "trace_id_of_blob",
     ]),
     ("nothing is ever kept of it, so none is true", &[
         "archive_audit_range", "delete_traces_for_agent_id_hash", "delete_traces_older_than", "evict_fountain_content_hard_delete",
@@ -188,14 +188,24 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "storage_summary", "storage_summary_with_table_bytes", "store_space",
     ]),
     ("it looks for what was lost or damaged", &[
-        "bytes_left", "damaged_statements", "erased_bytes_left", "halts_not_applied", "purges_to_look_at",
+        "bytes_left", "damaged_statements", "erased_bytes_left", "halts_not_applied", "purges_to_look_at", "words_to_ask",
     ]),
-    ("it writes, and what it calls takes the lock", &[
-        "purge_put_execution", "put_transport_destination", "record_hard_case", "store_planned_blob", "store_planned_dag",
+    ("it writes, and answers only what it did", &[
+        "agent_record_gone", "agent_record_granted", "agent_record_note", "blackhole_prune_expired", "blackhole_record_hit",
+        "blackhole_remove", "blackhole_upsert", "bring_back_content_master", "clear_active_halt",
+        "community_dek_set_retain_past_epochs", "delete_blob", "delete_blob_unless_claimed", "delete_bytes_left", "discard_trace_blob",
+        "drop_edge", "drop_erased_row", "drop_held_row", "note_blob_received", "prune", "purge_mark_finalized", "purge_put_execution",
+        "put_at_rest_grant", "put_dial_hints", "put_disclosure_seal", "put_edition2_object", "put_edition2_statement",
+        "put_erasure_execution", "put_fold_record", "put_scope_blob", "put_transport_destination", "record_announced_peer",
+        "record_hard_case", "removal_ack_put", "remove_transport_destination", "replace_at_rest_grant", "set_active_halt",
+        "set_agent_record_feed", "set_agent_record_origin", "set_agent_record_view", "stamp_at_rest_grant",
+        "store_planned_blob", "store_planned_dag", "store_planned_destination", "store_planned_hard_case",
+        "store_purge_execution", "store_stream_sth", "store_trace_blob", "tree_cache_delete_blob", "tree_cache_forget",
+        "tree_cache_note", "tree_cache_touch", "upsert_edge", "upsert_edition2_key_projection", "upsert_node",
     ]),
     ("it is the way to the store, or a help for tests", &[
-        "content_master_kind_if_there", "open", "open_in_memory", "pause_after_tombstone_precheck", "seed_content_master",
-        "store",
+        "content_master_kind_if_there", "keyed", "open", "open_in_memory", "pause_after_tombstone_precheck", "seed_content_master",
+        "statements", "store",
     ]),
 ];
 
@@ -570,6 +580,16 @@ impl Absence {
         Some(names.iter().any(|(s, k)| *s == space && k == key))
     }
 
+    /// The keys of the lost facts of this space that begin so. `None`: facts were lost, and nobody knows which.
+    pub(super) fn lost_under(&self, space: Space, prefix: &[u8]) -> Option<Vec<Vec<u8>>> {
+        if !self.0.lost {
+            return Some(vec![]);
+        }
+        let names = self.0.names.get()?.iter();
+        let under = names.filter(|(s, k)| *s == space && k.starts_with(prefix));
+        Some(under.map(|(_, k)| k.clone()).collect())
+    }
+
     /// These are all the facts that were lost.
     #[cfg(any(test, feature = "ceg-under-test"))]
     pub(super) fn name_the_lost(&self, names: BTreeSet<(Space, Vec<u8>)>) {
@@ -747,8 +767,7 @@ mod tests {
         texts
     }
 
-    /// Each function that looks and does not write is in the table, or in the other list with its reason. One that takes the
-    /// lock writes.
+    /// Each function that looks and does not write is in the table, or in the other list with its reason.
     #[test]
     fn no_read_is_forgotten() {
         let mut quiet = BTreeSet::new();
@@ -756,10 +775,12 @@ mod tests {
             let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
             // the functions of the backend, and what they are made of says it for itself
             let text = text.replace("\n    pub async fn ", "\n    pub(crate) async fn ");
+            // some are written in the block of their trait
+            let text = text.replace("\n    async fn ", "\n    pub(crate) async fn ");
             for f in text.split("\n    pub(crate) async fn ").skip(1) {
                 let name = f.split(['(', '<']).next().unwrap();
                 let body = f.split("\n    }\n").next().unwrap();
-                let says = [".may_lack(", ".lock()", "not_yet(", "not_kept("];
+                let says = [".may_lack(", "not_yet(", "not_kept("];
                 if !says.iter().any(|s| body.contains(s)) {
                     quiet.insert(name.to_owned());
                 }
@@ -790,6 +811,27 @@ mod tests {
         let table: BTreeSet<String> = READS.iter().map(|(n, ..)| (*n).to_owned()).collect();
         assert_eq!(table.len(), READS.len(), "a read is there twice");
         assert_eq!(says, table);
+    }
+
+    /// A remedy that names a door names one that is there.
+    #[test]
+    fn every_remedy_is_there() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let files = ["engine.rs", "engine/agent_doors.rs"].map(|f| src.join(f));
+        let engine = files.map(|f| std::fs::read_to_string(f).unwrap()).concat();
+        let reads = READS.iter().filter_map(|(.., by)| *by);
+        let kinds = MENDED_BY.iter().map(|(_, by)| *by);
+        let because = NEW_KEYS.iter().map(|(_, because)| *because);
+        let mut doors = 0;
+        for text in reads.chain(kinds).chain(because) {
+            for door in text.split("Engine::").skip(1) {
+                let end = door.find(|c: char| c != '_' && !c.is_alphanumeric());
+                let door = &door[..end.unwrap_or(door.len())];
+                assert!(engine.contains(&format!("pub async fn {door}(")), "{door}");
+                doors += 1;
+            }
+        }
+        assert!(doors > 10);
     }
 
     fn found(facts_lost: bool) -> Opening {

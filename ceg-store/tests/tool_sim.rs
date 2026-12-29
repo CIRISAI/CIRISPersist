@@ -168,18 +168,28 @@ fn a_hurt_store_is_shown_as_the_store_shows_it() {
     let mut one_file = settings();
     (one_file.log.statements, one_file.log.facts) = (1 << 20, 1 << 20);
     // a small node has one file for each log, so that one hurt can be the whole log's
-    let stores = [settings(), one_file].map(|settings| {
+    let stores = [(settings(), false), (one_file, false), (settings(), true)].map(|(settings, was_damaged)| {
         let files = SimFiles::new();
         let mut run = Run::new(&files, 14, settings, None).unwrap();
         (0..2 * KINDS.len()).for_each(|_| run.step().unwrap());
         drop(run);
-        (files.disk(), settings)
+        let mut disk = files.disk();
+        if was_damaged {
+            // a store wrote over what it could not read, and said so by the record of kind 8
+            disk.0.remove("index");
+            damage_first_records(disk.0.iter_mut().map(|(n, b)| (n, std::sync::Arc::make_mut(b))), 3);
+            let files = SimFiles::from_disk(disk, false);
+            open_as(&files, 1, settings).unwrap().0.close().unwrap();
+            disk = files.disk();
+            assert!(written_over(disk.0.iter().map(|(n, b)| (n, &**b)), "") > 1);
+        }
+        (disk, settings)
     });
     let n = env("TOOL_HURTS", 400) as usize;
     let [refused, damaged, only_tool, unopened] = [(); 4].map(|()| AtomicUsize::new(0));
     each(n, |i| {
         let mut rng = Rng(i as u64 * 13 + 3);
-        let (mut disk, settings) = stores[i / 2 % 2].clone();
+        let (mut disk, settings) = stores[i / 2 % 3].clone();
         let hurts: Vec<_> = (0..1 + rng.below(3)).map(|_| hurt(&mut disk, &mut rng)).collect();
         if i % 2 == 0 {
             disk.0.remove("index");

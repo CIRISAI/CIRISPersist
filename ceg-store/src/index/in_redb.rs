@@ -7,7 +7,10 @@
 //! Every commit of the log is one
 //! transaction of redb that redb does not sync; `flush` is one that it does. A synced one is in two phases and
 //! keeps redb's list of free pages, so an open after a power cut reads as little as any other.
-use super::{blocks::Blocks, rising, Commit, Fact, Index, Walk};
+use super::{
+    blocks::{Blocks, Leave},
+    rising, Commit, Fact, Index, Walk,
+};
 #[cfg(feature = "check")]
 use super::{Line, Table};
 use crate::{
@@ -177,6 +180,7 @@ pub struct RedbIndex<F: Files> {
     /// Something was added since the last flush.
     unsafe_yet: AtomicBool,
     stopped: AtomicBool,
+    leave: Leave,
 }
 
 impl<F: Files> RedbIndex<F> {
@@ -203,10 +207,11 @@ impl<F: Files> RedbIndex<F> {
     /// The reads cost little while the system has the file in its own memory, and a read of the disk each when
     /// it has not. The bytes written wear a phone's memory: below 1 MB they are the reason to take more.
     pub fn open_with_cache(files: F, cache: usize) -> Result<Self> {
-        let (db, meta) = match Self::existing(&files, cache) {
+        let leave = Leave::default();
+        let (db, meta) = match Self::existing(&files, cache, &leave) {
             Ok(Some(it)) => it,
             // the two states of "not usable": there is no index yet, or this one is of no use
-            Ok(None) | Err(_) => Self::fresh(&files, cache, 0)?,
+            Ok(None) | Err(_) => Self::fresh(&files, cache, &leave, 0)?,
         };
         Ok(RedbIndex {
             files,
@@ -215,21 +220,22 @@ impl<F: Files> RedbIndex<F> {
             meta,
             unsafe_yet: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
+            leave,
         })
     }
 
-    fn database(file: F::File, cache: usize) -> Done<Database> {
-        let blocks = Blocks::open(file, FILE).map_err(Fault)?;
+    fn database(file: F::File, cache: usize, leave: &Leave) -> Done<Database> {
+        let blocks = Blocks::open(file, FILE, leave.clone()).map_err(Fault)?;
         let mut builder = Builder::new();
         // redb's repair reads the whole file several times. Every commit here is one that needs none
         builder.set_cache_size(cache).set_repair_callback(|repair| repair.abort());
         Ok(builder.create_with_backend(blocks)?)
     }
 
-    fn existing(files: &F, cache: usize) -> Result<Option<(Database, Meta)>> {
+    fn existing(files: &F, cache: usize, leave: &Leave) -> Result<Option<(Database, Meta)>> {
         let Some(file) = files.open(FILE, false)? else { return Ok(None) };
         let read = || -> Done<_> {
-            let db = Self::database(file, cache)?;
+            let db = Self::database(file, cache, leave)?;
             let meta = db.begin_read()?.open_table(META)?.get(&[][..])?.map(|b| Meta::from(b.value()));
             Ok(meta.map(|meta| (db, meta)))
         };
@@ -237,12 +243,12 @@ impl<F: Files> RedbIndex<F> {
     }
 
     /// Throw away what is there and make an empty index.
-    fn fresh(files: &F, cache: usize, rule_version: u64) -> Result<(Database, Meta)> {
+    fn fresh(files: &F, cache: usize, leave: &Leave, rule_version: u64) -> Result<(Database, Meta)> {
         files.delete(FILE)?;
         let file = files.open(FILE, true)?.ok_or(Error::Invalid("a file that was created is not there"))?;
         let meta = Meta { rule_version, ..Meta::default() };
         let make = || -> Done<_> {
-            let db = Self::database(file, cache)?;
+            let db = Self::database(file, cache, leave)?;
             let mut t = db.begin_write()?;
             t.set_quick_repair(true);
             t.open_table(ROWS)?;
@@ -419,7 +425,15 @@ impl<F: Files> Index for RedbIndex<F> {
         Ok(())
     }
 
+    #[cfg(feature = "check")]
+    fn leave_file(&self, leave: bool) {
+        self.leave.set(leave);
+    }
+
     fn flush(&self) -> Result<()> {
+        if self.leave.is_set() {
+            return Err(Error::Invalid("a flush while the index's file is to be left as it is"));
+        }
         self.with(|db| {
             // nothing is added meanwhile, for that takes `&mut self`
             if self.unsafe_yet.load(Ordering::Acquire) {
@@ -436,7 +450,7 @@ impl<F: Files> Index for RedbIndex<F> {
     fn reset(&mut self, rule_version: u64) -> Result<()> {
         self.db = None;
         self.meta = Meta::default();
-        let (db, meta) = Self::fresh(&self.files, self.cache, rule_version)?;
+        let (db, meta) = Self::fresh(&self.files, self.cache, &self.leave, rule_version)?;
         (self.db, self.meta) = (Some(db), meta);
         self.unsafe_yet.store(false, Ordering::Relaxed);
         self.stopped.store(false, Ordering::Relaxed);
@@ -646,6 +660,19 @@ impl<F: Files> Index for RedbIndex<F> {
                 match key.value().strip_prefix(&space.to_be_bytes()) {
                     Some(key) if f(key, at_from(at.value())) == Walk::On => {}
                     _ => break,
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn all_facts(&self, f: &mut dyn FnMut(Space, &[u8], At) -> Walk) -> Result<()> {
+        self.read(|t| {
+            for fact in t.open_table(FACTS)?.iter()? {
+                let (key, at) = fact?;
+                let (space, key) = key.value().split_first_chunk().ok_or(Fault(damaged()))?;
+                if f(Space::from_be_bytes(*space), key, at_from(at.value())) == Walk::Stop {
+                    break;
                 }
             }
             Ok(())
