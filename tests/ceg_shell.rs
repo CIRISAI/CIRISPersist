@@ -390,8 +390,9 @@ mod below_every_door {
             assert!(signals.try_recv().is_err(), "it was said");
             let news = engine.store_news().unwrap();
             assert_eq!((news.damaged.len(), news.records_lost), (1, false));
-            let damaged = news.damaged[0];
+            let damaged = &news.damaged[0];
             assert_eq!((damaged.kind, damaged.met), ("statement", 1));
+            assert_eq!(damaged.keys, [bad.to_vec()]);
             assert!(directory.edition2_statement(&good).await.unwrap().is_some());
         }
         let engine = open(&address).await.unwrap();

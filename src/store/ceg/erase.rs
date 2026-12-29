@@ -284,7 +284,7 @@ pub(super) fn at_open(store: &CegStore) -> Result<(), StoreError> {
         store.erase(&row.0)?;
         dropped(store, &row)
     };
-    let mut left = 0;
+    let (mut left, mut first) = (0, None);
     for key in store.facts(ROWS_DROPPING, &[], usize::MAX)? {
         match finish(&key) {
             Ok(()) => {}
@@ -292,17 +292,19 @@ pub(super) fn at_open(store: &CegStore) -> Result<(), StoreError> {
             // a damaged fold record, say: the row stays as it is, and the note for the next open
             Err(Failed::Store(e)) => {
                 left += 1;
+                first.get_or_insert(e.to_string());
                 tracing::warn!(error = %e, "ceg: a held row was not dropped to the end")
             }
             Err(Failed::Own(e)) => {
                 left += 1;
+                first.get_or_insert(e.to_string());
                 tracing::warn!(error = %e, "ceg: a held row was not dropped to the end")
             }
         }
     }
     store
         .absence()
-        .unfinished("drop_held_row, at the open", left);
+        .unfinished("drop_held_row, at the open", left, first);
     Ok(())
 }
 

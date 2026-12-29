@@ -63,13 +63,13 @@ const MENDED_BY: &[(&str, &str)] = &[
     ("AGENT_NOTES", "Engine::agent_graph_sync(true)"),
     ("AGENT_NOTES_GIVEN", "Engine::agent_graph_sync(true)"),
     ("AGENT_NOTES_NAMED", "Engine::agent_graph_sync(true)"),
+    ("BLACKHOLE", "the operator says the rule again, or removes it"),
     ("BLOB", "the same bytes put again"),
     (
         "DIAL_HINTS",
         "Engine::record_dial_hints, with the code shown again",
     ),
     ("RECEIPTS", "the statement offered again with its receipts"),
-    ("REMOVAL_ACKS", "the person answers again"),
     ("statement", "the statement offered again"),
 ];
 
@@ -97,7 +97,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("fold_held_page", LetsThrough, Partly, "a held row is missing in the list, and the list looks whole", None),
     ("fold_slot_held", LetsThrough, No, "bytes that were held back are served", None),
     ("fold_state", HoldsBack, No, "a halt that was judged can be judged again", None),
-    ("get_active_halt", LetsThrough, Partly, "a halted node goes on; the invocation is still held", None),
+    ("get_active_halt", LetsThrough, Partly, "a host does not see the halt; the doors read the held statements, and the node stays halted", None),
     ("get_halt_latch", HoldsBack, Partly, "a halt can latch again, and how much of its fuse had run is not known", None),
     ("graph delete_node", LetsThrough, Partly, "nothing was there, it says, though its text may be left in a damaged record", Some("Engine::agent_graph_sync(true)")),
     ("graph get_edges_for_node", LetsThrough, Partly, "a node is forgotten and the text of its edge is not", Some("Engine::agent_graph_sync(true)")),
@@ -115,9 +115,10 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("purge_tombstones_of", LetsThrough, Partly, "a purge is closed though something of it is still held", None),
     ("removal_acks_among", HoldsBack, No, "the device stays silent though its person has answered", Some("the person answers again")),
     ("remove_dial_hints", LetsThrough, No, "none was held, a person hears, though its text may be left in a damaged record", None),
-    ("revocations_for_subject", LetsThrough, Partly, "a revoked key looks as if it were not", Some("the revocation offered again")),
+    ("revocations_for_subject", LetsThrough, Partly, "a host does not see that a key is revoked; the doors read the held statements", Some("the revocation offered again")),
+    ("root_edges_carried", HoldsBack, No, "the node trusts fewer people by its root than it did", None),
     ("stream_positions_of_chunk", LetsThrough, Partly, "a chunk that another stream needs is deleted", None),
-    ("the content KEM identity", HoldsBack, No, "a new key pair is made; what others wrapped for the old one stays shut", None),
+    ("the content KEM identity", HoldsBack, No, "a new key pair is made; what others wrapped for the old one stays shut", Some("the host signs a new identity:occurrence row with the new encryption_pubkeys (Engine::local_identity_aggregate)")),
     ("the content master", HoldsBack, No, "a new key is made; what was sealed under the old one stays shut, and Engine::open_mls_state refuses its file", None),
     ("the takedowns of a blob", LetsThrough, Partly, "bytes that were taken down are kept and served again", None),
 ];
@@ -132,6 +133,13 @@ pub enum Signal {
     AtOpen {
         /// Facts were lost, and nobody knows which.
         records_lost: bool,
+    },
+    /// This node opened without a root, and it may have had one ([`super::News::opened_without_root`]).
+    OpenedWithoutRoot,
+    /// A deletion for good waits, because it rests on an answer that may be wrong ([`Waiting`]). The first of this read.
+    DeletionWaits {
+        /// The read it rests on.
+        read: &'static str,
     },
     /// **This device made itself a new key, for the old one is lost** ([`NewKey`]). It comes before every answer that uses the
     /// key, and at each later open again.
@@ -220,22 +228,37 @@ pub struct Mended {
     pub last: DateTime<Utc>,
 }
 
+/// A deletion for good that was not done, because "there is none" may be wrong where it rests on it. All else goes on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    /// The read it rests on.
+    pub read: &'static str,
+    /// How often one was held up since the open. The same one counts each time it is tried.
+    pub times: u64,
+    /// When the first was.
+    pub first: DateTime<Utc>,
+}
+
 /// A work over the whole store that did not go through the last time it ran.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unfinished {
     /// Its name, of the door or of the step of the open.
     pub work: &'static str,
     /// How many things it could not do.
     pub left: u64,
+    /// The first error.
+    pub first: Option<String>,
 }
 
 /// The damaged records of one kind that were met since the open. Their keys are known, and only they cannot be read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DamagedKind {
     /// The kind of fact (a name in `spaces.rs`), or `statement`.
     pub kind: &'static str,
     /// How many.
     pub met: usize,
+    /// Their keys in the store, or the ids of the statements. `spaces.rs` says what a key is made of.
+    pub keys: Vec<Vec<u8>>,
     /// What makes them again.
     pub mended_by: Remedy,
 }
@@ -276,7 +299,9 @@ struct Met {
     statements: BTreeSet<[u8; 32]>,
     new_keys: Vec<NewKey>,
     mended: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
-    unfinished: BTreeMap<&'static str, u64>,
+    unfinished: BTreeMap<&'static str, (u64, Option<String>)>,
+    waiting: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
+    without_root: Option<super::WithoutRoot>,
     sent: Vec<Signal>,
     hosts: Vec<UnboundedSender<Signal>>,
 }
@@ -400,13 +425,44 @@ impl Absence {
     }
 
     /// `work` has run over the store and could not do `left` things. None: it went through.
-    pub(super) fn unfinished(&self, work: &'static str, left: u64) {
+    pub(super) fn unfinished(&self, work: &'static str, left: u64, first: Option<String>) {
         let mut met = self.met();
         if left == 0 {
             met.unfinished.remove(work);
         } else {
-            met.unfinished.insert(work, left);
+            met.unfinished.insert(work, (left, first));
         }
+    }
+
+    /// **Something is about to be deleted for good because `read` found nothing.** Where facts were lost that may be wrong, and
+    /// a deletion cannot be undone: so this one waits, with an error that says so, and the host is told. Everything else goes on.
+    ///
+    /// # Errors
+    /// Facts were lost.
+    #[allow(dead_code)] // until the first part calls it
+    pub(crate) fn may_delete<E: super::BackendError>(&self, read: &'static str) -> Result<(), E> {
+        if !self.0.lost {
+            return Ok(());
+        }
+        let now = crate::host::clock::now();
+        let mut met = self.met();
+        met.waiting.entry(read).or_insert((0, now)).0 += 1;
+        met.send(Signal::DeletionWaits { read });
+        Err(E::backend(format!(
+            "ceg: records lost: {read} finds nothing, which may be wrong, so nothing is deleted for good on it"
+        )))
+    }
+
+    /// The engine's start put no genesis.
+    pub(super) fn without_root(&self, why: super::WithoutRoot) {
+        let mut met = self.met();
+        met.without_root = Some(why);
+        met.send(Signal::OpenedWithoutRoot);
+    }
+
+    /// Whether this open found damage in the log of statements.
+    pub(super) fn statements_damaged_at_open(&self) -> bool {
+        self.0.at_open.iter().any(|d| d.file.starts_with("log-"))
     }
 
     /// How many answers of this read may have been wrong.
@@ -453,12 +509,14 @@ impl Absence {
     /// What there is to judge by, but for what others keep.
     pub(super) fn news(&self, served_without_merged_receipts: usize) -> super::News {
         let met = self.met();
-        let mut kinds: BTreeMap<&'static str, usize> = BTreeMap::new();
-        for (space, _) in &met.facts {
-            *kinds.entry(spaces::name_of(*space)).or_default() += 1;
+        let mut kinds: BTreeMap<&'static str, Vec<Vec<u8>>> = BTreeMap::new();
+        for (space, key) in &met.facts {
+            let keys = kinds.entry(spaces::name_of(*space)).or_default();
+            keys.push(key.clone());
         }
         if !met.statements.is_empty() {
-            kinds.insert("statement", met.statements.len());
+            let ids = met.statements.iter().map(|id| id.to_vec());
+            kinds.insert("statement", ids.collect());
         }
         let remedy = |kind| {
             MENDED_BY
@@ -467,6 +525,7 @@ impl Absence {
                 .map(|(_, by)| *by)
         };
         super::News {
+            opened_without_root: met.without_root.clone(),
             records_lost: self.0.lost,
             records_lost_since: self.0.since,
             new_keys: met.new_keys.clone(),
@@ -485,16 +544,30 @@ impl Absence {
             damage_at_open: self.0.at_open.clone(),
             damaged: kinds
                 .into_iter()
-                .map(|(kind, met)| DamagedKind {
+                .map(|(kind, keys)| DamagedKind {
                     kind,
-                    met,
+                    met: keys.len(),
+                    keys,
                     mended_by: remedy(kind),
                 })
                 .collect(),
             unfinished: met
                 .unfinished
                 .iter()
-                .map(|(work, left)| Unfinished { work, left: *left })
+                .map(|(work, (left, first))| Unfinished {
+                    work,
+                    left: *left,
+                    first: first.clone(),
+                })
+                .collect(),
+            waiting: met
+                .waiting
+                .iter()
+                .map(|(read, (times, first))| Waiting {
+                    read,
+                    times: *times,
+                    first: *first,
+                })
                 .collect(),
             mended: met
                 .mended
@@ -619,13 +692,39 @@ mod tests {
     #[test]
     fn a_work_that_did_not_go_through_is_in_the_news() {
         let store = Absence::new(&found(false), None);
-        store.unfinished("withdrawal_sweep", 2);
+        store.unfinished("withdrawal_sweep", 2, Some("disk".into()));
         let news = store.news(0);
         let work = "withdrawal_sweep";
-        assert_eq!(news.unfinished, [Unfinished { work, left: 2 }]);
+        let first = Some("disk".to_owned());
+        assert_eq!(
+            news.unfinished,
+            [Unfinished {
+                work,
+                left: 2,
+                first
+            }]
+        );
         assert!(!news.is_well());
-        store.unfinished(work, 0);
+        store.unfinished(work, 0, None);
         assert!(store.news(0).is_well());
+    }
+
+    /// A deletion for good waits only where facts were lost, and the host hears of it.
+    #[test]
+    fn a_deletion_on_an_answer_that_may_be_wrong_waits() {
+        type E = crate::store::Error;
+        let well = Absence::new(&found(false), None);
+        well.may_delete::<E>("a read").unwrap();
+        assert!(well.news(0).is_well());
+        let store = Absence::new(&found(true), None);
+        for _ in 0..2 {
+            let why = store.may_delete::<E>("a read").unwrap_err().to_string();
+            assert!(why.contains("a read finds nothing"), "{why}");
+        }
+        let told = all(&mut store.signals());
+        assert_eq!(told[1..], [Signal::DeletionWaits { read: "a read" }]);
+        let waiting = store.news(0).waiting;
+        assert_eq!((waiting[0].read, waiting[0].times), ("a read", 2));
     }
 
     /// Who comes late is told what was told before, in its order. Who has gone, or never reads, is in nobody's way.
