@@ -493,6 +493,7 @@ On the tag `v63.8.0`, all features but those that need Postgres, Python or a mod
 | e02aff66 | 1,169 | **1,143**; two more ran out of time under a second load, and pass alone |
 | 2a638b15 | 1,176 | **1,150** |
 | 39b1f7e7, the first on v63.9.0 | 1,244 | **1,214**; three tests of 63.8.0's rule for a second row of the same file and one of a waiting row failed too, and are mended since |
+| **35674644, the first commit on the tag** | 1,251, `key_walk_needed` among them for the first time | **1,225** |
 
 **Plain SQLite, without `ceg`, at the same 214dde61 (the code of e34a822c): 3,016 of 3,016 tests pass.** So what the parts changed in
 `src/engine.rs`, `src/retention` and the tests does no harm to the build of today.
