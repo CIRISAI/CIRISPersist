@@ -136,15 +136,17 @@ fn a_power_cut_is_no_damage() {
 }
 
 /// One wrong bit anywhere: either check says so, or it changes nothing that anybody reads. And there is no panic.
+/// One file is an exception, by its name and counted: what is in `reserve` says nothing, so `check` has to say what it says of the whole store.
 #[test]
 fn a_wrong_bit_is_found() {
     let files = SimFiles::new();
     worked(&files, 12);
     let disk = files.disk();
     let right = folder(&disk).run("export", &[]).out;
-    assert_eq!(folder(&disk).run("check", &[]).code, 0);
-    let names: Vec<_> = disk.0.iter().filter(|(n, b)| can_be_hurt(n, b)).map(|(n, _)| n).collect();
-    let (n, found) = (env("TOOL_FLIPS", 500) as usize, AtomicUsize::new(0));
+    let sound = folder(&disk).run("check", &[]);
+    assert_eq!(sound.code, 0);
+    let names: Vec<_> = disk.0.iter().filter(|(n, b)| *n != "index" && !b.is_empty()).map(|(n, _)| n).collect();
+    let (n, found, excepted) = (env("TOOL_FLIPS", 500) as usize, AtomicUsize::new(0), AtomicUsize::new(0));
     each(n, |i| {
         let mut rng = seeded(i as u64 * 31 + 5);
         let name = names[i % names.len()];
@@ -166,11 +168,20 @@ fn a_wrong_bit_is_found() {
             // a power cut may leave one of the two copies, so that is a note
             let noted = check.out.contains(&format!("{name} has not two sound copies"))
                 || name == "confirmed" && check.out.contains("note: confirmed has 1 torn words of the log of ");
-            assert!(area || noted, "{name} at {at}: check does not see it");
+            if !area && !noted {
+                assert!(name == "reserve", "{name} at {at}: check does not see it");
+            }
+        }
+        if name == "reserve" {
+            assert_eq!((check.code, &check.out), (0, &sound.out), "reserve at {at}");
+            excepted.fetch_add(1, Ordering::Relaxed);
         }
     });
-    println!("{n} wrong bits, {found:?} found by check");
-    assert!(found.into_inner() > n / 2);
+    let excepted = excepted.into_inner();
+    // each file has its turn, so this is what one file has, and no second one is under the exception
+    assert!(excepted > 0 && [n / names.len(), n.div_ceil(names.len())].contains(&excepted), "{excepted} exceptions");
+    println!("{n} wrong bits, {found:?} found by check, {excepted} in the reserve");
+    assert!(found.into_inner() > (n - excepted) / 2);
 }
 
 /// Has the file something in it that is the log's? What is in `reserve` says nothing: that nobody takes it for a fault, whatever

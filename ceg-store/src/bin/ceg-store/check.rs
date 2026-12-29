@@ -442,7 +442,11 @@ fn reserve(view: &View, out: &mut dyn Write) -> Result<(), Stop> {
     let (name, whole) = RESERVE;
     let left = view.look.on_disk(name)?.map(|f| f.metadata()).transpose().map_err(Error::Io)?.map_or(0, |m| m.len());
     let left = left.min(whole);
-    let less = if left < whole { ". The next open fills it, if the disk has room" } else { "" };
+    let less = if left < whole {
+        ". The store fills it before it takes anything new, and refuses that while the disk has no room"
+    } else {
+        ""
+    };
     writeln!(out, "kept for erasures on a full disk: {left} of {whole} bytes{less}")?;
     Ok(())
 }
