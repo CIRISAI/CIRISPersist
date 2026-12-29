@@ -554,6 +554,9 @@ Tested with real starts (`tests/ceg_lost_start.rs`): the whole log lost, its fil
 put by the host and two starts more; damage without a name at a second start; the other constructor on a new store and on damaged ones. Seven more mistakes were planted, each caught: a lost log does not count;
 nothing is written down; what is written down is not read; a root in force does not take it away; the other constructor does not look; a look that failed is written down (caught by a test that was added for it); the built-in one is put after a lost log.
 
+**Two of these mistakes passed every test on 5d414dcca**, when all were run again from the file: "anybody's acceptance counts" and "an acceptance of any root counts". The code was right. The tests had a node with its own acceptance of the
+built-in root and nodes with none at all; no node held a stranger's, and none had accepted another root. `whose_acceptance_counts_and_of_which_root` has both, with real starts, and finds both (590527a7a).
+
 **What is left:**
 
 1. *The note is a fact, and can be lost.* The rule does not hang on it any more: the start looks through the whole log (`Store::losses`), and finds damage without a name and that statements were lost, also what an

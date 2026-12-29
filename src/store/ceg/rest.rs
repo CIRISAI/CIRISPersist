@@ -110,9 +110,10 @@ impl CegBackend {
         ts: chrono::DateTime<chrono::Utc>,
         max_rows: usize,
     ) -> Result<usize, crate::retention::RetentionError> {
-        // it keeps none (`insert_trace_events_batch`), so there is none to delete
         limit_of(max_rows)?;
-        Ok(0)
+        // Not 0: a host that frees its disk by age asks until fewer than a batch are deleted, and would take 0 for "all are gone", while
+        // the statement and the bytes of each trace that came in a batch are held
+        Err(crate::retention::RetentionError::Backend(NO_TRACES.into()))
     }
 }
 

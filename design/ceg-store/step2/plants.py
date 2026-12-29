@@ -62,7 +62,7 @@ PLANTS = [
     ("the note does not wait for quiet", QUIET, [("quiet.rs", "let left = (written + QUIET).saturating_sub(now);", "let left = if IF { Duration::ZERO } else { (written + QUIET).saturating_sub(now) };")]),
     ("the note comes again and again", QUIET, [("quiet.rs", "            self.written = None;", "            self.written = IF.then_some(now);")]),
     ("the note comes only once", QUIET, [("quiet.rs", "            self.waits = false;\n            return", "            self.waits = IF;\n            return")]),
-    ("a change of facts does not ask for a note", QUIET, [("noted.rs", "        let done = self.store.change(changes);\n        self.quiet.wrote();", "        let done = self.store.change(changes);\n        if !IF { self.quiet.wrote(); }")]),
+    ("a change of facts does not ask for a note", QUIET, [("noted.rs", "        let done = self.later.with(&self.store, changes);\n        self.quiet.wrote();", "        let done = self.later.with(&self.store, changes);\n        if !IF { self.quiet.wrote(); }")]),
     ("the note is counted and not done", QUIET, [("quiet.rs", "                let done = open.store.note_the_end();", "                let done = if IF { Ok(()) } else { open.store.note_the_end() };")]),
     ("what waits goes with nobody's change", LATER, [("noted.rs", "let done = self.later.with(&self.store, changes);", "let done = if IF { self.store.change(changes) } else { self.later.with(&self.store, changes) };")]),
     ("what waits is not written at the end", LATER, [("noted.rs", "let written = self.later.write(&self.store);\n        self.store.flush()?;", "let written = if IF { Ok(()) } else { self.later.write(&self.store) };\n        self.store.flush()?;")]),
@@ -74,6 +74,8 @@ PLANTS = [
     ("what waits refuses somebody's change", LATER, [("later.rs", "Err(Error::Invalid(_)) => {", "Err(Error::Invalid(_)) if !IF => {")]),
     ("what waits is let go before it is written", LATER, [("later.rs", "    store.change(&all)?;\n", "    let done = store.change(&all);\n    if IF && done.is_err() { drop(all); waiting.clear(); return done; }\n    done?;\n")]),
     ("the lock is let go before a write", LATER, [("later.rs", "        match write_some(store, &mut waiting, changes) {", "        if IF {\n            let mut mine = std::mem::take(&mut *waiting);\n            drop(waiting);\n            return write_some(store, &mut mine, changes);\n        }\n        match write_some(store, &mut waiting, changes) {")]),
+    ("deleting traces by age says that all are gone", "test(ceg::not_kept) or binary(ceg_shell)", [("rest.rs", "        limit_of(max_rows)?;\n        // Not 0", "        limit_of(max_rows)?;\n        if IF { return Ok(0); }\n        // Not 0")]),
+    ("an archive that is not there is given", "test(ceg::not_kept) or binary(ceg_shell)", [("audit.rs", "        // not the empty archive that SQLite", "        if IF { return Ok(crate::retention::ArchiveHandle { archive_id: uuid::Uuid::nil(), from_ts, to_ts, rows_archived: 0, chain_anchor: [0; 32] }); }\n        // not the empty archive that SQLite")]),
     ("an erased statement counts as held", SHELL, [("for_tests.rs", "if held.erased {", "if held.erased && !IF {")]),
     ("a test's damage changes nothing", SHELL, [("for_tests.rs", "record[byte] ^ 1", "record[byte] ^ u8::from(!IF)")]),
 ]
