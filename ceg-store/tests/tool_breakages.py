@@ -107,7 +107,7 @@ M = [
     # files set aside, and what lies beside a damage
     ("set aside is said before it is so", [(VIEW, "if n > 0 && !self.is_lost(kind) {", "if n > 0 {")], [CMD]),
     ("list does not say that it is yet to come", [(LIST, 'if view.is_lost(kind) { "the next open would set aside" }', 'if false { "the next open would set aside" }')], [CMD]),
-    ("a lost log is not in the last line", [(CHECK, "0 if !view.aside().is_empty() =>", "0 if false =>")], [CMD]),
+    ("a lost log is not in the last line", [(CHECK, "0 if view.was_lost().next().is_some() =>", "0 if false =>")], [CMD]),
     ("any name shows the first file set aside", [(VIEW, "aside.iter().find(|a| a.1 == name) else", "aside.iter().find(|_| true) else")], [CMD]),
     ("the key of a fact is read at the wrong place", [(RAW, "Some((space, head.get(16..16 + usize::from(len))?))", "Some((space, head.get(4..4 + usize::from(len))?))")], [CMD]),
     ("no salt from another file set aside", [(VIEW, "                salt = Segment::of_file(&self.look, other)?.and_then(|s| s.header()).map(|h| h.salt);", "")], [CMD]),
@@ -122,7 +122,14 @@ M = [
     ("torn words are told at the wrong place", [(CHECK, "let at = (kind as u64 * 1536, 1536);", "let at = (0, 1536);")], [SIM]),
     ("the words alone are no store", [(VIEW, " || name == CONFIRMED;", ";")], [CMD]),
     ("an empty file is a sign of a store", [(VIEW, "if is_one && entry.metadata()?.len() > 0 {", "if is_one {")], [CMD]),
+    ("in how many places a word stands is not looked at", [(CHECK, "is_its_own(w) && (w.1, w.2) == (n, at)", "is_its_own(w)")], [SIM]),
+    ("that a log goes on behind its word is not told", [(CHECK, "match (end.segment, end.offset) == (n, at) {", "match true {")], [SIM]),
+    ("a lost log without files is not told", [(VIEW, "} else if self.was_lost().any(|lost| lost == kind) {", "} else if false {")], [CMD]),
+    ("a log begun anew is damage", [(CHECK, "        if d.kind == Harm::BegunAnew {\n            return;\n        }\n", "")], [CMD]),
     # the store, where the tool's tests are the ones to see it
+    ("store: a word waits one commit longer for its sync", [(CHAIN, "const SURE_EVERY: u32 = 32;", "const SURE_EVERY: u32 = 33;")], [SIM]),
+    ("store: note_the_end leaves one place", [(CHAIN, "let places = if last { 2..3 } else { 0..2 };", "let places = if last { 2..2 } else { 0..2 };")], [SIM]),
+    ("store: note_the_end syncs nothing", [(CHAIN, "        self.sure.as_ref().map_or(Ok(()), |f| f.sync())", "        Ok(())")], [SIM]),
     ("store: without a word all is cut off", [(CHAIN, "            None => all,\n        };\n        let floor", "            None => HEADER,\n        };\n        let floor")], [SIM]),
     ("store: what is read behind the word counts for nothing", [(CHAIN, "if t.sure > t.end && t.sure <= s.size {", "if false {")], [SIM]),
     ("store: the word counts for nothing", [(CHAIN, "            Some(p) if p.segment == last && s.header.is_none_or(|h| h.end == 0) => p.offset,\n", "")], [SIM]),
