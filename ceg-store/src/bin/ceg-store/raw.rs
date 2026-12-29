@@ -246,6 +246,27 @@ impl Segment {
         Self::names(kind, number).iter().any(|n| n == name).then_some((kind, number))
     }
 
+    /// One file as it lies on the disk, whatever log or segment counts: for files that a store has set aside.
+    pub fn of_file(look: &Look, name: &str) -> Result<Option<Segment>> {
+        let (Some((kind, number)), Some(file)) = (Self::of_name(name), Look::new(look.root()).open(name, false)?)
+        else {
+            return Ok(None);
+        };
+        let mut bytes = vec![0; file.size()?.min(u32::MAX.into()) as usize];
+        file.read_at(&mut bytes, 0)?;
+        let headers = [0, COPY].map(|at| Header::read(bytes.get(at..)?, kind, number));
+        Ok(Some(Segment { number, name: name.into(), headers, bytes }))
+    }
+
+    /// The space and the key of a record of a fact.
+    pub fn fact(&self, r: &Record) -> Option<(Space, &[u8])> {
+        let head = self.bytes.get(r.at.offset as usize..)?.get(FIXED..r.head_len as usize)?;
+        let mut f = Bytes(head);
+        let (space, len) = (f.u16()?, f.u16()?);
+        // behind them the place of the older value
+        Some((space, head.get(16..16 + usize::from(len))?))
+    }
+
     /// The file of a segment that counts, as the log found it: `look` knows which of two it would remove.
     /// `None`: there is none.
     pub fn read(look: &Look, kind: Kind, number: u32, as_it: AsIt) -> Result<Option<Segment>> {

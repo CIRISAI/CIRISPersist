@@ -20,7 +20,7 @@ use super::{
 use ceg_store::{
     check::{Anew, Answer, How, Wrong},
     index::{Index, Line, MemoryIndex},
-    log::{Damage, Harm, PIECES},
+    log::{Between, Damage, Harm, Neighbour, PIECES},
     types::{Id, Number},
     Error,
 };
@@ -40,6 +40,24 @@ struct Fault {
     /// Where, and how many bytes; 0: not known.
     at: Option<(u64, u64)>,
     what: String,
+    /// What stands sound before and behind it, by the log's own reader.
+    between: Option<String>,
+}
+
+/// The records nearest to a damage in words. Of a fact the number is that which the next statement was to get then.
+fn between(d: &Damage) -> Option<String> {
+    let facts = d.file.starts_with("own-");
+    let say = |n: Option<Neighbour>, none: &str| match n {
+        None => none.to_owned(),
+        Some(Neighbour { number, first_held: Some(held) }) => format!("statement {number}, first held {held}"),
+        Some(Neighbour { number, first_held: None }) if facts => {
+            format!("a fact written when {} statements had come", number.saturating_sub(1))
+        }
+        Some(Neighbour { number, .. }) => format!("statement {number}"),
+    };
+    let Between { before, after } = d.between;
+    (before.is_some() || after.is_some())
+        .then(|| format!("sound before it: {}; behind it: {}", say(before, "none"), say(after, "none")))
 }
 
 #[derive(Default)]
@@ -47,18 +65,20 @@ struct Faults(Vec<Fault>);
 
 impl Faults {
     fn add(&mut self, file: &str, at: Option<(u64, u64)>, what: impl Into<String>) {
-        self.0.push(Fault { file: file.into(), unknown: false, at, what: line(&what.into()) });
+        self.0.push(Fault { file: file.into(), unknown: false, at, what: line(&what.into()), between: None });
     }
 
     /// A sound record of a kind that a newer program wrote. The log of this version tells of it as damage.
     fn add_unknown(&mut self, file: &str, at: (u64, u64), kind: u8) {
         let what = format!("a sound record of kind {kind}, which this tool does not know. A newer one may");
-        self.0.push(Fault { file: file.into(), unknown: true, at: Some(at), what });
+        self.0.push(Fault { file: file.into(), unknown: true, at: Some(at), what, between: None });
     }
 
     /// Add what the log's own reader says, unless it is said already.
     fn add_new(&mut self, d: &Damage) {
-        if self.0.iter().any(|f| f.file == d.file && f.at.is_some_and(|(at, _)| at == d.at)) {
+        let known = self.0.iter_mut().find(|f| f.file == d.file && f.at.is_some_and(|(at, _)| at == d.at));
+        if let Some(known) = known {
+            known.between = known.between.take().or_else(|| between(d));
             return;
         }
         let what = match (&d.statement, d.at) {
@@ -70,13 +90,18 @@ impl Faults {
                 format!("no sound note of the newest segment of this log ({NO_SYNCS})")
             }
             _ if d.kind == Harm::LastWord => {
-                "a fact was overwritten here because something newer came for its key, and that is lost".into()
+                // its key may tell too much to print it
+                let space = d.fact.as_ref().map(|f| format!(" in space {}", f.0)).unwrap_or_default();
+                format!("a fact{space} was overwritten here because something newer came for its key, and that is lost")
             }
             (Some(id), _) => format!("statement {} does not match its checksum", hex(id)),
             (None, 0) if d.len == 0 => "the file is missing".into(),
             (None, _) => "bytes that are missing or do not match their checksum".into(),
         };
         self.add(&d.file, Some((d.at, d.len)), what);
+        if let Some(new) = self.0.last_mut() {
+            new.between = between(d);
+        }
     }
 
     fn add_error(&mut self, e: Error, or: &str) -> Result<(), Stop> {
@@ -154,12 +179,15 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
             "note: a power cut leaves such an end of a log, and damage that reaches to its end looks the same"
         )?;
     }
-    for Fault { file, unknown, at, what } in &faults.0 {
+    for Fault { file, unknown, at, what, between } in &faults.0 {
         let word = if *unknown { "NOT KNOWN" } else { "DAMAGED" };
         match at {
             Some((at, 0)) => writeln!(out, "{word} {file} at {at}: {what}")?,
             Some((at, len)) => writeln!(out, "{word} {file} at {at}, {len} bytes: {what}")?,
             None => writeln!(out, "{word} {file}: {what}")?,
+        }
+        if let Some(between) = between {
+            writeln!(out, "  {between}")?;
         }
     }
     match faults.0.len() {
@@ -168,6 +196,9 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
         }
         0 if view.facts_lost()?.is_some() => {
             writeln!(out, "what was checked is sound. But facts were lost before, see above")?;
+        }
+        0 if !view.aside().is_empty() => {
+            writeln!(out, "what was checked is sound. But a log was lost before, see above")?;
         }
         0 => writeln!(out, "what was checked is sound")?,
         n => writeln!(out, "NOT SOUND: {n} faults")?,
