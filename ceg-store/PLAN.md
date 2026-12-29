@@ -2083,9 +2083,9 @@ What came in with it:
 - **What a host is told of its store, by one door** (part S): `Engine::store_news()` gives whether facts
   were lost and which answers were given under `GoOn`, how many statements are served around damaged
   receipts, and the files of bytes that nothing names. A folder of a newer Persist is refused with words
-  for a person. **With every read on `Stop`, a node whose genesis is seeded does not open at all in the
-  state "records lost"**, for the engine reads the genesis at its start; the open's error names the loss,
-  and a host can open the folder by itself and ask.
+  for a person. With every read on `Stop`, a node whose genesis is seeded did not open at all in the
+  state "records lost". **Withdrawn on the owner's word of 29 December: the node opens and serves, and
+  says so loudly** (below).
 - **Traces and the audit, as decided** (part "keys and fold"): the batch door takes a trace with "0
   inserted" and no error; `Engine::keep_trace_local` refuses by name before anything is done;
   `Engine::keeps_tables()` lets a host ask. Announced peers, routes and their prunes are written.
@@ -2429,6 +2429,58 @@ with "before the call" and "after the call".
   row and then its fold record), which is where a door can be left half done; the engine's own start;
   a full disk or a failed sync; a real machine without power. The first two are that part's next work.
 
+### After lost records a node keeps serving, and says so loudly: the owner's word (2026-12-29, 00:50 UTC)
+
+The lead had asked whether a node that lost records should refuse to start or keep serving what is
+left, and had recommended to refuse. **The owner decided otherwise:**
+
+> Can you keep serving but note the issue loudly? The agent is designed to take that signal, needs to
+> be registered in server. A disk error should not take down the whole system, the agent is meant to be
+> able to judge the evidence and severity but the store needs to expose the data to make that happen.
+
+It fits the issue's own rule: the store keeps and finds, and decides nothing. Until now every read in
+the state "records lost" stopped, and a node whose genesis is seeded did not open at all. That is the
+lead's choice and it is withdrawn. What follows:
+
+1. **The node opens and serves.** In the state "records lost" no read stops and no write stops. A read
+   answers from what is left.
+2. **No answer that may be wrong is given unseen.** Each one is counted by the name of the read, and
+   the signal has gone out before the first of them returns.
+3. **The store exposes what an agent needs to judge, as data and not as a sentence in a log:**
+   - what the store knows of the loss: which file, which place, how many bytes; the records that stand
+     sound before and behind it and their times, which give the time in which the lost records were
+     written; where an index from before the damage still names keys in that place, which kinds of
+     fact they were and how many;
+   - **for each read, which way a wrong "none" errs:** it lets through what a lost record forbade (a
+     takedown, a tombstone, a revocation, a hold, a halt), or it holds back what a lost record allowed
+     (a key, a grant), or it is only a hint (a dial hint). This is the severity;
+   - whether the lost kind can be made again from the statements the store still holds, or was only in
+     this device's facts;
+   - how many answers of each read were given since, and when the first was.
+4. **A door for the signal that a host registers**, beside `Engine::store_news()` which a host asks:
+   it is called at the open if the open found a loss or damage, and again when a read meets new
+   damage; whoever registers late is told at once what was told before. The server registers it and
+   hands it to the agent. Its exact form is settled with the Edge session, which knows the host's side.
+5. **A record whose value is damaged while its key is known** is not this state. A read of that key
+   says "damaged", for it knows; a list serves the rest and the damaged ones are counted in the news
+   with their kind. Where the key alone carries the meaning (a tombstone, a hold), a damaged record
+   still counts as there.
+6. **What can be made again is made again.** A fact that follows from statements (a fold record, a
+   latch) should not be answered "none, perhaps wrongly" when the statements that made it are still in
+   the store. Which kinds those are is asked of every part; making them again at the open is work
+   after the signal, not before it.
+7. **The state does not end by itself.** The note in the store is durable and the news goes on saying
+   it. How it ends after the agent or the owner has judged (a judgement kept beside the evidence, not
+   in place of it) is not designed.
+
+**The risk this accepts, said once plainly:** while a node serves in that state, a lost record that
+forbade something forbids it no longer, and the node cannot know which. The signal names that class
+apart from the others so that an agent can act on it first.
+
+What changes in the tests: "no read says none where a fact may be lost" becomes "no such answer
+without the count and the signal"; a node whose genesis is seeded opens in the state; part E's proof of
+"nothing is lost without a word" is unchanged, since the word is what the signal carries.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
@@ -2464,8 +2516,10 @@ owner's to ask for.
   above); a power cut between two calls of a door, and the engine's start (not tried; a cut inside
   each call is tried, above); the writer's lock on the new backend under threads (being written).
 - Not designed: who tidies a node's store and when (nobody does today, so no space comes back).
-- The owner's word: what a node does after it lost records (today every read stops, and a node whose
-  genesis is seeded does not open); whether one process for each store is enough.
+- **Decided by the owner: after lost records a node keeps serving and says so loudly** (above). To
+  build before tag B: no read stops; every answer that may be wrong is counted by read; the data an
+  agent needs to judge; the door for the signal. Not designed: how the state ends.
+- The owner's word is still open on: whether one process for each store is enough.
 - Before B goes to `main`: `design/ceg-store/step2/ci-before-main.patch`, so that the organisation's CI
   builds and tests the feature.
 
