@@ -15,8 +15,8 @@ use ciris_persist::ask::occurrence_plan::OwedScope;
 use ciris_persist::ask::party::{seating_cites, speaker_of, trusted_through_of};
 use ciris_persist::ask::produce::{
     claim_withdraw, deferral_request_citing, deferral_response, evict_device, identity_amendment,
-    revoke_key, revoke_owner_binding, BindingScope, DeferralAnswer, DeferralCell, Eviction,
-    GrantPlacement, KeyRevocation, Pen,
+    revoke_key, BindingScope, DeferralAnswer, DeferralCell, Eviction, GrantPlacement,
+    KeyRevocation, Pen,
 };
 use ciris_persist::ask::seats::AskError;
 use ciris_persist::federation::edition2::names::RowId;
@@ -345,19 +345,7 @@ async fn a_new_owner_adds_new_keys() {
     let s = &w.n1.engine;
     w.working(s).await;
     let by_p = w.agent_bound().await;
-    let d = revoke_owner_binding(
-        &w.p.pen,
-        &KeyRevocation {
-            revoked_key: &w.a.pen.iss,
-            revoked_after_ms: None,
-            placement: GrantPlacement::SelfScope,
-            cites: &[],
-            trusted_through: &[],
-            asserted_at_ms: ENDED,
-        },
-        &id_of(&by_p[0]).0,
-    )
-    .expect("the owner's revocation");
+    let d = claim_withdraw(&w.p.pen, &by_p[0], None, ENDED).expect("the owner's end of it");
     let gone = sign(&w.p, &d).await;
     hold(s, std::slice::from_ref(&gone)).await;
     assert_eq!(signs_as(s, &w.a2).await, None, "no owner, no further key");

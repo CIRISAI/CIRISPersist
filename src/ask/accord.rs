@@ -76,6 +76,7 @@ use crate::federation::FederationDirectory;
 use crate::present::root::{BUNDLE_TYP, HALT_FAMILY};
 use crate::present::route::PRoute;
 use ciris_verify_core::cde::Value;
+use ciris_verify_core::edition2::identity_ref;
 use ciris_verify_core::namespace_match::family_id;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -659,7 +660,8 @@ where
             what: "the accord holders in force cannot be read",
         })?
         .into_iter()
-        .map(|h| h.identity_ref)
+        // By identity, and by the key a later bundle may have moved them to.
+        .flat_map(|h| [identity_ref(&h.kid), h.identity_ref])
         .collect();
     let mut halts: BTreeMap<String, Vec<RowId>> = BTreeMap::new();
     let mut out = Vec::with_capacity(held.len());

@@ -1359,3 +1359,14 @@ pub(super) async fn is_a_disclosure(
     })
     .await
 }
+
+impl CegBackend {
+    // BlobFloorStore
+
+    pub(crate) async fn streams_of_manifest(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Vec<String>, crate::federation::BlobError> {
+        not_yet("streams_of_manifest")
+    }
+}

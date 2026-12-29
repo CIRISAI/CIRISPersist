@@ -170,7 +170,8 @@ async fn v313_slims_a_fat_row_sqlite() {
                 // Every later migration is undone too, so refinery sees no
                 // later version over the forgotten V313.
                 sql.execute_batch(
-                    "DROP TABLE local_agent_records; DROP TABLE local_agent_record_views; \
+                    "DELETE FROM refinery_schema_history WHERE version = 320; \
+             DROP TABLE local_agent_records; DROP TABLE local_agent_record_views; \
              DROP TABLE local_agent_record_origins; DROP TABLE local_agent_record_feed; \
              DELETE FROM refinery_schema_history WHERE version = 319; \
              DROP TABLE ceg_room_rows; \
@@ -243,7 +244,9 @@ async fn v313_slims_a_fat_row_postgres() {
                 assert_eq!(gone, 1, "V313 was recorded");
                 client
                     .batch_execute(
-                        "DROP TABLE cirislens.local_agent_records; \
+                        "DROP INDEX cirislens.federation_dag_chunks_by_stream; \
+             DELETE FROM ciris_persist_schema_history WHERE version = 320; \
+             DROP TABLE cirislens.local_agent_records; \
              DROP TABLE cirislens.local_agent_record_views; \
              DROP TABLE cirislens.local_agent_record_origins; \
              DROP TABLE cirislens.local_agent_record_feed; \

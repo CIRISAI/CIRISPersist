@@ -3624,6 +3624,13 @@ impl crate::federation::blob_admit::BlobFloorStore for CegBackend {
         CegBackend::stream_manifests(self, stream_id).await
     }
 
+    async fn streams_of_manifest(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Vec<String>, crate::federation::BlobError> {
+        CegBackend::streams_of_manifest(self, sha256).await
+    }
+
     async fn stream_producer(
         &self,
         stream_id: &str,

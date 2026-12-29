@@ -491,13 +491,14 @@ async fn found_in(stores: &[&Engine], p: &Person, a: &Person, tag: &str) -> Room
         })
         .collect();
     let nonce: [u8; 32] = sha2::Sha256::digest(format!("{tag}{}", uuid::Uuid::new_v4())).into();
+    let holder = [p.pen.iss.as_str()];
     let founded = found_room(
         &p.pen,
         &Founding {
             kind: GroupKind::Community,
             name: "mls reads",
             founders: &founders,
-            duty_holders: &[],
+            duty_holders: &[("moderate", &holder)],
             consensus_protocol: "majority",
             founded_at_ms: 1_000,
             nonce: &nonce,
@@ -1666,9 +1667,11 @@ async fn added_back(dsn: &str) {
     );
     // A Commit whose past holds the removal and its answer, but neither the
     // add back nor h's answer that landed it. The vouch names the add back;
-    // the answer is held here and in neither past. The Kernel's Commit
-    // reading (`mls::vouches_for_commit`, Kernel 0.8.0) reads the return over
-    // everything held: it stands, and the vouch naming it counts.
+    // the answer is held here and in neither past. Kernel 0.8.0 to 0.12.3 read
+    // the return over everything held. Since 0.16.0 it is read over the two
+    // pasts, so that every node reads alike, and the return has not landed
+    // there: the vouch does not count at this Commit. (What a vouch or a Commit
+    // is to name of such a return is before the Kernel and the Constitution.)
     let at2 = commit_naming(
         &w,
         &[r.add_b, r.add_h, r.yes_row, r.ev_row, r.vote_row],
@@ -1678,8 +1681,8 @@ async fn added_back(dsn: &str) {
     let e2 = ends_at(&w, &at2).await;
     assert_eq!(
         end_of(&e2, named.id),
-        None,
-        "the return's landing answer is held, in neither past: the vouch is not at an end: {e2:?}"
+        Some(VouchEndHow::KeyEnded),
+        "the return's landing answer is in neither past: {e2:?}"
     );
     assert_eq!(
         end_of(&e2, unnamed.id),
@@ -1695,8 +1698,8 @@ async fn added_back(dsn: &str) {
         &read_at(&w, l(0x45), &at2).await,
         named.id,
         &r.b.pen.iss,
-        VouchStatus::Live,
-        "the vouch naming the new place counts at a Commit that names no answer of it",
+        VouchStatus::NotLive,
+        "nor does the vouch count at a Commit that names no answer of it",
     );
 }
 
