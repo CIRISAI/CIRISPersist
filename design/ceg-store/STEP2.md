@@ -417,6 +417,30 @@ At 76eb4fbb every test that takes no address passes, and **no test stops at a mi
 | they are in `src/ask` and get their arm in step 3 | 10: `content_grants_invariants` 6, `disclosures_invariants` 4 |
 | **tables that step 5 takes out**: traces and the audit, which this backend does not keep | 4 in `src/retention`: `archive_audit_range_preserves_chain`, `archive_audit_range_rejects_multi_tenant`, `backfill_moves_admission_but_not_the_producer_timestamp_606`, `delete_traces_older_than_caps_rows` |
 
+**Who writes what is left**, of the functions that a door reaches (group c, `step2/NOT-YET-DOORS.md`). Part S keeps this table; a part
+that is free asks for its next lines.
+
+| functions | who | state |
+|---|---|---|
+| dial hints 4 | agent | written |
+| `store_space` | blobs | written |
+| `fold_slot_held`, `fold_slot_rows`, `put_scope_blob`, `get_scope_blob` | blobs | written |
+| on the way of `receive_and_persist` 9: `resolve_identity_for_occurrence`, `admission_community_key_ids`, `admission_family_key_ids`, `lookup_community`, `lookup_family`, `list_identity_occurrences_for`, `list_identity_occurrences_by_occurrence_key` (written), `list_signed_identity_occurrences_for`, `list_identity_occurrence_revocations_for` | agent | in work |
+| `drop_held_row`, `purge_delete_tombstoned_trace` | erase | in work |
+| `accord_skips`, `note_accord_skip`, `clear_accord_skip` | rows | after its threads test |
+| `get_attestation`, `execute_attestation_query`, `list_attestations_referencing`, `key_edition`, `list_canonical_withdrawals`, `record_hard_case`, `community_dek_set_retain_past_epochs` | keys and fold | after its power-cut test |
+| `blackhole_` 5 | open | whoever is free first |
+| trace reads 4, detection events 3, aggregation tiers 3, fountain content 5, storage budgets 3 | part S | **refused by name**, see below |
+
+**What this store does not keep, it refuses by name** (`not_kept` in `mod.rs`): "this store keeps no fountain content: such rows are not
+statements of the CEG". `Engine::keeps_tables()` says it beforehand, and no such call is noted in `CIRIS_CEG_NOT_YET`. The rule for which answer:
+
+- **What writes or reads such rows is an error.** "None" would be true, but a caller takes it for "looked, and there is none": a scoring
+  (`src/ask/scoring.rs`) would count no people for an agent whose traces it was sent, and a publisher would think that its content has faded.
+- **What only removes them answers 0**, which is true, and an erasure must not fail for want of rows: `evict_fountain_content_to_tier`,
+  `evict_fountain_content_hard_delete`, `delete_traces_older_than`, and `delete_traces_for_agent_id_hash`, whose door has dropped the
+  traces' bodies before it asks. The signed trace rows stay, on SQLite too.
+
 **The tables that step 5 takes out.** This backend keeps neither trace rows (`trace_events`, `trace_llm_calls`) nor the audit's
 entries. A trace that comes in a batch is a statement: the statement and its bytes are kept, and the answer is "taken", with 0 rows
 inserted. This node's own trace, `keep_trace_local`, has no statement and is refused by name before anything is done.
@@ -426,7 +450,7 @@ inserted. This node's own trace, `keep_trace_local`, has no statement and is ref
 the functions that are left are sorted by who can reach them, in `step2/NOT-YET-DOORS.md` (`callers.py`, from the compiler's
 own list of calls): (a) nothing calls it, (b) no door reaches it, (c) a `pub` function of `Engine`, `ask`, `present` or `edition2` does.
 
-That does not say that the backend is done. 345 of the 482 functions still answer "not yet", by name in `step2/NOT-YET.md`
+That does not say that the backend is done. 316 of the 482 functions still answer "not yet", by name in `step2/NOT-YET.md`
 (`shell.py not-yet`); no test that takes an address reaches them. Edge's own suite may.
 
 `count.py now NOTES LOG` makes the number and the list of missing functions. The sorting is by the error each test gives.
