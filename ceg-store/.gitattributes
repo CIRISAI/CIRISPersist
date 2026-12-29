@@ -1,0 +1,3 @@
+# The store's tests read source files and compare bytes. A checkout on Windows must give the same
+# bytes as anywhere else, so every text file here has line ends of one kind.
+* text=auto eol=lf

@@ -12,17 +12,16 @@ mod door_cuts;
 #[allow(unused_imports)]
 mod erase_scene;
 
+#[path = "common/file_scene.rs"]
+mod file_scene;
+
 use ceg_store::sim::SimFiles;
-use ciris_persist::ask::chunks::{plan_file, PlannedFile};
-use ciris_persist::ask::produce::{
-    file_row, found_room, takedown_notice, ContentFacts, FileAddress, FileBody, Founder, Founding,
-    GroupKind, RoomVoice, TakedownNotice,
-};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use door_cuts::*;
 use erase_scene::*;
+use file_scene::{comes_while, file, nothing, takedown, TakedownScene};
 use sha2::Digest as _;
 use std::sync::Arc;
 
@@ -112,62 +111,13 @@ async fn words_arrive_and_are_withdrawn() {
     );
 }
 
-/// A file's row in a room, and the author's withdrawal of it.
-async fn file(a: &Person, bytes: &[u8], chunked: bool) -> FileScene {
-    let (room, _, head, founded) = chat_in_room(a, a, "the room", 14).await;
-    let facts = ContentFacts {
-        kind: GroupKind::Community,
-        group: &founded.group,
-        head: &head,
-        prev: None,
-        further_prev: &[],
-        answers: None,
-        voice: RoomVoice::Public,
-        asserted_at_ms: 2500,
-    };
-    let body = FileBody::Public {
-        format: "application/octet-stream",
-        name: "f.bin",
-        codec: None,
-    };
-    let digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(bytes)));
-    let stream = format!("file-{}", hex::encode([9; 32]));
-    let plan = plan_file(&stream, bytes, 20_000, None).expect("plan");
-    let address = if chunked {
-        FileAddress::Stream(&stream)
-    } else {
-        FileAddress::Digest(&digest)
-    };
-    let drafted =
-        file_row(&a.pen, address, bytes.len() as u64, None, &body, &facts).expect("a file's row");
-    let row = a.engine.sign_draft(&drafted.draft).await.expect("signed");
-    let sth = a
-        .engine
-        .sign_stream_sth(&stream, &plan.leaves(), plan.chunks.len() as u64)
-        .await
-        .expect("a head");
-    FileScene {
-        known: puts(&[&a.record, &room, &row]),
-        withdrawal: puts(&[&withdraw_chat(a, &row, &head).await]),
-        id: RowId::of_statement(&row).expect("a row"),
-        plan: Arc::new(plan),
-        sth: Arc::new(sth),
-    }
-}
-
-struct FileScene {
-    known: Door,
-    withdrawal: Door,
-    id: RowId,
-    plan: Arc<PlannedFile>,
-    sth: Arc<ciris_verify_core::transparency::SignedTreeHead>,
-}
-
 #[tokio::test]
 async fn a_file_comes_and_goes() {
     let a = person(0xF1, M).await;
     let bytes: Vec<u8> = b"THE-FILE ".iter().copied().cycle().take(30_000).collect();
     let f = file(&a, &bytes, false).await;
+    let known = puts(&f.known.iter().collect::<Vec<_>>());
+    let withdrawal = puts(&[&f.withdrawn]);
     let id = f.id;
     let put: Door = Box::new(move |e| {
         let bytes = bytes.clone();
@@ -182,7 +132,7 @@ async fn a_file_comes_and_goes() {
         "a file's bytes",
         &new_disk(),
         &node(0xF3),
-        &[&f.known],
+        &[&known],
         &put,
         &[],
     )
@@ -192,8 +142,8 @@ async fn a_file_comes_and_goes() {
         "the file is withdrawn",
         &new_disk(),
         &node(0xF3),
-        &[&f.known, &put],
-        &f.withdrawal,
+        &[&known, &put],
+        &withdrawal,
         &[],
     )
     .await
@@ -215,6 +165,8 @@ async fn a_file_in_chunks_comes_and_goes() {
         .flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes())
         .collect();
     let f = file(&a, &bytes, true).await;
+    let known = puts(&f.known.iter().collect::<Vec<_>>());
+    let withdrawal = puts(&[&f.withdrawn]);
     let (id, plan, sth) = (f.id, f.plan.clone(), f.sth.clone());
     let manifest: Door = Box::new(move |e| {
         let (plan, sth) = (plan.clone(), sth.clone());
@@ -243,7 +195,7 @@ async fn a_file_in_chunks_comes_and_goes() {
         "a file's manifest",
         &new_disk(),
         &node(0xF3),
-        &[&f.known],
+        &[&known],
         &manifest,
         &[],
     )
@@ -253,7 +205,7 @@ async fn a_file_in_chunks_comes_and_goes() {
         "its chunks",
         &new_disk(),
         &node(0xF3),
-        &[&f.known, &manifest],
+        &[&known, &manifest],
         &chunks,
         &[],
     )
@@ -270,8 +222,8 @@ async fn a_file_in_chunks_comes_and_goes() {
         "the chunked file is withdrawn",
         &new_disk(),
         &node(0xF3),
-        &[&f.known, &manifest, &chunks],
-        &f.withdrawal,
+        &[&known, &manifest, &chunks],
+        &withdrawal,
         &[],
     )
     .await
@@ -451,85 +403,16 @@ async fn a_genesis_comes_in_two_parts() {
 #[tokio::test]
 async fn a_takedown() {
     let a = person(0xF1, M).await;
-    let founded = found_room(
-        &a.pen,
-        &Founding {
-            kind: GroupKind::Community,
-            name: "a room",
-            founders: &[Founder {
-                key: a.pen.iss.clone(),
-                role: None,
-            }],
-            duty_holders: &[("moderate", &[&a.pen.iss]), ("takedown", &[&a.pen.iss])],
-            consensus_protocol: "majority",
-            founded_at_ms: 1000,
-            nonce: &[7; 32],
-            membership: None,
-            cites: &[],
-            voice: None,
-        },
-    )
-    .expect("a room");
-    let room = a.engine.sign_draft(&founded.draft).await.expect("signed");
-    let head = RowId::of_statement(&room).expect("a row").0;
     let bytes: Vec<u8> = b"THE-FILE ".iter().copied().cycle().take(20_000).collect();
     let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
-    let digest = format!("sha256:{}", hex::encode(sha));
-    let facts = ContentFacts {
-        kind: GroupKind::Community,
-        group: &founded.group,
-        head: &head,
-        prev: None,
-        further_prev: &[],
-        answers: None,
-        voice: RoomVoice::Public,
-        asserted_at_ms: 2500,
+    let TakedownScene { known, id, act } = takedown(&a, &bytes).await;
+    // the bytes come, or are on their way, before the notice: a held notice refuses them
+    let [known @ .., notice] = &known[..] else {
+        panic!("the notice is the last")
     };
-    let body = FileBody::Public {
-        format: "application/octet-stream",
-        name: "f.bin",
-        codec: None,
-    };
-    let drafted = file_row(
-        &a.pen,
-        FileAddress::Digest(&digest),
-        bytes.len() as u64,
-        None,
-        &body,
-        &facts,
-    );
-    let row = a
-        .engine
-        .sign_draft(&drafted.expect("a file's row").draft)
-        .await
-        .expect("signed");
-    let id = RowId::of_statement(&row).expect("a row");
-    let me = a.pen.iss.as_str();
-    let notice = takedown_notice(
-        &a.pen,
-        &TakedownNotice {
-            legal_basis: "court_order",
-            kind: GroupKind::Community,
-            group: &founded.group,
-            head: &head,
-            content_row: &id.0,
-            content_sha256: &sha,
-            content_holders: &[me],
-            claimant: me,
-            jurisdiction: "US",
-            good_faith_statement: "in good faith",
-            claim_text: "it has to go",
-            counter_notice_channel: None,
-            expires_at_ms: None,
-            voice: RoomVoice::Public,
-            asserted_at_ms: 3000,
-        },
-    )
-    .expect("a notice");
-    let notice = a.engine.sign_draft(&notice).await.expect("signed");
-    let act = RowId::of_statement(&notice).expect("a row");
-    // the bytes come before the notice: a held notice refuses them
-    let (known, told) = (puts(&[&a.record, &room, &row]), puts(&[&notice]));
+    let (known, told) = (puts(&known.iter().collect::<Vec<_>>()), puts(&[notice]));
+    let and_then = puts(&[notice]);
+    let the_bytes = bytes.clone();
     let put: Door = Box::new(move |e| {
         let bytes = bytes.clone();
         Box::pin(async move { format!("{:?}", e.put_file_bytes(&id, &bytes).await.map(|_| ())) })
@@ -540,6 +423,13 @@ async fn a_takedown() {
                 .chars()
                 .take(90)
                 .collect()
+        })
+    });
+    let carry_out_too: Door = Box::new(move |e| {
+        let told = and_then(e);
+        Box::pin(async move {
+            told.await;
+            format!("{:?}", e.takedown_tombstone(&act).await.is_ok())
         })
     });
     let sweep: Door = Box::new(move |e| {
@@ -558,6 +448,49 @@ async fn a_takedown() {
                 .collect()
         })
     });
+    // the notice is carried out while the bytes are on their way
+    let once_more = comes_while(id, the_bytes.clone(), nothing());
+    let refused: Door = {
+        let once_more = std::rc::Rc::new(once_more);
+        Box::new(move |e| {
+            let once_more = once_more.clone();
+            Box::pin(async move {
+                let said = once_more(e).await;
+                let look = everything(e);
+                let holds = |k: &str| look.iter().any(|l| kind(l) == k);
+                let told = e.federation_directory().edition2_voices(&act).await;
+                let told = !told.expect("asked").is_empty();
+                let held = holds("piece");
+                // a held notice counts, carried out or not
+                assert_eq!(held, !told, "{said}");
+                let served = e.file_bytes(&sha).await.expect("asked").is_some();
+                assert_eq!(served, held, "{said}");
+                said
+            })
+        })
+    };
+    let late = comes_while(id, the_bytes, carry_out_too);
+    cut(
+        "a takedown while the bytes come",
+        &new_disk(),
+        &node(0xF6),
+        &[&known],
+        &late,
+        &[("the bytes again", &refused), ("closing it", &close)],
+    )
+    .await
+    .is(
+        &[
+            "put_edition2_statement",
+            "purge_put_execution",
+            "has_blob",
+            "has_blob",
+            "has_blob",
+            "has_blob",
+            "purge_mark_finalized",
+        ],
+        &[],
+    );
     cut(
         "a takedown",
         &new_disk(),

@@ -367,6 +367,67 @@ mod below_every_door {
         }
     }
 
+    /// A whole log is lost: its files are gone, or nothing in them can be read. The node starts all the same, says which log and what
+    /// that means before all else, and the files that are there stay until the host has them removed.
+    #[tokio::test]
+    async fn a_node_starts_though_a_whole_log_is_lost() {
+        use ciris_persist::store::ceg::Which;
+        for (log, prefix) in [(Which::Statements, "log-"), (Which::Facts, "own-")] {
+            for gone in [true, false] {
+                let case = format!("{prefix}, gone: {gone}");
+                let folder = tempfile::tempdir().unwrap();
+                let address = format!("ceg://{}/store", folder.path().display());
+                let row = statements(1).remove(0);
+                {
+                    let engine = open(&address).await.unwrap();
+                    let directory = engine.federation_directory();
+                    directory.put_edition2_statement(&row).await.unwrap();
+                    let t = ceg(&engine).for_tests();
+                    t.put_fact("DEVICE", b"a", b"1").await.unwrap();
+                }
+                for file in std::fs::read_dir(folder.path().join("store")).unwrap() {
+                    let file = file.unwrap();
+                    if file.file_name().to_string_lossy().starts_with(prefix) {
+                        if gone {
+                            std::fs::remove_file(file.path()).unwrap();
+                        } else {
+                            let len = std::fs::read(file.path()).unwrap().len();
+                            std::fs::write(file.path(), vec![7; len]).unwrap();
+                        }
+                    }
+                }
+                for again in [false, true] {
+                    let engine = open(&address).await.expect(&case);
+                    let news = engine.store_news().unwrap();
+                    let lost: Vec<_> = news.logs_lost.iter().map(|l| l.log).collect();
+                    if gone && again {
+                        // KNOWN: nothing is set aside, so the store says it at that one open only
+                        assert_eq!(lost, [], "{case}");
+                    } else {
+                        assert_eq!(lost, [log], "{case}: {news:?}");
+                        assert_eq!(news.logs_lost[0].files.is_empty(), gone, "{case}");
+                        assert!(!news.is_well());
+                        let mut signals = engine.store_signals().unwrap();
+                        let mut told = std::iter::from_fn(|| signals.try_recv().ok());
+                        assert!(told.any(|s| s == Signal::LogLost { log }), "{case}");
+                    }
+                    assert_eq!(news.records_lost, log == Which::Facts, "{case}");
+                    // it goes on
+                    let directory = engine.federation_directory();
+                    let new = directory.put_edition2_statement(&row).await.unwrap();
+                    assert_eq!(new, log == Which::Statements && !again, "{case}");
+                }
+                let engine = open(&address).await.expect(&case);
+                assert_eq!(engine.remove_files_set_aside(log).await.unwrap(), !gone);
+                assert!(!engine.remove_files_set_aside(log).await.unwrap(), "once");
+                assert_eq!(engine.store_news().unwrap().logs_lost, []);
+                drop(engine);
+                let engine = open(&address).await.expect(&case);
+                assert_eq!(engine.store_news().unwrap().logs_lost, []);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_damaged_statement_is_missing_and_the_others_are_not() {
         let folder = tempfile::tempdir().unwrap();

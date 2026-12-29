@@ -1,4 +1,5 @@
 use super::*;
+use crate::log::Harm;
 use crate::{
     index::{Commit, Fact},
     types::{Key, Position, Space},
@@ -56,6 +57,12 @@ impl Index for Lying {
     }
     fn flush(&self) -> Result<()> {
         self.0.flush()
+    }
+    fn tied_to(&self) -> u64 {
+        self.0.tied_to()
+    }
+    fn tie(&mut self, log: u64) -> Result<()> {
+        self.0.tie(log)
     }
     fn reset(&mut self, rule: u64) -> Result<()> {
         self.0.reset(rule)
@@ -322,7 +329,15 @@ fn a_lost_statement_that_was_put_again() {
     without.add(&again).unwrap();
     anew.index = without;
     for damaged in [true, false] {
-        anew.damage = vec![Damage { file: "log-00000001".into(), at: 4096, len: 200, statement: None }];
+        anew.damage = vec![Damage {
+            kind: Harm::Record,
+            file: "log-00000001".into(),
+            at: 4096,
+            len: 200,
+            statement: None,
+            fact: None,
+            between: Default::default(),
+        }];
         anew.damage.truncate(damaged.into());
         let mut answer = Answer::default();
         anew.compare(&index, &mut answer);
@@ -394,7 +409,15 @@ fn words_without_the_key_of_a_fact() {
 /// Damage in the log: the kept index knows more of that statement, and only of that one.
 #[test]
 fn a_damaged_statement_is_left_out() {
-    let hurt = Damage { file: "log-00000001".into(), at: 2048 + 150, len: 8, statement: Some([2; 32]) };
+    let hurt = Damage {
+        kind: Harm::Record,
+        file: "log-00000001".into(),
+        at: 2048 + 150,
+        len: 8,
+        statement: Some([2; 32]),
+        fact: None,
+        between: Default::default(),
+    };
     let (index, _) = model(vec![], RULE);
     // the log gives no reading of it
     let (_, mut anew) = model(vec![hurt], RULE);
@@ -417,7 +440,15 @@ fn a_damaged_statement_is_left_out() {
     assert_eq!((answer.differences.len(), answer.left_out), (0, 1), "{answer:?}");
     // the same with the record of number 4 lost whole, and the damage there
     anew.index = all_gone;
-    anew.damage = vec![Damage { file: "log-00000001-b".into(), at: 4096, len: 200, statement: None }];
+    anew.damage = vec![Damage {
+        kind: Harm::Record,
+        file: "log-00000001-b".into(),
+        at: 4096,
+        len: 200,
+        statement: None,
+        fact: None,
+        between: Default::default(),
+    }];
     let mut answer = Answer::default();
     anew.compare(&index, &mut answer);
     assert_eq!((answer.differences.len(), answer.left_out), (0, 1), "{answer:?}");
@@ -443,4 +474,32 @@ fn an_index_that_breaks_off() {
         assert!(matches!(answer.broke_off, Some(Error::Damaged { at: 7, .. })));
         assert_eq!(answer.parts.len(), 1, "only the numbers: {:?}", answer.parts);
     }
+}
+
+/// `Lying` has only the trait's own `all_facts`, which asks for each space. It must say what the model says in one walk.
+#[test]
+fn all_facts_by_asking_for_every_space() {
+    let mut index = MemoryIndex::default();
+    let spaces = [0, 1, 1, 256, Space::MAX, Space::MAX];
+    let put = |(n, space): (u32, Space)| Fact::Put(space, vec![9 - n as u8], At { segment: 1, offset: n, len: 1 });
+    index.add(&Commit { facts: (0..).zip(spaces).map(put).collect(), ..Commit::default() }).unwrap();
+    let asked = |index: &dyn Index, limit: usize| {
+        let mut all = vec![];
+        index
+            .all_facts(&mut |space, key, at| {
+                all.push((space, key.to_vec(), at));
+                if all.len() < limit {
+                    Walk::On
+                } else {
+                    Walk::Stop
+                }
+            })
+            .unwrap();
+        all
+    };
+    let all: Vec<_> = (1..=7).map(|limit| asked(&index, limit)).collect();
+    assert_eq!(all[6].len(), 6);
+    assert!(all[6].is_sorted());
+    let lying = Lying(index, Lie::None);
+    (1..=7).zip(&all).for_each(|(limit, of_it)| assert_eq!(&asked(&lying, limit), of_it));
 }

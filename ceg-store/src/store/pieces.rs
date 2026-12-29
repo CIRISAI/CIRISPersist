@@ -68,7 +68,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Is this piece held?
     pub fn has_piece(&self, hash: &Id) -> Result<bool> {
-        Ok(self.at(PIECES, hash)?.is_some())
+        self.asking(|| Ok(self.at(PIECES, hash)?.is_some()))
     }
 
     /// Keep a piece of `len` bytes under its hash, which is not checked. It is safe when this returns.
@@ -102,14 +102,16 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// Begin a piece of `len` bytes. `Error::Invalid`: it is held, or somebody is writing it.
     pub fn begin_piece(&self, hash: &Id, len: u64) -> Result<PieceWriter<F>> {
         let claim = self.claim(hash)?;
-        let mut w = self.writer()?;
-        if self.at(log::LOOSE, hash)?.is_some() {
-            // left over from a writer that was dropped
-            self.remove_file(&mut w, hash)?;
-        }
-        let begun = w.log.begin_piece(hash, len, &|space, key| self.at(space, key));
-        let (writer, commit) = self.done(&w, begun)?;
-        self.tell(&mut w, &commit)?;
+        let writer = self.changing(|w| {
+            if self.at(log::LOOSE, hash)?.is_some() {
+                // left over from a writer that was dropped
+                self.remove_file(w, hash)?;
+            }
+            let begun = w.log.begin_piece(hash, len, &|space, key| self.at(space, key));
+            let (writer, commit) = self.done(w, begun)?;
+            self.tell(w, &commit)?;
+            Ok(writer)
+        })?;
         Ok(PieceWriter { writer, claim: Some(claim) })
     }
 
@@ -120,10 +122,11 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             // nobody waits for this one
             piece.writer.sync()?;
         }
-        let mut w = self.writer()?;
-        let done = w.log.finish_piece(&mut piece.writer, &|space, key| self.at(space, key));
-        let commit = self.done(&w, done)?;
-        self.tell(&mut w, &commit)?;
+        self.changing(|w| {
+            let done = w.log.finish_piece(&mut piece.writer, &|space, key| self.at(space, key));
+            let commit = self.done(w, done)?;
+            self.tell(w, &commit)
+        })?;
         piece.claim = None;
         Ok(())
     }
@@ -131,11 +134,19 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// Give up a piece that is being written: nothing of it is left when this returns.
     pub fn give_up_piece(&self, piece: PieceWriter<F>) -> Result<()> {
         // nobody begins it again before it is gone
+        let hash = *piece.hash();
         let PieceWriter { writer, claim: _claim } = piece;
-        let mut w = self.writer()?;
-        let given_up = w.log.give_up_piece(writer, &|space, key| self.at(space, key));
-        let commit = self.done(&w, given_up)?;
-        self.tell(&mut w, &commit)
+        let mut writer = Some(writer);
+        self.changing(|w| {
+            self.at(log::LOOSE, &hash)?;
+            let Some(writer) = writer.take() else {
+                // the index broke when the writer had gone already, and its file had not
+                return self.remove_file(w, &hash);
+            };
+            let given_up = w.log.give_up_piece(writer, &|space, key| self.at(space, key));
+            let commit = self.done(w, given_up)?;
+            self.tell(w, &commit)
+        })
     }
 
     /// Remove a piece. It is in no file when this returns. False: nothing of it was there. `Error::Invalid`: somebody
@@ -145,12 +156,13 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// been lost, or its writer was dropped.
     pub fn remove_piece(&self, hash: &Id) -> Result<bool> {
         let _claim = self.claim(hash)?;
-        let mut w = self.writer()?;
-        if !self.has_piece(hash)? && !w.log.has_piece_file(hash)? {
-            return Ok(false);
-        }
-        self.remove_file(&mut w, hash)?;
-        Ok(true)
+        self.changing(|w| {
+            if self.at(PIECES, hash)?.is_none() && !w.log.has_piece_file(hash)? {
+                return Ok(false);
+            }
+            self.remove_file(w, hash)?;
+            Ok(true)
+        })
     }
 
     /// Remove a piece, or a file that is none.

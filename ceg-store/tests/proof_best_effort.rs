@@ -71,7 +71,7 @@ impl Place for Loose {
     type Files = Loose;
     type Index = EngineOn<Loose>;
     fn open_store(&self, version: u64, settings: Settings) -> Result<(On<Self>, Opening)> {
-        Store::open(Arc::new(self.clone()), || EngineOn::open(self.clone()), ByBytes(version), settings)
+        Store::open(Arc::new(self.clone()), || settings.open_index(self.clone()), ByBytes(version), settings)
     }
     fn delete_index(&self) -> Result<()> {
         self.files.delete("index")
@@ -93,6 +93,8 @@ struct LooseWork {
     index: Mutex<Index>,
     /// Why a store did not open; how often; how often it did when the caller said to begin a lost log anew.
     refused: Mutex<BTreeMap<String, (u64, u64)>>,
+    /// Statements that were wholly on a disk, all shown; and what was not right about that, how often.
+    on_disk: Mutex<(u64, BTreeMap<String, u64>)>,
 }
 
 /// What the index changes: the same disk opened with it and without.
@@ -109,7 +111,14 @@ struct Index {
 
 impl LooseWork {
     fn new(seed: u64, keeps: bool) -> Self {
-        LooseWork { seed, keeps, other: Mutex::default(), index: Mutex::default(), refused: Mutex::default() }
+        LooseWork {
+            seed,
+            keeps,
+            other: Mutex::default(),
+            index: Mutex::default(),
+            refused: Mutex::default(),
+            on_disk: Mutex::default(),
+        }
     }
     /// Without an index both times, as it is there after every end that was no close.
     fn open_twice(&self, disk: Disk) {
@@ -153,6 +162,7 @@ impl LooseWork {
         let opened = self.place(&files).open_store(1, anew);
         if let Ok((_, opening)) = &opened {
             assert!(!opening.damage.is_empty(), "a log was begun anew and nobody is told");
+            assert!(opening.facts_lost || !why.contains("own"), "the facts were begun anew and nobody is told");
         }
         let done = opened.and_then(|(store, _)| look_at(store, &files, settings(), || self.open(&files)));
         let right = done.is_ok_and(|seen| seen.takes_a_new_row && seen.index_right);
@@ -173,10 +183,21 @@ impl Subject for LooseWork {
         }
         let before = (!self.keeps).then(|| files.disk());
         let opened = self.place(files).open_store(1, settings());
-        if let (Err(e), Some(before)) = (&opened, before) {
-            self.with_the_word(e, before);
+        match (&opened, before) {
+            (Err(e), Some(before)) => self.with_the_word(e, before),
+            // the disk may lose anything, but what it kept is for the store to show
+            (Ok((store, _)), Some(before)) => {
+                let found = nothing_on_the_disk_is_passed_over(store, &before, &files.disk());
+                let mut on_disk = self.on_disk.lock().unwrap();
+                match found {
+                    Ok(n) => on_disk.0 += n,
+                    Err(e) => *on_disk.1.entry(e).or_default() += 1,
+                }
+            }
+            _ => {}
         }
         let (store, opening) = opened?;
+        unrecorded_is_right(&store, &files.disk(), &opening)?;
         match self.keeps && !opening.damage.is_empty() {
             true => Err(Error::Invalid(FALSE_DAMAGE)),
             false => Ok(store),
@@ -245,6 +266,13 @@ fn without_syncs() -> (u64, u64) {
         let refused = work.refused.into_inner().unwrap();
         println!("  why it did not open: how often, and how often it did with the word: {refused:?}");
         assert!(refused.values().all(|r| r.0 == r.1), "{refused:?}");
+        let (shown, not) = work.on_disk.into_inner().unwrap();
+        println!(
+            "  {shown} statements that were wholly on the disk, all shown; not right: {} {:?}",
+            not.values().sum::<u64>(),
+            not.iter().take(6).collect::<Vec<_>>()
+        );
+        assert!(shown > 100 && not.is_empty());
         let (others, first) = work.other.into_inner().unwrap();
         println!("  on {others} a second open was not as the first {first}");
         all = (all.0 + others, all.1 + r.disks);
@@ -316,4 +344,40 @@ fn a_second_open_finds_what_the_first_one_found() {
         disk.0.remove("index");
     }
     assert_eq!(found[1], found[0], "the second open lost what the first one had shown");
+}
+
+/// A key has three records: a value, the value that took its place, and the last word, which is lost. The second was
+/// overwritten when the third came, but where syncs are not kept the overwriting of the first may be lost: it is whole.
+/// The open overwrites it once more, and if that commit is not whole only after it was told. So it must not list the key by that place, or the next open lists other keys.
+#[test]
+fn a_key_whose_last_word_is_lost_is_listed_by_every_open_or_by_none() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let put = |key, value| ceg_store::log::Change { space: 1, key, value: Some(value) };
+    s.change(&[put(b"kk", b"the first value of it")]).unwrap();
+    let first = files.disk().0["own-00000001"].clone();
+    s.change(&[put(b"kk", b"the second one"), put(b"l", b"in the same commit")]).unwrap();
+    // so that this one is not the last, which is seen to before anything is shown
+    s.change(&[put(b"m", b"another")]).unwrap();
+    let before = files.disk().0["own-00000001"].len();
+    s.change(&[put(b"kk", b"the last word")]).unwrap();
+    drop(s);
+    let mut disk = without_index(files.disk()).disk();
+    let own = Arc::make_mut(disk.0.get_mut("own-00000001").unwrap());
+    own.truncate(before);
+    own[..first.len()].copy_from_slice(&first);
+    let beside = own.windows(18).position(|w| w == b"in the same commit").unwrap();
+    own[beside] ^= 1;
+    let listed = [1, 2, 3].map(|_| {
+        let files = SimFiles::from_disk(disk.clone(), false);
+        let (s, opening) = open(&files).unwrap();
+        let read = s.fact(1, b"kk").map_err(|e| e.to_string());
+        println!("lists {:?}, reads {read:?}; {opening:?}", s.facts(1, &[], 9).unwrap());
+        assert!(!matches!(read, Ok(Some(_))), "an old value is served");
+        let listed = s.facts(1, &[], 9).unwrap();
+        drop(s);
+        disk = without_index(files.disk()).disk();
+        listed
+    });
+    assert!(listed[0] == listed[1] && listed[1] == listed[2], "{listed:?}");
 }

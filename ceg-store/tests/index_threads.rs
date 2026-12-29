@@ -140,7 +140,7 @@ fn reads_do_not_wait_for_a_sync() {
         }
         flush.join().unwrap().unwrap();
     });
-    assert_eq!(syncs, 2, "a flush is two syncs");
+    assert_eq!(syncs, 3, "a flush is two syncs of redb's, and one of the second copy of the head");
 }
 
 /// A flush that finds another one under way must not say that all is safe before it is.

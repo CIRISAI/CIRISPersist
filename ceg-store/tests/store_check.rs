@@ -7,7 +7,7 @@ use ceg_store::{
     index::{Commit, Index, Line, MemoryIndex, Table, Walk},
     log::Change,
     sim::{Rng, SimFiles},
-    store::{Checked, Store, Text},
+    store::{Broke, Checked, IndexNews, Settings, Store, Text},
     types::{At, Held, Id, Key, Number, Position, Put, Space},
     Error, Result,
 };
@@ -62,10 +62,10 @@ enum Does {
 type Waits = Arc<(Mutex<mpsc::Sender<()>>, Mutex<mpsc::Receiver<()>>)>;
 
 /// The model, with something wrong while it is compared.
-struct Odd(MemoryIndex, Arc<Mutex<Does>>, Waits);
+struct Odd<I>(I, Arc<Mutex<Does>>, Waits);
 type Each<'a> = &'a mut dyn FnMut(Held) -> Walk;
 
-impl Odd {
+impl<I: Index> Odd<I> {
     /// A table and one line more.
     fn with(&self, line: Line, table: Table, f: &mut dyn FnMut(Line) -> Walk) -> Result<()> {
         let mut all = vec![line];
@@ -82,7 +82,10 @@ impl Odd {
     }
 }
 
-impl Index for Odd {
+impl<I: Index> Index for Odd<I> {
+    fn leave_file(&self, leave: bool) {
+        self.0.leave_file(leave)
+    }
     fn covers(&self) -> (Position, Position, u64) {
         self.0.covers()
     }
@@ -91,6 +94,12 @@ impl Index for Odd {
     }
     fn flush(&self) -> Result<()> {
         self.0.flush()
+    }
+    fn tied_to(&self) -> u64 {
+        self.0.tied_to()
+    }
+    fn tie(&mut self, log: u64) -> Result<()> {
+        self.0.tie(log)
     }
     fn reset(&mut self, rule: u64) -> Result<()> {
         self.0.reset(rule)
@@ -184,7 +193,7 @@ impl Index for Odd {
     }
 }
 
-type OddStore = Store<SimFiles, Odd, ByBytes>;
+type OddStore = Store<SimFiles, Odd<MemoryIndex>, ByBytes>;
 
 /// Four statements in it; what makes it do wrong; what says that it waits, and what lets it go on.
 fn odd() -> (OddStore, Arc<Mutex<Does>>, mpsc::Receiver<()>, mpsc::Sender<()>) {
@@ -227,9 +236,10 @@ fn it_says_what_is_wrong_and_where() {
     s.put(&[put(5, 5, b"\0\0\0\0")]).unwrap();
 }
 
-/// The index gives an error or its engine panics: nobody takes that for "nothing found", and the store stops.
+/// The index gives an error or its engine panics: nobody takes that for "nothing found". The store goes on, and the next
+/// call that needs the index makes it again.
 #[test]
-fn an_index_that_breaks_off_stops_the_store() {
+fn an_index_that_breaks_off_is_made_again_by_the_next_call() {
     for how in [Does::Fails, Does::FailsLate, Does::Panics] {
         let (s, does, ..) = odd();
         *does.lock().unwrap() = how.clone();
@@ -237,14 +247,20 @@ fn an_index_that_breaks_off_stops_the_store() {
         assert!(!found.found_nothing() && found.answer.differences.is_empty());
         match (&how, &found.answer.broke_off) {
             (Does::Fails | Does::FailsLate, Some(Error::Damaged { at: 9, .. }))
-            | (Does::Panics, Some(Error::Stopped)) => {}
+            | (Does::Panics, Some(Error::IndexBroken)) => {}
             other => panic!("{other:?}"),
         }
-        assert!(s.is_stopped());
-        assert!(matches!(s.put(&[put(5, 5, b"\0\0\0\0")]), Err(Error::Stopped)));
-        assert!(matches!(s.check(), Err(Error::Stopped)));
-        // what was confirmed is still read
+        // a check changes nothing, so it does not make the index again either
+        assert!(matches!(s.check(), Err(Error::IndexBroken)) && s.index_news().is_empty() && !s.is_stopped());
+        *does.lock().unwrap() = Does::Right;
         assert!(matches!(s.statement(&id(101)).unwrap().unwrap().text, Text::Whole(_)));
+        let why = match how {
+            Does::Panics => Broke::Panicked,
+            _ => Broke::Damaged { file: "index".into(), at: 9 },
+        };
+        assert_eq!(s.index_news(), [IndexNews { why, made_again: Some(true), before: 5, facts_lost: false }]);
+        s.put(&[put(5, 5, b"\0\0\0\0")]).unwrap();
+        assert!(s.check().unwrap().found_nothing() && s.feed(0, 9).unwrap().len() == 5);
     }
 }
 
@@ -351,8 +367,13 @@ fn what_the_log_took_back_is_no_difference() {
     let done = files.operations();
     assert!(s.begin_piece(&id(3), 5).is_err() && !s.is_stopped());
     assert!(files.operations() > done, "the log was not written to");
+    let (disk, done) = (files.disk(), files.operations());
     let found = s.check().unwrap();
     assert!(found.found_nothing(), "{found:?}");
+    assert!(files.disk() == disk && files.operations() == done, "it wrote something");
+    // and the store goes on
+    s.put(&[put(2, 2, b"\0\0\0\0")]).unwrap();
+    assert!(s.check().unwrap().found_nothing());
 }
 
 /// Damage in the log is told of, and is no difference: the kept index knows more of that statement.
@@ -370,8 +391,8 @@ fn damage_in_the_log_is_no_difference() {
     assert!(answer.parts.iter().all(|p| p.0 == Part::Table(Table::Proofs) || !matches!(p.1, How::No(_))));
 }
 
-/// A key that the index alone has is told of, also where a tidying has given something up: only what lies in a segment
-/// that is gone, and of which the log knows no other value, was given up.
+/// A key that the index alone has is told of, also where the store has said that there may be such. One is lost if it was
+/// taken along (its place has no length) or its segment is gone, and the log knows no other value.
 #[test]
 fn a_fact_too_many_is_told_of() {
     let files = SimFiles::new();
@@ -382,14 +403,92 @@ fn a_fact_too_many_is_told_of() {
     s.change(&[Change { space: 1, key: b"b", value: Some(b"v") }]).unwrap();
     files.open("facts-indexed", true).unwrap().unwrap();
     let at = |segment| At { segment, offset: 1024, len: 64 };
-    for (key, segment, given_up) in [(b"a", 9, true), (b"a", 1, false), (b"b", 9, false)] {
-        *does.lock().unwrap() = Does::HasFact(1, key.to_vec(), at(segment));
+    let named = At { len: 0, ..at(1) };
+    for (key, at, given_up) in [(b"a", at(9), true), (b"a", named, true), (b"a", at(1), false), (b"b", at(9), false)] {
+        *does.lock().unwrap() = Does::HasFact(1, key.to_vec(), at);
         let c = s.check().unwrap();
-        assert_eq!((c.found_nothing(), c.given_up), (given_up, usize::from(given_up)), "{key:?} {segment}: {c:?}");
+        assert_eq!((c.found_nothing(), c.given_up), (given_up, usize::from(given_up)), "{key:?} {at:?}: {c:?}");
     }
     // and not where the store has not said that there may be some
     Files::delete(&files, "facts-indexed").unwrap();
     *does.lock().unwrap() = Does::HasFact(1, b"a".to_vec(), at(9));
     let c = s.check().unwrap();
     assert!(!c.found_nothing() && c.given_up == 0);
+}
+
+/// Changes that are not flushed are in the index's memory, and redb writes them to its file when it needs the room, also for
+/// a read. The comparison lets it write nothing; the changes are there afterwards and are flushed as ever. And an index that
+/// turns out damaged keeps its file as it was, also when the store goes.
+#[test]
+#[cfg(feature = "redb")]
+fn it_writes_nothing_beside_changes_that_are_not_flushed() {
+    let settings = Settings { index_cache: Some(64 << 10), flush_every: u32::MAX, ..settings() };
+    let bytes = statement(&[1, 2], &[2, 3], 1, 1, b"text");
+    let filled = || {
+        let files = SimFiles::new();
+        let index = files.clone();
+        let (s, _) = Store::open(Arc::new(files.clone()), || settings.open_index(index), ByBytes(1), settings).unwrap();
+        for n in 0..12 {
+            let puts: Vec<_> = (0..50).map(|m| put(n * 50 + m, n * 50 + m, &bytes)).collect();
+            s.put(&puts).unwrap();
+            if n == 8 {
+                s.flush().unwrap();
+            }
+        }
+        (files, s)
+    };
+    let (files, s) = filled();
+    let (disk, done) = (files.disk(), files.operations());
+    for _ in 0..2 {
+        assert!(s.check().unwrap().found_nothing());
+        assert!(files.disk() == disk && files.operations() == done, "it wrote something");
+    }
+    s.flush().unwrap();
+    assert!(files.disk() != disk && s.check().unwrap().found_nothing());
+    drop(s);
+
+    let mut met = 0;
+    for block in 2..40 {
+        let (files, s) = filled();
+        assert!(files.damage("index", block * 4096 + 99, 3));
+        let disk = files.disk();
+        let found = s.check().unwrap();
+        if let Some(e) = &found.answer.broke_off {
+            assert!(matches!(e, Error::Damaged { file, .. } if file == "index"), "{e}");
+            assert!(!found.found_nothing() && !s.is_stopped());
+            met += 1;
+        }
+        assert!(files.disk() == disk, "block {block}: it wrote something");
+        if found.answer.broke_off.is_some() {
+            drop(s);
+            assert!(files.disk() == disk, "block {block}: the end of the store wrote something");
+        }
+    }
+    println!("{met} of 38 damaged blocks were met");
+    assert!(met > 5);
+}
+
+/// The engine panics in the middle, with changes that are not flushed. They are in the log, and an index that broke writes
+/// nothing any more, also when the store goes.
+#[test]
+#[cfg(feature = "redb")]
+fn after_a_panic_the_index_writes_nothing_when_it_goes() {
+    let settings = Settings { flush_every: u32::MAX, ..settings() };
+    let files = SimFiles::new();
+    let does = Arc::new(Mutex::new(Does::Right));
+    let ((say, _waits), (_go, wait)) = (mpsc::channel(), mpsc::channel());
+    let open = |s: Settings| s.open_index(files.clone());
+    let index = Odd(open(settings).unwrap(), does.clone(), Arc::new((Mutex::new(say), Mutex::new(wait))));
+    let s = Store::open(Arc::new(files.clone()), || Ok(index), ByBytes(1), settings).unwrap().0;
+    for n in 0..200 {
+        s.put(&[put(n, n, b"\0\0\0\0")]).unwrap();
+    }
+    *does.lock().unwrap() = Does::Panics;
+    let disk = files.disk();
+    assert!(matches!(s.check().unwrap().answer.broke_off, Some(Error::IndexBroken)));
+    assert!(files.disk() == disk);
+    drop(s);
+    assert!(files.disk() == disk, "the end of the store wrote something");
+    let (s, _) = store_common::open(&files).unwrap();
+    assert!(s.feed(0, 999).unwrap().len() == 200 && s.check().unwrap().found_nothing());
 }

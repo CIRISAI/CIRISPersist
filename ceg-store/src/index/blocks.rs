@@ -2,7 +2,11 @@
 //!
 //! redb trusts a file that was closed cleanly, and its documentation says that it may panic on one that was
 //! altered. Nothing in this crate may panic on what it reads, so every block is checked here before redb sees
-//! it: redb is only ever given what redb wrote, or an error.
+//! it: each block that redb is given is what redb wrote there last, or it is given an error.
+//!
+//! **The rule for the whole: an open gives the newest confirmed state, or none.** An older one is wrong even if it is whole,
+//! for the log goes on by the word of a flush: it drops what the index no longer needs, and an index from before still
+//! has the places there. Where there is none the index is made again from the log.
 //!
 //! # The file
 //!
@@ -16,9 +20,23 @@
 //!
 //! # What makes it safe
 //!
-//! - A sync writes the changed sums and the head with the next sequence number, into the place of the head
-//!   before last, and then syncs the file once. So there is always one whole head from a finished sync, and
+//! - A sync writes the changed sums and the head with the next sequence number, into the place that has not the
+//!   newest head, and then syncs the file. So there is always one whole head from a finished sync, and
 //!   redb's head and its file's length change together or not at all.
+//! - **When redb has gone over to its next commit, both places get that head before the sync is done**, which
+//!   takes one more sync. From then on redb writes over what only the commit before could reach, and the older head
+//!   would lead there. It must not be there: a head that is damaged later looks like one that a power cut tore, and
+//!   then the open takes the other. An open does the same if the last process did not come to it.
+//! - **All of it rests on syncs that are kept.** On a volume that says of a sync that it was done, and it was not, a
+//!   power cut can leave a mix of two times under sums that are right, above all if a head is damaged too
+//!   (`tests/index_no_syncs.rs` counts it). Then the index may say something wrong or redb may panic. The index catches
+//!   a panic in an open or in closing, the store the others. **A panic where the host is built with `panic = "abort"`,
+//!   or a panic during another panic, ends the process and nobody can catch it.** Closing an index that is broken where
+//!   nobody has read did that about once in 750 times, over bytes that a test had forged; no disk that keeps syncs has
+//!   made such bytes in any run.
+//!   What the store adds: where [`crate::files::Durability`] promises nothing it uses an index only if the last close
+//!   wrote down, in the file `closed`, that it ended just where the log ends now, and else makes it again. That is a
+//!   help and no proof, for such a disk may have kept that word and lost blocks from before it.
 //! - redb never writes over a block that its last safe commit can reach, and with its two-phase commit it
 //!   names new blocks only after a sync of them. So a block or a sum that a power cut tore is one nobody
 //!   reads. A sums block is written in place, but the sums of all other blocks in it stay the same bytes.
@@ -43,6 +61,9 @@ pub const FORMAT: u8 = 3;
 const HEAD: usize = 512;
 const OURS: usize = 32;
 const THEIRS: usize = HEAD - OURS;
+/// Where redb's own head says, in one bit, which of its two commits is the one that counts (its design.md, "god byte").
+/// The byte's other bits change seldom.
+const COMMIT: usize = 9;
 
 /// A block of redb's file: its group, its place in the group, and where it lies. Block 0 is in the heads.
 fn place(block: u64) -> (u64, usize, u64) {
@@ -69,6 +90,24 @@ fn le(b: &[u8]) -> u64 {
     b.iter().rev().fold(0, |n, x| n << 8 | u64::from(*x))
 }
 
+/// While it is set, `Blocks` leaves the file as it is. Without the feature `check` there is nothing here.
+#[derive(Clone, Default)]
+pub(super) struct Leave(#[cfg(feature = "check")] std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Leave {
+    #[cfg(feature = "check")]
+    pub(super) fn set(&self, leave: bool) {
+        self.0.store(leave, std::sync::atomic::Ordering::SeqCst);
+    }
+    pub(super) fn is_set(&self) -> bool {
+        #[cfg(feature = "check")]
+        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            return true;
+        }
+        false
+    }
+}
+
 struct Group {
     sums: Box<[u8; BLOCK]>,
     changed: bool,
@@ -93,6 +132,8 @@ struct State {
     groups: BTreeMap<u64, Group>,
     changed: bool,
     spoiled: bool,
+    /// redb's commit in the newest safe head.
+    commit: u8,
 }
 
 /// redb's storage over one file of the file layer.
@@ -102,6 +143,7 @@ pub(super) struct Blocks<F: File> {
     state: Mutex<State>,
     /// Held for a whole sync, before `state`. Blocks are read while the disk syncs, so `state` is free then.
     syncing: Mutex<()>,
+    leave: Leave,
 }
 
 impl<F: File> fmt::Debug for Blocks<F> {
@@ -112,27 +154,39 @@ impl<F: File> fmt::Debug for Blocks<F> {
 
 impl<F: File> Blocks<F> {
     /// Take the newest whole head. An empty file is a new one; a file with no whole head is damaged.
-    pub(super) fn open(file: F, name: &'static str) -> Result<Self> {
-        let mut state =
-            State { len: 0, sequence: 0, head: [0; THEIRS], groups: BTreeMap::new(), changed: false, spoiled: false };
+    pub(super) fn open(file: F, name: &'static str, leave: Leave) -> Result<Self> {
+        let mut state = State {
+            len: 0,
+            sequence: 0,
+            head: [0; THEIRS],
+            groups: BTreeMap::new(),
+            changed: false,
+            spoiled: false,
+            commit: 0,
+        };
         if file.size()? > 0 {
             // a process may have died between a head's write and its sync
             file.sync()?;
-            for slot in 0..2 {
-                let mut b = [0; HEAD];
-                file.read_at(&mut b, slot * BLOCK as u64)?;
+            let (mut heads, mut newest) = ([[0; HEAD]; 2], 0);
+            for (slot, b) in heads.iter_mut().enumerate() {
+                file.read_at(b, (slot * BLOCK) as u64)?;
                 let sequence = le(&b[8..16]);
-                if b[..8] == MAGIC[..] && head_sum(&b) == le(&b[24..28]) as u32 && sequence > state.sequence {
+                if b[..8] == MAGIC[..] && head_sum(b) == le(&b[24..28]) as u32 && sequence > state.sequence {
                     state.sequence = sequence;
                     state.len = le(&b[16..24]);
                     state.head.copy_from_slice(&b[OURS..]);
+                    (newest, state.commit) = (slot, state.head[COMMIT]);
                 }
             }
             if state.sequence == 0 {
                 return Err(Error::Damaged { file: name.into(), at: 0 });
             }
+            if heads[0] != heads[1] {
+                file.write_at(&heads[newest], ((1 - newest) * BLOCK) as u64)?;
+                file.sync()?;
+            }
         }
-        Ok(Blocks { file, name, state: Mutex::new(state), syncing: Mutex::new(()) })
+        Ok(Blocks { file, name, state: Mutex::new(state), syncing: Mutex::new(()), leave })
     }
 
     fn state(&self) -> Result<MutexGuard<'_, State>> {
@@ -143,9 +197,26 @@ impl<F: File> Blocks<F> {
         Ok(s)
     }
 
-    /// Nothing in this file is to be trusted again: the next open finds it empty and begins a new one.
+    /// The same for a change. redb takes this error well where it only wants room for what it reads: it keeps
+    /// the page that it could not write, and the read goes on.
+    ///
+    /// No test fails if `set_len` and `sync` do not ask this, for each time a refused `write` came before them. They ask
+    /// so that the file stays as it is in whatever order a later redb calls them: do not take it out as dead.
+    fn to_change(&self) -> Result<MutexGuard<'_, State>> {
+        let s = self.state()?;
+        if self.leave.is_set() {
+            return Err(Error::Invalid("the index's file is to be left as it is"));
+        }
+        Ok(s)
+    }
+
+    /// Nothing in this file is to be trusted again: the next open finds it empty and begins a new one. Where it is to
+    /// be left, the next open finds it as it is, and whoever reads the damage then empties it.
     fn spoil(&self, s: &mut State) {
         s.spoiled = true;
+        if self.leave.is_set() {
+            return;
+        }
         let _ = self.file.truncate(0);
         let _ = self.file.sync();
     }
@@ -201,7 +272,7 @@ impl<F: File> Blocks<F> {
     }
 
     fn write(&self, offset: u64, data: &[u8]) -> Result<()> {
-        let s = &mut *self.state()?;
+        let s = &mut *self.to_change()?;
         if offset.checked_add(data.len() as u64).is_none_or(|end| end > s.len) {
             return Err(Error::Invalid("the index's engine wrote past its file"));
         }
@@ -229,7 +300,7 @@ impl<F: File> Blocks<F> {
 
     /// The file itself grows when a block is written. When redb's file gets shorter, ours does.
     fn set_len(&self, len: u64) -> Result<()> {
-        let s = &mut *self.state()?;
+        let s = &mut *self.to_change()?;
         if !len.is_multiple_of(BLOCK as u64) {
             return Err(Error::Invalid("the index's engine set a length that is not whole blocks"));
         }
@@ -252,7 +323,7 @@ impl<F: File> Blocks<F> {
     fn sync(&self) -> Result<()> {
         // one at a time: the next head goes where the last safe one is
         let _syncing = self.syncing.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut state = self.state()?;
+        let mut state = self.to_change()?;
         let s = &mut *state;
         if !s.changed {
             return Ok(());
@@ -269,14 +340,26 @@ impl<F: File> Blocks<F> {
         b[OURS..].copy_from_slice(&s.head);
         let c = head_sum(&b);
         b[24..28].copy_from_slice(&c.to_le_bytes());
-        self.file.write_at(&b, s.sequence % 2 * BLOCK as u64)?;
+        let (slot, commit) = (s.sequence % 2, s.head[COMMIT]);
+        self.file.write_at(&b, slot * BLOCK as u64)?;
         s.changed = false;
         drop(state);
-        let synced = self.file.sync();
+        self.sync_file()?;
         // a reader may have found damage meanwhile, and emptied the file
         let mut state = self.state()?;
+        if std::mem::replace(&mut state.commit, commit) != commit {
+            self.file.write_at(&b, (1 - slot) * BLOCK as u64)?;
+            drop(state);
+            self.sync_file()?;
+        }
+        Ok(())
+    }
+
+    /// Without holding `state`, so that blocks are read meanwhile.
+    fn sync_file(&self) -> Result<()> {
+        let synced = self.file.sync();
         if synced.is_err() {
-            self.spoil(&mut state);
+            self.spoil(&mut *self.state()?);
         }
         synced
     }
@@ -312,5 +395,52 @@ impl<F: File> redb::StorageBackend for Blocks<F> {
     }
     fn write(&self, offset: u64, data: &[u8]) -> io::Result<()> {
         self.write(offset, data).map_err(carry)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        files::Files,
+        sim::{Rng, SimFiles},
+    };
+
+    /// The power goes between a sync and the second copy of its head. The open makes the second copy itself: redb happens to
+    /// sync its own head before it writes a block, so no test over redb sees whether it does.
+    #[test]
+    fn an_open_makes_both_heads_the_same() {
+        let files = SimFiles::new();
+        let open = |files: &SimFiles| {
+            Blocks::open(files.open("index", true).unwrap().unwrap(), "index", Leave::default()).unwrap()
+        };
+        let blocks = open(&files);
+        blocks.set_len(4 * BLOCK as u64).unwrap();
+        for commit in [0, 1, 0, 1] {
+            blocks.write(BLOCK as u64, &[commit; BLOCK]).unwrap();
+            blocks.write(COMMIT as u64, &[commit]).unwrap();
+            blocks.sync().unwrap();
+        }
+        let (record, mut differ) = (files.record(), 0);
+        let heads = |files: &SimFiles| {
+            let b = files.disk().0["index"].clone();
+            [0, 1].map(|slot| b.get(slot * BLOCK..slot * BLOCK + HEAD).map(<[u8]>::to_vec))
+        };
+        for after in 0..=record.len() {
+            let files = SimFiles::from_disk(record.disk(after, 1, &mut Rng(1)), false);
+            if files.disk().0.get("index").is_none_or(|b| b.is_empty()) {
+                continue;
+            }
+            let [a, b] = heads(&files);
+            // before the first sync there is none
+            if a == b || [&a, &b].iter().all(|h| h.as_ref().is_none_or(|h| h[..8] != MAGIC)) {
+                continue;
+            }
+            differ += 1;
+            open(&files);
+            let [a, b] = heads(&files);
+            assert!(a == b, "after {after}");
+        }
+        assert!(differ > 5, "{differ}");
     }
 }

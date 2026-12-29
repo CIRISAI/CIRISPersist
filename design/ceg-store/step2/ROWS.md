@@ -555,7 +555,7 @@ lists are there and always empty (section 6); and the cell "no way" for the rece
 | fact | when absent | dangerous |
 |---|---|---|
 | merged receipts | the statement is served with the receipts it came with, at its first place in the feed. An older truth. Peers bring the receipts again | no |
-| edges carried over an upgrade | the edge is judged by the gate: it attaches only an anchored head. The node trusts less than it did, never more. But no peer brings the fact again | no, but it is worth a line in the log |
+| edges carried over an upgrade | the edge is judged by the gate: it attaches only an anchored head. The node trusts less than it did, never more. But no peer brings the fact again | no, but it is counted (`root_edges_carried` in `lost.rs`) |
 | under which rows a blob was received | "held before the record began" | **yes**, in both directions: see below |
 
 **What an absent record of a blob does** (five places in `src/ask/blobs.rs` ask it: 1012, 1819, 1848, 1931, 1991):
@@ -707,6 +707,7 @@ is known. The same writes are made again in that order on SQLite, and **every an
 | `writes_from_many_threads_are_as_in_one_order` | 8 threads, 250 writes each, of 37 kinds in every group, on six things. Twice |
 | `writes_that_always_meet_are_as_in_one_order` | 24 runs with a few kinds each on two things (keys: five). Every six writes all threads stop, every read is compared, and they begin on new things |
 | `a_panic_behind_every_step_is_mended_by_the_same_call` | the nine writes of `SCENES`, a panic behind each of their 30 steps; all reads and writes of eleven kinds on other things; the same call again. Then every fact, piece and read is as after a whole call |
+| `a_read_whose_bytes_go_meanwhile_looks_again` | a blob is deleted between a read's look at its row and its bytes, three reads. The first version waited for this to happen by chance and failed under load |
 | `another_write_meets_a_drop_that_was_cut` | the row is put again and not dropped again. It gets no old receipts |
 | `panics_among_threads_are_mended` | 6 threads, 1,000 writes each on things of their own, and about 100 planted panics among them. Each makes its call again and has in the end what SQLite has |
 
@@ -728,11 +729,11 @@ names, as Persist does. A read is never an error, a blob is never half there, an
 | the lock let go and taken again between the look and the change | two locks in one call |
 | a read of voices takes the lock | the count |
 | a function takes the lock while it has it | the deadlock is told |
+| a read of bytes that are gone does not look again (brought about, not hoped for) | `a_read_whose_bytes_go_meanwhile_looks_again` |
 | a panic closes the lock | the panic tests |
 | the generation moves before the commit | "an old answer was kept" |
 | the facts of a blob before its bytes; the text of a row erased before its stub is kept | the panic tests |
 | old receipts are kept for a statement that is put again | `another_write_meets_a_drop_that_was_cut` |
-| a read of bytes that are gone does not look again | the reader of bytes, with a pause between the row and its bytes |
 | `drop_held_row`: the fold record goes before the text | the panic tests |
 | the note of a delete is cleared and the bytes stay | not here. `a_delete_that_panicked` of the part "blobs" |
 
@@ -754,3 +755,43 @@ those who write, about one blob's time for each.
 
 **Not tested here:** the graph under threads (its four writes are one `change` each under the lock, seen in a run); the two prunes and the content keys (the same);
 errors of the disk while threads write; more than one process, which the folder's lock keeps out.
+
+## 16. What is deleted for good where this part says "none"
+
+Read, not run. **`blob_received_under`** is asked before bytes are deleted, at four places in `src/ask`:
+
+| place | where the whole record is gone | where one row of it is gone |
+|---|---|---|
+| a file row is withdrawn (`blobs.rs:1066`), and each chunk of a chunked one (`chunks.rs:1902`) | kept, if they are somebody's hidden words | the words of the row that is missing are deleted with the file |
+| an agent's traces are dropped (`blobs.rs:2122`) | a body that also came for a file is deleted | the same |
+| the words of a row that was withdrawn or taken down (`disclosures.rs:1541`) | whose they are is guessed from the two times (`own_content`) | they stay |
+
+**A damaged statement does the same with no fact lost.** Run, `tests/ceg_damaged_row.rs`: two rows name the same bytes, one is damaged, and
+the other is withdrawn. The bytes were gone for good in all four cases: two files of one author; a file of the author and one of somebody else, whose row this node only passes on; a message with hidden words and a file row that states
+their digest, which anybody can write who sees the message; two messages with the same hidden words. `edition2_voices` gives nothing for the damaged one,
+so every reader takes the row for gone.
+
+**Decided by the lead: such a deletion waits and is told.** `damaged_row_that_needs` (`damaged.rs`) finds the row by the index and by this device's records,
+and `delete_blob` asks it (the part "blobs"). It sees a row of any signer, for it looks by the address alone. With it the four cases keep their bytes.
+
+## 17. A halted node that lost records
+
+Run, `tests/halt_lost.rs`, each case on a store that was closed and opened again:
+
+| what is lost | does the halt stand | what the news says |
+|---|---|---|
+| the latch; the latch and the record that the halt was judged | yes, from the signed statement (`read_latch`), and it is written down again | that `get_halt_latch`, `get_active_halt` and `fold_state` may have lacked something |
+| the latch, and the signer has no seat in the bundle in force any more | yes, by the record | the same |
+| the latch **and** the record, and the signer has no seat any more | **no: the node goes on** | the same, and `halts_not_applied()` names the halt: its statement is held and can be read |
+| the statement is damaged | yes, by the latch | one damaged statement |
+| the statement is damaged **and** the latch is lost | **no: the node goes on** | that those reads may have lacked something, and `damaged_statements()` says that it was a halt |
+
+**Every question about the accord applies a held halt that it can judge**, `accord_history` too, for it asks `halt_in_force` (run on SQLite and on this
+store, twice and apart from each other; the test is `tests/halt_history.rs` of "keys and fold"). It can judge one whose signer has a seat in the bundle in force, or one with the record that
+it was judged. It writes the latch, the fuse begins at that read, and the halt stands after a start. So a halt that was held and never judged is applied by the
+first question. The two cases with "the node goes on" are not applied by it, on either store.
+
+**Which door applies such a halt** (run). None, since 63.9.0: `put_accord_row` and `halt::put_invocation` judge it under the bundles in force and refuse it, and the crate's
+door takes no roster any more. Up to 63.8.0 `halt::put_invocation` with the roster of the held bundle that seats the signer did.
+
+A halt that was set by the Python door `set_active_halt` (`ffi/pyo3.rs:5241`) has no statement at all, so it is gone with its latch (read).

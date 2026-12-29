@@ -1,25 +1,23 @@
-//! What is sealed, and the keys it is sealed under: the content master, the keys of rooms and streams, the grants of a
+//! What is sealed, and the keys it is sealed under (but for the device's own, `own_keys.rs`): the keys of rooms and streams, the grants of a
 //! key to a device, the seals of private words.
 #![allow(unused_variables)] // until the last "not yet" here has gone
-use ceg_store::types::Space;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
 
-use super::blobs::facts::{encode, get, hash, is_there, key, sha_at, under, Batch, Sha, ONLY};
-use super::lost::{Absence, KEM, MASTER};
+use super::blobs::facts::{
+    encode, get, hash, is_there, key, or_passed_over, sha_at, under, Batch, Sha,
+};
 use super::{not_yet, spaces, CegBackend, CegStore};
 use crate::federation::at_rest_cascade::{
-    ContentMasterRow, PERSIST_SELF_RECIPIENT, WRAP_ALGORITHM_CONTENT_MASTER, WRAP_ALGORITHM_V2,
+    PERSIST_SELF_RECIPIENT, WRAP_ALGORITHM_CONTENT_MASTER, WRAP_ALGORITHM_V2,
 };
 use crate::federation::BlobError;
 
 /// The key of one blob, wrapped for one recipient. The text is kept as it came: nothing here opens it.
 #[derive(Serialize, Deserialize)]
-struct Grant {
+pub(super) struct Grant {
     to: String,
-    algorithm: String,
-    wrapped: String,
+    pub(super) algorithm: String,
+    pub(super) wrapped: String,
     scope: String,
     row: Option<String>,
     made: String,
@@ -48,155 +46,6 @@ fn seal_at(seal: &Seal) -> ceg_store::Result<Sha> {
     sha_at(&bytes, 0)
 }
 
-/// The key that seals content on this device.
-///
-/// **The software kind lies in plain in the store's file, as it does in SQLite's.** What holds it in memory here is wiped
-/// afterwards, but for the copy the store makes while it writes.
-#[derive(Serialize, Deserialize)]
-struct Master {
-    kind: String,
-    #[serde(with = "wiped")]
-    key: Option<Zeroizing<String>>,
-    descriptor: String,
-    made: String,
-}
-
-/// A text that is wiped when it goes, read without a copy of it.
-mod wiped {
-    use serde::{Deserialize as _, Deserializer, Serialize as _, Serializer};
-    use zeroize::Zeroizing;
-
-    type Text = Option<Zeroizing<String>>;
-
-    pub fn serialize<S: Serializer>(text: &Text, to: S) -> Result<S::Ok, S::Error> {
-        text.as_ref().map(|t| t.as_str()).serialize(to)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Text, D::Error> {
-        Ok(Option::<String>::deserialize(from)?.map(Zeroizing::new))
-    }
-}
-
-/// The keys of the records of a key that this device made for itself, the newest last. There is one, [`ONLY`], unless
-/// records were lost: then a new one has a key of its own ([`key_for_a_new_one`]), and nothing is written over the old one.
-fn made_here(store: &CegStore, space: Space) -> ceg_store::Result<Vec<Vec<u8>>> {
-    under(store, space, ONLY)
-}
-
-/// Where the record of a new key goes. After a loss: behind the time, so that the newest is the last.
-///
-/// If the clock went back between two losses, the older counts as the newest **if it is restored**. A master is made only
-/// where none is seen, and of the pairs the one that opens is taken, so nothing else depends on the order.
-fn key_for_a_new_one(absence: &Absence, now: DateTime<Utc>) -> Vec<u8> {
-    if absence.sure() {
-        return ONLY.to_vec();
-    }
-    key(&[ONLY, &now.timestamp_millis().to_be_bytes()])
-}
-
-/// Tell the host of the keys that were made for lost ones, before anybody has the store.
-pub(super) fn at_open(store: &CegStore, absence: &Absence) -> ceg_store::Result<()> {
-    for (what, space) in [(MASTER, spaces::CONTENT_MASTER), (KEM, spaces::CONTENT_KEM)] {
-        let keys = made_here(store, space)?;
-        let old_is_there = keys.iter().any(|k| k == ONLY);
-        for k in keys {
-            let made = k[ONLY.len()..].try_into().map(i64::from_be_bytes);
-            if let Some(made) = made.ok().and_then(DateTime::from_timestamp_millis) {
-                absence.new_key(what, made, old_is_there);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The content key in use, the newest.
-fn master_of(store: &CegStore) -> ceg_store::Result<Option<ContentMasterRow>> {
-    let Some(newest) = made_here(store, spaces::CONTENT_MASTER)?.pop() else {
-        return Ok(None);
-    };
-    let Some(value) = store.fact(spaces::CONTENT_MASTER, &newest)? else {
-        return Ok(None);
-    };
-    let row: Master = super::blobs::facts::decode(&Zeroizing::new(value))?;
-    Ok(Some(ContentMasterRow {
-        key_kind: row.kind,
-        master_key_b64: row.key,
-        descriptor: row.descriptor,
-    }))
-}
-
-/// For the tests of the root that follows the content key.
-#[cfg(test)]
-impl CegBackend {
-    /// Write the row of the content key, as an older program or another custody left it.
-    pub(crate) async fn seed_content_master(
-        &self,
-        kind: &str,
-        key: Option<String>,
-        descriptor: String,
-    ) {
-        let row = Master {
-            kind: kind.to_owned(),
-            key: key.map(Zeroizing::new),
-            descriptor,
-            made: String::new(),
-        };
-        let value = super::blobs::facts::encode(&row).unwrap();
-        let put = self.store("seed_content_master", move |store| {
-            Ok(store.change(&[ceg_store::log::Change {
-                space: spaces::CONTENT_MASTER,
-                key: ONLY,
-                value: Some(&value),
-            }])?)
-        });
-        let put: Result<(), crate::store::Error> = put.await;
-        put.unwrap();
-    }
-
-    /// Its kind, where there is one. Nothing is made.
-    pub(crate) async fn content_master_kind_if_there(&self) -> Option<String> {
-        let row: Result<_, crate::store::Error> = self
-            .store("content_master_kind_if_there", |store| {
-                Ok(master_of(store)?)
-            })
-            .await;
-        row.unwrap().map(|row| row.key_kind)
-    }
-}
-
-/// The key pair that others wrap a content key for. The private halves are sealed under the content key.
-#[derive(Serialize, Deserialize)]
-struct Kem {
-    x25519: String,
-    ml_kem_768: String,
-    x25519_sealed: String,
-    ml_kem_768_sealed: String,
-    made: String,
-}
-
-/// The key pair in use, the newest. After a loss the content key may be a new one, and a pair that it does not open is of no
-/// use: then there is none.
-fn pair_of(
-    store: &CegStore,
-    absence: &Absence,
-    master: &[u8; 32],
-) -> ceg_store::Result<Option<Kem>> {
-    for k in made_here(store, spaces::CONTENT_KEM)?.iter().rev() {
-        let Some(pair) = get::<Kem>(store, spaces::CONTENT_KEM, k)? else {
-            continue;
-        };
-        let opens = |sealed| {
-            let half =
-                crate::federation::identity_aggregate::unseal_content_kem_private(master, sealed);
-            half.map(Zeroizing::new).is_ok()
-        };
-        if absence.sure() || (opens(&pair.x25519_sealed) && opens(&pair.ml_kem_768_sealed)) {
-            return Ok(Some(pair));
-        }
-    }
-    Ok(None)
-}
-
 /// SQLite's table takes no other.
 fn check_algorithm(function: &str, algorithm: &str) -> Result<(), BlobError> {
     if [WRAP_ALGORITHM_V2, WRAP_ALGORITHM_CONTENT_MASTER].contains(&algorithm) {
@@ -205,60 +54,6 @@ fn check_algorithm(function: &str, algorithm: &str) -> Result<(), BlobError> {
     Err(BlobError::Backend(format!(
         "{function}: an unknown wrap_algorithm"
     )))
-}
-
-impl CegBackend {
-    /// The key pair, made if there is none, and the content key its private halves are sealed under.
-    async fn kem(&self) -> Result<(Kem, Zeroizing<[u8; 32]>), BlobError> {
-        use crate::federation::identity_aggregate::{
-            mint_content_kem_keypair, seal_content_kem_private,
-        };
-        use base64::engine::general_purpose::STANDARD as B64;
-        use base64::Engine as _;
-
-        const NAME: &str = "load_or_init_content_kem_identity";
-        let master = Zeroizing::new(self.load_or_init_content_master().await?);
-        let (key, absence) = (master.clone(), self.absence());
-        let held = self
-            .store(NAME, move |store| {
-                Ok::<_, super::Failed<BlobError>>(pair_of(store, &absence, &key)?)
-            })
-            .await?;
-        if let Some(held) = held {
-            return Ok((held, master));
-        }
-        let now = crate::host::clock::now();
-        let (x_private, x_public, ml_private, ml_public) = mint_content_kem_keypair()?;
-        let (x_private, ml_private) = (Zeroizing::new(x_private), Zeroizing::new(ml_private));
-        let fresh = Kem {
-            x25519: B64.encode(x_public),
-            ml_kem_768: B64.encode(&ml_public),
-            x25519_sealed: seal_content_kem_private(&master, &x_private[..])?,
-            ml_kem_768_sealed: seal_content_kem_private(&master, &ml_private[..])?,
-            made: now.to_rfc3339(),
-        };
-        let (key, absence) = (master.clone(), self.absence());
-        let kem = self
-            .statements(NAME, move |s| {
-                let (store, _alone) = (s.store, s.lock());
-                // another call may have made one meanwhile, and that one counts
-                if let Some(held) = pair_of(store, &absence, &key)? {
-                    return Ok(held);
-                }
-                let at = key_for_a_new_one(&absence, now);
-                let mut batch = Batch::default();
-                batch.put(spaces::CONTENT_KEM, at, encode(&fresh)?);
-                batch.write(store)?;
-                if !absence.sure() {
-                    let old = is_there(store, spaces::CONTENT_KEM, ONLY)?;
-                    absence.new_key(KEM, now, old);
-                }
-                absence.may_lack("the content KEM identity");
-                Ok::<_, super::Failed<BlobError>>(fresh)
-            })
-            .await?;
-        Ok((kem, master))
-    }
 }
 
 impl CegBackend {
@@ -336,7 +131,10 @@ impl CegBackend {
         at_rest_sha256: &[u8; 32],
     ) -> Result<Vec<String>, crate::federation::Error> {
         let at = *at_rest_sha256;
+        let absence = self.absence();
         self.store("disclosure_seal_rows_at", move |store| {
+            // asked before bytes are deleted, and a list does not show what it lacks. A damaged one is an error here
+            absence.may_lack("disclosure_seal_rows_at");
             let mut rows = vec![];
             for k in under(store, spaces::SEAL_AT, &at)? {
                 let Some(row) = store.fact(spaces::SEAL_AT, &k)? else {
@@ -355,10 +153,13 @@ impl CegBackend {
     pub(crate) async fn list_disclosure_seals(
         &self,
     ) -> Result<Vec<([u8; 32], [u8; 32], String)>, crate::federation::Error> {
-        self.store("list_disclosure_seals", |store| {
+        let absence = self.absence();
+        self.store("list_disclosure_seals", move |store| {
+            absence.may_lack("list_disclosure_seals");
             let mut seals = vec![];
             for k in under(store, spaces::SEAL, &[])? {
-                if let Some(seal) = get::<Seal>(store, spaces::SEAL, &k)? {
+                let seal = get::<Seal>(store, spaces::SEAL, &k);
+                if let Some(seal) = or_passed_over(seal)? {
                     seals.push((sha_at(&k, 0)?, seal_at(&seal)?, seal.row));
                 }
             }
@@ -496,11 +297,13 @@ impl CegBackend {
         at_rest_sha256: &[u8; 32],
     ) -> Result<Vec<String>, crate::federation::BlobError> {
         let at = *at_rest_sha256;
+        let absence = self.absence();
         self.store("list_at_rest_grant_recipients", move |store| {
+            absence.may_lack("list_at_rest_grant_recipients");
             let mut to = vec![];
             for k in under(store, spaces::BLOB_GRANT, &at)? {
-                let grant: Option<Grant> = get(store, spaces::BLOB_GRANT, &k)?;
-                to.extend(grant.map(|g| g.to));
+                let grant = get::<Grant>(store, spaces::BLOB_GRANT, &k);
+                to.extend(or_passed_over(grant)?.map(|g| g.to));
             }
             to.retain(|to| to != PERSIST_SELF_RECIPIENT);
             to.sort_unstable();
@@ -927,122 +730,6 @@ impl CegBackend {
         at_rest_sha256: &[u8; 32],
     ) -> Result<Option<(String, String, u64)>, crate::federation::BlobError> {
         not_yet("community_dek_blob_epoch")
-    }
-
-    pub(crate) async fn load_or_init_content_master(
-        &self,
-    ) -> Result<[u8; 32], crate::federation::BlobError> {
-        let row = self.load_or_init_content_master_row().await?;
-        crate::federation::at_rest_cascade::resolve_persisted_content_master_cached(
-            &row.key_kind,
-            row.master_key_b64.as_ref().map(|b64| b64.as_str()),
-        )
-        .await
-        .map_err(|e| BlobError::Backend(e.to_string()))
-    }
-
-    pub(crate) async fn load_or_init_content_master_row(
-        &self,
-    ) -> Result<crate::federation::at_rest_cascade::ContentMasterRow, crate::federation::BlobError>
-    {
-        use crate::federation::at_rest_cascade::{content_master_key, ContentMasterSource};
-        use base64::Engine as _;
-
-        // The row that is there wins: whatever was sealed is sealed under it. Only a device that has none is free to
-        // take the key of its hardware.
-        let held = self
-            .store("load_or_init_content_master_row", |store| {
-                Ok::<_, super::Failed<BlobError>>(master_of(store)?)
-            })
-            .await?;
-        if let Some(row) = held {
-            return Ok(row);
-        }
-        let source = crate::host::rt::dispatch_blocking(|| content_master_key(true)).await;
-        let now = crate::host::clock::now();
-        let made = now.to_rfc3339();
-        let row = match source {
-            ContentMasterSource::Hardware { descriptor, .. } => Master {
-                kind: "hardware".into(),
-                key: None,
-                descriptor,
-                made,
-            },
-            ContentMasterSource::SoftwareFallback { reason } => {
-                let fresh = Zeroizing::new(
-                    ciris_crypto::random::bytes(32)
-                        .map_err(|e| BlobError::Backend(format!("content-master rng: {e}")))?,
-                );
-                let b64 = base64::engine::general_purpose::STANDARD.encode(&*fresh);
-                Master {
-                    kind: "software".into(),
-                    key: Some(Zeroizing::new(b64)),
-                    descriptor: format!("software content-at-rest master ({reason})"),
-                    made,
-                }
-            }
-        };
-        let absence = self.absence();
-        self.statements("load_or_init_content_master_row", move |s| {
-            let (store, _alone) = (s.store, s.lock());
-            // another call may have made one meanwhile, and that one counts
-            if master_of(store)?.is_none() {
-                let value = Zeroizing::new(encode(&row)?);
-                store.change(&[ceg_store::log::Change {
-                    space: spaces::CONTENT_MASTER,
-                    key: &key_for_a_new_one(&absence, now),
-                    value: Some(&value),
-                }])?;
-                if !absence.sure() {
-                    absence.new_key(MASTER, now, false);
-                }
-                absence.may_lack("the content master");
-            }
-            master_of(store)?.ok_or_else(|| {
-                BlobError::Backend("the content master is not there after it was written".into())
-                    .into()
-            })
-        })
-        .await
-    }
-
-    pub(crate) async fn load_or_init_content_kem_identity(
-        &self,
-    ) -> Result<
-        crate::federation::identity_aggregate::ContentKemIdentity,
-        crate::federation::BlobError,
-    > {
-        let (kem, _) = self.kem().await?;
-        Ok(crate::federation::identity_aggregate::ContentKemIdentity {
-            x25519_pubkey_b64: kem.x25519,
-            ml_kem_768_pubkey_b64: kem.ml_kem_768,
-        })
-    }
-
-    pub(crate) async fn load_content_kem_private_halves(
-        &self,
-    ) -> Result<
-        crate::federation::identity_aggregate::ContentKemPrivate,
-        crate::federation::BlobError,
-    > {
-        use crate::federation::identity_aggregate::{
-            unseal_content_kem_private, ContentKemPrivate,
-        };
-        use base64::Engine as _;
-
-        let wrong =
-            |what: &str| BlobError::Backend(format!("load_content_kem_private_halves: {what}"));
-        let (kem, master) = self.kem().await?;
-        let x = Zeroizing::new(unseal_content_kem_private(&master, &kem.x25519_sealed)?);
-        Ok(ContentKemPrivate {
-            x25519_priv: x[..]
-                .try_into()
-                .map_err(|_| wrong("the x25519 private half is not 32 bytes"))?,
-            ml_kem_768_priv: unseal_content_kem_private(&master, &kem.ml_kem_768_sealed)?,
-            ml_kem_768_pub: base64::engine::general_purpose::STANDARD
-                .decode(&kem.ml_kem_768)
-                .map_err(|_| wrong("ml-kem pubkey base64"))?,
-        })
     }
 
     // BlobFloorStore

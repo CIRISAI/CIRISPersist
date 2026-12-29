@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Break the store on purpose, one way at a time, and see whether a test of the proof fails.
+
+    python3 tests/proof_breakages.py <a folder that does not exist> [part of a name ..]
+
+It works in a git worktree of HEAD that it makes in that folder, and never in this one; what is not committed is not in
+it. The one about a full disk needs FULL_DIR, a volume of 8 to 24 MB. Each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it
+does not compile). A breakage that no longer fits the code is told of before any is run, and has to be written anew.
+Remove the folder with `git worktree remove --force <folder>`.
+"""
+import os
+import re
+import subprocess
+import sys
+import time
+
+if len(sys.argv) < 2 or os.path.exists(sys.argv[1]):
+    sys.exit(__doc__)
+TOP = os.path.abspath(sys.argv[1])
+FULL = os.environ.get("FULL_DIR", "")
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+subprocess.run(["git", "worktree", "add", "-q", "--detach", TOP, "HEAD"], cwd=HERE, check=True)
+W = TOP + "/ceg-store"
+# (name, [(file, text, what it becomes)], [(test, its environment, which of its tests)])
+C,L,P,T,B,R,I,ST,SY,RD='src/log/chain.rs','src/log/mod.rs','src/log/pieces.rs','src/log/tidy.rs','src/index/blocks.rs','src/log/record.rs','src/index/in_redb.rs','src/store/mod.rs','src/files/system.rs','src/store/change.rs'
+resync=(C,"if let Some(r) = &again {","if let (Some(r), false) = (&again, true) {")
+cuts=lambda *parts:[('proof_cuts',{'PARTS':p},'') for p in parts]
+M=[
+('the last commit is not written again at open',[resync],[('proof_faults',{},'a_fault_then_an_open')]),
+('nor synced at open',[resync,(C,"if cut > 0 || again.is_some() {","if cut > 0 && again.is_none() {")],[('proof_faults',{},'a_killed')]),
+('a commit is not synced',[(C,"        s.file.sync()?;\n        self.len +=","        self.len +=")],cuts('a put','a batch','a new fact')),
+('an interrupted step is not finished at open',[(L,"        log.finish(&a.last)?;\n        log.finish(&b.last)?;\n","")],cuts('Erase','several voices erased','a fact replaced','a fact deleted','Tidy')),
+('a new segment is not synced',[(C,"        file.write_at(&header.encode(), 0)?;\n        file.sync()?;","        file.write_at(&header.encode(), 0)?;")],cuts('a new segment')),
+('a piece is not synced',[(P,"        open.sync()?;\n        drop(file);","        let _ = open;\n        drop(file);")],cuts('PieceWhole','PieceInSteps','PieceGivenUp')),
+('a piece is only deleted',[(P,"self.overwrite(hash).and_then(|()| chain::remove(&*self.files, &name(hash)))","self.files.delete(&name(hash))")],cuts('PieceRemoved')),
+('a tidied segment is not synced',[(T,"                    file.sync()?;\n                    //","                    //"),(T,"                    file.write_at(&header.encode(), 0)?;\n                    file.sync()","                    file.write_at(&header.encode(), 0)")],cuts('Tidy','a tidying ends')),
+('facts are wiped before they are written again',[(T,"self.own.append(&new).and_then(|at| self.wipe_facts(&old).map(|()| at))","self.wipe_facts(&old).and_then(|()| self.own.append(&new))")],cuts('TidyFacts')),
+('the index is neither synced nor checked',[(B,"        let synced = self.file.sync();","        let synced = Ok::<(), Error>(());"),(B,"if n != BLOCK || want != sum(block, out) {","if n > BLOCK || want == 1 {")],cuts('Flush','Close','End','NewRule','NoIndex','Proof')),
+('a failed sync is not looked at',[(C,"        s.file.sync()?;\n        self.len +=","        let _ = s.file.sync();\n        self.len +=")],[('proof_faults',{},'a_fault_then_a_cut')]),
+('a body is not checked',[(R,"filter(|b| crc32fast::hash(b) == crc)","filter(|b| crc32fast::hash(b) == crc || !b.is_empty())")],[('proof_faults',{},'at_any_moment'),('proof_faults',{},'one_thing')]),
+('erasures are not told to a new index',[(ST,"        something |= !only_entries(&commit)","        let commit = Commit { erased: vec![], ..commit };\n        something |= !only_entries(&commit)")],[('proof_index',{},'after_a_power'),('proof_index',{},'while_the_store')]),
+('a flush leaves a repair to do',[(I,"                t.set_quick_repair(true);","")],[('proof_index',{},'never_reads')]),
+('and the repair is done',[(I,"                t.set_quick_repair(true);",""),(I,".set_repair_callback(|repair| repair.abort())","")],[('proof_index',{},'never_reads')]),
+('open_folder keeps no lock',[(ST,"        store.lock = Some(Box::new(lock));","        drop(lock);")],[('proof_system',{},'the_workload')]),
+('statements put together are several commits',[(RD,"        let kept = w.log.put(new, &self.rule);","        for p in &new[1..] {\n            let c = w.log.put(&[*p], &self.rule)?;\n            self.tell(w, &c)?;\n        }\n        let new = &new[..1];\n        let kept = w.log.put(new, &self.rule);")],[('proof_system',{'KILLS':'80'},'killed')]),
+('a cache of 64 MB',[(I,"const CACHE: usize = 8 << 20;","const CACHE: usize = 64 << 20;")],[('proof_million',{},'a_small')]),
+('an index that is always made again',[(ST,"let fits = found.index_fits && version","let fits = false && found.index_fits && version")],[('proof_million',{},'a_small')]),
+('a full disk has no error of its own',[(SY,"        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Error::Full,","")],[('proof_system',{'FULL_DIR':FULL},'really_full -- --ignored')]),
+('what is copied is not overwritten',[(L,"copied.map_or(Ok(()), |c| c.wipe(&self.statements, targets))","copied.map_or(Ok(()), |c| if targets.is_empty() { c.wipe(&self.statements, targets) } else { Ok(()) })")],[('proof_beside',{},'a_cut_in'),('proof_beside',{},'a_cut_while')]),
+('the note of a tidying is not synced',[(T,"    f.write_at(&both, 0)?;\n    f.sync()","    f.write_at(&both, 0)")],cuts("a tidying's note","a tidying copies")),
+('the other file of a segment stays',[(T,"let gone = if done { old } else { generation };","let gone = if !done { old } else { generation };")],cuts('a tidying copies','a tidying ends')),
+('a commit is not synced, where nothing is promised',[(C,"        s.file.sync()?;\n        self.len +=","        self.len +=")],[('proof_best_effort',{},'a_first_look')]),
+('a body is not checked, where syncs are not kept',[(R,"filter(|b| crc32fast::hash(b) == crc)","filter(|b| crc32fast::hash(b) == crc || !b.is_empty())")],[('proof_best_effort',{},'where_syncs')]),
+('X1 an interrupted step is not finished, nor a tidying settled',[(L,"        let fits = log.settle(&mut last, &a.last)?;\n        log.finish(&a.last)?;\n        log.finish(&b.last)?;\n","        let fits = true;\n")],cuts('a tidying copies','a tidying ends','Tidy')),
+('X2 header not synced',[(C,"        file.write_at(&header.encode(), 0)?;\n        file.sync()?;","        file.write_at(&header.encode(), 0)?;")],[('proof_cuts',{'PARTS':'a new fact'},'')]),
+('R1 a panic in a change is passed over',[(ST,"        let w = self.log.write().map_err(|_| {\n            self.stopped.store(true, Ordering::Release);\n            Error::Stopped\n        })?;","        let w = self.log.write().unwrap_or_else(PoisonError::into_inner);")],[('proof_rest',{},'panics')]),
+('R2 an index that is being made says it covers all',[(ST,"                (before.covers, before.covers_facts) = (commit.covers, commit.covers_facts);\n                return Ok(());\n            }\n            add(index, before)?;","                (before.covers, before.covers_facts) = (commit.covers, commit.covers_facts);\n                return Ok(());\n            }\n            (before.covers, before.covers_facts) = log.covers();\n            add(index, before)?;")],[('proof_rest',{},'large')]),
+('R3 what an erased row was read as is lost',[('src/log/walk.rs',"kept.and_then(|b| record::decode_reading(&b)).unwrap_or_else(","kept.map(|_| Reading::default()).unwrap_or_else(")],[('proof_rest',{},'new_rule')]),
+('P1 an erasure leaves the proof',[(I,"                proofs.remove(&numbered(&[], number)[..])?;\n","")],[('proof_rest',{},'proofs_after'),('proof_cuts',{'PARTS':'Proof,Erase'},'a_cut_in')]),
+('P2 proofs are kept one commit each',[(RD,"let set = self.index.write().unwrap_or_else(PoisonError::into_inner).set_proofs(proofs);","let set = proofs.iter().try_for_each(|p| { self.index.write().unwrap_or_else(PoisonError::into_inner).set_proofs(&[*p])?; self.index().flush() });")],[('proof_rest',{},'proofs_after'),('proof_cuts',{'PARTS':'Proof'},'a_cut_in')]),
+('P3 the list by rules has all',[(I,"let under = proof.value().starts_with(&rules.to_be_bytes());","let under = rules > 0 || proof.value().is_empty();")],[('proof_rest',{},'proofs_after')]),
+('P4 a flush after proofs does nothing',[(I,"        self.unsafe_yet.store(true, Ordering::Release);\n        Ok(())\n    }\n\n    fn proofs_under","        Ok(())\n    }\n\n    fn proofs_under")],[('proof_rest',{},'proofs_after')]),
+('V1 only one copy goes',[(RD,"self.copies(statement)?.iter().filter(|v| !v.erased)","self.copies(statement)?.iter().filter(|v| !v.erased).take(1)")],[('proof_rest',{},'there_twice'),('proof_cuts',{'PARTS':'EraseVoice'},'a_cut_in')]),
+('V2 the newest copy goes first',[(RD,"self.copies(statement)?.iter().filter(|v| !v.erased)","self.copies(statement)?.iter().rev().filter(|v| !v.erased)")],[('proof_rest',{},'there_twice'),('proof_cuts',{'PARTS':'EraseVoice'},'a_cut_in')]),
+('V3 the whole row goes',[(RD,"let erased = w.log.erase_voice(&v.row, v.number, v.at, &self.rule);","let places: Vec<At> = self.voices(&v.row)?.iter().map(|v| v.at).collect(); let erased = w.log.erase(&v.row, &places, &self.rule);")],[('proof_rest',{},'there_twice'),('proof_cuts',{'PARTS':'EraseVoice'},'a_cut_in')]),
+('F1 facts_lost is never said',[(ST,"        if opening.facts_lost {\n            opening.unrecorded","        opening.facts_lost = false;\n        if opening.facts_lost {\n            opening.unrecorded")],[('proof_hurt',{},'after_a_small')]),
+('F2 a change of many is two commits',[(RD,"        let changed = w.log.change(changes, &|space, key| self.at(space, key));","        let changes = if changes.len() > 1000 { let (a, b) = changes.split_at(1000); let c = w.log.change(a, &|space, key| self.at(space, key))?; self.tell(&mut w, &c)?; b } else { changes };\n        let changed = w.log.change(changes, &|space, key| self.at(space, key));")],[('proof_rest',{},'thousands')]),
+('U1 unrecorded files are not told of at a later open',[(ST,"        if opening.facts_lost {\n            opening.unrecorded = store.unrecorded();","        if opening.facts_lost && !opening.damage.is_empty() && opening.index_made_again {\n            opening.unrecorded = store.unrecorded();")],[('proof_hurt',{},'after_a_small')]),
+('N1 a loss is not written down before the log mends what tells it',[(ST,"            lost::say(&**files, lost::what_to_say(d))?;","            let _ = (files, d);")],[('proof_hurt',{},'a_cut_in_the_open')]),
+('Z1 the search of an erasure does not see zeros',[(T,"                Item::Garbage { hole: Hole::Blank | Hole::Zeros, .. } => gone = true,","                Item::Garbage { hole: Hole::Blank | Hole::Zeros, .. } => {}")],[('proof_hurt',{},'an_erasure_that')]),
+('Z2 a tidying of statements passes over zeros',[(T,"            Item::Garbage { hole: Hole::Blank, from, to } => {","            Item::Garbage { hole: Hole::Blank | Hole::Zeros, from, to } => {")],[('proof_hurt',{},'a_tidying_of_statements')]),
+('Z3 a tidying of facts passes over zeros',[(T,"                Item::Garbage { hole: Hole::Blank, .. } => continue,","                Item::Garbage { hole: Hole::Blank | Hole::Zeros, .. } => continue,")],[('proof_hurt',{},'a_tidying_does_not_pass')]),
+('Z4 an old erasure is done again where another record lies now',[('src/log/walk.rs',"!e.what.is_erasure() || its_end && e.at.segment == n","!e.what.is_erasure() || its_end && e.at.segment == n || true"),(C,"if (sure || !moved) && (sure && !moved || self.is_hole(&s, at.offset, end)?) {","if sure || !moved && self.is_hole(&s, at.offset, end)? {")],[('proof_hurt',{},'a_hurt_takes')]),
+('W1 the old value of a fact is not overwritten',[(L,"        self.own.wipe(old.iter().map(|(_, _, at)| (*at, &[][..])), &is)","        let _ = &is; Ok(())")],[('proof_hurt',{},'an_older_value')]),
+('W2 behind damage one statement in seven is passed over',[('src/log/walk.rs',"                        c.entries.push(Entry { number, statement, row, first_held, at, reading });","                        if damaged.is_empty() || number % 7 != 3 { c.entries.push(Entry { number, statement, row, first_held, at, reading }); }")],[('proof_best_effort',{},'where_syncs_are_not'),('proof_faults',{},'what_a_flipped')]),
+('U2 a newer number is damage',[(C,"let newer = magic.starts_with(b\"cegstor\") && magic > &HEADER_MAGIC[..];","let newer = magic.is_empty() && magic > &HEADER_MAGIC[..];")],[('proof_hurt',{},'newer_program')]),
+('built for speed',[('Cargo.toml','opt-level = "z"','opt-level = 3')],[('proof_size',{},'-- --ignored')]),
+]
+
+only = sys.argv[2:]
+chosen = [m for m in M if not only or any(o in m[0] for o in only)]
+unfit = [(n, f) for n, eds, _ in chosen for f, a, _ in eds if open(f"{W}/{f}").read().count(a) != 1]
+if unfit or not chosen:
+    sys.exit(f"these no longer fit the code: {unfit}" if unfit else "no such breakage")
+bad = 0
+for name, eds, tests in chosen:
+    subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
+    for f, a, b in eds:
+        s = open(f"{W}/{f}").read()
+        open(f"{W}/{f}", "w").write(s.replace(a, b))
+    for test, env, which in tests:
+        if env.get("FULL_DIR") == "":
+            print("NOT TRIED, no FULL_DIR |", name, flush=True)
+            bad += 1
+            continue
+        started = time.time()
+        args = which.split() if "--" in which else [*which.split(), "--"]
+        o = subprocess.run(["cargo", "test", "--test", test, *args, "--nocapture"], cwd=W, env={**os.environ, **env},
+                           capture_output=True, text=True)
+        out = o.stdout + o.stderr
+        why = re.findall(r"panicked at [^\n]*\n([^\n]*)", out)
+        if o.returncode and why:
+            said = "SEEN TO FAIL"
+        elif o.returncode:
+            said = "BROKEN " + str(re.findall(r"^error(?:\[|: (?!test)).*", out, re.M)[:2])
+        elif re.search(r"test result: ok\. [1-9]", out):
+            said = "NOT FOUND"
+        else:
+            said = "NO TEST RAN"
+        bad += said != "SEEN TO FAIL"
+        what = env.get("PARTS", which)
+        print(said, name, test, what, (why or [""])[0][:330], f"{time.time() - started:.0f}s", sep=" | ", flush=True)
+sys.exit(1 if bad else 0)

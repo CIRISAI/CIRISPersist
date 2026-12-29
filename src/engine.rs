@@ -1467,6 +1467,177 @@ impl Engine {
         }
     }
 
+    /// **The host has looked at the files of a lost log that were set aside, and they go**, for good. [`Self::store_news`] names them in
+    /// `logs_lost`. They may hold text that no erasure reaches. `false`: there are none, as always on SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's; then some may be left, and the next open names them.
+    #[cfg(feature = "ceg")]
+    pub async fn remove_files_set_aside(
+        &self,
+        log: crate::store::ceg::Which,
+    ) -> Result<bool, crate::store::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.remove_files_set_aside(log).await,
+            _ => Ok(false),
+        }
+    }
+
+    /// **There is room again, or another disk**: an index of the store that broke and could not be made again is tried again by the next
+    /// call that needs it. Nothing on SQLite and Postgres.
+    #[cfg(feature = "ceg")]
+    pub fn index_try_again(&self) {
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            b.index_try_again();
+        }
+    }
+
+    /// **The host puts the content master back**, from a copy it kept, after [`Self::store_news`] named it in `keys_missing`. All that
+    /// was sealed under it opens again. `false`: new keys were ordered meanwhile, and those still count.
+    ///
+    /// # Errors
+    /// [`BlobError::InvalidArgument`](crate::federation::BlobError::InvalidArgument): no master was lost, the row gives no key, or it
+    /// is not this store's; and always for SQLite and Postgres. Else the store's.
+    #[cfg(feature = "ceg")]
+    pub async fn bring_back_content_master(
+        &self,
+        row: &crate::federation::at_rest_cascade::ContentMasterRow,
+    ) -> Result<bool, crate::federation::BlobError> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.bring_back_content_master(row).await,
+            _ => Err(crate::federation::BlobError::InvalidArgument(
+                "bring_back_content_master: this store does not lose a key by itself".into(),
+            )),
+        }
+    }
+
+    /// **The host orders new keys in the place of the missing ones**: the content master, and the pair that others wrap for. What was
+    /// sealed under the old ones stays shut until the old master is brought back, the kept state of rooms ([`Self::open_mls_state`]) with it, and the host has to sign a new
+    /// `identity:occurrence` row with the new public halves ([`Self::local_identity_aggregate`]). Nothing is written over. The answer
+    /// names the keys that were made.
+    ///
+    /// # Errors
+    /// [`BlobError::InvalidArgument`](crate::federation::BlobError::InvalidArgument): no key is missing; and always for SQLite and
+    /// Postgres. Else the store's.
+    #[cfg(feature = "ceg")]
+    pub async fn make_new_content_keys(
+        &self,
+    ) -> Result<Vec<&'static str>, crate::federation::BlobError> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.make_new_content_keys().await,
+            _ => Err(crate::federation::BlobError::InvalidArgument(
+                "make_new_content_keys: this store does not lose a key by itself".into(),
+            )),
+        }
+    }
+
+    /// **What an older content master sealed opens again**, where its record reads whole beside the one in use
+    /// ([`NewKey::old_is_there`](crate::store::ceg::NewKey)). [`Self::bring_back_content_master`] does it by itself. How many keys of
+    /// words and files were wrapped anew; 0 for SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's, or no master is in use.
+    #[cfg(feature = "ceg")]
+    pub async fn wrap_anew_from_old_masters(&self) -> Result<u64, crate::federation::BlobError> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.wrap_anew_from_old_masters().await,
+            _ => Ok(0),
+        }
+    }
+
+    /// **What there is to judge by when a key is missing**: whether other records were hit too, and where. `None`: none is missing. It
+    /// reads every fact of the store, so ask it once.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn evidence_of_missing_keys(
+        &self,
+    ) -> Result<Option<crate::store::ceg::KeyEvidence>, crate::federation::BlobError> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.evidence_of_missing_keys().await,
+            _ => Ok(None),
+        }
+    }
+
+    /// **The held statements whose text is damaged**, first those whose loss lets something through: a halt, a revocation, a
+    /// takedown. Ask when [`Self::store_news`] says that statements are damaged. Empty for SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn damaged_statements(
+        &self,
+    ) -> Result<Vec<crate::store::ceg::DamagedStatement>, crate::store::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.damaged_statements().await,
+            _ => Ok(vec![]),
+        }
+    }
+
+    /// **The signed halts that this node holds and does not apply.** Ask when records were lost. Empty for SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn halts_not_applied(
+        &self,
+    ) -> Result<Vec<crate::store::ceg::HaltNotApplied>, crate::store::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.halts_not_applied().await,
+            _ => Ok(vec![]),
+        }
+    }
+
+    /// **The withdrawn rows that wait for the person's word**, because records were lost and the word to keep an own copy may be
+    /// among them. Before this device's keys are told ([`Self::set_local_device_keys`]) other persons' rows are in it too. Such a row is
+    /// given to nobody meanwhile. [`Self::own_copy_answer`] ends it.
+    /// Empty for SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn words_to_ask(
+        &self,
+    ) -> Result<Vec<crate::store::ceg::WordToAsk>, crate::federation::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.words_to_ask().await,
+            _ => Ok(vec![]),
+        }
+    }
+
+    /// **Bytes that were to go and are still in a file**, each with why it waits and what ends the wait: something that this node
+    /// still holds, or may have held, may need them. It looks at every blob, so ask when [`Self::store_news`] has something in
+    /// `waiting` or says that records were lost. Empty for SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn bytes_left(
+        &self,
+    ) -> Result<Vec<crate::store::ceg::BytesLeft>, crate::federation::BlobError> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.bytes_left().await,
+            _ => Ok(vec![]),
+        }
+    }
+
+    /// **Somebody has judged that nothing needs these bytes any more**: they go now, for good. Only what is in
+    /// [`Self::bytes_left`] goes. For all else, and for SQLite and Postgres, the answer is `false` and nothing was done.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn delete_bytes_left(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<bool, crate::federation::BlobError> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.delete_bytes_left(sha256).await,
+            _ => Ok(false),
+        }
+    }
+
     /// **The signals of the store**: a message when something is found lost or damaged, and before the first answer that
     /// may be wrong. Take it at any time and as often as you like: what was sent since the open is there at once. The
     /// store only puts messages into the queue, so a receiver that is slow, or gone, holds nothing up. `None` for SQLite
@@ -2108,12 +2279,20 @@ impl Engine {
             #[cfg(feature = "ceg")]
             BackendDispatch::Ceg(b) => b.load_or_init_content_master_row().await,
         }
-        .map_err(|e| KVError::Backend(format!("content master row: {e}")))?;
+        .map_err(|e| match e {
+            #[cfg(feature = "ceg")]
+            crate::federation::BlobError::ContentKeyMissing(missing) => {
+                KVError::ContentKeyMissing(missing)
+            }
+            e => KVError::Backend(format!("content master row: {e}")),
+        })?;
         let path = path.as_ref().to_path_buf();
+        #[cfg(feature = "ceg")]
+        let file = path.clone();
         // TPM + filesystem I/O off the async workers — through sqlite's
         // dispatcher (`encrypted-kv` implies `sqlite`), so it runs inline
         // rather than panicking when no tokio runtime is current (#158).
-        crate::host::rt::dispatch_blocking(move || {
+        let opened = crate::host::rt::dispatch_blocking(move || {
             XChaChaKvStore::open_mls_state_from_row(
                 path,
                 &row.key_kind,
@@ -2122,7 +2301,27 @@ impl Engine {
                 hardware,
             )
         })
-        .await
+        .await;
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            let Err(why) = opened else { return opened };
+            // CIRISPersist#1389 — keyed from a master that a new one has taken the place of, and that is there: it stays its key.
+            let older = b.older_masters().await;
+            for row in older.map_err(|e| KVError::Backend(e.to_string()))? {
+                let file = file.clone();
+                let opened = crate::host::rt::dispatch_blocking(move || {
+                    let key = row.master_key_b64.as_ref().map(|b64| b64.as_str());
+                    let hardware = crate::encrypted_kv::hardware_mls_state_key;
+                    let (kind, descriptor) = (&row.key_kind, &row.descriptor);
+                    XChaChaKvStore::open_mls_state_from_row(file, kind, key, descriptor, hardware)
+                });
+                if let Ok(opened) = opened.await {
+                    return Ok(opened);
+                }
+            }
+            return Err(b.why_not_opened(why));
+        }
+        opened
     }
 
     /// v3.4.0 (CIRISPersist#123) — delete one blob row by SHA from
@@ -7039,6 +7238,11 @@ impl Engine {
             }
             #[cfg(feature = "ceg")]
             BackendDispatch::Ceg(b) => {
+                // This door asks no gate for a bare statement, and some rows say all in it. After a loss a withdrawn one may
+                // have to stay until its person says so; it is given to nobody meanwhile.
+                if b.is_withheld_for_a_word(row).await? {
+                    return Ok(None);
+                }
                 crate::ask::disclosures::statement_for_peer(b.as_ref(), peer, row).await
             }
             #[cfg(feature = "postgres")]
@@ -8294,8 +8498,11 @@ impl Engine {
             }
             #[cfg(feature = "ceg")]
             BackendDispatch::Ceg(b) => {
-                crate::ask::content_grants::keep_sealed(b.as_ref(), &me, presenter, row, items)
-                    .await
+                let kept =
+                    crate::ask::content_grants::keep_sealed(b.as_ref(), &me, presenter, row, items)
+                        .await?;
+                b.note_not_opened(&kept).await;
+                Ok(kept)
             }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
