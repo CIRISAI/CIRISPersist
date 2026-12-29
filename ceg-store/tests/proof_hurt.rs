@@ -1117,7 +1117,7 @@ fn a_hurt_takes_nothing_but_what_it_is_in() {
     for seed in 0..env("SEEDS", 3) {
         let (files, mut rng) = (SimFiles::new(), Rng(seed));
         let (s, _) = open(&files).unwrap();
-        let mut truth = Truth::default();
+        let (mut truth, mut deleted) = (Truth::default(), std::collections::BTreeSet::<Vec<u8>>::new());
         for n in 0..60u64 {
             // Few lengths, so that in a tidied file the old place of an erased row often ends where a record begins. Then
             // nothing but that old place says that it is not to be written over any more. 112 bytes are what is kept of one.
@@ -1135,7 +1135,15 @@ fn a_hurt_takes_nothing_but_what_it_is_in() {
             }
             let (key, value) = (vec![rng.below(12) as u8], text(&mut rng, 300));
             s.change(&[Fact { space: 1, key: &key, value: Some(&value) }]).unwrap();
+            deleted.remove(&key);
             truth.facts.insert((1, key), value);
+            // the word that it is gone is all that says so, once the index is made again
+            if n % 4 == 3 {
+                let key = truth.facts.keys().nth(rng.below(truth.facts.len() as u64) as usize).unwrap().1.clone();
+                s.change(&[Fact { space: 1, key: &key, value: None }]).unwrap();
+                truth.facts.remove(&(1, key.clone()));
+                deleted.insert(key);
+            }
         }
         s.flush().unwrap();
         // where each thing is, by its file and the place in it
@@ -1212,6 +1220,13 @@ fn a_hurt_takes_nothing_but_what_it_is_in() {
                                     (Some(Text::Whole(_)), _) => say("another statement has another text, or is back"),
                                 }
                             }
+                            for key in &deleted {
+                                match s.fact(1, key) {
+                                    Ok(None) => {}
+                                    Ok(Some(_)) => say("a fact that was deleted is back"),
+                                    Err(_) => say("a fact that was deleted is damaged"),
+                                }
+                            }
                             for ((space, key), value) in &truth.facts {
                                 let is = s.fact(*space, key);
                                 // a sector can take the head of a record and not its value
@@ -1239,8 +1254,8 @@ fn a_hurt_takes_nothing_but_what_it_is_in() {
     }
     println!("{hurts} hurts, by kind of record {kinds:?}");
     wrong.iter().for_each(|(what, (n, first))| println!("{n} times: {what}; first: {first}"));
-    // statement, fact, erasure, end; and the word of a tidying
-    assert!([1, 2, 4, 6, 7].iter().all(|k| kinds.contains_key(k)), "{kinds:?}");
+    // statement, fact, its deletion, erasure, the word of a tidying, end
+    assert!([1, 2, 3, 4, 6, 7].iter().all(|k| kinds.contains_key(k)), "{kinds:?}");
     assert!(wrong.is_empty());
 }
 
@@ -1352,4 +1367,92 @@ fn with_leave_to_begin_anew_every_hurt_store_opens_and_says_what_it_lost() {
     println!("{disks} disks; not opened without leave: {only_so:?}; something gone without a word: {}", silent.len());
     silent.iter().for_each(|s| println!("  {s}"));
     assert!(!only_so.is_empty() && silent.is_empty());
+}
+
+/// A fact is deleted, or replaced, and the record that says so is lost with the index: nobody knows of the change any more.
+/// The old value must not come back. Before the change the power went at any moment of a history of puts, changes and
+/// tidyings, so that an old record may have been left somewhere that nobody overwrote; the change itself is confirmed.
+#[test]
+fn an_older_value_does_not_come_back_when_the_word_of_its_end_is_lost() {
+    let variants = if std::env::var("FULL").is_ok() { 12 } else { 3 };
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let (mut rng, mut old) = (Rng(4), vec![]);
+    for n in 0..24u8 {
+        // an empty value too, and one of zeros, which look like what was overwritten
+        let value = match n % 8 {
+            6 => vec![],
+            7 => vec![0; 40],
+            _ => text(&mut rng, 500),
+        };
+        s.change(&[Fact { space: 1, key: &[n % 9], value: Some(&value) }]).unwrap();
+        old.push(value);
+        if n % 6 == 5 {
+            // whether it may is asked elsewhere; here an old record that is left is to be found by what comes back
+            _ = s.tidy_facts(false);
+        }
+        if n % 10 == 9 {
+            s.change(&[Fact { space: 1, key: &[n % 9], value: None }]).unwrap();
+        }
+    }
+    drop(s);
+    let record = files.record();
+    // over every record of these kinds that was not there before
+    let lose = |disk: &mut Disk, before: &Disk, how: Hurt| {
+        let mut lost = 0;
+        for (name, file) in disk.0.iter_mut().filter(|f| f.0.starts_with("own-0") && f.1.len() > 1024) {
+            let known = before.0.get(name).map_or(1024, |f| f.len());
+            let at = borders(file);
+            for r in at.windows(2).filter(|r| r[0] >= known) {
+                if matches!(file[r[0] + 1], 2 | 3) {
+                    lost += 1;
+                    match how {
+                        Hurt::Bit => Arc::make_mut(file)[r[0] + 9] ^= 1,
+                        _ => Arc::make_mut(file)[r[0]..r[1]].fill(0),
+                    }
+                }
+            }
+        }
+        lost
+    };
+    let (mut disks, mut lost, mut back) = (0, 0, BTreeMap::<String, (u64, String)>::new());
+    for after in 0..=record.len() {
+        for variant in 0..variants {
+            let cut = record.disk(after, variant, &mut rng);
+            for (delete, tidy) in [(true, false), (false, false), (true, true)] {
+                let files = SimFiles::from_disk(cut.clone(), false);
+                let (s, _) = open(&files).unwrap();
+                let keys = s.facts(1, &[], 99).unwrap();
+                let before = files.disk();
+                let new = (!delete).then_some(&b"a value that is new"[..]);
+                for key in &keys {
+                    s.change(&[Fact { space: 1, key, value: new }]).unwrap();
+                }
+                if tidy {
+                    _ = s.tidy_facts(false);
+                }
+                // so that the last commit, which may be cut off, is another
+                s.change(&[Fact { space: 2, key: b"the last", value: Some(b"one") }]).unwrap();
+                drop(s);
+                for how in [Hurt::Bit, Hurt::Zeros] {
+                    let mut disk = without_index(files.disk()).disk();
+                    lost += lose(&mut disk, &before, how);
+                    disks += 1;
+                    let (s, _, _) = open_any(&disk, false).unwrap();
+                    for key in &keys {
+                        if let Ok(Some(v)) = s.fact(1, key) {
+                            if Some(&v[..]) != new {
+                                let what = format!("deleted {delete}, tidied {tidy}, {how:?}, {} bytes", v.len());
+                                let place =
+                                    format!("key {key:?} after {after}, {variant}; a real one: {}", old.contains(&v));
+                                back.entry(what).or_insert((0, place)).0 += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{disks} disks, {lost} records lost; old values that are back: {back:?}");
+    assert!(lost > 1000 && back.is_empty());
 }

@@ -93,6 +93,8 @@ struct LooseWork {
     index: Mutex<Index>,
     /// Why a store did not open; how often; how often it did when the caller said to begin a lost log anew.
     refused: Mutex<BTreeMap<String, (u64, u64)>>,
+    /// Statements that were wholly on a disk, all shown; and what was not right about that, how often.
+    on_disk: Mutex<(u64, BTreeMap<String, u64>)>,
 }
 
 /// What the index changes: the same disk opened with it and without.
@@ -109,7 +111,14 @@ struct Index {
 
 impl LooseWork {
     fn new(seed: u64, keeps: bool) -> Self {
-        LooseWork { seed, keeps, other: Mutex::default(), index: Mutex::default(), refused: Mutex::default() }
+        LooseWork {
+            seed,
+            keeps,
+            other: Mutex::default(),
+            index: Mutex::default(),
+            refused: Mutex::default(),
+            on_disk: Mutex::default(),
+        }
     }
     /// Without an index both times, as it is there after every end that was no close.
     fn open_twice(&self, disk: Disk) {
@@ -174,8 +183,18 @@ impl Subject for LooseWork {
         }
         let before = (!self.keeps).then(|| files.disk());
         let opened = self.place(files).open_store(1, settings());
-        if let (Err(e), Some(before)) = (&opened, before) {
-            self.with_the_word(e, before);
+        match (&opened, before) {
+            (Err(e), Some(before)) => self.with_the_word(e, before),
+            // the disk may lose anything, but what it kept is for the store to show
+            (Ok((store, _)), Some(before)) => {
+                let found = nothing_on_the_disk_is_passed_over(store, &before, &files.disk());
+                let mut on_disk = self.on_disk.lock().unwrap();
+                match found {
+                    Ok(n) => on_disk.0 += n,
+                    Err(e) => *on_disk.1.entry(e).or_default() += 1,
+                }
+            }
+            _ => {}
         }
         let (store, opening) = opened?;
         unrecorded_is_right(&store, &files.disk(), &opening)?;
@@ -247,6 +266,13 @@ fn without_syncs() -> (u64, u64) {
         let refused = work.refused.into_inner().unwrap();
         println!("  why it did not open: how often, and how often it did with the word: {refused:?}");
         assert!(refused.values().all(|r| r.0 == r.1), "{refused:?}");
+        let (shown, not) = work.on_disk.into_inner().unwrap();
+        println!(
+            "  {shown} statements that were wholly on the disk, all shown; not right: {} {:?}",
+            not.values().sum::<u64>(),
+            not.iter().take(6).collect::<Vec<_>>()
+        );
+        assert!(shown > 100 && not.is_empty());
         let (others, first) = work.other.into_inner().unwrap();
         println!("  on {others} a second open was not as the first {first}");
         all = (all.0 + others, all.1 + r.disks);

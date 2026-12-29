@@ -23,7 +23,7 @@ fn build(dir: &Path, features: &str) -> [u64; 3] {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let _ = fs::remove_dir_all(dir);
     fs::create_dir_all(dir).unwrap();
-    let ours = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let ours = fs::read_to_string(root.join("Cargo.toml")).unwrap().replace("\r\n", "\n");
     let bin =
         |name| format!("[[bin]]\nname = {name:?}\npath = {:?}\n", root.join(format!("tests/proof_size/{name}.rs")));
     let toml = format!(
@@ -70,7 +70,8 @@ fn under_one_megabyte() {
 fn every_function_is_measured() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let with = fs::read_to_string(root.join("tests/proof_size/with.rs")).unwrap();
-    let read = |name: &str| fs::read_to_string(root.join("src/store").join(name)).unwrap();
+    // a checkout on Windows may have other line ends
+    let read = |name: &str| fs::read_to_string(root.join("src/store").join(name)).unwrap().replace("\r\n", "\n");
     let main = read("mod.rs");
     // what `open_folder` calls itself is in the program too
     let opens = main.split_once("pub fn open_folder").and_then(|(_, rest)| rest.split_once("\n    }\n")).unwrap().0;
