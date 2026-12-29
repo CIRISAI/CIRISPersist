@@ -1,0 +1,156 @@
+// Two pieces for the review of part A (080ec76a), ROOMS_REVIEW.md section E.
+//
+// PIECE 1: readers beside a writer. Append it to tests/kept_readings_random.rs in place of its one test. `World`
+// needs one field more, `journal: Vec<Vec<u8>>`, to which `World::put` adds each statement the door took.
+// KEPT_WORLDS=1..8 took eight minutes in a debug build.
+
+async fn threads(number: u64, steps: usize) {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let mut w = World::new(number).await;
+    for _ in 0..steps {
+        w.step().await;
+        if w.d.in_100(30) { w.one_comes_late().await; }
+    }
+    while !w.late.is_empty() { w.one_comes_late().await; }
+    let journal = std::mem::take(&mut w.journal);
+    w.store = who(&mut Dice(number ^ 0xfeed)).await.engine;
+    forget_kept_for_tests();
+    let w = Arc::new(w);
+    let gate = Arc::new(tokio::sync::RwLock::new(()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let before = counters();
+    let mut readers = vec![];
+    for r in 0..3u64 {
+        let (w, gate, stop, asked) = (w.clone(), gate.clone(), stop.clone(), asked.clone());
+        readers.push(tokio::spawn(async move {
+            let mut d = Dice(number * 31 + r);
+            while !stop.load(Ordering::Relaxed) {
+                let _g = gate.read().await;
+                let n = d.below(w.questions());
+                w.ask(n).await;
+                asked.fetch_add(1, Ordering::Relaxed);
+            }
+        }));
+    }
+    let mut compared = 0;
+    for (i, st) in journal.iter().enumerate() {
+        let _ = w.store.put_edition2_statement(st, None).await;
+        if i % 9 == 8 || i + 1 == journal.len() {
+            let _g = gate.write().await;
+            let kept = w.all().await;
+            forget_kept_for_tests();
+            let anew = w.all().await;
+            for (n, (a, b)) in kept.iter().zip(&anew).enumerate() {
+                assert_eq!(a, b, "world {number}, after row {i}, question {n}: out of date");
+            }
+            compared += 1;
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    for r in readers { r.await.expect("a reader"); }
+    let after = counters();
+    println!("threads {number}: {} rows, {} questions beside them, {compared} times compared, {} kept given",
+        journal.len(), asked.load(Ordering::Relaxed), after.seat_sets_shared - before.seat_sets_shared);
+}
+
+#[test]
+fn readers_beside_a_writer() {
+    let worlds = std::env::var("KEPT_WORLDS").map_or(1..3, |s| {
+        let (a, b) = s.split_once("..").unwrap();
+        a.parse().unwrap()..b.parse().unwrap()
+    });
+    big_stack::big(move || async move { for n in worlds { threads(n, 60).await; } });
+}
+
+// PIECE 2: append it to the helpers of tests/kept_reading_scenes.rs.
+
+async fn stone(e: &ciris_persist::Engine, by: &Person, plane: PurgePlane, of: String) -> String {
+    let dir = e.federation_directory();
+    let now = chrono::Utc::now();
+    let notice = hex::encode(fresh());
+    let done = PurgeExecution { notice_id: notice.clone(), selection_digest: "cd".repeat(32),
+        claimant_key_id: by.pen.iss.clone(), legal_basis: "steward_purge".into(), record_count: 1,
+        notice_jcs: "{}".into(), cosignatures_json: "[]".into(), executed_by: by.pen.iss.clone(),
+        origin: "local".into(), executed_at: now, admitted_at: now, finalized_at: None };
+    let s = PurgeTombstone { notice_id: notice.clone(), ordinal: 0, plane, record_ref: of, derived_from: None };
+    dir.purge_put_execution(&done, &[s]).await.expect("a tombstone");
+    notice
+}
+
+/// A stub written for a row that is not held.
+#[test]
+fn a_stub_alone() {
+    scene(|| async {
+        let mut s = Scene::new().await;
+        let u = s.message(&s.w.x, 1_900).await;
+        // another node holds it, drops it, and has its stub
+        let other = person(DSN).await;
+        for st in [&s.w.x.record, &u] { put(&other.engine, st, "other").await; }
+        let sha = "ab".repeat(32);
+        let n = stone(&other.engine, &other, PurgePlane::Blob, sha.clone()).await;
+        let od = other.engine.federation_directory();
+        let gone = ciris_persist::ask::takedown::stub_inline_file_row(od.as_ref(), &id(&u), &sha, &n).await;
+        println!("other dropped {gone:?}");
+        let stub = od.purge_row_stub(&id(&u).hex()).await.unwrap().expect("a stub");
+        // here: a stranger's duty seat over it, left out
+        let d = s.duty(&s.w.x, &s.w.group, &s.w.head);
+        let d = redraft(&s.w.x.pen, &d, &s.w.x.pen.iss, "delegates_to", DELEGATES_TO_FAMILY, |m| with_also_cites(m, &[id(&u).0]));
+        let st = sign(&s.w.x, &d).await;
+        println!("duty changed {}", s.put(&st, "a duty over a row not held").await);
+        println!("before: {}", &s.last.chars().take(60).collect::<String>());
+        let n = stone(s.w.engine(), &s.w.ra, PurgePlane::Attestation, id(&u).hex()).await;
+        println!("after the tombstone {}", s.changed("the tombstone").await);
+        let dir = s.w.engine().federation_directory();
+        let k = dir.purge_drop_tombstoned_row(&id(&u).0, "attestation", &id(&u).hex(), &n, Some(&stub)).await;
+        println!("dropped here {k:?}");
+        println!("after the stub {}", s.changed("the stub alone").await);
+    });
+}
+
+/// What a talk behind a removal's tips costs the readings of others.
+#[test]
+fn a_long_talk() {
+    use ciris_persist::ask::counters::counters;
+    use ciris_persist::ask::seats::person_keys;
+    scene(|| async {
+        for n in [3usize, 20, 40] {
+            for tips in [false, true] {
+                let mut s = Scene::new().await;
+                let mut prev: Option<RowId> = None;
+                for i in 0..n {
+                    let body = Value::Map(vec![(t("text"), t(&hex::encode(fresh())))]);
+                    let p = prev.map(|p| p.0);
+                    let f = ContentFacts { kind: GroupKind::Community, group: &s.w.group, head: &s.w.head.0,
+                        prev: p.as_ref(), further_prev: &[], answers: None, voice: RoomVoice::Public,
+                        asserted_at_ms: 2_000 + i as u64 };
+                    let d = content_row(&s.w.rb.pen, "chat:message:v1", &body, &f).unwrap();
+                    prev = Some(s.w.put(&sign(&s.w.rb, &d.draft).await, "talk").await);
+                }
+                let tip = prev.unwrap().0;
+                let tt: Vec<[u8; 32]> = if tips { vec![tip] } else { vec![] };
+                let ch = Change { kind: GroupKind::Community, group: &s.w.group, member: &s.w.rb.pen.iss,
+                    head: &s.w.head.0, further_heads: &[], effective_at_ms: 9_000, asserted_at_ms: 9_000,
+                    voice: RoomVoice::Public, voice_entries: VoiceEntries::NoneCited };
+                let rm = sign(&s.w.ra, &counted_removal(&s.w.ra.pen, &ch, 9_000, &tt, None).unwrap()).await;
+                let v = sign(&s.w.rc, &further_voice(&rm, &s.w.rc.pen).unwrap()).await;
+                let h = s.w.put(&rm, "removal").await;
+                s.w.put(&v, "its voice").await;
+                s.changed("removal").await;
+                // a person who has nothing to do with the room
+                let dir = s.w.engine().federation_directory();
+                let k = s.w.p.a.pen.iss.clone();
+                person_keys(dir.as_ref(), &k).await.unwrap();
+                let c0 = counters().seat_gathers;
+                person_keys(dir.as_ref(), &k).await.unwrap();
+                let c1 = counters().seat_gathers;
+                // a LATER row of the room, at the new head
+                let d = s.duty(&s.w.ra, &s.w.group, &h);
+                s.w.put(&sign(&s.w.ra, &d).await, "a later duty seat").await;
+                person_keys(dir.as_ref(), &k).await.unwrap();
+                let c2 = counters().seat_gathers;
+                println!("talk of {n}, tips named {tips}: gathers for a person elsewhere: before {}, after a later row of the room {}", c1 - c0, c2 - c1);
+            }
+        }
+    });
+}

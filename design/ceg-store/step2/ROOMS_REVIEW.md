@@ -83,3 +83,24 @@ The table does not hold yet. Six holes, run or read as each one says, change an 
 - Compare after **every** row, for every room and person of the world, kept against made anew. Compare the set and the waits, not only the roster: holes 2 to 5 show there first.
 - The random worlds need: a removal by one key that has landed, and rows of any family by that key after it; two rooms with a member in common, the second citing the first; rows under the digest name; rows over a row not held; a row whose further voice comes before its author's; an erasure under a seat row with and without a stub; a key record that names another's.
 - Each line of the table gets a planted mistake: the line taken out must turn the test red.
+
+## E. Part A as built (`080ec76a`)
+
+The table is gone: a reading notes the questions it asks, a change says which it can answer. SQLite, debug build. The code run is in `ROOMS_REVIEW_part_a.rs.txt`.
+
+**It holds. One line of the page is wrong, and two things are dearer or narrower than the page says.**
+
+1. **"A kept stub is written in the transaction that drops the row" is not always so.** RUN, `a_stub_alone`. `purge_drop_tombstoned_row` writes the stub for a row that is not held too. Then nothing is deleted, no count moves, and a kept reading that left out a row over it is out of date.
+   - 63.9.0 gives the same stale answer, so part A did not bring it.
+   - READ: I found no ordinary way to it. `kept_set` makes a stub only of a held row, so the row would have to go between the two calls without a stub. My scene calls the store directly.
+   - Mend: `present_dropped_rows` notes `unsettled` where it looks for a stub and finds none. That costs keeping for each reading that lacks a row. Or the store writes no stub where it deletes nothing. The new store does as SQLite does, so both would change together.
+2. **One removal that names a long talk ends the gain for that room, for good.** RUN, `a_long_talk`. A counted removal names the member's newest message under `trusted_through`, and each message names the one before.
+   - With 40 messages in one line behind the tip, a later duty seat of that room made the reading of a person **elsewhere** anew. With 20 it did not, nor with 40 where the removal named no tip. The bound met is the 32 reads of the store.
+   - Every later row of that room stands on the removal, so each one meets the bound. The page names a window or an objection on a report; a removal is more common and lasts.
+   - Mend: the question to the store that the page names already. Until then a count of how often `change_of` gives `None`, by reason, would show it on a real node.
+3. **Readers beside a writer: no fault found.** RUN, `readers_beside_a_writer`: 7 worlds, one writer and three readers, 761 rows, compared 88 times. With the check in `Shelf::put` taken out, the first world went red.
+4. **Random worlds:** 15 new ones (200 to 214) pass. Their erasures never leave a stub (`None` in `World::erase`). Some should.
+
+**Looked at and found right (READ):** `behind` and `OverIn` walk the same names, in both forms of the SQL. `Past` gives the ids of rows not held, so a late row meets them. The proofs asked under `unnoted` can only go from no to yes, and a no is not kept. `withdrawal_may_count` and `past_not_held` go through noted readings alone. What a nested reading asked is added to the outer one also where it ends in an error. A signed object has no head, so it ends everything.
+
+**For the new store, mine to mend:** `over` goes on through a damaged row by the index, and `names` stops at one, since its bytes cannot be read. So the two ways of `over_in` can differ behind a damaged row, and `behind` can miss what `OverIn` finds. READ. It needs damage and more than 256 rows of the asked families.
