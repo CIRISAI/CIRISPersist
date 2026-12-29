@@ -4990,6 +4990,48 @@ itself), 115 plants all found.
   Cargo stops at the first test file that fails, so the documentation tests are not in that number.
 - **Size:** the store adds 1,020,608 bytes on 0af2bd664 in the build that aborts; 27,968 left.
 
+## The reserve: the two limits are closed, and measured by part E (21:05 UTC)
+
+- **Part B, 2c3262c3** on `ceg-store/b-log` is the head the parts take in. Not merged: the whole suite, the
+  size, the power cuts and 101 plants (plain and with `SHIFT=1`) run on it.
+  - A piece's writes of bytes were not under the writer's lock. Now a write to a piece asks a mark in
+    memory and is refused with `Full` while the reserve is not whole. Red first; then 384 erasures without
+    pieces and 384 with three pieces writing on in between, not a byte taken.
+  - The note of the first tidying of facts cannot be written ahead (an `own-first` with something in it is
+    a sign of a used store). So where whole segments of facts can go and there is no room for the note,
+    `tidy_facts` writes it with room from the reserve and gives it back in the same call. Taken by the lead
+    with three conditions: only where whole segments go in that call; a power cut at every step tested; a
+    plant for "takes from the reserve where nothing can go".
+  - **The rule in one sentence, for PROOF.md: the reserve is spent only on what gives room back or takes
+    text away.**
+- **Part E on 2c3262c3, all un-ignored:** the measure 168 erasures with and without messages, facts and
+  pieces coming, none taken. `a_piece_that_was_begun_takes_nothing_from_erasures`: 168 of 168, the pieces
+  took room 0 times. A write let through BEFORE the cut whose bytes arrive after it, forced by a test of
+  its own: 12 of 12 took their own 777 bytes and no more; the erasure was taken each time. **Decided: the
+  mark is not asked under the cut for this tag; that case is a limit in PROOF.md.** The first tidying on a
+  disk without a free byte: the facts' files went from 152,544 to 49,204 bytes and the reserve is as it
+  was. Real volumes, eight runs each: tmpfs 293; ext4 with 1 KB blocks 252; ext4 with 4 KB blocks 202 to
+  256, mostly 256, also without messages; no message taken in any run.
+- **Part C, 28581846** (with 2c3262c3 and part D's 0af2bd66 in): why a new rule on a full disk starts by
+  size: redb makes its file longer in steps that about double (39, 71, 275, 547 blocks of 4 KB), and a
+  close cuts a few free blocks off the last step; where the new index ends on the same step as the old one
+  it lacks what the close cut off (8 to 40 KB). A flush after `open_again` makes safe what was told since:
+  48 of 48 disks. 85 plants in 98 runs wait for the hash.
+- **Part G:** on 407242b0, 81 planted and 81 found, plain and with `SHIFT=1`. The exception for the file
+  `reserve` in `tool_sim::a_wrong_bit_is_found` is counted now (the bits of one file; widened to a second
+  file and taken away, the test failed both ways). Its next head 96bbbc86 has 2c3262c3 in and is not
+  pushed until its runs are through.
+- **The rule for plants scripts is in at parts B, C, D, E and G:** every plant is tried, the run ends with
+  one counted line, and it exits with an error unless all were found. Parts B, E and G said that their
+  scripts had stopped at the first plant that did not fit; part C's had stopped before any ran.
+- **Step 3, part A:** plants `door` 15 of 16 found on tree 82718f84; `wide` not found. The code was right
+  and a test was missing: `a_row_between_brings_a_removed_key_back` (a removed key's message with an old
+  time goes on from a row nobody has yet; that row comes and goes on from the removal; the key is back in
+  the room). Picked onto `ceg-store/s3-part-a` by the lead: 9bbd4f39e, tree 7415e232, one test file changed.
+  fmt, clippy, the file's tests and all 16 plants run on that tree; not the whole suite again, since `src`
+  is the same to the byte. The pull request goes up stacked on #1407's branch when those are through and
+  the lead has read the diff.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
