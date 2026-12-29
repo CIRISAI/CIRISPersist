@@ -1027,6 +1027,7 @@ async fn a_blobs_rows_are_not_said_where_facts_were_lost() {
     }
 }
 
+#[cfg(feature = "ceg-under-test")]
 async fn a_blobs_rows_with_lost_facts(index_is_kept: bool) {
     let folder = tempfile::tempdir().expect("folder");
     let (one, two, none) = ([0xA1; 32], [0xB2; 32], [0xC3; 32]);

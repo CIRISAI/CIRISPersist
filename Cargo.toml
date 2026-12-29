@@ -112,6 +112,16 @@ sqlite         = ["dep:rusqlite", "dep:siphasher"]
 # need an operating system: it is NOT for the node build (see the note at the
 # top of [features]), and nothing the node build enables may imply it. It is
 # not built together with the Python surface (`compile_error!` in src/lib.rs).
+#
+# A HOST THAT BUILDS WITH `ceg` IN A DEBUG OR TEST PROFILE has to repeat two
+# entries in its own top Cargo.toml, because Cargo reads profiles only there:
+#     [profile.dev.package.ceg-store]
+#     opt-level = 2
+#     [profile.dev.package.redb]
+#     opt-level = 2
+#     debug-assertions = false
+# Without them redb reads its whole file at each open, and panics where a
+# release says "corrupted". A release build needs nothing.
 ceg            = ["dep:ceg-store", "sqlite"]
 # TESTS ONLY, never part of a release: an address that names SQLite opens the
 # CEG store instead (`src/store/ceg/under_test.rs`), so the tests that take an

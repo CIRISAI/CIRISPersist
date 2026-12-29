@@ -386,8 +386,12 @@ On the tag `v63.8.0`, all features but those that need Postgres, Python or a mod
 | de4102fd | 1,088 | 1,008 |
 | c8902fea | 1,090 | 1,026 |
 | 76eb4fbb | 1,095 | **1,069** |
+| 214dde61 | 1,095 | 1,069, the same |
 
-On the base before the tag it was 18, 73 and 894 of about 960.
+**Plain SQLite, without `ceg`, at the same 214dde61 (the code of e34a822c): 3,016 of 3,016 tests pass.** So what the parts changed in
+`src/engine.rs`, `src/retention` and the tests does no harm to the build of today.
+
+On the base before the tag the new backend had 18, 73 and 894 of about 960.
 
 At 76eb4fbb every test that takes no address passes, and **no test stops at a missing function**. The 26 that do not pass:
 
@@ -403,8 +407,12 @@ entries. A trace that comes in a batch is a statement: the statement and its byt
 inserted. This node's own trace, `keep_trace_local`, has no statement and is refused by name before anything is done.
 `record_entry` is an error, "this store keeps no audit". A host can ask with `Engine::keeps_tables()` (KEYS.md, section 5d).
 
-That does not say that the backend is done. 358 functions still answer "not yet"; no test that takes an address reaches them. Edge's
-own suite may.
+**What a test does not reach a host can.** Edge's own suite on 4ff2008d met `put_dial_hints`, which no test here had asked for. So
+the functions that are left are sorted by who can reach them, in `step2/NOT-YET-DOORS.md` (`callers.py`, from the compiler's
+own list of calls): (a) nothing calls it, (b) no door reaches it, (c) a `pub` function of `Engine`, `ask`, `present` or `edition2` does.
+
+That does not say that the backend is done. 349 of the 482 functions still answer "not yet", by name in `step2/NOT-YET.md`
+(`shell.py not-yet`); no test that takes an address reaches them. Edge's own suite may.
 
 `count.py now NOTES LOG` makes the number and the list of missing functions. The sorting is by the error each test gives.
 The rest of this chapter is how the list of functions was found, before a part was written. The mirror it speaks of was
@@ -780,6 +788,9 @@ a caller cannot miss it. Many of them are among the 177 that step 5 takes out.
     `-E 'not binary(key_walk_needed)'`, and no fewer tests pass than before. Break your code once for each test you add.
 
 ## The commands
+
+Before a commit is named, clippy with `-D warnings` runs over the library and all tests in three sets of features: with `ceg
+ceg-under-test`, with `ceg` alone, and without `ceg`. The middle one found tests that did not build, on 2026-12-28.
 
 ```
 # the backend as it is, with the notes
