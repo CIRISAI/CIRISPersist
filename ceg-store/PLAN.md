@@ -3761,6 +3761,48 @@ that keep few syncs, with a damaged head: no wrong index. Some of them gave the 
 a later read, and the store makes the index again then; that is such a volume and a damaged head
 together, not a rate of a sound disk.
 
+### The record of halts: kept twice; the look before a move runs; reports at the tag (2026-12-29, 06:53 UTC)
+
+**The record of an accord's halts** (the rule "a halt has to arrive", second form). "Keys and
+fold" read what the record holds that the held statements do not: the time that ran, the fuse in
+force when the halt latched, that it latched at all, a counted confirmation, a counted
+resumption, and the name of a halt whose row is not held. Beginning the record anew leans to "the
+halt stands" for some of these and away from it for others. So "nothing written down" is not the
+answer for a damaged record, and the lead's first word is withdrawn. What is built in the new
+backend, with no change in `src/ask`:
+- the record is kept twice; one copy damaged: the other answers, nothing is lost, it is told;
+- both damaged: a halt stands under a fixed name that is no row, until the host clears it. This is
+  the owner's to accept, and it is behind one function;
+- a damaged fold record of the accord's families answers "none", counted and told;
+- a test damages every fact of a node, one at a time, and then lets a halt arrive.
+
+**Step 4:** the look that writes nothing runs (`ceg-store/s4-move` 031d10fb, the example
+`look_before_move`; 9 tests, 24 planted mistakes caught; not run on a real node, Windows or a
+Mac). Beside a running node SQLite's reader marks change, as with every reader. The two functions
+for the store crate are at 0121ce17, behind the feature `mover`, for part B to read before a
+merge. Of the 58 tables without a writer, 12 are still read and stop a move, 46 are read by
+nobody. **Decided:** for every table that is left in the old file and can hold text, the host says
+in the call "delete" or "keep, and I answer for erasing in them"; there is no default. Part C read
+the design for the index: count rows and not puts for a flush, 8 MB of cache for the copy, and the
+file's length doubles though its use of a disk grows evenly.
+**Layer 2 of the move** is "beside"'s, as product code on a branch `ceg-store/s4-answers`, after
+its run on step 2's last commit.
+
+**Reports at the tag, by the parts and not run by the lead:**
+- Part P merged the tag into `ceg-store/doors-a-on-639`. The whole suite without the doors: 2,494
+  passed, 18 skipped. `owed_files` under a reversed takedown ran: the file is left out while the
+  notice stands and listed again after the ruling that reverses it. Eight breaks for the reason
+  `TakenDown`, all caught. The suite on the final code is running; no pull request before it ends.
+- Part E (`ceg-store/e-proof` dcfc5193): its judges pass on b6b34a43 (an older value served: 0 of
+  27,004 disks); an index that breaks while the store runs, a cut at every operation: 40,560
+  disks, nothing wrong; few syncs through the store: 220,512 disks, no wrong or older value. The
+  long form of the disk-error run has no clean result yet.
+- "Beside": 800,527 steps in 763 worlds, no difference.
+- "Agent" (0cb013fc): after new content keys nothing was found by its name, since the names carry
+  the master; mended: the names are made anew before the new master is kept. Its suite: 3,219 of
+  3,247, with two failures that are not on the known list and are part S's and "blobs"' to mend.
+**Merged:** part C's 21372d48 (a measure, ignored, and one sentence in PROOF.md; nothing in src).
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
