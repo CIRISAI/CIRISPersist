@@ -167,7 +167,13 @@ pub async fn ask(side: &Side, q: &Read) -> Ans {
         "announced_peers" => text(d.list_announced_peers().await),
         "settled_proposals" => text(d.list_settled_edition2_roster_proposals(&q.k[0]).await),
         "hard_cases" => text(d.list_hard_case_events(HardCaseFilter::default()).await),
-        "shut_out" => text(e.blackhole_list().await),
+        "shut_out" => text(e.blackhole_list().await.map(|mut v| {
+            // Of one instant: see `reads::HIDDEN`.
+            for of_one in v.chunk_by_mut(|a, b| a.added_at == b.added_at) {
+                of_one.sort_by(|a, b| a.identity_hash.cmp(&b.identity_hash));
+            }
+            v
+        })),
         "routes" => text(d.list_all_transport_destinations_unfolded().await),
         "routes_to" => text(d.list_transport_destinations_for_unfolded(&q.k[0]).await),
         "canonical_withdrawals" => text(d.list_canonical_withdrawals().await),

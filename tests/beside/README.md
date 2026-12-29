@@ -82,6 +82,9 @@ Not compared as values, by right (`reads::HIDDEN`):
    is such a time.
 4. The order of a graph node's edges of one instant: SQLite leaves it open. Compared: the edges, and the order of the
    instants.
+5. The order of the nodes that were shut out at one instant (`blackhole_list`): the same. Persist's trait says "deterministically", SQLite and
+   Postgres say `ORDER BY added_at` and no more, and the new store sorts by the time and then the hash. Compared: the rules and the
+   order of the instants. Decided by the lead.
 
 Allowed, and counted (`rules::compare`): after an open the new store cannot say what changed before it, where
 SQLite gives the rows. The other way round is a failure, and so is "cannot say" within one open where the

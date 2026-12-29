@@ -2036,6 +2036,29 @@ impl World {
         let who = *self.rng.of(&self.persons);
         let pen = self.actors[who].pen.clone();
         let at = self.lately();
+        let split = if lean_of(self.seed) == Lean::Small {
+            40
+        } else {
+            6
+        };
+        if self.rng.chance(split) {
+            // Two proofs that differ and are signed for one instant: Persist
+            // calls that a contradiction.
+            for more in [1_000, 2_000_000] {
+                let facts = LocationProofFacts {
+                    cell_id: "85283473fffffff",
+                    cell_resolution: 5,
+                    asserted_at_ms: at,
+                    valid_until_ms: Some(at + more),
+                    placement: LocationPlacement::Commons,
+                };
+                let d = location_proof(&pen, &facts).expect("a proof");
+                let st = self.sign(who, &d);
+                self.row(&st, "claim:v1", Kind::Claim, who, None);
+                self.push("a location proof, one of two for one instant", &st);
+            }
+            return;
+        }
         let mut by = who;
         let (what, d) = match self.rng.below(4) {
             0 => {

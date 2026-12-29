@@ -28,7 +28,7 @@ use std::time::Duration;
 
 /// The fields left out of a comparison, each with its reason. The lead of the
 /// work decides whether one stays here.
-pub const HIDDEN: [(&str, &str); 4] = [
+pub const HIDDEN: [(&str, &str); 5] = [
     (
         "Generation::token",
         "16 random bytes of the store. Compared instead, within one open: whether it \
@@ -51,6 +51,11 @@ pub const HIDDEN: [(&str, &str); 4] = [
         "the order of a graph node's edges of one instant",
         "SQLite leaves it open; the new store puts the lower id first. Compared \
          instead: the edges, and the order of the instants.",
+    ),
+    (
+        "the order of the nodes that were shut out at one instant",
+        "SQLite leaves it open; the new store goes by their hash. Compared \
+         instead: the nodes, and the order of the instants.",
     ),
 ];
 
@@ -160,6 +165,7 @@ impl Ans {
             Ans::Text(s) if s.contains(ENVELOPE) => Some(1),
             _ if name.starts_with("seal") && self.says() => Some(1),
             _ if name == "blob_first_seen" => Some(2),
+            _ if name == "shut_out" && self.says() => Some(4),
             _ if name == "graph_edges" && self.says() => Some(3),
             _ => None,
         }
