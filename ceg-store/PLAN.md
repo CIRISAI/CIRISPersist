@@ -4491,6 +4491,45 @@ So the pull request of step 2 is opened on the head where the twelve pass, and i
   it into the second commit of step 2 on the tag.
 - The fork runs 7bec04fa meanwhile, for the lock's unit tests on the arm64 Mac.
 
+## The first open after the rule changed takes 90 s for a million statements (17:56 UTC)
+
+Measured by "rows" on step 2's backend (a release build without link-time optimisation,
+4 processors; ROWS.md 19):
+
+- The first open after the rule's version changed: 17,000 statements 0.6 to 0.7 s (4 ms when
+  the rule is the same); 1,000,000 statements 84 to 95 s (3 ms when it is the same). No answer
+  meanwhile. Killed after 30 s, the next open goes on where it was. Not run: a power cut there,
+  a phone, a slow disk.
+- Verify's rule changes cost exactly this today on the new store: `PROOF_RULES` is in the same
+  version number, and it moved twice between 63.4.0 and 63.9.0.
+- Two ways out, neither built: (a) the version holds a fingerprint of what the rule really takes
+  from Verify, so that an update that leaves it alone makes nothing again; its danger is an
+  index that is wrong in silence. (b) In `ceg-store/`: the old index goes on answering while
+  the new one is made beside it; costs bytes of the box and twice the index's room for a while.
+- Asked before a choice: what today's SQLite store does at the same event, measured in turn;
+  where the 90 microseconds a statement go (are kept proofs made again?); and what a test of
+  (a) would be that checks the fingerprint and does not trust it.
+- Decided: the keys of a room come in the same release as the next change of Verify's rules,
+  so they cost no open of their own. To tell the owner; step 2's pull request says the number.
+
+**Since the last section:**
+
+- Plants on step1's named hash 7fd41462: part G 77 of 77. Part G also ran the tool on 1,772
+  disks of the volume that lies, in a build that unwinds and in one that aborts: no process
+  ended; in the abort build part C's sums refuse the file before redb reads it.
+- Part B's runs with power cuts on its last code: 44,656 disks, 0 wrong.
+- Step 2's candidate 35674644: SQLite whole 3,152 of 3,152. "Beside" on it: the 16 worlds with
+  leftover bytes all pass; 2,604,894 reads on each side beside 463 kills, no difference; after
+  5 kills a lost proof was not there again though every read was equal (being looked into).
+- The shell opens with `begin_lost_anew`, so an engine on a folder that has lost all but a note
+  opens, serves and tells the loss at every open (read; its test is written).
+- For the second commit: the arm for the ten tests in `src/ask` (test code only), the two in
+  `tests/`, the refusals for tables the new store does not keep with their table and test
+  (`archive_audit_range` and `delete_traces_older_than` become errors), "erase" to its head
+  (a damaged members' removal says no; a sweep that fails is in the news and done by the next).
+- "Rows" has built the note of changed facts on its own branch (23 plants found); nobody reads
+  it yet.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
