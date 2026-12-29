@@ -198,7 +198,7 @@ impl<K: Eq + Hash, V: Keep> Shelf<K, V> {
     /// Keep `value`, read over the store as it was at `at` or later.
     fn put(&self, key: K, value: V, reads: Reads, at: u64) {
         let weight = 1 + value.rows() + reads.len() / ASKED_TO_A_ROW;
-        if reads.unsettled || weight > ROWS_MAX / 4 {
+        if reads.unsettled || reads.facts || weight > ROWS_MAX / 4 {
             return;
         }
         let mut h = self.held();
@@ -398,7 +398,7 @@ mod tests {
     }
 
     /// One that used another selector is good for one state; one that met an unproven
-    /// statement for none.
+    /// statement for none, and one that read a fact beside the rows for none.
     #[test]
     fn what_a_reading_used_says_how_long_it_is_kept() {
         let s: Shelf<u8, RowId> = Shelf::default();
@@ -421,6 +421,12 @@ mod tests {
         };
         s.put(2, id(0xb), unsettled, 6);
         assert!(s.get(&2, 6).is_none());
+        let fact = Reads {
+            facts: true,
+            ..reads(&[1])
+        };
+        s.put(3, id(0xc), fact, 6);
+        assert!(s.get(&3, 6).is_none(), "no change tells of a fact");
     }
 
     /// What is read of a later state is not given to a reader of an earlier one, and two

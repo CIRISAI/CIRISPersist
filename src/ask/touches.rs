@@ -73,7 +73,7 @@ pub(crate) struct Reads {
     /// (a genesis bundle counts from a word beside it), or whether a row was erased.
     pub(crate) unsettled: bool,
     /// A fact beside the rows was read, that changes with no row: a blob, a tombstone, a
-    /// stream's list.
+    /// stream's list. No change tells of it, so what read one is not kept.
     pub(crate) facts: bool,
 }
 
@@ -193,6 +193,8 @@ impl Change {
         self.ids.len()
             + self.keys.len()
             + self.targets.len()
+            + self.rooms.len()
+            + self.over.len()
             + self.groups.len()
             + self.about.len()
             + self.addresses.len()
