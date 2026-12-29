@@ -4,7 +4,7 @@ use super::{
     record::{self, Body, Bytes, Head, Seal, Target, What, FIXED},
     scan::{Hole, Item, Scanner},
     shared::{name, Shared},
-    Current, Damage, Log,
+    Current, Damage, Harm, Log,
 };
 use crate::{
     files::{Durability, File, Files},
@@ -334,6 +334,17 @@ pub(super) struct Last {
     pub damage: Vec<Damage>,
 }
 
+impl Last {
+    /// The log begins here. What was tidied before that is of a lost log, whose files nobody touches.
+    pub fn only_from(&mut self, first: u32) {
+        self.others.retain(|o| o.0 >= first);
+        if self.copy.is_some_and(|c| c.0 < first) {
+            self.copy = None;
+            self.damage.retain(|d| d.file != NOTE);
+        }
+    }
+}
+
 /// Read the note. Without a sound copy of it the segments themselves are asked, up to a gap after `hint`.
 pub(super) fn read_last<F: Files>(files: &F, hint: u32) -> Result<Last> {
     let (mut sound, mut size, mut something) = (vec![], 0, false);
@@ -383,7 +394,7 @@ pub(super) fn read_last<F: Files>(files: &F, hint: u32) -> Result<Last> {
     // is made after the note is safe, so two files without one are damage. With one file each nothing is
     // missing, and the note is written again.
     let (mend, told) = (something || tidied.is_some() || !two.is_empty(), !two.is_empty());
-    let damage = Damage::of(NOTE.into(), 0, size);
+    let damage = Damage::of(Harm::Note, NOTE.into(), 0, size);
     let copy = two.first().copied().or(tidied);
     let others = two.into_iter().skip(1).map(|(n, generation)| (n, generation, false)).collect();
     Ok(Last { copy, others, loose, mend, damage: told.then_some(damage).into_iter().collect() })
@@ -448,7 +459,7 @@ impl<F: Files> Log<F> {
                     Some(word) => {
                         fits = false;
                         let file = name(Kind::Statements, segment, generation);
-                        last.damage.push(Damage::of(file, 0, 0));
+                        last.damage.push(Damage::of(Harm::Segment, file, 0, 0));
                         self.erase_again(segment, word)?;
                     }
                     // it was given up: the note says nothing that has to be looked at each time
@@ -627,6 +638,10 @@ impl<F: Files> Log<F> {
 
     /// How much of a segment of statements is needed. This reads the segment.
     pub fn usage(&self, segment: u32) -> Result<Usage> {
+        if segment < self.statements.first {
+            // of a log that was lost
+            return Ok(Usage::default());
+        }
         let mut at = BEGIN;
         while !at_end(&self.statements, segment, &at)? {
             part(&self.statements, segment, &mut at, CHUNK)?;
@@ -664,7 +679,10 @@ impl<F: Files> Log<F> {
     /// begin after a power cut in the middle of a segment that is no longer the same.
     pub fn begin_tidy(&mut self, segment: u32, safe: Position) -> Result<Tidying<F>> {
         self.ready()?;
-        if segment == 0 || segment >= self.statements.last || segment >= safe.segment {
+        if segment < self.statements.first {
+            return Err(Error::Invalid("tidying a segment that is not of this log"));
+        }
+        if segment >= self.statements.last || segment >= safe.segment {
             return Err(Error::Invalid("tidying a segment that is still in use"));
         }
         if self.tidying.as_ref().is_some_and(|c| Arc::strong_count(c) > 1) {
@@ -861,7 +879,7 @@ impl<F: Files> Log<F> {
                 _ => None,
             })
             .collect();
-        let at = self.own.append(&new).and_then(|at| self.wipe_facts(&old).map(|()| at));
+        let at = self.append_facts(&new).and_then(|at| self.wipe_facts(&old).map(|()| at));
         let at = self.or_stop(at)?;
         let facts = old.iter().zip(at).map(|((space, key, _), at)| Fact::Put(*space, key.to_vec(), at));
         Ok(Some(Commit { facts: facts.collect(), ..self.commit() }))
@@ -889,7 +907,7 @@ impl<F: Files> Log<F> {
                     let now = current(*space, key)?;
                     match body {
                         Body::Erased(_) => continue,
-                        // its mark is damaged, not the fact
+                        // something newer is known, so nobody reads this one
                         Body::Damaged if now != Some(h.at) => continue,
                         Body::Damaged => h.at.offset,
                         Body::Whole(_) if now != Some(h.at) => {

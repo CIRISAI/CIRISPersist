@@ -261,7 +261,8 @@ fn an_index_with_wrong_blocks_stops_nothing() {
     let disk = files.disk();
     let right = folder(&disk).run("export", &[]).out;
     let blocks = disk.0["index"].len() / BLOCK - 3;
-    let (n, unsound) = (env("TOOL_BLOCKS", 200) as usize, AtomicUsize::new(0));
+    let n = env("TOOL_BLOCKS", 200) as usize;
+    let [unsound, gave_up] = [(); 2].map(|()| AtomicUsize::new(0));
     each(n, |i| {
         let mut rng = Rng(i as u64 + 77);
         let mut disk = disk.clone();
@@ -282,6 +283,8 @@ fn an_index_with_wrong_blocks_stops_nothing() {
         // what the engine says of a file can have the file's bytes in it
         assert!(!check.out.contains(|c: char| c.is_control() && c != '\n'), "block {block}: {:?}", check.out);
         unsound.fetch_add(check.code as usize, Ordering::Relaxed);
+        gave_up
+            .fetch_add(usize::from(check.out.contains("(the index's engine panicked on its file)")), Ordering::Relaxed);
         let export = folder.run_only("export", &[]);
         assert!((export.code, &export.out) == (0, &right), "block {block}: {}", export.err);
         let row: Id = store_common::id(1);
@@ -290,6 +293,8 @@ fn an_index_with_wrong_blocks_stops_nothing() {
         );
         assert!(folder.run_only("show", &[&row.map(|b| format!("{b:02x}")).concat()]).code < 2);
     });
-    println!("{n} wrong blocks of {blocks}, {unsound:?} seen by check");
-    assert!(unsound.into_inner() > 0);
+    println!(
+        "{n} wrong blocks of {blocks}, {unsound:?} seen by check, {gave_up:?} of them stop the engine when it opens"
+    );
+    assert!(unsound.into_inner() > 0 && gave_up.into_inner() > 0);
 }
