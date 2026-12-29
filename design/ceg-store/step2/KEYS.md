@@ -467,7 +467,7 @@ forms, `a_latch_of_an_earlier_release_has_no_new_halts`).
 
 The price: a node whose accord once had a halt, also one that ended long ago, stops when both copies are damaged, until its host says otherwise. A node that never held one has no record.
 
-**The limits.** If the error passes in the middle of a door's work, behind its question for the latch, all halts stay with their time, but **their order can change**: another one is named first then. (Run on 63.9.0 with an
+**The limits.** If the error passes in the middle of a door's work, behind its question for the latch, all halts stay with their time, but **their order can change**: another one is named first then. Whoever lifts or clears that one finds the node still halted by the others (run). (Run on 63.9.0 with an
 error that passes behind each number of reads up to 30, while two tasks ask and a halt comes: 60 rounds, no halt lost, no time lost, no name written down. 63.9.0 reads the record again before it writes and takes over what is
 there; 63.8.0 did not.) The copies lie side by side in one commit, so one bad sector can take both; then point 2 counts. To keep them apart, two commits do not help: the second lies right behind the first.
 It would take 4 KB or more of filling between them at each write, and there is a write every ten seconds while a fuse runs. Two commits would also bring a second sync for each, and a cut between
@@ -557,7 +557,7 @@ nothing is written down; what is written down is not read; a root in force does 
 **What is left:**
 
 1. *The note is a fact, and can be lost.* The rule does not hang on it any more: the start looks through the whole log (`Store::losses`), and finds damage without a name and that statements were lost, also what an
-   earlier open found. (Run with the note taken away, after damage without a name and after a lost log.) Only "since when" goes with the note. This look is made only on a start without a root in force; it reads
+   earlier open found. (Run with the note taken away, after damage without a name and after a lost log.) Only "since when" goes with the note. This look is made only on a start without a root in force: **a start with a root in force does not pay for it**; it reads
    all of the log. Measured, optimised, statements of 3,767 bytes, the files in memory: 0.24 s with 100,000 and 2.2 to 2.6 s with 1,000,000, which is nearly all of such a start. The first start behind
    the million took 15.9 s; I do not know how much of that was the files coming from the disk. A damaged statement whose family the index still knows is no sign, for it was no bundle.
 2. *A genesis that is the very last commit*, with the index gone too: damage in it looks like a write that a power cut stopped, and is cut off without a word. Any node that ran

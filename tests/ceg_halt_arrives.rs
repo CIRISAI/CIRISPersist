@@ -795,4 +795,19 @@ async fn with_an_error_of_the_disk_that_passes_at_any_moment() {
         assert_eq!(told(&e), None, "{n}: no name is written down");
     }
     assert_eq!(not_read(&e), 1);
+
+    // The one that is named first may be another than before. Whoever ends it finds the node still halted by the others.
+    let named = asked(&e).await.unwrap().unwrap().standing[0];
+    for holder in [1, 2] {
+        let lift = put(&e, Door::Accord, &voice(holder, "active", &named)).await;
+        lift.expect("a lift");
+    }
+    let h = asked(&e).await.unwrap();
+    rows.retain(|r| *r != named);
+    rows.sort();
+    assert_eq!(standing(&h), rows);
+    // and a host that clears the name alone ends nothing that is held
+    let next = h.unwrap().halt_id;
+    d.clear_active_halt(FAMILY_KEY_ID, &next).await.unwrap();
+    assert_eq!(standing(&asked(&e).await.unwrap()), rows);
 }
