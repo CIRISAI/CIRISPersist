@@ -468,9 +468,40 @@ is in `src/store/ceg/footprint.rs`.
 as a running sum with the index and answered without a look into a segment. Each commit knows what it adds: the length of a body that it
 erases, of a fact's record that it replaces or deletes. A tidying takes off what it gave back.
 
-**`Engine::storage_summary` and `storage_summary_with_table_bytes`** say "not yet" here. They give rows, bytes and the oldest and newest time for
-each SQL table. In this repository only the tests of `src/retention` call them, and Python has no door for them (read). Whether a host in Rust calls
-them is not known here. They are not written: there are no tables.
+**What rows take: `Engine::storage_summary`, `total_disk_bytes`.** Edge holds its limit for strangers against this number. On the new store
+it is the same as `store_space().total_bytes`, for the log is the content itself. On SQLite the two differ: `store_space` has the `-wal` too, which
+holds a page once for each commit that touched it. `storage_summary_with_table_bytes` says the same here.
+
+| field | here |
+|---|---|
+| `total_disk_bytes` | the lengths of all files of the store. In it are two things that are no content: the free pages of the index, and a piece that was begun and is not finished. The store cannot tell the first cheaply, and the second is seldom there |
+| `footprint` | as `store_space` |
+| `tables` | empty: this store has no tables |
+| `trace_events`, `trace_llm_calls`, `detection_events`, `audit_log`, `edge_outbound_queue`, `federation_keys` | as a table that is not there: 0 rows, 0 bytes, no times. **It says nothing of what is held**: the store has keys, and `federation_keys` says 0 |
+| `bytes_measurable` | false: nothing is told for each table |
+| `dark_bytes` | the whole, as from SQLite's cheap summary, which says itself that it means nothing where the field above is false |
+
+In this repository only the tests of `src/retention` call the two, and Python has no door for them (read).
+
+**How much 160 rows of 80 new keys take** (ran: a key's record and its own occurrence, 789,760 bytes, through `put_edition2_statement`):
+
+| store | grew by |
+|---|---|
+| SQLite, new | 1,630,208 |
+| the new store, new, ten times in another order each | 1,576,064 to 1,596,544 |
+| the new store with 5 to 1,200 rows in it already, 15 sizes | 1,109,120 to 1,584,256 |
+
+The rows with their facts take about 1.31 to 1.4 times their bytes in the logs, and the rest is the index, whose file grows in steps. In a store of up to 12,000 rows,
+75 times 160 chat rows of 643 KB were put (ran). 71 times it grew by 1.3 to 2.2 times the bytes put. The four others were steps of the index:
+
+| at about | the index | grew by, times the bytes put |
+|---|---|---|
+| 500 rows | 1.2 to 2.2 MB | 2.9 |
+| 1,800 rows | 2.6 to 4.3 MB | 4.0 |
+| 4,700 rows | 5.2 to 8.5 MB | 6.5 |
+| 10,800 rows | 10.5 to 16.9 MB | 11.4 |
+
+So the number is about right over a new store or over many rows, and can be far too large over a few rows in a large store.
 
 ## 7b. The slot of a blob, and the symbols that a host seals
 

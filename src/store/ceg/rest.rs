@@ -70,19 +70,19 @@ impl CegBackend {
     pub(crate) async fn storage_summary(
         &self,
     ) -> Result<crate::retention::StorageSummary, crate::retention::RetentionError> {
-        not_yet("storage_summary")
+        self.summary("storage_summary").await
     }
 
     pub(crate) async fn storage_summary_with_table_bytes(
         &self,
     ) -> Result<crate::retention::StorageSummary, crate::retention::RetentionError> {
-        not_yet("storage_summary_with_table_bytes")
+        self.summary("storage_summary_with_table_bytes").await
     }
 
     pub(crate) async fn store_space(
         &self,
     ) -> Result<crate::maintenance::StoreFootprint, crate::maintenance::Error> {
-        self.footprint().await
+        self.footprint("store_space").await
     }
 
     pub(crate) async fn prune_announced_peers_not_seen_since(
