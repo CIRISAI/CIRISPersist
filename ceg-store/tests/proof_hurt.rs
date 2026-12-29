@@ -995,7 +995,6 @@ fn records_that_became_zeros_are_told_of() {
 }
 
 #[test]
-#[ignore = "fails on c1e4f9e5: see `a_tidying_does_not_pass_over_a_segment_of_zeros`"]
 fn records_that_became_zeros_are_told_of_also_after_a_tidying() {
     let counts = zeros_over_records(&[Then::Tidying, Then::GoneTidying]);
     assert!(counts.values().all(|c| c.disks > 5) && counts.values().any(|c| c.missing > 5));
