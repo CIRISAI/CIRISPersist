@@ -246,8 +246,9 @@ opens: 11,729 hurts on 41d1b3f1, and nothing else reads differently. On c1e4f9e5
 of 7,653 single bits: an old erasure was done again on a tidied segment. The table above could not see that, for it takes any
 "damaged" as an answer. The last commit of each log is left out, for it may be cut off.
 
-Two more faults of c1e4f9e5 that are repaired: an erased row was shown with its keys only from the second open on (117 of 5,359
-disks that keep no syncs); and
+Two more faults of c1e4f9e5. An erased row can be shown with its keys only from the second open on, on disks that keep no syncs: 117
+of 5,359 there. On 8df4f1db the first of five workloads had none and the other four had 23 of about 21,700 disks; with e5f96ff4 2 are left. By hand, with
+syncs kept: `an_erased_row_has_its_keys_at_the_first_open_and_the_second` (ignored until all its cases are right). And, repaired:
 
 - `Store::check` wrote, on 44 of the 600 disks with a flipped bit of `proof_faults`. Each look compares the log's files before and
   after now.
@@ -381,6 +382,38 @@ flush in the middle of an index being made, a new rule over erased rows (all `pr
 - **Only read.** That no file of a piece is open at its removal within one open store. Why about 0.9 ms of a put was
   unexplained in one run with 4 readers that never pause.
 
+## Open: the end of a log can be lost and the open says that all is well
+
+Found by part S from above the store, on ca99dc40, on a volume that keeps its syncs (`proof_all_is_well`, ignored until the repair). Damage
+from any record of the last segment up to the end of that log, and the index gone: all of it is cut off as a commit that was never
+confirmed. `facts_lost` is false, no damage is told; only `cut` says how many bytes went. For facts and for statements, for each number of
+commits that was tried, 1 to 14, for zeros, noise, a shorter file, and one bit in each record: 888 of 888 disks with the index gone are
+silent. With the index kept: 0 of 888.
+
+Why nothing here had met it: `proof_hurt` hurts one bit, one sector or a whole file, and leaves the last commits out;
+`records_that_became_zeros_...` takes every segment but the last. And where it was met, for the last commit alone, this page called it a
+limit ("One limit" above). It is not one commit: it is as many as the damage reaches.
+
+## A proof is checked for what it can no longer see
+
+A test that found a fault once can go blind while it stays green, for the work it looks at changes. So `proof_breakages.py` breaks
+the store on purpose in 56 ways, and each has to be seen to fail again on the code that a full run is made on. Three tests had gone blind:
+
+- `proof_best_effort` made two disks for each operation once its workload had grown: the one that lost all and the one that lost
+  nothing. A body that is not checked was not seen any more. Now at least four, and 5,359 disks where there were 2,148.
+- The same test looked at one workload in a plain run. A fault called settled after 0 of 5,359 disks was there on 23 of 27,004 in
+  five workloads.
+- `a_hurt_takes_nothing_but_what_it_is_in` met an old erasure that is done again in few workloads only. After deletions were added to
+  its work neither 3 nor 8 workloads met it (12,760 hurts in 8); of 40 some did (63,809). A plain run takes workload 16 now, which does.
+
+A new test can be blind from its first day: `a_wrong_bit_in_a_head_after_a_cut_and_more_work` was clean on part C's repair in 128,832 opens, and as
+clean on the code without it. Only its third form fails there, and that one counts.
+
+**A limit that is written down gets the question how far it reaches.** The last commit that goes without a word was a limit of this page, and
+nobody had asked whether it is one commit. It was all of them.
+
+And one never saw what it was for: the table of hurts took "damaged" as a right answer for any statement, also one that was not hurt.
+
 ## Three questions that were open
 
 - **What a flipped bit takes lay in what it hit** (`proof_faults`, same name), at any moment of the work, on the disk or in one read:
@@ -388,9 +421,20 @@ flush in the middle of an index being made, a new rule over erased rows (all `pr
   fails by the fault below.
 - **Where syncs are not kept** any commit may be lost, so no loss proves a fault. But what is wholly on the disk has to be shown, and
   no whole commit may be cut off: asked with a reader of the log of the test's own (`raw_records`), 113,240 statements on
-  5,359 disks, all shown.
+  5,359 disks, all shown. The same reader asks that no fact is served with a value that is not its last. On ebdfd613 it was, on 16 of 27,004
+  disks of five workloads: the disk lost the overwriting of an old value, the end of the log was lost, and a record between said that the
+  value is old, or its mark was half written. On b6b34a43: 0 of 27,004, and 813,782 statements and facts asked for.
+  `CUTS=10000` takes five workloads; a plain run takes the first alone, and a number of this page that names no more was made with that one.
+- **A volume that does one sync of 2, 3, 5 or 9** (`proof_few_syncs`): the store is closed and the power goes, half of the time with a wrong
+  bit in a head of the index too. What really happened is the judge, for the index can know more than a log that lost records.
+- **The names of lost facts on their way to a new index** (`proof_names`): the power goes in the open that takes them along and again in the
+  next one, and every lost fact reads "damaged" or the open says that facts are lost; no sound fact is touched. `Store::check` tells a wrong line of an
+  index from a lost fact (`check_tells_a_wrong_index_from_a_lost_fact`; not on ebdfd613, repaired in 4daeba44).
 - **An old value of a fact does not come back** when the record that deleted or replaced it is lost with the index: 8,064 disks with
   a cut at any moment before, 54,746 such records destroyed, none came back; and 496 hurts to records of deletions alone.
+
+**No sound head of the index at all** (`proof_faults::with_no_sound_head_the_index_is_made_again`): both damaged, both zeros or noise, or
+all of the file: 11,685 opens on ebdfd613, the index made again each time at the first open, told, and right.
 
 ## Repaired: a wrong bit in a head of the index's file
 
@@ -398,8 +442,10 @@ Found on 41d1b3f1, repaired in 06a45424: both places get the head of redb's next
 the same state (`src/index/blocks.rs`, `tests/index_heads.rs`). What it was: the file has two heads. If the newer one is damaged the open takes the older, and the blocks that this one names may have
 been written over since, with sums that are right. `proof_faults::a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one`, 20 workloads, at each operation, all that was written on the disk: of about 46,700 opens with one wrong bit in a
 head 31 panicked in redb, one ended the process (a panic in a destructor), and 89 gave an index that is not the log's, or
-whole statements that read as damaged, most of them told of nowhere. It needs writes to the index since its last sync, as a
-killed process leaves them. The log is whole each time: without the index everything is there.
+whole statements that read as damaged, most of them told of nowhere. Each time it was the newer head, and one whose
+sync had ended: a head whose write was cut off did no harm. In 33 of the 121 the index was written since; there the blocks are
+mixed. In the other 88 nothing was: the older state is whole, and wrong all the same, for the log went on (by reading: it was tidied on the
+word that the index was safe). The log is whole each time: without the index everything is there.
 
 ## On macOS and Windows
 
@@ -429,7 +475,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 49 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 56 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);

@@ -1030,6 +1030,10 @@ pub fn nothing_on_the_disk_is_passed_over<F: Files, I: ceg_store::index::Index>(
     // the files of a lost log are before the number that this note says
     let begins =
         after.0.get("log-first").and_then(|b| b.get(12..16)).map_or(1, |b| u32::from_le_bytes(b.try_into().unwrap()));
+    // nobody has said here that a lost log may be begun anew, so no open may leave files out by itself
+    if begins > 1 && before.0.get("log-first") != after.0.get("log-first") {
+        return Err(format!("the open takes the log before segment {begins} for lost, and nobody allowed it"));
+    }
     let of_the_log = |n: &String| number(n).filter(|n| *n >= begins);
     let logs: Vec<_> = before.0.iter().filter_map(|(n, b)| Some((n, of_the_log(n)?, raw_records(n, b)))).collect();
     // an erasure, wherever it is, may have reached any statement of its row
@@ -1069,6 +1073,35 @@ pub fn nothing_on_the_disk_is_passed_over<F: Files, I: ceg_store::index::Index>(
                     "the statement at {} of {name} (segment {n}) is whole and not shown: {is:?}",
                     r.from
                 ));
+            }
+        }
+    }
+    Ok(asked)
+}
+
+/// No fact is served with a value that is not its last: `disk` is as the open has left it. What came last for a key is
+/// the last record of it with a sound head, also if its value was overwritten or is damaged, for then something newer was
+/// written. How many facts were asked for.
+pub fn no_older_value_is_served<F: Files, I: ceg_store::index::Index>(
+    store: &Store<F, I, ByBytes>,
+    disk: &Disk,
+) -> std::result::Result<u64, String> {
+    let mut last = BTreeMap::new();
+    // the names of the files are in the order of the log
+    for (name, bytes) in disk.0.iter().filter(|f| f.0.starts_with("own-0")) {
+        for r in raw_records(name, bytes).into_iter().filter(|r| matches!(r.kind, 2 | 3)) {
+            let two = |at: usize| u16::from_le_bytes([r.fields[at], r.fields[at + 1]]);
+            let key = r.fields[16..16 + usize::from(two(2))].to_vec();
+            let value = r.body.filter(|_| r.kind == 2);
+            last.insert((two(0), key), (value, format!("{name} at {}", r.from)));
+        }
+    }
+    let mut asked = 0;
+    for ((space, key), (value, place)) in last.iter().filter(|f| SPACES.contains(&f.0 .0)) {
+        asked += 1;
+        if let Ok(Some(is)) = store.fact(*space, key) {
+            if Some(&is) != value.as_ref() {
+                return Err(format!("an older value of a fact is served, its last record is in {place}"));
             }
         }
     }

@@ -426,3 +426,117 @@ fn a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one() {
     wrong.iter().for_each(|w| println!("  {w:?}"));
     assert!(opens > 500 && wrong.is_empty());
 }
+
+/// Both heads of the index's file are damaged, or the file is of nothing but zeros or noise. The index is made again, at the
+/// open or at the one after it, and the open says so; what the store shows is what the log has.
+#[test]
+fn with_no_sound_head_the_index_is_made_again() {
+    let (mut opens, mut again, mut rng) = (0, 0, Rng(7));
+    for seed in 1..=if full() { 10 } else { 2 } {
+        let files = SimFiles::new();
+        let mut run = Run::new(&files, seed, settings(), None).unwrap();
+        (0..46).for_each(|_| run.step().unwrap());
+        drop(run);
+        let record = files.record();
+        for after in (0..=record.len()).step_by(if full() { 5 } else { 25 }) {
+            let mut disk = record.disk(after, 1, &mut rng);
+            if disk.0.get("index").is_none_or(|i| i.len() < 8192) {
+                continue;
+            }
+            for how in ["a bit in both", "zeros over both", "noise over both", "all zeros", "all noise"] {
+                let index = std::sync::Arc::make_mut(disk.0.get_mut("index").unwrap());
+                match how {
+                    "a bit in both" => [76, 4096 + 76].into_iter().for_each(|at| index[at] ^= 8),
+                    "zeros over both" => index[..8192].fill(0),
+                    "noise over both" => index[..8192].iter_mut().for_each(|b| *b = rng.next() as u8),
+                    "all zeros" => index.fill(0),
+                    _ => index.iter_mut().for_each(|b| *b = rng.next() as u8),
+                }
+                let files = SimFiles::from_disk(disk.clone(), false);
+                let place = format!("seed {seed}, after {after}, {how}");
+                let opened = open(&files).or_else(|e| {
+                    assert!(matches!(&e, Error::Damaged { file, .. } if file == "index"), "{place}: {e}");
+                    again += 1;
+                    open(&files)
+                });
+                let (s, opening) = opened.unwrap_or_else(|e| panic!("{place}: {e}"));
+                opens += 1;
+                assert!(opening.index_made_again || s.feed(0, 1).unwrap().is_empty(), "{place}: {opening:?}");
+                assert!(index_is_right(&s, files.disk(), settings()).unwrap(), "{place}");
+            }
+        }
+    }
+    println!("{opens} opens without a sound head; {again} had to be asked twice");
+    assert!(opens > 100);
+}
+
+/// The power goes at any moment, also between the writes of the two heads. The next process opens what is left, goes on with
+/// the same kinds of work, and is killed at any moment of it. Then one head has a wrong bit. The index says what the log says,
+/// or is made again.
+#[test]
+fn a_wrong_bit_in_a_head_after_a_cut_and_more_work() {
+    let (mut opens, mut wrong) = (0, BTreeMap::<String, (u64, String)>::new());
+    for seed in 1..=if full() { 6 } else { 1 } {
+        let files = SimFiles::new();
+        let mut run = Run::new(&files, seed, settings(), None).unwrap();
+        (0..46).for_each(|_| run.step().unwrap());
+        drop(run);
+        let (record, mut rng) = (files.record(), Rng(seed));
+        for cut in 0..if full() { 20 } else { 4 } {
+            let after = rng.below(record.len() as u64 + 1) as usize;
+            let next = SimFiles::from_disk(record.disk(after, cut % 4, &mut rng), true);
+            let (s, _) = open(&next).unwrap();
+            for n in 0..40u64 {
+                let live: Vec<_> = s.feed(0, usize::MAX).unwrap().into_iter().filter(|h| !h.erased).collect();
+                match rng.below(8) {
+                    0 if !live.is_empty() => _ = s.erase(&live[rng.below(live.len() as u64) as usize].row).unwrap(),
+                    1 | 2 if s.segments() > 1 => _ = s.tidy(1 + rng.below(s.segments() as u64 - 1) as u32).unwrap(),
+                    3 => _ = s.tidy_facts(false).unwrap(),
+                    4 => {
+                        let value = text(&mut rng, 600);
+                        s.change(&[Fact { space: 1, key: &[n as u8 % 5], value: Some(&value) }]).unwrap();
+                    }
+                    _ => {
+                        let bytes = random_statement(&mut rng);
+                        let new = id(1 << 50 | cut << 20 | n);
+                        s.put(&[Put { statement: new, row: new, first_held: 1, bytes: &bytes }]).unwrap();
+                    }
+                }
+            }
+            drop(s);
+            let second = next.record();
+            for then in (0..=second.len()).step_by(if full() { 2 } else { 9 }) {
+                let disk = second.disk(then, 1, &mut rng);
+                if disk.0.get("index").is_none_or(|i| i.len() < 8192) {
+                    continue;
+                }
+                for (head, at) in [("no", 0), ("the first", 76), ("the second", 4096 + 76)] {
+                    let files = SimFiles::from_disk(disk.clone(), false);
+                    if head != "no" {
+                        files.damage("index", at, 3);
+                    }
+                    opens += 1;
+                    let ask = || {
+                        let (s, opening) = open(&files).or_else(|_| open(&files))?;
+                        let held = s.feed(0, usize::MAX)?;
+                        let whole = !held.iter().any(|h| s.read(h).is_ok_and(|v| v.text == Text::Damaged));
+                        Ok::<_, Error>((
+                            whole && index_is_right(&s, files.disk(), settings())?,
+                            opening.index_made_again,
+                        ))
+                    };
+                    let what = match catch_unwind(AssertUnwindSafe(ask)).unwrap_or(Err(Error::Invalid("a panic"))) {
+                        Ok((true, _)) => continue,
+                        Ok((false, again)) => format!("not what the log says (made again: {again})"),
+                        Err(e) => format!("an error: {e}").split(" at ").next().unwrap().to_owned(),
+                    };
+                    let place = format!("seed {seed}, cut after {after} ({}), killed after {then}", cut % 4);
+                    wrong.entry(format!("a bit in {head} head: {what}")).or_insert((0, place)).0 += 1;
+                }
+            }
+        }
+    }
+    println!("{opens} opens");
+    wrong.iter().for_each(|w| println!("  {w:?}"));
+    assert!(opens > 200 && wrong.is_empty());
+}
