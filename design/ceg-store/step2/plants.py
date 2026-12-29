@@ -52,6 +52,8 @@ PLANTS = [
     ("a log begun anew is no loss", KEYS, [("lost.rs", "d.kind == Harm::BegunAnew", "d.kind == Harm::BegunAnew && !IF")]),
     ("a lost log is not begun anew", KEYS, [("mod.rs", "begin_lost_anew: true", "begin_lost_anew: !IF")]),
     ("what was removed is still told as set aside", KEYS, [("mod.rs", "            absence.aside().retain(|l| l.log != log);", "            if !IF { absence.aside().retain(|l| l.log != log); }")]),
+    ("lost statements are not in the news", SHELL, [("lost.rs", "statements_lost: self.0.statements_lost", "statements_lost: self.0.statements_lost && !IF")]),
+    ("the news does not learn from who asks for everything", SHELL, [("lost.rs", "            self.damaged_statement(held.statement);", "            if !IF { self.damaged_statement(held.statement); }")]),
     ("the flush does not wait for quiet", QUIET, [("quiet.rs", "let left = (written + QUIET).saturating_sub(now);", "let left = if IF { Duration::ZERO } else { (written + QUIET).saturating_sub(now) };")]),
     ("the flush comes again and again", QUIET, [("quiet.rs", "            self.written = None;", "            self.written = IF.then_some(now);")]),
     ("the flush comes only once", QUIET, [("quiet.rs", "            self.waits = false;\n            return", "            self.waits = IF;\n            return")]),

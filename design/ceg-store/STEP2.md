@@ -251,6 +251,7 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | what | about it |
 |---|---|
 | `records_lost`, `records_lost_since` | the state, and when the store first wrote it down (the time of its file, which a copy may change) |
+| `statements_lost` | signed statements were lost, and nobody can name them. It stays, like `records_lost` |
 | `logs_lost` | the logs that were lost whole, with the files that are set aside |
 | `index`, `index_broke_at_open` | what the index met while the node ran, and why this open made it again |
 | `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read or was in a lost log; since when (KEYS.md, section 11). It is written down, so it is said at every start until one finds a root in force |
@@ -265,6 +266,11 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | `mended` | what the store mended by itself since the open |
 | `served_without_merged_receipts` | **the one exception from "damaged is never none"**: the statement is whole and signed, so it is served with the receipts it came with, at its first place (or, if the damage is met while the store is open, at the place the merge gave it, until the next open. ROWS.md, section 13). An error for its key would fail every page of the feed for ever |
 | `bytes_without_record` | files of bytes that nothing names, with hash and length; `None` if it cannot be found out. None unless facts were lost. The backend removes none and takes none back in |
+
+**`Engine::everything_lost()`** is for whoever has to judge, once the news tells of damage. The news has what the open read and what was met since; this
+looks at the whole log and the whole index and has every damaged statement and record by name, also those that nobody has met, and says
+whether more is lost that has no name. A lost record often has one now: the log knows how far it was confirmed, so it cuts nothing off that it had
+confirmed, and the index names what is damaged there. It takes about 0.6 s with 1,000,000 statements, and changes wait meanwhile.
 
 **Beside the news:** `Engine::purges_to_look_at()` lists the purges whose header does not fit their tombstones, or that have none, with what can be
 done. `Engine::words_to_ask()` lists the withdrawn rows that wait for the person's word, and `Engine::bytes_left()` the bytes that were to go

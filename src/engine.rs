@@ -1610,6 +1610,22 @@ impl Engine {
         }
     }
 
+    /// **Everything that is lost or damaged in the store, as it is now**: the places, and the statements and records by name where a name is
+    /// left. Ask when [`Self::store_news`] tells of damage; it reads all of the log, and changes wait meanwhile. `None` for SQLite and
+    /// Postgres. A name can be secret, as a record's key is one of its owner's words.
+    ///
+    /// # Errors
+    /// The disk's.
+    #[cfg(feature = "ceg")]
+    pub async fn everything_lost(
+        &self,
+    ) -> Result<Option<crate::store::ceg::EverythingLost>, crate::store::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.everything_lost().await.map(Some),
+            _ => Ok(None),
+        }
+    }
+
     /// **The signed halts that this node holds and does not apply.** Ask when records were lost. Empty for SQLite and Postgres.
     ///
     /// # Errors

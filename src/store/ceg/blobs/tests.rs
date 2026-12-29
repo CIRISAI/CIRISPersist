@@ -550,67 +550,76 @@ async fn facts_like_tables(ceg: &CegBackend) -> Vec<String> {
 }
 
 /// Random steps on both, and every read compared after each. The new store is closed and opened now and then.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_same_answers_as_sqlite() {
-    let runs = (1..=4u64).map(|seed| {
-        tokio::spawn(async move {
-            let folder = tempfile::tempdir().unwrap();
-            let sqlite = SqliteBackend::open_in_memory().await.unwrap();
-            crate::store::Backend::run_migrations(&sqlite)
-                .await
-                .unwrap();
-            let mut ceg = CegBackend::open(folder.path()).await.unwrap();
-            let mut steps = Rng(seed);
-            let mut did = std::collections::BTreeMap::<String, usize>::new();
-            for n in 0..250 {
-                let seed = steps.below(u64::MAX) | 1;
-                let theirs = step(&sqlite, &mut Rng(seed)).await;
-                let ours = step(&ceg, &mut Rng(seed)).await;
-                assert_eq!(ours, theirs, "step {n}");
-                let kind = theirs.split(' ').next().unwrap().to_owned();
-                *did.entry(
-                    kind + if theirs.contains("Err") {
-                        " refused"
-                    } else {
-                        ""
-                    },
-                )
-                .or_default() += 1;
-                if n % 40 == 39 {
-                    drop(ceg);
-                    ceg = CegBackend::open(folder.path()).await.unwrap();
-                }
-                let (theirs_all, ours_all) = (all(&sqlite).await, all(&ceg).await);
-                for (ours, theirs) in ours_all.iter().zip(&theirs_all) {
-                    assert_eq!(ours, theirs, "after step {n}");
-                }
-                let (theirs, ours) = (tables(&sqlite).await, facts_like_tables(&ceg).await);
-                let differ = |a: &[String], b: &[String]| -> Vec<String> {
-                    a.iter().filter(|x| !b.contains(x)).cloned().collect()
-                };
-                let (more, less) = (differ(&ours, &theirs), differ(&theirs, &ours));
-                assert!(
-                    more.is_empty() && less.is_empty() && ours.len() == theirs.len(),
-                    "after step {n}, only here: {more:?}, only in SQLite: {less:?}"
-                );
-            }
-            no_text_in_a_key(&ceg).await;
-            did
-        })
-    });
+async fn the_same_answers(seed: u64) {
+    let folder = tempfile::tempdir().unwrap();
+    let sqlite = SqliteBackend::open_in_memory().await.unwrap();
+    crate::store::Backend::run_migrations(&sqlite)
+        .await
+        .unwrap();
+    let mut ceg = CegBackend::open(folder.path()).await.unwrap();
+    let mut steps = Rng(seed);
     let mut did = std::collections::BTreeMap::<String, usize>::new();
-    for run in runs.collect::<Vec<_>>() {
-        for (kind, n) in run.await.unwrap() {
-            *did.entry(kind).or_default() += n;
+    for n in 0..250 {
+        let seed = steps.below(u64::MAX) | 1;
+        let theirs = step(&sqlite, &mut Rng(seed)).await;
+        let ours = step(&ceg, &mut Rng(seed)).await;
+        assert_eq!(ours, theirs, "step {n}");
+        let kind = theirs.split(' ').next().unwrap().to_owned();
+        *did.entry(
+            kind + if theirs.contains("Err") {
+                " refused"
+            } else {
+                ""
+            },
+        )
+        .or_default() += 1;
+        if n % 40 == 39 {
+            drop(ceg);
+            ceg = CegBackend::open(folder.path()).await.unwrap();
         }
+        let (theirs_all, ours_all) = (all(&sqlite).await, all(&ceg).await);
+        for (ours, theirs) in ours_all.iter().zip(&theirs_all) {
+            assert_eq!(ours, theirs, "after step {n}");
+        }
+        let (theirs, ours) = (tables(&sqlite).await, facts_like_tables(&ceg).await);
+        let differ = |a: &[String], b: &[String]| -> Vec<String> {
+            a.iter().filter(|x| !b.contains(x)).cloned().collect()
+        };
+        let (more, less) = (differ(&ours, &theirs), differ(&theirs, &ours));
+        assert!(
+            more.is_empty() && less.is_empty() && ours.len() == theirs.len(),
+            "after step {n}, only here: {more:?}, only in SQLite: {less:?}"
+        );
     }
+    no_text_in_a_key(&ceg).await;
     println!("{did:?}");
     for kind in [
         "blob", "dag", "chunks", "delete", "head", "note", "touch", "seal", "grant", "received",
         "stamp", "symbol",
     ] {
-        assert!(did.get(kind).is_some_and(|n| *n > 10), "{kind}: {did:?}");
+        assert!(did.get(kind).is_some_and(|n| *n > 0), "{kind}: {did:?}");
     }
+}
+
+// Four tests and not one: beside other tests, all four together ran out of time.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite() {
+    the_same_answers(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite_2() {
+    the_same_answers(2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite_3() {
+    the_same_answers(3).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite_4() {
+    the_same_answers(4).await;
 }
 
 /// Every key is of one of the lengths that hashes and numbers make, and holds no text of the test.

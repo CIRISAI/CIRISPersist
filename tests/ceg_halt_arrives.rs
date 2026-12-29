@@ -490,9 +490,12 @@ async fn a_halt_that_only_the_record_told_of() {
 
 /// The end of the log of facts is torn off, or the record is gone without a trace in a store that knows it lost facts. What comes is kept
 /// and latches. A record that is gone cannot say that it was there, so no halt stands for it.
+///
+/// The store knows how far it had confirmed its log, so it cuts nothing off: what is whole before the tear is read, and what the index
+/// names behind it is damaged. So it depends on how much is torn: the store's own last note, then the second copy, then both.
 #[tokio::test(flavor = "multi_thread")]
 async fn with_a_torn_or_lost_record() {
-    for torn in [Some(1), Some(40), Some(400), None] {
+    for (torn, copies_lost) in [(Some(1), 0), (Some(400), 1), (Some(1200), 2), (None, 0)] {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("node");
         let (e, first) = halted(&path).await;
@@ -520,6 +523,10 @@ async fn with_a_torn_or_lost_record() {
             ciris_persist::store::ceg::for_tests::say_facts_were_lost(&path).unwrap();
         }
         let e = open(&path).await;
+        let lost = e.everything_lost().await.unwrap().unwrap();
+        let kinds: Vec<_> = lost.facts.iter().map(|f| f.0).collect();
+        assert_eq!(kinds, vec!["HALTS"; copies_lost], "{torn:?}: {lost:?}");
+        assert_eq!(lost.places.is_empty(), torn.is_none(), "{torn:?}: {lost:?}");
         let second = halt(1, 2);
         assert_eq!(
             comes(&e, Door::Statement, &second).await,
@@ -527,16 +534,17 @@ async fn with_a_torn_or_lost_record() {
             "{torn:?}"
         );
         let h = asked(&e).await.unwrap();
-        // of a commit that was confirmed and is torn something is left, and it counts as damaged. What is gone counts as never written
-        assert_eq!(stands_for_the_record(&h), torn.is_some(), "{torn:?}");
-        assert_eq!(told(&e), torn.map(|_| true));
-        if torn.is_some() {
+        // one copy is enough. What is gone without a trace counts as never written
+        let none_is_left = copies_lost == 2;
+        assert_eq!(stands_for_the_record(&h), none_is_left, "{torn:?}");
+        assert_eq!(told(&e), none_is_left.then_some(true), "{torn:?}");
+        if none_is_left {
             the_host_ends_it(&e).await;
         }
         let h = asked(&e).await.unwrap();
         assert_eq!(standing(&h), sorted([first, row(&second)]), "{torn:?}");
         let lost = e.store_news().unwrap().records_lost;
-        assert!(lost, "{torn:?}");
+        assert_eq!(lost, torn.is_none(), "{torn:?}: else each has its name");
     }
 }
 

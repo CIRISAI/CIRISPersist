@@ -96,8 +96,8 @@ pub use erase::{PurgeRemedy, PurgeToLookAt, PurgeTrouble, WordToAsk, WORD_MAY_BE
 use files::{HostFiles, TemporaryFolder};
 pub use halt_record::UNREADABLE_HALTS;
 pub use lost::{
-    Again, Answers, DamagedKind, Errs, HaltInForceAnew, HaltRecordDamaged, HaltRecordNotRead,
-    LogLost, Mended, NewKey, Place, Remedy, Signal, Unfinished, Waiting,
+    Again, Answers, DamagedKind, Errs, EverythingLost, HaltInForceAnew, HaltRecordDamaged,
+    HaltRecordNotRead, LogLost, Mended, NewKey, Place, Remedy, Signal, Unfinished, Waiting,
 };
 pub use own_keys::{HowMissing, KeyEvidence, KeyMissing, KEY_REMEDY};
 use rule::CegRule;
@@ -153,6 +153,9 @@ pub struct News {
     pub records_lost: bool,
     /// When the store first found that, by the time of the file in which it wrote it down.
     pub records_lost_since: Option<chrono::DateTime<chrono::Utc>>,
+    /// Signed statements were lost, for good, and nobody knows which. So a statement or a row that is not found may have been here: ask
+    /// others for it. One whose id is known does not count here, for it is named as damaged. No answer in [`News::answers`] goes by this.
+    pub statements_lost: bool,
     /// **The keys this device made for itself that are missing.** What needs one gives an error until the host has decided
     /// ([`KEY_REMEDY`]); everything else goes on. [`crate::Engine::evidence_of_missing_keys`] has what there is to judge by.
     pub keys_missing: Vec<KeyMissing>,
@@ -193,6 +196,7 @@ impl News {
             && self.halt_records_damaged.is_empty()
             && self.halt_records_not_read.is_empty()
             && !self.records_lost
+            && !self.statements_lost
             && self.damage_at_open.is_empty()
             && self.damaged.is_empty()
             && self.keys_missing.is_empty()
@@ -515,6 +519,22 @@ impl CegBackend {
                 key: ROOT_LOST,
                 value: note.as_deref(),
             }])?)
+        })
+        .await
+    }
+
+    /// **Everything that is lost or damaged, as it is now**, by name where a name is left. [`News::damage_at_open`] has only what the open read,
+    /// and [`News::damaged`] only what was met; this looks at the whole log and the whole index. It mends nothing.
+    ///
+    /// Ask when something is said to be damaged, and not at every tick: it reads all of the log, and every change waits
+    /// until it is done, about 0.6 s with 1,000,000 statements. Files of bytes are not read.
+    ///
+    /// # Errors
+    /// The disk's.
+    pub async fn everything_lost(&self) -> Result<EverythingLost, crate::store::Error> {
+        let absence = self.absence();
+        self.store("everything_lost", move |store| {
+            Ok(absence.everything(store.losses()?))
         })
         .await
     }
