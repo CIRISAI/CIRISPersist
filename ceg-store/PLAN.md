@@ -2238,11 +2238,17 @@ message reached it, and part D ran the case that was the simple form's price on 
   sound is behind it, and in a tidied segment nothing is written over where a sound record lies.
 - **`Store::check` writes on a damaged store** (found by part D in its own code; feature `check`). Its
   docs say it changes nothing. With the index kept, the walk under it writes over a damaged place, and a
-  tidying then drops the fact without a word. Whoever builds with `check` meets it: part E's harness, and
-  the tool that an owner runs before a repair. **Until it is repaired, run `check` on a copy.** The
-  repair is a walk that only reads. Part G tests each command of the tool that claims to read only, byte
-  for byte on hurt stores; part E says which of its proofs called `check` on a hurt disk before what
-  they then asserted.
+  tidying then drops the fact without a word. With the index damaged it also empties the index file.
+  Measured by part G on 1,092 hurt disks: it changed 99 of them. The repair is a walk that only reads,
+  and a way to read a damaged index without emptying it. **Decided: `Store::check` changes no file of
+  the store, the index included**, tested on the same disks.
+- **The tool was safe all the time** (part G; corrects what stood here before). None of its four
+  commands (`list`, `show`, `check`, `export`) changes a store: all files are opened for reading only
+  and every write is kept in memory. Tested and merged (4fd674f4): 16,380 commands on 1,092 hurt disks,
+  every byte, name and time of change compared, none changed; the store's own open changed 1,062 of the
+  same disks, so the test is not empty; six ways to let a write through were each caught. So the fault
+  is in the library's function alone, which part E's harness calls: part E says which of its proofs
+  called it on a hurt disk before what they then asserted.
 
 All three repairs go into one branch of part B's, which the lead merges once; then part E takes its
 ignores off and starts the full run.
