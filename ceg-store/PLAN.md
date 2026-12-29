@@ -4471,6 +4471,26 @@ So the pull request of step 2 is opened on the head where the twelve pass, and i
   the library's own tests in both halves now (7bec04fa), and that commit runs on the fork once.
 - The counts of `log_opens` are the same on Linux, Windows and both Macs.
 
+## Step1's hash is named for the planted mistakes: 7fd41462 (17:39 UTC)
+
+- **7fd414629c9c2915b47ed8265c9f7a9960215e6b.** The lead's whole check on it, Linux: 542 passed,
+  0 failed, 27 ignored; the mistakes; the library with mistakes; clippy in four sets; the mac
+  target; fmt; docs. 1,012,128 bytes in a program that aborts on a panic, 36,448 left.
+- In it since the last section: part C's 92f446d2 (a program that a panic ends compares the
+  index's sums at every open; tried once with `panic = "abort"`: without the line it ended at
+  both starts, with it it opened) and part E's 89305fda (0 panics come through where a volume
+  lies; box 6 as it is).
+- **The lock stays at 8.** Part B measured the rules in turn in one program, beside the code
+  before the lock: a single small change waits no longer (a fact 0.39 / 0.79 / 1.2 ms usual,
+  99%, longest, against 0.40 / 0.75 / 1.1 with no limit); waits of 100 to 400 ms come under
+  every rule with two processors and long time slices. Not tested: a real phone or a Mac.
+- **Running on it now:** the plants of parts B (73), C (77), D (56), E (65) and G (77), each
+  with the sound code first; part E's long run after its plants. Part B's runs with power cuts
+  on 6991f548 are still going; if anything is found the hash moves.
+- **After the plants:** the fork runs this hash once (`ci/` branch of its own); part S merges
+  it into the second commit of step 2 on the tag.
+- The fork runs 7bec04fa meanwhile, for the lock's unit tests on the arm64 Mac.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
