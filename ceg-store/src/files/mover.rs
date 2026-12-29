@@ -5,6 +5,9 @@
 use super::{Durability, File, Files};
 use crate::{Error, Result};
 
+/// The name of the file by which a store says that it is a copy. [`wipe`] takes it last, so that a folder which was wiped in part still says it.
+pub const COPY: &str = "copy";
+
 /// So much is written over at once.
 const CHUNK: usize = 1 << 20;
 
@@ -42,6 +45,7 @@ pub fn wipe<F: Files>(files: &F) -> Result<Wiped> {
             _ => names.push(name),
         }
     }
+    names.sort_by_key(|n| n == COPY);
     let zeros = vec![0; CHUNK];
     for name in &names {
         let Some(f) = files.open(name, false)? else { continue };

@@ -1,10 +1,13 @@
-//! No test runs with the feature `check` off: the crate is its own dev-dependency with it on. So that this hides nothing, the
-//! feature may only ever add: with it off there is nothing compiled that is not compiled with it on.
+//! No test runs with the features `check` and `mover` off: the crate is its own dev-dependency with them on. So that this hides nothing, the
+//! features may only ever add: with one off there is nothing compiled that is not compiled with it on.
 use std::{fs, path::Path};
 
-/// The two ways to say "only with the feature", without their spaces.
-const ADDS: [&str; 2] =
-    ["#[cfg(feature=\"check\")]", "#[cfg(all(feature=\"redb\",feature=\"check\",any(unix,windows)))]"];
+/// The ways to say "only with the feature", without their spaces.
+const ADDS: [&str; 3] = [
+    "#[cfg(feature=\"check\")]",
+    "#[cfg(all(feature=\"redb\",feature=\"check\",any(unix,windows)))]",
+    "#[cfg(feature=\"mover\")]",
+];
 /// The tool's one `main` that says how to build it, and what must stand there.
 const NO_TOOL: &str = "#[cfg(not(all(feature=\"redb\",feature=\"check\",any(unix,windows))))]fnmain(){eprintln!(";
 
@@ -19,7 +22,7 @@ fn wrong(path: &str, source: &str) -> Vec<String> {
             continue;
         }
         let within = |form: &str| {
-            form.match_indices("feature=\"check\"")
+            form.match_indices("feature=")
                 .any(|(i, _)| at.checked_sub(i).and_then(|from| text.get(from..)).is_some_and(|t| t.starts_with(form)))
         };
         if path.ends_with("bin/ceg-store/main.rs") && within(NO_TOOL) {
@@ -69,6 +72,8 @@ fn it_sees_every_spelling() {
         "#[cfg_attr(not(feature = \"check\"), inline)] fn a() {}",
         "if cfg!(feature = \"check\") { a() } else { b() }",
         "#![cfg(not(feature = \"check\"))]",
+        "#[cfg(not(feature = \"mover\"))] fn a() {}",
+        "if cfg!(feature = \"mover\") { a() } else { b() }",
         "#[cfg(not(all(feature = \"redb\", feature = \"check\", any(unix, windows))))] fn main() { eprintln!(\"\") }",
     ];
     for bad in bad {

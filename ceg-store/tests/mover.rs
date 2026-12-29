@@ -1,7 +1,7 @@
 //! Wiping a store that nobody has open: no text is left, a cut in the middle included (`files/mover.rs`).
 use ceg_store::{
     files::{
-        mover::{free_space_for, wipe, wipe_folder, Wiped},
+        mover::{free_space_for, wipe, wipe_folder, Wiped, COPY},
         Durability, File, Files, SystemFiles,
     },
     index::RedbIndex,
@@ -50,6 +50,7 @@ fn filled() -> Disk {
     fill(files.clone(), files.clone());
     // a store in memory makes no such file, and a real folder has one
     files.open("lock", true).unwrap();
+    files.open(COPY, true).unwrap();
     let disk = files.disk();
     assert!(disk.0.len() > 6, "too few files: {:?}", disk.0.keys());
     for part in ["log-", "own-", "bytes/"] {
@@ -76,6 +77,13 @@ fn a_cut_anywhere_and_a_second_call_leave_nothing() {
     let there = disk.0.len() - 1;
     assert_eq!(wipe(&files).unwrap(), Wiped { files: there, safe: true });
     assert_eq!(files.disk().0.keys().collect::<Vec<_>>(), ["lock"]);
+    // what says that it is a copy is there as long as anything is
+    for after in 0..files.record().len() {
+        for variant in 0..3 {
+            let cut = files.record().disk(after, variant, &mut Rng(after as u64));
+            assert!(cut.0.contains_key(COPY) || with_text(&cut).is_empty(), "after {after} nothing says what this is");
+        }
+    }
     let record = files.record();
     let mut rng = Rng(7);
     let mut halfway = 0;
