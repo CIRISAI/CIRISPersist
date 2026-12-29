@@ -253,7 +253,16 @@ impl CegBackend {
         &self,
         hints: &crate::federation::edition2::contact::DialHints,
     ) -> Result<(), crate::federation::Error> {
-        not_yet("put_dial_hints")
+        let (at, value) = (hash(&hints.node), encode(hints));
+        self.statements("put_dial_hints", move |s| {
+            let _alone = s.lock();
+            Ok(s.store.change(&[Change {
+                space: spaces::DIAL_HINTS,
+                key: &at,
+                value: Some(&value?),
+            }])?)
+        })
+        .await
     }
 
     pub(crate) async fn dial_hints_for(
@@ -261,21 +270,58 @@ impl CegBackend {
         node: &str,
     ) -> Result<Option<crate::federation::edition2::contact::DialHints>, crate::federation::Error>
     {
-        not_yet("dial_hints_for")
+        let (at, absence) = (hash(node), self.absence());
+        self.store("dial_hints_for", move |store| {
+            let Some(hints) = store.fact(spaces::DIAL_HINTS, &at)? else {
+                absence.is_sure::<crate::federation::Error>("dial_hints_for")?;
+                return Ok(None);
+            };
+            Ok(Some(decode(&hints)?))
+        })
+        .await
     }
 
     pub(crate) async fn list_dial_hints(
         &self,
     ) -> Result<Vec<crate::federation::edition2::contact::DialHints>, crate::federation::Error>
     {
-        not_yet("list_dial_hints")
+        let absence = self.absence();
+        self.store("list_dial_hints", move |store| {
+            absence.is_sure::<crate::federation::Error>("list_dial_hints")?;
+            let mut all: Vec<crate::federation::edition2::contact::DialHints> = vec![];
+            for at in store.facts(spaces::DIAL_HINTS, &[], usize::MAX)? {
+                // one that went since its key was read is left out: reads take no lock
+                if let Some(hints) = store.fact(spaces::DIAL_HINTS, &at)? {
+                    all.push(decode(&hints)?);
+                }
+            }
+            all.sort_by(|a, b| a.node.cmp(&b.node));
+            Ok(all)
+        })
+        .await
     }
 
     pub(crate) async fn remove_dial_hints(
         &self,
         node: &str,
     ) -> Result<bool, crate::federation::Error> {
-        not_yet("remove_dial_hints")
+        let (at, absence) = (hash(node), self.absence());
+        self.statements("remove_dial_hints", move |s| {
+            let _alone = s.lock();
+            // a damaged one is there too, and goes
+            let there = s.store.facts(spaces::DIAL_HINTS, &at, 1)?;
+            if there.first().is_none_or(|k| k[..] != at) {
+                absence.is_sure::<crate::federation::Error>("remove_dial_hints")?;
+                return Ok(false);
+            }
+            s.store.change(&[Change {
+                space: spaces::DIAL_HINTS,
+                key: &at,
+                value: None,
+            }])?;
+            Ok(true)
+        })
+        .await
     }
 
     pub(crate) async fn list_derived_hex(
