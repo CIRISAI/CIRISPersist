@@ -93,6 +93,7 @@ pub use blobs::{BytesLeft, WhyLeft};
 pub use ceg_store::log::{Between, Harm, Neighbour, Which};
 pub use ceg_store::store::{Broke, IndexNews};
 pub use damaged::{DamagedStatement, HaltNotApplied};
+pub(crate) use erase::for_the_devices_own_reading;
 pub use erase::{PurgeRemedy, PurgeToLookAt, PurgeTrouble, WordToAsk, WORD_MAY_BE_LOST};
 use files::{HostFiles, TemporaryFolder};
 pub use halt_record::UNREADABLE_HALTS;

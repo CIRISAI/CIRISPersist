@@ -1081,14 +1081,36 @@ async fn a_row_that_waits_is_read_on_its_own_device() {
                     Some(Size::Chunks) => node.file_chunk(&row, 0).await.ok().flatten(),
                     _ => None,
                 };
-                (format!("{opened:?}"), file)
+                // each door by which the device reads a file in chunks; by the wrong key the last says that it did not open
+                let mut doors = vec![format!("{opened:?}")];
+                if matches!(size, Some(Size::Chunks)) {
+                    doors.extend([
+                        format!(
+                            "{:?}",
+                            node.file_manifest(&row).await.expect("read").unwrap()
+                        ),
+                        format!("{:?}", node.file_head(&row).await.expect("read").unwrap()),
+                        format!(
+                            "{:?}",
+                            node.file_holdings(&row).await.expect("read").unwrap()
+                        ),
+                        format!("{:?}", node.file_plan(&row).await.expect("read").unwrap()),
+                        format!(
+                            "{:?}",
+                            node.file_chunks(&row, 0, 9).await.expect("read").unwrap()
+                        ),
+                        format!("{:?}", node.read_file(&row, &[]).await),
+                    ]);
+                    assert_ne!(doors[6], "Ok(None)");
+                }
+                (doors, file)
             }
         };
         let put = sc.n.engine.put_edition2_statement(&w, None).await;
         put.expect("the withdrawal is held");
         // what the device reads of a withdrawn row whose cut waits, with nothing lost
         let before = read(&sc).await;
-        assert!(size.is_some() || before.0.contains(MARK));
+        assert!(size.is_some() || before.0[0].contains(MARK));
         let has_a_file = matches!(size, Some(Size::OneBlob | Size::Chunks));
         assert_eq!(before.1.is_some(), has_a_file, "{size:?}");
         sc.n = person(204, "sqlite::memory:").await;
@@ -1098,7 +1120,11 @@ async fn a_row_that_waits_is_read_on_its_own_device() {
         let told = sc.n.engine.set_local_device_keys(keys_of(&sc, &[K::D]));
         told.await.expect("the sweep");
         assert_eq!(to_ask(&sc.n.engine).await, [row]);
-        assert!(read(&sc).await == before, "{size:?}");
+        let after = read(&sc).await;
+        for (door, (now, then)) in after.0.iter().zip(&before.0).enumerate() {
+            assert!(now == then, "{size:?}, door {door}: {now:.200}");
+        }
+        assert!(after.1 == before.1, "{size:?}: the bytes");
     }
 }
 

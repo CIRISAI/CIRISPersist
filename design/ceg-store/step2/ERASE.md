@@ -354,11 +354,14 @@ statement's id, at one place (read by the Edge session). After the answer "keep"
 any other and answers as on SQLite. On the device itself its person reads it as before, so that they can say whether it stays
 (`a_row_that_waits_is_read_on_its_own_device`). A withdrawal withholds a row only if it is by a person the row is of: a stranger's does nothing.
 
-**With Persist 63.9.0** the gate's question, whether a mark withholds the row, is also asked where the device reads its own copy (`is_down` in
-`src/ask/disclosures.rs` and `chunks.rs`). There the mark hides a waiting row from its own person: run in a trial merge, and
-`a_row_that_waits_is_read_on_its_own_device` fails. With the move onto 63.9.0 the engine's doors for the device's own reading tell the backend so, and it leaves the
-mark out for them. **The cleaner form is for step 3**, when `src/ask` is open: the gate (`may_receive_read` in `src/ask/audience.rs`, where it asks
-`withheld_row`) asks the backend a question of its own, `is_withheld_for_a_word`, and the mark in `purge_tombstone_notices` goes.
+**The device's own reading is told apart from the giving.** Since 63.9.0 the gate's question, whether a mark withholds the row, is also asked where the device
+reads its own copy (`is_down` in `src/ask/disclosures.rs` and `chunks.rs`), and there the mark would hide a waiting row from its own person. So the engine's doors for
+that reading run in a scope (`for_the_devices_own_reading`), and in it the backend leaves the mark out: `row_payload_opened`, and for a file in
+chunks `file_manifest`, `file_head`, `file_chunk` and `read_file` (`file_holdings`, `file_plan` and `file_chunks` do not ask the question). Only that mark is left out: a takedown or a purge hides the row
+there as ever. Every other read has the mark, also one that nobody thought of. These doors ask nobody who may have the row, before 63.9.0 as after it:
+a host that sends on what they give asks the gate first, and the gate says no. **The cleaner form is for step 3**, when `src/ask` is open: the gate (`may_receive_read` in
+`src/ask/audience.rs`, where it asks `withheld_row`) asks the backend a question of its own, `is_withheld_for_a_word`, and the mark in
+`purge_tombstone_notices` goes.
 
 **A node that is not told its device's keys.** Each row that was withdrawn by its author before the loss, and not cut yet, waits there until the host tells the
 keys or answers for the row. Nothing of it is deleted and nothing of it is given out. What is withdrawn after the loss waits for the keys too, as on
@@ -381,7 +384,8 @@ first read after the open, after a sweep, over a second start, and after both an
 that has left the list, its answer, and that a later withdrawal is cut, at once and over a start. In `tests/ceg_lost_after.rs`: the note, with the power
 gone behind each operation of the open that writes it. Twelve mistakes were planted, and each was caught, among them: the wait without the withholding,
 at the gate and at the door; every row taken for this device's, and none; every withdrawal waits; the note moved by a later open; an answer that ends
-nothing; another form of the text.
+nothing; another form of the text. Seven more for the device's own reading, each caught: one of the five doors
+without the scope, the scope without effect, and the mark left out for everybody.
 
 **The stack.** In a release build both stores need the same: 95 KiB for the reads of `tests/small_stack_read.rs`, 414 KiB for the deepest test of
 `ask_moderation`. In a debug build that test needs about 2 MiB on either, and the new store a little more.

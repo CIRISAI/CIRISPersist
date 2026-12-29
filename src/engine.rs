@@ -8952,20 +8952,23 @@ impl Engine {
         row: &crate::federation::edition2::names::RowId,
     ) -> Result<Option<ciris_verify_core::cde::Value>, crate::ask::disclosures::DisclosureError>
     {
-        match &self.backend {
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => {
-                crate::ask::disclosures::payload_opened(b.as_ref(), row).await
+        let read = async {
+            match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    crate::ask::disclosures::payload_opened(b.as_ref(), row).await
+                }
+                #[cfg(feature = "ceg")]
+                BackendDispatch::Ceg(b) => {
+                    crate::ask::disclosures::payload_opened(b.as_ref(), row).await
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    crate::ask::disclosures::payload_opened(b.as_ref(), row).await
+                }
             }
-            #[cfg(feature = "ceg")]
-            BackendDispatch::Ceg(b) => {
-                crate::ask::disclosures::payload_opened(b.as_ref(), row).await
-            }
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => {
-                crate::ask::disclosures::payload_opened(b.as_ref(), row).await
-            }
-        }
+        };
+        Self::own_reading(read).await
     }
 
     /// v62.0.3 (CC 2.6.1.10) — keep a disclosure set `presenter` (a peer
