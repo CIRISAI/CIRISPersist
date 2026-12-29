@@ -2,6 +2,7 @@
 //! these bytes", and this store knows of something that may, it waits, and the host is told: how often, and here which bytes and why.
 //! A takedown or a purge that names the bytes itself is no such guess, and takes them.
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use super::facts::{first_under, hash, or_passed_over, sha_at, under, Sha};
@@ -74,6 +75,8 @@ pub(in crate::store::ceg) struct Waits {
     asked: Mutex<BTreeSet<Sha>>,
     /// Bytes without a row that were to go when somebody asked for them, and the disk took no write.
     later: Mutex<BTreeSet<Sha>>,
+    /// The disk was full at the open, and what an open takes away is still there.
+    open_left: AtomicBool,
     stated: OnceLock<Stated>,
 }
 
@@ -104,6 +107,8 @@ fn file_in_chunks(row: &AdmittedRow) -> Option<(u64, String)> {
 
 /// The name in `News::unfinished`.
 const GO_LATER: &str = "taking away bytes that a takedown names";
+/// The same, for what an open could not do. How many there are is not known.
+const OPEN_LEFT: &str = "taking away bytes without a row, which the open could not";
 
 impl Waits {
     fn later(&self) -> std::sync::MutexGuard<'_, BTreeSet<Sha>> {
@@ -118,13 +123,28 @@ impl Waits {
         store.absence().unfinished(GO_LATER, left, None);
     }
 
-    /// Take away what [`Self::go_later`] noted, but for what is held again by now, or named by nothing any more.
+    /// An open could not take away the bytes without a row. The next upkeep does it, and the host is told until then.
+    pub(super) fn open_left_some(&self, absence: &Absence) {
+        self.open_left.store(true, Ordering::Relaxed);
+        absence.unfinished(OPEN_LEFT, 1, None);
+    }
+
+    /// Do what the open could not, and take away what [`Self::go_later`] noted, but for what is held again by now, or named by nothing any more.
     pub(in crate::store::ceg) fn go_now(&self, s: &Statements) -> Done<()> {
+        let store = s.store;
+        if self.open_left.load(Ordering::Relaxed) {
+            let _alone = s.lock();
+            match work::clear(store, store.absence()) {
+                Err(e) if disk_takes_none(&e) => return Ok(()),
+                done => done?,
+            }
+            self.open_left.store(false, Ordering::Relaxed);
+            store.absence().unfinished(OPEN_LEFT, 0, None);
+        }
         let all = self.later().clone();
         if all.is_empty() {
             return Ok(());
         }
-        let store = s.store;
         for sha in all {
             let _alone = s.lock();
             let to_go = !notices_of(store, &sha)?.is_empty() || work::is_going(store, &sha)?;

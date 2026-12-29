@@ -2339,3 +2339,64 @@ async fn a_use_time_that_cannot_be_written_is_no_error() {
     ceg.tree_cache_touch(&id, 3).await.unwrap();
     assert_eq!(minute().await, 3);
 }
+
+/// Bytes that have to go at an open: those that a takedown names, those of a delete that was cut, and those that a write left.
+const TO_GO: [&str; 3] = ["named", "going", "loose"];
+
+async fn put_to_go(ceg: &CegBackend, case: &str) -> Sha {
+    let id = put_piece(ceg, MARK).await;
+    match case {
+        "named" => take_down(ceg, &id).await,
+        "going" => put_fact(ceg, spaces::BLOB_GOING, id.to_vec(), vec![]).await,
+        _ => {}
+    }
+    id
+}
+
+/// The disk is full when the store is opened. The host is told that bytes are left, and the first open with room takes them away.
+#[tokio::test]
+async fn an_open_on_a_full_disk_says_that_bytes_are_left() {
+    use ceg_store::sim::SimFiles;
+    for case in TO_GO {
+        let files = SimFiles::new().deletes_are_safe();
+        let ceg = CegBackend::open_on(&files).unwrap();
+        let id = put_to_go(&ceg, case).await;
+        drop(ceg);
+        files.set_free(Some(0));
+        let ceg = CegBackend::open_on(&files).expect("a full disk stops no open");
+        assert!(ceg.absence().sure(), "{case}: nothing is lost");
+        assert!(below(&ceg, move |s| s.has_piece(&id)).await, "{case}");
+        let told = ceg.news().unfinished;
+        assert!(matches!(&told[..], [u] if u.left == 1), "{case}: {told:?}");
+        ceg.maintain().await.ok();
+        assert_eq!(ceg.news().unfinished, told, "{case}: still so");
+        drop(ceg);
+        files.heal();
+        let ceg = CegBackend::open_on(&files).unwrap();
+        assert!(!below(&ceg, move |s| s.has_piece(&id)).await, "{case}");
+        assert!(ceg.news().unfinished.is_empty(), "{case}");
+    }
+}
+
+/// Where the store itself goes on once there is room, no new open is needed: the upkeep does what the open could not.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn the_upkeep_does_what_an_open_could_not() {
+    for case in TO_GO {
+        let ceg = CegBackend::open_in_memory().await.unwrap();
+        let held = sha(&body(1));
+        ceg.store_planned_blob(plain(&body(1))).await.unwrap();
+        // the last write: the next one would finish a delete that was cut
+        let id = put_to_go(&ceg, case).await;
+        ceg.open.waits.open_left_some(&ceg.absence());
+        ceg.for_tests().disk_is_full(true);
+        ceg.maintain().await.expect("no error");
+        assert!(below(&ceg, move |s| s.has_piece(&id)).await, "{case}");
+        assert_eq!(ceg.news().unfinished.len(), 1, "{case}");
+        ceg.for_tests().disk_is_full(false);
+        ceg.maintain().await.expect("room");
+        assert!(!below(&ceg, move |s| s.has_piece(&id)).await, "{case}");
+        assert!(ceg.news().unfinished.is_empty(), "{case}");
+        assert!(ceg.get_blob(&held).await.unwrap().is_some(), "{case}");
+    }
+}
