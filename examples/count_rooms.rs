@@ -3,15 +3,14 @@
 //!
 //! ```sh
 //! cargo run --release --features sqlite --example count_rooms -- /path/to/store.db
-//! cargo run --release --features sqlite --example count_rooms -- /path/to/A_COPY.db --this-is-a-copy
+//! cargo run --release --features sqlite --example count_rooms -- /path/to/store.db --copy-in /path/to/a/new/folder
 //! ```
-//! **The first form writes nothing**: not the file, and no file beside it. It may run beside a node that uses the store; then SQLite leaves its
-//! marks as a reader in the `-shm` file that is there, which holds nothing but such marks. It cannot say who is in a room: that is
-//! concluded, not stored.
+//! **The store is never written**, and no file is made beside it. Both forms may run beside a node that uses it; then SQLite leaves its marks
+//! as a reader in the `-shm` file that is there, which holds nothing but such marks.
 //!
-//! **The second form also asks Persist for that, and writes into the file**: Persist opens it as a store and brings it to its own schema. So
-//! it wants a copy that you delete afterwards: `sqlite3 store.db ".backup copy.db"`. It refuses a file with a write-ahead file beside it, for
-//! that is a store in use. See `design/ceg-store/step3/COUNTING.md`.
+//! The first form cannot say who is in a room: that is concluded, not stored. For it Persist opens a store, brings it to its own schema and
+//! writes into it. So the second form makes a copy of its own, by SQLite, asks that, and deletes it. The folder must not be there yet: the
+//! program makes it, readable by its owner alone, and takes it away. See `design/ceg-store/step3/COUNTING.md`.
 use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::ask::seats::{concluded_room, group_id32, person_keys};
 use ciris_persist::federation::edition2::door::AdmittedRow;
@@ -19,6 +18,7 @@ use ciris_persist::federation::FederationDirectory;
 use ciris_persist::store::sqlite::SqliteBackend;
 use ciris_persist::store::Backend;
 use ciris_verify_core::namespace_match::{family_id, prefix_of_family_id};
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -340,15 +340,44 @@ fn open(path: &str, alone: bool) -> Result<Connection, Fault> {
     Ok(c)
 }
 
-/// The counts of the store at `path`. Where `copy` is said, it is also opened as a store.
-pub async fn count(path: &str, copy: bool) -> Result<String, Fault> {
+/// A copy of the store in a folder of its own. Both go when this does.
+struct Copy(std::path::PathBuf);
+
+impl Copy {
+    /// Copy what `c` reads into the new folder `folder`.
+    fn of(c: &Connection, folder: &str) -> Result<Self, Fault> {
+        let mut make = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+        make.create(folder)
+            .map_err(|e| format!("the folder for the copy cannot be made: {}", e.kind()))?;
+        let copy = Copy(folder.into());
+        let mut to = Connection::open(copy.file())?;
+        // In one step, so that a node that goes on writing does not make it begin anew.
+        match Backup::new(c, &mut to)?.step(-1)? {
+            StepResult::Done => {}
+            _ => return Err("the store is busy: try again".into()),
+        }
+        Ok(copy)
+    }
+
+    fn file(&self) -> String {
+        self.0.join("copy.db").display().to_string()
+    }
+}
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        if std::fs::remove_dir_all(&self.0).is_err() {
+            eprintln!("THE COPY IS STILL THERE. Delete the folder you named.");
+        }
+    }
+}
+
+/// The counts of the store at `path`. Who sits in a room is asked of a copy in the new folder `copy_in`, where one is named.
+pub async fn count(path: &str, copy_in: Option<&str>) -> Result<String, Fault> {
     if !std::path::Path::new(path).is_file() {
         return Err("there is no such file".into());
-    }
-    if copy && has_wal(path)? {
-        return Err(
-            "this store is in use or was not closed: make a copy with sqlite3's .backup".into(),
-        );
     }
     let mut out = String::new();
     let mut rooms = None;
@@ -366,12 +395,13 @@ pub async fn count(path: &str, copy: bool) -> Result<String, Fault> {
             rooms_of(&open(path, false)?, &mut out)?
         }
     };
-    let seated = if copy {
-        conclude(path, &rooms, &mut out).await?
+    let seated = if let Some(folder) = copy_in {
+        let copy = Copy::of(&open(path, !has_wal(path)?)?, folder)?;
+        conclude(&copy.file(), &rooms, &mut out).await?
     } else {
         writeln!(
             out,
-            "\nWho is in a room is not said: that needs a copy (--this-is-a-copy)."
+            "\nWho is in a room is not said: that needs a copy (--copy-in <a new folder>)."
         )?;
         BTreeMap::new()
     };
@@ -403,13 +433,16 @@ pub async fn count(path: &str, copy: bool) -> Result<String, Fault> {
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let copy = args.iter().any(|a| a == "--this-is-a-copy");
-    let paths: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
-    let [path] = paths[..] else {
-        eprintln!("count_rooms <store.db> [--this-is-a-copy]");
-        return std::process::ExitCode::FAILURE;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (path, copy_in) = match args[..] {
+        [path] if !path.starts_with("--") => (path, None),
+        [path, "--copy-in", folder] | ["--copy-in", folder, path] => (path, Some(folder)),
+        _ => {
+            eprintln!("count_rooms <store.db> [--copy-in <a new folder>]");
+            return std::process::ExitCode::FAILURE;
+        }
     };
-    match count(path, copy).await {
+    match count(path, copy_in).await {
         Ok(said) => {
             print!("{said}");
             std::process::ExitCode::SUCCESS

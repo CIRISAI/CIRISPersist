@@ -153,7 +153,7 @@ A private room, a room with reports, files or calls; many rooms at once; a phone
 
 Not known, and no such number is in this page. Until the owner's counts are back, every budget below is a guess.
 
-`examples/count_rooms.rs` counts them. It opens the store read-only and prints numbers and the names of families in the Constitution's list, and nothing else; who sits in a room it can only say of a copy (`--this-is-a-copy`). `tests/count_rooms.rs` holds the numbers against a made store, and that no id, name or text is printed and the file is not written. It answers the short list (rows by family, members and keys, membership rows, writers, reports, rooms of a person) and the sizes. [COUNTING.md](COUNTING.md) is the page for the owner. The owner runs two programs: this one, and `look_before_move` of step 4, which counts tables.
+`examples/count_rooms.rs` counts them. It opens the store read-only and prints numbers and the names of families in the Constitution's list, and nothing else; who sits in a room it asks of a copy that it makes and deletes (`--copy-in`). `tests/count_rooms.rs` holds the numbers against a made store, and that no id, name or text is printed and the file is not written. It answers the short list (rows by family, members and keys, membership rows, writers, reports, rooms of a person) and the sizes. [COUNTING.md](COUNTING.md) is the page for the owner. The owner runs two programs: this one, and `look_before_move` of step 4, which counts tables.
 
 ## 4. The design
 

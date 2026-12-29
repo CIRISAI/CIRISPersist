@@ -142,7 +142,7 @@ fn the_counts_are_right_and_say_nothing_else() {
             let _ = std::fs::remove_file(format!("{path}{beside}"));
         }
         let before = folder();
-        let short = count_rooms::count(&path, false).await.expect("the counts");
+        let short = count_rooms::count(&path, None).await.expect("the counts");
         assert!(before == folder(), "nothing is written, no file is made");
         assert_eq!(before.len(), 1);
         // In use: the same numbers, and no file changes but SQLite's marks of its readers.
@@ -153,14 +153,37 @@ fn the_counts_are_right_and_say_nothing_else() {
         };
         let before = folder();
         assert_eq!(before.len(), 3, "a write-ahead file is there");
-        let beside = count_rooms::count(&path, false).await.expect("the counts");
-        assert!(marks(before) == marks(folder()), "nothing is written");
+        let beside = count_rooms::count(&path, None).await.expect("the counts");
+        assert!(
+            marks(before.clone()) == marks(folder()),
+            "nothing is written"
+        );
         assert_eq!(short, beside);
-        let refused = count_rooms::count(&path, true).await;
-        assert!(refused.is_err(), "a store in use is no copy");
-        drop(node);
+        // Who sits in a room is asked of a copy, beside the node: the store stays as it is, and
+        // the copy is gone.
+        let elsewhere = tempfile::tempdir().expect("a folder");
+        let to = elsewhere.path().join("copy").display().to_string();
+        let long = count_rooms::count(&path, Some(&to))
+            .await
+            .expect("the counts");
+        assert!(
+            marks(before.clone()) == marks(folder()),
+            "nothing is written"
+        );
+        assert!(!std::path::Path::new(&to).exists(), "the copy is deleted");
         assert!(!short.contains("members now"), "that needs a copy");
-        let long = count_rooms::count(&path, true).await.expect("the counts");
+        // A folder that is there is not used, whatever is in it: it could be the node's.
+        let home_of_the_node = home.path().display().to_string();
+        let refused = count_rooms::count(&path, Some(&home_of_the_node)).await;
+        assert!(refused.is_err() && std::path::Path::new(&path).exists());
+        // What is no store is copied and does not open: that copy goes too.
+        let no_store = elsewhere.path().join("other.db").display().to_string();
+        rusqlite::Connection::open(&no_store)
+            .and_then(|c| c.execute_batch("CREATE TABLE ceg_statements (row_id, bytes, row_type)"))
+            .expect("a file of something else");
+        assert!(count_rooms::count(&no_store, Some(&to)).await.is_err());
+        assert!(!std::path::Path::new(&to).exists(), "also after an error");
+        drop(node);
         println!("{long}");
         for line in [
             "ROOM 1",
