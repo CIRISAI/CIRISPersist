@@ -150,7 +150,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("purge_row_stub", HoldsBack, No, "a dropped row reads as never held, and what names it waits", None),
     ("purge_tombstone_notices", LetsThrough, Partly, "an erasure does not hold against a peer's copy: the bytes are served again", None),
     ("purge_tombstoned", LetsThrough, Partly, "an erasure does not hold against a peer's copy: the row is taken in again", None),
-    ("purge_tombstones_of", LetsThrough, Partly, "a purge is closed though something of it is still held", None),
+    ("purge_tombstones_of", LetsThrough, Partly, "a purge is closed, or carried out by a sweep, though something of it is still held", None),
     ("removal_acks_among", HoldsBack, No, "the device stays silent though its person has answered", Some("the person answers again")),
     ("remove_dial_hints", LetsThrough, No, "none was held, a person hears, though its text may be left in a damaged record", None),
     ("revocations_for_subject", LetsThrough, Partly, "a host does not see that a key is revoked; the doors read the held statements", Some("the revocation offered again")),

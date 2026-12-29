@@ -354,6 +354,31 @@ statement's id, at one place (read by the Edge session). After the answer "keep"
 any other and answers as on SQLite. On the device itself its person reads it as before, so that they can say whether it stays
 (`a_row_that_waits_is_read_on_its_own_device`). A withdrawal withholds a row only if it is by a person the row is of: a stranger's does nothing.
 
+**The device's own reading is told apart from the giving.** Since 63.9.0 the gate's question, whether a mark withholds the row, is also asked where the device
+reads its own copy (`is_down` in `src/ask/disclosures.rs` and `chunks.rs`), and there the mark would hide a waiting row from its own person. So the engine's doors for
+that reading run in a scope (`for_the_devices_own_reading`), and in it the backend leaves the mark out: `row_payload_opened`, and for a file in
+chunks `file_manifest`, `file_head`, `file_chunk` and `read_file` (`file_holdings`, `file_plan` and `file_chunks` do not ask the question). Only that mark is left out: a takedown or a purge hides the row
+there as ever. Every other read has the mark, also one that nobody thought of. These doors ask nobody who may have the row, before 63.9.0 as after it:
+a host that sends on what they give asks the gate first, and the gate says no. `a_file_that_waits_is_offered_to_nobody` shows it for a file of one blob and one in chunks: the device has the bytes,
+and the gate, the offer and the serving refuse the peer that was offered them before the withdrawal. 
+**The wrong scope around another door for peers changes no answer**, so no test names that mistake (each tried). There a second barrier stands:
+
+| the door | what refuses there too |
+|---|---|
+| `fetch_disclosures`, `may_offer_file_blob` | the withdrawal itself, which is held |
+| `statement_for_peer` | `is_withheld_for_a_word`, a question of the engine that the scope does not touch |
+
+**SQLite and Postgres:** the five doors make one allocation more, and a build with `ceg` sets a task-local that only the new store reads. No answer changes. Run
+on SQLite at 67c36c8d: `own_copy` 9, `own_copy_removal` 2, `takedown_v62` 1, `takedown_chunked` 4, `takedown_rooms` 19, `own_content` 16,
+`same_file_two_rooms` 7, `piece_doors` 27, `chunked_files` 2 pass. **Not run there: the whole SQLite suite, and Postgres.** Both are to be run on the commit that is
+named for the tag, and their numbers go here.
+
+**Not told apart:** a host that calls
+`ask::disclosures::payload_opened` itself and not through the engine does not see the words of a waiting row, and neither does the reading of an MLS vouch
+(`held_disclosures` in `src/ask/mls.rs`). **The cleaner form is for step 3**, when `src/ask` is open: the gate (`may_receive_read` in
+`src/ask/audience.rs`, where it asks `withheld_row`) asks the backend a question of its own, `is_withheld_for_a_word`, and the mark in
+`purge_tombstone_notices` goes.
+
 **A node that is not told its device's keys.** Each row that was withdrawn by its author before the loss, and not cut yet, waits there until the host tells the
 keys or answers for the row. Nothing of it is deleted and nothing of it is given out. What is withdrawn after the loss waits for the keys too, as on
 SQLite. How long that lasts is the host's doing. CIRISServer on its branch `next/0.7.10` tells them at `src/rooms.rs:2097`, by its comment at every start, so on
@@ -375,7 +400,8 @@ first read after the open, after a sweep, over a second start, and after both an
 that has left the list, its answer, and that a later withdrawal is cut, at once and over a start. In `tests/ceg_lost_after.rs`: the note, with the power
 gone behind each operation of the open that writes it. Twelve mistakes were planted, and each was caught, among them: the wait without the withholding,
 at the gate and at the door; every row taken for this device's, and none; every withdrawal waits; the note moved by a later open; an answer that ends
-nothing; another form of the text.
+nothing; another form of the text. Seven more for the device's own reading, each caught: one of the five doors
+without the scope, the scope without effect, and the mark left out for everybody.
 
 **The stack.** In a release build both stores need the same: 95 KiB for the reads of `tests/small_stack_read.rs`, 414 KiB for the deepest test of
 `ask_moderation`. In a debug build that test needs about 2 MiB on either, and the new store a little more.
@@ -391,7 +417,7 @@ wrong, what can be done. It reads every header, so it is for when the store has 
 | a held notice has no header. It may also be one that was never in force | a takedown | run `takedown_sweep`, which passes over what is not in force |
 | | a steward's purge | get the list again from who ordered it or from another node (`list_purge_bundles_since`). The notice's hash proves it |
 | the header cannot be read | a withdrawal's cut, a person's word | nothing need be: it is made again from its key, see below |
-| | a takedown, a steward's purge, a members' removal | no door today. Reads of what it names answer "damaged", so nobody is given it |
+| | a takedown, a steward's purge, a members' removal | **no door today, a limit.** Reads of what it names answer "damaged" and go on doing so: nobody is given it. In about 20 worlds of the side-by-side test two such headers were met |
 
 It cannot tell of a members' removal or a person's word whose header is lost: no held statement says that there was one.
 
@@ -412,9 +438,20 @@ So while the index is kept nothing is lost this way: each key is known, and a da
 log, the worst case is the usual one, since a purge is mostly tombstones. The header says how many there were, so it is never unseen: the
 store said "records lost" each time, and this read names the purge.
 
-**Carrying out a purge twice is harmless.** The second time does what the first did, and deletes only what came back. Three things are new: the
+**Carrying out a purge twice is harmless, but for one case.** The second time does what the first did, and deletes only what came back. Three things are new: the
 waiting time begins again, and until it is over the text that came back is withheld and still in a file; the instants and `finalized_at` are
 new; and whether the act stands is asked again, so one that was lifted meanwhile deletes nothing.
+
+**The case where it is not:** a takedown was carried out to its end. It lapsed, for its signer left the room. The row was offered again and taken in, as
+it may be. Then a receipt by another holder of the duty arrived late, and the takedown is in force again. The row is withheld from then on, and
+it stays held, for the header says "done". Without that word the next finalize deletes it. Run on SQLite in a trial that is not in the tree: the
+row was held after the receipt, and gone once `finalized_at` was taken out of the header. So a lost header can end in this too: the sweep carries the takedown out again.
+
+**A difference to SQLite that stays, as decided for step 2:** after a takedown's record was lost, a row that came back while the takedown was not in force,
+and that the takedown covers again, is deleted here. SQLite keeps it, withheld. If the takedown ends once more, SQLite has the row, and the new
+store has it when it is offered again. The deletion does not wait for the host: whether the act is in force is not in doubt, only whether it was
+carried out before. For a header that is damaged and not lost the same is decided and **not built yet**: it is made again from the held notice as "not
+finished", the act is carried out once more, and `purges_to_look_at()` tells of it and names the rows that it deleted.
 
 **What a wrong "none" of `purge_execution` does:** for a takedown or a purge, good (it is done again). For a person's word about their own copy, harm: **a
 lost "keep" would end in a cut of the person's own words, if this device's key has left the list since**. So that one waits: see above. On SQLite, which does
@@ -459,6 +496,9 @@ A header that cannot be read is also **written anew** when the same act is noted
 with those that are there.
 
 ## 9. The tests
+
+**`plants_erase.py`** plants 71 mistakes, those named below among them, and each was found (on 1091c8e9, six of them with the tests of the commits after
+it). It is to be run on every commit that is named for a merge or a tag.
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
 on SQLite. On the new store eight of the nine pass too. Six more are there for the new store alone, three of them described at the

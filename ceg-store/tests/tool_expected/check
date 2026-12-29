@@ -2,8 +2,8 @@ log of statements: 4 segments, 14 records, of them 5 statements (2 overwritten) 
 log of own facts: 5 segments, 15 records, 3 overwritten
 newest segment of the log of statements: 4, as noted
 newest segment of the log of own facts: 5, as noted
-the log of statements is confirmed up to 1128 in segment 4, as noted
-the log of own facts is confirmed up to 1280 in segment 5, as noted
+the log of statements is confirmed up to 1128 in segment 4, as noted in 3 of 3 places
+the log of own facts is confirmed up to 1280 in segment 5, as noted in 3 of 3 places
 large pieces of bytes: 1, 100000 bytes of them read and sound
 index: made under version 1 of the rule, compared with the log. This tool has no rule
   in full: numbers with their place, ids, time and erasure; the voices of a row; statements by their id; own facts
