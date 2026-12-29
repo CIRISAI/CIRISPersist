@@ -101,8 +101,8 @@ use files::{HostFiles, TemporaryFolder};
 pub use halt_record::UNREADABLE_HALTS;
 pub use lost::{
     Again, Answers, DamagedKind, Errs, EverythingLost, HaltInForceAnew, HaltRecordDamaged,
-    HaltRecordNotRead, LogLost, Mended, NewKey, Place, Remedy, Signal, StoppedForWrites,
-    Unfinished, Waiting,
+    HaltRecordNotRead, LogLost, Mended, NewKey, Place, PurgesMadeAgain, Remedy, Signal,
+    StoppedForWrites, Unfinished, Waiting,
 };
 pub use own_keys::{HowMissing, KeyEvidence, KeyMissing, KEY_REMEDY};
 use rule::CegRule;
@@ -187,6 +187,10 @@ pub struct News {
     pub unfinished: Vec<Unfinished>,
     /// Deletions for good that wait, because they rest on an answer that may be wrong.
     pub waiting: Vec<Waiting>,
+    /// **Purges whose damaged record was made again, and that are carried out once more for it**, now or at an earlier open: how many, and since
+    /// when. Rows that had come back can go by it. [`crate::Engine::purges_to_look_at`] names each and the rows that went. It is told at every open
+    /// until the host says that it has looked ([`crate::Engine::purge_was_looked_at`]).
+    pub purges_made_again: Option<PurgesMadeAgain>,
     /// What the store mended by itself since the open. Nothing is to be done for it.
     pub mended: Vec<Mended>,
     /// So many statements are served with the receipts they came with, because those that were merged in later are
@@ -216,6 +220,7 @@ impl News {
             && self.new_keys.is_empty()
             && self.unfinished.is_empty()
             && self.waiting.is_empty()
+            && self.purges_made_again.is_none()
             && self.served_without_merged_receipts == 0
             && self
                 .bytes_without_record

@@ -419,7 +419,8 @@ without the scope, the scope without effect, and the mark left out for everybody
 `ask_moderation`. In a debug build that test needs about 2 MiB on either, and the new store a little more.
 
 **The evidence: `CegBackend::purges_to_look_at()`.** It gives a list, one entry for each purge in trouble: the notice's id, the legal basis, what is
-wrong, what can be done. It reads every header, so it is for when the store has news.
+wrong, what can be done. It reads every header, so a host asks **once at each start, and when the news say that records were lost or
+damaged, or that purges were made again** (`News::purges_made_again`). The news alone are not enough for one kind: a damaged header that nothing can make again is in them only after somebody read it.
 
 | what is wrong | whose | what can be done |
 |---|---|---|
@@ -477,6 +478,12 @@ The first read that meets the damage writes the header, so the gate says no as b
 tells of it (`CarriedOutAgain`), with the ids of the rows that went. Of a row that stays while its bytes go it names nothing; the purge's tombstones do.
 Tombstones that are lost at the same time are not missed, for the count is made from those that are there; while the index is kept none is lost.
 
+**The host hears of it although the record is whole again.** A signal comes for each when it is made again, and at each start after that (`Signal::PurgeMadeAgain`, with the notice). The news
+say how many there are, how many of them are not carried out yet, and since when the first is. That is kept with the note, so it is there after a new start.
+**What ends it:** the host says that it has looked (`Engine::purge_was_looked_at`, with the notice), once the act is carried out or closed; before that the call does nothing and
+answers `false`. Then neither the news nor `purges_to_look_at()` name it, and which rows went is forgotten. So what is never closed (below) stays in the news too.
+`a_purge_made_again_is_in_the_news_until_the_host_has_looked` asks before and after the sweep, and after a new start each time.
+
 **A header that nobody asks for.** The takedown sweep reads the headers of takedowns and stewards' purges, and none of a members' removal. So the first sweep after an open looks at those once, by
 the reports that are held. A removal's header that goes bad after it, and that nobody reads, is met at the next start. **The first code did not look at all:** the removal was not carried out once
 more unless somebody asked a door about it, and its content could stay in a file, withheld. `a_removal_whose_header_is_damaged_is_carried_out_again` hid that, since it asks the doors first.
@@ -507,7 +514,7 @@ the damage and before the sweep deletes nothing: `a_takedown_reversed_after_its_
 given the content meanwhile, and the next sweep does it (`a_purge_that_fails_again_is_in_the_news_and_is_done_by_the_next_sweep`). `everything_lost()` shows nothing of it by then: the
 record was written anew and is whole. `purges_to_look_at()` goes on naming it.
 
-**What ends the asking.** Each sweep asks for every purge that was made again and is not closed. It is closed, and asked for no more:
+**What ends the asking.** Each sweep asks for every purge that was made again and is not closed. It is closed, and asked for no more (it stays in the news until the host has looked, see above):
 - when it is carried out;
 - when its window is over and the act is read as ended: a takedown not in force any more, a steward's purge that was reversed. Nothing is deleted then.
 
@@ -559,7 +566,7 @@ with those that are there.
 
 ## 9. The tests
 
-**`plants_erase.py`** plants 93 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
+**`plants_erase.py`** plants 98 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
 on SQLite. On the new store eight of the nine pass too. Six more are there for the new store alone, three of them described at the

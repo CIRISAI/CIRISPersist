@@ -213,7 +213,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "agent_record_gone", "agent_record_granted", "agent_record_note", "blackhole_prune_expired", "blackhole_record_hit",
         "blackhole_remove", "blackhole_upsert", "clear_active_halt",
         "community_dek_set_retain_past_epochs", "delete_blob", "delete_blob_unless_claimed", "delete_bytes_left", "discard_trace_blob",
-        "drop_edge", "drop_erased_row", "drop_held_row", "note_blob_received", "note_voice_proofs", "prune", "purge_mark_finalized", "purge_put_execution",
+        "drop_edge", "drop_erased_row", "drop_held_row", "note_blob_received", "note_voice_proofs", "prune", "purge_mark_finalized", "purge_put_execution", "purge_was_looked_at",
         "put_at_rest_grant", "put_dial_hints", "put_disclosure_seal", "put_edition2_object", "put_edition2_statement",
         "put_erasure_execution", "put_fold_record", "put_scope_blob", "put_transport_destination", "record_announced_peer",
         "record_hard_case", "removal_ack_put", "remove_files_set_aside", "remove_transport_destination", "replace_at_rest_grant", "set_active_halt",
@@ -286,6 +286,12 @@ pub enum Signal {
     NewKey {
         /// Which key.
         what: &'static str,
+    },
+    /// **The damaged record of a takedown, a purge or a members' removal was made again from its notice**, now or at an earlier open, and the
+    /// act is carried out once more ([`super::News::purges_made_again`]).
+    PurgeMadeAgain {
+        /// The notice's id; of a members' removal the report's.
+        notice: [u8; 32],
     },
     /// The store mended something by itself.
     Mended {
@@ -487,6 +493,17 @@ fn lost_log_means(log: Which) -> &'static str {
     }
 }
 
+/// Purges whose damaged record was made again ([`super::News::purges_made_again`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PurgesMadeAgain {
+    /// How many.
+    pub purges: usize,
+    /// So many of them are not carried out once more yet.
+    pub unfinished: usize,
+    /// When the first of them was made again.
+    pub since: DateTime<Utc>,
+}
+
 /// Damage that an open found in the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
@@ -590,6 +607,8 @@ struct Met {
     mended: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
     unfinished: BTreeMap<&'static str, (u64, Option<String>)>,
     waiting: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
+    /// By the notice: since when, and whether it is carried out.
+    purges_again: BTreeMap<[u8; 32], (DateTime<Utc>, bool)>,
     without_root: Option<super::WithoutRoot>,
     halts: Vec<HaltInForceAnew>,
     /// How often the index had broken when it was last looked at, and when that was seen to change.
@@ -834,6 +853,26 @@ impl Absence {
         let times = met.mended.get(what).map_or(0, |m| m.0) + 1;
         met.mended.insert(what, (times, now));
         met.send(Signal::Mended { what });
+    }
+
+    /// The record of this purge was made again, and the host has not looked at that yet.
+    pub(super) fn purge_made_again(&self, notice: [u8; 32], since: DateTime<Utc>, finished: bool) {
+        let mut met = self.met();
+        met.purges_again.insert(notice, (since, finished));
+        tracing::warn!(notice = %hex::encode(notice), finished, "ceg: a purge whose record was damaged is carried out once more");
+        met.send(Signal::PurgeMadeAgain { notice });
+    }
+
+    /// It is carried out to its end now.
+    pub(super) fn purge_is_finished(&self, notice: &[u8; 32]) {
+        if let Some(purge) = self.met().purges_again.get_mut(notice) {
+            purge.1 = true;
+        }
+    }
+
+    /// The host has looked at it.
+    pub(super) fn purge_is_looked_at(&self, notice: &[u8; 32]) {
+        self.met().purges_again.remove(notice);
     }
 
     /// `work` has run over the store and could not do `left` things. None: it went through.
@@ -1148,6 +1187,13 @@ impl Absence {
                     first: *first,
                 })
                 .collect(),
+            purges_made_again: met.purges_again.values().map(|p| p.0).min().map(|since| {
+                PurgesMadeAgain {
+                    purges: met.purges_again.len(),
+                    unfinished: met.purges_again.values().filter(|p| !p.1).count(),
+                    since,
+                }
+            }),
             mended: met
                 .mended
                 .iter()

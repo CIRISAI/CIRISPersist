@@ -1747,6 +1747,78 @@ fn a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_ope
     });
 }
 
+/// A header that was made again is whole, and all the same the host hears of it: by a signal, and in the news from then on, before and
+/// after the act is carried out and after a new start, until the host says that it has looked.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_purge_made_again_is_in_the_news_until_the_host_has_looked() {
+    use ciris_persist::store::ceg::Signal;
+    big(|| async {
+        let mut s = Scene::new("sqlite::memory:").await;
+        let bytes = b"A SMALL FILE THAT GOES ONCE MORE";
+        let st = a_file(&s, bytes).await;
+        let digest = sha(bytes);
+        let n = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
+        let n = n.await.0;
+        let told = |s: &Scene| {
+            let news = s.b.engine.store_news().expect("the CEG store");
+            let again = news.purges_made_again;
+            assert!(again.is_none() || !news.is_well());
+            again.map(|p| (p.purges, p.unfinished, p.since))
+        };
+        let looked = async |s: &Scene| {
+            let done = s.b.engine.purge_was_looked_at(&n.0).await;
+            done.expect("asked")
+        };
+        assert_eq!(told(&s), None);
+        assert!(!looked(&s).await, "there is nothing to look at");
+        let mut signals = s.b.engine.store_signals().expect("the CEG store");
+        lose_a_purge::damage_the_header(&s.b.engine, &hex::encode(n.0)).await;
+        assert!(!s.serves(&s.r, &st, &digest).await, "the first read of it");
+        let (purges, unfinished, since) = told(&s).expect("it is news");
+        assert_eq!((purges, unfinished), (1, 1));
+        let mut came = Vec::new();
+        while let Ok(signal) = signals.try_recv() {
+            came.push(signal);
+        }
+        assert!(
+            came.contains(&Signal::PurgeMadeAgain { notice: n.0 }),
+            "{came:?}"
+        );
+        assert!(!looked(&s).await, "not before it is carried out");
+
+        let node = s.home.as_ref().expect("a file").path().join("node.db");
+        let node = format!("sqlite:///{}", node.display());
+        for (finished, start) in [(false, false), (false, true), (true, false), (true, true)] {
+            let at = format!("finished {finished}, a new start {start}");
+            if finished && !start {
+                day(31);
+                s.b.engine.takedown_sweep().await.expect("sweep");
+            }
+            if start {
+                s.b = person("sqlite::memory:").await;
+                s.b = person(&node).await;
+            }
+            let expected = (1, usize::from(!finished), since);
+            assert_eq!(told(&s), Some(expected), "{at}");
+        }
+        let look = s.b.engine.purges_to_look_at().await.expect("the list");
+        assert_eq!(look[0].deleted_again, [id(&st).0]);
+        assert!(looked(&s).await);
+        for start in [false, true] {
+            if start {
+                s.b = person("sqlite::memory:").await;
+                s.b = person(&node).await;
+            }
+            assert_eq!(told(&s), None, "{start}");
+            let look = s.b.engine.purges_to_look_at().await.expect("the list");
+            assert!(look.is_empty(), "{look:?}");
+        }
+        assert!(!looked(&s).await);
+        day(0);
+    });
+}
+
 /// Three purges are to be carried out again, and two of them fail. The sweep answers all the same and does the other one. The news
 /// name a failed one and say how many, nobody is given their files meanwhile, and the next sweep does them.
 #[cfg(feature = "ceg-under-test")]

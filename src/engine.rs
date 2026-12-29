@@ -1485,7 +1485,8 @@ impl Engine {
     }
 
     /// **The purges a host should look at after records were lost**: which notice, what is wrong with it, and what can be
-    /// done. It reads every header, so ask when [`Self::store_news`] says that records were lost. Empty for SQLite and Postgres.
+    /// done. It reads every header, so ask once at each start, and when [`Self::store_news`] says that records were lost or damaged, or that purges
+    /// were made again. Empty for SQLite and Postgres.
     ///
     /// # Errors
     /// The store's.
@@ -1496,6 +1497,23 @@ impl Engine {
         match &self.backend {
             BackendDispatch::Ceg(b) => b.purges_to_look_at().await,
             _ => Ok(vec![]),
+        }
+    }
+
+    /// **The host has looked at a purge that was carried out once more** (`CarriedOutAgain` in [`Self::purges_to_look_at`]): neither that list nor
+    /// [`Self::store_news`] names it any more, and which rows went then is forgotten. `false`: it is not in the list, or not carried out to its
+    /// end yet; then it stays. Always `false` on SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn purge_was_looked_at(
+        &self,
+        notice: &[u8; 32],
+    ) -> Result<bool, crate::federation::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.purge_was_looked_at(notice).await,
+            _ => Ok(false),
         }
     }
 
