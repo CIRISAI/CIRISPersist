@@ -665,6 +665,7 @@ fn blob_reads(c: &CegBackend) -> Vec<Result<String, String>> {
             say(c.blob_received_under(&sha)),
             say(c.dag_manifests_of_chunk(&sha)),
             say(c.dag_chunks_of_manifest(&sha)),
+            say(c.streams_of_manifest(&sha)),
             say(c.stream_positions_of_chunk(&sha)),
             say(c.list_at_rest_grant_recipients(&sha)),
         ]);

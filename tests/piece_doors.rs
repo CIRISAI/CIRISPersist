@@ -640,20 +640,19 @@ async fn here_already(dsn: String) {
     let other = sc.chunked(2, &longer, 20_000, false).await;
     sc.hold_manifest(&other).await;
     drop(begin(e, &other.file.row, &half).await);
-    // A second file of the very same bytes. Today's store answers `Stored` for
-    // its manifest and does not find it afterwards, so both ways wait.
+    // A second file of the very same bytes is another stream under the same
+    // manifest (v63.9.0), and has it as its own. The half is held for the
+    // first file, and not at its places here.
     let same = sc.chunked(3, &bytes, 20_000, false).await;
     assert_eq!(same.plan.manifest, c.plan.manifest);
     sc.hold_manifest(&same).await;
-    assert_eq!(e.file_manifest(&same.file.row).await.unwrap(), None);
-    assert_eq!(
-        old_way(w, &same.file.row, &half).await.unwrap(),
-        Received::NotKept(NotKept::NoManifest)
-    );
-    assert_eq!(
-        refused(e, &same.file.row, &sha(&half), half.len()).await,
-        NotKept::NoManifest
-    );
+    assert!(e.file_manifest(&same.file.row).await.unwrap().is_some());
+    let mut r = begin(e, &same.file.row, &half).await;
+    send(&mut r, std::slice::from_ref(&half)).await;
+    let got = r.finish().await.unwrap();
+    assert_eq!(got, old_way(w, &same.file.row, &half).await.unwrap());
+    let stored = |n| (n, ChunkOutcome::Stored(sha(&half)));
+    assert_eq!(got, Received::Chunk(vec![stored(0), stored(1)]));
 
     // A small file that two rows name. The second row is recorded too, as
     // the whole door records it, so its bytes outlive the first row.

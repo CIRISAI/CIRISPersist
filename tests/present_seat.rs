@@ -7,7 +7,7 @@ use ciris_persist::federation::edition2::names::{Name, RowId};
 use ciris_persist::present::k5::cut::CutSpec;
 use ciris_persist::present::k5::layers::kept;
 use ciris_persist::present::k5::seat::{conclude, person_keys, SeatCut, SeatLaw, Seats};
-use ciris_persist::present::k5::seat::{Conf, Obj, SeatKind, SeatRow};
+use ciris_persist::present::k5::seat::{Conf, ElectionId, Obj, SeatKind, SeatRow};
 use ciris_persist::present::seat::{
     derive, group_id_bytes, KeyRecordRole, PersistCut, SeatCtx, SeatPresentError, TargetSeat,
 };
@@ -466,22 +466,6 @@ fn decline_answers_its_proposal() {
     ));
     assert_eq!(r.seat_kind(), SeatKind::Decline);
     assert_eq!(r.answers(), Some(&rid(4)));
-    assert_eq!(r.target(), None);
-}
-
-#[test]
-fn election_decline_is_a_decline() {
-    let ctx = SeatCtx {
-        answered_is_election_opening: true,
-        ..Default::default()
-    };
-    let r = derived(
-        membership("decline", vec![], &[("answers", 4)], Some(&key(5)), &[5]),
-        &ctx,
-    );
-    assert_eq!(r.seat_kind(), SeatKind::Decline);
-    assert_eq!(r.of(), Some(&rid(4)));
-    assert!(r.head().is_empty());
     assert_eq!(r.target(), None);
 }
 
@@ -1186,115 +1170,205 @@ fn reader_ack_carries_the_room() {
     assert_eq!(r.room(), Some(Obj::Row(rid(1))));
 }
 
+/// v63.9.0 (Kernel 0.13; CC 4.5.13): the rows of a moderator election as the Kernel reads
+/// them. Nothing opens one: each row states the election it is of, which the ask layer
+/// finds from the rows it names.
 #[test]
-fn election_opening_ballot_decline_seating_receipt() {
+fn an_elections_rows() {
     let f = |_: &RowId| Some(rid(1));
+    let election = ElectionId {
+        room: Obj::Row(rid(1)),
+        tips: vec![rid(4)],
+    };
     let ctx = SeatCtx {
         resolve_group: Some(&f),
+        election: Some(election.clone()),
         ..Default::default()
     };
-    // Opening: counted, over the room, cites the one seat end.
-    let o = derived(
+    let of_room = |more: Vec<(&str, Value)>| {
+        let mut v = vec![("community_id", t(GX))];
+        v.extend(more);
+        m(v)
+    };
+    // A ballot, best first; no head.
+    let b = derived(
         row(
             "scores",
-            "ballot:moderator_opening",
-            GX,
-            None,
-            m(vec![("dimension", t("ballot:moderator_opening:v1"))]),
-            &[("head", 1), ("further_heads", 2), ("also:cites", 9)],
-            &[0, 1],
+            "ballot:moderator",
+            &key(0),
+            Some(&key(0)),
+            of_room(vec![("ranks", texts(&[&key(2), &key(3)]))]),
+            &[("also:cites", 4)],
+            &[0],
         ),
         &ctx,
     );
-    assert_eq!(o.seat_kind(), SeatKind::ElectionOpen);
-    assert_eq!(o.conf(), Some(Conf::Group));
-    assert_eq!(o.obj(), Some(Obj::Row(rid(1))));
-    assert_eq!(o.head(), &[rid(1), rid(2)]);
-    assert_eq!(o.cites(), &[rid(9)]);
-    assert_eq!(o.policy(), Some(&s("election_open")));
-    // Zero or several cites: empty, so it concludes nothing.
-    let none = d(row(
-        "scores",
-        "ballot:moderator_opening",
-        GX,
-        None,
-        m(vec![]),
-        &[("head", 1)],
-        &[0],
-    ));
-    assert!(none.cites().is_empty());
-    let two = d(row(
-        "scores",
-        "ballot:moderator_opening",
-        GX,
-        None,
-        m(vec![]),
-        &[("head", 1), ("also:cites", 8), ("also:cites", 9)],
-        &[0],
-    ));
-    assert!(two.cites().is_empty());
-    // Ballot names the opening under refs.answers.
-    let b = d(row(
-        "scores",
-        "ballot:moderator",
-        &key(0),
-        Some(&key(0)),
-        m(vec![("ranks", texts(&[&key(2), &key(3)]))]),
-        &[("answers", 6)],
-        &[0],
-    ));
     assert_eq!(b.seat_kind(), SeatKind::Ballot);
     assert_eq!(b.ranking(), &[key(2), key(3)]);
-    assert_eq!(b.of(), Some(&rid(6)));
-    assert!(b.cites().is_empty() && b.head().is_empty());
-    // Decline answering the opening.
-    let dctx = SeatCtx {
-        answered_is_election_opening: true,
+    assert_eq!(b.election_id(), Some(election.clone()));
+    assert_eq!(b.obj(), Some(Obj::Row(rid(1))));
+    assert!(b.head().is_empty() && b.of().is_none());
+    // A decline.
+    let d = derived(
+        row(
+            "scores",
+            "ballot:moderator_decline",
+            &key(3),
+            Some(&key(3)),
+            of_room(vec![]),
+            &[("also:cites", 4)],
+            &[3],
+        ),
+        &ctx,
+    );
+    assert_eq!(d.seat_kind(), SeatKind::Decline);
+    assert_eq!(d.election_id(), Some(election.clone()));
+    assert!(d.answers().is_none() && d.of().is_none());
+    // The winner's acceptance: the head, and exactly the rows it was counted over.
+    let counted = SeatCtx {
+        election_set: vec![rid(8), rid(7)],
+        election: Some(election.clone()),
+        resolve_group: Some(&f),
         ..Default::default()
     };
-    let dc = derived(
-        membership("decline", vec![], &[("answers", 6)], Some(&key(5)), &[5]),
-        &dctx,
+    let a = derived(
+        row(
+            "scores",
+            "ballot:moderator_acceptance",
+            &key(2),
+            Some(&key(2)),
+            of_room(vec![]),
+            &[
+                ("head", 1),
+                ("also:ack", 8),
+                ("also:ack", 7),
+                ("also:cites", 4),
+            ],
+            &[2],
+        ),
+        &counted,
     );
-    assert_eq!(dc.seat_kind(), SeatKind::Decline);
-    assert_eq!(dc.of(), Some(&rid(6)));
-    assert!(dc.head().is_empty() && dc.target().is_none());
-    // Seating: answers the opening, cites each ballot/withdrawal/decline.
-    let a = d(row(
-        "scores",
-        "ballot:moderator_acceptance",
-        &key(2),
-        None,
-        m(vec![]),
-        &[
-            ("answers", 6),
-            ("also:cites", 8),
-            ("also:cites", 7),
-            ("head", 1),
-        ],
-        &[2, 0],
-    ));
     assert_eq!(a.seat_kind(), SeatKind::Offer);
     assert_eq!(a.scope(), Some(&s("moderate")));
     assert_eq!(a.conf(), Some(Conf::Group));
     assert_eq!(a.policy(), Some(&s("moderator_election")));
     assert_eq!(a.to(), &[key(2)]);
-    assert_eq!(a.of(), Some(&rid(6)));
-    assert_eq!(a.cites(), &[rid(8), rid(7)]);
     assert_eq!(a.head(), &[rid(1)]);
-    // Receipt: act:ack naming the seating, no head.
-    let rc = d(row(
+    assert_eq!(a.set(), &[rid(8), rid(7)]);
+    assert_eq!(a.election_id(), Some(election.clone()));
+    // The two rows of a window: the held one names the candidate whose grace it is.
+    let window = |leaf: &str, refs: &[(&str, u8)], cand: Option<String>| {
+        let ctx = SeatCtx {
+            window_cand: cand,
+            election: Some(election.clone()),
+            resolve_group: Some(&f),
+            ..Default::default()
+        };
+        let dimension = format!("window:{leaf}:v1");
+        derived(
+            row(
+                "scores",
+                "window:{state}",
+                &key(0),
+                Some(&key(0)),
+                of_room(vec![("dimension", t(&dimension))]),
+                refs,
+                &[0],
+            ),
+            &ctx,
+        )
+    };
+    let held = window("held", &[("also:cites", 4)], Some(key(2)));
+    assert_eq!(held.seat_kind(), SeatKind::WindowHeld);
+    assert_eq!(held.window_cand(), Some(&key(2)));
+    assert_eq!(held.election_id(), Some(election.clone()));
+    let landed = window("landed", &[("prev", 9)], None);
+    assert_eq!(landed.seat_kind(), SeatKind::WindowLanded);
+    assert_eq!(landed.window_held(), Some(&rid(9)));
+    // A ballot of no election the ask layer finds is read and counts nothing.
+    let none = a_ballot_of_no_election(&f);
+    assert_eq!(none.election_id(), None);
+}
+
+fn a_ballot_of_no_election(f: &dyn Fn(&RowId) -> Option<RowId>) -> PRow {
+    let ctx = SeatCtx {
+        resolve_group: Some(f),
+        ..Default::default()
+    };
+    let p = m(vec![("community_id", t(GX)), ("ranks", texts(&[&key(2)]))]);
+    let r = row(
         "scores",
-        "act:ack",
+        "ballot:moderator",
         &key(0),
         Some(&key(0)),
-        m(vec![]),
-        &[("also:ack", 20)],
+        p,
+        &[],
         &[0],
-    ));
-    assert_eq!(rc.seat_kind(), SeatKind::Ack);
-    assert_eq!(rc.of(), Some(&rid(20)));
-    assert!(rc.head().is_empty() && rc.cites().is_empty());
+    );
+    derived(r, &ctx)
+}
+
+/// v63.9.0 (CC 3.1.3, CC 4.5.13): one holder's seat for one duty, ended by a count; and the
+/// holder's own end of it, which states the duty. A founding record's `withdraws` that
+/// states none ends nothing.
+#[test]
+fn the_two_ends_of_a_duty_seat() {
+    let f = |_: &RowId| Some(rid(1));
+    let ctx = SeatCtx {
+        resolve_group: Some(&f),
+        ..Default::default()
+    };
+    let end = derived(
+        row(
+            "scores",
+            "duty_seat:end",
+            &key(3),
+            None,
+            m(vec![
+                ("community_id", t(GX)),
+                ("holder", t(&key(3))),
+                ("duty", t("moderate")),
+            ]),
+            &[("head", 1)],
+            &[0, 2],
+        ),
+        &ctx,
+    );
+    assert_eq!(end.seat_kind(), SeatKind::Unseat);
+    assert_eq!(end.conf(), Some(Conf::Group));
+    assert_eq!(end.to(), &[key(3)]);
+    assert_eq!(end.scope(), Some(&s("moderate")));
+    assert_eq!(end.obj(), Some(Obj::Row(rid(1))));
+    assert_eq!(end.target(), None);
+    let own = |duty: Option<&str>| {
+        let ctx = SeatCtx {
+            target_family: Some(family_id("group:roster")),
+            target_seat: Some(TargetSeat {
+                to: vec![key(3)],
+                scope: Some(s("member")),
+                obj: Some(Obj::Row(rid(1))),
+            }),
+            ..Default::default()
+        };
+        let p = duty.map_or_else(|| m(vec![]), |d| m(vec![("duty", t(d))]));
+        derived(
+            row(
+                "withdraws",
+                "group:roster",
+                GX,
+                Some(&key(3)),
+                p,
+                &[("head", 1), ("target", 1)],
+                &[3],
+            ),
+            &ctx,
+        )
+    };
+    let laid = own(Some("moderate"));
+    assert_eq!(laid.seat_kind(), SeatKind::Withdraw);
+    assert_eq!(laid.scope(), Some(&s("moderate")));
+    assert_eq!(laid.target(), Some(&rid(1)));
+    assert_eq!(own(None).seat_kind(), SeatKind::Other);
 }
 
 #[test]
@@ -1749,7 +1823,7 @@ fn seating_kinds_never_leave_conf_none() {
 // fffb87cb2883b327e5896832530aa496fae271ee7bd7c2bd48e4cfc2c0f941ee).
 // EVERY case whose rows persist presents is run: each row is built as a wire
 // row, presented through `derive`, concluded by the crate's `seat::conclude`
-// with `SeatCut` and the law of persist's vendored tables (`seat_law`), and
+// with the store's own cut and the law of persist's vendored tables (`seat_law`), and
 // `seat::person_keys` must equal the fixture's `keys`. A case persist cannot
 // present is named in `NOT_PRESENTED` with its reason, never skipped silently.
 // No key view is supplied (the crate's default; no key-lane rows here).
@@ -1819,6 +1893,18 @@ fn jstrs(j: &serde_json::Value, k: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The store's own cut, with nothing beside the rows. (The crate's bare `SeatCut` reads
+/// every room as locked: Kernel 0.13.)
+fn cut() -> PersistCut<'static> {
+    PersistCut {
+        key_view: None,
+        trust_root: None,
+        links: None,
+        held_records: &[],
+        rosters: Default::default(),
+    }
 }
 
 fn the_law() -> SeatLaw {
@@ -2012,9 +2098,9 @@ fn oracle_every_self_scope_person_keys_case_through_the_crate() {
             }
             rows.push(r);
         }
-        let c = conclude(kept(&rows, |_| true), &law, &SeatCut, &|_| true, None);
+        let c = conclude(kept(&rows, |_| true), &law, &cut(), &|_| true, None);
         let person = jstr(case, "person").expect("person");
-        let got = person_keys(&c, &law, &SeatCut, &key_of(&person));
+        let got = person_keys(&c, &law, &cut(), &key_of(&person));
         let want: BTreeSet<String> = answer_at_pin(at_pin, case)
             .as_array()
             .expect("keys")
@@ -2082,8 +2168,8 @@ fn one_row_founding_record_adds_then_evicts_a_device() {
     let add = derived(add, &ctx("self_roster_add"));
     let law = the_law();
     let rows = vec![rec.clone(), add.clone()];
-    let c = conclude(kept(&rows, |_| true), &law, &SeatCut, &|_| true, None);
-    let got = person_keys(&c, &law, &SeatCut, &g);
+    let c = conclude(kept(&rows, |_| true), &law, &cut(), &|_| true, None);
+    let got = person_keys(&c, &law, &cut(), &g);
     assert_eq!(
         got,
         BTreeSet::from([g.clone(), dev.clone()]),
@@ -2116,8 +2202,8 @@ fn one_row_founding_record_adds_then_evicts_a_device() {
     ev.id = rid(4);
     let ev = derived(ev, &ctx("self_roster_evict"));
     let rows = vec![rec, add, add2, ev];
-    let c = conclude(kept(&rows, |_| true), &law, &SeatCut, &|_| true, None);
-    let got = person_keys(&c, &law, &SeatCut, &g);
+    let c = conclude(kept(&rows, |_| true), &law, &cut(), &|_| true, None);
+    let got = person_keys(&c, &law, &cut(), &g);
     assert_eq!(got, BTreeSet::from([g, dev2]), "after the eviction");
 }
 
@@ -2197,13 +2283,7 @@ impl ciris_persist::present::k5::key_end::KeyView<RowId, String> for AllCount {
 /// method, over a sample of rows; only `key_view` is its own.
 #[test]
 fn persist_cut_delegates_everything_to_seat_cut() {
-    let plain = PersistCut {
-        key_view: None,
-        trust_root: None,
-        links: None,
-        held_records: &[],
-        rosters: Default::default(),
-    };
+    let plain = cut();
     let rows = vec![
         d(roster_first(vec![], &[0, 1])),
         d(owner_binding(7, 0)),

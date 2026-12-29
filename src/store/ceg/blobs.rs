@@ -134,11 +134,10 @@ fn places_that_were_lost(
     };
     let tier = tier_of("stream_positions_of_chunk", &row.tier)?;
     for listed in from_manifests::that_list(store, sha)? {
-        let Some(stream) = listed.stream else {
-            continue;
-        };
-        for (seq, chunk) in listed.places {
-            if places.iter().any(|(s, at)| *s == stream && at.seq == seq) {
+        let each = listed.streams.iter();
+        for (stream, (seq, chunk)) in each.flat_map(|s| listed.places.iter().map(move |p| (s, p))) {
+            let seq = *seq;
+            if places.iter().any(|(s, at)| s == stream && at.seq == seq) {
                 continue;
             }
             let at = StreamChunkRef {
@@ -186,7 +185,8 @@ fn name_of(store: &CegStore, stream: &Sha) -> ceg_store::Result<Option<String>> 
         return Ok(Some(it.stream));
     }
     for k in under(store, spaces::DAG_OF_STREAM, stream)? {
-        if let Some(name) = from_manifests::stream_of(store, &sha_at(&k, 32)?)? {
+        let names = from_manifests::by_links(store, &sha_at(&k, 32)?)?;
+        if let Some(name) = names.into_iter().find(|n| hash(n) == *stream) {
             return Ok(Some(name));
         }
     }
@@ -256,9 +256,8 @@ fn declared(b: crate::federation::EpochBinding) -> (String, String, i64) {
     (b.community_key_id, b.minter_key_id, epoch)
 }
 
-/// Relate a manifest to its chunks. **A number that has a link keeps it**, also where it is of another stream. So two
-/// public files of the same bytes, which have the same manifest, have it for the first stream only: a fault of SQLite's
-/// that `here_already` in `tests/piece_doors.rs` holds, and that is kept here.
+/// Relate a manifest to its chunks, for one stream. **A number that has a link of this stream keeps it.** Two public files of
+/// the same bytes have the same manifest, and each of their streams has links of its own (v63.9.0, SQLite's V320).
 fn link(
     store: &CegStore,
     batch: &mut Batch,
@@ -266,12 +265,16 @@ fn link(
     links: &[(i64, Vec<u8>)],
     stream: &str,
 ) -> ceg_store::Result<()> {
-    let held = facts::links_of(store, manifest)?;
-    let mut there: BTreeSet<i64> = held.into_iter().map(|l| l.0).collect();
+    let of_stream = key(&[manifest, &hash(stream)]);
+    let held = under(store, spaces::DAG_CHUNK, &of_stream)?;
+    let mut there: BTreeSet<i64> = held
+        .iter()
+        .map(|k| facts::number_of(k))
+        .collect::<ceg_store::Result<_>>()?;
     let before = there.len();
     for (seq, chunk) in links {
         if there.insert(*seq) {
-            let (chunk, at) = (sha_at(chunk, 0)?, key(&[manifest, &number(*seq)]));
+            let (chunk, at) = (sha_at(chunk, 0)?, key(&[&of_stream, &number(*seq)]));
             let back = key(&[&chunk, &at]);
             batch.put(spaces::DAG_CHUNK, at, facts::link_value(&chunk, stream));
             batch.put(spaces::DAG_OF_CHUNK, back, vec![]);
@@ -472,7 +475,7 @@ impl CegBackend {
             let mut streams = BTreeSet::new();
             if !absence.sure() {
                 let listed = from_manifests::that_list(store, &sha)?;
-                streams.extend(listed.into_iter().filter_map(|l| l.stream));
+                streams.extend(listed.into_iter().flat_map(|l| l.streams));
             }
             streams.extend(facts::links_to(store, &sha)?.into_iter().map(|l| l.1));
             streams.extend(facts::links_of(store, &sha)?.into_iter().map(|l| l.2));
@@ -765,14 +768,15 @@ impl CegBackend {
         let absence = self.absence();
         self.store("dag_chunks_of_manifest", move |store| {
             absence.may_lack("dag_chunks_of_manifest");
-            let mut chunks = vec![];
+            // once, though each stream of the manifest has a link of its own
+            let mut chunks = BTreeSet::new();
             for k in under(store, spaces::DAG_CHUNK, &sha)? {
                 if let Some(link) = or_passed_over(store.fact(spaces::DAG_CHUNK, &k))? {
                     let seq = u64::try_from(facts::number_of(&k)?).unwrap_or(0);
-                    chunks.push((seq, facts::link_of(link)?.0));
+                    chunks.insert((seq, facts::link_of(link)?.0));
                 }
             }
-            Ok(chunks)
+            Ok(chunks.into_iter().collect())
         })
         .await
     }
@@ -1220,6 +1224,31 @@ impl CegBackend {
             let keys = under(store, spaces::DAG_OF_STREAM, &id)?;
             let manifests: ceg_store::Result<_> = keys.iter().map(|k| sha_at(k, 32)).collect();
             Ok(manifests?)
+        })
+        .await
+    }
+
+    pub(crate) async fn streams_of_manifest(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Vec<String>, crate::federation::BlobError> {
+        let sha = *sha256;
+        let absence = self.absence();
+        self.store("streams_of_manifest", move |store| {
+            // asked before bytes are deleted, and a list does not show what it lacks
+            absence.may_lack("streams_of_manifest");
+            let mut streams = BTreeSet::new();
+            for stream in facts::streams_of(store, &sha)? {
+                streams.insert(match stream {
+                    Ok(name) => name,
+                    // where nothing else has the name it is an error, and nothing is deleted
+                    Err((of, e)) => name_of(store, &of)?.ok_or(e)?,
+                });
+            }
+            if !absence.sure() {
+                streams.extend(from_manifests::streams_that_are_left(store, &sha)?);
+            }
+            Ok(streams.into_iter().collect())
         })
         .await
     }

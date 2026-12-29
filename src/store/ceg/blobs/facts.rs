@@ -288,7 +288,32 @@ impl Batch {
     }
 }
 
-/// The links of a manifest, in order of their numbers: number, chunk, stream.
+/// The streams that have links of this manifest. One link of each is read, and where it is damaged its key still has the stream's
+/// hash.
+pub(super) fn streams_of(
+    store: &CegStore,
+    manifest: &Sha,
+) -> Result<Vec<std::result::Result<String, (Sha, Error)>>> {
+    let (mut streams, mut from) = (vec![], manifest.to_vec());
+    while let Some(key) = store.facts(spaces::DAG_CHUNK, &from, 1)?.pop() {
+        if !key.starts_with(manifest) {
+            break;
+        }
+        match store.fact(spaces::DAG_CHUNK, &key) {
+            Err(e @ Error::Damaged { .. }) => streams.push(Err((sha_at(&key, 32)?, e))),
+            link => {
+                if let Some(link) = link? {
+                    streams.push(Ok(link_of(link)?.1));
+                }
+            }
+        }
+        // behind every number of this stream
+        from = self::key(&[manifest, &sha_at(&key, 32)?, &[0xFF; 9]]);
+    }
+    Ok(streams)
+}
+
+/// The links of a manifest: number, chunk, stream. Each stream has its own, in order of their numbers.
 pub(super) fn links_of(store: &CegStore, manifest: &Sha) -> Result<Vec<(i64, Sha, String)>> {
     let mut links = vec![];
     for key in under(store, spaces::DAG_CHUNK, manifest)? {

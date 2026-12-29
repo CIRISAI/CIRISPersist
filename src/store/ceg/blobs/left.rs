@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use super::facts::{first_under, hash, links_of, or_passed_over, sha_at, under, Sha};
+use super::facts::{first_under, hash, or_passed_over, sha_at, under, Sha};
 use super::{from_manifests, has_bytes_without_a_row, is_held, notices_of, work, Done};
 use crate::ask::rows::decode_statement;
 use crate::federation::edition2::door::AdmittedRow;
@@ -222,7 +222,7 @@ fn judged(s: &Statements, absence: &Absence, waits: &Waits, sha: &Sha) -> Done<O
     if !absence.sure() && is_held(s.store, sha)? {
         let listed = from_manifests::that_list(s.store, sha)?;
         let other = another_file(s, waits, sha, &listed)?;
-        if let Some(l) = listed.into_iter().find(|l| l.stream.is_none()) {
+        if let Some(l) = listed.into_iter().find(|l| l.streams.is_empty()) {
             let manifest = l.manifest;
             return Ok(Some(WhyLeft::AFileMayNeedThem { manifest }));
         }
@@ -233,25 +233,24 @@ fn judged(s: &Statements, absence: &Absence, waits: &Waits, sha: &Sha) -> Done<O
     if !is_held(s.store, sha)? {
         return Ok(None);
     }
-    // of a stream as its chunk, or as the manifest of it
-    let mut streams = vec![];
-    for k in under(s.store, spaces::STREAM_OF_CHUNK, sha)? {
-        let stream = or_passed_over(s.store.fact(spaces::STREAM_OF_CHUNK, &k))?;
-        streams.extend(stream.map(|s| String::from_utf8_lossy(&s).into_owned()));
+    // of a stream as its chunk, or as the manifest of it: the keys say which
+    let mut streams = BTreeSet::new();
+    for space in [spaces::STREAM_OF_CHUNK, spaces::DAG_CHUNK] {
+        for k in under(s.store, space, sha)? {
+            streams.insert(sha_at(&k, 32)?);
+        }
     }
-    match links_of(s.store, sha) {
-        // one link of many says nothing that the others do not
-        Err(ceg_store::Error::Damaged { .. }) if absence.sure() => {}
-        links => streams.extend(links?.into_iter().map(|l| l.2)),
-    }
-    for stream in streams {
-        let known = match first_under(s.store, spaces::STREAM_HEAD, &hash(&stream))? {
+    for of in &streams {
+        let known = match first_under(s.store, spaces::STREAM_HEAD, of)? {
             // a damaged one names nobody, and that is known also where nothing is lost
             Some(head) => or_passed_over(s.store.fact(spaces::STREAM_HEAD, &head))?.is_some(),
             None => absence.sure(),
         };
         if !known {
-            return Ok(Some(WhyLeft::NobodyKnowsWhoseStream { stream }));
+            return Ok(Some(match super::name_of(s.store, of)? {
+                Some(stream) => WhyLeft::NobodyKnowsWhoseStream { stream },
+                None => WhyLeft::ADamagedRecordHidesIt,
+            }));
         }
     }
     Ok(None)
@@ -314,13 +313,15 @@ fn another_file(
     // the streams that the reads before a delete name
     let mut told: BTreeSet<Sha> = listed
         .iter()
-        .flat_map(|l| &l.stream)
+        .flat_map(|l| &l.streams)
         .map(|s| hash(s))
         .collect();
     for k in under(s.store, spaces::STREAM_OF_CHUNK, sha)? {
         told.insert(sha_at(&k, 32)?);
     }
-    told.extend(links_of(s.store, sha)?.iter().map(|l| hash(&l.2)));
+    for k in under(s.store, spaces::DAG_CHUNK, sha)? {
+        told.insert(sha_at(&k, 32)?);
+    }
     let stated = waits.stated(s)?;
     for manifest in &manifests {
         let Some(row) = work::row_of(s.store, manifest)?.filter(|r| r.is_clear_manifest()) else {

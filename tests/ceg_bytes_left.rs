@@ -548,9 +548,9 @@ async fn withdrawn_file(lost: bool) {
     assert_eq!(b.engine.bytes_left().await.expect("list"), []);
 }
 
-/// `a` posts a public file twice, each time as a stream of its own, and withdraws the first. In v63.8.0 only the first stream
-/// has the list of chunks, so nothing but the second row says that there is a second file. Where facts were lost that is all that
-/// can be known, and the bytes wait for whoever judges.
+/// `a` posts a public file twice, each time as a stream of its own, and withdraws the first. Each stream has the list of chunks
+/// (v63.9.0), so the bytes are the second file's too. Where every fact is lost that names the second stream ("the same"), nothing but its
+/// row says that there is a second file, and the bytes wait for whoever judges.
 async fn a_file_posted_twice(case: &str) {
     use ciris_persist::ask::chunks::plan_file;
     use ciris_persist::ask::produce::{file_row, FileAddress, FileBody};
@@ -609,12 +609,34 @@ async fn a_file_posted_twice(case: &str) {
     };
     let (row, blobs, sid) = holds(bytes(1), 2000, true).await;
     let second_has_bytes = case != "another size" && !case.starts_with("damaged");
-    let (other, its, _) = holds(second, 2100, second_has_bytes).await;
+    let (other, its, its_sid) = holds(second, 2100, second_has_bytes).await;
     let damaged = case.strip_prefix("damaged ");
     let mut key = vec![];
     if let Some(space) = damaged {
         let keys = below(&b).for_tests().fact_keys(space).await;
         key = keys.expect("keys").swap_remove(0);
+    }
+    if case.starts_with("the same") {
+        let below = below(&b).for_tests();
+        let of_it = Sha256::digest(&its_sid);
+        let mut lost = 0;
+        for space in [
+            "DAG_CHUNK",
+            "DAG_OF_CHUNK",
+            "DAG_OF_STREAM",
+            "STREAM_CHUNK",
+            "STREAM_OF_CHUNK",
+            "STREAM_COUNT",
+            "STREAM_HEAD",
+        ] {
+            for key in below.fact_keys(space).await.expect("keys") {
+                if key.windows(32).any(|k| k == &of_it[..]) {
+                    below.delete_fact(space, &key).await.expect("lost");
+                    lost += 1;
+                }
+            }
+        }
+        assert!(lost > 4 * (blobs.len() - 1), "{lost}");
     }
     b.engine = person(&dsn_of_none()).await.engine;
     let store = folder.path().join("store");
@@ -692,7 +714,12 @@ async fn a_file_posted_twice(case: &str) {
     }
     if !case.starts_with("the same") {
         assert_eq!((left, waits), (vec![], vec![]), "{case}");
-        assert_eq!(held(&blobs).await, 0, "{case}");
+        let stay = if case == "no loss said" {
+            blobs.len()
+        } else {
+            0
+        };
+        assert_eq!(held(&blobs).await, stay, "{case}");
         if case == "another file of the size" {
             assert_eq!(held(&its).await, its.len(), "{case}");
         }
@@ -828,7 +855,7 @@ fn where_facts_were_lost_a_second_row_of_the_same_file_keeps_its_bytes() {
 }
 
 #[test]
-fn where_no_loss_is_said_a_second_row_of_the_same_file_keeps_nothing() {
+fn where_no_loss_is_said_the_second_stream_of_the_same_file_keeps_its_bytes() {
     big(a_file_posted_twice("no loss said"));
 }
 

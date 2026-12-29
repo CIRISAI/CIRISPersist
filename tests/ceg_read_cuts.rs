@@ -65,12 +65,26 @@ async fn the_history_of_the_accord() {
             "in force".into()
         })
     });
+    // the door that keeps a halt writes it down (since 63.9.0), and a cut before that leaves this
+    let not_written: Door = Box::new(|e| {
+        Box::pin(async move {
+            let ciris_persist::BackendDispatch::Ceg(ceg) = e.backend() else {
+                panic!("not the CEG store");
+            };
+            let below = ceg.for_tests();
+            // both copies of the record
+            for copy in below.fact_keys("HALTS").await.expect("keys") {
+                below.delete_fact("HALTS", &copy).await.expect("deleted");
+            }
+            String::new()
+        })
+    });
     for (how, files) in both().await {
         cut(
             &format!("the history{how}"),
             &files,
             &rooted,
-            &[&held_only(std::slice::from_ref(&halt))],
+            &[&held_only(std::slice::from_ref(&halt)), &not_written],
             &read,
             &[],
         )

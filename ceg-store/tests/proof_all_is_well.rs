@@ -138,7 +138,8 @@ fn lost(whole: &Whole, disk: Disk, small: bool, place: &str) -> (usize, usize, b
     let again = SimFiles::from_disk(without_index(files.disk()).disk(), false);
     let (_, second) = open_as(&again, 1, set(small)).unwrap_or_else(|e| panic!("{place}, again: {e}"));
     assert!(second.cut == 0, "{place}: the second open cuts off {}", second.cut);
-    let still = (gone == 0 || !second.damage.is_empty()) && (facts == 0 || second.facts_lost);
+    // a note that was lost is told once, and what may be missing for it is written down
+    let still = (gone == 0 || !second.damage.is_empty() || second.statements_lost) && (facts == 0 || second.facts_lost);
     (gone, facts, told && still, opening)
 }
 
@@ -164,7 +165,6 @@ const WORD: &str = "confirmed";
 /// The file that says how far each log is confirmed is hurt too, in one place of it, in two, in all, or it is gone, or is that of
 /// another store. The store was closed, so every loss is told of.
 #[test]
-#[ignore = "d44c7a14: an old first place is believed when the two others are hurt, and up to 14 commits are lost without a word"]
 fn the_word_of_what_is_confirmed_is_hurt_too() {
     let (mut disks, mut most, mut silent, mut rng) = (0, 0, BTreeMap::<String, u64>::new(), Rng(2));
     let other = {
@@ -213,7 +213,15 @@ fn the_word_of_what_is_confirmed_is_hurt_too() {
                 }
                 // and nobody is told of a loss where there is none
                 let quiet = opening.damage.is_empty() && !opening.facts_lost && opening.cut == 0;
-                assert!(many > 0 || quiet && gone + facts == 0, "{place}: {opening:?}");
+                // but where no word of a log is left and no index: its file may have ended later, and nobody knows
+                let sound =
+                    |b: &[u8], p: usize| b.get(p * 512..p * 512 + 32) == whole.disk.0[WORD].get(p * 512..p * 512 + 32);
+                let known = |of: usize| bytes.as_ref().is_some_and(|b| (of..of + 3).any(|p| sound(b, p)));
+                if known(0) && known(3) {
+                    assert!(many > 0 || quiet && gone + facts == 0, "{place}: {opening:?}");
+                } else {
+                    assert!(!quiet, "{place}: {opening:?}");
+                }
             }
         }
     }

@@ -4,7 +4,7 @@ mod log_common;
 use ceg_store::{
     files::SystemFiles,
     index::RedbIndex,
-    log::{Change, Settings, Which},
+    log::{Change, Harm, Settings, Which},
     store::{Opening, Settings as StoreSettings, Store, Unrecorded},
     types::Put,
     Error, Result,
@@ -107,7 +107,8 @@ fn a_log_begun_anew_sets_the_old_one_aside() {
     before.sort_unstable();
     for time in 0..3 {
         let (s, opening) = open(&dir, time == 0).unwrap();
-        assert!(opening.facts_lost && opening.damage.is_empty() == (time > 0), "{:?}", opening.damage);
+        let anew = opening.damage.iter().filter(|d| d.kind == Harm::BegunAnew).count();
+        assert!(opening.facts_lost && anew == 2 && (time == 0 || opening.damage.len() == 2), "{:?}", opening.damage);
         assert_eq!(s.row(&[3; 32]).unwrap().len(), 0);
         let mut named: Vec<_> = opening.aside.iter().map(|a| (a.file.clone(), a.bytes)).collect();
         named.sort_unstable();

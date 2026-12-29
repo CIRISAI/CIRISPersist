@@ -9,7 +9,7 @@ mod erase_scene;
 
 use super::authority::{speaks_for, Speaks};
 use crate::ask::occurrence_plan::OwedScope;
-use crate::ask::produce::{revoke_key, revoke_owner_binding, GrantPlacement, KeyRevocation};
+use crate::ask::produce::{claim_withdraw, revoke_key, GrantPlacement, KeyRevocation};
 use crate::ask::rows::decode_statement;
 use crate::present::PRow;
 use crate::Engine;
@@ -136,9 +136,8 @@ async fn the_key_or_the_owner_goes() {
 
     let s = &w.n2.engine;
     working(&w, s).await;
-    let binding = id_of(&w.agent_bound().await[0]).0;
-    let d =
-        revoke_owner_binding(&w.p.pen, &revocation(&w.a.pen.iss, None), &binding).expect("draft");
+    let binding = &w.agent_bound().await[0];
+    let d = claim_withdraw(&w.p.pen, binding, None, 3_000).expect("draft");
     hold(s, &[sign(&w.p, &d).await]).await;
     told("the agent has no owner", &ask(s, &row).await, "no");
 }

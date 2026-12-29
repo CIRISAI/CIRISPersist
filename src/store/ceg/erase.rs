@@ -172,6 +172,17 @@ fn newest_place(store: &CegStore) -> Answer<Option<DateTime<Utc>>> {
     }
 }
 
+/// The place that a header has in the order, if it has one.
+fn place_of(store: &CegStore, notice: &Id) -> Answer<Option<DateTime<Utc>>> {
+    let order = store.facts(PURGE_ORDER, &[], usize::MAX)?;
+    let place = order.iter().find_map(|key| {
+        let (at, of) = key.split_first_chunk::<8>()?;
+        (of == notice).then(|| u64::from_be_bytes(*at))
+    });
+    let place = place.and_then(|at| i64::try_from(at).ok());
+    Ok(place.and_then(DateTime::from_timestamp_micros))
+}
+
 /// The headers behind this place, in order of the place and then of the notice's id, at most `limit`. The place is cut
 /// to microseconds as SQLite cuts it, and the id is any text, compared with the ids as hex.
 fn headers_since(
@@ -556,23 +567,43 @@ impl Words {
     }
 }
 
-/// The header under this id cannot be read. If it is a person's word it is made again from its key; only when it was said is
-/// not known any more, and by which key of the node.
-fn damaged_word(s: &Statements, id: &Id) -> Answer<Option<PurgeExecution>> {
-    let Some(row) = withdrawn_up_to(s, u64::MAX)?.words.remove(id) else {
-        return Ok(None);
-    };
-    let word = match *id == word_id(KEPT, &row) {
-        true => KEPT,
-        false => DELETED,
+/// The text of the header that notes the cut of `row` for this withdrawal, as `execute_cut` in `src/ask/disclosures.rs` writes
+/// it.
+fn cut_text(row: &RowId, withdrawal: &RowId) -> String {
+    serde_json::json!({ "target": row.hex(), "withdraws": withdrawal.hex() }).to_string()
+}
+
+/// The header under this id cannot be read. A person's word and the cut of a withdrawal are made again: their id is the hash of
+/// a text that says all, and the withdrawal it names is held. Only when it was written is not known any more, and by which key.
+/// `None`: it is the header of a notice, or its withdrawal is not held.
+fn made_again(s: &Statements, id: &Id) -> Answer<Option<PurgeExecution>> {
+    let mut withdrawn = withdrawn_up_to(s, u64::MAX)?;
+    let (text, basis, count) = if let Some(row) = withdrawn.words.remove(id) {
+        let word = match *id == word_id(KEPT, &row) {
+            true => KEPT,
+            false => DELETED,
+        };
+        let basis = crate::ask::own_copy::OWN_COPY_BASIS;
+        (word_text(word, &row), basis, 0)
+    } else {
+        let mut texts = withdrawn
+            .rows
+            .iter()
+            .flat_map(|(row, by)| by.iter().map(|w| cut_text(&RowId(*row), w)));
+        let Some(text) = texts.find(|t| Id::from(Sha256::digest(t.as_bytes())) == *id) else {
+            return Ok(None);
+        };
+        let count = after_id(s.store, TOMBSTONES, id, usize::MAX)?.len() as u64;
+        let basis = crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS;
+        (text, basis, count)
     };
     Ok(Some(PurgeExecution {
         notice_id: hex::encode(id),
         selection_digest: crate::federation::steward_purge::selection_digest(&[] as &[&str]),
         claimant_key_id: String::new(),
-        legal_basis: crate::ask::own_copy::OWN_COPY_BASIS.to_owned(),
-        record_count: 0,
-        notice_jcs: word_text(word, &row),
+        legal_basis: basis.to_owned(),
+        record_count: count,
+        notice_jcs: text,
         cosignatures_json: "[]".to_owned(),
         executed_by: String::new(),
         origin: crate::federation::steward_purge::origin::LOCAL.to_owned(),
@@ -618,7 +649,7 @@ fn check_header(e: &PurgeExecution) -> Answer<Id> {
     Ok(notice)
 }
 
-/// Keep a header, if it is not held, and each tombstone that is not held: all in one commit. Was the header new, and
+/// Keep a header, if it is not held or cannot be read, and each tombstone that is not held: all in one commit. Was the header new, and
 /// which tombstones were?
 ///
 /// **Call it with the backend's lock held** ([`super::held::Statements::lock`]). A write of bytes looks for a tombstone
@@ -634,19 +665,27 @@ fn keep(
 ) -> Answer<PurgePutOutcome> {
     let held = |id: Id| store.fact(PURGE_NOTICES, &id);
     let notice = id_of(&header.notice_id);
-    let new = match notice {
-        Some(id) => held(id)?.is_none(),
-        None => true,
+    // One that cannot be read is written anew, at the place it has: else what it notes could never be done again.
+    let (new, damaged) = match notice.map(held) {
+        Some(Err(StoreError::Damaged { .. })) => (false, true),
+        Some(there) => (there?.is_none(), false),
+        None => (true, false),
     };
     let mut changes = Changes::default();
-    if new {
+    if new || damaged {
         let notice = check_header(header)?;
+        let its_place = match damaged {
+            true => place_of(store, &notice)?,
+            false => None,
+        };
         let last = newest_place(store)?;
         // as SQLite asks for it: rising against the places in the table, then cut to microseconds
-        let place = micros(crate::federation::types::monotonic_admission_instant(
-            crate::host::clock::now(),
-            last,
-        ));
+        let place = its_place.unwrap_or_else(|| {
+            let now = crate::host::clock::now();
+            micros(crate::federation::types::monotonic_admission_instant(
+                now, last,
+            ))
+        });
         let kept = PurgeExecution {
             record_count: sql_number(header.record_count),
             executed_at: micros(header.executed_at),
@@ -676,7 +715,8 @@ fn keep(
         };
         if let Entry::Vacant(first) = records.entry(id) {
             let its_own = new && notice == Some(id);
-            if !its_own && held(id)?.is_none() {
+            let rewritten = damaged && notice == Some(id);
+            if !its_own && !rewritten && held(id)?.is_none() {
                 return refused("a purge tombstone of a notice that is not held");
             }
             let there = match its_own {
@@ -738,7 +778,8 @@ pub enum PurgeRemedy {
     /// A steward's purge is carried out with its list of records. Get it again from who ordered the purge or from another
     /// node. The notice has the list's hash as its `content_sha256`, which proves it.
     GetTheListAgain,
-    /// The withdrawal that ordered it is a statement and is held. It is asked for itself, so nothing need be done.
+    /// The withdrawal that ordered it is a statement and is held. It is asked for itself, so nothing need be done. A person's
+    /// word about their own copy whose header cannot be read is told so too: its key says it.
     TheWithdrawalHolds,
     /// The host asks for the members' removal of the report again (`members_action_tombstone`), and what it names is
     /// withheld again. If the purge was closed already, text that came back stays in a file: its header says "done".
@@ -762,8 +803,9 @@ pub struct PurgeToLookAt {
 
 /// The headers that do not fit their tombstones, and the notices that have a header. The tombstones are counted by their
 /// keys, so a damaged one counts as there.
-fn headers_in_trouble(store: &CegStore) -> Answer<(Vec<PurgeToLookAt>, HashSet<Id>)> {
+fn headers_in_trouble(s: &Statements) -> Answer<(Vec<PurgeToLookAt>, HashSet<Id>)> {
     use crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS;
+    let store = s.store;
     let (mut found, mut have) = (Vec::new(), HashSet::new());
     for key in store.facts(PURGE_NOTICES, &[], usize::MAX)? {
         // one key there is no notice's
@@ -782,11 +824,13 @@ fn headers_in_trouble(store: &CegStore) -> Answer<(Vec<PurgeToLookAt>, HashSet<I
             other => other?.and_then(|b| serde_json::from_slice::<PurgeExecution>(&b).ok()),
         };
         let Some(header) = header else {
-            found.push(look(
-                None,
-                PurgeTrouble::HeaderDamaged,
-                PurgeRemedy::NoDoorToday,
-            ));
+            let again = made_again(s, &notice)?;
+            let remedy = match again {
+                Some(_) => PurgeRemedy::TheWithdrawalHolds,
+                None => PurgeRemedy::NoDoorToday,
+            };
+            let basis = again.map(|h| h.legal_basis);
+            found.push(look(basis, PurgeTrouble::HeaderDamaged, remedy));
             continue;
         };
         let said = header.record_count;
@@ -867,7 +911,9 @@ impl CegBackend {
         use crate::federation::steward_purge::STEWARD_PURGE_BASIS;
         // a takedown's and a steward's purge's alike
         let notices = ciris_verify_core::namespace_match::family_id(TAKEDOWN_PREFIX);
-        let (mut found, have) = self.store("purges_to_look_at", headers_in_trouble).await?;
+        let (mut found, have) = self
+            .statements("purges_to_look_at", |s| headers_in_trouble(&s))
+            .await?;
         for row in self.edition2_rows_of_family(&notices).await? {
             if have.contains(&row.0) {
                 continue;
@@ -1073,13 +1119,11 @@ impl CegBackend {
         let (open, keys) = (std::sync::Arc::clone(&self.open), self.device_keys());
         self.statements("purge_execution", move |s| {
             let header = match read(s.store, PURGE_NOTICES, &id) {
-                // A word is all in its key: that it cannot be read takes nothing from it.
-                Err(Failed::Store(e @ StoreError::Damaged { .. })) => {
-                    match damaged_word(&s, &id)? {
-                        Some(word) => Some(word),
-                        None => return Err(Failed::Store(e)),
-                    }
-                }
+                // A word and a cut are all in their key: that one cannot be read takes nothing from it.
+                Err(Failed::Store(e @ StoreError::Damaged { .. })) => match made_again(&s, &id)? {
+                    Some(header) => Some(header),
+                    None => return Err(Failed::Store(e)),
+                },
                 other => other?,
             };
             if header.is_none() && !s.store.absence().sure() {

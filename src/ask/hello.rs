@@ -313,8 +313,10 @@ pub struct OwnerBindingSet {
 ///
 /// The order is [`first_contact_order`] over the gathered rows with each
 /// non-record row also named after its signers' records (for the ordering
-/// only); the binding of least row id stands where that function puts the
-/// occurrence, last. Which binding is in force is NOT decided: all held are
+/// only); where that function puts the occurrence, last, stands the row of least id
+/// among those of the family that no other gathered row names. (Up to 63.8.0 it was
+/// the least of them all: where that was a binding and its withdrawal was held, there
+/// was no order.) Which binding is in force is NOT decided: all held are
 /// returned. Bound [`MAX_HELLO_STATEMENTS`], else [`HelloError::TooLarge`].
 ///
 /// # Errors
@@ -346,13 +348,6 @@ where
     }
     let g = gather(dir, &bindings, assume_held).await?;
     let (held, mut lacks, objects) = (g.held, g.lacks, g.objects);
-    let last = bindings
-        .iter()
-        .find(|b| held.contains_key(b))
-        .copied()
-        .ok_or(HelloError::Order(FirstContactError::OccurrenceNotGiven(
-            bindings[0],
-        )))?;
     let mut ordered: Vec<PRow> = held
         .values()
         .map(|r| {
@@ -368,6 +363,15 @@ where
             c
         })
         .collect();
+    // Every gathered row stands behind one of the family, so what no row names is one of these.
+    let named: BTreeSet<RowId> = ordered.iter().flat_map(|r| r.names.clone()).collect();
+    let last = bindings
+        .iter()
+        .find(|b| held.contains_key(b) && !named.contains(b))
+        .copied()
+        .ok_or(HelloError::Order(FirstContactError::OccurrenceNotGiven(
+            bindings[0],
+        )))?;
     let ids = loop {
         match first_contact_order(&ordered, &last) {
             Ok(ids) => break ids,

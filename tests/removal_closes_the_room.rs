@@ -20,7 +20,9 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::audience::{may_receive, MayReceive};
-use ciris_persist::ask::key_grants::{grantable_all, mint_is_open, GrantSigner};
+use ciris_persist::ask::key_grants::{
+    grantable_all, mint_is_open, GrantSigner, MintToGrant, RoomGrants,
+};
 use ciris_persist::ask::mls::{MlsGroup, MlsState, Trees};
 use ciris_persist::ask::moderation::object_to_removal;
 use ciris_persist::ask::produce::mls::{
@@ -312,6 +314,11 @@ impl World {
 
     /// `by` asks for `new` to join the list, and `new` accepts.
     async fn ask_for(&self, by: &Person, new: &Person, at: u64) -> Vec<u8> {
+        self.ask_for_naming(by, new, &[], at).await
+    }
+
+    /// The same, naming the rows `also` too.
+    async fn ask_for_naming(&self, by: &Person, new: &Person, also: &[RowId], at: u64) -> Vec<u8> {
         let first = &self.a.pen.iss;
         let rec = key_of(self.list, new, &self.group, Some(first), at);
         let rec = put(&self.store, new, &rec).await;
@@ -321,6 +328,7 @@ impl World {
             .expect("what the change names");
         let mut cites = c.cites;
         cites.push(rec.0);
+        cites.extend(also.iter().map(|r| r.0));
         let d = occurrence(
             &self.as_a(by),
             &Occurrence {
@@ -364,6 +372,23 @@ impl World {
         }
         assert!(self.keys().await.contains(&new.pen.iss), "on the list");
         row(&st)
+    }
+
+    /// `p` ends its own key.
+    async fn ends_itself(&self, p: &Person, at: u64) {
+        let end = KeyRevocation {
+            revoked_key: &p.pen.iss,
+            revoked_after_ms: None,
+            placement: match self.list {
+                List::Devices => GrantPlacement::Federation,
+                List::RoomKeys => GrantPlacement::Group(KIND, &self.group),
+            },
+            cites: &[],
+            trusted_through: &[],
+            asserted_at_ms: at,
+        };
+        let end = revoke_key(&p.pen, &end).expect("revocation draft");
+        put(&self.store, p, &end).await;
     }
 
     /// The keys of the list, as everybody reads them.
@@ -451,8 +476,150 @@ impl World {
         }
         let then = grantable_all(dir.as_ref(), &self.group, &held, signer).await;
         let then = then.expect("read");
-        assert!(then.mints.is_empty(), "everybody has it: {then:?}");
+        let left = then.mints.iter().filter(|m| m.epoch == 2).count();
+        assert_eq!(left, 0, "everybody has it: {then:?}");
         two.to.iter().map(|r| r.to.key.clone()).collect()
+    }
+
+    /// `by`, a key of the voice `voice`, gives the mint to whom it is told to, naming what
+    /// it is told to name. The keys it went to.
+    async fn gives(
+        &self,
+        by: &Person,
+        voice: &str,
+        mint: (&str, u64),
+        at: u64,
+    ) -> BTreeSet<String> {
+        let voice = voice.to_owned();
+        let told = self.told(by, &voice, mint).await;
+        let Some(m) = told.mints.first() else {
+            return BTreeSet::new();
+        };
+        let from = told.signer_roster_heads.first();
+        let from = *from.expect("a head of the signer's list");
+        for r in &m.to {
+            let mut roster = r.to.roster_heads.clone();
+            roster.extend(&told.signer_roster_heads);
+            roster.extend(&r.cite);
+            roster.extend(m.entitling);
+            roster.sort_unstable();
+            roster.dedup();
+            let further: Vec<[u8; 32]> = r.further_heads.iter().map(|h| h.0).collect();
+            let (kind, id, further_heads) = (KIND, self.group.as_str(), further.as_slice());
+            let head = r.head.expect("a head that seats both").0;
+            let place = match self.list {
+                List::Devices => GrantAt::Room {
+                    kind,
+                    id,
+                    head: &head,
+                    further_heads,
+                },
+                List::RoomKeys => GrantAt::PrivateRoom {
+                    kind,
+                    id,
+                    head: &head,
+                    further_heads,
+                    voice: &from.0,
+                },
+            };
+            let pen = Pen {
+                kid: by.pen.kid,
+                iss: voice.clone(),
+            };
+            let to = GrantTo {
+                voice: &r.to.voice,
+                key: &r.to.key,
+                roster: &roster,
+            };
+            let axis = GrantAxis::Epoch {
+                community: &self.group,
+                minter: mint.0,
+                epoch: mint.1,
+            };
+            let wrap = "xwing_hpke_aes256_gcm_hkdf_sha256";
+            let g = key_grant(&pen, &to, &axis, &place, wrap, b"wrapped", at);
+            put(&self.store, by, &g.expect("grant draft")).await;
+        }
+        let left = self.told(by, &voice, mint).await.mints;
+        assert!(left.is_empty(), "everybody has it: {left:?}");
+        m.to.iter().map(|r| r.to.key.clone()).collect()
+    }
+
+    /// `by`, a device of `a`'s, wraps the mint to the key `to` of the voice `of`: signed over
+    /// the lists as they are now, asked by nobody.
+    async fn wraps(
+        &self,
+        by: &Person,
+        (minter, epoch): (&str, u64),
+        of: &Person,
+        to: &Person,
+        at: u64,
+    ) -> Vec<u8> {
+        let dir = self.store.federation_directory();
+        let all = wrap_set_to(dir.as_ref(), &self.gid).await;
+        let all = all.expect("wrap set");
+        let heads = |k: &Person| {
+            let w = all.iter().find(|t| t.key == k.pen.iss);
+            w.expect("a key of the room").roster_heads.clone()
+        };
+        let mine = heads(by);
+        let mut roster = heads(to);
+        roster.extend(&mine);
+        roster.sort_unstable();
+        roster.dedup();
+        let (kind, id, further_heads) = (KIND, self.group.as_str(), &[][..]);
+        let head = &self.seated.0;
+        let place = match self.list {
+            List::Devices => GrantAt::Room {
+                kind,
+                id,
+                head,
+                further_heads,
+            },
+            List::RoomKeys => GrantAt::PrivateRoom {
+                kind,
+                id,
+                head,
+                further_heads,
+                voice: &mine[0].0,
+            },
+        };
+        let to = GrantTo {
+            voice: &of.pen.iss,
+            key: &to.pen.iss,
+            roster: &roster,
+        };
+        let axis = GrantAxis::Epoch {
+            community: &self.group,
+            minter,
+            epoch,
+        };
+        let wrap = "xwing_hpke_aes256_gcm_hkdf_sha256";
+        let g = key_grant(&self.as_a(by), &to, &axis, &place, wrap, b"wrapped", at);
+        let st = by.engine.sign_draft(&g.expect("grant draft")).await;
+        st.expect("sign")
+    }
+
+    async fn told(&self, by: &Person, voice: &str, (minter, epoch): (&str, u64)) -> RoomGrants {
+        let dir = self.store.federation_directory();
+        let voice = voice.to_owned();
+        let signer = GrantSigner {
+            voice: &voice,
+            key: &by.pen.iss,
+        };
+        let held = [(minter.to_owned(), epoch)];
+        let told = grantable_all(dir.as_ref(), &self.group, &held, signer).await;
+        told.expect("read")
+    }
+
+    /// Whether the mint still reaches somebody new, and whether `by`, a key of the voice
+    /// `voice`, is told to make the next one.
+    async fn stands(&self, by: &Person, voice: &str, mint: (&str, u64)) -> (bool, bool) {
+        let dir = self.store.federation_directory();
+        let minter = mint.0.to_owned();
+        let open = mint_is_open(dir.as_ref(), &self.group, &minter, mint.1).await;
+        let next = self.told(by, voice, mint).await.mint_next;
+        (open.expect("read"), next)
     }
 
     /// Where a grant of `b` stands.
@@ -750,6 +917,65 @@ async fn alone_after_a_day(dsn: &str, list: List) {
     }
 }
 
+/// The list goes on after a landing: the one device that is left of three takes
+/// the others off one after the other, each after its day, and lets a new one
+/// join, which the room then takes for its person's.
+async fn the_list_goes_on(dsn: &str, list: List) {
+    let mut w = world(dsn, list, Goes::ThePhone, true).await;
+    w.grant_epoch_1().await;
+    let new = key().await;
+    let mut at = 10_000;
+    for goes in [Goes::ThePhone, Goes::TheFirst] {
+        w.goes = goes;
+        let by = &w.tablet;
+        let RemovalStep::Ask(d) = w.next(by, at).await else {
+            panic!("{goes:?}: first the request")
+        };
+        put(&w.store, by, &d).await;
+        let step = w.next(by, at + 100).await;
+        let RemovalStep::Wait { draft, .. } = step else {
+            panic!("{goes:?}: then the waiting row: {step:?}")
+        };
+        put(&w.store, by, &draft).await;
+        at += 100 + DAY_MS;
+        let step = w.next(by, at).await;
+        let RemovalStep::Land { draft, .. } = step else {
+            panic!("{goes:?}: then the landing: {step:?}")
+        };
+        put(&w.store, by, &draft).await;
+        at += 100;
+        let step = w.next(by, at).await;
+        assert!(matches!(step, RemovalStep::Removed { .. }), "{step:?}");
+        assert!(!w.keys().await.contains(&w.who().0.pen.iss), "{goes:?}");
+    }
+    assert_eq!(w.keys().await, BTreeSet::from([w.tablet.pen.iss.clone()]));
+    let add = row(&w.ask_for(&w.tablet, &new, at).await);
+    let both = BTreeSet::from([w.tablet.pen.iss.clone(), new.pen.iss.clone()]);
+    assert_eq!(
+        w.keys().await,
+        both,
+        "the one key of the list decides alone"
+    );
+    let mut to = w.grant_epoch_2_as_told(at + 200).await;
+    assert!(to.remove(&w.b.pen.iss));
+    assert_eq!(to, both, "the room's next key goes to both and nobody gone");
+    let dir = w.store.federation_directory();
+    // And the new device is given what its person could read before it came.
+    let me = &w.b.pen.iss;
+    let signer = GrantSigner { voice: me, key: me };
+    let held = [(me.clone(), 1), (me.clone(), 2)];
+    let told = grantable_all(dir.as_ref(), &w.group, &held, signer).await;
+    let told = told.expect("read").mints;
+    let told: Vec<(u64, Vec<&String>)> = told
+        .iter()
+        .map(|m| (m.epoch, m.to.iter().map(|r| &r.to.key).collect()))
+        .collect();
+    assert_eq!(told, [(1, vec![&new.pen.iss])]);
+    let c = next_list_change(dir.as_ref(), &w.a.pen.iss, &new.pen.iss, &[]).await;
+    let c = c.expect("the new device can change the list too");
+    assert_eq!((c.head, c.further_heads), (add.0, vec![]));
+}
+
 /// Three keys: the tablet's yes is the second voice of three, and nobody waits.
 /// It signs the held request itself, or answers it in a row of its own.
 async fn at_once_with_another(dsn: &str, list: List) {
@@ -850,27 +1076,46 @@ async fn it_ended_its_own_key(dsn: &str, list: List) {
     let w = world(dsn, list, Goes::ThePhone, false).await;
     w.grant_epoch_1().await;
     let phone = &w.phone.pen;
-    let room = (KIND, w.group.as_str());
-    let end = revoke_key(
-        phone,
-        &KeyRevocation {
-            revoked_key: &phone.iss,
-            revoked_after_ms: None,
-            placement: match list {
-                List::Devices => GrantPlacement::Federation,
-                List::RoomKeys => GrantPlacement::Group(room.0, room.1),
-            },
-            cites: &[],
-            trusted_through: &[],
-            asserted_at_ms: 10_000,
-        },
-    )
-    .expect("revocation draft");
-    put(&w.store, &w.phone, &end).await;
+    w.ends_itself(&w.phone, 10_000).await;
     assert_eq!(w.open_and_next(1).await, (false, true));
     let to = w.grant_epoch_2_as_told(11_000).await;
     assert!(!to.contains(&phone.iss) && to.contains(&w.a.pen.iss));
     assert_eq!(w.open_and_next(2).await, (true, false));
+}
+
+/// The first device is taken off by the two others, and then both of them end their own
+/// keys. Nobody is on the list any more; the first is off it all the same, and is given
+/// nothing that others write.
+async fn the_first_stays_off(dsn: &str, list: List) {
+    use ciris_persist::ask::produce::{content_row, ContentFacts};
+    let w = world(dsn, list, Goes::TheFirst, true).await;
+    let facts = ContentFacts {
+        kind: KIND,
+        group: &w.group,
+        head: &w.seated.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: voice(list, &w.head_b),
+        asserted_at_ms: 9_000,
+    };
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("b".into()))]);
+    let says = content_row(&w.b.pen, "chat:message:v1", &body, &facts).expect("a message");
+    let theirs = put(&w.store, &w.b, &says.draft).await;
+    let dir = w.store.federation_directory();
+    let given = async |what: &str| {
+        let read = may_receive(dir.as_ref(), &theirs, &w.a.pen.iss).await;
+        read.unwrap_or_else(|e| panic!("{list:?}, {what}: {e:?}")) == MayReceive::Yes
+    };
+    assert!(given("on the list").await);
+    let request = w.asked(10_000).await;
+    let yes = further_voice(&request, &w.as_a(&w.tablet)).expect("voice");
+    put(&w.store, &w.tablet, &yes).await;
+    assert!(!given("taken off").await);
+    for (p, at) in [(&w.tablet, 11_000), (&w.phone, 12_000)] {
+        w.ends_itself(p, at).await;
+        assert!(!given("and one of the others ended itself").await);
+    }
 }
 
 /// A mint whose key the minter gave to somebody with no place in the room is
@@ -1019,14 +1264,258 @@ async fn asked_taken_back_and_asked_again(dsn: &str, list: List) {
     w.is_out(&st).await;
 }
 
-/// `first`'s own list of devices, `others` on it.
-async fn own_list(w: &World, first: &Person, others: &[&Person], at: u64) {
+/// The first device is off the list, and the person goes on with the others. They are
+/// named by that first key still: what another device of theirs writes in the room
+/// reaches every member, what the others write reaches the devices that are left and
+/// their nodes, files with it, and so does what is the person's own. The device that is
+/// out and its node get none of it.
+async fn the_person_goes_on(dsn: &str, list: List) {
+    use ciris_persist::ask::blobs::{may_offer_blob, may_serve, MayServe};
+    use ciris_persist::ask::moderation::{
+        content_class_flag, moderation_ballot, objection_raised, Flag, RoomAct,
+    };
+    use ciris_persist::ask::produce::{
+        content_row, file_row, owner_binding, ContentFacts, FileAddress, FileBody,
+    };
+    use ciris_persist::present::k5::copy::{LinkFacts, Want};
+    use ciris_persist::present::k5::planes::LinkShaping;
+    use sha2::Digest as _;
+    let w = world(dsn, list, Goes::TheFirst, true).await;
+    // Each device's node: the voice's in a private room, else the person's.
+    let (of_first, of_phone) = (
+        person_at("sqlite::memory:", "node").await,
+        person_at("sqlite::memory:", "node").await,
+    );
+    for (node, by) in [(&of_first, &w.a), (&of_phone, &w.phone)] {
+        keep(&w.store, &node.record).await;
+        let at = match list {
+            List::Devices => BindingScope::SelfScope,
+            List::RoomKeys => BindingScope::Community(&w.group),
+        };
+        let what = ["infra:serve".to_owned()];
+        let d = owner_binding(&w.as_a(by), &node.pen.iss, &what, &at, 3_000).expect("binding");
+        let st = by.engine.sign_draft(&d).await.expect("sign");
+        keep(&w.store, &st).await;
+        put(
+            &w.store,
+            node,
+            &further_voice(&st, &node.pen).expect("voice"),
+        )
+        .await;
+    }
+    let request = w.asked(10_000).await;
+    let yes = further_voice(&request, &w.as_a(&w.tablet)).expect("voice");
+    put(&w.store, &w.tablet, &yes).await;
+    assert!(!w.keys().await.contains(&w.a.pen.iss), "the first is off");
+
+    let dir = w.store.federation_directory();
+    // The phone writes after the newest change of the list.
+    let (head, pen) = (row(&request), w.as_a(&w.phone));
+    let voiced = |by: &Pen| {
+        voice(
+            list,
+            if by.iss == w.b.pen.iss {
+                &w.head_b
+            } else {
+                &head
+            },
+        )
+    };
+    let act = |by: &Pen, at: u64| RoomAct {
+        kind: KIND,
+        group: &w.group,
+        head: &w.seated.0,
+        voice: voiced(by),
+        asserted_at_ms: at,
+    };
+    let facts = |by: &Pen, at: u64| ContentFacts {
+        kind: KIND,
+        group: &w.group,
+        head: &w.seated.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: voiced(by),
+        asserted_at_ms: at,
+    };
+    let says = |by: &Pen, at: u64| {
+        let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("b".into()))]);
+        let d = content_row(by, "chat:message:v1", &body, &facts(by, at));
+        d.expect("a message").draft
+    };
+    let flag = |by: &Pen, item: &RowId, author: &str, at: u64| {
+        let f = Flag {
+            after: &[],
+            item: &item.0,
+            author,
+            class: "reported",
+        };
+        content_class_flag(by, &act(by, at), &f).expect("a report")
+    };
+    let theirs = put(&w.store, &w.b, &says(&w.b.pen, 20_000)).await;
+    let own = put(&w.store, &w.phone, &says(&pen, 20_010)).await;
+    let by_b = put(
+        &w.store,
+        &w.b,
+        &flag(&w.b.pen, &theirs, &w.b.pen.iss, 20_020),
+    )
+    .await;
+    let about = put(&w.store, &w.b, &flag(&w.b.pen, &own, &w.a.pen.iss, 20_030)).await;
+    let mut rows = vec![
+        ("the other's message", theirs),
+        ("the person's message", own),
+        ("a report", by_b),
+        ("a report about the person", about),
+    ];
+    for (what, d) in [
+        ("their report", flag(&pen, &theirs, &w.b.pen.iss, 20_040)),
+        (
+            "their vote",
+            moderation_ballot(&pen, &act(&pen, 20_050), &by_b.0, "against").expect("a vote"),
+        ),
+        (
+            "their objection",
+            objection_raised(&pen, &act(&pen, 20_060), &by_b.0, None).expect("a no"),
+        ),
+    ] {
+        rows.push((what, put(&w.store, &w.phone, &d).await));
+    }
+    // The other's file, its bytes a blob.
+    let bytes = vec![7u8; 20_000];
+    let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+    let address = format!("sha256:{}", hex::encode(sha));
+    let body = match list {
+        List::Devices => FileBody::Public {
+            format: "text/plain",
+            name: "f",
+            codec: None,
+        },
+        List::RoomKeys => FileBody::Private {
+            epoch: 1,
+            minter: &w.b.pen.iss,
+            sealed: b"sealed",
+        },
+    };
+    let d = file_row(
+        &w.b.pen,
+        FileAddress::Digest(&address),
+        bytes.len() as u64,
+        None,
+        &body,
+        &facts(&w.b.pen, 20_070),
+    );
+    let file = put(&w.store, &w.b, &d.expect("a file").draft).await;
+    w.store.put_file_bytes(&file, &bytes).await.expect("kept");
+    rows.push(("the other's file", file));
+
+    let of_theirs = [
+        ("the phone", &w.phone, true),
+        ("its node", &of_phone, true),
+        ("the person's third", &w.tablet, true),
+        ("the device that is out", &w.a, false),
+        ("the node of that one", &of_first, false),
+    ];
+    for (what, id) in &rows {
+        for (who, p, gets) in of_theirs.iter().chain([&("the other member", &w.b, true)]) {
+            let read = may_receive(dir.as_ref(), id, &p.pen.iss).await;
+            let read = read.unwrap_or_else(|e| panic!("{list:?}, {what}: {e:?}"));
+            assert_eq!(
+                read == MayReceive::Yes,
+                *gets,
+                "{list:?}, {what}, {who}: {read:?}"
+            );
+        }
+    }
+    let link = |to: &str| LinkFacts {
+        attributed: Some(to.to_owned()),
+        key_matches_row: true,
+        announced: false,
+        shaping: LinkShaping::None,
+        wants: Want::Bytes,
+        whole_size: 20_000,
+    };
+    for (who, p, gets) in &of_theirs {
+        let to = &p.pen.iss;
+        let serve = may_serve(dir.as_ref(), to, &file, &sha).await;
+        assert_eq!(
+            serve.expect("may_serve") == MayServe::Yes,
+            *gets,
+            "{list:?}, the bytes, {who}"
+        );
+        // The node that offers has no receipt of its own yet: all that is left to say
+        // to somebody the file is for.
+        let me = &w.b.pen.iss;
+        let word = may_offer_blob(dir.as_ref(), me, to, &sha, &link(to), true).await;
+        let word = word.expect("may_offer").word();
+        assert_eq!(
+            word == "own_receipt_pending",
+            *gets,
+            "{list:?}, the offer of the bytes, {who}: {word}"
+        );
+    }
+
+    // What is the person's own, at `self`: a note, and a device that asks to join.
+    if list == List::Devices {
+        let note = draft_row(
+            &pen.kid,
+            &pen.iss,
+            &pen.iss,
+            "scores",
+            "chat:.",
+            &ciris_persist::federation::edition2::emit::sorted_map(
+                [
+                    ("author", Value::Text(pen.iss.clone())),
+                    ("dimension", Value::Text("chat:message:v1".into())),
+                    ("asserted_at", Value::Uint(21_000)),
+                    ("cohort_scope", Value::Text("self".into())),
+                    ("body", Value::Map(vec![])),
+                ]
+                .into_iter()
+                .map(|(k, v)| (Value::Text(k.into()), v))
+                .collect(),
+            ),
+        );
+        let note = put(&w.store, &w.phone, &note.expect("a note")).await;
+        let joins = row(&w.ask_for(&w.phone, &key().await, 21_100).await);
+        for (what, id) in [("a note", &note), ("a request", &joins)] {
+            for (who, p, gets) in [
+                ("the phone's node", &of_phone, true),
+                ("the device that is out", &w.a, false),
+                ("the node of that one", &of_first, false),
+                ("the other member", &w.b, false),
+            ] {
+                let read = may_receive(dir.as_ref(), id, &p.pen.iss).await;
+                let read = read.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_eq!(
+                    read == MayReceive::Yes,
+                    gets,
+                    "at self, {what}, {who}: {read:?}"
+                );
+            }
+        }
+    }
+
+    // One of the devices signs a change of the list that names a row nobody has. The list
+    // cannot be read until it comes; its node is answered all the same, in any room.
+    let nobodys = RowId([0x5a; 32]);
+    w.ask_for_naming(&w.phone, &key().await, &[nobodys], 22_000)
+        .await;
+    for (what, id) in &rows {
+        let read = may_receive(dir.as_ref(), id, &of_phone.pen.iss).await;
+        assert!(read.is_ok(), "{list:?}, {what}: {read:?}");
+    }
+}
+
+/// `first`'s own list, `others` on it.
+async fn own_list(w: &World, list: List, first: &Person, others: &[&Person], at: u64) {
     let store = &w.store;
-    keep(store, &first.record).await;
+    if list == List::Devices {
+        keep(store, &first.record).await;
+    }
     let dir = store.federation_directory();
     for (n, new) in others.iter().enumerate() {
         let at = at + 1_000 * n as u64;
-        let rec = key_of(List::Devices, new, &w.group, Some(&first.pen.iss), at);
+        let rec = key_of(list, new, &w.group, Some(&first.pen.iss), at);
         let rec = put(store, new, &rec).await;
         let c = next_list_change(dir.as_ref(), &first.pen.iss, &first.pen.iss, &[]);
         let c = c.await.expect("what the change names");
@@ -1052,7 +1541,10 @@ async fn own_list(w: &World, first: &Person, others: &[&Person], at: u64) {
                 cites: &cites,
                 room_binding_xwing_pubkey: None,
                 for_key_id: None,
-                at: BindingScope::SelfScope,
+                at: match list {
+                    List::Devices => BindingScope::SelfScope,
+                    List::RoomKeys => BindingScope::Community(&w.group),
+                },
             },
         )
         .expect("occurrence draft");
@@ -1078,7 +1570,7 @@ async fn a_strangers_rows_name_the_person(dsn: &str, list: List) {
     let w = world(dsn, list, Goes::ThePhone, false).await;
     w.grant_epoch_1().await;
     let (s, second, third) = (key().await, key().await, key().await);
-    own_list(&w, &s, &[&second, &third], 5_000).await;
+    own_list(&w, List::Devices, &s, &[&second, &third], 5_000).await;
     let dir = w.store.federation_directory();
     let c = next_list_change(
         dir.as_ref(),
@@ -1205,6 +1697,8 @@ async fn a_removed_device_names_the_next_number(dsn: &str, list: List) {
         }
     };
     assert!(!asks(vec![1]).await.mint_next, "the phone is on the list");
+    let last = w.wraps(&w.phone, (first, u64::MAX), &w.b, &w.b, 9_000);
+    let last = last.await;
     let request = w.asked(10_000).await;
     let yes = further_voice(&request, &w.as_a(&w.tablet)).expect("voice");
     put(&w.store, &w.tablet, &yes).await;
@@ -1223,6 +1717,131 @@ async fn a_removed_device_names_the_next_number(dsn: &str, list: List) {
         "a removed device's row is no later mint of the voice's"
     );
     assert_eq!(told.newest_by_rows, Some(2), "the number is still used up");
+    // And the last number there is. No mint has it, and the next one still has a number.
+    keep(&w.store, &last).await;
+    assert_eq!(asks(vec![1]).await.newest_by_rows, Some(2), "{list:?}");
+}
+
+/// The phone makes the voice's mint and then goes, by the others' word or by its own. The
+/// mint is closed from there on: that a member passes it on to a new device of theirs does
+/// not open it again. The next one, made by a device that is left, stays open whatever the
+/// phone still writes over the list as it was.
+async fn a_mint_ends_with_its_maker(dsn: &str, list: List) {
+    for by_itself in [false, true] {
+        let w = world(dsn, list, Goes::ThePhone, true).await;
+        let first = w.a.pen.iss.as_str();
+        let to = w.gives(&w.phone, first, (first, 1), 4_000).await;
+        let all = [&w.a, &w.phone, &w.tablet, &w.b].map(|p| p.pen.iss.clone());
+        assert_eq!(
+            to,
+            BTreeSet::from(all),
+            "every key of the room, its own too"
+        );
+        assert_eq!(w.stands(&w.a, first, (first, 1)).await, (true, false));
+        // What it writes later: the next number, for everybody it knew.
+        let mut later = Vec::new();
+        for (voice, p) in [(&w.a, &w.a), (&w.a, &w.tablet), (&w.b, &w.b)] {
+            later.push(w.wraps(&w.phone, (first, 2), voice, p, 9_000).await);
+        }
+        if by_itself {
+            w.ends_itself(&w.phone, 10_000).await;
+        } else {
+            let request = w.asked(10_000).await;
+            let yes = further_voice(&request, &w.as_a(&w.tablet)).expect("voice");
+            put(&w.store, &w.tablet, &yes).await;
+        }
+        assert!(!w.keys().await.contains(&w.phone.pen.iss), "off the list");
+        let what = format!("{list:?}, by itself: {by_itself}");
+        assert_eq!(
+            w.stands(&w.a, first, (first, 1)).await,
+            (false, true),
+            "{what}: the phone has its key"
+        );
+        // A new device of the other member's is passed on what they have. Of a phone that
+        // ended itself no grant stands, so nobody is told to.
+        let second = key().await;
+        own_list(&w, list, &w.b, &[&second], 11_000).await;
+        let to = w.gives(&w.b, &w.b.pen.iss, (first, 1), 12_000).await;
+        let told = [second.pen.iss.clone()].into_iter().filter(|_| !by_itself);
+        assert_eq!(to, told.collect(), "{what}");
+        let closed = async |how: &str| {
+            let stands = w.stands(&w.a, first, (first, 1)).await;
+            assert_eq!(stands, (false, true), "{what}: {how}");
+        };
+        closed("passed on by its holder").await;
+        // The first device hands it on all the same, as an earlier release told it to.
+        let more = w.wraps(&w.a, (first, 1), &w.b, &second, 12_500).await;
+        keep(&w.store, &more).await;
+        closed("handed on by the voice's first device").await;
+        let told = w.told(&w.a, first, (first, 1)).await.mints;
+        let own = |m: &MintToGrant| m.to.iter().any(|r| r.to.key == first);
+        assert!(!told.iter().any(own), "{what}: no row says it made it");
+        let to = w.gives(&w.a, first, (first, 2), 13_000).await;
+        let left = [&w.a, &w.tablet, &w.b, &second].map(|p| p.pen.iss.clone());
+        assert_eq!(to, BTreeSet::from(left));
+        for held in [false, true] {
+            assert_eq!(
+                w.stands(&w.a, first, (first, 2)).await,
+                (true, false),
+                "{what}: the next one, the phone's rows held: {held}"
+            );
+            for st in later.drain(..) {
+                keep(&w.store, &st).await;
+            }
+        }
+    }
+}
+
+/// The first device is off, and the voice keeps its name. Another device mints under its own
+/// key: everybody can be given that key at a head that seats them both, and has it then.
+async fn the_others_mint_for_themselves(dsn: &str, list: List) {
+    let w = world(dsn, list, Goes::TheFirst, true).await;
+    let first = w.a.pen.iss.as_str();
+    let phone = w.phone.pen.iss.as_str();
+    assert_eq!(w.told(&w.phone, first, (first, 1)).await.mint_as, first);
+    w.gives(&w.a, first, (first, 1), 4_000).await;
+    let request = w.asked(10_000).await;
+    let yes = further_voice(&request, &w.as_a(&w.tablet)).expect("voice");
+    put(&w.store, &w.tablet, &yes).await;
+    let told = w.told(&w.phone, first, (first, 1)).await;
+    assert!(told.mint_next, "the first device has that one");
+    assert_eq!(told.mint_as, phone);
+    assert_eq!(told.newest_by_rows, None, "{list:?}: none of its own yet");
+    let left = [&w.phone, &w.tablet, &w.b].map(|p| p.pen.iss.clone());
+    for n in [1, 2] {
+        let to = w.gives(&w.phone, first, (phone, n), 11_000 + n).await;
+        assert_eq!(to, BTreeSet::from(left.clone()));
+        let told = w.told(&w.phone, first, (phone, n)).await;
+        assert_eq!(told.newest_by_rows, Some(n), "{list:?}");
+        let stands = w.stands(&w.phone, first, (phone, n)).await;
+        assert_eq!(stands, (true, false), "{list:?}: number {n}");
+    }
+    let before = w.stands(&w.phone, first, (phone, 1)).await;
+    assert_eq!(before, (false, false), "{list:?}: there is a newer one");
+}
+
+/// The phone makes the voice's mint and gives it to the person's two other devices alone. Each
+/// of these gives it to the other, before it holds the phone's row to that one. When the phone
+/// goes the mint is closed: neither of the two made it.
+async fn a_mint_given_in_a_circle(dsn: &str, list: List) {
+    let w = world(dsn, list, Goes::ThePhone, true).await;
+    let first = w.a.pen.iss.as_str();
+    let (a, phone, tablet) = (&w.a, &w.phone, &w.tablet);
+    let given = [(phone, a), (phone, tablet), (a, tablet), (tablet, a)];
+    for ((by, to), at) in given.into_iter().zip(4_000..) {
+        let st = w.wraps(by, (first, 1), a, to, at).await;
+        keep(&w.store, &st).await;
+    }
+    assert_eq!(w.stands(a, first, (first, 1)).await, (true, false));
+    let request = w.asked(10_000).await;
+    let yes = further_voice(&request, &w.as_a(tablet)).expect("voice");
+    put(&w.store, tablet, &yes).await;
+    assert!(!w.keys().await.contains(&phone.pen.iss), "off the list");
+    assert_eq!(
+        w.stands(a, first, (first, 1)).await,
+        (false, true),
+        "{list:?}: the phone has its key"
+    );
 }
 
 /// A grant that reaches a device before the row that adds the key it names says
@@ -1321,6 +1940,11 @@ both! {
         a_device_comes_off_after_a_day_sqlite, a_device_comes_off_after_a_day_postgres;
     alone_after_a_day(List::RoomKeys):
         a_room_key_comes_off_after_a_day_sqlite, a_room_key_comes_off_after_a_day_postgres;
+    the_list_goes_on(List::Devices):
+        a_list_goes_on_after_a_landing_sqlite, a_list_goes_on_after_a_landing_postgres;
+    the_list_goes_on(List::RoomKeys):
+        a_room_list_goes_on_after_a_landing_sqlite,
+        a_room_list_goes_on_after_a_landing_postgres;
     at_once_with_another(List::Devices):
         two_devices_take_a_third_off_sqlite, two_devices_take_a_third_off_postgres;
     at_once_with_another(List::RoomKeys):
@@ -1356,6 +1980,18 @@ both! {
     asked_taken_back_and_asked_again(List::RoomKeys):
         a_room_keys_removal_is_taken_back_and_asked_again_sqlite,
         a_room_keys_removal_is_taken_back_and_asked_again_postgres;
+    the_person_goes_on(List::Devices):
+        a_person_goes_on_without_their_first_device_sqlite,
+        a_person_goes_on_without_their_first_device_postgres;
+    the_person_goes_on(List::RoomKeys):
+        a_voice_goes_on_without_its_first_key_sqlite,
+        a_voice_goes_on_without_its_first_key_postgres;
+    the_first_stays_off(List::Devices):
+        a_first_device_stays_off_an_empty_list_sqlite,
+        a_first_device_stays_off_an_empty_list_postgres;
+    the_first_stays_off(List::RoomKeys):
+        a_first_room_key_stays_off_an_empty_list_sqlite,
+        a_first_room_key_stays_off_an_empty_list_postgres;
     a_strangers_rows_name_the_person(List::Devices):
         a_strangers_rows_close_nothing_sqlite, a_strangers_rows_close_nothing_postgres;
     a_strangers_rows_name_the_person(List::RoomKeys):
@@ -1367,6 +2003,21 @@ both! {
     a_removed_device_names_the_next_number(List::RoomKeys):
         a_removed_room_key_makes_no_later_mint_sqlite,
         a_removed_room_key_makes_no_later_mint_postgres;
+    a_mint_ends_with_its_maker(List::Devices):
+        a_mint_ends_with_the_device_that_made_it_sqlite,
+        a_mint_ends_with_the_device_that_made_it_postgres;
+    a_mint_ends_with_its_maker(List::RoomKeys):
+        a_mint_ends_with_the_room_key_that_made_it_sqlite,
+        a_mint_ends_with_the_room_key_that_made_it_postgres;
+    the_others_mint_for_themselves(List::Devices):
+        a_device_mints_under_its_own_key_sqlite, a_device_mints_under_its_own_key_postgres;
+    the_others_mint_for_themselves(List::RoomKeys):
+        a_room_key_mints_under_itself_sqlite, a_room_key_mints_under_itself_postgres;
+    a_mint_given_in_a_circle(List::Devices):
+        a_mint_given_in_a_circle_is_closed_sqlite, a_mint_given_in_a_circle_is_closed_postgres;
+    a_mint_given_in_a_circle(List::RoomKeys):
+        a_private_mint_given_in_a_circle_is_closed_sqlite,
+        a_private_mint_given_in_a_circle_is_closed_postgres;
     a_grant_before_the_key_it_names(List::Devices):
         a_grant_that_waits_closes_nothing_sqlite, a_grant_that_waits_closes_nothing_postgres;
     a_grant_before_the_key_it_names(List::RoomKeys):

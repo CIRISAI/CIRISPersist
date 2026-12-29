@@ -33,8 +33,8 @@ One blob is one row, and its bytes are one piece. The row is the truth: a blob i
 | `BLOB_GOING` | sha | nothing. "This piece must go" (section 4) | none |
 | `BLOB_ROOM` | sha, H(scope, group) | scope, group | `federation_blob_associations` |
 | `BLOB_EPOCH` | sha | community, minter, epoch, made at, evicted at | `federation_community_blob_epoch` |
-| `DAG_CHUNK` | manifest, seq | chunk, stream | `federation_dag_chunks` |
-| `DAG_OF_CHUNK` | chunk, manifest, seq | nothing | its index by chunk |
+| `DAG_CHUNK` | manifest, H(stream), seq | chunk, stream | `federation_dag_chunks` |
+| `DAG_OF_CHUNK` | chunk, manifest, H(stream), seq | nothing | its index by chunk |
 | `DAG_OF_STREAM` | H(stream), manifest | nothing | none: SQLite walks the table |
 | `STREAM` | H(stream) | stream, scope, community, owner, made at, abandoned at | `federation_streams` |
 | `STREAM_CHUNK` | H(stream), seq | chunk, epoch, size, plain size, made at, sealed at | `federation_stream_chunks` |
@@ -251,8 +251,8 @@ And for a chunked file, more:
 - While the bytes wait, a withdrawn row gives them to nobody. They stay in the store's file, and what was sealed stays sealed.
 - **One public file in two streams.** The two have one list of chunks and the same chunks. If every fact that names the second stream is lost, its file row is still held, and it
   states the stream and the size. So a row of the same size counts, unless its stream has another list. **A file whose row is held and whose bytes never came
-  looks the same**, and holds up the withdrawal of a file of just that size. In v63.8.0 the second stream never gets the list, so its file is not whole
-  here in any case; from 63.9.0 on it can be. What is judged goes in the order of `bytes_left()`, the chunks before their list, or the list alone and then the sweep.
+  looks the same**, and holds up the withdrawal of a file of just that size. Since 63.9.0 the second stream has links of its own, and while
+  one fact of them is left the bytes stay without a wait. What is judged goes in the order of `bytes_left()`, the chunks before their list, or the list alone and then the sweep.
 - **A list of files in the cache** (found by "keys and fold"): whoever makes room signs `none` for the list, asks for its delete, and signs `here` again after a "no". So
   `tree_cache_entries` leaves out a list whose delete was asked for since the open and still waits. It is asked for once in an open, and its bytes are not counted
   in the budget meanwhile. A list whose own row is whole does not wait: only a digest among hidden words counts.
@@ -422,10 +422,11 @@ None of them writes here (section 2).
 | `stream_chunks` | in one view: the stream's row, its places whose blob is held, the largest tree size | `STREAM`; `STREAM_CHUNK` under the stream; `BLOB` for each; the first key of `STREAM_HEAD` |
 | `stream_chunk_at` | one place, only if its blob is held | one `STREAM_CHUNK`, one `BLOB` |
 | `stream_positions_of_chunk` | places of the chunk if its blob is held, by stream id and number | `BLOB`, then `STREAM_OF_CHUNK` under the chunk; sorted here |
-| `dag_chunks_of_manifest` | number and chunk, by number | `DAG_CHUNK` under the manifest |
+| `dag_chunks_of_manifest` | number and chunk, by number, each once | `DAG_CHUNK` under the manifest |
 | `dag_manifests_of_chunk` | manifests that name it, and roots that have it as a child, each once | `DAG_OF_CHUNK` and `CHILD_ROOT` under the chunk; sorted |
 | `dag_streams_naming` | the streams of the links that name it as a chunk or as the manifest | `DAG_OF_CHUNK`, then the `DAG_CHUNK` of each; and `DAG_CHUNK` under it as a manifest |
 | `stream_manifests` | manifests with a link of the stream, held or not, ascending | `DAG_OF_STREAM` under the stream |
+| `streams_of_manifest` (v63.9.0) | the streams that have links of the manifest, ascending. Where the first link is damaged its key has the stream's hash, and another fact the name; else it is an error | the first `DAG_CHUNK` of each stream under the manifest |
 | `latest_stream_sth` | the head with the largest tree size | the first `STREAM_HEAD` under the stream |
 | `store_stream_sth` | writes if there is none for (stream, tree size); else gives the root that is there | the same: one, or no write |
 
@@ -492,8 +493,8 @@ None of them writes here (section 2).
   K43: a list that is not checked is not shown. `DAG_OF_CHUNK` with (chunk, manifest) gives the places in one step.
   But the door may use it only if it knows that this manifest was checked against this head. That is a change in `src/ask`, so
   it belongs to step 3. **The facts are ready for it from now on.**
-- **The fault with two files of the same bytes** comes out the same: the link (manifest, number) that is there stays, so the
-  second stream gets no link and no `DAG_OF_STREAM`. I mark the place in the code. The test `here_already` holds it.
+- **Two files of the same bytes** have one manifest and two streams. Up to v63.8.0 the second stream got no link. Since v63.9.0
+  (V320) the stream is part of the key, there and here. The test `here_already` holds it.
 
 **A measurement for the store's owners** (ran; optimised). All facts are new:
 

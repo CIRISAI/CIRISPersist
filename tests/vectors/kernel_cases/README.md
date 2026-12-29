@@ -104,3 +104,7 @@ replace `persons_074_*` in every replay; the older mints stay in the tree
 unreplayed. In `persons.two_persons_two_records` and
 `persons.two_persons_key_kept`, k2 is added to two persons' lists, and its own
 record (`rec.k2/k2`) waits, as Verify's expected file says.
+
+2026-12-28 (persist 63.9.0): the Kernel pin moved to kernel-v0.16.2. `seats.json`,
+`key_person.json` and `audience.json` are re-vendored from the tag, and the sha256 pins of
+the first two in `ask_seats` moved with them. The persons cases stay those of 0.8.1.

@@ -373,8 +373,8 @@ fn the_index_is_flushed_seldom() {
         s.put(&[put(i, i, &b)]).unwrap();
         more += usize::from(files.operations() - before > 3);
     }
-    // four flushes, and the index's file grows now and then
-    assert!(if cfg!(feature = "redb") { (4..=10).contains(&more) } else { more == 0 }, "{more}");
+    // six syncs of that word, four flushes, and the index's file grows now and then
+    assert!(if cfg!(feature = "redb") { (10..=16).contains(&more) } else { more == 6 }, "{more}");
 }
 
 /// A new rule's version reads every statement again, also an old one that reads nothing any more.

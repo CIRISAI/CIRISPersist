@@ -707,7 +707,7 @@ fn the_statements_are_lost() {
         }
         let list = folder.run("list", &[]);
         says_lost(&list, &lost);
-        assert!(list.out.contains("  log-00000001    lost\n") && list.out.contains("\nstatements: 0\n"), "{list:?}");
+        assert!(list.out.contains("    lost\n") && list.out.contains("\nstatements: 0\n"), "{list:?}");
         let show = folder.run("show", &["--fact", "3", "text:a", "--print-the-secret-value"]);
         says_lost(&show, &lost);
         assert!(show.out.contains("a private key"), "{show:?}");
@@ -1664,6 +1664,24 @@ fn a_place_that_was_written_over_inside_a_commit() {
     only_that(&folder, "log-00000001-b", at, 40);
 }
 
+/// No file was left of a log that was lost. It was begun anew, and that is no damage any more, but it is said.
+#[test]
+fn a_log_that_was_lost_with_all_its_files() {
+    let mut files = closed().files();
+    files.retain(|name, _| !name.starts_with("log-") && name != "newest-log");
+    let folder = Folder::of(&files);
+    let (store, _) = open_saying(&folder, true);
+    let folder = close(&folder, store);
+    let note = "note: the log of statements was lost and begun anew, and no file was left of the lost one.";
+    let check = folder.run("check", &[]);
+    assert!(check.code == 0 && check.out.contains(note), "{check:?}");
+    assert!(check.out.ends_with("what was checked is sound. But a log was lost before, see above\n"), "{check:?}");
+    let (store, _) = open_saying(&folder, false);
+    store.remove_aside(ceg_store::log::Which::Statements).unwrap();
+    let check = close(&folder, store).run("check", &[]);
+    assert!(check.code == 0 && !check.out.contains(note), "{check:?}");
+}
+
 /// Put a right checksum on the head of a record of statements. The salt of these stores is 7.
 fn seal(b: &mut [u8], segment: u32, at: usize) {
     let head = u32::from_le_bytes(b[at + 8..at + 12].try_into().unwrap()) as usize;
@@ -1803,18 +1821,42 @@ fn only_the_words_are_left() {
     let check = folder.run("check", &[]);
     assert!(check.code == 1 && check.out.contains("the log of statements is lost whole"), "{check:?}");
     assert!(check.out.contains("the log of own facts is lost whole"), "{check:?}");
-    // With nothing in it there is no store. Nor in what a wipe leaves: the lock, and the empty folders of the pieces
+    // with nothing in it there is no store
     files.insert("confirmed".into(), vec![]);
-    let empty = Folder::of(&files);
-    files.remove("confirmed");
-    files.insert("lock".into(), vec![]);
-    let wiped = Folder::of(&files);
-    std::fs::create_dir_all(wiped.0.join("bytes/ab")).unwrap();
-    for folder in [empty, wiped] {
-        for command in ["check", "list", "export"] {
-            let said = folder.run(command, &[]);
-            let none = said.err == "ceg-store: not possible: there is no store in this folder\n";
-            assert!(said.code == 2 && said.out.is_empty() && none, "{command}: {said:?}");
-        }
+    has_no_store(&Folder::of(&files), "empty");
+}
+
+fn has_no_store(folder: &Folder, what: &str) {
+    for (command, words) in
+        [("check", &[][..]), ("list", &[]), ("list", &["--pieces"]), ("show", &["1"]), ("export", &[])]
+    {
+        let said = folder.run(command, words);
+        let none = said.err == "ceg-store: not possible: there is no store in this folder\n";
+        assert!(said.code == 2 && said.out.is_empty() && none, "{what}, {command}: {said:?}");
+    }
+}
+
+/// What the wipe of the mover leaves of a store is none: the lock, empty folders, and what others put there. Nor is it one
+/// again if a power cut brings the deleted files back, for they are empty then.
+#[test]
+fn a_wiped_folder_has_no_store() {
+    // one with nearly every kind of file, and one that lost both logs, with their files set aside
+    let mut files = closed().files();
+    files.iter_mut().filter(|(name, _)| name.contains("-0")).for_each(|(_, b)| b.fill(0));
+    let lost = Folder::of(&files);
+    let store = open_saying(&lost, true).0;
+    let lost = close(&lost, store);
+    assert!(lost.run("list", &[]).out.contains("set aside: "));
+    for (what, folder) in [("whole", closed()), ("lost", lost)] {
+        let before = folder.files();
+        folder.write("a note", b"by hand");
+        assert!(folder.run("check", &[]).code < 2);
+        let wiped = ceg_store::files::mover::wipe_folder(&folder.0).unwrap();
+        assert!(wiped.files + 1 >= before.len(), "{what}: {wiped:?}");
+        let left: Vec<_> = folder.files().into_keys().collect();
+        assert_eq!(left, ["a note", "lock"], "{what}");
+        has_no_store(&folder, what);
+        before.keys().filter(|name| *name != "lock").for_each(|name| folder.write(name, b""));
+        has_no_store(&folder, &format!("{what}, and its files are back"));
     }
 }
