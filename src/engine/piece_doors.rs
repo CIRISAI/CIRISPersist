@@ -29,11 +29,28 @@
 //! many receivers it opens and for how long: each may hold up to the declared
 //! length, and it has no clock, so a pull may go on after a gap.
 //!
+//! WHAT `finish` TRUSTS FROM `begin_blob`, and what it asks again. Between the
+//! two lie seconds or a minute.
+//!
+//! - Trusted: at which positions the chunk list names the id. That cannot
+//!   change. A stream has one list for good: one head seals it, and
+//!   `put_file_manifest` refuses a second manifest (`Conflict`), also after the
+//!   first was deleted, since the store remembers which one it was.
+//! - Asked again: everything else, by the door that takes the bytes whole and
+//!   at each position: is the row held, is it withdrawn, is the manifest still
+//!   held and bound to its head, does it name these bytes at this position, is
+//!   the chunk here already, and does a takedown name it. The last is asked in
+//!   the store's write itself, so none can slip in between.
+//!
+//! So a stale answer of `begin_blob` can make `finish` ask at a position in
+//! vain. It can never make it keep a blob.
+//!
 //! A receiver keeps the Engine's store open for as long as it lives.
 
 use super::{BackendDispatch, Engine};
 use crate::ask::blobs::{self, BlobPlaneError, FileAddress, PutOutcome};
 use crate::ask::chunks::{ChunkError, ChunkOutcome};
+use crate::ask::rows;
 use crate::federation::edition2::names::RowId;
 use crate::federation::types::cohort_scope::CryptoTier;
 use crate::federation::{BlobError, BlobRange, BlobStorage as _};
@@ -221,6 +238,7 @@ pub struct BlobReceiver {
     engine: Box<Engine>,
     row: RowId,
     id: [u8; 32],
+    place: Place,
     got: Box<Gathered>,
 }
 
@@ -248,11 +266,12 @@ impl BlobReceiver {
 
     /// **The verdict.** First, before anything is read: that the declared
     /// length came and that the bytes hash to the id
-    /// ([`NotKept::NotTheBlob`]). Then the checks of [`Engine::begin_blob`]
-    /// again, for the row or the manifest may have changed since. Then the
-    /// bytes go to the door that takes them whole, which makes all of its own
-    /// checks: [`Engine::put_file_bytes`], or [`Engine::put_file_chunk`] at
-    /// every position the verified manifest names the id at.
+    /// ([`NotKept::NotTheBlob`]). Then the bytes go to the door that takes
+    /// them whole, which makes all of its own checks, for the row or the
+    /// manifest may have changed since [`Engine::begin_blob`]:
+    /// [`Engine::put_file_bytes`], or [`Engine::put_file_chunk`] at every
+    /// position the chunk list names the id at. The list is not read again
+    /// for that (the module's head says why it need not be).
     ///
     /// # Errors
     /// [`ChunkError`]: a read or store failure, or a refusal those doors give
@@ -265,22 +284,38 @@ impl BlobReceiver {
             engine,
             row,
             id,
+            place,
             got,
         } = self;
-        let declared = got.declared;
         let Some(bytes) = got.blob(&id) else {
             return Ok(Received::NotKept(NotKept::NotTheBlob));
         };
-        let positions = match engine.place_of(&row, &id, declared).await? {
-            Err(no) => return Ok(Received::NotKept(no)),
-            Ok(Place::File) => {
-                return Ok(Received::File(engine.put_file_bytes(&row, &bytes).await?))
+        let positions = match place {
+            Place::File => {
+                return Ok(match engine.put_file_bytes(&row, &bytes).await? {
+                    PutOutcome::NoFileRow => Received::NotKept(NotKept::NoFileRow),
+                    o => Received::File(o),
+                })
             }
-            Ok(Place::Chunk(_, p)) => p,
+            Place::Chunk(_, at) => at,
         };
         let mut out = Vec::with_capacity(positions.len());
         for seq in positions {
-            out.push((seq, engine.put_file_chunk(&row, seq, &bytes).await?));
+            let o = engine.put_file_chunk(&row, seq, &bytes).await?;
+            // What changed for the whole file since `begin_blob`, heard at the
+            // first position.
+            if out.is_empty() {
+                let gone = match &o {
+                    ChunkOutcome::NoFileRow | ChunkOutcome::NotChunked => Some(NotKept::NoFileRow),
+                    ChunkOutcome::Withdrawn => Some(NotKept::Withdrawn),
+                    ChunkOutcome::NoManifest => Some(NotKept::NoManifest),
+                    _ => None,
+                };
+                if let Some(no) = gone {
+                    return Ok(Received::NotKept(no));
+                }
+            }
+            out.push((seq, o));
         }
         Ok(Received::Chunk(out))
     }
@@ -338,16 +373,25 @@ impl Engine {
         id: &[u8; 32],
         declared: u64,
     ) -> Result<Begun, ChunkError> {
-        let here = match self.place_of(row, id, declared).await? {
+        // Reads alone, so it may run over the kept rows: the file row is asked
+        // for four times here, and a row that has not changed is not read and
+        // proven again. What `finish` asks is not, since it writes.
+        let place = on_backend!(self, b => {
+            rows::held(b, Box::pin(self.place_of(row, id, declared))).await?
+        });
+        let place = match place {
             Err(no) => return Ok(Begun::Refused(no)),
-            Ok(Place::File) => match self.blob(id).await? {
+            Ok(place) => place,
+        };
+        let here = match &place {
+            Place::File => match self.blob(id).await? {
                 None => None,
                 Some(b) if b.len() as u64 != declared => {
                     return Ok(Begun::Refused(NotKept::OtherLength))
                 }
                 Some(b) => Some(Received::File(self.put_file_bytes(row, &b).await?)),
             },
-            Ok(Place::Chunk(sid, at)) => self.chunk_here(&sid, &at, id).await?,
+            Place::Chunk(sid, at) => self.chunk_here(sid, at, id).await?,
         };
         if let Some(verdict) = here {
             return Ok(Begun::Here(verdict));
@@ -363,6 +407,7 @@ impl Engine {
             engine: Box::new(self.clone()),
             row: *row,
             id: *id,
+            place,
             got: Box::new(Gathered::new(declared)),
         }))
     }
