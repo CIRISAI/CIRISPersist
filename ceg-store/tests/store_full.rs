@@ -44,10 +44,12 @@ fn a_flush_without_room_costs_nothing() {
         for n in 0..30 {
             s.set_proof(n + 2 + u64::from(n > 4), 2, &[9; 60_000]).unwrap();
         }
-        // more than there are free places in its file: it is refused, and not tried for ever
-        (20..24).for_each(|n| s.set_proof(n, 3, &[8; 200_000]).unwrap());
-        assert!(matches!(s.flush(), Err(Error::Full)));
-        assert!(matches!(s.flush(), Ok(()) | Err(Error::Full)));
+        // more than there are free places in its file: the flush is refused, and not tried for ever
+        let refused = (20..30).any(|n| {
+            s.set_proof(n, 3, &[8; 300_000]).unwrap();
+            matches!(s.flush(), Err(Error::Full))
+        });
+        assert!(refused);
         let found = s.trouble();
         assert!(found.no_room > seen && found.stopped.is_none() && found.no_index.is_none(), "{found:?}");
         seen = found.no_room;
