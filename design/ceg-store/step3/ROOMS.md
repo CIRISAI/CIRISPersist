@@ -329,6 +329,8 @@ entry has a count, a kind and a key of 32 bytes. It means: an answer to a questi
 
 For the spaces of blobs the key of an entry is the first 32 bytes of the key that is written. `begun` and `ended` go round `change`, `put`, `erase` and `erase_voice`. **Not round `put_piece`:** whether a blob is here is told by its `BLOB` row alone, so bytes in a file change no answer before the commit, and with it no value would hold while a chunk is written. 65,536 entries are about 3 MB.
 
+**The list is built** by "rows": `ceg-store/s2-rows` at 2c9ae30b, `store/ceg/changed.rs`. Nobody reads it yet. RUN there: the store told which spaces the gates read (`tests/ceg_gate_facts.rs`), and all are in the table but for two that need no entry. `BLOB_GOING` is one, for `BLOB` says whether a blob is here. `VOICE_PROOF` is the other: a value that met a statement not proven yet is not kept, and a proof goes only with its statement. No scene made a gate read `SEAL` by digest, `STREAM`, `STREAM_OF_CHUNK`, `DAG_OF_CHUNK` or `CHILD_ROOT`; their lines are not shown to be needed.
+
 Spaces that need no entry ("blobs"): `DAG_CHUNK`, for `DAG_OF_STREAM` is written in the same commit; `ROOT_CHILD`, which only a delete reads. `TOMBSTONES`, by notice, needs none either: a gate comes to a notice only from the record, and reads there the tombstone of that same record, which is written in one commit with `TOMBSTONED` (READ in `ask/takedown.rs` and `store/ceg/erase.rs`).
 
 **After lost records the store always answers "cannot say".** Four reads look through every held list then, so no key stands for them; and the late removal of a file without its row needs no entry.
@@ -340,7 +342,7 @@ Spaces that need no entry ("blobs"): `DAG_CHUNK`, for `DAG_OF_STREAM` is written
 **One question searches every statement** (`first_row_stating`), so no key can stand for it. A value that asked it is good for one state of the rows. `held_blob_is_a_disclosure` reads the blob's own bytes, and `Blob` covers it.
 
 **The moment between the change and the note.** A commit makes the change readable before the list in memory can say so. An entry made before the commit leaves the same hole for a value that is read between the two. So there are **two counters: `begun`, moved before each change, and `ended`, moved after it**, also after an error or a panic, for
-the change may be there. A value can hold only if both were equal when its question was asked and `begun` has not moved up to the `catch_up` that saw it. `still_good` is true only if `begun` has not moved since the last `catch_up`. It reads two numbers and waits for nobody.
+the change may be there. A value can hold only if both were equal when its question was asked and `begun` has not moved up to the `catch_up` that saw it. `still_good` is true only if `begun` has not moved since the last `catch_up`. **`begun` and `ended` move too where nothing is written but every mark ends**: a damaged record met for the first time, and an index made again. It reads two numbers and waits for nobody.
 
 The same holds for the statements on every store, today's too: the count in the database is right, but between two `catch_up`s only the process knows that something was written. SQLite has one place where every write goes through (`SqliteBackend::write`, READ), so `begun` and `ended` are moved there by **every** write, whatever it writes. None can be
 forgotten, and a write that changed nothing the value rests on costs one `catch_up`, after which the value says true again.
