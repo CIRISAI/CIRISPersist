@@ -11,9 +11,13 @@ in at once, each behind the variable PLANT, and the files are put back at the en
 sound one left there makes a plant read as NOT FOUND. Each plant runs its test programs without
 nextest, several plants beside each other, and ends with the first program in which a test fails. It ends as one of these:
 
-    found         a test failed (or did not end)
-    NOT FOUND     every test passed: a test is missing, or no longer reaches the place
-    NOT PLANTED   its text is not in the file: the code has moved, and the plant has to be written anew
+    found          a test failed (or did not end)
+    NOT FOUND      every test passed: a test is missing, or no longer reaches the place
+    DOES NOT FIT   its text is not in the file: the code has moved, and the plant has to be written anew
+    NOT RUN        it does not build, or its tests do not pass without it either
+
+None of these stops the others. The last line counts them: "N planted, N found, 0 that did not fit, 0 not run", and the script
+ends with an error where not all were found.
 """
 import json
 import os
@@ -27,6 +31,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
 SRC = "src/store/ceg/"
 LIMIT = 300  # seconds for one test program
 BESIDE = 3  # plants at one time
+ROUNDS = 6  # builds, each without the plants that the one before did not build with
 
 # test programs, each with what its tests' names have in them; the quick ones first
 LIB = ("lib", "store::ceg::agent_records::tests")
@@ -238,7 +243,8 @@ def put_in(plants, kept):
         condition = f'std::env::var("PLANT").is_ok_and(|p| p == "{name}")'
         then = dict(now)
         for file, text, other, *which in edits:
-            old = then[SRC + file]
+            # a file that is gone has no place for any
+            old = then.get(SRC + file, "")
             at = place(old, text, which[0] if which else None)
             if at is None:
                 lost.add(name)
@@ -253,17 +259,24 @@ def files_of(plants):
     return sorted({SRC + e[0] for _, _, edits in plants for e in edits})
 
 
+def read(files):
+    return {f: open(f).read() for f in files if os.path.exists(f)}
+
+
+def write(texts):
+    for f, text in texts.items():
+        open(f, "w").write(text)
+
+
 def places():
     os.chdir(ROOT)
     lost, sets = [], [[p for p in PLANTS if (p[1] is SQLITE) == s] for s in (False, True)]
     for plants in sets:
-        # a file that is gone has no place for any
-        kept = {f: open(f).read() if os.path.exists(f) else "" for f in files_of(plants)}
-        without = put_in(plants, kept)[1]
+        without = put_in(plants, read(files_of(plants)))[1]
         lost += [name for name, _, _ in plants if name in without]
     print(f"{len(PLANTS)} plants, {len(PLANTS) - len(lost)} have their place")
     for name in lost:
-        print(f"  NOT PLANTED: {name}")
+        print(f"  DOES NOT FIT: {name}")
     sys.exit(bool(lost))
 
 
@@ -284,66 +297,112 @@ def main():
     if subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *files]).returncode:
         sys.exit("one of the files has changes; commit them first")
     print("on", subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), flush=True)
-    kept = {f: open(f).read() for f in files}
+    chosen = [p for p in plants if not only or any(p[0].startswith(o) for o in only)]
+    kept = read(files)
     folder = os.path.join(ROOT, "target", "plants_agent")
     shutil.rmtree(folder, ignore_errors=True)
     os.environ["CARGO_TARGET_DIR"] = folder
     os.environ["CARGO_INCREMENTAL"] = "0"
-    ends, planted = {}, []
+    ends = {}
     try:
-        # all, also where only some run: the place of one may depend on those before it
-        now, lost = put_in(plants, kept)
-        for name, tests, _ in plants:
-            if not only or any(name.startswith(o) for o in only):
-                if name in lost:
-                    ends[name] = "NOT PLANTED"
-                else:
-                    planted.append((name, tests))
-        for f, text in now.items():
-            open(f, "w").write(text)
-        programs = build(features, sorted({p for _, t in planted for p, _ in t}))
+        planted, programs = plant_and_build(features, plants, chosen, kept, ends)
         with ThreadPoolExecutor(BESIDE) as pool:
-            every = sorted({t for _, tests in planted for t in tests})
+            every = sorted({t for _, tests, _ in planted for t in tests})
+            sound = set()
             for test, (failed, ran) in zip(every, pool.map(lambda t: run(programs, "none", t), every)):
                 if failed or not ran:
-                    sys.exit(f"without a plant {test} has {ran} tests, and these do not pass: {failed}")
+                    print(f"without a plant {test} has {ran} tests, and these do not pass: {failed}", flush=True)
+                else:
+                    sound.add(test)
 
             def one(plant):
-                failed = next(filter(None, (run(programs, plant[0], t)[0] for t in plant[1])), [])
-                end = f"found by {len(failed)}: {failed[0]}" if failed else "NOT FOUND"
-                print(f"{plant[0]}: {end}", flush=True)
-                return plant[0], end
+                name, tests, _ = plant
+                failed = next(filter(None, (run(programs, name, t)[0] for t in tests if t in sound)), [])
+                # a test that says nothing without the plant might have found it
+                missed = "NOT FOUND" if sound.issuperset(tests) else "NOT RUN, not all of its tests pass without it"
+                ends[name] = f"found by {len(failed)}: {failed[0]}" if failed else missed
+                print(f"{name}: {ends[name]}", flush=True)
 
-            ends.update(pool.map(one, planted))
+            list(pool.map(one, planted))
     finally:
-        for f, text in kept.items():
-            open(f, "w").write(text)
+        write(kept)
         shutil.rmtree(folder, ignore_errors=True)
-    bad = {n: e for n, e in ends.items() if not e.startswith("found")}
-    print(f"{len(ends)} plants, {len(ends) - len(bad)} found")
-    for name, end in bad.items():
-        print(f"  {end}: {name}")
-    sys.exit(bool(bad))
+        bad = count(chosen, ends)
+    sys.exit(bad)
+
+
+def count(chosen, ends):
+    """The one line at the end, after the name of each that was not found. Was there any?"""
+    ends = [(name, ends.get(name, "NOT RUN")) for name, _, _ in chosen]
+    for name, end in ends:
+        if not end.startswith("found"):
+            print(f"  {end}: {name}")
+    found, unfit, idle = (sum(e.startswith(k) for _, e in ends) for k in ("found", "DOES NOT FIT", "NOT RUN"))
+    print(f"{len(ends) - unfit} planted, {found} found, {unfit} that did not fit, {idle} not run", flush=True)
+    return found != len(ends)
+
+
+def plant_and_build(features, plants, chosen, kept, ends):
+    """(the chosen ones that are in, the path of each test program). One that does not build is taken out, and the rest is built again."""
+    # all, also where only some run: the place of one may depend on those before it
+    unfit = put_in(plants, kept)[1]
+    ends.update((name, "DOES NOT FIT") for name in unfit)
+    out = set()
+    for round in range(1, ROUNDS + 1):
+        now, lost = put_in([p for p in plants if p[0] not in out], kept)
+        ends.update((name, "NOT RUN, its place went with one that does not build") for name in lost - unfit)
+        planted = [p for p in chosen if p[0] not in out | lost]
+        if not planted:
+            return [], {}
+        write(now)
+        programs, errors = build(features, sorted({program for _, tests, _ in planted for program, _ in tests}))
+        if not errors:
+            return planted, programs
+        print("it does not build with the plants:\n" + "\n".join(rendered for rendered, _ in errors[:5]), flush=True)
+        guilty = {name for _, spans in errors for name in nearest(now, spans)}
+        if not guilty or round == ROUNDS:
+            ends.update((name, "NOT RUN, it does not build") for name, _, _ in planted)
+            return [], {}
+        ends.update((name, "NOT RUN, it does not build") for name in guilty)
+        out |= guilty
+
+
+def nearest(now, spans):
+    """The plant that stands nearest to an error, for a plant may be of several lines. None, where no span is in a file with plants."""
+    near = []
+    for span in spans:
+        for file, text in now.items():
+            if os.path.normpath(file) == os.path.normpath(span["file_name"]):
+                for at in re.finditer(r'is_ok_and\(\|p\| p == "([^"]+)"\)', text):
+                    near.append((abs(text.count("\n", 0, at.start()) + 1 - span["line_start"]), at[1]))
+    return {min(near)[1]} if near else set()
 
 
 def build(features, names):
-    """The path of each test program."""
+    """(the path of each test program, the errors with their places). A program that is gone has no path."""
+    names = [n for n in names if n == "lib" or os.path.exists(f"tests/{n}.rs")]
     which = [a for n in names for a in (["--lib"] if n == "lib" else ["--test", n])]
+    if not which:
+        return {}, []
     command = ["cargo", "test", "--no-run", "--features", features, *which, "--message-format", "json"]
-    done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     said = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
     if done.returncode:
-        errors = [s["message"]["rendered"] for s in said if s.get("message", {}).get("level") == "error"]
-        sys.exit("it does not build with the plants:\n" + "\n".join(errors[:5]))
+        errors = [s["message"] for s in said if s.get("message", {}).get("level") == "error"]
+        # the last ones only count the others, and have no place
+        errors = [(e["rendered"], [s for s in e["spans"] if s["is_primary"]]) for e in errors if e["spans"]]
+        return {}, errors or [(done.stderr[-2000:], [])]
     made = {("lib" if "lib" in s["target"]["kind"] or "cdylib" in s["target"]["kind"] else s["target"]["name"]): s["executable"] for s in said if s.get("executable")}
     if not all(p.startswith(os.environ["CARGO_TARGET_DIR"] + os.sep) for p in made.values()):
-        sys.exit("it was not built in the folder of its own")
-    return {n: made[n] for n in names}
+        return {}, [("it was not built in the folder of its own", [])]
+    return made, []
 
 
 def run(programs, plant, test):
     """(the tests that failed, how many ran)"""
     program, part = test
+    if program not in programs:
+        return [f"{program} is not there"], 0
     command = [programs[program], *([part] if part else [])]
     try:
         done = subprocess.run(command, env={**os.environ, "PLANT": plant}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=LIMIT)

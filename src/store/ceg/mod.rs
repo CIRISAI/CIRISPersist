@@ -60,6 +60,7 @@ mod threads;
 mod traits;
 #[cfg(feature = "ceg-under-test")]
 pub(crate) mod under_test;
+mod upkeep;
 #[cfg(feature = "ceg-under-test")]
 pub mod watched;
 
@@ -262,6 +263,28 @@ fn index_cache() -> Option<usize> {
     None
 }
 
+/// How the two logs are laid out. A test can say how large their segments are (`CIRIS_CEG_SEGMENTS`, "statements,facts", in bytes).
+fn log_settings() -> ceg_store::log::Settings {
+    let settings = ceg_store::log::Settings {
+        // a node starts also where a whole log is lost. The store sets its files aside, and the host hears of it first
+        begin_lost_anew: true,
+        ..Default::default()
+    };
+    #[cfg(any(test, feature = "ceg-under-test"))]
+    if let Ok(sizes) = std::env::var("CIRIS_CEG_SEGMENTS") {
+        let sizes: Vec<u32> = sizes
+            .split(',')
+            .map(|n| n.parse().expect("a number"))
+            .collect();
+        return ceg_store::log::Settings {
+            statements: sizes[0],
+            facts: sizes[1],
+            ..settings
+        };
+    }
+    settings
+}
+
 /// An open store and what has to be let go after it, in this order.
 struct OpenStore {
     store: CegStore,
@@ -273,6 +296,8 @@ struct OpenStore {
     words: erase::Words,
     /// The bytes whose delete waits.
     waits: blobs::Waits,
+    /// How far the upkeep is.
+    upkeep: upkeep::Upkeep,
     /// How long the files of the pieces are together, where the files are the system's.
     pieces: Option<Arc<footprint::PieceBytes>>,
     /// The folder's lock, where there is a folder.
@@ -300,11 +325,7 @@ impl OpenStore {
         let pieces = files.pieces();
         let settings = ceg_store::store::Settings {
             index_cache: index_cache(),
-            log: ceg_store::log::Settings {
-                // a node starts also where a whole log is lost. The store sets its files aside, and the host hears of it first
-                begin_lost_anew: true,
-                ..Default::default()
-            },
+            log: log_settings(),
             ..Default::default()
         };
         let index = || settings.open_index(for_index);
@@ -326,6 +347,7 @@ impl OpenStore {
             newest_at_open,
             words,
             waits: blobs::Waits::default(),
+            upkeep: upkeep::Upkeep::default(),
             pieces,
             _lock: lock,
             folder: None,

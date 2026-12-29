@@ -52,9 +52,13 @@ pub fn node(seed: u8, own: &'static [u8]) -> Start {
 }
 
 /// A disk with a store that lost facts, and says so at each open. Its content keys are among them: nothing is made in their place
-/// until the host orders it.
-pub fn without_keys() -> SimFiles {
-    let mut disk = SimFiles::new().disk();
+/// until the host orders it. Its logs are there: a note alone in a folder is a store that lost all, statements too.
+pub async fn without_keys() -> SimFiles {
+    let files = new_disk();
+    let place = Named::new(&files);
+    let ceg = ciris_persist::store::ceg::CegBackend::open(place.0.clone()).await;
+    drop(ceg.expect("a new store"));
+    let mut disk = files.disk();
     let said = b"the log of facts has lost records\n".to_vec();
     disk.0.insert("facts-lost".into(), Arc::new(said));
     SimFiles::from_disk(disk, true).deletes_are_safe()
@@ -62,10 +66,16 @@ pub fn without_keys() -> SimFiles {
 
 /// The same, and the host has ordered new keys.
 pub async fn lost_disk() -> SimFiles {
-    let files = without_keys();
+    let files = without_keys().await;
     let place = Named::new(&files);
     let ceg = ciris_persist::store::ceg::CegBackend::open(place.0.clone()).await;
-    let made = ceg.expect("it opens").make_new_content_keys().await;
+    let ceg = ceg.expect("it opens");
+    let news = ceg.news();
+    assert!(
+        news.records_lost && !news.statements_lost && news.logs_lost.is_empty(),
+        "records are lost, and no log: {news:?}"
+    );
+    let made = ceg.make_new_content_keys().await;
     assert_eq!(made.expect("made").len(), 2);
     SimFiles::from_disk(files.disk(), true).deletes_are_safe()
 }

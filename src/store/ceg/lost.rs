@@ -179,6 +179,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "edition2_rows_where", "edition2_statement", "edition2_statement_ids_since", "edition2_statements_about",
         "edition2_statements_since", "edition2_subs_of_family", "edition2_voices", "first_row_stating",
     ]),
+    ("the upkeep: it says what it did and what it could not do", &["archive_expired", "give_back_room", "maintain", "vacuum_substrate"]),
     ("it asks other functions of this backend, and those say it", &[
         "attesting_identity_type", "manifest_blob", "purge_delete_tombstoned_trace",
         "stream_named_digests", "trace_blob_held", "trace_id_of_blob",

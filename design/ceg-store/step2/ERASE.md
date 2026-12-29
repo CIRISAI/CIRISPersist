@@ -132,7 +132,9 @@ In the store:
 SQLite, in one transaction:
 
 1. Stops with 0 unless a tombstone on `plane` names `record`.
-2. Writes the stub, if one was given and none is there. **Also for a row that is not held** (ran).
+2. Writes the stub, if one was given and none is there. At v63.9.0 **also for a row that is not held** (ran); step 3 mends that in SQLite
+   and Postgres (3184629d), and the new store writes one only of a row that goes. For another no count of changes moves, so a kept reading that left
+   the row out would not hear of the stub. No stub is ever deleted.
 3. Deletes the statements and names, and leaves the fold record (ran).
 
 In the store:

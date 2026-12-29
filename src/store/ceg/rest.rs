@@ -1358,31 +1358,12 @@ impl CegBackend {
 
     // MaintenanceService
 
-    pub(crate) async fn vacuum_substrate(
-        &self,
-    ) -> Result<crate::maintenance::VacuumReport, crate::maintenance::Error> {
-        not_yet("vacuum_substrate")
-    }
-
-    pub(crate) async fn archive_expired(
-        &self,
-        window: crate::maintenance::ArchiveWindow,
-    ) -> Result<crate::maintenance::ArchiveReport, crate::maintenance::Error> {
-        not_yet("archive_expired")
-    }
-
     pub(crate) async fn prune_audit_chain(
         &self,
         tenant: &str,
         before: chrono::DateTime<chrono::Utc>,
     ) -> Result<crate::maintenance::PruneReport, crate::maintenance::Error> {
         not_yet("prune_audit_chain")
-    }
-
-    pub(crate) async fn maintain(
-        &self,
-    ) -> Result<crate::maintenance::MaintenanceReport, crate::maintenance::Error> {
-        not_yet("maintain")
     }
 
     pub(crate) async fn set_retention(
