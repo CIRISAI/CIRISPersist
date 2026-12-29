@@ -344,7 +344,7 @@ impl<F: File> Blocks<F> {
             if !g.has_room {
                 // Before its first block. A sync writes the sums of all changed groups before the head: if one of them found no
                 // room then, those before it would no longer be the ones that the head knows
-                self.file.write_at(&[0; BLOCK], sums_at(group))?;
+                self.file.write_at(&g.sums[..], sums_at(group))?;
                 g.has_room = true;
             }
             g.set(i, sum(block, bytes));
