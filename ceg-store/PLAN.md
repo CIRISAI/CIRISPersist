@@ -3875,6 +3875,18 @@ function that is an error on every backend do not stop a move.
   home that runs an agent until those tables have another home. This is told to the owner.
 - One process for a store: the lead goes on with it, as the lock has it. The owner has the
   question and can say otherwise.
+- **Corrected at 07:35 UTC:** a second process does open a home's store today. The Server's
+  command line does it for `config set` and `config get` (`open_engine_for_cli`,
+  `src/compose.rs:3463` at `next/0.7.10`; read by the lead), beside a running node, and
+  `src/graph_config.rs` counts on that. With the new store such a command would get "another
+  process holds the store". What it should do then is asked in CIRISAI/CIRISServer#1163. Step 4's
+  move counts on such a process coming while it runs.
+- **The hosts use nearly every group of the 46 tables** (step 5's search for names in the Agent's
+  `main` and the Server's `next/0.7.10`; nothing run): traces, audit, secrets, tickets,
+  certificates, revocations, the agent's work and telemetry are called through the Python doors of
+  `Engine`. The Agent imports only `ciris_server`, which hosts Persist's own `Engine` class. So the
+  Python surface cannot leave while those doors are called. `Engine::receive_and_persist` has a
+  caller in the Server.
 
 **Step 5, the functions nothing calls.** A function stays where a document of this repository
 names it as a protection, as evidence, or as the means of a rule, whether anything calls it or not:
@@ -3894,6 +3906,43 @@ change of its guard for the feature `mover` (4d98be1e).
 **The doors:** a second test, `answers_for_a_shared_chunk`, pins what each question answers for a
 chunk that two files in two rooms share when one of them is taken down (f7c4f587). The whole suite
 from a clean folder: `sqlite` 2,531 passed, 18 skipped, none failed; the other sets are running.
+
+### Side by side: 1,001,414 steps without a difference; the hole's repair is built; one test failed on a Mac (2026-12-29, 07:45 UTC)
+
+**Step 2's box "1,000,000 steps without a difference" is met once**, by "beside" (not run by the
+lead): 1,001,414 steps in 955 worlds, 44,687,524 reads of each side, no difference, after 7 h 35 min.
+- Side A is SQLite in memory, side B the new store on disk, both at 08360190 (on v63.8.0). It
+  stands for that commit and no later one, and it cannot see a change that alters both sides alike.
+- Allowed, by name: "after an open the new store cannot say what changed before it" 66,010 times;
+  "a place in the feed twice" 20 times. The new store was opened again 273 times and killed 221 times.
+- Says little: `held_rows` and `mls_welcome_counts` never had an answer with something in it.
+- NOT reached: builds, file trees, the accord, forwarded grants, the agent's graph. A separate run
+  of 20,000 steps with them found no difference, with few steps of each.
+- The numbers and the lines of all worlds: `tests/beside/long/2026-12-29/` on `ceg-store/s2-beside`.
+- The final run is on the commit on the tag, with new seeds and real weight for what was not reached.
+
+**The hole (an open that says all is well after confirmed commits were lost): the repair is built**
+by part B, not pushed yet. Its witness is a file `confirmed`; part E's two tests show 0 silent
+disks where it was all of them. A fault of the log was found and mended with it: after a segment
+that ends in damage, a second open did an erasure once more. Still being built: a statements log
+that is gone whole is told at every open until the host ends it. The walk's memory, measured by
+part B for 1,000,000 facts: 1 MB where none was written anew, 17 MB for one in ten, 380 MB for all.
+
+**One test failed once on the fork's arm64 Mac**, on 4daeba44:
+`a_reader_that_comes_back_at_once_does_not_stop_the_log`, 446 changes in 5 s where 1,000 are
+asked. It passed minutes later in the same job, and on 49c005d1 on all three systems; the code is
+the same, so the pass shows nothing. Part B has it: the cause first, a test that makes the order
+certain, and no change of the limit before that. 49c005d1 on the split workflow: Intel 445 and
+Windows 442 passed, none failed; arm64's second half passed, its first is running.
+
+**The halts' record is built** by "keys and fold" (`ceg-store/s2-keys`, 8442c1b1): kept twice; where
+both copies are damaged a halt stands under a fixed name until the host ends it, behind one
+function. One change follows: a read error that passes is answered for that question and not
+written down. **"Agent":** a renaming of names that was cut is told at every open (28d15b04).
+**Step 2 on the tag** ("on 63.9", its runs): SQLite 2,657 of 2,657; the new store 3,257 of 3,284
+with the known ones. A test file of step 2 had no arm for Postgres; mended there.
+**The doors:** their test file did not build where Postgres is built in; mended (c24a4636); every
+set runs again from nothing.
 
 ## The way to a tag
 
