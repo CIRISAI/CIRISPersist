@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Every planted mistake of step 3, on the commit that is checked out (CIRISPersist#1389).
+
+    python3 plants.py tips|a|door FOLDER        FOLDER: a checkout that nothing else uses, with no change in it
+
+It writes all mistakes of a set into the source, each behind the variable PLANT, builds once, and runs the tests once with none and once with
+each. It ends with the names of those that NO test found, and with a failure if there is one, or if the tests fail with no mistake planted. The
+source is put back at the end. CARGO_TARGET_DIR must name a folder of its own. SQLite.
+
+A mistake is written into the text of the source. Where that text is gone, the script says so and stops: then the mistake has to be written anew
+and seen to fail again. It is not left out in silence.
+"""
+import os, re, subprocess, sys
+
+ON = 'std::env::var("PLANT").is_ok_and(|p| p.split(\',\').any(|x| x == "%s"))'
+
+
+def on(name):
+    return ON % name
+
+
+TIPS = {
+    "edits": [
+        ("not_held", "src/ask/party.rs",
+         "    super::rows::held(dir, Box::pin(room_tips_read(dir, room, member, before))).await",
+         "    if %s { return room_tips_read(dir, room, member, before).await; }\n"
+         "    super::rows::held(dir, Box::pin(room_tips_read(dir, room, member, before))).await"),
+        ("further_prev", "src/ask/party.rs", None, None),  # see further_prev()
+    ],
+    "tests": {"room_tips_kept": {}},
+    "plants": ["not_held", "further_prev"],
+}
+
+T, R, K, S = "src/ask/touches.rs", "src/ask/rows.rs", "src/ask/seats/kept_sets.rs", "src/store/sqlite.rs"
+A = {
+    "edits": [
+        ("all", T, "        meet(&self.ids, &reads.ids)\n", "        %s || meet(&self.ids, &reads.ids)\n"),
+        ("ids", T, "meet(&self.ids, &reads.ids)", "(!%s && meet(&self.ids, &reads.ids))"),
+        ("keys", T, "meet(&self.keys, &reads.keys)", "(!%s && meet(&self.keys, &reads.keys))"),
+        ("targets", T, "meet(&self.targets, &reads.records_of)", "(!%s && meet(&self.targets, &reads.records_of))"),
+        ("rooms", T, "meet(&self.rooms, &reads.rooms)", "(!%s && meet(&self.rooms, &reads.rooms))"),
+        ("groups", T, "meet(&self.groups, &reads.groups)", "(!%s && meet(&self.groups, &reads.groups))"),
+        ("about", T, "meet(&self.about, &reads.about)", "(!%s && meet(&self.about, &reads.about))"),
+        ("families", T, "reads.families.contains(family)", "!%s && reads.families.contains(family)"),
+        ("over", T, "families.iter().any(|f| self.over.contains(f))",
+         "!%s && families.iter().any(|f| self.over.contains(f))"),
+        ("behind", T, "meet(&self.behind, seeds)", "meet(if %s { &self.ids } else { &self.behind }, seeds)"),
+        ("wide", R, None, None),  # see wide()
+        ("put", K, None, None),  # see put()
+        ("stub", S, ".filter(|_| n > 0)", ".filter(|_| n > 0 || %s)"),
+        ("bound", R, "dir.edition2_rows_behind(changed, BEHIND)",
+         "dir.edition2_rows_behind(changed, if %s { 40 } else { BEHIND })"),
+        ("sql", R, "        Some(behind) => c.behind = behind,",
+         "        Some(behind) => c.behind = if %s { c.ids.clone() } else { behind },"),
+    ],
+    "tests": {
+        "kept_reading_scenes": {},
+        "kept_seat_readings": {"args": ["sqlite"]},
+        "kept_readings_random": {"env": {"KEPT_WORLDS": "1..3"}},
+    },
+    "plants": ["all", "ids", "keys", "targets", "rooms", "groups", "about", "families", "over", "behind", "wide", "put", "stub", "bound",
+               "sql"],
+}
+
+# With the notes at SQLite's door for reads (9def75ab and later).
+DOOR = {
+    "edits": A["edits"] + [("door", S, "self.read_asked(|n| n.wide = true, f).await", "self.read_asked(|n| n.wide = !%s, f).await")],
+    "tests": A["tests"],
+    "plants": A["plants"] + ["door"],
+}
+
+
+def further_prev(text):
+    """The rows a row names under `further_prev` are not taken from the newest."""
+    old = 'matches!(n.role.as_str(), "prev" | "further_prev")'
+    return text.replace(old, '(%s && !(%s && n.role == "further_prev"))' % (old, on("further_prev"))) if old in text else None
+
+
+def wide(text):
+    """A question by `Over`, which no change is told of, is passed over."""
+    new, n = re.subn(r"(RowSelector::Over\(_\) =>\s*\{?\s*n\.wide = )true", r"\1!" + on("wide").replace("\\", "\\\\"), text, count=1)
+    return new if n else None
+
+
+def put(text):
+    """A reading is kept though a change came while it was made."""
+    for old in ("if at < h.floor || h.changes.iter().any(missed) {", "if h.missed(&reads, at) {"):
+        if old in text:
+            return text.replace(old, "if !%s && (%s) {" % (on("put"), old[3:-2]), 1)
+    return None
+
+
+SPECIAL = {"further_prev": further_prev, "wide": wide, "put": put}
+
+
+def main():
+    which, folder = {"tips": TIPS, "a": A, "door": DOOR}[sys.argv[1]], os.path.abspath(sys.argv[2])
+    if not os.environ.get("CARGO_TARGET_DIR"):
+        sys.exit("name a build folder of its own: CARGO_TARGET_DIR")
+    git = lambda *a: subprocess.run(["git", "-C", folder, *a], check=True, capture_output=True, text=True).stdout
+    if git("status", "--porcelain", "--untracked-files=no"):
+        sys.exit("the checkout has changes in it")
+    head = git("rev-parse", "HEAD").strip()
+    try:
+        for name, path, old, new in which["edits"]:
+            path = os.path.join(folder, path)
+            text = open(path).read()
+            if old is None:
+                text = SPECIAL[name](text)
+                if text is None:
+                    sys.exit("the text of the mistake '%s' is not in %s any more: write it anew" % (name, path))
+            elif text.count(old) < 1:
+                sys.exit("the text of the mistake '%s' is not in %s any more: write it anew" % (name, path))
+            else:
+                text = text.replace(old, new.replace("%s", on(name)), 1)
+            open(path, "w").write(text)
+        cargo = ["cargo", "test", "--features", "sqlite test-anchor", "--no-fail-fast"]
+        for t in which["tests"]:
+            cargo += ["--test", t]
+        built = subprocess.run(cargo + ["--no-run"], cwd=folder, capture_output=True, text=True)
+        if built.returncode:
+            sys.exit(built.stderr[-3000:])
+        bins = {t: re.search(r"tests/%s\.rs \((.*)\)" % t, built.stderr).group(1) for t in which["tests"]}
+
+        def found_by(plant):
+            red = []
+            for t, how in which["tests"].items():
+                env = {**os.environ, "PLANT": plant, **how.get("env", {})}
+                run = subprocess.run([bins[t], *how.get("args", [])], cwd=folder, env=env, capture_output=True, text=True)
+                red += re.findall(r"^test (\S+) \.\.\. FAILED", run.stdout, re.M)
+                if run.returncode and not red:
+                    red.append(t + " (it died)")
+            return red
+
+        print("on", head)
+        clean = found_by("none")
+        print("no mistake planted:", "all pass" if not clean else "FAILED: " + ", ".join(clean), flush=True)
+        missed = []
+        for p in which["plants"]:
+            red = found_by(p)
+            print("%-14s %s" % (p, ", ".join(red) if red else "NOT FOUND"), flush=True)
+            if not red:
+                missed.append(p)
+        print("not found:", ", ".join(missed) if missed else "none")
+        sys.exit(1 if missed or clean else 0)
+    finally:
+        git("checkout", "--", "src")
+
+
+if __name__ == "__main__":
+    main()
