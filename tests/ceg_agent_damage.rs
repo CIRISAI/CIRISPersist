@@ -298,10 +298,8 @@ async fn a_damaged_node_can_be_shown_again() {
 /// graph alone, and then it stays away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_damaged_note_after_a_change_of_owner() {
-    use agent_scene::{hold, id_of, owns, sign};
-    use ciris_persist::ask::produce::{
-        revoke_owner_binding, BindingScope, GrantPlacement, KeyRevocation,
-    };
+    use agent_scene::{hold, owns, sign};
+    use ciris_persist::ask::produce::{claim_withdraw, BindingScope};
     for hurt in [false, true] {
         let home = tempfile::tempdir().unwrap();
         let t = scene(home.path()).await;
@@ -309,16 +307,8 @@ async fn a_damaged_note_after_a_change_of_owner() {
         if hurt {
             damage(one, "AGENT_NOTES", None).await;
         }
-        let ends = KeyRevocation {
-            revoked_key: &w.a.pen.iss,
-            revoked_after_ms: None,
-            placement: GrantPlacement::SelfScope,
-            cites: &[],
-            trusted_through: &[],
-            asserted_at_ms: scene_clock::now_ms(),
-        };
-        let binding = id_of(&w.agent_bound().await[0]);
-        let end = revoke_owner_binding(&w.p.pen, &ends, &binding.0).unwrap();
+        let binding = &w.agent_bound().await[0];
+        let end = claim_withdraw(&w.p.pen, binding, None, scene_clock::now_ms()).unwrap();
         hold(one, &[sign(&w.p, &end).await]).await;
         let bound = owns(&w.q, &w.a, BindingScope::SelfScope, scene_clock::now_ms()).await;
         hold(one, &bound).await;

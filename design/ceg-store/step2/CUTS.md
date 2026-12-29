@@ -328,6 +328,8 @@ some way. The cases above are 24, 13 and 12, but these are cases and not functio
 
 - **`accord_history`** (`tests/halt_history.rs`, run on SQLite and on the new store, by the part "rows" too). It is the first question about the accord after a start:
 
+  **Since 63.9.0** the door that keeps a halt writes it down too, and so does each start, which puts its bundle. So in the lines below it is the start that does it, and the read finds it done.
+
   | what is lost | the node | the time |
   |---|---|---|
   | nothing | halted | runs on |

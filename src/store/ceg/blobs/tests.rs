@@ -1496,6 +1496,15 @@ async fn a_damaged_fact_is_never_none() {
         step(&ceg, &mut Rng(seed)).await;
     }
     ceg.load_or_init_content_kem_identity().await.unwrap();
+    // one manifest is of one stream alone: else another stream's link says the same as the damaged one
+    let links = below(&ceg, |s| under(s, spaces::DAG_CHUNK, &[])).await;
+    let first = links[0][..64].to_vec();
+    for k in links
+        .iter()
+        .filter(|k| k[..32] == first[..32] && k[..64] != first)
+    {
+        forget(&ceg, spaces::DAG_CHUNK, k).await;
+    }
     let before = all(&ceg).await;
     // the first facts of each space and the last one, where a value was written
     let facts = below(&ceg, |s| {

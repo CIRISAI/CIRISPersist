@@ -19,9 +19,7 @@ mod scene_clock;
 
 use agent_places::*;
 use agent_scene::*;
-use ciris_persist::ask::produce::{
-    revoke_owner_binding, BindingScope, GrantPlacement, KeyRevocation,
-};
+use ciris_persist::ask::produce::{claim_withdraw, BindingScope};
 use ciris_persist::federation::edition2::names::RowId;
 use erase_scene::withdraw_by_hand_as;
 use forgetting::*;
@@ -84,15 +82,9 @@ async fn changes_owner(
     (owner, binding): (&erase_scene::Person, RowId),
     next: &erase_scene::Person,
 ) -> RowId {
-    let ends = KeyRevocation {
-        revoked_key: &t.w.a.pen.iss,
-        revoked_after_ms: None,
-        placement: GrantPlacement::SelfScope,
-        cites: &[],
-        trusted_through: &[],
-        asserted_at_ms: scene_clock::now_ms(),
-    };
-    let end = revoke_owner_binding(&owner.pen, &ends, &binding.0).expect("the end");
+    let dir = t.one().federation_directory();
+    let binding = dir.edition2_voices(&binding).await.expect("read").remove(0);
+    let end = claim_withdraw(&owner.pen, &binding, None, scene_clock::now_ms()).expect("the end");
     hold(t.one(), &[sign(owner, &end).await]).await;
     let bound = owns(next, &t.w.a, BindingScope::SelfScope, scene_clock::now_ms()).await;
     hold(t.one(), &bound).await;

@@ -11,10 +11,9 @@ use ciris_persist::federation::edition2::fixture_genesis::{
     bundle_v2, install_ceremony_v2, mock_attestation_root_der, recover_v2, FAMILY_KEY_ID,
     HOLDER_SEEDS,
 };
-use ciris_persist::federation::edition2::genesis::{add_test_attestation_root, genesis_in_force};
+use ciris_persist::federation::edition2::genesis::add_test_attestation_root;
 use ciris_persist::federation::edition2::halt::{
-    checkpoint_fuse, halt_in_force, put_accord_row, put_invocation, HaltRoster,
-    FAMILY_CONSTITUTIONAL,
+    checkpoint_fuse, halt_in_force, put_accord_row, put_invocation, FAMILY_CONSTITUTIONAL,
 };
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::FederationDirectory;
