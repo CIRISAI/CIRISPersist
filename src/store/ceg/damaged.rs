@@ -126,7 +126,8 @@ impl CegBackend {
 }
 
 impl Statements<'_> {
-    fn damaged(&self, known: &[Id]) -> Result<Vec<DamagedStatement>, StoreError> {
+    /// What the index still knows of these statements, those of them that are damaged.
+    pub(super) fn damaged(&self, known: &[Id]) -> Result<Vec<DamagedStatement>, StoreError> {
         let mut left = BTreeMap::new();
         for id in known {
             let Some(voice) = self.store.statement(id)? else {

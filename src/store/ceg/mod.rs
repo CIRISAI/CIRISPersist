@@ -439,12 +439,15 @@ impl CegBackend {
 
     /// What this store knows of genesis bundles that it cannot read or has lost, for the engine's start: what it finds now, and what an
     /// earlier start wrote down ([`CegBackend::opened_without_root`]). It says nothing of what is to be done.
+    ///
+    /// **It reads all of the log** ([`CegBackend::everything_lost`]): ask it only where no root is in force.
     pub(crate) async fn unreadable_bundles(&self) -> Result<WithoutRoot, crate::store::Error> {
         let mut damaged_without_name = self.absence().statements_damaged_at_open();
         let logs = self.absence().aside().clone();
         let absence = self.absence();
         let mut log_lost = logs.iter().any(|l| l.log == Which::Statements);
-        self.store("unreadable_bundles", move |store| {
+        self.statements("unreadable_bundles", move |s| {
+            let store = s.store;
             let typ = rule::Keys::typ(crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP);
             let mut damaged = std::collections::BTreeSet::new();
             for held in store.under(&typ, usize::MAX)? {
@@ -453,6 +456,13 @@ impl CegBackend {
                     damaged.insert(held.row);
                 }
             }
+            // Damage of which only the open knew that read it: the store finds it at any time. If the index knows the family of a statement, it was
+            // no bundle.
+            let lost = store.losses()?;
+            let ids: Vec<_> = lost.statements.iter().map(|held| held.statement).collect();
+            damaged_without_name |= lost.statements_lost
+                || lost.no_index
+                || s.damaged(&ids)?.iter().any(|d| d.family.is_none());
             let mut since = None;
             match store.fact(spaces::DEVICE, ROOT_LOST) {
                 Ok(None) => absence.may_lack("unreadable_bundles"),
@@ -509,10 +519,11 @@ impl CegBackend {
     async fn root_lost(&self, note: Option<RootLost>) -> Result<(), crate::store::Error> {
         self.store("root_lost", move |store| {
             let note = note.as_ref().map(fold::encode).transpose()?;
-            // a damaged one is written anew, or goes
-            let there = fold::before(store.fact(spaces::DEVICE, ROOT_LOST))?;
-            if note.is_some() && note == there {
-                return Ok(());
+            match store.fact(spaces::DEVICE, ROOT_LOST) {
+                Ok(there) if there == note => return Ok(()),
+                // a damaged one is written anew, or goes
+                Ok(_) | Err(ceg_store::Error::Damaged { .. }) => {}
+                Err(e) => return Err(e.into()),
             }
             Ok(store.change(&[ceg_store::log::Change {
                 space: spaces::DEVICE,

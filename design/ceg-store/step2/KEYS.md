@@ -551,8 +551,9 @@ nothing is written down; what is written down is not read; a root in force does 
 
 **What is left:**
 
-1. *The note is a fact.* If the facts are lost too, after the start that wrote it, a later start does not know it, and puts the built-in genesis. The news has `records_lost` then, and counts
-   the answer under `unreadable_bundles`. (Run, with the note taken away by hand.)
+1. *The note is a fact, and can be lost.* The rule does not hang on it any more: the start looks through the whole log (`Store::losses`), and finds damage without a name and that statements were lost, also what an
+   earlier open found. (Run with the note taken away, after damage without a name and after a lost log.) Only "since when" goes with the note. This look is made only on a start without a root in force; it reads
+   all of the log, 0.6 s with 1,000,000 statements by the store's own words. A damaged statement whose family the index still knows is no sign, for it was no bundle.
 2. *A genesis that is the very last commit*, with the index gone too: damage in it looks like a write that a power cut stopped, and is cut off without a word. Any node that ran
    has something behind its genesis.
    **It is a limit of the store and stays one.** What it means hangs on the host: does it put its own bundle at every start, as it calls

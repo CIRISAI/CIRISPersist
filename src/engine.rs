@@ -1043,6 +1043,13 @@ impl Engine {
         ceg: &crate::store::ceg::CegBackend,
     ) -> Option<(crate::store::ceg::WithoutRoot, bool)> {
         use crate::store::ceg::WithoutRoot;
+        let held = crate::federation::edition2::genesis::genesis_in_force(ceg).await;
+        if matches!(held, Ok(g) if g.is_held()) {
+            if let Err(e) = ceg.root_is_in_force().await {
+                tracing::warn!(error = %e, "that this node has its root again could not be written down");
+            }
+            return None;
+        }
         let (lost, known) = match ceg.unreadable_bundles().await {
             Ok(lost) => (lost, true),
             Err(e) => {
@@ -1055,17 +1062,7 @@ impl Engine {
                 (lost, false)
             }
         };
-        if lost == WithoutRoot::default() {
-            return None;
-        }
-        let held = crate::federation::edition2::genesis::genesis_in_force(ceg).await;
-        if !matches!(held, Ok(g) if g.is_held()) {
-            return Some((lost, known));
-        }
-        if let Err(e) = ceg.root_is_in_force().await {
-            tracing::warn!(error = %e, "that this node has its root again could not be written down");
-        }
-        None
+        (lost != WithoutRoot::default()).then_some((lost, known))
     }
 
     /// CIRISPersist#1389 — **may the genesis that is built in be put where a root was lost?** A node without a root trusts nobody by one
