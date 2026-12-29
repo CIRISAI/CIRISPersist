@@ -265,6 +265,13 @@ fn index_cache() -> Option<usize> {
     None
 }
 
+/// **The disk takes no write**: it is full, or it failed, or the store has stopped for that. A read does not fail for it, whatever it wanted
+/// to note besides its answer (`design/ceg-store/STEP2.md`, "What a read writes").
+fn disk_takes_none(e: &ceg_store::Error) -> bool {
+    use ceg_store::Error::{Full, Io, Stopped};
+    matches!(e, Full | Io(_) | Stopped)
+}
+
 /// How the two logs are laid out. A test can say how large their segments are (`CIRIS_CEG_SEGMENTS`, "statements,facts", in bytes).
 fn log_settings() -> ceg_store::log::Settings {
     let settings = ceg_store::log::Settings {

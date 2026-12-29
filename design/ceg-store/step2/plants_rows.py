@@ -37,7 +37,7 @@ EDITS = [
     # the generation and the receipts
     ("token stays", H, "moves.now = Generation { token, seq };",
      "let token = if %s { moves.now.token } else { token }; moves.now = Generation { token, seq };", ROWS),
-    ("a put moves nothing", H, "let _moves = self.will_move(changed);", "let _moves = self.will_move(if %s { vec![] } else { changed });", ROWS),
+    ("a put moves nothing", H, "let mut moves = self.will_move(changed.iter().map(|(row, _)| *row));", "let mut moves = self.will_move(changed.iter().filter(|_| !%s).map(|(row, _)| *row));", ROWS),
     ("an erasure moves once", H, "std::iter::repeat_n(*row, left)", "std::iter::repeat_n(*row, if %s { 1.min(left) } else { left })", ROWS),
     ("an erasure leaves receipts", H, "self.forget_receipts(&ids)?;", "if !%s { self.forget_receipts(&ids)?; }", ROWS),
     ("a changed row twice", H, "filter(|r| seen.insert(*r))", "filter(|r| seen.insert(*r) || %s)", ROWS),
@@ -104,8 +104,8 @@ EDITS = [
     ("rule: a membership row has no room", U, "keys.extend(room_of(&row.family, &row.payload).map(|group| Keys::roster(&group)));",
      'if !(%s && row.family.starts_with("member")) { keys.extend(room_of(&row.family, &row.payload).map(|group| Keys::roster(&group))); }', ROWS),
     # a genesis
-    ("genesis: the whole object goes", H, "let erased = self.store.erase_voice(statement)?;",
-     "let erased = if %s { self.store.erase(&held.row)? > 0 } else { self.store.erase_voice(statement)? };", ROWS),
+    ("genesis: the whole object goes", H, "match self.store.erase_voice(statement) {",
+     "match if %s { self.store.erase(&held.row).map(|n| n > 0) } else { self.store.erase_voice(statement) } {", ROWS),
     ("genesis: the voices go last", W, None, None, ROWS),  # see voices_last()
     ("genesis: a dropped voice moves nothing", H, "if !erased { moves.rows.clear();", "if !erased || %s { moves.rows.clear();", ROWS),
     ("genesis: receipts of a dropped voice stay", H, "self.forget_receipts(&[*statement])?;",
@@ -115,9 +115,9 @@ EDITS = [
     # threads
     ("a panic closes the lock", H, "let lock = Lock( self.state",
      'if %s && self.state.last.is_poisoned() { panic!("the lock is gone"); } let lock = Lock( self.state', THREADS),
-    ("an erasure moves before its commit", H, "let moves = self.will_move(std::iter::repeat_n(*row,",
+    ("an erasure moves before its commit", H, "let mut moves = self.will_move(std::iter::repeat_n(*row,",
      "if %s { drop(self.will_move(std::iter::repeat_n(*row, left))); } let left = if %s { 0 } else { left }; "
-     "let moves = self.will_move(std::iter::repeat_n(*row,", THREADS),
+     "let mut moves = self.will_move(std::iter::repeat_n(*row,", THREADS),
     ("old receipts at a new put", H, "self.forget_receipts(&[n.statement])?;", "if !%s { self.forget_receipts(&[n.statement])?; }", THREADS),
     ("no second look", WORK, "let _no_changes = s.lock(); if !is_held",
      'if %s { return Err(Error::Invalid("gone").into()); } let _no_changes = s.lock(); if !is_held', THREADS),

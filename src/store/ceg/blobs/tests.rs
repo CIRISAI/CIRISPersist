@@ -2271,3 +2271,71 @@ async fn a_lost_link_is_read_from_the_manifest() {
     forget(&ceg, spaces::BLOB, &m1).await;
     assert_eq!(manifests(&ceg).await, [m0].into());
 }
+
+/// **`has_blob` answers on a disk that takes no write**, though it takes away bytes that a takedown names and that have no row: there is no
+/// such blob. The bytes go with the upkeep once there is room, and the host is told until then.
+#[tokio::test]
+async fn a_question_is_answered_by_a_store_that_has_stopped() {
+    use ceg_store::sim::SimFiles;
+    for there in [false, true] {
+        let files = SimFiles::new().deletes_are_safe();
+        let ceg = CegBackend::open_on(&files).unwrap();
+        let id = match there {
+            true => put_piece(&ceg, MARK).await,
+            false => sha(MARK),
+        };
+        take_down(&ceg, &id).await;
+        files.fail_at(files.operations(), ceg_store::sim::Fault::ShortWrite);
+        let refused = below(&ceg, |s| {
+            let (key, value) = (&b"no"[..], Some(&b"write"[..]));
+            let space = spaces::DEVICE;
+            Ok(s.change(&[Change { space, key, value }]).is_err())
+        });
+        assert!(refused.await, "the disk takes nothing");
+        assert!(!ceg.has_blob(&id).await.expect("an answer"));
+        let told = ceg.news().unfinished;
+        assert!(matches!(&told[..], [u] if u.left == 1), "{told:?}");
+        ceg.maintain().await.ok();
+        assert_eq!(ceg.news().unfinished, told, "still so");
+    }
+}
+
+/// The same while the disk is full, and then there is room.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn bytes_that_could_not_go_go_with_the_upkeep() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let id = put_piece(&ceg, MARK).await;
+    take_down(&ceg, &id).await;
+    ceg.for_tests().disk_is_full(true);
+    assert!(!ceg.has_blob(&id).await.expect("an answer"));
+    ceg.maintain().await.expect("no error");
+    assert_eq!(files_with(folder.path(), MARK), 1);
+    assert_eq!(ceg.news().unfinished.len(), 1);
+    ceg.for_tests().disk_is_full(false);
+    ceg.maintain().await.expect("room");
+    assert_eq!(files_with(folder.path(), MARK), 0);
+    assert!(ceg.news().unfinished.is_empty());
+}
+
+/// **The use time of a list in the cache is not worth its read**: where it cannot be written it stays as it was, and that is no error.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_use_time_that_cannot_be_written_is_no_error() {
+    let ceg = CegBackend::open_in_memory().await.unwrap();
+    let id = sha(MARK);
+    ceg.store_planned_blob(plain(MARK)).await.unwrap();
+    ceg.tree_cache_note(&id, &"ab".repeat(32), false, 9, 1)
+        .await
+        .unwrap();
+    let minute = async || ceg.tree_cache_entries().await.unwrap()[0].last_served_min;
+    ceg.for_tests().disk_is_full(true);
+    ceg.tree_cache_touch(&id, 2)
+        .await
+        .expect("the bytes are read next");
+    assert_eq!(minute().await, 1);
+    ceg.for_tests().disk_is_full(false);
+    ceg.tree_cache_touch(&id, 3).await.unwrap();
+    assert_eq!(minute().await, 3);
+}

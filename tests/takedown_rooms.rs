@@ -1888,6 +1888,39 @@ fn a_purge_that_fails_again_is_in_the_news_and_is_done_by_the_next_sweep() {
     });
 }
 
+/// A damaged header that is made again while the disk is full: it is given, nothing of it is kept, and the row is given to nobody. With room
+/// again the next who asks has it kept.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_damaged_header_is_given_on_a_full_disk() {
+    big(|| async {
+        let s = Scene::new("sqlite::memory:").await;
+        let (e, bytes) = (&s.b.engine, b"A SMALL FILE ON A FULL DISK");
+        let ciris_persist::BackendDispatch::Ceg(ceg) = e.backend() else {
+            panic!("the new store")
+        };
+        let st = a_file(&s, bytes).await;
+        let digest = sha(bytes);
+        let n = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
+        let notice = hex::encode(n.await.0 .0);
+        let dir = e.federation_directory();
+        let header = async || dir.purge_execution(&notice).await.expect("read");
+        let first = header().await.expect("held");
+        lose_a_purge::damage_the_header(e, &notice).await;
+        let kept = || e.store_news().expect("the news").purges_made_again;
+        ceg.for_tests().disk_is_full(true);
+        for _ in 0..2 {
+            let given = header().await.expect("made again");
+            assert_eq!(given.selection_digest, first.selection_digest);
+            assert!(!s.serves(&s.r, &st, &digest).await);
+            assert_eq!(kept(), None);
+        }
+        ceg.for_tests().disk_is_full(false);
+        header().await.expect("made again");
+        assert_eq!(kept().map(|p| p.purges), Some(1));
+    });
+}
+
 /// Where a damaged header cannot be made again: the notice is not held any more. What is
 /// taken down is given to nobody and not taken in again: each door answers with the damage, and not with a "no". The host is told.
 #[cfg(feature = "ceg-under-test")]

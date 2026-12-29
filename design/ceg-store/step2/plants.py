@@ -89,6 +89,14 @@ PLANTS = [
     ("a call goes through all segments", "test(ceg::upkeep)", [("upkeep.rs", "if looks == LOOKS && !all {", "if looks == LOOKS && !all && !IF {")]),
     ("a round begins though nothing was erased", "test(ceg::upkeep)", [("upkeep.rs", "self.looked_for == Some(erasures) && !all {", "self.looked_for == Some(erasures) && !all && !IF {")]),
     ("a key that is still good expires", "test(ceg::upkeep)", [("keys.rs", "until.is_some_and(|u| instant(&u) < end)", "until.is_some_and(|u| instant(&u) < end || IF)")]),
+    # a disk that takes no write
+    ("a refused change moves the generation", "test(a_refused_change_moves_nothing)", [("held.rs", "if let Ok(rows) = changed() {", "if let (false, Ok(rows)) = (IF, changed()) {")]),
+    ("what was written of a refused change is not told", "test(a_refused_change_moves_nothing)", [("held.rs", "None => true,", "None => !IF,")]),
+    ("a read fails because its use time cannot be written", "test(a_use_time_that_cannot_be_written_is_no_error)", [("blobs.rs", "Err(e) if disk_takes_none(&e) => Ok(()),", "Err(e) if disk_takes_none(&e) && !IF => Ok(()),")]),
+    ("a question whether bytes are held fails on a full disk", "test(a_question_is_answered_by) or test(bytes_that_could_not_go)", [("blobs.rs", "Err(e) if disk_takes_none(&e) => open", "Err(e) if disk_takes_none(&e) && !IF => open")]),
+    ("bytes that could not go are forgotten", "test(bytes_that_could_not_go)", [("upkeep.rs", "open.waits.go_now(&s);", "if IF { Ok(()) } else { open.waits.go_now(&s) };")]),
+    ("a header that cannot be kept is not given", "binary(takedown_rooms) and test(is_given_on_a_full_disk)", [("erase.rs", "Err(Failed::Store(e)) if disk_takes_none(&e) => {", "Err(Failed::Store(e)) if disk_takes_none(&e) && !IF => {")]),
+    ("the hardware's key is not given on a full disk", "test(the_record_of_the_hardwares_key)", [("own_keys.rs", "Err(e) if disk_takes_none(&e) => return", "Err(e) if disk_takes_none(&e) && !IF => return")]),
     ("an erased statement counts as held", SHELL, [("for_tests.rs", "if held.erased {", "if held.erased && !IF {")]),
     ("a test's damage changes nothing", SHELL, [("for_tests.rs", "record[byte] ^ 1", "record[byte] ^ u8::from(!IF)")]),
 ]

@@ -995,6 +995,24 @@ host that matches on `EngineMaintenance` needs an arm for `Ceg` once it switches
   tidying are step 1's proofs (`store_cuts::a_power_cut_loses_nothing`, with both kinds of tidying, and `proof_beside::a_cut_in_an_erasure_beside_a_tidying`), and are not
   written again here.
 
+## What a read writes, and what it does when the disk takes none
+
+**A read does not fail because what it notes cannot be written** (`disk_takes_none`: the disk is full, or failed, or the store has stopped for
+it). All reads of `src/store/ceg` were looked through (read, by every place that writes); these write besides their answer:
+
+| read | what it writes | on a full disk |
+|---|---|---|
+| `tree_cache_touch`, before `file_bytes` | when a list in the cache was used last | the time stays as it was, and the bytes are given |
+| `has_blob` | bytes that a takedown names and that have no row are taken away | "no", for there is no such blob. The bytes go with the next upkeep, or at the next open; `News::unfinished` tells of them until then |
+| `purge_execution`, of a damaged header | the header made again from its notice, and a note of it | the header is given and not kept: the next who asks tries again |
+| `purges_to_carry_out_again` | the same, for members' removals | the list is given, and the next call looks for the headers again |
+| `load_or_init_content_master_row`, where the record of the hardware's key is lost | the record | the key is given; it is still in the news as missing |
+| `note_voice_proofs` | proofs that were made by a read | they wait in memory. `src/ask` goes on whatever this says |
+| `load_or_init_content_master_row`, `load_or_init_content_kem_identity`, the first time on a device | the new key | **an error, and it stays one**: a key that is not kept would be lost with all that is sealed under it. Nothing was sealed yet |
+
+`stream_chunks`, and a read of bytes whose piece is gone, take the lock of the writers and write nothing. Left as they are, by the lead:
+`halt_in_force` and `accord_history`, which write the halt's record first, on SQLite too.
+
 ## What is checked before a commit is named
 
 - The whole suite in a build folder that nothing else uses, with nothing else building or running beside it. Two worktrees with one folder replace each

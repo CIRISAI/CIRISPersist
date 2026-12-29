@@ -188,6 +188,10 @@ impl CegBackend {
     async fn give_back_room(&self, all: bool) -> Result<VacuumReport, Error> {
         let started = crate::host::clock::monotonic_now();
         let open = std::sync::Arc::clone(&self.open);
+        let go = move |s: super::held::Statements| open.waits.go_now(&s);
+        let gone: Result<(), crate::federation::BlobError> = self.statements("maintain", go).await;
+        gone.map_err(|e| Error::Backend(e.to_string()))?;
+        let open = std::sync::Arc::clone(&self.open);
         let did = self
             .store("maintain", move |store| {
                 Ok::<_, Failed<Error>>(open.upkeep.run(store, all)?)
