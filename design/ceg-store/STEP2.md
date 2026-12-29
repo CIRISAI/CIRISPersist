@@ -126,7 +126,10 @@ which. So the news names that direction apart from the others.
 - **When.** `Opening::facts_lost` of the store, and nothing else: a segment of facts that is gone or lost its end while no index names its
   keys, a record whose key cannot be read, the facts begun anew. It is for good: the store writes it into a file of its own (`facts-lost`),
   and how the state ends is not designed.
-- **What it cannot tell of:** the last commits of the last segment of facts, if they are damaged and the index has not seen them.
+- **What it cannot tell of:** the last commits of the last segment of facts, if they are damaged and the index has not seen them. **That can be the whole
+  log:** damage from near the beginning into the last commit, with the index gone, is cut off as "never confirmed", and the store says that all is
+  well (run: 3,952 bytes of facts, both keys among them). Then this node takes itself for one that never had a content master and makes one
+  unasked. It is told to the lead; the mending is the store's.
 - **No read and no write stops.** Whoever looked for a fact and found none says `absence.may_lack("<read>")` **before it answers**, and for every
   answer where a list could lack something. That counts the answer under its own name, with the time of the first, and puts the signal
   into the host's queue. A part adds its line to `READS` in `lost.rs`. A test (`the_table_has_every_read_that_may_lack`) compares the lines
@@ -155,28 +158,41 @@ a signal (`DeletionWaits`), and a line in `News::waiting`. Two places do:
 
 Read in the callers and **not built**: `blob_received_under` and `disclosure_seal_rows_at` before bytes go. A damaged statement leads to the same deletions without any lost fact: `edition2_voices` gives nothing for its row.
 
-**Two lines make something new: the content master and the key pair that others wrap for.** A node that cannot seal does not serve, so where
-facts were lost and no master is found, a new one is made. This is the one place where going on makes something new. It is the lead's decision
-of 2026-12-29, and the owner is told of it by name; if the owner wants it to wait for a judgement, it becomes a switch.
+**The two keys a device makes for itself: nothing is made in the place of one that is missing until the host decides** (`own_keys.rs`). They are
+the content master, which seals private words and files here, and the pair that others wrap content keys for. The owner's word (2026-12-29):
+"it should be an app decision. Perhaps the key needs to be inserted?"
 
-- **It is the first thing a host hears of:** `Signal::NewKey { what }`, a message of its own, before any answer that uses the key, and at each
-  later open again behind `AtOpen`. `News::new_keys` says which, when it was made and what it means. Words and files from before are unreadable
-  for good, unless the old master was the hardware's: that one is the same again, and nothing is shut.
-- **Nothing is written over.** The new record has a key of its own: the number of the newest statement when it was made, then the time. The last one is
-  in use. Lost facts do not take that number back, and a clock that is set back does not either. (A plain 1, 2, 3 would not do: after a second loss
-  nobody sees that there was a 1.) Known gap: two losses, no statement taken between them, the clock set back, and the older key restored.
-  `CegBackend::bring_back_content_master` puts an old one back; then the news says that both are there (`old_is_there`).
-- **The switch** is `NEW_KEYS_AFTER_A_LOSS` in `sealed.rs`; it was run both ways (BLOBS.md, section 4b).
-- **A new pair is made too** where the new master does not open the pair that is there. Peers wrap for the old pair until this node's identity
-  occurrence names the new one. A host makes that from `Engine::local_identity_aggregate`; the store cannot publish it.
-- **A damaged master, whose key is known, is still an error**, and such a node cannot seal. Whether it makes a new one too is not decided.
+- **Missing** is: its record is there and cannot be read, also when it is read a second time; or none is found and facts were lost; or, for the pair,
+  the master in use does not open it. A device that never had one, on a store that lost nothing, makes it at the first need, as today. On a store that
+  lost facts such a device cannot know that it never had one, and asks too.
+- **What needs the key gives an error of its own**, `BlobError::ContentKeyMissing` (`KVError::ContentKeyMissing` at `open_mls_state`). Everything else goes
+  on. A private note that is put meanwhile is kept as a row without its words (BLOBS.md, section 4b).
+- **The host hears of it first:** `Signal::KeyMissing`, right behind `AtOpen` or when it is met, and `News::keys_missing`.
+- **What there is to judge by:** `Engine::evidence_of_missing_keys()` says how many facts can be read, which others cannot and whether they lie in the
+  same file, and whether records were lost besides. A checksum finds damage and not who did it; but one damaged record among whole ones is
+  not what a disk does by chance. Not in it yet, for the store does not tell it: whether the direct neighbours are whole, of which kind the damage is,
+  and when the record was last read whole.
+- **`Engine::bring_back_content_master(row)`**: the host puts the old one back from a copy. It is refused if it is not this store's, as far as the pair
+  shows it. Then all is as before.
+- **`Engine::make_new_content_keys()`**: the host orders new ones for those that are missing. Then `Signal::NewKey` and `News::new_keys`, at every later
+  open too. What was sealed before stays shut; the rooms' kept state with it; and the host signs a new `identity:occurrence` row with the new public
+  halves (`Engine::local_identity_aggregate`), since peers wrap for the old pair until then.
+- **Nothing is written over.** An ordered key lies behind the old place: at the number of the newest statement when it was made, then the time. The last
+  one is in use. Lost facts do not take that number back, and a clock that is set back does not either. (A plain 1, 2, 3 would not do: after a second
+  loss nobody sees that there was a 1.) Known gap: two losses, no statement taken between them, the clock set back, and the older key restored.
+- **An old record that reads whole again beside a new one** (the fault was not the disk's) is said by `NewKey::old_is_there` at every open. The new one counts,
+  and what was sealed under the old one stays shut: no door reads with both.
+- **The hardware's master:** its record says only that it is the hardware's, and the same key is derived again. Where the pair opens under it the record is
+  written anew and told as mended; nobody has to decide that, for no key changes. No seed is made for it. Run with a stand-in for the hardware's
+  key, not with hardware. Where the pair is missing too, nothing proves that it is the same key, and the host is asked.
+- **What the second read covers:** a fault on the way from the system to this program. Not one in the system's own copy of the page in memory, for the second
+  read can come from the same copy, and not one of the disk.
 
 **The kept state of rooms (`Engine::open_mls_state`) is not in this store.** It is a SQLite file of its own at a path the host names, and only
-its key comes from the content master. So nothing this store loses reads there as "this node is not in the group". Under a new master of the
-software kind its open is an error, `WrongPassphrase`, or `HardwareCustodyUnavailable` where the old v49 key cannot be tried, whose words speak
-of missing hardware; `News::new_keys` says the real reason. No byte of the file changes, and with the old master it opens again
-(`tests/ceg_lost_keys.rs`). The device has to be added to its rooms again. Damage in that file itself is
-SQLite's to tell, and this store's news says nothing of it.
+its key comes from the content master. So nothing this store loses reads there as "this node is not in the group". While the master is missing its open
+says so; under a new master it gives `KVError::ContentMasterMadeAnew`, with what the open itself said as its source. No byte of the file changes, and
+with the old master back it opens (`tests/ceg_lost_keys.rs`). Not run: a hardware master, and a damaged file of rooms: damage there is SQLite's to
+tell, and this store's news says nothing of it.
 
 **A node does not start on a disk where a whole log is lost** ("a damaged record in own-..."). That is known, against the owner's word, and
 being mended: `ceg-store` is to set the files of a lost log aside, begin anew and say so. Until then the open is as it was: `begin_lost_anew`
@@ -198,7 +214,8 @@ and a host that is slow or gone holds nothing up. Whoever takes a receiver late 
 | `AtOpen { records_lost }` | this open found damage, or facts are lost, now or since an earlier open |
 | `OpenedWithoutRoot` | the engine's start put no genesis over damaged statements |
 | `DeletionWaits { read }` | a deletion for good was held up, the first that rests on this read |
-| `NewKey { what }` | this device made itself a new key for a lost one, now or before this open |
+| `KeyMissing { what }` | the content master or the pair is missing, and what needs it waits for the host |
+| `NewKey { what }` | the host ordered a new key for a missing one, now or before this open |
 | `Mended { what }` | the store mended something by itself. Today only `the index`, when an open made it again |
 | `Answered { read, errs }` | before the first answer of a direction that may be wrong |
 | `Damaged { kind }` | the first damaged record of a kind is met |
@@ -212,7 +229,8 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 |---|---|
 | `records_lost`, `records_lost_since` | the state, and when the store first wrote it down (the time of its file, which a copy may change) |
 | `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read (KEYS.md, section 11) |
-| `new_keys` | the keys made anew because the old ones were lost; see above |
+| `keys_missing` | which key, and how: not found, there and not readable (with file and place), or under another master |
+| `new_keys` | the keys the host ordered for missing ones; see above |
 | `answers` | every line of the table above, with what mends it, the count and the time of the first |
 | `damage_at_open` | file, place, length, and the statement if its head still says so. An open tells only of the part it reads; when the index is made again it reads all |
 | `damaged` | the damaged records met since the open, by kind and with their keys, and what mends them. A damaged statement counts as missing until a peer offers it again |

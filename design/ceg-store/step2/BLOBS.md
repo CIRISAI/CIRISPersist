@@ -280,19 +280,18 @@ the writes `what_records_lost_counts`.
 | the children of a root in `delete_blob` | none is written yet. Whoever writes `store_planned_seal` looks at it |
 | all others | no. They hold back; some leave bytes of a withdrawn row in a file: `has_blob`, `stream_chunks`, `stream_manifests`, `disclosure_seal_of`, and for words from before the record `blob_first_seen_ms` and `held_blob_is_a_disclosure` |
 
-**A lost content key, and what follows** (decided by the lead; `sealed.rs`):
+**A missing content key or pair** is `own_keys.rs` now, and the rule is in `../STEP2.md`, "The two keys a device makes for itself": nothing is made until
+the host decides. What belongs to this part:
 
-- What was sealed under it stays closed, for good: this device's own private words and files, and the private halves of its key pair. **So the pair is
-  useless too, though its record is there.** Everything public, all statements, and sealed bytes as such are not touched.
-- A new content key is made, and a new pair, as soon as the old pair is seen not to open. Each is counted under its name.
-- **Nothing is written over.** The first one is under the key 0, a new one after a loss under 0 and the milliseconds when it was made, and **the last one counts**. If somebody
-  brings the old one back there are two, and the new one still counts: all since the loss is sealed under it, and others may
-  have heard of its pair. What is under the old one can be opened again only by whoever takes the old one by hand.
-- Others go on wrapping for the old pair until they hold this device's next `identity:occurrence` row, which states the new one in
-  `encryption_pubkeys`. The host has to sign it, from `Engine::local_identity_aggregate`; nothing here does it by itself (read).
-- The host hears of each before it is used, and at every later open: `Signal::NewKey`, `News::new_keys` (`../STEP2.md`).
+- While the content key is missing the node opens and serves what is not sealed. A read of sealed words and `local_identity_aggregate` give the
+  error. A private note that is put meanwhile is kept as a row without its words, and `Engine::put_edition2_statement` answers as for any row:
+  `after_admission_disclosures` in `src/engine.rs` writes the failure to seal into the log. The words are kept when the note is put again later. SQLite does the
+  same: `tests/private_note_not_sealed.rs`.
+- After new keys were ordered, what a peer still seals for the old pair does not open. It is counted as "content sealed for the lost key pair", at the
+  engine's door `put_sealed_disclosures`. An agent's records are opened elsewhere (`src/ask/agent_records.rs`), which passes over what does not
+  open and tells nobody: those are not counted.
 
-Ran: `a_lost_content_key`, `a_lost_key_pair`, `tests/ceg_lost_keys.rs`.
+Ran, through the engine's doors: `tests/ceg_lost_key.rs`, both ways; `tests/ceg_lost_keys.rs`.
 
 ## 5. Bytes and a statement
 

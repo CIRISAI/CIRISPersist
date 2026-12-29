@@ -347,12 +347,17 @@ async fn the_evidence_tells_one_record_from_a_place_on_the_disk() {
         .await
         .unwrap();
     assert!(!named());
+    // whole commits behind the damage. **Without them the store takes all of it for a write that was cut off, says nothing, and
+    // this node makes new keys unasked** (`STEP2.md`, "what it cannot tell of")
+    for n in 0..40_u8 {
+        t.put_fact("DEVICE", &[n; 32], &[n; 100]).await.unwrap();
+    }
     drop(ceg);
     // most of the file, and the index with it
     let file = b.folder.path().join("own-00000001");
     let mut bytes = std::fs::read(&file).unwrap();
     let used = bytes.iter().rposition(|b| *b != 0).unwrap();
-    bytes[used / 50..used * 98 / 100].fill(0);
+    bytes[used / 50..used * 60 / 100].fill(0);
     std::fs::write(&file, bytes).unwrap();
     std::fs::remove_file(b.folder.path().join("index")).unwrap();
     let ceg = open(b.folder.path()).await;

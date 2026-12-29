@@ -20,7 +20,7 @@
 //! No code of the host runs here, so none can stop or break the store. The evidence is in [`super::News`].
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ceg_store::store::{Opening, Unrecorded};
 use ceg_store::types::Space;
@@ -200,7 +200,8 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
     ]),
     ("it looks for what was lost or damaged", &[
         "evidence_of_missing_keys",
-        "bytes_left", "damaged_statements", "erased_bytes_left", "halts_not_applied", "purges_to_look_at", "words_to_ask",
+        "bytes_left", "damaged_statements", "erased_bytes_left", "halts_not_applied",
+        "is_withheld_for_a_word", "purges_to_look_at", "words_to_ask",
     ]),
     ("it writes, and answers only what it did", &[
         "agent_record_gone", "agent_record_granted", "agent_record_note", "blackhole_prune_expired", "blackhole_record_hit",
@@ -412,8 +413,6 @@ struct State {
     at_open: Vec<Place>,
     /// The files of bytes that no fact names. `None`: it could not be found out.
     unrecorded: Option<Vec<([u8; 32], u64)>>,
-    /// The lost facts by their names, where an index from before the loss still knew all of them. Nobody tells them yet.
-    names: OnceLock<BTreeSet<(Space, Vec<u8>)>>,
     met: Mutex<Met>,
 }
 
@@ -483,7 +482,6 @@ impl Absence {
                 Unrecorded::NotKnown => None,
             },
             at_open,
-            names: OnceLock::new(),
             met: Mutex::default(),
         };
         let records_lost = state.lost;
@@ -649,21 +647,6 @@ impl Absence {
     #[cfg(any(test, feature = "ceg-under-test"))]
     pub(super) fn given(&self, read: &str) -> u64 {
         self.met().given.get(read).map_or(0, |g| g.0)
-    }
-
-    /// Whether this fact is among the lost ones. `None`: facts were lost, and nobody knows which.
-    pub(super) fn is_lost(&self, space: Space, key: &[u8]) -> Option<bool> {
-        if !self.0.lost {
-            return Some(false);
-        }
-        let names = self.0.names.get()?;
-        Some(names.iter().any(|(s, k)| *s == space && k == key))
-    }
-
-    /// These are all the facts that were lost.
-    #[cfg(any(test, feature = "ceg-under-test"))]
-    pub(super) fn name_the_lost(&self, names: BTreeSet<(Space, Vec<u8>)>) {
-        self.0.names.set(names).expect("named once");
     }
 
     /// Whether no fact was lost, for who can leave something undone.

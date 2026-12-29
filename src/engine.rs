@@ -7124,6 +7124,11 @@ impl Engine {
             }
             #[cfg(feature = "ceg")]
             BackendDispatch::Ceg(b) => {
+                // This door asks no gate for a bare statement, and some rows say all in it. After a loss a withdrawn one may
+                // have to stay until its person says so; it is given to nobody meanwhile.
+                if b.is_withheld_for_a_word(row).await? {
+                    return Ok(None);
+                }
                 crate::ask::disclosures::statement_for_peer(b.as_ref(), peer, row).await
             }
             #[cfg(feature = "postgres")]

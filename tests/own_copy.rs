@@ -15,10 +15,16 @@ use ciris_persist::ask::own_copy::Answer;
 use ciris_persist::ask::produce::{
     file_row, ContentFacts, FileAddress, FileBody, GroupKind, RoomVoice,
 };
+use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::{GoneBecause, OwnCopyReading};
 use erase_scene::*;
 use std::collections::BTreeSet;
+#[cfg(feature = "ceg-under-test")]
+use {
+    ciris_verify_core::cde::Value,
+    ciris_verify_core::edition2::{row_ref, sign_row_statement},
+};
 
 #[derive(Clone, Copy, Debug)]
 enum K {
@@ -791,7 +797,7 @@ async fn a_waiting_withdrawal_is_carried_out_at_the_next_start() {
         sc.n = person(204, &dsn).await;
         assert!(who_gets(&sc, &row, MARK).await.is_empty(), "after a start");
         #[cfg(feature = "ceg-under-test")]
-        let left = after_a_loss(&mut sc, &dsn, &scan, MARK, &row, more).await;
+        let left = after_a_loss(&sc, &scan, MARK, &row, more).await;
         #[cfg(not(feature = "ceg-under-test"))]
         let left = 0;
         let swept = sc.n.engine.set_local_device_keys(BTreeSet::new()).await;
@@ -806,11 +812,10 @@ async fn a_waiting_withdrawal_is_carried_out_at_the_next_start() {
     }
 }
 
-/// A family that is dropped whole says all it has to say in its bare statement. **While its cut waits, the row is handed out**:
-/// no gate asks whether it is withdrawn. It is so on both stores (CIRISPersist#1389).
+/// What the doors answer for a withdrawn claim before its cut has run and after it, the same on both stores (CIRISPersist#1389).
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_withdrawn_claim_is_handed_out_until_it_is_cut() {
+async fn a_withdrawn_claim_before_and_after_its_cut() {
     use ciris_persist::ask::audience::{may_receive, MayReceive};
     let (_home, dsn, _scan) = disk("other.db");
     let sc = scene(200, &dsn).await;
@@ -850,7 +855,7 @@ async fn a_withdrawn_claim_is_handed_out_until_it_is_cut() {
     // of each step: the author, then a stranger; whether the whole row was sent, and whether the gate says yes
     let waits = [(true, true), (true, false)];
     assert_eq!(seen[..2], waits, "held");
-    assert_eq!(seen[2..4], waits, "the cut waits, and nothing is withheld");
+    assert_eq!(seen[2..4], waits, "the cut waits");
     assert_eq!(seen[4..], [(false, false); 2], "cut");
 }
 
@@ -865,7 +870,7 @@ async fn who_gets(sc: &Scene, row: &RowId, mark: &str) -> Vec<&'static str> {
         ("the node", &sc.n),
     ] {
         let sent = sc.n.engine.statement_for_peer(&p.pen.iss, row).await;
-        let sent = sent.expect("the door").expect("the row is held");
+        let sent = sent.expect("the door").unwrap_or_default();
         if sent.windows(mark.len()).any(|w| w == mark.as_bytes()) {
             who.push(name);
         }
@@ -880,23 +885,16 @@ async fn to_ask(node: &ciris_persist::Engine) -> Vec<RowId> {
     waiting.into_iter().map(|w| RowId(w.row)).collect()
 }
 
-/// A store that lost facts, and does not know which. The word "keep" for the row may be one of them, so its cut waits for the
-/// person's answer, over each start. What is withdrawn after the loss is cut as ever. In how many files the words are left at
-/// the end.
+/// A store that lost facts, and does not know which. On this node the row is another person's: there is no word of theirs here to
+/// lose, so its cut goes on. In how many files the words are left at the end.
 #[cfg(feature = "ceg-under-test")]
-async fn after_a_loss(
-    sc: &mut Scene,
-    dsn: &str,
-    scan: &Scan,
-    mark: &str,
-    row: &RowId,
-    more: bool,
-) -> usize {
-    const LATER: &str = "WITHDRAWN-AFTER-THE-LOSS";
+async fn after_a_loss(sc: &Scene, scan: &Scan, mark: &str, row: &RowId, more: bool) -> usize {
+    use ciris_persist::federation::BlobStorage as _;
+    let node = &sc.n.engine;
+    let ciris_persist::BackendDispatch::Ceg(b) = node.backend() else {
+        panic!("the CEG store")
+    };
     if more {
-        let ciris_persist::BackendDispatch::Ceg(b) = sc.n.engine.backend() else {
-            panic!("the CEG store")
-        };
         // the words are in a file whose name is their hash, and nothing names it any more
         let files = b.news().bytes_without_record.expect("known");
         let [(sha, _)] = files[..] else {
@@ -908,48 +906,15 @@ async fn after_a_loss(
         let lost = below.delete_fact("BLOBS_RECEIVED", &came).await;
         lost.expect("now it is");
     }
-    assert!(to_ask(&sc.n.engine).await.is_empty(), "nobody has asked");
-    for start in 0..2_u8 {
-        if start == 1 {
-            // a new start knows no keys, so a withdrawal waits again
-            sc.n = person(204, "sqlite::memory:").await;
-            sc.n = person(204, dsn).await;
-        }
-        let (_, w) = put_row(sc, LATER, 210 + start).await;
-        let put = sc.n.engine.put_edition2_statement(&w, None).await;
-        put.expect("the withdrawal is held");
-        assert_eq!(scan.count(LATER.as_bytes()).await.1, 1);
-        if start == 1 {
-            // And over one start more it stays a withdrawal from after the loss.
-            sc.n = person(204, "sqlite::memory:").await;
-            sc.n = person(204, dsn).await;
-        }
-        let node = &sc.n.engine;
-        let swept = node.set_local_device_keys(BTreeSet::new()).await;
-        assert!(swept.expect("the sweep").failed > 0);
-        assert_eq!(scan.count(LATER.as_bytes()).await.1, 0, "the other is cut");
-        assert_eq!(scan.count(mark.as_bytes()).await.1, 1, "and this waits");
-        assert_eq!(to_ask(node).await, [*row]);
-        // the host is told, and the sweep is among what did not go through
-        let news = node.store_news().unwrap();
-        assert_eq!(news.waiting[0].read, "purge_execution");
-        assert_eq!(news.unfinished[0].work, "withdrawal_sweep");
-        assert!(who_gets(sc, row, mark).await.is_empty(), "to nobody");
-    }
-    let node = &sc.n.engine;
-    let said = node.own_copy_answer(&[*row], Answer::Delete).await;
-    assert_eq!(said.expect("the answer").answered, 1);
-    assert!(to_ask(node).await.is_empty(), "it was answered");
+    let swept = node.set_local_device_keys(BTreeSet::new()).await;
+    assert_eq!(swept.expect("the sweep").failed, 0);
+    assert!(to_ask(node).await.is_empty());
     // Without that record nobody knows that the words were this row's, so the sweep does not delete them. They are withheld,
     // and the store names the file and what takes it away.
-    let ciris_persist::BackendDispatch::Ceg(b) = node.backend() else {
-        panic!("the CEG store")
-    };
     let left = b.erased_bytes_left().await.expect("read");
     assert_eq!(left.len(), usize::from(more));
     assert_eq!(scan.count(mark.as_bytes()).await.1, usize::from(more));
     for file in left {
-        use ciris_persist::federation::BlobStorage as _;
         assert_eq!(file.notices.len(), 1);
         b.delete_blob(&file.sha256).await.expect("the remedy");
         assert_eq!(scan.count(mark.as_bytes()).await.1, 0);
@@ -957,37 +922,235 @@ async fn after_a_loss(
     0
 }
 
-/// The lost facts are known by their names. Only a word that is among them is waited for.
+/// The families of a row whose content is all in the row itself.
+#[cfg(feature = "sqlite")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Whole {
+    Age,
+    Place,
+    File,
+}
+
+/// A row of the author that says all in its statement, held on the node: its id, its statement and the author's withdrawal.
+#[cfg(feature = "sqlite")]
+async fn put_whole(sc: &Scene, what: Whole) -> (RowId, Vec<u8>, Vec<u8>) {
+    use ciris_persist::ask::produce as p;
+    let node = &sc.n.engine;
+    let draft = match what {
+        Whole::File => {
+            let (row, w) = put_file(sc, Size::InRow, "ALL-IN-THE-ROW", 201).await;
+            let dir = node.federation_directory();
+            let held = dir.edition2_voices(&row).await.expect("read").remove(0);
+            return (row, held, w);
+        }
+        Whole::Age => p::age_self_declared(&sc.a.pen, "adult", 3_000, None),
+        Whole::Place => {
+            let place = p::LocationProofFacts {
+                cell_id: "8428309ffffffff",
+                cell_resolution: 4,
+                asserted_at_ms: 3_000,
+                valid_until_ms: None,
+                placement: p::LocationPlacement::Commons,
+            };
+            p::location_proof(&sc.a.pen, &place)
+        }
+    };
+    let st = sc.a.engine.sign_draft(&draft.expect("a draft")).await;
+    let st = st.expect("signed");
+    let put = node.put_edition2_statement(&st, None).await;
+    put.expect("the row is held");
+    let w = p::claim_withdraw(&sc.a.pen, &st, None, 4_000).expect("a draft");
+    let w = sc.a.engine.sign_draft(&w).await.expect("signed");
+    (RowId::of_statement(&st).expect("a row"), st, w)
+}
+
+/// Who is given the row, and by which door: the gate, the row by its name, the statement by its own.
+#[cfg(feature = "sqlite")]
+async fn given(sc: &Scene, row: &RowId, st: &[u8]) -> Vec<String> {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    let node = &sc.n.engine;
+    let dir = node.federation_directory();
+    let id = decode_statement(st).expect("decode").statement_id;
+    let mut to = Vec::new();
+    for (who, p) in [("author", &sc.a), ("device", &sc.d), ("stranger", &sc.o)] {
+        let peer = &p.pen.iss;
+        let gate = may_receive(dir.as_ref(), row, peer).await;
+        let by_row = node.statement_for_peer(peer, row).await.expect("a door");
+        let by_id = node.statement_for_peer_by_statement(peer, &id).await;
+        for (door, open) in [
+            ("gate", matches!(gate, Ok(MayReceive::Yes))),
+            ("row", by_row.is_some()),
+            ("statement", by_id.expect("a door").is_some()),
+        ] {
+            if open {
+                to.push(format!("{who} by the {door}"));
+            }
+        }
+    }
+    to
+}
+
+/// CIRISPersist#1389. **What waits is a deletion, never the withholding.** A row that says all in its statement is withdrawn, its cut
+/// has not run, and the store loses facts. On a device of its person the row stays until the person has answered, and from
+/// the first moment nobody is given it. On any other node it is cut as ever.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_that_waits_for_a_word_is_given_to_nobody() {
+    for what in [Whole::Age, Whole::Place, Whole::File] {
+        for keys in [&[K::D][..], &[K::O], &[]] {
+            for answer in [Answer::Keep, Answer::Delete] {
+                waits_and_is_withheld(what, keys, answer).await;
+            }
+        }
+    }
+}
+
+#[cfg(feature = "sqlite")]
+async fn waits_and_is_withheld(what: Whole, keys: &'static [K], answer: Answer) {
+    let at = format!("{what:?} {keys:?} {answer:?}");
+    let (home, dsn, _scan) = disk("other.db");
+    let mut sc = scene(200, &dsn).await;
+    let (row, st, w) = put_whole(&sc, what).await;
+    let before = given(&sc, &row, &st).await;
+    assert!(before.contains(&"stranger by the row".to_owned()), "{at}");
+    let put = sc.n.engine.put_edition2_statement(&w, None).await;
+    put.expect("the withdrawal is held");
+    assert_eq!(given(&sc, &row, &st).await, before, "the cut waits, {at}");
+    let own = matches!(keys, [K::D]);
+    let held = |sc: &Scene| {
+        let dir = sc.n.engine.federation_directory();
+        async move { dir.edition2_voices(&row).await.expect("read").len() }
+    };
+    sc.n = person(204, "sqlite::memory:").await;
+    let ceg = home.path().join("other.db.ceg");
+    let lost = ceg.exists();
+    #[cfg(feature = "ceg-under-test")]
+    ciris_persist::store::ceg::for_tests::say_facts_were_lost(&ceg).expect("said");
+    for start in 0..2 {
+        if start == 1 {
+            sc.n = person(204, "sqlite::memory:").await;
+        }
+        sc.n = person(204, &dsn).await;
+        // The first read after the open, before the sweep. On SQLite nothing is lost.
+        let first = given(&sc, &row, &st).await;
+        match lost || (start == 1 && !own) {
+            true => assert!(first.is_empty(), "start {start}, {at}: {first:?}"),
+            false => assert_eq!(first, before, "start {start}, {at}"),
+        }
+        let told = sc.n.engine.set_local_device_keys(keys_of(&sc, keys)).await;
+        let failed = told.expect("the sweep").failed > 0;
+        assert_eq!(failed, lost && own, "start {start}, {at}");
+        assert_eq!(held(&sc).await, usize::from(own), "start {start}, {at}");
+        let swept = given(&sc, &row, &st).await;
+        match own && !lost {
+            // a kept copy, where nothing was lost
+            true => assert_eq!(swept, before, "start {start}, {at}"),
+            false => assert!(swept.is_empty(), "start {start}, {at}: {swept:?}"),
+        }
+        #[cfg(feature = "ceg-under-test")]
+        assert_eq!(
+            to_ask(&sc.n.engine).await,
+            vec![row; usize::from(own)],
+            "{at}"
+        );
+    }
+    if !own {
+        return;
+    }
+    let said = sc.n.engine.own_copy_answer(&[row], answer).await;
+    assert_eq!(said.expect("the answer").answered, 1);
+    let swept = sc.n.engine.withdrawal_sweep().await.expect("sweep");
+    assert_eq!(swept.failed, 0, "{at}");
+    #[cfg(feature = "ceg-under-test")]
+    assert!(to_ask(&sc.n.engine).await.is_empty(), "{at}");
+    let after = given(&sc, &row, &st).await;
+    match answer {
+        // From here on it is a kept copy as any other, and both stores answer the same.
+        Answer::Keep => assert_eq!((held(&sc).await, after), (1, before), "{at}"),
+        Answer::Delete => assert_eq!((held(&sc).await, after), (0, vec![]), "{at}"),
+    }
+}
+
+/// After a loss a withdrawal by somebody else takes no row from anybody.
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cut_waits_only_for_a_word_that_was_lost() {
-    use sha2::Digest as _;
-    const MARK: &str = "THE-NAMES-ARE-KNOWN";
-    for word in ["kept", "deleted", "none of them"] {
-        let (home, dsn, scan) = disk("other.db");
-        let mut sc = scene(200, &dsn).await;
-        let (row, w) = put_row(&sc, MARK, 201).await;
-        let put = sc.n.engine.put_edition2_statement(&w, None).await;
-        put.expect("the withdrawal is held");
-        sc.n = person(204, "sqlite::memory:").await;
-        let folder = home.path().join("other.db.ceg");
-        ciris_persist::store::ceg::for_tests::say_facts_were_lost(&folder).expect("said");
-        sc.n = person(204, &dsn).await;
+async fn a_strangers_withdrawal_withholds_nothing_after_a_loss() {
+    const MARK: &str = "NOT-THE-STRANGERS";
+    let (home, dsn, _scan) = disk("other.db");
+    let mut sc = scene(200, &dsn).await;
+    let (row, _) = put_row(&sc, MARK, 201).await;
+    // No producer makes it and the door refuses it, so it is put below the door.
+    let text = |s: &str| Value::Text(s.to_owned());
+    let key = ciris_crypto::composite::CompositeSigningKey::from_seeds(&[7; 32], &[8; 32]);
+    let payload = Value::Map(vec![
+        (text("asserted_at"), Value::Uint(3_000)),
+        (text("author"), text(&sc.o.pen.iss)),
+        (
+            text("refs"),
+            Value::Map(vec![(text("target"), row_ref(&row.0))]),
+        ),
+    ]);
+    let (who, family) = (&sc.o.pen.iss, "chat:message:.version");
+    let w = sign_row_statement(&key, who, who, "withdraws", family, &payload, vec![]);
+    let w = decode_statement(&w.expect("signed")).expect("decode");
+    let dir = sc.n.engine.federation_directory();
+    assert!(dir.put_edition2_statement(&w).await.expect("put"));
+    drop(dir);
+    let before = who_gets(&sc, &row, MARK).await;
+    assert_eq!(before, ["the author", "a device"]);
+    sc.n = person(204, "sqlite::memory:").await;
+    let ceg = home.path().join("other.db.ceg");
+    ciris_persist::store::ceg::for_tests::say_facts_were_lost(&ceg).expect("said");
+    sc.n = person(204, &dsn).await;
+    assert_eq!(who_gets(&sc, &row, MARK).await, before);
+    let told = sc.n.engine.set_local_device_keys(keys_of(&sc, &[K::D]));
+    told.await.expect("the sweep");
+    assert_eq!(who_gets(&sc, &row, MARK).await, before);
+    assert!(to_ask(&sc.n.engine).await.is_empty());
+}
+
+/// All that a word says is in its key. One that cannot be read is known all the same, and nothing waits.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_word_that_cannot_be_read_still_counts() {
+    for answer in [Answer::Keep, Answer::Delete] {
+        let (home, dsn, _scan) = disk("other.db");
+        let sc = scene(200, &dsn).await;
+        let (row, _, w) = put_whole(&sc, Whole::Place).await;
         let node = &sc.n.engine;
-        let ciris_persist::BackendDispatch::Ceg(b) = node.backend() else {
-            panic!("the CEG store")
-        };
-        let said = serde_json::json!({ "own_copy": word, "target": row.hex() }).to_string();
-        let id = sha2::Sha256::digest(said.as_bytes()).to_vec();
-        b.for_tests()
-            .name_the_lost(&[("PURGE_NOTICES", id)])
-            .expect("named");
+        let put = node.put_edition2_statement(&w, None).await;
+        put.expect("the withdrawal is held");
+        let dir = node.federation_directory();
+        let at = chrono::Utc::now();
+        let noted = ciris_persist::ask::own_copy::record(dir.as_ref(), &row, answer, "node", at);
+        noted.await.expect("noted");
+        // Some bytes of the header go bad, and not its key.
+        let mut hurt = 0;
+        for entry in std::fs::read_dir(home.path().join("other.db.ceg")).expect("the store") {
+            let path = entry.expect("entry").path();
+            if !path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("own-0")
+            {
+                continue;
+            }
+            let mut bytes = std::fs::read(&path).expect("read");
+            let text = b"own_copy_decision";
+            if let Some(at) = bytes.windows(text.len()).position(|w| w == text) {
+                bytes[at] ^= 1;
+                std::fs::write(&path, bytes).expect("write");
+                hurt += 1;
+            }
+        }
+        assert_eq!(hurt, 1);
         let swept = node.set_local_device_keys(BTreeSet::new()).await;
-        let waits = word != "none of them";
-        assert_eq!(swept.expect("the sweep").failed > 0, waits, "{word}");
-        let left = scan.count(MARK.as_bytes()).await.1;
-        assert_eq!(left, usize::from(waits), "{word}");
-        assert_eq!(to_ask(node).await.len(), usize::from(waits), "{word}");
+        assert_eq!(swept.expect("the sweep").failed, 0, "{answer:?}");
+        let damaged = node.store_news().expect("the CEG store").damaged;
+        assert_eq!(damaged[0].kind, "PURGE_NOTICES", "it was met");
+        let held = dir.edition2_voices(&row).await.expect("read").len();
+        assert_eq!(held, usize::from(matches!(answer, Answer::Keep)));
     }
 }
 
