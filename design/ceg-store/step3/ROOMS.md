@@ -289,18 +289,30 @@ Three things read rows and note too little today, because no kept reading asks t
 
 It is not the gate that decides which column holds, but what the reading asked: one that met a fact has met it, whatever gate it was. A message row can be told by rows alone; a small file's row asks for a tombstone.
 
-**The note of the new store.** Each change of a fact is made by one process, in one function, under the store's lock. At that commit it adds to a log like the one of the statements:
+**The note of the new store** (with the part "blobs", which read it against `store/ceg`; "rows" has not answered yet). Each change of a fact is made by one process under the store's lock. It adds to a list in memory, apart from the one of the statements, so that a chunk that is kept ends no reading that rests on rows. An
+entry has a count, a kind and a key of 32 bytes. It means: an answer to a question about (kind, key) may be another. One entry too many costs a question more; one too few breaks the promise.
 
-| | |
-|---|---|
-| **count** | goes up by one for each entry. Apart from the count of the statements, so that a chunk that is kept ends no reading that rests on rows |
-| **kind** | `Blob`, `CameUnder`, `Erasure`, `Tombstone`, `Stub`, `Seal`, `Stream` |
-| **key** | 32 bytes: the digest for `Blob`, `CameUnder` and `Seal`; the notice for `Erasure`; the row for `Stub`; what is erased for `Tombstone`, a digest or a row, so its plane is part of the kind; for `Stream` the SHA-256 of the stream's id |
+| kind | key | an entry when |
+|---|---|---|
+| `Blob` | digest | a blob comes or goes. A delete takes the children of a root along: one for **each** |
+| `CameUnder` | digest | the record of the rows it came under is added to, or goes with the blob |
+| `Erasure` | notice | an erasure is written down, or finished |
+| `Tombstone`, a kind for each plane | what is erased | it is written |
+| `Stub` | row | it is written |
+| `Seal` | the member's digest, and the address of the sealed bytes, for both are asked | a seal comes, goes, or gives way to a new one (then the old address too) |
+| `Stream` | SHA-256 of the stream's id | its list, head or producer changes. **Not when a chunk comes**: the gates of a chunk read no more of the stream than this, so the answer for chunk 7 lives through chunk 8 |
+| `Place` | SHA-256 of the stream's id | a chunk is put at its place. `file_holders` and `owed_files` rest on it |
+| `Named` | digest | a list or a place names it. "Which streams name this digest" is asked by the digest, also of one that is not here |
 
-- **What an entry means:** an answer to a question about (kind, key) may be another. Too many entries cost a question more; one too few breaks the promise.
-- A deletion is an entry like a new fact: a blob that goes, a seal that is taken away.
-- It is written **in the commit of the change**, never after it. A reader that sees the change and not the entry must not be possible.
-- It need not be on the disk. A value does not outlive the process, so the log may begin anew at each open, with a new token. It reaches back as far as the statements' log, 4,096 entries; past that the answer is "cannot say".
+- It is not on the disk: no value outlives the process. It begins anew, with a new token, at each open, **and whenever the index is made again or a damaged record is met for the first time while the store runs**: then an answer can be another though nothing was changed.
+- It reaches back 65,536 entries, not 4,096: one list of some thousand chunks makes an entry for each. Past that the answer is "cannot say", once.
+- After lost records a file without its row counts as here until it is removed. That removal comes after the commit, so it makes an entry of its own.
+
+**The moment between the change and the note.** A commit makes the change readable before the list in memory can say so. An entry made before the commit leaves the same hole for a value that is read between the two. So there are **two counters: `begun`, moved before each change, and `ended`, moved after it**, also after an error or a panic, for
+the change may be there. A value can hold only if both were equal when its question was asked and `begun` has not moved up to the `catch_up` that saw it. `still_good` is true only if `begun` has not moved since the last `catch_up`. It reads two numbers and waits for nobody.
+
+The same holds for the statements on every store, today's too: the count in the database is right, but between two `catch_up`s only the process knows that something was written. There `begun` and `ended` are moved by **every** write of the backend, whatever it writes, at the one place where all writes go through. So none can be
+forgotten, and a write that changed nothing the value rests on costs one `catch_up`, after which the value says true again.
 
 **The door in the directory trait**, with a default for every store that keeps no such log:
 
@@ -315,8 +327,7 @@ async fn facts_changed_since(&self, since: Option<&FactMark>)
 **The clock.** An answer that reads it holds from one instant to another. The reading notes each instant at which it would turn: when a statement about a minor ends, when a window closes. The value carries the nearest one before and the nearest one after the instant it was asked at, and `still_good` is false outside
 the two, also when the clock was set back. A reading that asks the clock and cannot name such an instant gives a value that is false.
 
-**The test, before the code.** On today's stores: a file gate's value is false at once and stays false; a value of a message's gate is true, stays true when a message comes to another room, and is false when the peer's key is revoked. On the new store: a file is go, a takedown is carried out here, the value is false; the same for each line of the table
-of facts. In random worlds, whenever `still_good` is true the full question gives the same answer.
+**The test, before the code.** On today's stores: a file gate's value is false at once and stays false; a value of a message's gate is true, stays true when a message comes to another room, and is false when the peer's key is revoked. On the new store: a file is go, a takedown is carried out here, the value is false; the same for each kind; a reader beside a writer that is held between its commit and its note. In random worlds, whenever `still_good` is true the full question gives the same answer.
 
 **What this is on the tag:** the names and the form for every gate, the promise for the answers that rest on rows, `false` for the others. No migration.
 
