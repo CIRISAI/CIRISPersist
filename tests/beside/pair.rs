@@ -274,6 +274,16 @@ impl Pair {
         let lost = std::mem::take(&mut self.lost);
         if !lost.is_empty() {
             let still = self.missing(stats);
+            for p in lost.iter().filter(|p| still.contains(p)) {
+                let q = super::reads::read("statement", &[*p], &[], &[]);
+                let m = json!({ "ask": [q.to_json()], "now_ms": self.now_ms });
+                let ((_, a), (_, b)) = self.both(&m, 1, stats).pop().expect("one answer");
+                let same = if a == b { "the same" } else { "not the same" };
+                println!(
+                    "  no proof again on side B, the statement is {same}: {} {a:?}",
+                    p.hex()
+                );
+            }
             Self::at_a_kill(
                 if lost.iter().any(|p| still.contains(p)) {
                     "a lost proof is still missing after all was read"
