@@ -290,6 +290,24 @@ fn put<T: Serialize>(
     }])
 }
 
+/// The names of the graph and of the agents' records have the master in them: all are made anew under the one that is to count,
+/// **before it is kept**. Where this is cut that one is still missing, nothing is read, and whichever is given next makes all names
+/// again, from whatever state. Where they are right already nothing is written.
+fn make_names(store: &CegStore, master: &[u8; 32], absence: &Absence) -> ceg_store::Result<()> {
+    #[cfg(feature = "cirisgraph")]
+    super::graph::rename_all(store, master)?;
+    let done = super::agent_records::rename_all(store, master)?;
+    if done.nameless > 0 {
+        // what it means and what mends it is in the table
+        absence.left_out("agent_record_versions");
+        tracing::warn!(
+            forgettings = done.nameless,
+            "ceg: whose record's name nobody knows here under the new key"
+        );
+    }
+    Ok(())
+}
+
 impl CegBackend {
     /// What is missing, said to the host and to the caller.
     fn missing(&self, what: &'static str, how: HowMissing) -> BlobError {
@@ -489,17 +507,7 @@ impl CegBackend {
             }
             // Before the new master is kept: where this is cut the old one is still missing, and the next order makes all names again.
             if is_missing {
-                #[cfg(feature = "cirisgraph")]
-                super::graph::rename_all(store, &names)?;
-                let done = super::agent_records::rename_all(store, &names)?;
-                if done.nameless > 0 {
-                    // what it means and what mends it is in the table
-                    absence.left_out("agent_record_versions");
-                    tracing::warn!(
-                        forgettings = done.nameless,
-                        "ceg: whose record's name nobody knows here under the new key"
-                    );
-                }
+                make_names(store, &names, &absence)?;
             }
             // In one write: a cut leaves both or none, and never a master whose pair is still to be made.
             let place = new_place(store, now)?;
@@ -547,7 +555,11 @@ impl CegBackend {
             let is_it = |held: &Master| (&held.kind, &held.key) == (&back.kind, &back.key);
             let (place, counts) = match master_of(store, &absence)? {
                 Found::None => return Err(refused("no key was lost here").into()),
-                Found::Here(held) if is_it(&held) => return Ok(true),
+                Found::Here(held) if is_it(&held) => {
+                    // it reads whole again by itself, and an order for a new one may have been cut meanwhile
+                    make_names(store, &key, &absence)?;
+                    return Ok(true);
+                }
                 // new ones were ordered: the old place is asked for
                 Found::Here(_) => match read::<Master>(store, spaces::CONTENT_MASTER, ONLY)? {
                     Found::Here(held) if is_it(&held) => return Ok(false),
@@ -572,6 +584,10 @@ impl CegBackend {
             }
             if held && !opens {
                 return Err(refused("the key pair was not sealed under this key").into());
+            }
+            if counts {
+                // an order for a new one may have been cut in the middle of its names
+                make_names(store, &key, &absence)?;
             }
             put(store, spaces::CONTENT_MASTER, &place, &back)?;
             match counts {

@@ -18,7 +18,10 @@ mod scene_clock;
 
 use agent_places::*;
 use ceg_store::sim::SimFiles;
-use ciris_persist::graph::GraphScope;
+use ciris_persist::federation::at_rest_cascade::ContentMasterRow;
+use ciris_persist::federation::BlobStorage;
+use ciris_persist::graph::{GraphScope, GraphService};
+use ciris_persist::{BackendDispatch, Engine};
 use door_cuts::*;
 use serde_json::json;
 
@@ -149,4 +152,120 @@ async fn an_agents_node() {
     cut("a sync", &fresh(), &place(), &[], &again, &[])
         .await
         .is(&[], &[]);
+}
+
+/// A disk with an agent's records and a graph that takes more than one change to rename, whose content master was lost; and the copy
+/// that the host had of the master, with its record.
+async fn without_its_master(words: usize) -> (SimFiles, ContentMasterRow, Vec<u8>) {
+    let files = SimFiles::new().deletes_are_safe();
+    let named = Named::new(&files);
+    let t = Two::new([M, &named.address()]).await;
+    let (one, two) = (t.one(), t.two());
+    for id in ["user/1", "user/2", "user/3"] {
+        put(one, id, json!({"of": id})).await;
+    }
+    put_edge(one, "user/1", "user/2").await;
+    t.meet().await;
+    assert!(forget(two, "user/3").await);
+    for n in 0..words {
+        let id = format!("word/{n}");
+        put_unrecorded(two, a_node(&id, json!({"of": id}), scene_clock::now()), 0).await;
+    }
+    let BackendDispatch::Ceg(ceg) = two.backend() else {
+        panic!("the new store")
+    };
+    let copy = ceg.load_or_init_content_master_row().await.expect("a key");
+    let tests = ceg.for_tests();
+    let record = tests.fact("CONTENT_MASTER", &[0]).await.expect("read");
+    let record = record.expect("a record");
+    tests
+        .delete_fact("CONTENT_MASTER", &[0])
+        .await
+        .expect("gone");
+    drop(t);
+    let mut disk = files.disk();
+    disk.0
+        .insert("facts-lost".into(), std::sync::Arc::new(vec![]));
+    let files = SimFiles::from_disk(disk, true).deletes_are_safe();
+    (files, copy, record)
+}
+
+/// **The power goes while the host's order for new content keys makes all names anew.** Until the new master is kept nothing is read:
+/// an error, and no "none". Then the host orders again, or brings the old master back, and by either every node, edge and record is
+/// found, and what is forgotten goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn all_names_are_made_anew() {
+    const WORDS: usize = 9;
+    let here = GraphScope::Local;
+    let (files, copy, record) = without_its_master(WORDS).await;
+    // whichever master counts now, all is found under it
+    async fn all_is_found(e: &Engine) {
+        for n in 0..WORDS {
+            let id = format!("word/{n}");
+            assert_eq!(says(e, &id).await, Some(json!({"of": id})), "{id}");
+        }
+        for id in ["user/1", "user/2"] {
+            assert_eq!(says(e, id).await, Some(json!({"of": id})), "{id}");
+            assert_eq!(edges(e, id).await, ["user/1->user/2"]);
+            let v = versions(e, id).await;
+            assert_eq!(v.heads.len() + v.waiting.len(), 1, "{id}");
+        }
+    }
+    let is_missing = |e: &Engine| !e.store_news().expect("news").keys_missing.is_empty();
+    let order: Door = Box::new(move |e| {
+        Box::pin(async move {
+            if is_missing(e) {
+                let BackendDispatch::Ceg(ceg) = e.backend() else {
+                    panic!("the new store")
+                };
+                for id in ["user/1", "word/0", "word/8"] {
+                    ceg.get_node(id, here).await.expect_err("no key, no answer");
+                }
+                e.make_new_content_keys().await.expect("ordered");
+            }
+            all_is_found(e).await;
+            "all is found".into()
+        })
+    });
+    let copy = std::sync::Arc::new((copy, record));
+    // the host brings the old one back; or its record reads whole again by itself, and the host brings it back all the same
+    let others = [false, true].map(|by_itself| -> Door {
+        let copy = copy.clone();
+        Box::new(move |e| {
+            let copy = copy.clone();
+            Box::pin(async move {
+                let (copy, record) = &*copy;
+                if by_itself && is_missing(e) {
+                    let BackendDispatch::Ceg(ceg) = e.backend() else {
+                        panic!("the new store")
+                    };
+                    let tests = ceg.for_tests();
+                    let put = tests.put_fact("CONTENT_MASTER", &[0], record);
+                    put.await.expect("put");
+                }
+                let counts = e.bring_back_content_master(copy).await.expect("taken");
+                all_is_found(e).await;
+                for id in ["user/1", "word/7"] {
+                    assert!(forget(e, id).await, "{id}");
+                    assert_eq!(says(e, id).await, None);
+                }
+                format!("it counts: {counts}")
+            })
+        })
+    });
+    let start = place();
+    cut_drawing(
+        "new keys are ordered, and all names made anew",
+        &files,
+        &start,
+        &[],
+        &order,
+        &[
+            ("the old one", &others[0]),
+            ("the old one, whole again", &others[1]),
+        ],
+        &["GRAPH_EDGES", "GRAPH_EDGES_AT", "AGENT_BESIDE"],
+    )
+    .await
+    .is(&["make_new_content_keys"], &[]);
 }
