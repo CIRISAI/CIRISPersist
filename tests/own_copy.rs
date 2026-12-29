@@ -767,10 +767,9 @@ async fn the_rule_is_safe_on_postgres() {
 }
 
 /// CIRISPersist#1389: the author withdraws a row, the withdrawal waits for the device's keys, and the node goes down. Told
-/// its keys at the next start it sweeps, and the row's words are cut.
+/// its keys at the next start it sweeps, and the row's words are cut. From the withdrawal on nobody gets them.
 ///
-/// On the CEG store the log of facts really loses most of its records in between. Then three reads stop the sweep at every
-/// start, and the withdrawn words stay. Once they answer from what is left, the sweep goes through.
+/// On the CEG store the log of facts really loses most of its records in between ([`after_a_loss`]).
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_withdrawal_is_carried_out_at_the_next_start() {
@@ -780,70 +779,215 @@ async fn a_waiting_withdrawal_is_carried_out_at_the_next_start() {
         let (_home, dsn, scan) = disk("other.db");
         let mut sc = scene(200, &dsn).await;
         let (row, w) = put_row(&sc, MARK, 201).await;
+        assert_eq!(who_gets(&sc, &row, MARK).await, ["the author", "a device"]);
         let put = sc.n.engine.put_edition2_statement(&w, None).await;
         put.expect("the withdrawal is held");
         assert_eq!(sc.n.engine.own_copies_waiting().await.unwrap().len(), 1);
+        assert!(who_gets(&sc, &row, MARK).await.is_empty(), "the cut waits");
         // the node goes down, and starts again
         sc.n = person(204, "sqlite::memory:").await;
         #[cfg(feature = "ceg-under-test")]
         lose_facts(&_home.path().join("other.db.ceg"));
         sc.n = person(204, &dsn).await;
-        let node = &sc.n.engine;
+        assert!(who_gets(&sc, &row, MARK).await.is_empty(), "after a start");
         #[cfg(feature = "ceg-under-test")]
-        let left = after_a_loss(node, &scan, MARK, &row, more).await;
+        let left = after_a_loss(&mut sc, &dsn, &scan, MARK, &row, more).await;
         #[cfg(not(feature = "ceg-under-test"))]
         let left = 0;
-        let swept = node.set_local_device_keys(BTreeSet::new()).await;
+        let swept = sc.n.engine.set_local_device_keys(BTreeSet::new()).await;
         let swept = swept.expect("the sweep");
-        assert_eq!((swept.settled, swept.failed), (1, 0), "{swept:?}");
+        assert_eq!(swept.failed, 0, "{swept:?}");
         let found = scan.count(MARK.as_bytes()).await.1;
         assert_eq!(found, left, "in the node's files, {more}");
-        let opened = node.row_payload_opened(&row).await.expect("read");
+        assert!(who_gets(&sc, &row, MARK).await.is_empty(), "after the cut");
+        let opened = sc.n.engine.row_payload_opened(&row).await.expect("read");
         let opened = format!("{:?}", opened.expect("the row itself stays"));
         assert!(!opened.contains(MARK), "nobody reads the words: {opened}");
     }
 }
 
-/// What the sweep does in a store that lost facts, until it goes through. In how many files the words are left then.
+/// A family that is dropped whole says all it has to say in its bare statement. **While its cut waits, the row is handed out**:
+/// no gate asks whether it is withdrawn. It is so on both stores (CIRISPersist#1389).
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_withdrawn_claim_is_handed_out_until_it_is_cut() {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    let (_home, dsn, _scan) = disk("other.db");
+    let sc = scene(200, &dsn).await;
+    let claim = ciris_persist::ask::produce::age_self_declared(&sc.a.pen, "adult", 3_000, None);
+    let claim = sc.a.engine.sign_draft(&claim.expect("the claim")).await;
+    let claim = claim.expect("signed");
+    let row = RowId::of_statement(&claim).expect("a row");
+    let w = ciris_persist::ask::produce::claim_withdraw(&sc.a.pen, &claim, None, 4_000);
+    let w = sc.a.engine.sign_draft(&w.expect("the withdrawal")).await;
+    let node = &sc.n.engine;
+    let dir = node.federation_directory();
+    let mut seen = Vec::new();
+    for step in ["held", "withdrawn, the cut waits", "cut"] {
+        match step {
+            "held" => {
+                _ = node
+                    .put_edition2_statement(&claim, None)
+                    .await
+                    .expect("held")
+            }
+            "cut" => {
+                let swept = node.set_local_device_keys(BTreeSet::new()).await;
+                assert_eq!(swept.expect("the sweep").failed, 0);
+            }
+            _ => {
+                let put = node.put_edition2_statement(w.as_ref().expect("signed"), None);
+                put.await.expect("held");
+            }
+        }
+        for p in [&sc.a, &sc.o] {
+            let sent = node.statement_for_peer(&p.pen.iss, &row).await;
+            let sent = sent.expect("the door").is_some_and(|sent| sent == claim);
+            let may = may_receive(dir.as_ref(), &row, &p.pen.iss).await;
+            seen.push((sent, matches!(may, Ok(MayReceive::Yes))));
+        }
+    }
+    // of each step: the author, then a stranger; whether the whole row was sent, and whether the gate says yes
+    let waits = [(true, true), (true, false)];
+    assert_eq!(seen[..2], waits, "held");
+    assert_eq!(seen[2..4], waits, "the cut waits, and nothing is withheld");
+    assert_eq!(seen[4..], [(false, false); 2], "cut");
+}
+
+/// Whom the node sends the row with its words. The bare row goes to whoever names it, before a withdrawal and after.
+#[cfg(feature = "sqlite")]
+async fn who_gets(sc: &Scene, row: &RowId, mark: &str) -> Vec<&'static str> {
+    let mut who = Vec::new();
+    for (name, p) in [
+        ("the author", &sc.a),
+        ("a device", &sc.d),
+        ("a stranger", &sc.o),
+        ("the node", &sc.n),
+    ] {
+        let sent = sc.n.engine.statement_for_peer(&p.pen.iss, row).await;
+        let sent = sent.expect("the door").expect("the row is held");
+        if sent.windows(mark.len()).any(|w| w == mark.as_bytes()) {
+            who.push(name);
+        }
+    }
+    who
+}
+
+/// The rows that wait for the person's word, as the store lists them.
+#[cfg(feature = "ceg-under-test")]
+async fn to_ask(node: &ciris_persist::Engine) -> Vec<RowId> {
+    let ciris_persist::BackendDispatch::Ceg(b) = node.backend() else {
+        panic!("the CEG store")
+    };
+    let waiting = b.words_to_ask().await.expect("the list");
+    waiting.into_iter().map(|w| RowId(w.row)).collect()
+}
+
+/// A store that lost facts, and does not know which. The word "keep" for the row may be one of them, so its cut waits for the
+/// person's answer, over each start. What is withdrawn after the loss is cut as ever. In how many files the words are left at
+/// the end.
 #[cfg(feature = "ceg-under-test")]
 async fn after_a_loss(
-    node: &ciris_persist::Engine,
+    sc: &mut Scene,
+    dsn: &str,
     scan: &Scan,
     mark: &str,
     row: &RowId,
     more: bool,
 ) -> usize {
-    let ciris_persist::BackendDispatch::Ceg(b) = node.backend() else {
-        panic!("the CEG store")
-    };
-    // the words are in a file whose name is their hash, and nothing names it any more
-    let files = b.news().bytes_without_record.expect("known");
-    let [(sha, _)] = files[..] else {
-        panic!("one file without a record: {files:?}")
-    };
-    let (below, came) = (b.for_tests(), [sha, row.0].concat());
-    let there = below.fact("BLOBS_RECEIVED", &came).await.expect("read");
-    assert!(there.is_some(), "this record was not lost");
+    const LATER: &str = "WITHDRAWN-AFTER-THE-LOSS";
     if more {
+        let ciris_persist::BackendDispatch::Ceg(b) = sc.n.engine.backend() else {
+            panic!("the CEG store")
+        };
+        // the words are in a file whose name is their hash, and nothing names it any more
+        let files = b.news().bytes_without_record.expect("known");
+        let [(sha, _)] = files[..] else {
+            panic!("one file without a record: {files:?}")
+        };
+        let (below, came) = (b.for_tests(), [sha, row.0].concat());
+        let there = below.fact("BLOBS_RECEIVED", &came).await.expect("read");
+        assert!(there.is_some(), "this record was not lost");
         let lost = below.delete_fact("BLOBS_RECEIVED", &came).await;
         lost.expect("now it is");
     }
-    assert_eq!(scan.count(mark.as_bytes()).await.1, 1, "before the sweep");
-    let swept = node.set_local_device_keys(BTreeSet::new()).await;
-    let swept = swept.expect("the sweep");
-    // it answers from what is left, and each answer that may be wrong is counted
-    assert_eq!((swept.settled, swept.failed), (1, 0), "{swept:?}");
-    for read in [
-        "purge_execution",
-        "purge_tombstone_notices",
-        "blob_received_under",
-    ] {
-        assert!(below.may_have_lacked(read) > 0, "{read}");
+    assert!(to_ask(&sc.n.engine).await.is_empty(), "nobody has asked");
+    for start in 0..2_u8 {
+        if start == 1 {
+            // a new start knows no keys, so a withdrawal waits again
+            sc.n = person(204, "sqlite::memory:").await;
+            sc.n = person(204, dsn).await;
+        }
+        let (_, w) = put_row(sc, LATER, 210 + start).await;
+        let put = sc.n.engine.put_edition2_statement(&w, None).await;
+        put.expect("the withdrawal is held");
+        assert_eq!(scan.count(LATER.as_bytes()).await.1, 1);
+        if start == 1 {
+            // And over one start more it stays a withdrawal from after the loss.
+            sc.n = person(204, "sqlite::memory:").await;
+            sc.n = person(204, dsn).await;
+        }
+        let node = &sc.n.engine;
+        let swept = node.set_local_device_keys(BTreeSet::new()).await;
+        assert!(swept.expect("the sweep").failed > 0);
+        assert_eq!(scan.count(LATER.as_bytes()).await.1, 0, "the other is cut");
+        assert_eq!(scan.count(mark.as_bytes()).await.1, 1, "and this waits");
+        assert_eq!(to_ask(node).await, [*row]);
+        assert!(who_gets(sc, row, mark).await.is_empty(), "to nobody");
     }
-    assert_eq!(b.news().unfinished, []);
-    // Without that record nobody knows that the words were this row's, so the sweep does not delete them. It says "settled"
-    // all the same. They are withheld, and the store's news names the file.
-    usize::from(more)
+    let node = &sc.n.engine;
+    let said = node.own_copy_answer(&[*row], Answer::Delete).await;
+    assert_eq!(said.expect("the answer").answered, 1);
+    assert!(to_ask(node).await.is_empty(), "it was answered");
+    // Without that record nobody knows that the words were this row's, so the sweep does not delete them. They are withheld,
+    // and the store names the file and what takes it away.
+    let ciris_persist::BackendDispatch::Ceg(b) = node.backend() else {
+        panic!("the CEG store")
+    };
+    let left = b.erased_bytes_left().await.expect("read");
+    assert_eq!(left.len(), usize::from(more));
+    assert_eq!(scan.count(mark.as_bytes()).await.1, usize::from(more));
+    for file in left {
+        use ciris_persist::federation::BlobStorage as _;
+        assert_eq!(file.notices.len(), 1);
+        b.delete_blob(&file.sha256).await.expect("the remedy");
+        assert_eq!(scan.count(mark.as_bytes()).await.1, 0);
+    }
+    0
+}
+
+/// The lost facts are known by their names. Only a word that is among them is waited for.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_waits_only_for_a_word_that_was_lost() {
+    use sha2::Digest as _;
+    const MARK: &str = "THE-NAMES-ARE-KNOWN";
+    for word in ["kept", "deleted", "none of them"] {
+        let (home, dsn, scan) = disk("other.db");
+        let mut sc = scene(200, &dsn).await;
+        let (row, w) = put_row(&sc, MARK, 201).await;
+        let put = sc.n.engine.put_edition2_statement(&w, None).await;
+        put.expect("the withdrawal is held");
+        sc.n = person(204, "sqlite::memory:").await;
+        let folder = home.path().join("other.db.ceg");
+        ciris_persist::store::ceg::for_tests::say_facts_were_lost(&folder).expect("said");
+        sc.n = person(204, &dsn).await;
+        let node = &sc.n.engine;
+        let ciris_persist::BackendDispatch::Ceg(b) = node.backend() else {
+            panic!("the CEG store")
+        };
+        let said = serde_json::json!({ "own_copy": word, "target": row.hex() }).to_string();
+        let id = sha2::Sha256::digest(said.as_bytes()).to_vec();
+        b.for_tests()
+            .name_the_lost(&[("PURGE_NOTICES", id)])
+            .expect("named");
+        let swept = node.set_local_device_keys(BTreeSet::new()).await;
+        let waits = word != "none of them";
+        assert_eq!(swept.expect("the sweep").failed > 0, waits, "{word}");
+        let left = scan.count(MARK.as_bytes()).await.1;
+        assert_eq!(left, usize::from(waits), "{word}");
+        assert_eq!(to_ask(node).await.len(), usize::from(waits), "{word}");
+    }
 }
 
 /// Most of the log of facts is spoilt, and the index is gone.

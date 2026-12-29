@@ -418,6 +418,19 @@ impl ForTests<'_> {
         self.0.absence().sure()
     }
 
+    /// The facts that were lost are these and no others, each by the name of its space and its key.
+    ///
+    /// # Errors
+    /// No such space.
+    pub fn name_the_lost(&self, names: &[(&str, Vec<u8>)]) -> Result<(), Error> {
+        let names = names
+            .iter()
+            .map(|(name, key)| Ok((space(name)?, key.clone())));
+        let names = names.collect::<Result<BTreeSet<_>, Error>>()?;
+        self.0.absence().name_the_lost(names);
+        Ok(())
+    }
+
     /// How many answers of this read may have been wrong since the open.
     pub fn may_have_lacked(&self, read: &str) -> u64 {
         self.0.absence().given(read)
