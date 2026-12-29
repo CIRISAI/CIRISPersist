@@ -30,6 +30,8 @@ struct Few {
     /// One sync of so many is done.
     one_of: u64,
     syncs: Arc<AtomicU64>,
+    /// What it says of itself.
+    says: Durability,
 }
 struct FewFile(SimFile, u64, Arc<AtomicU64>);
 
@@ -48,7 +50,7 @@ impl Files for Few {
         Ok(None)
     }
     fn durability(&self) -> Durability {
-        Durability::BestEffort
+        self.says
     }
 }
 impl File for FewFile {
@@ -74,8 +76,8 @@ impl File for FewFile {
 
 type OnFew = Store<Few, EngineOn<Few>, ByBytes>;
 
-fn open_few(files: &SimFiles, one_of: u64) -> Result<(OnFew, ceg_store::store::Opening)> {
-    let few = Few { files: files.clone(), one_of, syncs: Arc::default() };
+fn open_few(files: &SimFiles, one_of: u64, says: Durability) -> Result<(OnFew, ceg_store::store::Opening)> {
+    let few = Few { files: files.clone(), one_of, syncs: Arc::default(), says };
     Store::open(Arc::new(few.clone()), || settings().open_index(few.clone()), ByBytes(1), settings())
 }
 
@@ -101,6 +103,16 @@ struct Count {
 
 #[test]
 fn a_few_syncs_give_no_wrong_answer() {
+    assert_eq!(count(Durability::BestEffort), 0);
+}
+
+/// The volume says that it keeps syncs, and lies: the store believes it, and nobody promises anything then. Only counted.
+#[test]
+fn what_a_volume_that_lies_costs() {
+    println!("{} disks with a wrong answer or a loss that nobody tells of", count(Durability::Synced));
+}
+
+fn count(says: Durability) -> u64 {
     let full = std::env::var("FULL").is_ok();
     let mut counts = BTreeMap::<(u64, &str), Count>::new();
     for seed in 1..=if full { 40 } else { 2 } {
@@ -108,7 +120,7 @@ fn a_few_syncs_give_no_wrong_answer() {
             let (files, mut rng) = (SimFiles::new(), Rng(seed * 100 + one_of));
             let (mut closed, mut history) = (vec![], History::new());
             for round in 0..4u64 {
-                let (s, _) = open_few(&files, one_of).unwrap();
+                let (s, _) = open_few(&files, one_of, says).unwrap();
                 for n in 0..12u64 {
                     let live: Vec<_> = s.feed(0, usize::MAX).unwrap().into_iter().filter(|h| !h.erased).collect();
                     match rng.below(8) {
@@ -149,7 +161,7 @@ fn a_few_syncs_give_no_wrong_answer() {
                     }
                     let c = counts.entry((one_of, if bit { "and a bit in a head" } else { "cut" })).or_default();
                     let place = format!("seed {seed}, after {after}, disk {variant}");
-                    look(c, disk, one_of, &history, &place);
+                    look(c, disk, (one_of, says), &history, &place);
                 }
             }
         }
@@ -160,7 +172,7 @@ fn a_few_syncs_give_no_wrong_answer() {
         bad += c.wrong + c.less + c.untold + c.panics;
     }
     assert!(counts.values().map(|c| c.used).sum::<u64>() > 20, "no index was used");
-    assert_eq!(bad, 0);
+    bad
 }
 
 /// What is shown, its lists, whether the index was made again, whether a loss was told, and what reads "damaged".
@@ -168,11 +180,11 @@ type Answer = (Names, String, bool, bool, Vec<Vec<u8>>);
 /// All that was ever under a name, in order.
 type History = BTreeMap<Vec<u8>, Vec<Found>>;
 
-fn look(c: &mut Count, disk: Disk, one_of: u64, history: &History, place: &str) {
+fn look(c: &mut Count, disk: Disk, (one_of, says): (u64, Durability), history: &History, place: &str) {
     c.disks += 1;
     let ask = |disk: Disk| {
         let files = SimFiles::from_disk(disk, false);
-        let (s, opening) = open_few(&files, one_of)?;
+        let (s, opening) = open_few(&files, one_of, says)?;
         let told = !opening.damage.is_empty() || opening.facts_lost || opening.cut > 0;
         let damaged = history.keys().filter(|name| match name[0] {
             b'f' => matches!(s.fact(1, &name[3..]), Err(Error::Damaged { .. })),
