@@ -3285,6 +3285,32 @@ that a halt was put in force again at a read and that its time counts from then.
 rows the comparison saw given while their withdrawal waited: one seen with its bytes in the row, two
 inferred. The comparison: 320,000 steps, no difference.
 
+### The proof now sees a served old value: 16 of 27,004 disks on the store as it is (2026-12-29, 04:10 UTC)
+
+Part E's second reader takes, for each key, its last record with a sound head; no other value may
+be served. On a volume that keeps no syncs, five workloads, 27,004 disks (its commit 82ac12b6d on
+`ceg-store/e-proof`; not run by the lead):
+- **the store's code as it is in `step1`: 16 disks serve an old value, with no damage told.**
+- with part B's branch for the walk, not merged: 4 disks. On it the erased row's keys are right in
+  all 16 cases and no second open differs from the first.
+- The four: the key's last record has a whole value and a torn mark, half of which arrived. The log
+  reads a damaged mark over a whole body as "not written over" and serves the value. **The bar: a
+  mark that is neither all zeros nor sound is never read so without a word; the key is told and
+  reads "damaged"; the body stays.** Part B weighs the way.
+Also run by part E, on the code as it is:
+- The power cut in the open that takes the names of lost facts along, and again in the open after
+  it: 4,716 opens, 447 first cuts while the third file was there. Every lost fact reads "damaged" or
+  the open says that facts are lost; no sound fact is touched; the file never stays.
+- No sound head in the index at all: 11,685 opens; the index is made again at the first open each
+  time, and told.
+- Part G's find on the check: confirmed, 3 of 3 before the mend, all told after it.
+- **Against its own test:** the aimed hurts had become blind to one fault with 3 workloads, and 8
+  did not show it either. The test takes a workload that does now, its breakage is seen to fail
+  again, and the short round takes 40.
+**The final hash is named only when these are in, each checked by the lead:** part B's walk, the
+lost fact named without an index, the lost log set aside, and the torn mark; part C's two heads
+with the tie to the log; part D's index made again in a running store.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
