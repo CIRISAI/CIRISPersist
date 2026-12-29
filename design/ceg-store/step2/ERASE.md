@@ -12,15 +12,14 @@ the two drops of section 3 are written and tested on the new store (section 9).
 - Of the 23 functions a counted test reaches 9. I write **11**: the 9, `store_purge_execution` (the 9 need it) and
   `purge_tombstones_of` (every finalize calls it, but the tests of a finalize ask for SQLite by name, so the count does not
   see it).
-- **Nobody calls `drop_held_row`.** Its one caller is `lapse_short_counted_rows`, and nothing in this repository calls
-  that, no test either. It stays "not yet", and so there is no note, nothing at an open and no look in a put (section 5).
+- `drop_held_row` has no caller in the crate, but a host can reach it. It is written, with a note that an open finishes (section 5).
 - No function of this group removes bytes. The callers do, through the part "blobs" (section 6).
 - A takedown cannot meet a piece that is half written: in step 2 a receiver gathers in memory. **Step 3 brings that crossing.**
 - `Store::change` takes time with the square of the number of facts (section 2). The repair is B14 in the store.
 
 **Decided by the lead (2026-12-28):** one lock for the whole backend, the one in `held.rs`: every write that looks before it
 writes takes it, and reads never take it. For bytes: the look and the commit are under it (finishing a piece, the change of its
-fact, a removal), while the bytes of a piece may be written before. `drop_held_row` stays "not yet".
+fact, a removal), while the bytes of a piece may be written before. `drop_held_row` stays "not yet" (changed on 2026-12-29: it is written).
 `purge_tombstones_of` is written. A purge stays one `change`. Attestations get a space now.
 
 ## 1. The facts
@@ -168,36 +167,39 @@ In the store:
 
 | function | why |
 |---|---|
-| `drop_held_row` | no caller (section 5) |
 | `purge_delete_tombstoned_statements` | no caller. One `erase` when somebody needs it |
-| `purge_delete_tombstoned_trace` | a steward's purge calls it for the plane `trace`. This backend keeps no traces yet |
 | `purge_delete_tombstoned_attestation`, `purge_scan_attestations`, `list_withdrawals_since` | they read attestations, and this backend writes none yet. The first has no caller |
 | `purge_trace_ids_for_llm_model`, `purge_trace_ids_signed_by`, `purge_trace_row_counts`, `delete_traces_for_agent_id_hash` | they read traces |
 | `drop_group_projection_row` | reached by no test |
 
 ## 5. `drop_held_row` and its note
 
-**The call.** `fold.rs:1836`, in `lapse_short_counted_rows`. That function is public, and nothing in `src/` or `tests/` calls it.
-`FSD/archive/v62_release/DELETE_LIST.md` has it on its list. I cannot see from here whether a host calls it.
+**Who can call it.** One function, `lapse_short_counted_rows` (`fold.rs`), which is `pub`. Nothing in the crate calls that: its host verb,
+`Engine::execute_cosign_due`, is gone, and only comments still name it. So no node takes this way by itself, and a host can. My first word, "nobody
+calls it", was true of the crate and not of hosts. It was "not yet" by decision, and is written since the lead decided that what a host can
+reach is written.
 
-**When a note can stay without a cut.** `ROWS.md` gives a full disk as the example. A full disk stops the store: only the first
-write of a piece's removal is let off. So what is left is a read that fails before a step begins to write. That is
-rare, but it can be.
+SQLite, in one transaction: stops with 0 unless the row's fold record gives a reason and no attestation has its id; deletes the statements, the
+names and the fold record; answers the number of statements. A record without a row is deleted too (ran).
 
-**The hole.** The plan: a note, `erase`, then one `change` that deletes the fold record and the note; a put of a row that
-has a note and is erased does that last step first. Now take a bundle that is held short of its count:
+In the store, under the lock:
 
-1. `drop_held_row` erases it, and the last `change` fails on such a read. The note and the old record stay.
-2. The bundle is offered again and is still short. `genesis.rs:3465` writes its fold record, "held", **before** its voices.
-3. Its voices are put. The put finds the note and the erased row, and deletes the fold record: the **new** one.
-4. The voices are now held with no record. The code says what that means: "a stored voice whose object is not fold-held
-   reads as a concluded bundle".
+| step | call | a cut after it leaves | mended by |
+|---|---|---|---|
+| 1 | reads: the record, the attestation, the voices | nothing | |
+| 2 | one `change`: the note, with the numbers of the voices that are to go | the row as it was, and the note | the open: it asks step 1 again and does the rest |
+| 3 | `erase(row)`, then the generation | the row erased, its record, the note | the open: step 4 |
+| 4 | one `change`: the record and the note out | nothing | |
 
-**The repair.** `put_fold_record` and `put_fold_reason` finish the note on their row before they write, as a put does. It is
-one read of a fact more for each fold record. Then step 2 clears the old record and the note, and step 3 finds nothing.
+**Why a note at all:** neither order of 3 and 4 is mended by the same call. With the record gone first a cut leaves a held row that reads as
+concluded. With the text gone first the record stays for ever: the sweep passes over a row that has no time of its first voice.
 
-**Decided:** none of it is built. The function answers "not yet" and names itself if somebody calls. This page and `ROWS.md`
-keep the design. The space `ROWS_DROPPING` is there and unused.
+**Why the numbers are in it.** A note can stay without a cut, after a read that failed before a step began to write. The process goes on, and the row can
+be concluded, or come again. The first plan (`ROWS.md`, section 6) let every put and every fold record finish the note first. With the
+numbers nobody has to: a voice that came later has another number. So an open drops the row only if its voices are exactly the noted ones and it
+still waits. Else only the note goes. That also closes the hole that this section described before (a new record deleted for an old note).
+
+What is left: in that rare case the old record stays "held" beside voices that came again, until a new one is written. That is on the safe side.
 
 **A purge can take a key record away.** The head of `steward_purge.rs` says a purge never reaches a key. A record id `key:...` is refused.
 But a notice can name the **row** of a `key:record`, as `attestation:<row id>`. Tried on SQLite with a counted notice of two holders
@@ -212,6 +214,11 @@ The list that is asked for each row is `ACCOUNTABILITY_RECORD_PREFIXES` (`src/fe
 not `key:record`. With `key:record` put into it for a trial the purge was refused and the test failed. The same list is used in other places,
 so that is a trial and not a proposal. It needs the voices of a majority of the root's holders, so it is no way in for a stranger. It is
 today's Persist, and it is for the owner. The same test passes on the new store.
+
+**A trace in a purge.** `purge_delete_tombstoned_trace` answers "0 and 0" on the new store, which keeps no traces. Its one caller is the finalize of a
+steward's purge (`steward.rs:583`; the takedown's doors reach it through the same finalize). That passes on an error and does not look at the numbers. So
+"not yet" would have stopped each purge that names a trace, with its rows still held. The purge's own answer has no word about traces, on
+either store. A trace that SQLite does hold is deleted there; no such thing can be on the new store.
 
 ## 6. Bytes
 
@@ -344,7 +351,7 @@ text erased before the facts are changed, with a second call that does nothing o
 fail without the gate and with a record that stays.
 
 With the fold records of "keys and fold" the cases `a_purged_row` and `an_erased_row` pass on the new store too, so all of the eight but
-`the_two_nobody_calls`, whose functions stay "not yet" (`headers_in_order` came later, below). Two mistakes were planted once more: a purge that takes the fold
+`the_one_nobody_calls`, whose functions stay "not yet" (`headers_in_order` came later, below). Two mistakes were planted once more: a purge that takes the fold
 record along, and an erasure that leaves it. Each was found by its case.
 
 The two later tests, `receipts_that_outlive_their_row_go_at_the_next_open` and `a_read_that_may_go_on_says_none`, were seen to fail with an open
@@ -368,3 +375,9 @@ with a second call that does nothing once there is a stub.
 reads each header. `headers_in_order` holds SQLite's answers for both: the place is cut to microseconds, the id is compared as text also where
 it is no id, and every size of a page gives the same walk over 603 headers. While records are lost it stops: a peer that was given a page
 with a gap would go on behind it. Five mistakes were planted, each found.
+
+**`drop_held_row`** has `a_held_row` and, through the one function that leads to it, `a_short_count_lapses`, both on both stores: 71 hours after its first voice a
+row stays, after 73 it goes, and a row that waits for something else or for nothing stays. For the new store alone: a copy of the folder after
+the note and one after the text, each opened; and two old notes that drop nothing. Five mistakes were planted, each found: no note, the numbers not
+compared, the record not asked at the open, the record left by the open, the door's gate left out. `a_trace_that_is_not_held_stops_no_purge`
+(`tests/purge_key_record.rs`) goes through the steward's doors on both stores, and failed with "not yet" put back.

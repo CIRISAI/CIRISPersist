@@ -61,8 +61,11 @@ fn pen(seed: u8) -> Pen {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_steward_purge_that_names_the_row_of_a_key_record_takes_it_away() {
+/// The clock is the whole process's, so one test at a time.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A node, its clock, and a person's key record that it holds, with the row of it.
+async fn scene() -> (Engine, Arc<OffsetClock>, Vec<u8>, RowId) {
     std::env::set_var("CIRIS_TESTING_MODE", "true");
     ciris_persist::federation::edition2::genesis::add_test_attestation_root(
         ciris_persist::federation::edition2::fixture_genesis::mock_attestation_root_der(),
@@ -89,17 +92,22 @@ async fn a_steward_purge_that_names_the_row_of_a_key_record_takes_it_away() {
         .expect("the door keeps it");
     let dir = node.federation_directory();
     assert_eq!(dir.edition2_voices(&record_row).await.unwrap().len(), 1);
+    drop(dir);
+    (node, clock, record, record_row)
+}
 
+/// A steward's notice over this selection, with the voices of two holders of three, held by the node.
+async fn counted_notice(node: &Engine, selection: &[String]) -> RowId {
+    let dir = node.federation_directory();
     let root = ciris_persist::ask::root::in_force(dir.as_ref(), None, None)
         .await
         .expect("the genesis in force");
-    let selection = vec![row_record(&record_row)];
     let notice = steward_purge_notice(
         &pen(1),
         &StewardPurgeNotice {
             lineage: &root.family_key_id.expect("the lineage's name"),
             bundle: &root.bundle.expect("one bundle in force").0,
-            selection: &selection,
+            selection,
             selection_counts: None,
             content_holders: &[],
             jurisdiction: "US",
@@ -118,7 +126,16 @@ async fn a_steward_purge_that_names_the_row_of_a_key_record_takes_it_away() {
             .await
             .expect("the door keeps it");
     }
-    let id = RowId::of_statement(&first).expect("a row");
+    RowId::of_statement(&first).expect("a row")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steward_purge_that_names_the_row_of_a_key_record_takes_it_away() {
+    let _one = SERIAL.lock().await;
+    let (node, clock, record, record_row) = scene().await;
+    let dir = node.federation_directory();
+    let selection = vec![row_record(&record_row)];
+    let id = counted_notice(&node, &selection).await;
     let done = node
         .steward_purge_execute(&id, &selection, origin::LOCAL)
         .await;
@@ -164,4 +181,39 @@ fn sub_of(statement: &[u8]) -> String {
     ciris_persist::ask::rows::decode_statement(statement)
         .expect("decode")
         .sub
+}
+
+/// A purge that names a trace beside a row, on a node that holds no such trace (the CEG store never holds one): the
+/// finalize goes on, drops the row and closes. What was deleted of the trace is in no answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trace_that_is_not_held_stops_no_purge() {
+    let _one = SERIAL.lock().await;
+    let (node, clock, _, row) = scene().await;
+    let dir = node.federation_directory();
+    let selection = vec!["trace:a-trace".to_owned(), row_record(&row)];
+    let id = counted_notice(&node, &selection).await;
+    let done = node
+        .steward_purge_execute(&id, &selection, origin::LOCAL)
+        .await;
+    let notice = done.expect("executed").notice_id;
+    // the trace comes first, so an error there would leave the row
+    let records = dir.purge_tombstones_of(&notice).await.unwrap();
+    let planes: Vec<_> = records.iter().map(|t| t.plane.as_str()).collect();
+    assert_eq!(planes, ["trace", "attestation"]);
+    let gone = dir.purge_delete_tombstoned_trace("a-trace").await;
+    assert_eq!(gone.expect("no error"), (0, 0));
+    let gone = dir
+        .purge_delete_tombstoned_trace("no tombstone names it")
+        .await;
+    assert_eq!(gone.expect("no error"), (0, 0));
+
+    clock.0.store(73 * 3600, Ordering::SeqCst);
+    let end = node.purge_finalize(&notice).await.expect("finalized");
+    assert_eq!(
+        (end.rows_dropped, end.blobs_evicted, end.voided),
+        (1, 0, false)
+    );
+    assert!(dir.edition2_voices(&row).await.unwrap().is_empty());
+    let header = dir.purge_execution(&notice).await.unwrap().expect("held");
+    assert!(header.finalized_at.is_some(), "the purge is closed");
 }

@@ -155,6 +155,7 @@ impl OpenStore {
         // before anybody has the store, and this before the others
         let absence = lost::Absence::new(found.facts_lost);
         blobs::at_open(&store, &absence)?;
+        erase::at_open(&store)?;
         let held = held::HeldState::open(&store)?;
         Ok(Self {
             store,
