@@ -4052,6 +4052,31 @@ hold is written; it opens the store read-only and prints counts only.
 server, `sqlite` 2,533, `test-anchor` 2,624; five sets to come); step 3's suite on
 `ceg-store/s3-tips`; step 5a's Postgres tests, the build of Edge on it, and the library's size.
 
+### Decided: where a gate's kept answer may promise that it still holds (2026-12-29, 09:36 UTC)
+
+Step 3's part D gives each gate's answer a value that says whether it still holds (`still_good`).
+The Edge lead's condition is that `true` is a promise.
+- The file gates read six things beside rows: whether a blob is here, the rows it came under,
+  erasures and whether they are finished, kept stubs, sealed copies, a stream's manifests and
+  chunks. On SQLite and Postgres none of them moves a count (read by step 3).
+- **No migration with triggers** in 63.x for that: both stores leave, and it costs a row for each
+  blob and chunk on today's path. **And no promise kept by hand** in the doors: one forgotten
+  write breaks it in silence, and it does not see a second process.
+- **So:** on SQLite and Postgres a gate that rests only on rows may promise; a file gate's value
+  always says "ask again", as Edge does today, and a test pins that. On the new store every such
+  change is a commit of one process through one function; the store notes a kind and a key there,
+  and the file gates promise. Step 3 fixes the form with "rows" and "blobs"; they build it on the
+  tag after the first commit there.
+- A value that rests on the clock carries the instant until which it holds.
+**Part A for a pull request** is 080ec76a with 5b814991: the store answers in one read what is
+behind a row, and writes no kept stub for a row that goes nowhere (63.9.0 writes one). It touches
+the store traits, so step 5a's pull request goes first and part A is rebased on it.
+**From the Edge lead, for a small pull request after the doors':** the door for a peer's statement
+compares the row id the sender wrote; Edge books an arrival by the statement id. Part P proposes
+how the door says, or checks, the statement id of what it kept.
+**The same bytes posted as two files:** the end of one posting leaves the other whole, on both
+stores, whichever ends first ("blobs", `tests/same_file_two_rooms.rs`, for the branch on the tag).
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
