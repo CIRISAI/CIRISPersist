@@ -302,6 +302,53 @@ mod below_every_door {
         assert_eq!(std::fs::read(&log).unwrap(), bytes);
     }
 
+    /// All files are gone but one note of the store. It is no new store: the node opens and serves, and every open says that both logs were
+    /// lost, until the host has judged it. (`Error::Lost` is for who does not let the store begin them anew; the backend does.)
+    #[tokio::test]
+    async fn a_folder_with_one_note_left_is_no_new_store() {
+        use ciris_persist::store::ceg::Which;
+        for left in ["newest-log", "newest-own", "confirmed"] {
+            let home = tempfile::tempdir().unwrap();
+            let folder = home.path().join("store");
+            let address = format!("ceg://{}", folder.display());
+            let row = statements(1).remove(0);
+            {
+                let engine = open(&address).await.unwrap();
+                assert_eq!(engine.store_news().unwrap().logs_lost, [], "a new one");
+                let directory = engine.federation_directory();
+                assert!(directory.put_edition2_statement(&row).await.unwrap());
+                let t = ceg(&engine).for_tests();
+                t.put_fact("DEVICE", b"a", b"1").await.unwrap();
+            }
+            let mut there = false;
+            for file in std::fs::read_dir(&folder).unwrap() {
+                let file = file.unwrap();
+                if file.file_name() == left {
+                    there = true;
+                } else if file.path().is_dir() {
+                    std::fs::remove_dir_all(file.path()).unwrap();
+                } else {
+                    std::fs::remove_file(file.path()).unwrap();
+                }
+            }
+            assert!(there, "{left}");
+            for again in 0..2 {
+                let engine = open(&address).await.expect(left);
+                let news = engine.store_news().unwrap();
+                let mut lost: Vec<_> = news.logs_lost.iter().map(|l| l.log).collect();
+                lost.sort_by_key(|l| *l == Which::Facts);
+                let both = [Which::Statements, Which::Facts];
+                assert_eq!(lost, both, "{left}, {again}: {news:?}");
+                assert!(news.records_lost && news.statements_lost, "{left}, {again}");
+                assert!(!news.is_well());
+                // it serves
+                let directory = engine.federation_directory();
+                let new = directory.put_edition2_statement(&row).await.unwrap();
+                assert_eq!(new, again == 0, "{left}");
+            }
+        }
+    }
+
     /// After facts were lost the node opens and serves, takes in what is new, and says loudly that it lost some: the host has
     /// the message before the first answer that may be wrong, and the evidence as data. It stays so at every later open.
     #[tokio::test]
