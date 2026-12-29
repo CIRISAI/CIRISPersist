@@ -640,6 +640,8 @@ impl Engine {
         row: &RowId,
         node: &str,
     ) -> Result<bool, BlobPlaneError> {
-        on_backend!(self, b => blobs::cut_if_withdrawn(b, row, node).await)
+        // Boxed: `with_device_keys` around it holds its future twice, which made
+        // 29 kB on the caller's stack.
+        on_backend!(self, b => Box::pin(blobs::cut_if_withdrawn(b, row, node)).await)
     }
 }

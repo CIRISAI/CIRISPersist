@@ -1613,6 +1613,18 @@ async fn one_list_for_good(dsn: String) {
     );
 }
 
+/// The cut is asked in the scope of the device's keys, which holds its future
+/// twice. It stays small there, so that no caller has to box it.
+async fn the_cut_is_a_small_future(dsn: String) {
+    let sc = scene(&dsn).await;
+    let (e, node) = (&sc.node.engine, &sc.node.pen.iss);
+    let row = RowId([0; 32]);
+    let cut = with_device_keys(None, e.cut_withdrawn_file_blob(&row, node));
+    let size = std::mem::size_of_val(&cut);
+    assert!(size < 2_048, "{size} bytes");
+    assert!(!cut.await.unwrap(), "no such row: nothing is cut");
+}
+
 /// Every SQL statement that runs on a store in memory, by its text.
 static RAN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -2003,4 +2015,5 @@ both!(
     ranges,
     a_clear_manifest,
     small_doors,
+    the_cut_is_a_small_future,
 );
