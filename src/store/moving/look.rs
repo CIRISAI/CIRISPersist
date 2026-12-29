@@ -92,7 +92,7 @@ impl Uses {
                 !self.used.contains(&group) && self.left(group) == Some(Left::Delete)
             }
             Class::Earlier {
-                read_by: ReadBy::Nobody,
+                read_by: ReadBy::Nobody | ReadBy::Shut,
                 ..
             } => self.earlier == Some(Left::Delete),
             _ => false,
@@ -443,6 +443,7 @@ impl fmt::Display for Look {
                     Class::Earlier { read_by, text } => {
                         let read = match read_by {
                             ReadBy::Door => "still read",
+                            ReadBy::Shut => "read only behind a door that is shut",
                             ReadBy::Public => "a public function reads it",
                             ReadBy::Nobody => "this release neither reads nor erases it",
                         };

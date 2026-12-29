@@ -1,15 +1,17 @@
 //! Moving an SQLite store over (CIRISPersist#1389, step 4): which store is in use, the copy, the mark, the emptying, and a kill at every step.
 #![cfg(all(feature = "ceg-under-test", feature = "host"))]
 
+use ceg_store::sim::{Disk, Rng, SimFiles};
 use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::federation::edition2::index_reads::RowSelector;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::receipts::with_receipts;
 use ciris_persist::federation::edition2::store::put_row_sqlite;
 use ciris_persist::federation::FederationDirectory;
+use ciris_persist::store::ceg::on_sim::{put_disk, take_disk};
 use ciris_persist::store::moving::look::{look, Left, Stop, Uses};
 use ciris_persist::store::moving::over::{
-    before_it_is_used, folder_of, move_store, At, How, Outcome, Refused,
+    at_each_point, before_it_is_used, folder_of, move_store, At, How, Outcome, Refused,
 };
 use ciris_persist::store::moving::tables::Group;
 use ciris_persist::store::{ceg::CegBackend, sqlite::SqliteBackend, Backend};
@@ -19,6 +21,7 @@ use rusqlite::Connection;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 /// Is in the bytes of each statement.
 const WORD: &[u8] = b"SOMEBODYS-WORDS";
@@ -74,12 +77,16 @@ async fn empty_store(home: &Path) -> PathBuf {
 
 /// A store of [`ROWS`] statements, some with receipts that came later, and one dropped.
 async fn old_store(home: &Path) -> PathBuf {
+    old_store_of(home, ROWS).await
+}
+
+async fn old_store_of(home: &Path, rows: u64) -> PathBuf {
     let path = empty_store(home).await;
     let mut ids: Vec<RowId> = vec![];
     {
         let mut c = Connection::open(&path).expect("open");
         let tx = c.transaction().expect("begin");
-        for n in 0..ROWS {
+        for n in 0..rows {
             let row = decode_statement(&statement(n, ids.last().copied())).expect("decode");
             assert!(put_row_sqlite(&tx, &row).expect("put"));
             ids.push(row.row_id);
@@ -96,7 +103,7 @@ async fn old_store(home: &Path) -> PathBuf {
     let b = SqliteBackend::open(path.display().to_string())
         .await
         .expect("open");
-    for n in [3usize, 300, 599] {
+    for n in [3usize, 200, rows as usize - 1] {
         let held = b.edition2_voices(&ids[n]).await.expect("voices").remove(0);
         let more = with_receipts(&held, &[receipt(n as u8)]).expect("receipts");
         let row = decode_statement(&more).expect("decode");
@@ -550,6 +557,216 @@ async fn what_is_left_over_goes_or_is_named_each_time() {
     assert_eq!(move_store(&path, &how, &mut go).expect("moved"), with(&[]));
     let old = std::fs::read(&path).expect("read");
     assert!(!old.windows(10).any(|w| w == b"KEPT-WORDS"));
+}
+
+/// The power goes at operations all along on the new store's files, with what was not safe there, missing or torn. The old file is on the machine's own disk:
+/// it is as it was before the mark or behind it. After each cut exactly one store is in use, and the next call ends the move.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_power_cut_under_the_new_store() {
+    let home = tempfile::tempdir().expect("tempdir");
+    // two batches
+    let path = old_store_of(home.path(), 300).await;
+    let before = of_old(&path).await;
+    // all of it in the one file, so that a copy of the file is the store
+    Connection::open(&path)
+        .expect("open")
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .expect("checkpoint");
+    let disk = SimFiles::from_disk(Disk::default(), true);
+    put_disk(&folder_of(&path).display().to_string(), &disk);
+    // the old file at the mark, and how many operations there were then
+    let marks: Arc<Mutex<Vec<(usize, PathBuf)>>> = Arc::default();
+    let look = (marks.clone(), disk.clone(), path.clone());
+    at_each_point(move |name| {
+        let (marks, disk, path) = &look;
+        if name.ends_with("the mark") {
+            let mut marks = marks.lock().expect("marks");
+            let kept = PathBuf::from(format!("{}.{}", path.display(), marks.len()));
+            let wal = std::fs::metadata(format!("{}-wal", path.display())).map_or(0, |m| m.len());
+            assert_eq!(wal, 0, "the file alone is not the whole store");
+            std::fs::copy(path, &kept).expect("copy");
+            marks.push((disk.record().len(), kept));
+        }
+    });
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    at_each_point(|_| ());
+    let record = Arc::new(disk.record());
+    let marks = marks.lock().expect("marks").clone();
+    let [(at, unmarked), (same, marked)] = &marks[..] else {
+        panic!("{marks:?}");
+    };
+    assert_eq!(
+        at, same,
+        "the new store was written while the mark was made"
+    );
+    assert!(*at > 30 && record.len() > *at, "{at} of {}", record.len());
+    let (at, unmarked, marked) = (*at, unmarked.clone(), marked.clone());
+
+    // every third operation and all around the mark, or every one with `CIRIS_MOVE_CUTS=all`
+    let every = if std::env::var("CIRIS_MOVE_CUTS").is_ok() {
+        1
+    } else {
+        3
+    };
+    let cuts: Vec<(usize, u64)> = (0..=record.len())
+        .filter(|n| n % every == 0 || n.abs_diff(at) <= 3)
+        .flat_map(|n| {
+            let near = n.abs_diff(at) <= 3;
+            (0..5)
+                .filter(move |v| near || *v == n as u64 / 3 % 5)
+                .map(move |v| (n, v))
+        })
+        .collect();
+    println!(
+        "{} cuts, the mark is at {at} of {}",
+        cuts.len(),
+        record.len()
+    );
+    let mut tasks = vec![];
+    for part in cuts.chunks(cuts.len().div_ceil(4)) {
+        let (part, record, before) = (part.to_vec(), record.clone(), before.clone());
+        let (unmarked, marked) = (unmarked.clone(), marked.clone());
+        tasks.push(tokio::spawn(async move {
+            for (n, variant) in part {
+                for old in [&unmarked, &marked] {
+                    let is_marked = old == &marked;
+                    if (n < at && is_marked) || (n > at && !is_marked) {
+                        continue;
+                    }
+                    let what = format!("after {n}, kind {variant}, marked {is_marked}");
+                    let home = tempfile::tempdir().expect("tempdir");
+                    let path = home.path().join("old.db");
+                    std::fs::copy(old, &path).expect("copy");
+                    let name = folder_of(&path).display().to_string();
+                    let left = record.disk(n, variant, &mut Rng(n as u64));
+                    put_disk(&name, &SimFiles::from_disk(left, true));
+                    if !is_marked && n % 3 == 0 {
+                        before_it_is_used(&path).unwrap_or_else(|e| panic!("{what}: {e}"));
+                        assert_eq!(of_old(&path).await, before, "{what}");
+                    }
+                    let done = moves(&path).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert_eq!(done, moved(&path), "{what}");
+                    assert_eq!(of_new(&path).await, before, "{what}");
+                    take_disk(&name);
+                }
+            }
+        }));
+    }
+    for t in tasks {
+        t.await.expect("a part");
+    }
+}
+
+/// Too little room at the start, and a disk that becomes full at any point. The old store stays in use, and nothing of the copy is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disk_with_too_little_room() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = old_store(home.path()).await;
+    let before = of_old(&path).await;
+    let name = folder_of(&path).display().to_string();
+    let need = look(&path, &Uses::default()).expect("look").need;
+
+    let small = SimFiles::new();
+    small.set_free(Some(need - 1));
+    put_disk(&name, &small);
+    match moves(&path) {
+        Err(Refused::Stops(l)) => assert_eq!(l.stops, [Stop::NoRoom]),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(small.operations(), 0, "something was written");
+
+    // somebody else fills it meanwhile
+    let mut full = 0;
+    for free in (0u64..5).map(|n| n * 300_000).chain([10, 5_000, 70_000]) {
+        let disk = SimFiles::new();
+        put_disk(&name, &disk);
+        let on = disk.clone();
+        let mut first = true;
+        at_each_point(move |_| {
+            if std::mem::take(&mut first) {
+                on.set_free(Some(free));
+            }
+        });
+        let done = moves(&path);
+        at_each_point(|_| ());
+        assert!(matches!(done, Err(Refused::Full)), "{free}: {done:?}");
+        full += 1;
+        assert!(disk.disk().0.is_empty(), "{free}: the copy is left");
+        assert_eq!(of_old(&path).await, before, "{free}");
+    }
+    assert_eq!(full, 8);
+    // full just after the mark: the old store is in use no more, and the host is not told that it is
+    let disk = SimFiles::new();
+    put_disk(&name, &disk);
+    let on = disk.clone();
+    at_each_point(move |at| {
+        if at == "after the mark" {
+            on.set_free(Some(0));
+        }
+    });
+    let done = moves(&path);
+    at_each_point(|_| ());
+    match done {
+        Err(Refused::AfterTheChange(why)) => assert!(matches!(*why, Refused::Full), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    let l = look(&path, &Uses::default()).expect("look");
+    assert_eq!(l.stops, [Stop::Moved]);
+    assert!(
+        before_it_is_used(&path).is_err(),
+        "the old store is given out"
+    );
+    // with room again the next call does the rest
+    disk.set_free(None);
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    assert_eq!(of_new(&path).await, before);
+    take_disk(&name);
+}
+
+/// Makes a store of `CIRIS_MOVE_ROWS` statements in the folder `CIRIS_MOVE_IN`, for `design/ceg-store/step4/measure/phone.sh`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "it makes a store for a measurement"]
+async fn make() {
+    let folder = std::env::var("CIRIS_MOVE_IN").expect("a folder");
+    let rows = std::env::var("CIRIS_MOVE_ROWS")
+        .expect("how many")
+        .parse()
+        .expect("a number");
+    old_store_of(Path::new(&folder), rows).await;
+}
+
+/// Moves the store in `CIRIS_MOVE_IN` and says how long each part took and how much memory was used at most.
+#[test]
+#[ignore = "a measurement"]
+fn moves_it_and_says_how_long() {
+    let path = PathBuf::from(std::env::var("CIRIS_MOVE_IN").expect("a folder")).join("old.db");
+    let begun = std::time::Instant::now();
+    let mut last = String::new();
+    let done = move_store(&path, &How::default(), &mut |at| {
+        let part = format!("{at:?}")
+            .split('(')
+            .next()
+            .expect("a name")
+            .to_owned();
+        if part != last {
+            println!("{:>8.2} s  {at:?}", begun.elapsed().as_secs_f64());
+            last = part;
+        }
+        ControlFlow::Continue(())
+    });
+    println!(
+        "{:>8.2} s  {}",
+        begun.elapsed().as_secs_f64(),
+        match &done {
+            Ok(_) => "moved".to_owned(),
+            Err(e) => format!("refused: {e}"),
+        }
+    );
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    status
+        .lines()
+        .filter(|l| l.starts_with("VmHWM"))
+        .for_each(|l| println!("{l}"));
 }
 
 /// Run by [`a_kill_at_every_step`] in a process of its own.

@@ -31,7 +31,7 @@ The migrations V300 to V320 make **152 tables** (ran, `measure/tables.py`). The 
 | (c) needed, and without a place in the new store | 2 | needs a space first. Until then a row there stops the move |
 | (d) made again | 6 | not moved. What they answer is compared |
 | (e) left open by the issue | 46 | stay in the old file |
-| (f) nobody writes them in 63.9.0 | 58 | 12 are still read: a row there stops the move. A row in the 46 others stays in the old file, is counted and told |
+| (f) nobody writes them in 63.9.0 | 58 | 7 are still read: a row there stops the move. The 51 others change no answer: deleted or kept by the host's word where they can hold text, else told |
 
 **The rule: no row without an answer.** The move counts the rows of all 152 tables first. A table that it does not know stops it too.
 
@@ -116,9 +116,9 @@ It can say "delete" later, too: the next call then takes the rows out.
 
 58 tables, what is left of the earlier forms. `measure/tables.py --earlier` prints each with who reads it, whether a row can hold somebody's text, and its columns.
 
-- **12 are still read, so a row there stops the move.** A door of the engine leads to 10: `canonical_role_withdrawal`, `federation_community_dek`, `federation_community_dek_member_grants`, `federation_communities`, `federation_community_membership_widenings`, `federation_families`,
-  `federation_family_membership_widenings`, `federation_identity_occurrences`, `federation_identity_occurrence_revocations`, `federation_stream_deks`. A public function that no door reaches leads to 2: `federation_cosign_aliases`, `federation_role_withdrawals`.
-- **46 are read by nobody in this crate.** Their rows change no answer. Where such a table can hold text the host has to say "delete" or "keep" for all of them together, as for a group. A row in one that can hold no text is told and stays.
+- **7 are still read, so a row there stops the move.** `tables.py --earlier` has the door of each: `canonical_role_withdrawal`, `federation_community_dek`, `federation_community_dek_member_grants`, `federation_identity_occurrences`, `federation_stream_deks`, `federation_cosign_aliases`, `federation_role_withdrawals`.
+- **5 are read only behind `admission::owner_of`**, which is an error on every backend: `federation_communities`, `federation_community_membership_widenings`, `federation_families`, `federation_family_membership_widenings`, `federation_identity_occurrence_revocations`. Their rows change no answer and stop nothing. **Whoever mends that door has to look at this again.**
+- **46 are read by nobody in this crate.** Their rows, and those of the 5, change no answer. Where such a table can hold text the host has to say "delete" or "keep" for all of them together, as for a group. A row in one that can hold no text is told and stays.
 - **13 of the 58 can hold a statement or evidence, 7 more can hold words** (a name, a note, a reason).
 
 How it was found: each table's name behind `INSERT`, `UPDATE`, `DELETE` and `SELECT` in `src`, and the callers as `step2/NOT-YET-DOORS.md` has them from the compiler. Two limits: a host can call the store's traits itself, which no search here sees; and SQL that puts a table's name together
@@ -187,7 +187,7 @@ that are there must be a beginning of the list. If not, or if the copy has anyth
 | in 4 to 6: a kill, a power cut | the old store untouched, a part of a copy that the store's own open has mended | goes on |
 | a full disk in 4 to 6 | the call itself wipes and removes the copy, so its room is free again, and says how much was missing | the old store is used. The next start measures again |
 | in 7 | the mark is there or not: one commit of SQLite | goes on from 6 or from 8 |
-| in 8 to 10 | the mark | goes on; the emptying does what is left |
+| in 8 to 10 | the mark | goes on; the emptying does what is left. The call that met the error says that the new store is in use and that it has to be called again |
 
 **A second start** while the first runs does not get the old file and answers "in use by another process". It changes nothing. So it is with any other process that has the old file open (ran, for the lock). The old file's lock is the one that counts, since the new folder must not be made before the room is
 measured. While the move holds the file, others can neither write nor read it (ran). They wait up to the 30 s of their `busy_timeout` and get an error. **No erasure is confirmed that the move does not see.**
@@ -395,7 +395,7 @@ Decided by the lead on 2026-12-29:
 1. The host says which groups of (e) it uses. No engine with two files.
 2. No way back after the mark, and a rehearsal beside it.
 3. The host waits and serves nothing. It is told after each batch and can stop between two.
-4. Of the 58 tables those that something reads stop the move; the others are told.
+4. Of the 58 tables the 7 that something really reads stop the move.
 5. A damaged row stops the move by itself. The app decides, by name.
 6. Built on one process for each store. **The owner's question is still open.**
 7. The small file with the mark stays.
@@ -422,7 +422,23 @@ Open: which groups the Server and the Agent in use still call, and how many proc
 - `tests/move_over.rs`: every line of "which store is in use"; the answers of the old and the new store with their cursors; going on; a copy of another state; damage in the old store and in the copy; another process on the file; the rehearsal; what is left over; and **a kill at every step**. The process ends itself at each of its steps in turn. After each kill exactly one
   store was in use with every answer, and the next call ended the move.
 - 16 mistakes were planted, all in one build of Persist and switched by a variable. The first tests saw 14 of them. No comparison at all, and free pages left as they were, passed. For the second the tests now look at the file just before it is made small: later the pages have left the file, and what was in them stays on the disk unseen.
-- **Not tried yet:** a power cut in any step, a kill from outside at a random time, a full disk, a read-only root, 100,000 rows, a host that keeps the engine open on the old store in the same process.
+- **What now catches the three mistakes that the first tests let through:** the old file emptied before the mark, by the kill test, which asks the old store for its answers after each kill before the mark; no comparison, by `a_copy_that_is_not_the_same_changes_nothing`, which changes one bit of the copy behind its last batch; free pages left, by the kill test, which looks for the word in the file
+  at the one step where no page is free.
+- **A power cut under the new store** (simulated disk): `a_power_cut_under_the_new_store`. The ordinary run takes every third operation, and all kinds of disk around the mark. `CIRIS_MOVE_CUTS=all` takes every one. The old file is a real one, as it was before the mark or behind it.
+- **A full disk** (simulated): too little room at the start, where nothing is written; and a disk that becomes full at nine points, after which the old store is in use and nothing of the copy is left. It found that a disk which is full while the index is written was told to the host as "the index is broken". It is told as "full" now. And a disk that became full just behind the mark was answered with "the old store is in use", which was wrong: that error has a name of its own now (`AfterTheChange`), and the old file is emptied first, which makes room.
+- **Not tried yet:** a power cut under SQLite's own files (the mark and the emptying), a kill from outside at a random time, a host that keeps the engine open on the old store in the same process.
+
+**The phone's shape and 100,000 statements** (`measure/phone.sh`: the root read-only, no folder for temporary files, one small volume. The volume was in memory, and Persist itself was not optimised; so this shows that it works and what memory it takes, and says little of a phone's time):
+
+| | 17,000 | 100,000 |
+|---|---|---|
+| the old file | 90 MB | 514 MB |
+| copied | 1.8 s | 15.4 s |
+| compared, line by line both ways | 0.4 s | 4.0 s |
+| the old file emptied | 0.6 s | 4.5 s |
+| memory of the process at most | 49 MB | 57 MB |
+
+Layer 2 and 3 are not in it, nor facts and pieces.
 
 ## 9. What was run and what was only read
 

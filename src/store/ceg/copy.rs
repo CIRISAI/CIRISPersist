@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use ceg_store::files::{mover, Durability, File as _, Files as _};
 use ceg_store::log::Change;
-use ceg_store::store::{Settings, Text};
+use ceg_store::store::{Broke, Settings, Text};
 use ceg_store::types::{Id, Put, Space};
 use ceg_store::{Error, Result};
 
@@ -43,7 +43,46 @@ pub(crate) struct Copy {
 
 /// Whether the folder says that it is a copy. It opens no store.
 pub(crate) fn is_marked(folder: &Path) -> bool {
+    #[cfg(feature = "ceg-under-test")]
+    if let Some(disk) = super::on_sim::disk_of(folder) {
+        return disk.disk().0.contains_key(mover::COPY);
+    }
     folder.join(mover::COPY).exists()
+}
+
+/// Whether there is something in the folder. A wiped store leaves its lock, and the empty folders of its pieces.
+pub(crate) fn has_something(folder: &Path) -> Result<bool> {
+    #[cfg(feature = "ceg-under-test")]
+    if let Some(disk) = super::on_sim::disk_of(folder) {
+        return Ok(!disk.disk().0.is_empty());
+    }
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let name = entry?.file_name();
+        if name != "lock" && name != "bytes" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Wipe what is in the folder. Whether that is for good.
+pub(crate) fn wipe(folder: &Path) -> Result<bool> {
+    #[cfg(feature = "ceg-under-test")]
+    if let Some(disk) = super::on_sim::disk_of(folder) {
+        return mover::wipe(&disk).map(|w| w.safe);
+    }
+    mover::wipe_folder(folder).map(|w| w.safe)
+}
+
+/// What a test says is free on its disk.
+#[cfg(feature = "ceg-under-test")]
+pub(crate) fn free_on_a_test_disk(folder: &Path) -> Option<u64> {
+    super::on_sim::disk_of(folder)?.free_space().ok()?
 }
 
 /// For the open of a store that is to be used.
@@ -60,24 +99,27 @@ fn is_in_use(store: &CegStore) -> Result<bool> {
     Ok(store.fact(spaces::DEVICE, MOVE)?.as_deref() == Some(IN_USE))
 }
 
+/// The store's handle and the index's, and the folder if there is one.
+fn files_of(folder: &Path) -> Result<(HostFiles, HostFiles, Option<&Path>)> {
+    #[cfg(feature = "ceg-under-test")]
+    if let Some(disk) = super::on_sim::disk_of(folder) {
+        return Ok((HostFiles::Sim(disk.clone()), HostFiles::Sim(disk), None));
+    }
+    let files = || HostFiles::new(folder, Durability::Synced);
+    Ok((files()?, files()?, Some(folder)))
+}
+
 impl Copy {
     /// Begin a copy in this folder, or go on with one.
     pub(crate) fn open(folder: &Path) -> Result<Self> {
-        let files = || HostFiles::new(folder, Durability::Synced);
-        Self::on(files()?, files()?, Some(folder), true)
+        let (files, index, at) = files_of(folder)?;
+        Self::on(files, index, at, true)
     }
 
     /// Open one that is perhaps in use. Damage does not stop this: a store in use goes on and tells of it.
     pub(crate) fn open_as_it_is(folder: &Path) -> Result<Self> {
-        let files = || HostFiles::new(folder, Durability::Synced);
-        Self::on(files()?, files()?, Some(folder), false)
-    }
-
-    /// The same on a simulated disk.
-    #[cfg(any(test, feature = "ceg-under-test"))]
-    pub(crate) fn open_on(disk: &ceg_store::sim::SimFiles) -> Result<Self> {
-        let files = || HostFiles::Sim(disk.clone());
-        Self::on(files(), files(), None, true)
+        let (files, index, at) = files_of(folder)?;
+        Self::on(files, index, at, false)
     }
 
     fn on(
@@ -110,6 +152,15 @@ impl Copy {
         })
     }
 
+    /// A disk that is full while the index is written says "the index is broken". The store knows why.
+    fn why<T>(&self, done: Result<T>) -> Result<T> {
+        let full = || self.store.index_news().iter().any(|n| n.why == Broke::Full);
+        match done {
+            Err(Error::IndexBroken) if full() => Err(Error::Full),
+            done => done,
+        }
+    }
+
     /// The change has been made in the older store: say so here.
     pub(crate) fn use_it(&self) -> Result<()> {
         if !is_in_use(&self.store)? {
@@ -129,13 +180,13 @@ impl Copy {
 
     /// When this statement was first held here, if it is.
     pub(crate) fn held(&self, statement: &Id) -> Result<Option<i64>> {
-        let held = self.store.held(statement)?.filter(|h| !h.erased);
+        let held = self.why(self.store.held(statement))?.filter(|h| !h.erased);
         Ok(held.map(|h| h.first_held as i64))
     }
 
     /// The time of the last statement that was put.
     pub(crate) fn newest(&self) -> Result<Option<i64>> {
-        Ok(self.store.newest()?.map(|h| h.first_held as i64))
+        Ok(self.why(self.store.newest())?.map(|h| h.first_held as i64))
     }
 
     /// Keep these, in this order, and the places of those that were moved in the feed. The places first: a statement that is there is complete.
@@ -154,7 +205,7 @@ impl Copy {
             })
             .collect();
         if !changes.is_empty() {
-            self.store.change(&changes)?;
+            self.why(self.store.change(&changes))?;
         }
         let puts: Vec<Put> = all
             .iter()
@@ -165,12 +216,12 @@ impl Copy {
                 bytes: &m.bytes,
             })
             .collect();
-        self.store.put(&puts).map(drop)
+        self.why(self.store.put(&puts)).map(drop)
     }
 
     /// Whether this statement is here with all that the older store has of it.
     pub(crate) fn has(&self, m: &Moved) -> Result<bool> {
-        let Some(voice) = self.store.statement(&m.statement)? else {
+        let Some(voice) = self.why(self.store.statement(&m.statement))? else {
             return Ok(false);
         };
         let expected = (m.place != m.first_held).then(|| place(m));
@@ -184,7 +235,7 @@ impl Copy {
     pub(crate) fn counts(&self) -> Result<(u64, u64, BTreeMap<Space, u64>)> {
         let (mut live, mut erased, mut after) = (0, 0, 0);
         loop {
-            let page = self.store.feed(after, 10_000)?;
+            let page = self.why(self.store.feed(after, 10_000))?;
             let Some(last) = page.last() else { break };
             after = last.number;
             let gone = page.iter().filter(|h| h.erased).count() as u64;
@@ -203,7 +254,7 @@ impl Copy {
 
     /// Close it, so that the next open has nothing to read again.
     pub(crate) fn close(self) -> Result<()> {
-        self.store.flush()
+        self.why(self.store.flush())
     }
 }
 

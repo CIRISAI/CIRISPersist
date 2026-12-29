@@ -8,12 +8,22 @@ for f in sorted(glob.glob(root + "migrations/sqlite/lens/V*.sql"), key=lambda f:
 made = {n for (n,) in db.execute("select name from sqlite_master where type='table' and name not like 'sqlite_%'")}
 listed = dict(re.findall(r'^        \("(\w+)", (.*)\),$', open(root + "src/store/moving/tables.rs").read(), re.M))
 assert set(listed) == made, set(listed) ^ made
+DOORS = {
+    "canonical_role_withdrawal": "`Engine::list_canonical_withdrawals`",
+    "federation_community_dek": "the engine's boot (`repair_minter_sentinel`); a chunk put under a room's epoch",
+    "federation_community_dek_member_grants": "the engine's boot (`repair_minter_sentinel`)",
+    "federation_stream_deks": "a chunk put into a stream that has a key",
+    "federation_identity_occurrences": "`Engine::receive_and_persist`, by `list_identity_occurrences_by_occurrence_key`",
+    "federation_cosign_aliases": "`resolve_withdraws_target`, which nothing in the crate calls",
+    "federation_role_withdrawals": "`has_accord_conferred_role`, which the Python surface calls",
+}
 if "--earlier" in sys.argv:
-    print("| table | who reads it | can hold | columns of text or bytes |\n|---|---|---|---|")
+    print("| table | who reads it | by | can hold | columns of text or bytes |\n|---|---|---|---|---|")
     for name, c in listed.items():
         if m := re.search(r"ReadBy::(\w+), text: Holds::(\w+)", c):
+            assert m[1] in ("Shut", "Nobody") or name in DOORS, name
             cols = [r[1] for r in db.execute(f"pragma table_info({name})") if r[2] in ("TEXT", "BLOB")]
-            print(f"| `{name}` | {m[1].lower()} | {m[2].lower()} | {', '.join(cols)} |")
+            print(f"| `{name}` | {m[1].lower()} | {DOORS.get(name, 'behind `admission::owner_of`' if m[1] == 'Shut' else '')} | {m[2].lower()} | {', '.join(cols)} |")
 else:
     for kind, n in collections.Counter(re.split(r"[ (]", c)[0] for c in listed.values()).items():
         print(n, kind)

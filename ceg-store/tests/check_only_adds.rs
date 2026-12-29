@@ -58,7 +58,7 @@ fn nothing_is_there_only_without_it() {
         assert!(uses >= least, "it looks in the wrong place: {uses} of {} files name `{feature}`", all.len());
     }
     let wrong: Vec<_> = all.iter().flat_map(|(path, source)| wrong(path, source)).collect();
-    assert!(wrong.is_empty(), "compiled only when `check` is off, or not known to be harmless:\n{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "compiled only when a feature is off, or not known to be harmless:\n{}", wrong.join("\n"));
 }
 
 #[test]

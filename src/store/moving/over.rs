@@ -8,13 +8,11 @@ use std::fmt;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use ceg_store::files::mover::wipe_folder;
-
 use super::look::{look, Look, Stop, Uses};
 use super::old::{Known, Old};
 use super::tables::Class;
 use crate::federation::edition2::receipts::statement_id_of;
-use crate::store::ceg::copy::{is_marked, Copy, Moved, PLACES};
+use crate::store::ceg::copy::{self, has_something, is_marked, Copy, Moved, PLACES};
 
 /// So many statements are one batch.
 const BATCH: usize = 256;
@@ -80,6 +78,9 @@ pub enum Refused {
     Damaged(&'static str, String),
     /// The new store does not answer as the old one: what was asked, and about what. The copy was wiped.
     Differs(&'static str, String),
+    /// **The change was made, and the new store is the one in use**, but it could not be told so, for this reason: a full disk, for example. Neither store opens
+    /// before the next call has done it. Nothing is lost.
+    AfterTheChange(Box<Refused>),
     /// Which store is in use cannot be said. Neither is to be opened before somebody has looked.
     Unclear(&'static str),
     /// SQLite's error.
@@ -111,6 +112,10 @@ impl fmt::Display for Refused {
             Self::Differs(what, about) => {
                 write!(f, "the new store answers {what} otherwise about {about}. The old store stays in use")
             }
+            Self::AfterTheChange(why) => write!(
+                f,
+                "the store was moved and the new one is in use, but it could not be told so ({why}). Call the move again"
+            ),
             Self::Unclear(why) => write!(f, "it cannot be said which store is in use: {why}"),
             Self::Sqlite(e) => write!(f, "the old store: {e}"),
             Self::Store(e) => write!(f, "the new store: {e}"),
@@ -164,25 +169,17 @@ fn folder(folder: &Path) -> Result<Folder, Refused> {
     if is_marked(folder) {
         return Ok(Folder::Copy);
     }
-    let entries = match std::fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Folder::Nothing),
-        Err(e) => return Err(ceg_store::Error::Io(e).into()),
-    };
-    for entry in entries {
-        let entry = entry.map_err(ceg_store::Error::Io)?;
-        // a wiped store leaves its lock and the empty folders of its pieces
-        if entry.file_name() != "lock" && entry.file_name() != "bytes" {
-            return Ok(Folder::Store);
-        }
-    }
-    Ok(Folder::Nothing)
+    Ok(if has_something(folder)? {
+        Folder::Store
+    } else {
+        Folder::Nothing
+    })
 }
 
 /// **Move the store at `old`**, or go on with a move, or say that it was moved. It blocks; `tell` hears of each batch.
 ///
 /// # Errors
-/// [`Refused`]. After every one but `Unclear` the old store is in use, and nothing was deleted from it.
+/// [`Refused`]. After every one but `Unclear` and `AfterTheChange` the old store is in use, and nothing was deleted from it.
 pub fn move_store(
     old: &Path,
     how: &How,
@@ -232,7 +229,7 @@ pub fn move_store(
         Folder::Copy if says_in_use(&new) => return Err(Refused::Unclear(PUT_BACK)),
         _ => {}
     }
-    let seen = held_look(&held, how, there == Folder::Copy)?;
+    let seen = held_look(&held, &new, how, there == Folder::Copy)?;
     match fill(&held, &new, tell) {
         Ok(statements) if how.rehearse => {
             let wiped = wipe(&new)?;
@@ -243,9 +240,9 @@ pub fn move_store(
             })
         }
         Ok(_) => {
-            point();
+            point("before the mark");
             held.mark()?;
-            point();
+            point("after the mark");
             finish(Some(held), new, how, tell)
         }
         // the copy is as far as it is, and the next call goes on
@@ -269,8 +266,19 @@ fn says_in_use(new: &Path) -> bool {
 }
 
 /// The count again, now that nobody else has the file.
-fn held_look(held: &Old, how: &How, goes_on: bool) -> Result<Look, Refused> {
+fn held_look(held: &Old, new: &Path, how: &How, goes_on: bool) -> Result<Look, Refused> {
     let mut seen = held.look(&how.uses)?;
+    #[cfg(feature = "ceg-under-test")]
+    if let Some(free) = copy::free_on_a_test_disk(new) {
+        seen.free = Some(free);
+        seen.stops
+            .retain(|s| !matches!(s, Stop::NoRoom | Stop::RoomUnknown));
+        if free < seen.need {
+            seen.stops.push(Stop::NoRoom);
+        }
+    }
+    #[cfg(not(feature = "ceg-under-test"))]
+    let _ = new;
     for (table, class, rows) in &seen.tables {
         if *class == Class::Facts && *rows > 0 {
             seen.stops.push(Stop::NotBuilt(table, *rows));
@@ -315,7 +323,7 @@ fn fill(
         }
     };
     copy.close()?;
-    point();
+    point("");
     compare(held, new, &all, tell)?;
     Ok(all.len() as u64)
 }
@@ -357,7 +365,7 @@ fn copy_rest(
             .map(|k| read(held, k))
             .collect::<Result<_, _>>()?;
         copy.put(&batch)?;
-        point();
+        point("");
         done += part.len();
         if tell(At::Statements(done as u64, whole)).is_break() {
             return Err(Refused::Stopped);
@@ -409,7 +417,7 @@ fn compare(
         return Err(Refused::Differs("the count of", "facts".into()));
     }
     copy.close()?;
-    point();
+    point("");
     Ok(())
 }
 
@@ -420,12 +428,21 @@ fn finish(
     how: &How,
     tell: &mut dyn FnMut(At) -> ControlFlow<()>,
 ) -> Result<Outcome, Refused> {
-    if is_marked(&new) {
-        let copy = Copy::open_as_it_is(&new)?;
-        copy.use_it()?;
-        copy.close()?;
+    let say_so = || -> Result<(), Refused> {
+        if is_marked(&new) {
+            let copy = Copy::open_as_it_is(&new)?;
+            copy.use_it()?;
+            copy.close()?;
+        }
+        Ok(())
+    };
+    // on a full disk the old file is emptied first, which makes room. The mark in it says enough until then
+    let said = say_so();
+    let later = matches!(said, Err(Refused::Full)) && held.is_some();
+    if !later {
+        said.map_err(|e| Refused::AfterTheChange(Box::new(e)))?;
     }
-    point();
+    point("");
     let (mut old_still_holds, mut left) = (None, vec![]);
     if let Some(held) = held {
         let mut empty = || -> rusqlite::Result<()> {
@@ -433,7 +450,7 @@ fn finish(
             // also later, when the host says that what it kept is to go
             if !held.is_emptied()? || held.left()?.iter().any(goes) {
                 let _ = tell(At::Emptying);
-                held.empty(&how.uses, &mut point)?;
+                held.empty(&how.uses, &mut || point("emptying"))?;
             }
             left = held.left()?.into_iter().map(|(t, _, n)| (t, n)).collect();
             Ok(())
@@ -449,6 +466,9 @@ fn finish(
                 "left in the old store, where no erasure of the new one reaches it"
             );
         }
+    }
+    if later {
+        say_so().map_err(|e| Refused::AfterTheChange(Box::new(e)))?;
     }
     Ok(Outcome::New {
         folder: new,
@@ -479,29 +499,41 @@ pub fn before_it_is_used(old: &Path) -> Result<(), Refused> {
 
 /// Wipe a copy. Whether that is for good.
 fn wipe(new: &Path) -> Result<bool, Refused> {
-    let wiped = wipe_folder(new)?;
-    if !wiped.safe {
+    let safe = copy::wipe(new)?;
+    if !safe {
         tracing::warn!(
             "this volume does not keep syncs: a power cut can bring back a wiped copy of the store"
         );
     }
-    Ok(wiped.safe)
+    Ok(safe)
 }
 
-/// A place where a test can end the process: `CIRIS_MOVE_DIES_AT=<n>` ends it at the n-th.
+/// A place where a test can end the process (`CIRIS_MOVE_DIES_AT=<n>` ends it at the n-th), or look.
 #[cfg(feature = "ceg-under-test")]
-fn point() {
+fn point(name: &'static str) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static AT: AtomicU64 = AtomicU64::new(0);
     let n = AT.fetch_add(1, Ordering::Relaxed) + 1;
-    if let Some(dies) = std::env::var("CIRIS_MOVE_DIES_AT")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-    {
-        if n == dies {
-            std::process::abort();
-        }
+    let dies = std::env::var("CIRIS_MOVE_DIES_AT").ok();
+    if dies.and_then(|v| v.parse::<u64>().ok()) == Some(n) {
+        std::process::abort();
     }
+    LOOKS.with_borrow_mut(|look| {
+        if let Some(look) = look {
+            look(name);
+        }
+    });
 }
 #[cfg(not(feature = "ceg-under-test"))]
-fn point() {}
+fn point(_: &'static str) {}
+
+#[cfg(feature = "ceg-under-test")]
+type Looks = Box<dyn FnMut(&'static str)>;
+#[cfg(feature = "ceg-under-test")]
+thread_local!(static LOOKS: std::cell::RefCell<Option<Looks>> = const { std::cell::RefCell::new(None) });
+
+/// **Tests only**: from now on this is called at each place of a move on this thread, with its name.
+#[cfg(feature = "ceg-under-test")]
+pub fn at_each_point(look: impl FnMut(&'static str) + 'static) {
+    LOOKS.with_borrow_mut(|l| *l = Some(Box::new(look)));
+}

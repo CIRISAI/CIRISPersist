@@ -40,6 +40,11 @@ pub fn take_disk(name: &str) {
     }
 }
 
+/// The disk that a test gave this name.
+pub(super) fn disk_of(name: &Path) -> Option<SimFiles> {
+    disks().as_ref()?.get(name).cloned()
+}
+
 impl CegBackend {
     /// Open the store on a simulated disk.
     pub(super) fn open_on(disk: &SimFiles) -> Result<Self, ceg_store::Error> {
