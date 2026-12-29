@@ -141,7 +141,7 @@ that cannot see them (a small store for a large cache, a cut in a note before an
 statement twice, and two did not compile any more. The seventh was counted as seen and was not: its test fails on sound code too, for the small volume was
 gone. So `proof_breakages.py` runs each test on the sound code first now.
 What unmounted that volume (a tmpfs of 12 MB that a run before had used) is not known.
-(The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1. C2, C3 and C4 came with dbaf382b.)
+(The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1. C2, C3 and C4 came with dbaf382b, L1 with the lists of `proof_copied`.)
 
 The code was broken in a copy, one way at a time, on c81df24b and 903949f3 (step 1 at 02727840), except where it says
 otherwise:
@@ -509,7 +509,9 @@ all of the file: 11,685 opens on ebdfd613, the index made again each time at the
   *Every file of another moment*, 28,320 folders in four orders and five speeds: nothing is missing or other than it was without a word, before and after.
   On 134, and 64 since that repair, the open told of nothing and it shows only when asked. On 31 of the 64 the index is right and something reads
   "damaged": it was moved or erased after its file was copied, and is really lost. On 33 `Store::check` finds the index wrong; on 32 of them something
-  reads "damaged" too. Many folders do not open, with an error. **No such copy is a backup.**
+  reads "damaged" too, and on the last only the places of two erased rows are old, which changes no answer. (Part C splits the 33 by cause; that was
+  not looked at here.) Every list was compared with the one that a store without that index gives, on all folders where the open told of nothing: none
+  lacks anything; on 12 the index names facts or pieces that the log has no more, and each of those reads "damaged". Many folders do not open, with an error. **No such copy is a backup.**
 
 ## Repaired: a wrong bit in a head of the index's file
 
