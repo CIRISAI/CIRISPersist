@@ -133,7 +133,8 @@ impl Ledger {
 /// How much to try.
 #[derive(Clone, Copy, Debug)]
 pub struct Plan {
-    /// At least this many disks. Every operation gets the same number, and never fewer than two.
+    /// At least this many disks. Every operation gets the same number, and never fewer than four: the first
+    /// two are the disk that lost all that it may and the one that lost nothing, and mistakes hide on both.
     pub disks: u64,
     /// Another seed, other disks.
     pub seed: u64,
@@ -681,7 +682,7 @@ fn cut<S: Subject>(
     if points.is_empty() {
         return Err(Error::Invalid("the work has no such part"));
     }
-    let variants = plan.disks.div_ceil(points.len() as u64).max(2);
+    let variants = plan.disks.div_ceil(points.len() as u64).max(4);
     let on = Try { subject, judge: &judge, by_file: record.by_file };
     // each part is a stretch of the record, so that it is not replayed from the start for each point
     let stretches: Vec<&[u64]> = points.chunks(points.len().div_ceil(64)).collect();

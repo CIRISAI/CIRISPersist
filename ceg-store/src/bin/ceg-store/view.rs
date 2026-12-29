@@ -2,11 +2,11 @@
 use super::{
     look::{Change, Look},
     raw::{first, index_format, newer, note, AsIt, Body, Item, Kind, Record, Segment, What, HEADER, SMALL, TIDYING},
-    say::Stop,
+    say::{line, Stop},
 };
 use ceg_store::{
     index::{Index, MemoryIndex, RedbIndex, Walk, FORMAT},
-    log::{Log, Settings, LOOSE},
+    log::{Log, Settings, Which, LOOSE, PIECES},
     types::{At, Id, Number, Position, Reading, Rule},
     Error, Result,
 };
@@ -26,6 +26,10 @@ use std::{
 pub const FACTS_LOST: &str = "facts-lost";
 /// ... or the index still names them, and the log has no trace of them.
 pub const FACTS_INDEXED: &str = "facts-indexed";
+/// There, with something in it, while an open takes the names of lost facts from an old index to a new one.
+const FACTS_MOVING: &str = "facts-moving";
+
+const KEEP_IT: &str = "Keep it: if facts are lost the next open takes their names from it";
 
 /// The tool does not know what a statement means.
 pub struct NoRule;
@@ -45,8 +49,9 @@ pub enum Found {
     Missing,
     /// It is sound as far as its head, and of a format this tool does not know.
     OtherFormat(u8),
-    /// There is one, and it does not open.
-    Unusable,
+    /// There is one, and it does not open. Why, if the index says it. Whoever opens it begins a new one in its place: here
+    /// that was in memory only, and it is not used, for it is empty.
+    Unusable(Option<String>),
     /// It opens, and is not of this log, or the log has lost its end.
     OfAnotherLog,
     /// Never dropped: its engine would write once more, and on a file that was written wrong, under a right checksum, it
@@ -71,6 +76,14 @@ pub struct View {
     unlocked: bool,
     /// Held as long as the process lives.
     _lock: Option<fs::File>,
+}
+
+/// Bytes at the end of a log that the next open cuts off, though not all of them are of a commit that was never confirmed.
+pub struct Confirmed {
+    pub file: String,
+    pub at: u64,
+    pub len: u64,
+    pub why: String,
 }
 
 /// What was erased.
@@ -212,15 +225,21 @@ impl View {
         let mut covers = Default::default();
         let format = index_format(&files)?.filter(|f| *f != FORMAT);
         let mut index = match there {
-            Some(_) if format.is_some() => format.map_or(Found::Unusable, Found::OtherFormat),
+            Some(_) if format.is_some() => format.map_or(Found::Unusable(None), Found::OtherFormat),
             Some(m) if m.len() > 0 => match guarded(|| RedbIndex::open(files.clone())) {
-                // it was deleted to begin a new one
-                Ok(_) if files.is_deleted("index") || !is_whole(&files) => Found::Unusable,
+                Ok(index) if index.thrown_away().is_some() => {
+                    let why = index.thrown_away().map(why);
+                    // it is a new one, whose file is sound
+                    drop(index);
+                    Found::Unusable(why)
+                }
+                // it was deleted to begin a new one: there was none in it
+                Ok(_) if files.is_deleted("index") || !is_whole(&files) => Found::Unusable(None),
                 Ok(index) => {
                     covers = index.covers();
                     Found::There(RefCell::new(ManuallyDrop::new(index)))
                 }
-                Err(_) => Found::Unusable,
+                Err(e) => Found::Unusable(Some(why(&e))),
             },
             _ => Found::Missing,
         };
@@ -235,7 +254,7 @@ impl View {
             Log::open(Arc::new(look.clone()), settings, covers).map(|(log, opening)| (look, log, opening))
         };
         let (mut opened, mut trouble, mut refused) = (open((covers.0, covers.1), false), None, false);
-        if matches!(opened, Err(Error::Damaged { .. })) {
+        if matches!(opened, Err(Error::Lost { .. } | Error::Damaged { .. })) {
             // The store would not open. What it is told to go on without is begun anew in memory only. If that is
             // not enough, there is more to see without what the index says of the log's end
             refused = true;
@@ -437,6 +456,73 @@ impl View {
         Ok(files)
     }
 
+    /// Files of a log that was lost: which log, the name, how long. They lie in the folder under the names they had, and no
+    /// store reads them. If the log is one that only this look has begun anew, the next open would set them aside.
+    pub fn aside(&self) -> Vec<(Kind, String, u64)> {
+        let kind = |log| if log == Which::Statements { Kind::Statements } else { Kind::Own };
+        self.log.aside().iter().map(|a| (kind(a.log), a.file.clone(), a.bytes)).collect()
+    }
+
+    /// A file that is set aside, with the salt of its log. That is said by its header, or by another of these files. Else by
+    /// the other log, for both are begun with one salt, turned in one of them; but that one may have been begun anew too.
+    pub fn read_aside(&self, name: &str) -> Result<Option<(Kind, Segment, u64)>> {
+        let aside = self.aside();
+        let Some((kind, ..)) = aside.iter().find(|a| a.1 == name) else { return Ok(None) };
+        let Some(segment) = Segment::of_file(&self.look, name)? else { return Ok(None) };
+        let mut salt = segment.header().map(|h| h.salt);
+        for (_, other, _) in aside.iter().filter(|a| a.0 == *kind) {
+            if salt.is_none() {
+                salt = Segment::of_file(&self.look, other)?.and_then(|s| s.header()).map(|h| h.salt);
+            }
+        }
+        let salt = match salt {
+            Some(salt) => salt,
+            None => self.salt(kind.other(), AsIt::Lies)?.unwrap_or(0).rotate_left(32),
+        };
+        Ok(Some((*kind, segment, salt)))
+    }
+
+    /// What the next open cuts off the end of a log as a commit that was never confirmed, though something there says that
+    /// commits before the last one were in it. A store syncs each commit before it writes the next, so a power cut
+    /// leaves a part of one commit at most. **Nothing said here is no proof:** if all of it is unreadable nothing can say it.
+    pub fn confirmed_and_cut(&self) -> std::result::Result<Vec<Confirmed>, Stop> {
+        let mut all = vec![];
+        for (name, change) in &self.changes {
+            let (Change::Cut { to, from }, Some((kind, n))) = (change, Segment::of_name(name)) else { continue };
+            let Some(segment) = Segment::read(&self.look, kind, n, AsIt::Lies)?.filter(|s| s.name == *name) else {
+                continue;
+            };
+            let salt = match segment.header() {
+                Some(h) => h.salt,
+                None => self.salt(kind, AsIt::Lies)?.unwrap_or(0),
+            };
+            let is_in = |at: u32| (*to..*from).contains(&at.into());
+            let why = segment.items(salt).find_map(|item| match item {
+                Item::Record(r) if is_in(r.at.offset) => match r.what {
+                    What::End { start, .. } if u64::from(start) > *to && is_in(start) => {
+                        Some(format!("the commit that ends at {} began at {start}, behind others", r.at.offset))
+                    }
+                    What::Put { old: Some((s, at)), .. } | What::Delete { old: Some((s, at)) }
+                        if s == n && is_in(at) =>
+                    {
+                        Some(format!("the record at {} takes the place of an older value at {at}", r.at.offset))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            });
+            all.extend(why.map(|why| Confirmed { file: name.clone(), at: *to, len: from - to, why }));
+        }
+        Ok(all)
+    }
+
+    /// Which of these files the index still names as a piece. The log has lost the record.
+    pub fn named_by_index(&self, files: &[(Id, u64)]) -> Vec<bool> {
+        let Some(index) = self.index() else { return vec![false; files.len()] };
+        let is_named = |hash: &Id| guarded(|| index.fact(PIECES, hash)).is_ok_and(|at| at.is_some());
+        files.iter().map(|(hash, _)| is_named(hash)).collect()
+    }
+
     /// Whether the store has written one of these two files. Only that it is there counts.
     pub fn has_said(&self, file: &str) -> Result<bool> {
         Ok(self.look.on_disk(file)?.is_some())
@@ -452,8 +538,12 @@ impl View {
         } else if matches!(self.index, Found::There(_)) {
             Some(
                 "this store has said that its log may have lost facts that only its index still names. They are known as \
-                 long as that index is kept, so do not remove it, nor open the store under a new rule, which makes \
-                 the index again. This tool lists facts from the log, without them",
+                 long as that index is kept, so do not remove it. This tool lists facts from the log, without them",
+            )
+        } else if matches!(self.index, Found::OfAnotherLog) {
+            Some(
+                "this store has said that its log may have lost facts that only its index still names. That index does not \
+                 fit this log and is not asked here: do not remove it, for the next open takes the names from it if it can",
             )
         } else {
             Some(
@@ -482,14 +572,32 @@ impl View {
                             opened by a program as old as this one throws it away";
                 writeln!(out, "note: the index has format {f}, and this tool knows {FORMAT}: {what}")?;
             }
-            Found::Unusable => writeln!(out, "note: the index does not open. The next open makes a new one")?,
+            Found::Unusable(why) => {
+                let why = why.as_ref().map(|why| format!(": {why}")).unwrap_or_default();
+                writeln!(out, "note: the index does not open{why}. The next open makes a new one")?;
+            }
             Found::OfAnotherLog => {
-                writeln!(out, "note: the index does not fit this log, and is not used here")?;
+                writeln!(out, "note: the index does not fit this log, and is not used here. {KEEP_IT}")?;
             }
             Found::There(_) if (self.covers.0, self.covers.1) != self.log.covers() => {
                 writeln!(out, "note: the store was not closed: its index ends before the log does")?;
             }
             Found::There(_) => {}
+        }
+        let aside = self.aside();
+        for kind in [Kind::Statements, Kind::Own] {
+            let files = || aside.iter().filter(|a| a.0 == kind);
+            let (n, bytes) = (files().count(), files().fold(0u64, |n, a| n.saturating_add(a.2)));
+            if n > 0 && !self.is_lost(kind) {
+                let log = kind.words();
+                writeln!(
+                    out,
+                    "note: {log} was lost and begun anew. {n} files of the lost one, {bytes} bytes, are set aside: no store \
+                     reads them, and no erasure reaches what is in them. See list. Whoever has judged them can have the \
+                     program remove them (Store::remove_aside); this tool does not. Old files of it are brought back into a \
+                     copy only: an open can take one for a segment that was tidied away, and delete it"
+                )?;
+            }
         }
         // damage, or a power cut while it was written. The open does without, and writes it again
         if note(&self.look, TIDYING)?.is_some_and(|n| n.sound.len() < 2) {
@@ -504,6 +612,14 @@ impl View {
         if let Some(facts) = facts {
             if let Some(said) = self.facts_lost()? {
                 writeln!(out, "note: {said}")?;
+            }
+            let moving = self.look.on_disk(FACTS_MOVING)?.map(|f| f.metadata()).transpose().map_err(Error::Io)?;
+            if moving.is_some_and(|m| m.len() > 0) {
+                writeln!(
+                    out,
+                    "note: an open of this store was cut while it took the names of lost facts from an old index to a new \
+                     one. The next open settles whether the names are still there"
+                )?;
             }
             facts.facts(LOOSE, &[], &mut |_, _| {
                 loose += 1;
@@ -527,10 +643,13 @@ impl View {
                 writeln!(out, "note: the next open refuses this store. Told to go on without what is lost, it would")?;
             }
         }
+        let confirmed = self.confirmed_and_cut()?;
         for (name, change) in &self.changes {
             match change {
                 Change::Made => writeln!(out, "  make {name}")?,
-                Change::Removed if is_before(name) => writeln!(out, "  remove {name}: its log begins behind it")?,
+                Change::Removed if is_before(name) => {
+                    writeln!(out, "  remove {name}: its log begins behind it. If somebody put it there, copy it first")?
+                }
                 Change::Removed if name.starts_with("log-") => {
                     writeln!(out, "  remove {name}: a tidying was interrupted, and the segment's other file counts")?;
                 }
@@ -538,6 +657,9 @@ impl View {
                 Change::Cut { to, from } => {
                     let n = from - to;
                     writeln!(out, "  cut {n} bytes off {name} at {to}: they follow the last whole commit")?;
+                    if let Some(c) = confirmed.iter().find(|c| c.file == *name) {
+                        writeln!(out, "    AND A PART OF THEM WAS CONFIRMED: {}. Copy the store first", c.why)?;
+                    }
                 }
                 Change::Written { at } => writeln!(out, "  write in {name} from {at} on")?,
             }
@@ -546,6 +668,17 @@ impl View {
             writeln!(out, "  remove {loose} files of pieces that were not finished, or not removed")?;
         }
         Ok(())
+    }
+}
+
+/// Why an index does not open.
+fn why(e: &Error) -> String {
+    match e {
+        Error::Damaged { at: 0, .. } => "it has no sound head".into(),
+        Error::Damaged { at, .. } => format!("the block at {at} does not match its checksum"),
+        Error::Invalid(what) => (*what).into(),
+        // an engine's error can have bytes of the file in it
+        e => line(e),
     }
 }
 

@@ -78,18 +78,17 @@ So:
 
 | | |
 |---|---|
-| a rule | `blackhole_list` is an error that names the identity of each damaged rule, and a hit on it is one. To say it again begins it anew, with no hits; it can be removed; a prune leaves it and takes the others |
-| a hard case | the list is an error, until the same case is seen again and written over it |
+| a rule | `blackhole_list` serves the rest; a hit on it is an error. To say it again begins it anew, with no hits; it can be removed; a prune leaves it and takes the others |
+| a hard case | the list serves the rest. The same case seen again is written over it |
 | the number | an error for that room and minter, until it is set again or taken back |
 
-The entry of a damaged rule among the news, for part S: space `BLACKHOLE`, the key is the identity, 16 bytes, shown as hex; remedy: "say the rule again, or remove it"
-(`Engine::blackhole_upsert`, `Engine::blackhole_remove`, both with that identity). That is why the key is the identity and no hash of it: from a hash nobody could give either call its argument.
-The price: when a rule has gone, its identity stays in the store's files until a tidying.
+The host is told of each damaged rule by the news: kind `BLACKHOLE`, the key is the identity, 16 bytes, and the remedy: the rule is said again or removed (`Engine::blackhole_upsert`,
+`Engine::blackhole_remove`, both with that identity). That is why the key is the identity and no hash of it: from a hash nobody could give either call its argument.
+The limit: when a rule has gone, its identity stays in the store's files until a tidying. The lead accepted it: to remove a rule is no erasure.
 
-**What does a host do with the error of the list?** Not known. Nothing in this repository calls `blackhole_list`, `Engine::blackhole_rules` or a hit: a node of
-Persist alone denies nobody. The text of the trait names CIRISEdge as the caller, and its code was not read for this. Whether an error there shuts out all, or none, decides whether the error is the right way round.
+**No caller today, in Persist or in Edge; decided for a caller that would have no list on an error** (the lead, from an answer of the Edge session). So the list serves the rest and tells.
 
-**In a store that lost facts** all of these stop today (ran). What a wrong "none" does, for part S's table:
+**In a store that lost facts** all of these answer, and each answer is counted (ran). What a wrong "none" does:
 
 | read | a wrong "none" | what makes it again |
 |---|---|---|

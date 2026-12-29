@@ -577,6 +577,9 @@ pub fn everything(i: &dyn Index, ids: u64) -> Result<String> {
     for space in [0, 1, 2, 255, 256, u16::MAX - 1, u16::MAX] {
         list(&mut s, all, |f| i.facts(space, &[], &mut |k, at| f((k.to_vec(), at))))?;
     }
+    for limit in [all, 1] {
+        list(&mut s, limit, |f| i.all_facts(&mut |space, k, at| f((space, k.to_vec(), at))))?;
+    }
     Ok(s)
 }
 

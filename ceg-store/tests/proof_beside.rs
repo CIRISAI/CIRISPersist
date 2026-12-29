@@ -141,10 +141,11 @@ impl Beside {
                     assert!(v.erased.is_some(), "erased by nobody");
                     continue;
                 }
-                Text::Damaged => match s.is_stopped() {
-                    true => return Err(Error::Stopped),
-                    false => panic!("a statement is damaged"),
-                },
+                // an erasure that failed half way stops the store, and nothing else can do this to a statement
+                Text::Damaged => {
+                    assert!(s.is_stopped() && v.erased.is_some(), "a statement is damaged that nobody erases");
+                    return Err(Error::Stopped);
+                }
             };
             drop(all);
             if commit > *seen {
@@ -166,7 +167,7 @@ impl Subject for Beside {
         let (all, done, at) = (Mutex::default(), AtomicBool::new(false), AtomicU32::new(0));
         // an error of a thread beside is only right in a store with a fault
         let ends = |e: Error| match (e, s.is_stopped()) {
-            (_, true) | (Error::Io(_) | Error::Full, _) => {}
+            (_, true) | (Error::Io(_) | Error::Full | Error::IndexBroken, _) => {}
             (e, false) => panic!("an error with no reason: {e}"),
         };
         std::thread::scope(|scope| {

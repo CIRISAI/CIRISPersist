@@ -212,7 +212,7 @@ impl Anew {
         let version = rule.map(Rule::version);
         let mut anew = Anew { index: MemoryIndex::new(), damage: vec![], broke_off: None, read: vec![], rule: version };
         let Anew { index, read, .. } = &mut anew;
-        let walked = log.walk(Default::default(), rule.unwrap_or(&NoRule), &mut |commit| {
+        let walked = log.look_through(Default::default(), rule.unwrap_or(&NoRule), &mut |commit| {
             let some = commit.entries.iter().filter(|e| e.reading != Reading::default());
             read.extend(some.map(|Entry { number, reading, .. }| (*number, reading.clone())));
             index.add(&commit)

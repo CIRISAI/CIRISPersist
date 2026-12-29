@@ -61,26 +61,19 @@ impl CegBackend {
 
     /// The first that was denied first. Two of one instant stand by their identity.
     ///
-    /// A damaged rule makes the whole list an error: left out, it would let through what an operator denied. The error
-    /// names the identity of each, so that its rule can be said again or removed.
+    /// A damaged rule is left out, and the host is told of it by its identity ([`crate::store::ceg::noted`]). It lets
+    /// through what an operator denied, but a caller that got an error would have no rule at all.
     pub(crate) async fn blackhole_list(&self) -> Result<Vec<BlackholeRecord>, Error> {
         let absence = self.absence();
         self.store("blackhole_list", move |store| {
             absence.may_lack("blackhole_list");
-            let (mut all, mut damaged) = (vec![], vec![]);
+            let mut all = vec![];
             for at in under(store, spaces::BLACKHOLE, &[])? {
+                // so is one that went since its key was read: reads take no lock
                 match rule(store, &at) {
-                    Err(StoreError::Damaged { .. }) => damaged.push(hex::encode(&at)),
-                    // one that went since its key was read is left out: reads take no lock
+                    Err(StoreError::Damaged { .. }) => absence.left_out("blackhole_list"),
                     rule => all.extend(rule?),
                 }
-            }
-            if !damaged.is_empty() {
-                return Err(Error::Backend(format!(
-                    "ceg: blackhole_list: damaged rules, to be said again or removed: {}",
-                    damaged.join(", ")
-                ))
-                .into());
             }
             all.sort_by(|a, b| (a.added_at, &a.identity_hash).cmp(&(b.added_at, &b.identity_hash)));
             Ok(all)
@@ -219,7 +212,8 @@ impl CegBackend {
     }
 
     /// The newest first. Where two rows tell of one event, [`projection_outranks`] says which counts, as in SQLite's
-    /// table of events. It reads every row there is.
+    /// table of events. It reads every row there is, and
+    /// leaves out a damaged one.
     pub(crate) async fn list_hard_case_events(
         &self,
         filter: HardCaseFilter,
@@ -229,7 +223,11 @@ impl CegBackend {
             absence.may_lack("list_hard_case_events");
             let mut events: BTreeMap<String, (String, HardCaseEvent)> = BTreeMap::new();
             for at in under(store, spaces::ATTESTATIONS, &[])? {
-                let Some(row) = get::<Attestation>(store, spaces::ATTESTATIONS, &at)? else {
+                let row = get::<Attestation>(store, spaces::ATTESTATIONS, &at);
+                if matches!(row, Err(StoreError::Damaged { .. })) {
+                    absence.left_out("list_hard_case_events");
+                }
+                let Some(row) = before(row)? else {
                     continue;
                 };
                 let Some(event) = project_hard_case_row(&row) else {

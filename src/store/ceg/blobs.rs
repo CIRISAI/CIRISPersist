@@ -5,13 +5,19 @@ use super::{not_yet, CegBackend};
 // inside: the facts and their keys; writing, deleting and what an open does
 pub(super) mod facts;
 mod from_manifests;
+mod left;
 #[cfg(test)]
 mod tests;
 mod work;
 
 use std::collections::{BTreeSet, HashMap};
 
-use facts::{encode, first_under, get, hash, is_there, key, number, sha_at, under, Batch, Sha};
+use facts::{
+    encode, first_under, get, hash, is_there, key, number, or_passed_over, sha_at, under, Batch,
+    Sha,
+};
+pub(super) use left::Waits;
+pub use left::{BytesLeft, WhyLeft};
 pub(super) use work::{at_open, is_held};
 use work::{NewBlob, Write};
 
@@ -86,19 +92,25 @@ fn tier_of(function: &str, tier: &str) -> Result<CryptoTier, BlobError> {
         .ok_or_else(|| BlobError::Backend(format!("{function}: unknown tier {tier:?}")))
 }
 
-/// A place in a stream, if its blob is held.
+/// A place in a stream, if its blob is held. `passes_over`: for a list, where what is damaged is as good as missing.
 fn chunk_at(
     store: &CegStore,
     function: &str,
     stream: &Sha,
     seq: i64,
+    passes_over: bool,
 ) -> Done<Option<StreamChunkRef>> {
-    let place: Option<facts::Place> =
-        get(store, spaces::STREAM_CHUNK, &key(&[stream, &number(seq)]))?;
-    let Some(place) = place else { return Ok(None) };
-    let Some(row) = work::row_of(store, &place.chunk)? else {
-        return Ok(None);
+    let place = get::<facts::Place>(store, spaces::STREAM_CHUNK, &key(&[stream, &number(seq)]));
+    let place = match passes_over {
+        true => or_passed_over(place)?,
+        false => place?,
     };
+    let Some(place) = place else { return Ok(None) };
+    let row = match passes_over {
+        true => or_passed_over(work::row_of(store, &place.chunk))?,
+        false => work::row_of(store, &place.chunk)?,
+    };
+    let Some(row) = row else { return Ok(None) };
     Ok(Some(StreamChunkRef {
         seq: seq.max(0) as u64,
         chunk_sha: place.chunk,
@@ -393,8 +405,15 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<Option<Vec<String>>, crate::federation::Error> {
         let sha = *sha256;
+        let absence = self.absence();
         self.store("dag_streams_naming", move |store| {
+            // asked before bytes are deleted, and a list does not show what it lacks. A damaged link is an error here
+            absence.may_lack("dag_streams_naming");
             let mut streams = BTreeSet::new();
+            if !absence.sure() {
+                let listed = from_manifests::that_list(store, &sha)?;
+                streams.extend(listed.into_iter().filter_map(|l| l.stream));
+            }
             streams.extend(facts::links_to(store, &sha)?.into_iter().map(|l| l.1));
             streams.extend(facts::links_of(store, &sha)?.into_iter().map(|l| l.2));
             Ok(Some(streams.into_iter().collect()))
@@ -466,10 +485,17 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
         let sha = *sha256;
-        let (absence, pieces) = (self.absence(), self.open.pieces.clone());
+        let (absence, open) = (self.absence(), self.open.clone());
         self.statements("delete_blob", move |s| {
+            if !absence.sure() {
+                open.waits.stated(&s)?;
+            }
             let alone = s.lock();
-            let said = has_bytes_without_a_row(s, &absence, pieces.as_deref(), &sha)?;
+            let said = has_bytes_without_a_row(s, &absence, open.pieces.as_deref(), &sha)?;
+            // The answer is that nothing was deleted, and [`CegBackend::bytes_left`] says why.
+            if (said || is_held(s.store, &sha)?) && open.waits.has_to(&s, &absence, &sha)? {
+                return Ok(false);
+            }
             Ok(work::delete(s.store, &alone, &sha)? || said)
         })
         .await
@@ -520,9 +546,13 @@ impl CegBackend {
         record_id: [u8; 32],
         symbol_index: u16,
     ) -> Result<Option<crate::federation::ScopeBlobSymbol>, crate::federation::BlobError> {
+        let absence = self.absence();
         self.store("get_scope_blob", move |store| {
             let at = facts::symbol_key(&record_id, symbol_index);
             let held = store.fact(spaces::SCOPE_BLOB, &at)?;
+            if held.is_none() {
+                absence.may_lack("get_scope_blob");
+            }
             Ok(held
                 .map(|v| facts::symbol_of(symbol_index, &v))
                 .transpose()?)
@@ -594,18 +624,16 @@ impl CegBackend {
         stream_id: &str,
     ) -> Result<crate::federation::StreamChunks, crate::federation::BlobError> {
         let stream = stream_id.to_owned();
+        let absence = self.absence();
         self.statements("stream_chunks", move |s| {
             // SQLite reads all of this in one view
             let (store, _no_changes) = (s.store, s.lock());
             let id = hash(&stream);
+            absence.may_lack("stream_chunks");
             let mut chunks = vec![];
             for k in under(store, spaces::STREAM_CHUNK, &id)? {
-                chunks.extend(chunk_at(
-                    store,
-                    "stream_chunks",
-                    &id,
-                    facts::number_of(&k)?,
-                )?);
+                let at = facts::number_of(&k)?;
+                chunks.extend(chunk_at(store, "stream_chunks", &id, at, true)?);
             }
             let row: Option<facts::Stream> = get(store, spaces::STREAM, &id)?;
             Ok(crate::federation::StreamChunks {
@@ -632,8 +660,13 @@ impl CegBackend {
                 "stream_chunk_at: seq exceeds i64 — federation_stream_chunks.seq is INTEGER".into(),
             )
         })?;
+        let absence = self.absence();
         self.store("stream_chunk_at", move |store| {
-            chunk_at(store, "stream_chunk_at", &id, seq)
+            let at = chunk_at(store, "stream_chunk_at", &id, seq, false)?;
+            if at.is_none() {
+                absence.may_lack("stream_chunk_at");
+            }
+            Ok(at)
         })
         .await
     }
@@ -643,11 +676,17 @@ impl CegBackend {
         manifest_sha: &[u8; 32],
     ) -> Result<Vec<(u64, [u8; 32])>, crate::federation::BlobError> {
         let sha = *manifest_sha;
+        let absence = self.absence();
         self.store("dag_chunks_of_manifest", move |store| {
-            let links = facts::links_of(store, &sha)?.into_iter();
-            Ok(links
-                .map(|(seq, chunk, _)| (u64::try_from(seq).unwrap_or(0), chunk))
-                .collect())
+            absence.may_lack("dag_chunks_of_manifest");
+            let mut chunks = vec![];
+            for k in under(store, spaces::DAG_CHUNK, &sha)? {
+                if let Some(link) = or_passed_over(store.fact(spaces::DAG_CHUNK, &k))? {
+                    let seq = u64::try_from(facts::number_of(&k)?).unwrap_or(0);
+                    chunks.push((seq, facts::link_of(link)?.0));
+                }
+            }
+            Ok(chunks)
         })
         .await
     }
@@ -709,7 +748,7 @@ impl CegBackend {
                 let stream = String::from_utf8(stream)
                     .map_err(|_| ceg_store::Error::Invalid("a place of a chunk"))?;
                 let (id, seq) = (sha_at(&k, 32)?, facts::number_of(&k)?);
-                let at = chunk_at(store, "stream_positions_of_chunk", &id, seq)?;
+                let at = chunk_at(store, "stream_positions_of_chunk", &id, seq, false)?;
                 places.extend(at.filter(|at| at.chunk_sha == sha).map(|at| (stream, at)));
             }
             if !absence.sure() {
@@ -735,10 +774,13 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<Vec<(String, Option<String>)>, crate::federation::BlobError> {
         let sha = *sha256;
+        let absence = self.absence();
         self.store("blob_associations", move |store| {
+            absence.may_lack("blob_associations");
             let mut rooms = vec![];
             for k in under(store, spaces::BLOB_ROOM, &sha)? {
-                if let Some(r) = get::<facts::Room>(store, spaces::BLOB_ROOM, &k)? {
+                let room = get::<facts::Room>(store, spaces::BLOB_ROOM, &k);
+                if let Some(r) = or_passed_over(room)? {
                     rooms.push((r.scope, r.group));
                 }
             }
@@ -754,8 +796,10 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<Option<crate::federation::BlobProvenanceRow>, crate::federation::BlobError> {
         let sha = *sha256;
+        let absence = self.absence();
         self.store("blob_provenance", move |store| {
             let Some(row) = work::row_of(store, &sha)? else {
+                absence.may_lack("blob_provenance");
                 return Ok(None);
             };
             let bound: Option<facts::Bound> = get(store, spaces::BLOB_EPOCH, &sha)?;
@@ -774,8 +818,10 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<Option<crate::federation::BlobHead>, crate::federation::BlobError> {
         let sha = *sha256;
+        let absence = self.absence();
         self.store("blob_head", move |store| {
             let Some(row) = work::row_of(store, &sha)? else {
+                absence.may_lack("blob_head");
                 return Ok(None);
             };
             Ok(Some(crate::federation::BlobHead {
@@ -801,10 +847,14 @@ impl CegBackend {
     ) -> Result<Option<ciris_verify_core::transparency::SignedTreeHead>, crate::federation::BlobError>
     {
         use crate::federation::stream_sth as sth;
-        let id = hash(stream_id);
+        let (id, absence) = (hash(stream_id), self.absence());
         let Some(head) = self
             .store("latest_stream_sth", move |store| {
-                Ok::<_, Failed<BlobError>>(head_of(store, &id)?)
+                let head = head_of(store, &id)?;
+                if head.is_none() {
+                    absence.may_lack("latest_stream_sth");
+                }
+                Ok::<_, Failed<BlobError>>(head)
             })
             .await?
         else {
@@ -880,8 +930,10 @@ impl CegBackend {
         let sha = *sha256;
         // No counter of reads: only SQLite's `sweep_candidates` reads it, and nothing calls that (`BLOBS.md`,
         // section 2).
+        let absence = self.absence();
         self.statements("get_blob", move |s| {
             let Some(row) = work::row_of(s.store, &sha)? else {
+                absence.may_lack("get_blob");
                 return Ok(None);
             };
             let Some(len) = row.piece else {
@@ -911,10 +963,11 @@ impl CegBackend {
         if range_start > range_end_inclusive {
             return Err(BlobError::InvalidArgument("range_start > range_end".into()));
         }
-        let sha = *sha256;
+        let (sha, absence) = (*sha256, self.absence());
         let part = self
             .statements("get_blob_range", move |s| {
                 let Some(row) = work::row_of(s.store, &sha)? else {
+                    absence.may_lack("get_blob_range");
                     return Ok(None);
                 };
                 let size = row.size.max(0) as u64;
@@ -1037,7 +1090,9 @@ impl CegBackend {
         stream_id: &str,
     ) -> Result<Vec<[u8; 32]>, crate::federation::BlobError> {
         let id = hash(stream_id);
+        let absence = self.absence();
         self.store("stream_manifests", move |store| {
+            absence.may_lack("stream_manifests");
             let keys = under(store, spaces::DAG_OF_STREAM, &id)?;
             let manifests: ceg_store::Result<_> = keys.iter().map(|k| sha_at(k, 32)).collect();
             Ok(manifests?)
@@ -1256,14 +1311,20 @@ impl CegBackend {
     pub(crate) async fn tree_cache_entries(
         &self,
     ) -> Result<Vec<crate::ask::tree_cache::CacheEntry>, crate::federation::BlobError> {
-        self.store("tree_cache_entries", |store| {
+        let (absence, open) = (self.absence(), self.open.clone());
+        self.statements("tree_cache_entries", move |s| {
+            let store = s.store;
+            absence.may_lack("tree_cache_entries");
             let mut entries = vec![];
             for k in under(store, spaces::TREE_CACHE, &[])? {
                 let sha256 = sha_at(&k, 0)?;
-                if !is_held(store, &sha256)? {
+                // Whoever makes room signs that a list is not here, asks for its delete, and signs that it is here after all if
+                // that waits. So one that was asked for and still waits is not offered again.
+                if !is_held(store, &sha256)? || open.waits.still(&s, &absence, &sha256)? {
                     continue;
                 }
-                let Some(line) = get::<facts::Cached>(store, spaces::TREE_CACHE, &k)? else {
+                let line = get::<facts::Cached>(store, spaces::TREE_CACHE, &k);
+                let Some(line) = or_passed_over(line)? else {
                     continue;
                 };
                 entries.push(crate::ask::tree_cache::CacheEntry {
@@ -1311,9 +1372,13 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<Option<i64>, crate::federation::BlobError> {
         let sha = *sha256;
+        let absence = self.absence();
         self.store("blob_first_seen_ms", move |store| {
             // SQLite reads the system's clock for this, and here it is the host's, as for every other time
             let row = work::row_of(store, &sha)?;
+            if row.is_none() {
+                absence.may_lack("blob_first_seen_ms");
+            }
             Ok(row
                 .and_then(|r| chrono::DateTime::parse_from_rfc3339(&r.first_seen).ok())
                 .map(|at| at.timestamp_millis()))
@@ -1328,8 +1393,13 @@ impl CegBackend {
         stream_id: &str,
     ) -> Result<Option<String>, crate::federation::BlobError> {
         let id = hash(stream_id);
+        let absence = self.absence();
         self.store("stream_producer", move |store| {
-            Ok(head_of(store, &id)?.map(|head| head.producer))
+            let head = head_of(store, &id)?;
+            if head.is_none() {
+                absence.may_lack("stream_producer");
+            }
+            Ok(head.map(|head| head.producer))
         })
         .await
     }

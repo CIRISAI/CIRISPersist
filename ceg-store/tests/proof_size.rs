@@ -18,12 +18,28 @@ fn profiles(ours: &str) -> String {
     from("[profile.release]") + "\n" + &from("[profile.small]")
 }
 
+/// The paths of the sources are in a program, for the messages of its panics. So that the size is the same in every folder
+/// and on every machine each path gets a short name: those of the checkout, of cargo's crates, and of the standard library,
+/// which are there only where somebody has installed its sources. Without this the same commit differed by up to 3 KB.
+fn without_paths(root: &Path) -> String {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    let ask = |what: &[&str]| String::from_utf8(Command::new(&rustc).args(what).output().unwrap().stdout).unwrap();
+    let version = ask(&["-vV"]);
+    let commit = version.lines().find_map(|l| l.strip_prefix("commit-hash: ")).unwrap_or("unknown");
+    let library = Path::new(ask(&["--print", "sysroot"]).trim()).join("lib/rustlib/src/rust");
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default();
+    let crates = std::env::var_os("CARGO_HOME").map_or_else(|| Path::new(&home).join(".cargo"), Into::into);
+    [(root, "/store"), (&crates, "/cargo"), (&library, &format!("/rustc/{commit}"))]
+        .map(|(path, name)| format!("--remap-path-prefix={}={name}", path.display()))
+        .join("\x1f")
+}
+
 /// The size of each program, stripped.
 fn build(dir: &Path, features: &str) -> [u64; 3] {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let _ = fs::remove_dir_all(dir);
     fs::create_dir_all(dir).unwrap();
-    let ours = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let ours = fs::read_to_string(root.join("Cargo.toml")).unwrap().replace("\r\n", "\n");
     let bin =
         |name| format!("[[bin]]\nname = {name:?}\npath = {:?}\n", root.join(format!("tests/proof_size/{name}.rs")));
     let toml = format!(
@@ -41,6 +57,7 @@ fn build(dir: &Path, features: &str) -> [u64; 3] {
     let done = Command::new(cargo)
         .args(["build", "--profile", "small", "--target-dir", "target"])
         .current_dir(dir)
+        .env("CARGO_ENCODED_RUSTFLAGS", without_paths(root))
         .status()
         .unwrap();
     assert!(done.success());
@@ -70,8 +87,11 @@ fn under_one_megabyte() {
 fn every_function_is_measured() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let with = fs::read_to_string(root.join("tests/proof_size/with.rs")).unwrap();
-    let read = |name: &str| fs::read_to_string(root.join("src/store").join(name)).unwrap();
+    // a checkout on Windows may have other line ends
+    let read = |name: &str| fs::read_to_string(root.join("src/store").join(name)).unwrap().replace("\r\n", "\n");
     let main = read("mod.rs");
+    // what `open_folder` calls itself is in the program too
+    let opens = main.split_once("pub fn open_folder").and_then(|(_, rest)| rest.split_once("\n    }\n")).unwrap().0;
     // a module or a function that is behind a feature is not in the program that is measured
     let gated = |lines: &[&str], n: usize| {
         lines[..n]
@@ -95,9 +115,9 @@ fn every_function_is_measured() {
             }
             let name = line.split(['(', '<']).next().unwrap();
             functions += 1;
-            // `open_folder` calls it
-            let called = [format!(".{name}("), format!("::{name}(")].iter().any(|c| with.contains(c));
-            if !called && name != "open" {
+            let called =
+                [format!(".{name}("), format!("::{name}(")].iter().any(|c| with.contains(c) || opens.contains(c));
+            if !called {
                 missing.push(name.to_owned());
             }
         }

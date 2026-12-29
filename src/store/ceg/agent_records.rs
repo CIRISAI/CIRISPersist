@@ -4,17 +4,21 @@
 //!
 //! - Each write is one change of facts under the one writer's lock, so a cut or a panic leaves all of it or nothing.
 //! - **A record's name is a text about somebody.** It is in the value of a note and in no key.
-//! - A damaged fact is an error for its key, never "none". A write that puts the whole fact anew mends it.
+//! - A damaged fact of these is met by [`super::noted`], which tells the host. What is served then is in section 13 there: a
+//!   list serves the rest; the versions of a record are an error; what a sync or a put writes anew counts as not there.
 //!
 //! `shell.py` does not write this trait, because it has a constant beside its functions. A new function is added here by
 //! hand.
+use std::collections::BTreeMap;
+
 use ceg_store::types::Space;
 use ceg_store::Error as StoreError;
 use ciris_verify_core::cde::{self, Value};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::blobs::facts::{decode, encode, get, hash, is_there, key, sha_at, under, Batch, Sha};
+use super::blobs::facts::{encode, get, hash, is_there, key, sha_at, under, Batch, Sha};
+use super::fold::before;
 use super::{spaces, CegBackend, CegStore, Failed};
 use crate::ask::agent_record_notes::{
     AgentRecordNotes, Heard, NameKey, Note, Origin, Seen, StoreMark, View, Writer,
@@ -170,15 +174,30 @@ fn forget(store: &CegStore, batch: &mut Batch, row: &Sha) -> Kept<()> {
     Ok(())
 }
 
-/// The notes of these rows, in their order. One that went since its key was read is left out: reads take no lock.
-fn notes(store: &CegStore, rows: impl IntoIterator<Item = Sha>) -> Kept<Vec<Note>> {
-    let mut out = vec![];
-    for row in rows {
-        if let Some(n) = get::<Noted>(store, spaces::AGENT_NOTES, &row)? {
-            out.push(n.note(row)?);
+fn is_damaged<T>(found: &Kept<T>) -> bool {
+    matches!(found, Err(StoreError::Damaged { .. }))
+}
+
+/// The note of this row.
+fn note_of(store: &CegStore, row: Sha) -> Kept<Option<Note>> {
+    let noted = get::<Noted>(store, spaces::AGENT_NOTES, &row)?;
+    noted.map(|n| n.note(row)).transpose()
+}
+
+/// The notes of these rows, in their order, at most `limit`. One that went since its key was read is left out, for reads
+/// take no lock, and so is a damaged one: a full sync opens its row again and writes it anew.
+///
+/// `left_out` says a damaged one, each time.
+fn notes(store: &CegStore, rows: Vec<Sha>, limit: usize, left_out: impl Fn()) -> Kept<Vec<Note>> {
+    let notes = rows.into_iter().map(|row| {
+        let note = note_of(store, row);
+        if is_damaged(&note) {
+            left_out();
+            return Ok(None);
         }
-    }
-    Ok(out)
+        note
+    });
+    notes.filter_map(Result::transpose).take(limit).collect()
 }
 
 /// The keys of `space` that begin with `prefix`, but for those that begin with `prefix` and `but`, which are jumped over.
@@ -227,6 +246,88 @@ fn keep<T: Serialize>(store: &CegStore, space: Space, at: Vec<u8>, value: &T) ->
     batch.write(store)
 }
 
+/// The name of a record under `master`, as `ask::agent_records::name_key` makes it.
+fn name_under(master: &[u8; 32], agent: &str, name: &str) -> NameKey {
+    let of = |m: &[u8]| {
+        Sha256::new()
+            .chain_update(master)
+            .chain_update(m)
+            .finalize()
+    };
+    of(&of(&crate::ask::agent_records::name_digest(agent, name))).into()
+}
+
+/// What [`rename_all`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Renamed {
+    /// The records that have their new name.
+    pub records: usize,
+    /// The forgettings whose record's name nobody knows here any more. Their notes went: a sync opens the rows again, as soon as
+    /// another place of the agent has given their keys. Until then a version that had not heard of one counts.
+    pub nameless: usize,
+}
+
+/// **Every record of an agent gets the name it has under `master`**, with what is shown of it and whether another agent forgot it.
+/// As [`super::graph::rename_all`]: before the new master is kept, under the caller's lock, and again if it was cut. Each record
+/// is one change, so its forgettings, which do not say the name themselves, stay with the versions that do.
+///
+/// A damaged note keeps its old name, and a full sync tries its row again.
+pub(super) fn rename_all(store: &CegStore, master: &[u8; 32]) -> Kept<Renamed> {
+    let mut records: BTreeMap<Vec<u8>, Vec<(Sha, Noted)>> = BTreeMap::new();
+    for at in under(store, spaces::AGENT_NOTES, &[])? {
+        let row = sha_at(&at, 0)?;
+        if let Some(n) = before(get::<Noted>(store, spaces::AGENT_NOTES, &at))? {
+            let of = key(&[&hash(&n.agent), &sha(&n.name_key)?]);
+            records.entry(of).or_default().push((row, n));
+        }
+    }
+    let mut done = Renamed::default();
+    for (old, notes) in records {
+        let mut batch = Batch::default();
+        let named = notes
+            .iter()
+            .find_map(|(_, n)| Some((&n.agent, n.name.as_ref()?)));
+        let Some((agent, name)) = named else {
+            for (row, _) in &notes {
+                forget(store, &mut batch, row)?;
+            }
+            batch.write(store)?;
+            done.nameless += notes.len();
+            continue;
+        };
+        let new = name_under(master, agent, name);
+        let at = view_key(agent, &new);
+        if at == old {
+            continue;
+        }
+        for (row, mut n) in notes {
+            batch.delete(spaces::AGENT_NOTES_NAMED, n.named_key(&row)?);
+            n.name_key = hex::encode(new);
+            n.put(&mut batch, &row)?;
+        }
+        let beside = is_there(store, spaces::AGENT_BESIDE, &old)?;
+        let view = match store.fact(spaces::AGENT_VIEWS, &old) {
+            // what the key beside it says is not lost with the value
+            Err(StoreError::Damaged { .. }) if beside => Some(encode(&Shown {
+                rows: String::new(),
+                graph_version: View::FORGOTTEN_BESIDE,
+            })?),
+            view => before(view)?,
+        };
+        if let Some(view) = view {
+            batch.delete(spaces::AGENT_VIEWS, old.clone());
+            batch.put(spaces::AGENT_VIEWS, at.clone(), view);
+        }
+        if beside {
+            batch.delete(spaces::AGENT_BESIDE, old);
+            batch.put(spaces::AGENT_BESIDE, at, vec![]);
+        }
+        batch.write(store)?;
+        done.records += 1;
+    }
+    Ok(done)
+}
+
 fn view_key(agent: &str, name: &NameKey) -> Vec<u8> {
     key(&[&hash(agent), name])
 }
@@ -257,7 +358,13 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_noted(&self, row: &RowId) -> Result<Option<Note>, Error> {
         let (row, absence) = (row.0, self.absence());
         self.store("agent_record_noted", move |store| {
-            let note = notes(store, [row])?.pop();
+            let note = note_of(store, row);
+            if is_damaged(&note) {
+                // whoever asks opens the row then, and writes the note anew
+                absence.left_out("agent_record_noted");
+                return Ok(None);
+            }
+            let note = note?;
             if note.is_none() {
                 absence.may_lack("agent_record_noted");
             }
@@ -271,8 +378,12 @@ impl AgentRecordNotes for CegBackend {
         self.store("agent_record_versions", move |store| {
             absence.may_lack("agent_record_versions");
             let keys = under(store, spaces::AGENT_NOTES_NAMED, &prefix)?;
-            let rows: Vec<Sha> = keys.iter().map(|k| sha_at(k, 64)).collect::<Kept<_>>()?;
-            Ok(notes(store, rows)?)
+            // A damaged one is an error here: it may be a forgetting, and without it an older version would count again. So it
+            // is too where its row is gone and no sync can write it anew.
+            let versions = keys.iter().map(|k| note_of(store, sha_at(k, 64)?));
+            Ok(versions
+                .filter_map(Result::transpose)
+                .collect::<Kept<_>>()?)
         })
         .await
     }
@@ -284,7 +395,9 @@ impl AgentRecordNotes for CegBackend {
             let keys = under(store, spaces::AGENT_NOTES_NAMED, &agent)?;
             let mut rows: Vec<Sha> = keys.iter().map(|k| sha_at(k, 64)).collect::<Kept<_>>()?;
             rows.sort_unstable();
-            Ok(notes(store, rows)?)
+            Ok(notes(store, rows, usize::MAX, || {
+                absence.left_out("agent_records_noted")
+            })?)
         })
         .await
     }
@@ -321,12 +434,16 @@ impl AgentRecordNotes for CegBackend {
                 .find(|k| k.starts_with(&agent))
             {
                 let row = sha_at(&k, 96)?;
-                from = match get::<Noted>(store, spaces::AGENT_NOTES, &row)? {
+                let noted = get::<Noted>(store, spaces::AGENT_NOTES, &row);
+                if is_damaged(&noted) {
+                    absence.left_out("agent_record_writers");
+                }
+                from = match before(noted)? {
                     Some(n) => {
                         out.push(n.writer()?);
                         behind(&k[..64])
                     }
-                    // it went since its key was read: the next of this writer
+                    // it went since its key was read, or is damaged: the next of this writer
                     None => key(&[&k, &[0]]),
                 };
             }
@@ -351,8 +468,9 @@ impl AgentRecordNotes for CegBackend {
             let keys = under_but(store, spaces::AGENT_NOTES_GIVEN, &prefix, &set)?;
             let mut rows: Vec<Sha> = keys.iter().map(|k| sha_at(k, 96)).collect::<Kept<_>>()?;
             rows.sort_unstable();
-            rows.truncate(limit as usize);
-            Ok(notes(store, rows)?)
+            Ok(notes(store, rows, limit as usize, || {
+                absence.left_out("agent_records_to_grant")
+            })?)
         })
         .await
     }
@@ -380,7 +498,21 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_view(&self, agent: &str, name: &NameKey) -> Result<Option<View>, Error> {
         let (at, absence) = (view_key(agent, name), self.absence());
         self.store("agent_record_view", move |store| {
-            let Some(v) = get::<Shown>(store, spaces::AGENT_VIEWS, &at)? else {
+            let view = get::<Shown>(store, spaces::AGENT_VIEWS, &at);
+            // An error would keep the agent from changing the node and from forgetting it, for nothing writes a view
+            // without reading it first. That another agent forgot the record is known without the value.
+            let damaged = is_damaged(&view);
+            if damaged && is_there(store, spaces::AGENT_BESIDE, &at)? {
+                return Ok(Some(View {
+                    shown: vec![],
+                    graph_version: View::FORGOTTEN_BESIDE,
+                }));
+            }
+            if damaged {
+                absence.left_out("agent_record_view");
+                return Ok(None);
+            }
+            let Some(v) = view? else {
                 absence.may_lack("agent_record_view");
                 return Ok(None);
             };
@@ -442,7 +574,12 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_origin(&self, agent: &str) -> Result<Option<Heard>, Error> {
         let (agent, absence) = (hash(agent), self.absence());
         self.store("agent_record_origin", move |store| {
-            let Some(b) = get::<Began>(store, spaces::AGENT_ORIGIN, &agent)? else {
+            let began = get::<Began>(store, spaces::AGENT_ORIGIN, &agent);
+            if is_damaged(&began) {
+                absence.left_out("agent_record_origin");
+                return Ok(None);
+            }
+            let Some(b) = began? else {
                 absence.may_lack("agent_record_origin");
                 return Ok(None);
             };
@@ -470,7 +607,12 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_feed(&self, agent: &str) -> Result<Option<StatementCursor>, Error> {
         let (agent, absence) = (hash(agent), self.absence());
         self.store("agent_record_feed", move |store| {
-            let Some(r) = get::<ReadTo>(store, spaces::AGENT_FEED, &agent)? else {
+            let read_to = get::<ReadTo>(store, spaces::AGENT_FEED, &agent);
+            if is_damaged(&read_to) {
+                absence.left_out("agent_record_feed");
+                return Ok(None);
+            }
+            let Some(r) = read_to? else {
                 absence.may_lack("agent_record_feed");
                 return Ok(None);
             };
@@ -502,9 +644,11 @@ impl AgentRecordNotes for CegBackend {
             absence.may_lack("agent_record_readers");
             let mut out = vec![];
             for k in under(store, spaces::AGENT_FEED, &[])? {
-                if let Some(value) = store.fact(spaces::AGENT_FEED, &k)? {
-                    out.push(decode::<ReadTo>(&value)?.agent);
+                let reads = get::<ReadTo>(store, spaces::AGENT_FEED, &k);
+                if is_damaged(&reads) {
+                    absence.left_out("agent_record_readers");
                 }
+                out.extend(before(reads)?.map(|r| r.agent));
             }
             out.sort();
             Ok::<_, Failed<Error>>(out)

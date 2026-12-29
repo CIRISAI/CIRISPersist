@@ -210,19 +210,63 @@ And for a chunked file, more:
 - **An open deletes nothing on a doubt either:** where facts were lost it keeps every loose piece. It removes the pieces that have a note, for a note says
   that a delete was carried out.
 - **A withdrawal, and a second file with the same chunk** (decided by the lead). A withdrawal asks whether another file has the chunk, and a lost link would
-  say "no". So where facts were lost, `stream_positions_of_chunk` and `dag_manifests_of_chunk` also read every manifest that is held and
-  look for the chunk in its list (`blobs/from_manifests.rs`). The chunk stays as long as the second file's manifest is held and
-  something still says of which stream it is: the manifest itself (a sealed one), a link of any of its chunks, or the stream's own list.
-  Where nothing does, the chunk is deleted, and the answer was counted: a withdrawal has to take bytes away, and the second file can be fetched
-  again. A place that is read so has the manifest's epoch, or 0. It costs a read of every manifest for each chunk, in this state only.
-  Ran, both halves, with a real withdrawal: `a_withdrawal_beside_a_file_whose_links_are_lost`.
+  say "no". So where facts were lost, `stream_positions_of_chunk`, `dag_manifests_of_chunk` and `dag_streams_naming` also read every manifest that is held and
+  look for the chunk in its list (`blobs/from_manifests.rs`). It costs a read of every manifest for each chunk, in this state only. A place that
+  is read so has the manifest's epoch, or 0. Where the manifest is held and nothing says of which stream it is, the delete waits (below). Where the
+  manifest is lost too the chunk goes: nobody can know, and only the read's own count tells.
+
+### Which deletes wait
+
+**A delete that would rest on "nothing else needs these bytes" waits where this store knows of something that may** (decided by the lead;
+`blobs/left.rs`). `delete_blob` then deletes nothing and answers `false`, and the host is told (`Signal::DeletionWaits`, `News::waiting`, by these names):
+
+| what may need the bytes | where | counted as |
+|---|---|---|
+| a held row that cannot be read, and that names them or had them (`damaged_row_that_needs`, part "rows") | always, no record has to be lost | "bytes left: a damaged row may still need them", or "withdrawn words left: a damaged row may still need them" where a withdrawal's tombstone names them |
+| a held manifest that lists the chunk, and nothing says of which stream it is. It is a public file's, for a sealed one names its stream | where facts were lost | "a chunk left that a held file may still need" |
+| a held row that has the digest in it, and no record that it had the words | where facts were lost and nobody knows which | "words left: another row states their digest, and its record may be lost" |
+| the stream that the chunk or the manifest is of, where no head of it is held. The head says whose the stream is. Without it the withdrawal of anybody's file row that names the stream would take the file | where facts were lost | "bytes of a stream left: whose it is may be lost" |
+
+- **A takedown or a purge that names the bytes takes them all the same.** It is told from a withdrawal by the `legal_basis` in the header of the notice. A
+  header that is lost or damaged says nothing, and then the bytes wait.
+- **`CegBackend::bytes_left()` is the one list**: hash, length, notices, why, remedy. It also has the bytes that a tombstone names and no record does.
+  It says a wait after a new open where a tombstone names the bytes, and for the others when the next `Engine::withdrawal_sweep` has asked again.
+- **What ends the wait:** the damaged statement comes again from a peer and reads whole, and the next sweep decides as ever; or somebody judges it gone
+  and says `Engine::delete_bytes_left(hash)`, which takes only what is in the list.
+- **A lost head does not come back with the manifest while the manifest is held:** `put_manifest` in `src/ask/chunks.rs` answers "already held" before it looks at
+  the head (ran). So the manifest's bytes have to go first.
+- While the bytes wait, a withdrawn row gives them to nobody. They stay in the store's file, and what was sealed stays sealed.
+- **A list of files in the cache** (found by "keys and fold"): whoever makes room signs `none` for the list, asks for its delete, and signs `here` again after a "no". So
+  `tree_cache_entries` leaves out a list whose delete was asked for since the open and still waits. It is asked for once in an open, and its bytes are not counted
+  in the budget meanwhile. A list whose own row is whole does not wait: only a digest among hidden words counts.
+- `discard_trace_blob` does not wait. It looks at the index, which a damaged row is still in.
+- **Two rows had the same words, both are whole, and only the record of that is lost** (decided by the lead). What the store knows of its loss decides:
+
+  | the record that the second row had them | the withdrawal of the first row |
+  |---|---|
+  | is damaged, and the index still has its key | leaves them, and nothing waits: the key says it all (`blob_received_under` reads keys) |
+  | is not there, and no lost record is without a name (others may be damaged) | takes them: it is not in doubt |
+  | is not there, and the store lost records that nobody can name | waits, if a held row has the digest among its hidden words and no record |
+
+  A row whose words are withdrawn does not count: the header of its notice names it. In the third case **a row that only quotes the digest looks the same** as one that
+  had the words, so it holds the delete up too. Its count has a name of its own. Only rows that were there at the first such question after an open count:
+  nothing more is lost before the next open, so a row that comes later and has no record had no words.
+  To know them every held statement is read once, before the lock is taken, and the digests are kept in memory. **Measured** once on 2026-12-29, a release
+  build in a cloud machine (`how_long_a_delete_takes_after_a_loss`): the first such delete after an open took 115 ms with 10,000 held statements and 1.7 s with 100,000, each
+  later one 1 ms. In the test each statement hides one word.
+- **Where this rests on the store's own word.** It cannot tell that the very last commits of its log were lost, if the index is gone too (`../STEP2.md`, "What it
+  cannot tell of"; seen in a test here). And there is a state in which it loses its whole log of facts and says nothing (found by part S; parts B and D mend it). In
+  both it says "nothing is lost", and then the words go. Nothing above the store is built around that. **The commit that ends the second one is to be named here.**
+
+Ran, through the engine: `tests/ceg_bytes_left.rs` (words with one row, with two, with a damaged one, or one whose record is lost or damaged, and each end of the wait; a file whose head is lost),
+`tests/ceg_damaged_row.rs` (part "rows"), `a_withdrawal_beside_a_file_whose_links_are_lost`. On the store alone: `a_delete_waits_for_a_damaged_row`,
+`a_delete_waits_where_the_header_is_damaged_and_for_a_child`, `a_lost_link_is_read_from_the_manifest`.
 
 **L3 needed the store.** `remove_piece` did not free a file it had no record of. The store's part B has repaired it (B15), and a
 delete and the question above ask it for every blob, known or not. Ran: `bytes_that_no_record_names`, in the state and outside
 it, with the steps of a purge (`has_blob`, then `delete_blob`). And through the real door, in the state: `a_stewards_purge_of_lost_bytes` in
 `tests/takedown_chunked.rs` carries a steward's purge of a chunk, whose row and piece record are lost, to its end with
-`Engine::purge_finalize`: marked done, bytes in no file, and a second call says "already". For that `fold_held` has to go on, for with
-every read on `Stop` no node opens in this state.
+`Engine::purge_finalize`: marked done, bytes in no file, and a second call says "already".
 
 **The two lines of withdrawals stay open in step 2.** No tombstone is written there, so `has_blob` has nothing to go by. The
 withdrawal itself is a statement and stays held. So a repair that makes the facts again can ask for the cut again.
@@ -232,50 +276,41 @@ file is found by anybody. It is the loss of a part of the log that makes good pi
 
 ## 4b. Where "there is none" would harm
 
-A damaged value is another thing: its key is known, and **every read of it is an error, never "none"**. Ran, for each space of this
+A damaged value is another thing: its key is known, and a read of that key is an error, never "none". **A list serves the rest** where a missing entry
+only holds something back: `stream_chunks`, `dag_chunks_of_manifest`, `blob_associations`, `list_disclosure_seals`, `list_at_rest_grant_recipients`,
+`tree_cache_entries`. The damaged entry is counted by its kind. Where a missing entry would let something through the list is an error:
+`dag_manifests_of_chunk`, `stream_positions_of_chunk`, `dag_streams_naming`, `disclosure_seal_rows_at`. Ran, for each space of this
 part, with the index kept: `a_damaged_fact_is_never_none`. An open then deletes nothing and does not refuse the store.
 One space has no read there: `STREAM_COUNT`, which only `store_planned_chunk_batch` reads today, to count on. `stream_key_state`,
 `stream_dek_list` and the other lists of a stream's keys will read it. Whoever writes one adds it to `all` in
 `blobs/tests.rs`, and the test covers it. Until then only the store's own error is shown for this space.
 
-In the state "records lost" a read that finds no fact cannot tell "never there" from "lost". For this part (all read):
+In the state "records lost" a read that finds no fact cannot tell "never there" from "lost". **Every read of this part says it then**, a list each time, any other
+when it finds none. The direction, the reason and the remedy of each are in the table `READS` in `lost.rs`, and only there. Ran: `each_read_that_finds_none_says_so`, and for
+the writes `what_records_lost_counts`.
 
-| place | what a lost fact says | the harm | what it is to do |
-|---|---|---|---|
-| the look for a takedown before a write | not taken down | **bytes that were taken down are kept and served** | the error that names the loss |
-| `has_blob` for want of a row | not held | **a withdrawal or a takedown leaves the bytes** (section 4a). To a puller it only means that it fetches again | the error |
-| loose pieces at an open | nobody's | **the owner's files are deleted** | nothing is removed |
-| `blob_received_under` (part "rows") | read over every row | the blob is offered wider than it came | the part "rows" calls the helper |
-| `load_or_init_content_master_row` | no key yet | **a new key is made over the lost one, and all that was sealed under the old one is lost for good** | the error, and never a new key |
-| `load_or_init_content_kem_identity` | no pair yet | **a new pair is made, and what others wrapped for the old one cannot be opened** | the error, and never a new pair |
-| `stream_positions_of_chunk`, `dag_manifests_of_chunk` before a cut | no other file has this chunk | bytes of a second file are deleted | the error |
-| the children of a root in `delete_blob` | no other root has the child | the same | the error |
-| `blob_provenance`, `blob_associations`, `list_at_rest_grant_recipients` | no author, room or recipient known | nothing is deleted or served by them (read: `blob_provenance` gives the group of a holding claim, the other two have no caller in `src`) | "none" is right |
-| `get_at_rest_grant`, `disclosure_seal_of` | not sealed for you | the words are sealed a second time; nothing leaks | "none" is right |
-| links and heads of streams, the file-tree cache | not here | it is fetched again | "none" is right |
+**Does its "none" make a caller delete?** (read, in the callers in `src`)
 
-**Built** with part S's helper, `Stop` everywhere, each call seen to fail when it is taken out: the look before the three writes,
-`has_blob`, `dag_manifests_of_chunk`, `stream_positions_of_chunk`, the content key and the key pair. Each goes on, and is counted, if its line says
-`GoOn` (`what_records_lost_lets_go_on`). The children of a root have no call yet:
-nothing writes a child, so a delete finds none. Whoever writes `store_planned_seal` adds it.
+| read | on a wrong "none" |
+|---|---|
+| `dag_manifests_of_chunk`, `stream_positions_of_chunk`, `dag_streams_naming` | yes: a chunk that another file needs. The manifests are read, and what they cannot say waits |
+| `stream_producer` | yes: somebody else's withdrawal takes the stream. The delete waits |
+| `disclosure_seal_rows_at`, `blob_received_under` | yes: words that another row had too. The delete waits |
+| the children of a root in `delete_blob` | none is written yet. Whoever writes `store_planned_seal` looks at it |
+| all others | no. They hold back; some leave bytes of a withdrawn row in a file: `has_blob`, `stream_chunks`, `stream_manifests`, `disclosure_seal_of`, and for words from before the record `blob_first_seen_ms` and `held_blob_is_a_disclosure` |
 
-**A lost content key, and what follows** (decided by the lead; `sealed.rs`):
+**A missing content key or pair** is `own_keys.rs` now, and the rule is in `../STEP2.md`, "The two keys a device makes for itself": nothing is made until
+the host decides. What belongs to this part:
 
-- What was sealed under it stays closed, for good: this device's own private words and files, and the private halves of its key pair. **So the pair is
-  useless too, though its record is there.** Everything public, all statements, and sealed bytes as such are not touched.
-- A new content key is made, and a new pair, as soon as the old pair is seen not to open. Each is counted under its name.
-- **Nothing is written over.** The first one is under the key 0, a new one after a loss under 0 and the milliseconds when it was made, and **the last one counts**. If somebody
-  brings the old one back there are two, and the new one still counts: all since the loss is sealed under it, and others may
-  have heard of its pair. What is under the old one can be opened again only by whoever takes the old one by hand.
-- Others go on wrapping for the old pair until they hold this device's next `identity:occurrence` row, which states the new one in
-  `encryption_pubkeys`. The host has to sign it, from `Engine::local_identity_aggregate`; nothing here does it by itself (read).
-- The host hears of each before it is used, and at every later open: `Signal::NewKey`, `News::new_keys` (`../STEP2.md`).
+- While the content key is missing the node opens and serves what is not sealed. A read of sealed words and `local_identity_aggregate` give the
+  error. A private note that is put meanwhile is kept as a row without its words, and `Engine::put_edition2_statement` answers as for any row:
+  `after_admission_disclosures` in `src/engine.rs` writes the failure to seal into the log. The words are kept when the note is put again later. SQLite does the
+  same: `tests/private_note_not_sealed.rs`.
+- After new keys were ordered, what a peer still seals for the old pair does not open. It is counted as "content sealed for the lost key pair", at the
+  engine's door `put_sealed_disclosures`. An agent's records are opened elsewhere (`src/ask/agent_records.rs`), which passes over what does not
+  open and tells nobody: those are not counted.
 
-Ran: `a_lost_content_key`, `a_lost_key_pair`, `tests/ceg_lost_keys.rs`.
-
-What `Stop` costs here: **a store in this state takes no new bytes and fetches none**, and a blob that it has just deleted answers
-with the error and not with "no", unless a takedown names it. What `GoOn` would risk: at the look before a write, that bytes come back that were taken
-down; at `has_blob`, that a withdrawal leaves bytes; at the content key, that all sealed content is lost for good.
+Ran, through the engine's doors: `tests/ceg_lost_key.rs`, both ways; `tests/ceg_lost_keys.rs`.
 
 ## 5. Bytes and a statement
 
@@ -538,8 +573,8 @@ So the number is about right over a new store or over many rows, and can be far 
 
 | read | a wrong "none" | so |
 |---|---|---|
-| `fold_slot_held` | "no row is held": **the bytes are served** | it stops where facts were lost |
-| `fold_slot_rows` | "none is concluded": the next question is `fold_slot_held`, and at worst the bytes are kept back | it goes on. This rests on that one caller |
+| `fold_slot_held` | "no row is held": **the bytes are served** | it lets through, and is counted so |
+| `fold_slot_rows` | "none is concluded": the next question is `fold_slot_held`, and at worst the bytes are kept back | it holds back. This rests on that one caller |
 | a damaged record, in either | it cannot be told whose slot it is of | an error, for every blob |
 
 **The symbols: `put_scope_blob`, `get_scope_blob`** (`federation_scope_blobs`), two doors of `Engine`. A host seals a piece of a record itself and
@@ -555,7 +590,7 @@ keeps it here by the record's id and a number. Nothing in this repository calls 
 - **A decided difference:** SQLite writes the time of every read (`last_accessed_at`), and here a read writes nothing. Nothing can see it, for no
   door leads to `evict_scope_blobs` in v63.8.0. **Whoever writes that function needs the time of the last read and has to know that it is not
   there.** Only the time when the symbol came is kept.
-- Where facts were lost, "none" is right: the host fetches it again.
+- Where facts were lost, "none" is counted as a hint: the host fetches it again.
 
 Ran, on both stores: `tests/slots_and_symbols.rs`; the symbols also in the 1,000 steps. For the new store: a damaged record, lost facts.
 
@@ -581,6 +616,7 @@ I give the same answer in each case.
 - **Withdrawals under lost facts**, three (section 4a): a file kept as one blob whose row is lost; a chunk or manifest whose row or
   whose links are lost; sealed words whose `SEAL` is lost. The withdrawal is held, so a repair of the facts can ask for the
   cut again.
+- **A lost head of a stream while its manifest is held** (section 4a): `put_manifest` in `src/ask/chunks.rs` would have to take the head in too. Step 3.
 - **A damaged piece:** it is held and every read of it is an error. The repair is to fetch it again and put it.
 - **A digest's place without the whole manifest** (section 7): step 3, in `src/ask`. The facts `DAG_OF_CHUNK` are written.
 - `discard_trace_blob` beside a statement that is put, at each step of section 5: read, no test.

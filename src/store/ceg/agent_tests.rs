@@ -159,6 +159,10 @@ async fn every_read(p: &Pair) {
             }
         }
     }
+    every_read_of_the_graph(p).await;
+}
+
+async fn every_read_of_the_graph(p: &Pair) {
     let owns = ["OWNS".to_owned()];
     for scope in SCOPES {
         for n in NODES {
@@ -581,10 +585,11 @@ fn damage(folder: &Path, text: &str) {
     assert!(places > 0, "{text} is in no fact");
 }
 
-/// A damaged fact is an error for what asks for it and never "none"; others are not touched by it. What was damaged can
-/// be deleted, and a note or a cursor that is written anew is whole again.
+/// A list serves what is left of it, the versions of a record are an error, and what is written anew by whoever finds none
+/// counts as not there. Each damaged fact is told by its key. What was damaged can be deleted, and what is written anew is
+/// whole again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_damaged_fact_is_never_none() {
+async fn what_is_served_of_damaged_facts() {
     let folder = tempfile::tempdir().unwrap();
     let (a, here, either) = (AGENTS[0], GraphScope::Local, EdgeDirection::Both);
     let (hurt, whole) = (note(1, 1, 0), note(2, 2, 1));
@@ -600,6 +605,10 @@ async fn a_damaged_fact_is_never_none() {
     new.set_agent_record_view(a, &hurt.name_key, Some(&view(&[], 77_002)))
         .await
         .unwrap();
+    let beside = view(&[1], View::FORGOTTEN_BESIDE);
+    new.set_agent_record_view(a, &whole.name_key, Some(&beside))
+        .await
+        .unwrap();
     let heard = Heard {
         origin: hurt.origin.unwrap(),
         at_us: 77_003,
@@ -611,30 +620,80 @@ async fn a_damaged_fact_is_never_none() {
     let mut tie = edge("tie", ("user/1", "user/2"), here, 1);
     tie.attributes = json!("Numbat");
     new.upsert_edge(tie, false).await.unwrap();
+    let other = edge("other", ("user/2", "user/3"), here, 1);
+    new.upsert_edge(other, false).await.unwrap();
     drop(new);
-    for text in ["Quagga-1", "77001", "77002", "77003", "Zorilla", "Numbat"] {
+    let beside = format!(":{}", View::FORGOTTEN_BESIDE);
+    for text in [
+        "Quagga-1", "77001", "77002", "77003", "Zorilla", "Numbat", &beside,
+    ] {
         damage(folder.path(), text);
     }
     let new = CegBackend::open(folder.path()).await.unwrap();
     assert!(new.absence().sure(), "each key is known");
-    assert!(new.agent_record_noted(&hurt.row).await.is_err());
+    assert_eq!(new.agent_record_noted(&hurt.row).await.unwrap(), None);
     assert!(new.agent_record_versions(a, &hurt.name_key).await.is_err());
-    assert!(new.agent_records_noted(a).await.is_err());
-    assert!(new.agent_record_writers(a).await.is_err());
-    assert!(new
-        .agent_records_to_grant(a, &hurt.by, &id(9), 9)
-        .await
-        .is_err());
+    let left = std::slice::from_ref(&whole);
+    assert_eq!(new.agent_records_noted(a).await.unwrap(), left);
+    assert_eq!(
+        new.agent_record_writers(a).await.unwrap(),
+        std::slice::from_ref(&whole.by)
+    );
+    let owed = async |n: &Note| {
+        new.agent_records_to_grant(a, &n.by, &id(9), 1)
+            .await
+            .unwrap()
+    };
+    assert_eq!(owed(&hurt).await, []);
+    assert_eq!(owed(&whole).await, left);
     assert!(new.agent_record_granted(&hurt.row, &id(9)).await.is_err());
-    assert!(new.agent_record_feed(a).await.is_err());
-    assert!(new.agent_record_readers().await.is_err());
-    assert!(new.agent_record_view(a, &hurt.name_key).await.is_err());
-    assert!(new.agent_record_origin(a).await.is_err());
+    assert_eq!(new.agent_record_feed(a).await.unwrap(), None);
+    assert!(new.agent_record_readers().await.unwrap().is_empty());
+    assert_eq!(
+        new.agent_record_view(a, &hurt.name_key).await.unwrap(),
+        None
+    );
+    let beside = new.agent_record_view(a, &whole.name_key).await.unwrap();
+    assert!(beside.is_some_and(|v| v.is_forgotten_beside()));
+    assert_eq!(new.agent_record_origin(a).await.unwrap(), None);
     assert!(new.get_node("user/1", here).await.is_err());
-    assert!(new
-        .get_edges_for_node("user/2", here, either, None)
-        .await
-        .is_err());
+    let edges = new.get_edges_for_node("user/2", here, either, None).await;
+    assert_eq!(edges.unwrap().len(), 1, "the whole one");
+    let told: Vec<_> = new
+        .news()
+        .damaged
+        .into_iter()
+        .map(|d| (d.kind, d.met))
+        .collect();
+    let once = [
+        "AGENT_FEED",
+        "AGENT_NOTES",
+        "AGENT_ORIGIN",
+        "AGENT_VIEWS",
+        "GRAPH_EDGES",
+        "GRAPH_NODES",
+    ];
+    let met = |k: &'static str| (k, 1 + usize::from(k == "AGENT_VIEWS"));
+    assert_eq!(told, once.map(met));
+    // each answer that lacked one is counted by its read, once, though no facts are lost
+    for read in [
+        "agent_record_noted",
+        "agent_records_noted",
+        "agent_record_writers",
+        "agent_records_to_grant",
+        "agent_record_feed",
+        "agent_record_readers",
+        "agent_record_view",
+        "agent_record_origin",
+        "graph get_edges_for_node",
+    ] {
+        assert_eq!(new.absence().given(read), 1, "{read}");
+    }
+    let mut anew = edge("tie", ("user/1", "user/2"), here, 1);
+    anew.attributes = json!("Wombat");
+    new.upsert_edge(anew, false).await.unwrap();
+    let edges = new.get_edges_for_node("user/2", here, either, None).await;
+    assert_eq!(edges.unwrap().len(), 2);
     let over = new
         .upsert_node(node("user/1", here, 1, 1, ""), 0, false)
         .await;
@@ -657,7 +716,8 @@ async fn a_damaged_fact_is_never_none() {
     assert!(new.delete_node("user/1", here, true).await.unwrap());
     assert_eq!(new.get_node("user/1", here).await.unwrap(), None);
     let edges = new.get_edges_for_node("user/2", here, either, None).await;
-    assert!(edges.unwrap().is_empty());
+    assert_eq!(edges.unwrap().len(), 1, "of another node");
+    assert!(!new.delete_node("user/3", here, true).await.unwrap());
     let of_the_graph = [
         spaces::GRAPH_NODES,
         spaces::GRAPH_EDGES,
@@ -688,6 +748,25 @@ async fn a_damaged_fact_is_never_none() {
     ];
     assert_eq!(keys_in(&new, &of_notes).await, 3, "of the whole one");
     assert!(files_with(folder.path(), b"uagga-1").is_empty());
+}
+
+/// A page of what is owed is full though a damaged note stands before the others, and their writer is still one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_damaged_note_is_not_in_the_way_of_the_next() {
+    let folder = tempfile::tempdir().unwrap();
+    let (a, hurt) = (AGENTS[0], note(1, 1, 0));
+    let behind = (2..).map(|n| note(n, n, 0)).find(|n| n.row > hurt.row);
+    let behind = behind.unwrap();
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    for n in [&hurt, &behind] {
+        new.agent_record_note(a, n).await.unwrap();
+    }
+    drop(new);
+    damage(folder.path(), "Quagga-1\"");
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    let owed = new.agent_records_to_grant(a, &hurt.by, &id(9), 1).await;
+    assert_eq!(owed.unwrap(), [behind]);
+    assert_eq!(new.agent_record_writers(a).await.unwrap(), [hurt.by]);
 }
 
 /// In a store that lost facts nobody knows of, each read that finds none goes on and is counted, and what is there is read.
@@ -742,4 +821,181 @@ async fn of_two_writers_of_one_version_one_is_refused() {
         let kept = [a, b, c, d].iter().filter(|one| one.is_ok()).count();
         assert_eq!(kept, 1, "at version {version}");
     }
+}
+
+// ---- another content master
+
+/// The new master in the store's place for it, as its own record has it.
+async fn keep_master(new: &CegBackend, master: [u8; 32]) {
+    use base64::Engine as _;
+    let text = base64::engine::general_purpose::STANDARD.encode(master);
+    let row = json!({"kind": "software", "key": text, "descriptor": "a test", "made": ""});
+    new.store::<_, crate::graph::Error, _>("a test", move |s| {
+        Ok(s.change(&[ceg_store::log::Change {
+            space: spaces::CONTENT_MASTER,
+            key: super::super::blobs::facts::ONLY,
+            value: Some(row.to_string().as_bytes()),
+        }])?)
+    })
+    .await
+    .unwrap();
+    assert_eq!(new.load_or_init_content_master().await.unwrap(), master);
+}
+
+/// All names are made anew under `master`, which is not kept yet.
+async fn rename(new: &CegBackend, master: [u8; 32]) -> (usize, super::Renamed) {
+    let renamed = new.statements::<_, crate::graph::Error, _>("a test", move |s| {
+        let _alone = s.lock();
+        let graph = super::super::graph::rename_all(s.store, &master)?;
+        Ok((graph, super::rename_all(s.store, &master)?))
+    });
+    renamed.await.unwrap()
+}
+
+/// The graph answers as SQLite's after the master was changed, however often, and also where a change was cut off before the new
+/// master was kept. No fact is left under an old name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn under_another_master_the_graph_is_the_same() {
+    let folder = tempfile::tempdir().unwrap();
+    let p = open(folder.path()).await;
+    let mut d = Dice(2026);
+    let graph = [
+        spaces::GRAPH_NODES,
+        spaces::GRAPH_EDGES,
+        spaces::GRAPH_EDGES_AT,
+    ];
+    for round in 1..6_u8 {
+        for step in 0..150 {
+            a_step(&p, &mut d, i64::from(round) * 1_000 + step).await;
+        }
+        let keys = keys_in(&p.new, &graph).await;
+        if round % 2 == 0 {
+            assert!(rename(&p.new, [100 + round; 32]).await.0 > 4, "and cut off");
+        }
+        assert!(rename(&p.new, [round; 32]).await.0 > 4);
+        keep_master(&p.new, [round; 32]).await;
+        every_read_of_the_graph(&p).await;
+        assert_eq!(keys_in(&p.new, &graph).await, keys);
+        assert_eq!(rename(&p.new, [round; 32]).await.0, 0, "all have it");
+    }
+    for n in NODES {
+        for scope in SCOPES {
+            both!(graph p, delete_node(n, scope, true)).unwrap();
+        }
+    }
+    assert_eq!(keys_in(&p.new, &graph).await, 0);
+}
+
+/// A record is found under its new name, with its forgettings, with what is shown of it and with the word that another agent forgot
+/// it. A forgetting whose record's name nobody knows here goes, so that its row is opened again. A damaged note stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn under_another_master_the_records_are_found() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut new = CegBackend::open(folder.path()).await.unwrap();
+    let (old, master) = ([1; 32], [2; 32]);
+    keep_master(&new, old).await;
+    let names = [
+        "graph/node/LOCAL/a",
+        "graph/node/LOCAL/b",
+        "graph/node/LOCAL/c",
+    ];
+    let a = AGENTS[0];
+    for (agent, name) in [(a, names[0]), (AGENTS[1], names[1])] {
+        let digest = crate::ask::agent_records::name_digest(agent, name);
+        let theirs = crate::ask::agent_records::name_key(&new, &digest).await;
+        assert_eq!(super::name_under(&old, agent, name), theirs.unwrap());
+    }
+    let at = |master: [u8; 32], n: usize| super::name_under(&master, a, names[n]);
+    let of = |row, n: usize, says: bool| Note {
+        name_key: at(old, n),
+        name: says.then(|| names[n].to_owned()),
+        ..note(row, 0, 0)
+    };
+    // the first record: a version, and a forgetting. Of the second only the forgetting is left. The third is damaged
+    let notes = [
+        of(1, 0, true),
+        of(2, 0, false),
+        of(3, 1, false),
+        of(5, 2, true),
+    ];
+    for n in &notes {
+        new.agent_record_note(a, n).await.unwrap();
+    }
+    new.agent_record_granted(&notes[0].row, &id(9))
+        .await
+        .unwrap();
+    let shown = view(&[1], 88_001);
+    new.set_agent_record_view(a, &at(old, 0), Some(&shown))
+        .await
+        .unwrap();
+    let beside = view(&[5], View::FORGOTTEN_BESIDE);
+    new.set_agent_record_view(a, &at(old, 2), Some(&beside))
+        .await
+        .unwrap();
+    for hurt in [false, true] {
+        if hurt {
+            drop(new);
+            damage(folder.path(), &format!(":{}", View::FORGOTTEN_BESIDE));
+            new = CegBackend::open(folder.path()).await.unwrap();
+        }
+        let to = if hurt { [3; 32] } else { master };
+        let done = rename(&new, to).await.1;
+        assert_eq!((done.records, done.nameless), (2, usize::from(!hurt)));
+        keep_master(&new, to).await;
+        let mut both = new.agent_record_versions(a, &at(to, 0)).await.unwrap();
+        both.sort_by_key(|n| n.name.is_none());
+        let want = [0, 1].map(|n: usize| Note {
+            name_key: at(to, 0),
+            ..notes[n].clone()
+        });
+        assert_eq!(both, want);
+        assert_eq!(new.agent_record_noted(&notes[2].row).await.unwrap(), None);
+        assert_eq!(new.agent_records_noted(a).await.unwrap().len(), 3);
+        let is = new.agent_record_view(a, &at(to, 0)).await.unwrap();
+        assert_eq!(is, Some(shown.clone()));
+        let is = new.agent_record_view(a, &at(to, 2)).await.unwrap();
+        assert!(is.unwrap().is_forgotten_beside());
+        let is = new.agent_records_forgotten_beside(a).await.unwrap();
+        assert_eq!(is, [at(to, 2)]);
+        // whom a version was given to stays with it
+        let owed = new.agent_records_to_grant(a, &notes[0].by, &id(9), 9).await;
+        assert_eq!(owed.unwrap().len(), 2);
+        assert_eq!(keys_in(&new, &[spaces::AGENT_NOTES_NAMED]).await, 3);
+        assert_eq!(keys_in(&new, &[spaces::AGENT_NOTES_GIVEN]).await, 3);
+        assert_eq!(keys_in(&new, &[spaces::AGENT_VIEWS]).await, 2);
+    }
+    drop(new);
+    damage(folder.path(), "graph/node/LOCAL/c");
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    rename(&new, [4; 32]).await;
+    assert_eq!(keys_in(&new, &[spaces::AGENT_NOTES]).await, 3);
+    assert_eq!(new.news().damaged[0].kind, "AGENT_NOTES");
+}
+
+/// How long the renaming takes, and how much is written. Run by hand: `--run-ignored only`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "a measurement"]
+async fn how_long_a_large_graph_takes() {
+    let folder = tempfile::tempdir().unwrap();
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    keep_master(&new, [1; 32]).await;
+    let n = 100_000;
+    let put = new.statements::<_, crate::graph::Error, _>("a test", move |s| {
+        let _alone = s.lock();
+        super::super::graph::many_nodes(s.store, &[1; 32], n)?;
+        Ok(())
+    });
+    put.await.unwrap();
+    let size = || -> u64 {
+        let files = std::fs::read_dir(folder.path()).unwrap();
+        files.map(|f| f.unwrap().metadata().unwrap().len()).sum()
+    };
+    let (before, at) = (size(), crate::host::clock::current().monotonic());
+    let (graph, _) = rename(&new, [2; 32]).await;
+    println!(
+        "{graph} renamed in {:?}; files {before} -> {}",
+        crate::host::clock::current().monotonic() - at,
+        size()
+    );
+    assert_eq!(graph, n + n / 10);
 }
