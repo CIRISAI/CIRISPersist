@@ -92,7 +92,7 @@ fn a_cut_while_a_large_index_is_made_again() {
     const ROWS: u64 = 76 * 1024;
     let settings = Settings { flush_every: 256, ..Settings::default() };
     let files = SimFiles::from_disk(Default::default(), false);
-    let mut rng = Rng(5);
+    let mut rng = seeded(5);
     {
         let (s, _) = open_as(&files, 1, settings).unwrap();
         for from in (0..ROWS).step_by(1024) {
@@ -262,7 +262,7 @@ fn proofs_after_a_cut_are_whole_and_kept_by_a_flush() {
 fn a_statement_that_is_there_twice_is_erased_after_any_cut() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
-    let bytes = statement(&[9], &[4], 1, 1, &text(&mut Rng(3), 900));
+    let bytes = statement(&[9], &[4], 1, 1, &text(&mut seeded(3), 900));
     let twice = Put { statement: id(100), row: id(1), first_held: 1, bytes: &bytes };
     let other = Put { statement: id(101), bytes: b"\0\0\0\0another voice", ..twice };
     s.put(&[twice, other]).unwrap();
@@ -337,7 +337,7 @@ fn a_change_of_thousands_of_facts_is_whole_after_a_cut() {
     drop(s);
     let record = files.record();
     let old: std::collections::HashSet<Vec<u8>> = (0..MANY / 2).map(|n| value(n, 1)[..16].to_vec()).collect();
-    let (mut rng, mut new, mut before) = (Rng(6), 0, 0);
+    let (mut rng, mut new, mut before) = (seeded(6), 0, 0);
     for n in 0..env("CUTS", 45).min(3000) {
         // the beginning, the end, and anywhere
         let after = match n % 3 {
