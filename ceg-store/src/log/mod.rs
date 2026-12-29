@@ -153,7 +153,10 @@
 //! One of the two logs lost whole is more than that: the open refuses, until the caller says to go on without it
 //! ([`Settings::begin_lost_anew`]). That it was there is known from the index, from the other log, and from
 //! `own-first`, `tidying` and the two notes, so the answer is the same without the index, but where both logs are gone
-//! and these files with them. Files cannot be listed, so pieces that are there say nothing. Where syncs are not kept a
+//! and these files with them. If all of these are gone too, the
+//! folder is listed once before a store is taken for new, and a segment behind the first says that it was used. **Two gaps
+//! stay:** a host that cannot list its files, and a folder where only the first segments are left with a header alone, as
+//! a first open that was cut short leaves it. Pieces that are there say nothing. Where syncs are not kept a
 //! note that names the first segment says nothing either: the first open of all may leave it alone.
 //!
 //! # How far a log goes
