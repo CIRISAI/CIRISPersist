@@ -3,7 +3,7 @@
 
     python3 tests/proof_breakages.py <a folder that does not exist> [part of a name ..]
 
-It works in a git worktree of HEAD that it makes in that folder, and never in this one; what is not committed is not in
+It works in a git worktree of HEAD that it makes in that folder, with a build folder of its own, and never in this one; what is not committed is not in
 it. The one about a full disk needs FULL_DIR, a volume of 8 to 24 MB. Each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it
 does not compile). Each test is run on the sound code first, for one that fails there says nothing. A breakage that no longer fits the code is told of before any is run, and has to be written anew.
 Remove the folder with `git worktree remove --force <folder>`.
@@ -22,6 +22,9 @@ FULL = os.environ.get("FULL_DIR", "")
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 subprocess.run(["git", "worktree", "add", "-q", "--detach", TOP, "HEAD"], cwd=HERE, check=True)
 W = TOP + "/ceg-store"
+# What is built here is broken. In a build folder that another worktree uses too, that one could be given it: it happened.
+BUILT = TOP + "-target"
+os.environ["CARGO_TARGET_DIR"] = BUILT
 # (name, [(file, text, what it becomes)], [(test, its environment, which of its tests)])
 C,L,P,T,B,R,I,ST,SY,RD,RD0='src/log/chain.rs','src/log/mod.rs','src/log/pieces.rs','src/log/tidy.rs','src/index/blocks.rs','src/log/record.rs','src/index/in_redb.rs','src/store/mod.rs','src/files/system.rs','src/store/change.rs','src/store/read.rs'
 resync=(C,"if let Some(r) = &again {","if let (Some(r), false) = (&again, true) {")
@@ -154,4 +157,5 @@ for name, eds, tests in chosen:
 shutil.rmtree(TOP + "-rows", ignore_errors=True)
 if os.path.exists(TOP + "-rows.made"):
     os.remove(TOP + "-rows.made")
+shutil.rmtree(BUILT, ignore_errors=True)
 sys.exit(1 if bad else 0)

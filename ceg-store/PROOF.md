@@ -409,7 +409,7 @@ Repaired in d44c7a14: a file `confirmed` says how far each log is confirmed, in 
   of its places, or it is gone, empty or another store's, with up to 14 commits damaged: 5,360 disks, 0 silent. If no word of a log is left and no index,
   the open says of that log that it may have lost something, also where nothing is missing (1,056 times here), for nobody can know; and
   never of the other log. The test asks that log by log: that anything at all was told is not enough.
-- **The store was not closed**: the word waits for a sync at each 32nd commit only. `the_word_is_never_far_behind`, where nothing arrives that waited
+- **The limit that stays: commits that are damaged before their word arrived are lost without a word, at most 31 of them.** The word waits for a sync at each 32nd commit only. `the_word_is_never_far_behind`, where nothing arrives that waited
   for no sync: at most 31 commits can go without a word, 31 with the best place hurt, 63 with the two best hurt, for each log. After
   `Store::note_the_end` none, in all three. The store has no clock: to call that a short while after the last change is the host's duty.
 
@@ -446,6 +446,10 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   5,359 disks, all shown. The same reader asks that no fact is served with a value that is not its last. On ebdfd613 it was, on 16 of 27,004
   disks of five workloads: the disk lost the overwriting of an old value, the end of the log was lost, and a record between said that the
   value is old, or its mark was half written. On b6b34a43: 0 of 27,004, and 813,782 statements and facts asked for.
+  On dbaf382b, twenty workloads (`CUTS=40000`, 126,670 disks): 3,681,119 statements that were wholly on the disk, all shown, no older value; and one disk on
+  which a later open does not repeat what the first told: that all words of how far a log is confirmed are lost. They are written again, so this is told
+  once, and that something may be lost is written down for good. `same_again` allows it only where that is so, and counts it: once in the twenty.
+  Twenty, for the disk that showed a fault before was in the seventh workload. How many are enough nobody knows.
   `CUTS=10000` takes five workloads; a plain run takes the first alone, and a number of this page that names no more was made with that one.
   **What a reader of half a commit gets there** (d44c7a14; three workloads, 1,466 such disks, looked at by a
   change to the harness that is not kept): the open told of damage on all 1,466. What did arrive is shown. What did not arrive reads
