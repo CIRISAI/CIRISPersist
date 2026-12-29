@@ -444,6 +444,13 @@ fn draw_salt() -> u64 {
     std::collections::hash_map::RandomState::new().build_hasher().finish().max(1)
 }
 
+/// The salts that [`Log::salts`] will say, before the log is opened, as far as its files say them. It only reads.
+pub fn salts<F: Files>(files: &F) -> Result<(Option<u64>, Option<u64>)> {
+    let a = Place::find(files, Kind::Statements, 0, None, false)?.salt;
+    let b = Place::find(files, Kind::Own, 0, None, false)?.salt;
+    Ok((a, b.map(|s| s.rotate_right(32))))
+}
+
 impl<F: Files> Log<F> {
     /// Open the log, or begin one. `covers` is what the index covers: statements, own facts.
     ///
