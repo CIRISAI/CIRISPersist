@@ -163,6 +163,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("stream_producer", LetsThrough, No, "whose a stream is is not known: a row of somebody else that names it counts as its own", Some("the bytes of its manifest deleted (CegBackend::delete_blob, which waits, then delete_bytes_left), and the manifest offered again with its head")),
     ("the takedowns of a blob", LetsThrough, Partly, "bytes that were taken down are kept and served again", None),
     ("unreadable_bundles", LetsThrough, No, "a start does not know that the node had lost its root, and puts the genesis that is built in", Some("Engine::put_genesis_bundle, with the node's own bundle")),
+    ("voice_proofs", HoldsBack, Partly, "a statement is proven anew by what is held now, and not every one that was proven comes out so again", None),
     ("tree_cache_entries", Hint, No, "cached bytes are not counted, and are never made room of", None),
 ];
 
@@ -178,7 +179,6 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "edition2_rows_where", "edition2_statement", "edition2_statement_ids_since", "edition2_statements_about",
         "edition2_statements_since", "edition2_subs_of_family", "edition2_voices", "first_row_stating",
     ]),
-    ("a proof that is lost is made again from the statement", &["note_voice_proofs", "voice_proofs"]),
     ("it asks other functions of this backend, and those say it", &[
         "attesting_identity_type", "manifest_blob", "purge_delete_tombstoned_trace",
         "stream_named_digests", "trace_blob_held", "trace_id_of_blob",
@@ -212,7 +212,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "agent_record_gone", "agent_record_granted", "agent_record_note", "blackhole_prune_expired", "blackhole_record_hit",
         "blackhole_remove", "blackhole_upsert", "clear_active_halt",
         "community_dek_set_retain_past_epochs", "delete_blob", "delete_blob_unless_claimed", "delete_bytes_left", "discard_trace_blob",
-        "drop_edge", "drop_erased_row", "drop_held_row", "note_blob_received", "prune", "purge_mark_finalized", "purge_put_execution",
+        "drop_edge", "drop_erased_row", "drop_held_row", "note_blob_received", "note_voice_proofs", "prune", "purge_mark_finalized", "purge_put_execution",
         "put_at_rest_grant", "put_dial_hints", "put_disclosure_seal", "put_edition2_object", "put_edition2_statement",
         "put_erasure_execution", "put_fold_record", "put_scope_blob", "put_transport_destination", "record_announced_peer",
         "record_hard_case", "removal_ack_put", "remove_files_set_aside", "remove_transport_destination", "replace_at_rest_grant", "set_active_halt",
