@@ -1704,7 +1704,6 @@ async fn a_delete_that_panicked() {
     }
 }
 
-#[cfg(feature = "ceg-under-test")]
 async fn forget(ceg: &CegBackend, space: ceg_store::types::Space, prefix: &[u8]) {
     let prefix = prefix.to_vec();
     below(ceg, move |s| {
