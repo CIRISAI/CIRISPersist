@@ -63,18 +63,11 @@ from pathlib import Path
 # operation: backends override it, it composes no other trait method through
 # `self`, and a consumer wrapping a backend in this double must reach the
 # override rather than the default.
-# v62.0.0 (WD-fix11) — trait methods gated `#[cfg(test)]` on the trait (the
-# retired trusted-local occurrence write's storage, a test seam): their
-# delegation is gated too, so a `test-anchor` build has neither.
-TEST_ONLY = ("test_seam_put_identity_occurrence",)
+# Trait methods gated `#[cfg(test)]` on the trait: their delegation is gated
+# too, so a `test-anchor` build has neither. None today.
+TEST_ONLY: tuple[str, ...] = ()
 
 DELEGATED_DEFAULTS = (
-    # The wire-hash family's one non-`Unsupported` member (its default is a
-    # generic `Backend` "not implemented"); the rest of the family is found.
-    # #785's separation is a statement about how the family's reads relate;
-    # delegating one and not another would make that relationship differ
-    # through the double from what it is against a bare backend.
-    "lookup_signed_record_by_content_hash",
     # v50.0.0 (#916) `rewrap_own_epochs_for_device` and v55.0.0 (#989)
     # `project_key_grant_row` were listed here while they defaulted to a
     # silent no-op; v62.0.0 (PX-fix1) made each an `Unsupported` leaf, found

@@ -570,103 +570,6 @@ impl super::backend_plan::BackendStore for PostgresBackend {
     }
 }
 
-/// v61 (CIRISPersist#934) — the gated directory reads' executor on postgres.
-/// Storage only: the decisions are `federation::read_plan`'s.
-#[async_trait::async_trait]
-impl crate::federation::read_plan::ReadPlanStore for PostgresBackend {
-    async fn read_key_registration_history(
-        &self,
-        key_id: &str,
-    ) -> Result<
-        Vec<crate::federation::read_plan::StoredKeyRegistrationHistory>,
-        crate::federation::Error,
-    > {
-        let col = |e: tokio_postgres::Error| {
-            crate::federation::Error::Backend(format!("list_key_registration_history: {e}"))
-        };
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT key_id, registration_envelope, original_content_hash, \
-                        scrub_signature_classical, scrub_signature_pqc, scrub_key_id, \
-                        scrub_timestamp, replaced_at, replaced_by_hash, \
-                        replaced_row_hash, replacement_kind \
-                 FROM cirislens.federation_key_registration_history \
-                 WHERE key_id = $1 ORDER BY history_id ASC",
-                &[&key_id],
-            )
-            .await
-            .map_err(col)?;
-        rows.into_iter()
-            .map(|r| {
-                Ok(crate::federation::read_plan::StoredKeyRegistrationHistory {
-                    key_id: r.try_get("key_id").map_err(col)?,
-                    registration_envelope: r.try_get("registration_envelope").map_err(col)?,
-                    original_content_hash: r.try_get("original_content_hash").map_err(col)?,
-                    scrub_signature_classical: r
-                        .try_get("scrub_signature_classical")
-                        .map_err(col)?,
-                    scrub_signature_pqc: r.try_get("scrub_signature_pqc").map_err(col)?,
-                    scrub_key_id: r.try_get("scrub_key_id").map_err(col)?,
-                    scrub_timestamp: r.try_get("scrub_timestamp").map_err(col)?,
-                    replaced_at: r.try_get("replaced_at").map_err(col)?,
-                    replaced_by_hash: r.try_get("replaced_by_hash").map_err(col)?,
-                    replaced_row_hash: r.try_get("replaced_row_hash").map_err(col)?,
-                    replacement_kind: r.try_get("replacement_kind").map_err(col)?,
-                })
-            })
-            .collect()
-    }
-
-    async fn read_renditions(
-        &self,
-        original_sha256: [u8; 32],
-    ) -> Result<Vec<crate::federation::renditions::Rendition>, crate::federation::Error> {
-        let col = |e: tokio_postgres::Error| {
-            crate::federation::Error::Backend(format!("list_derived_hex: {e}"))
-        };
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT rendition_sha256, original_sha256, format, size, width, height, \
-                        role, source_attestation_id, cohort_scope \
-                 FROM cirislens.blob_renditions WHERE original_sha256 = $1 \
-                 ORDER BY rendition_sha256 ASC",
-                &[&original_sha256.to_vec()],
-            )
-            .await
-            .map_err(col)?;
-        rows.into_iter()
-            .map(|r| {
-                let size: i64 = r.try_get("size").map_err(col)?;
-                let width: Option<i32> = r.try_get("width").map_err(col)?;
-                let height: Option<i32> = r.try_get("height").map_err(col)?;
-                Ok(crate::federation::renditions::Rendition {
-                    rendition_sha256_hex: hex::encode(
-                        r.try_get::<_, Vec<u8>>("rendition_sha256").map_err(col)?,
-                    ),
-                    original_sha256_hex: hex::encode(
-                        r.try_get::<_, Vec<u8>>("original_sha256").map_err(col)?,
-                    ),
-                    format: r.try_get("format").map_err(col)?,
-                    size: u64::try_from(size).unwrap_or(0),
-                    width: width.and_then(|w| u32::try_from(w).ok()),
-                    height: height.and_then(|h| u32::try_from(h).ok()),
-                    role: r.try_get("role").map_err(col)?,
-                    source_attestation_id: r.try_get("source_attestation_id").map_err(col)?,
-                    cohort_scope: r.try_get("cohort_scope").map_err(col)?,
-                })
-            })
-            .collect()
-    }
-}
-
 impl PostgresBackend {
     /// v61 (CIRISPersist#934) — run one attestation SELECT and map its rows,
     /// with the envelope bytes decoded (`op` names it in the error).
@@ -2067,93 +1970,6 @@ impl crate::federation::occurrence_admit::OccurrenceStore for PostgresBackend {
             applied: applied > 0,
             row_id,
         })
-    }
-
-    async fn store_planned_local_occurrence(
-        &self,
-        planned: crate::federation::occurrence_admit::PlannedOccurrence,
-    ) -> Result<(), crate::federation::Error> {
-        // #418 / v21.17.1 (#541) — the trusted-local upsert never mutates a
-        // SIGNED occurrence (`WHERE signature IS NULL`).
-        let crate::federation::occurrence_admit::PlannedOccurrence {
-            row,
-            enc_x25519,
-            enc_ml_kem,
-            transport_binding_json,
-            ..
-        } = planned;
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let admitted_at = self
-            .next_plane_position(&client, "federation_identity_occurrences")
-            .await?;
-        client
-            .execute(
-                "WITH hist AS (\
-                    INSERT INTO cirislens.federation_identity_occurrence_history (\
-                        identity_key_id, occurrence_key_id, asserted_at, valid_until, \
-                        attesting_key_id\
-                    ) VALUES ($1, $2, $5, $6, '') ON CONFLICT DO NOTHING\
-                 ) \
-                 INSERT INTO cirislens.federation_identity_occurrences (\
-                    identity_key_id, occurrence_key_id, device_class, \
-                    hardware_attestation, asserted_at, valid_until, persist_row_hash, \
-                    pubkey_x25519_base64, pubkey_ml_kem_768_base64, transport_binding, \
-                    admitted_at\
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
-                 ON CONFLICT (identity_key_id, occurrence_key_id) DO UPDATE SET \
-                    device_class = EXCLUDED.device_class, \
-                    hardware_attestation = EXCLUDED.hardware_attestation, \
-                    asserted_at = EXCLUDED.asserted_at, \
-                    valid_until = EXCLUDED.valid_until, \
-                    persist_row_hash = EXCLUDED.persist_row_hash, \
-                    pubkey_x25519_base64 = EXCLUDED.pubkey_x25519_base64, \
-                    pubkey_ml_kem_768_base64 = EXCLUDED.pubkey_ml_kem_768_base64, \
-                    transport_binding = EXCLUDED.transport_binding, \
-                    admitted_at = EXCLUDED.admitted_at \
-                 WHERE cirislens.federation_identity_occurrences.signature IS NULL \
-                   AND cirislens.federation_identity_occurrences.signed_envelope IS NULL",
-                &[
-                    &row.identity_key_id,
-                    &row.occurrence_key_id,
-                    &row.device_class,
-                    &row.hardware_attestation,
-                    &row.asserted_at,
-                    &row.valid_until,
-                    &row.persist_row_hash,
-                    &enc_x25519,
-                    &enc_ml_kem,
-                    &transport_binding_json,
-                    &admitted_at,
-                ],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("put_identity_occurrence_local: {e}"))
-            })?;
-        Ok(())
-    }
-
-    async fn store_edition2_occurrence(
-        &self,
-        planned: crate::federation::occurrence_admit::PlannedOccurrence,
-    ) -> Result<bool, crate::federation::Error> {
-        // v62.0.0 (wave O1) — the door's own transaction around the
-        // tx-level helper C1's genesis import also calls.
-        let mut client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let tx = client.transaction().await.map_err(|e| {
-            crate::federation::Error::Backend(format!("edition-2 identity_occurrence tx: {e}"))
-        })?;
-        let applied = self.pg_store_edition2_occurrence(&tx, &planned).await?;
-        tx.commit().await.map_err(|e| {
-            crate::federation::Error::Backend(format!("edition-2 identity_occurrence commit: {e}"))
-        })?;
-        Ok(applied)
     }
 }
 
@@ -6414,19 +6230,6 @@ fn pg_row_to_installed_storage_budget(
     )
 }
 
-/// #377 — decode one `canonical_role_withdrawal` row (V095) into a
-/// [`CanonicalWithdrawal`](crate::federation::CanonicalWithdrawal). Uses the
-/// typed `safe_get_with` helpers (no bare `row.get`).
-/// v62.0.0 (wave GC4; CC 2.7.2) — **the withdrawal tombstone fold choice**
-/// (the postgres twin of sqlite's `withdrawal_rival_wins`): does an incoming
-/// `(authority_decision_digest, superseded_by)` take the row from the held
-/// one? Strictly lower wins (`None` sorts before any successor); an equal
-/// pair is the same tombstone. A function of the two values, never of
-/// arrival order.
-fn pg_withdrawal_rival_wins(incoming: (&str, Option<&str>), held: (&str, Option<&str>)) -> bool {
-    incoming < held
-}
-
 fn pg_row_to_canonical_withdrawal(
     row: tokio_postgres::Row,
 ) -> Result<crate::federation::CanonicalWithdrawal, crate::federation::Error> {
@@ -8584,24 +8387,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         })
     }
 
-    async fn list_key_registration_history(
-        &self,
-        key_id: &str,
-    ) -> Result<Vec<crate::federation::types::KeyRegistrationHistoryRow>, crate::federation::Error>
-    {
-        crate::federation::read_plan::list_key_registration_history_planned(self, key_id).await
-    }
-
-    /// v45.0.0 (CIRISPersist#871, FSD §5) — the rendition index read: a plain
-    /// SELECT over V149 `cirislens.blob_renditions`, ordered by
-    /// `rendition_sha256`.
-    async fn list_derived_hex(
-        &self,
-        original_sha256_hex: &str,
-    ) -> Result<Vec<crate::federation::renditions::Rendition>, crate::federation::Error> {
-        crate::federation::read_plan::list_derived_hex_planned(self, original_sha256_hex).await
-    }
-
     async fn put_public_key(
         &self,
         _record: crate::federation::SignedKeyRecord,
@@ -8636,31 +8421,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
                 crate::federation::Error::Backend(format!("lookup federation_keys: {e}"))
             })?;
         row_opt.map(pg_row_to_key_record).transpose()
-    }
-
-    async fn lookup_keys_for_identity(
-        &self,
-        identity_ref: &str,
-    ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT key_id, pubkey_ed25519_base64, pubkey_ml_dsa_65_base64, algorithm, \
-                    identity_type, identity_ref, valid_from, valid_until, registration_envelope, \
-                    original_content_hash, scrub_signature_classical, scrub_signature_pqc, \
-                    scrub_key_id, scrub_timestamp, pqc_completed_at, persist_row_hash, roles, \
-                    attestation_evidence, consent_role, additional_scrubs \
-                 FROM cirislens.federation_keys WHERE identity_ref = $1",
-                &[&identity_ref],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("lookup_keys_for_identity: {e}"))
-            })?;
-        rows.into_iter().map(pg_row_to_key_record).collect()
     }
 
     /// v2.6.0 (CIRISPersist#105) — enumerate `federation_keys` rows
@@ -8717,120 +8477,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         rows.into_iter()
             .map(pg_row_to_canonical_withdrawal)
             .collect()
-    }
-
-    /// v16.0.0 (CIRISPersist#424) — the GENERIC role-withdrawal tombstone
-    /// (V104), same idempotency/Conflict semantics as the V095 canonical path.
-    async fn record_role_withdrawal(
-        &self,
-        role: &str,
-        key_id: &str,
-        superseded_by: Option<&str>,
-        authority_decision_digest: &str,
-    ) -> Result<(), crate::federation::Error> {
-        let mut record = crate::federation::admission::RoleWithdrawal {
-            role: role.to_owned(),
-            key_id: key_id.to_owned(),
-            withdrawn_at: crate::host::clock::now(),
-            authority_decision_digest: authority_decision_digest.to_owned(),
-            superseded_by: superseded_by.map(str::to_owned),
-            persist_row_hash: String::new(),
-        };
-        record.persist_row_hash = crate::federation::types::compute_persist_row_hash(&record)?;
-        let be = |what: &'static str| {
-            move |e: tokio_postgres::Error| {
-                crate::federation::Error::Backend(format!(
-                    "record_role_withdrawal {what}: {}",
-                    pg_error_detail(&e)
-                ))
-            }
-        };
-        let mut client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // v62.0.0 (wave GC4; CC 2.7.2) — the V104 twin of
-        // `record_canonical_withdrawal`'s fold choice (and of sqlite's): no
-        // `Conflict`; the lowest `(authority_decision_digest, superseded_by)`
-        // stands, keeping the stored `withdrawn_at`. The #719 check-then-act
-        // window is closed by the transaction and the row lock; a concurrent
-        // first insert is decided against on the re-read, by the same rule.
-        let tx = client.transaction().await.map_err(be("begin"))?;
-        let select = "SELECT superseded_by, authority_decision_digest, withdrawn_at \
-                      FROM cirislens.federation_role_withdrawals \
-                      WHERE role = $1 AND key_id = $2 FOR UPDATE";
-        let mut existing = tx
-            .query_opt(select, &[&record.role, &record.key_id])
-            .await
-            .map_err(be("read"))?;
-        if existing.is_none() {
-            let inserted = tx
-                .execute(
-                    "INSERT INTO cirislens.federation_role_withdrawals (\
-                        role, key_id, withdrawn_at, authority_decision_digest, superseded_by, \
-                        persist_row_hash\
-                     ) VALUES ($1, $2, $3, $4, $5, $6) \
-                     ON CONFLICT (role, key_id) DO NOTHING",
-                    &[
-                        &record.role,
-                        &record.key_id,
-                        &record.withdrawn_at,
-                        &record.authority_decision_digest,
-                        &record.superseded_by,
-                        &record.persist_row_hash,
-                    ],
-                )
-                .await
-                .map_err(be("insert"))?;
-            if inserted == 1 {
-                return tx.commit().await.map_err(be("commit"));
-            }
-            existing = tx
-                .query_opt(select, &[&record.role, &record.key_id])
-                .await
-                .map_err(be("race re-read"))?;
-        }
-        let Some(row) = existing else {
-            return Err(crate::federation::Error::Backend(
-                "record_role_withdrawal: insert conflicted but no row is present".to_owned(),
-            ));
-        };
-        let held_superseded: Option<String> =
-            row.safe_get_with("superseded_by", crate::federation::Error::Backend)?;
-        let held_auth: String = row.safe_get_with(
-            "authority_decision_digest",
-            crate::federation::Error::Backend,
-        )?;
-        let held_at: chrono::DateTime<chrono::Utc> =
-            row.safe_get_with("withdrawn_at", crate::federation::Error::Backend)?;
-        if !pg_withdrawal_rival_wins(
-            (
-                &record.authority_decision_digest,
-                record.superseded_by.as_deref(),
-            ),
-            (&held_auth, held_superseded.as_deref()),
-        ) {
-            return tx.commit().await.map_err(be("commit"));
-        }
-        record.withdrawn_at = held_at;
-        record.persist_row_hash = String::new();
-        record.persist_row_hash = crate::federation::types::compute_persist_row_hash(&record)?;
-        tx.execute(
-            "UPDATE cirislens.federation_role_withdrawals SET withdrawn_at = $3, \
-                authority_decision_digest = $4, superseded_by = $5, persist_row_hash = $6 \
-             WHERE role = $1 AND key_id = $2",
-            &[
-                &record.role,
-                &record.key_id,
-                &record.withdrawn_at,
-                &record.authority_decision_digest,
-                &record.superseded_by,
-                &record.persist_row_hash,
-            ],
-        )
-        .await
-        .map_err(be("update"))?;
-        tx.commit().await.map_err(be("commit"))
     }
 
     /// v16.0.0 (CIRISPersist#424) — consult the V104 tombstone for
@@ -9336,94 +8982,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         Ok(hashes)
     }
 
-    /// CIRISPersist#785 — is this hash known to exist?
-    async fn known_wire_hash_contains(
-        &self,
-        kind: &str,
-        content_hash: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let row = client
-            .query_opt(
-                "SELECT 1 FROM cirislens.known_wire_hashes \
-                 WHERE kind = $1 AND content_hash = $2",
-                &[&kind, &content_hash],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("known_wire_hash_contains: {e}"))
-            })?;
-        Ok(row.is_some())
-    }
-
-    /// CIRISPersist#785 — page the known set, cursored on the HASH
-    /// (never on `last_advertised_at`, which moves on every re-advertisement).
-    async fn list_known_wire_hashes_since(
-        &self,
-        kind: &str,
-        after_content_hash: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::KnownWireHash>, crate::federation::Error> {
-        let after = after_content_hash.unwrap_or("");
-        let lim = i64::from(limit);
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT kind, content_hash, last_advertised_at, advertised_by \
-                 FROM cirislens.known_wire_hashes \
-                 WHERE kind = $1 AND content_hash > $2 \
-                 ORDER BY content_hash LIMIT $3",
-                &[&kind, &after, &lim],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_known_wire_hashes_since: {e}"))
-            })?;
-        rows.iter()
-            .map(|r| {
-                Ok(crate::federation::KnownWireHash {
-                    kind: r.safe_get_with::<String, _, _, _>(
-                        "kind",
-                        crate::federation::Error::Backend,
-                    )?,
-                    content_hash: r.safe_get_with::<String, _, _, _>(
-                        "content_hash",
-                        crate::federation::Error::Backend,
-                    )?,
-                    last_advertised_at: r.safe_get_with::<chrono::DateTime<chrono::Utc>, _, _, _>(
-                        "last_advertised_at",
-                        crate::federation::Error::Backend,
-                    )?,
-                    advertised_by: r.safe_get_with::<Option<String>, _, _, _>(
-                        "advertised_by",
-                        crate::federation::Error::Backend,
-                    )?,
-                })
-            })
-            .collect()
-    }
-
-    /// CIRISPersist#785 — evict on a CALLER-SUPPLIED cutoff; the
-    /// floor wins over the bound.
-    async fn evict_known_wire_hashes(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-        bound: u64,
-    ) -> Result<crate::federation::KnownHashEviction, crate::federation::Error> {
-        // v60.0.0 (CIRISPersist#934 step 4) — the report is shared; the cutoff is
-        // the caller's (edge owns the wrap period), never derived here.
-        let report =
-            crate::federation::sweep_plan::evict_known_wire_hashes_planned(self, cutoff, bound)
-                .await?;
-        Ok(report)
-    }
-
     /// v38.4.0 (CIRISPersist#768) — expired ids, oldest first, bounded.
     async fn list_expired_attestation_ids(
         &self,
@@ -9662,27 +9220,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     // ── CEG 0.7 identity_occurrence + family (v3.12.0, #153) ───────
 
-    // v62.0.0 (WD-fix9) — the retired trusted-local write survives as a
-    // TEST seam only; `put_identity_occurrence_local` refuses (trait default).
-    #[cfg(test)]
-    async fn test_seam_put_identity_occurrence(
-        &self,
-        occurrence: crate::federation::IdentityOccurrence,
-    ) -> Result<(), crate::federation::Error> {
-        crate::federation::occurrence_admit::put_identity_occurrence_local_planned(self, occurrence)
-            .await
-    }
-
-    async fn put_identity_occurrence_edition2(
-        &self,
-        bind: crate::federation::edition2::occurrence::OccurrenceBind,
-        _door: crate::federation::DoorToken,
-    ) -> Result<bool, crate::federation::Error> {
-        // v62.0.0 (wave O1) — the gates are the edition-2 door's.
-        crate::federation::occurrence_admit::put_identity_occurrence_edition2_planned(self, bind)
-            .await
-    }
-
     async fn store_projected_trust(
         &self,
         row: crate::federation::TrustRow,
@@ -9808,49 +9345,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         rows.into_iter()
             .map(pg_row_to_identity_occurrence)
             .collect()
-    }
-
-    async fn list_identity_occurrence_history_by_occurrence(
-        &self,
-        occurrence_key_id: &str,
-    ) -> Result<Vec<crate::federation::OccurrenceAssertion>, crate::federation::Error> {
-        #[cfg(test)]
-        self.test_hooks
-            .fail_if_armed("list_identity_occurrence_history_by_occurrence")?;
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT identity_key_id, occurrence_key_id, asserted_at, valid_until, \
-                    attesting_key_id \
-                 FROM cirislens.federation_identity_occurrence_history \
-                 WHERE occurrence_key_id = $1",
-                &[&occurrence_key_id],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "list_identity_occurrence_history_by_occurrence: {e}"
-                ))
-            })?;
-        let mk = crate::federation::Error::Backend;
-        let mut out = rows
-            .iter()
-            .map(|r| {
-                let attesting: String = r.safe_get_with("attesting_key_id", mk)?;
-                Ok(crate::federation::OccurrenceAssertion {
-                    identity_key_id: r.safe_get_with("identity_key_id", mk)?,
-                    occurrence_key_id: r.safe_get_with("occurrence_key_id", mk)?,
-                    asserted_at: r.safe_get_with("asserted_at", mk)?,
-                    valid_until: r.safe_get_with("valid_until", mk)?,
-                    attesting_key_id: (!attesting.is_empty()).then_some(attesting),
-                })
-            })
-            .collect::<Result<Vec<_>, crate::federation::Error>>()?;
-        crate::federation::sort_occurrence_history(&mut out);
-        Ok(out)
     }
 
     async fn lookup_identity_for_occurrence(
@@ -10157,75 +9651,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
     }
 
     // ─── v4.8.0 (CIRISPersist#161, CEG §11.7.1) — membership revocations.
-
-    // v62.0.0 (WD-fix8) — the edition-2 eviction's STORE (the retired
-    // trusted-local verb `put_identity_occurrence_revocation_local` refuses
-    // by name, the trait default).
-    async fn put_identity_occurrence_revocation_edition2(
-        &self,
-        revocation: crate::federation::IdentityOccurrenceRevocation,
-        _door: crate::federation::DoorToken,
-    ) -> Result<(), crate::federation::Error> {
-        // #421 — trusted-local (grandfathered) write: NO signature gate, signed
-        // columns NULL. Mirrors `put_identity_occurrence_local`.
-        let mut row = revocation;
-        row.persist_row_hash = crate::federation::types::compute_persist_row_hash(&row)?;
-        let witness = serde_json::json!(row.witness_set);
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // v36.0.0 (#668) — THIS node's serve position (V130).
-        let admitted_at = self
-            .next_plane_position(&client, "federation_identity_occurrence_revocations")
-            .await?;
-        client
-            .execute(
-                "INSERT INTO cirislens.federation_identity_occurrence_revocations (\
-                    identity_key_id, occurrence_key_id, revoked_at, effective_at, \
-                    reason, witness_set, persist_row_hash, admitted_at\
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-                &[
-                    &row.identity_key_id,
-                    &row.occurrence_key_id,
-                    &row.revoked_at,
-                    &row.effective_at,
-                    &row.reason,
-                    &witness,
-                    &row.persist_row_hash,
-                    &admitted_at,
-                ],
-            )
-            .await
-            .map_err(map_revocation_pg_err(
-                "identity_occurrence_revocation",
-                &[row.identity_key_id.as_str(), row.occurrence_key_id.as_str()],
-            ))?;
-        // #446 de-projection — mirrors the signed revocation path.
-        // v36.0.0 (#668/#707-class) — the retirement moves the route's serve
-        // position; see the signed twin.
-        let route_admitted_at = self
-            .next_plane_position(&client, "transport_destinations")
-            .await?;
-        client
-            .execute(
-                "UPDATE cirislens.transport_destinations SET retired_at = $1, admitted_at = $4 \
-                 WHERE occurrence_key_id = $2 AND transport_kind = $3 \
-                   AND signature IS NULL AND retired_at IS NULL",
-                &[
-                    &row.revoked_at,
-                    &row.occurrence_key_id,
-                    &crate::federation::types::OccurrenceTransportBinding::TRANSPORT_KIND,
-                    &route_admitted_at,
-                ],
-            )
-            .await
-            .map_err(map_revocation_pg_err(
-                "identity_occurrence_revocation",
-                &[row.identity_key_id.as_str(), row.occurrence_key_id.as_str()],
-            ))?;
-        Ok(())
-    }
 
     async fn vote_window_first_held(
         &self,

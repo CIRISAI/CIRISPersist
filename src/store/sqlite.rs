@@ -2500,25 +2500,6 @@ fn sqlite_row_to_role_withdrawal(
     })
 }
 
-/// v62.0.0 (wave GC3; CC 2.7.3) — **the fold choice between two withdrawal
-/// tombstones under one key**: the incoming one wins iff its
-/// `(authority_decision_digest, superseded_by)` sorts strictly below the held
-/// one's (`None` below every successor). A pure function of the two
-/// contents, so the stored tombstone is the same whichever arrived first.
-/// postgres runs the same comparison (GC4).
-fn withdrawal_rival_wins(incoming: (&str, Option<&str>), held: (&str, Option<&str>)) -> bool {
-    incoming < held
-}
-
-/// The stored `withdrawn_at` of a tombstone, or `fallback` if it does not
-/// parse (it always does: this backend wrote it with `to_rfc3339`).
-fn parse_withdrawn_at(
-    stored: &str,
-    fallback: chrono::DateTime<chrono::Utc>,
-) -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::parse_from_rfc3339(stored).map_or(fallback, |t| t.with_timezone(&chrono::Utc))
-}
-
 fn opt_text(v: Option<&str>) -> SqlValue {
     match v {
         Some(s) => SqlValue::Text(s.to_owned()),
@@ -4172,23 +4153,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     // v62.0.0 (json-cut C5): the `adopt_scrub_upgrade` door is deleted; the
     // self-signed→scrubbed upgrade is the replicated apply's Upgrade arm.
 
-    async fn list_key_registration_history(
-        &self,
-        key_id: &str,
-    ) -> Result<Vec<crate::federation::types::KeyRegistrationHistoryRow>, crate::federation::Error>
-    {
-        crate::federation::read_plan::list_key_registration_history_planned(self, key_id).await
-    }
-
-    /// v45.0.0 (CIRISPersist#871, FSD §5) — the rendition index read: a plain
-    /// SELECT over V149 `blob_renditions`, ordered by `rendition_sha256`.
-    async fn list_derived_hex(
-        &self,
-        original_sha256_hex: &str,
-    ) -> Result<Vec<crate::federation::renditions::Rendition>, crate::federation::Error> {
-        crate::federation::read_plan::list_derived_hex_planned(self, original_sha256_hex).await
-    }
-
     async fn apply_replicated_key_record(
         &self,
         _record: crate::federation::SignedKeyRecord,
@@ -4229,26 +4193,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
                 .optional()
             }).await
         .map_err(|e| crate::federation::Error::Backend(format!("lookup federation_keys: {e}")))
-    }
-
-    async fn lookup_keys_for_identity(
-        &self,
-        identity_ref: &str,
-    ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
-        let identity_ref = identity_ref.to_owned();
-        self.read(move |conn| -> Result<Vec<crate::federation::KeyRecord>, rusqlite::Error> {
-                let mut stmt = conn.prepare(
-                    "SELECT key_id, pubkey_ed25519_base64, pubkey_ml_dsa_65_base64, algorithm, \
-                        identity_type, identity_ref, valid_from, valid_until, registration_envelope, \
-                        original_content_hash, scrub_signature_classical, scrub_signature_pqc, \
-                        scrub_key_id, scrub_timestamp, pqc_completed_at, persist_row_hash, roles, \
-                        attestation_evidence, consent_role, additional_scrubs \
-                     FROM federation_keys WHERE identity_ref = ?1",
-                )?;
-                let rows = stmt.query_map([&identity_ref], sqlite_row_to_key_record)?;
-                rows.collect()
-            }).await
-        .map_err(|e| crate::federation::Error::Backend(format!("lookup_keys_for_identity: {e}")))
     }
 
     /// v2.6.0 (CIRISPersist#105) — enumerate `federation_keys` rows
@@ -4296,105 +4240,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         )
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("list_canonical_withdrawals: {e}")))
-    }
-
-    /// v16.0.0 (CIRISPersist#424) — the GENERIC role-withdrawal tombstone
-    /// (V104), same idempotency/Conflict semantics as the V095 canonical path.
-    async fn record_role_withdrawal(
-        &self,
-        role: &str,
-        key_id: &str,
-        superseded_by: Option<&str>,
-        authority_decision_digest: &str,
-    ) -> Result<(), crate::federation::Error> {
-        let mut record = crate::federation::admission::RoleWithdrawal {
-            role: role.to_owned(),
-            key_id: key_id.to_owned(),
-            withdrawn_at: crate::host::clock::now(),
-            authority_decision_digest: authority_decision_digest.to_owned(),
-            superseded_by: superseded_by.map(str::to_owned),
-            persist_row_hash: String::new(),
-        };
-        record.persist_row_hash = crate::federation::types::compute_persist_row_hash(&record)?;
-        let outcome = self
-            .write(
-                move |conn| -> Result<Result<(), crate::federation::Error>, rusqlite::Error> {
-                    let existing: Option<(Option<String>, String, String)> = conn
-                        .query_row(
-                            "SELECT superseded_by, authority_decision_digest, withdrawn_at \
-                     FROM federation_role_withdrawals WHERE role = ?1 AND key_id = ?2",
-                            [&record.role, &record.key_id],
-                            |r| {
-                                Ok((
-                                    r.get::<_, Option<String>>(0)?,
-                                    r.get::<_, String>(1)?,
-                                    r.get::<_, String>(2)?,
-                                ))
-                            },
-                        )
-                        .optional()?;
-                    if let Some((existing_superseded, existing_auth, existing_at)) = existing {
-                        if existing_superseded == record.superseded_by
-                            && existing_auth == record.authority_decision_digest
-                        {
-                            return Ok(Ok(())); // idempotent no-op
-                        }
-                        // v62.0.0 (wave GC3; CC 2.7.3) — the fold choice (see
-                        // `record_canonical_withdrawal`): never a refusal.
-                        if !withdrawal_rival_wins(
-                            (
-                                &record.authority_decision_digest,
-                                record.superseded_by.as_deref(),
-                            ),
-                            (&existing_auth, existing_superseded.as_deref()),
-                        ) {
-                            return Ok(Ok(()));
-                        }
-                        record.withdrawn_at = parse_withdrawn_at(&existing_at, record.withdrawn_at);
-                        record.persist_row_hash = String::new();
-                        record.persist_row_hash =
-                            match crate::federation::types::compute_persist_row_hash(&record) {
-                                Ok(h) => h,
-                                Err(e) => return Ok(Err(e)),
-                            };
-                        conn.execute(
-                            "UPDATE federation_role_withdrawals SET withdrawn_at = ?3, \
-                                authority_decision_digest = ?4, superseded_by = ?5, \
-                                persist_row_hash = ?6 \
-                             WHERE role = ?1 AND key_id = ?2",
-                            rusqlite::params![
-                                record.role,
-                                record.key_id,
-                                record.withdrawn_at.to_rfc3339(),
-                                record.authority_decision_digest,
-                                record.superseded_by,
-                                record.persist_row_hash,
-                            ],
-                        )?;
-                        return Ok(Ok(()));
-                    }
-                    conn.execute(
-                        "INSERT INTO federation_role_withdrawals (\
-                    role, key_id, withdrawn_at, authority_decision_digest, superseded_by, \
-                    persist_row_hash\
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        rusqlite::params![
-                            record.role,
-                            record.key_id,
-                            record.withdrawn_at.to_rfc3339(),
-                            record.authority_decision_digest,
-                            record.superseded_by,
-                            record.persist_row_hash,
-                        ],
-                    )?;
-                    Ok(Ok(()))
-                },
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("record_role_withdrawal: {e}"))
-            })?;
-        outcome
     }
 
     /// v16.0.0 (CIRISPersist#424) — consult the V104 tombstone for
@@ -4919,113 +4764,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         Ok(hashes)
     }
 
-    /// CIRISPersist#785 — is this hash known to exist?
-    async fn known_wire_hash_contains(
-        &self,
-        kind: &str,
-        content_hash: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        let kind = kind.to_owned();
-        let hash = content_hash.to_owned();
-        let found = self
-            .read(move |guard| -> Result<bool, rusqlite::Error> {
-                let mut stmt = guard.prepare(
-                    "SELECT 1 FROM known_wire_hashes WHERE kind = ?1 AND content_hash = ?2",
-                )?;
-                stmt.exists(rusqlite::params![kind, hash])
-            })
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("known_wire_hash_contains: {e}"))
-            })?;
-        Ok(found)
-    }
-
-    /// CIRISPersist#785 — page the known set, cursored on the HASH
-    /// (never on `last_advertised_at`, which moves on every re-advertisement).
-    async fn list_known_wire_hashes_since(
-        &self,
-        kind: &str,
-        after_content_hash: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::KnownWireHash>, crate::federation::Error> {
-        let kind_q = kind.to_owned();
-        let after = after_content_hash.unwrap_or("").to_owned();
-        let lim = i64::from(limit);
-        let rows =
-            self
-                .read(
-                    move |guard| -> Result<
-                        Vec<(String, String, String, Option<String>)>,
-                        rusqlite::Error,
-                    > {
-                        let mut stmt = guard.prepare(
-                            "SELECT kind, content_hash, last_advertised_at, advertised_by \
-                 FROM known_wire_hashes \
-                 WHERE kind = ?1 AND content_hash > ?2 \
-                 ORDER BY content_hash LIMIT ?3",
-                        )?;
-                        let it = stmt.query_map(rusqlite::params![kind_q, after, lim], |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                r.get::<_, String>(1)?,
-                                r.get::<_, String>(2)?,
-                                r.get::<_, Option<String>>(3)?,
-                            ))
-                        })?;
-                        it.collect()
-                    },
-                )
-                .await
-                .map_err(|e| {
-                    crate::federation::Error::Backend(format!("list_known_wire_hashes_since: {e}"))
-                })?;
-        rows.into_iter()
-            .map(|(kind, content_hash, ts, advertised_by)| {
-                // Parsed STRICTLY, not through this module's `parse_rfc3339`
-                // helper: that one falls back to `Utc::now()` on a bad value,
-                // which is the single worst default for an ageing column — a
-                // corrupt timestamp would read as freshly advertised and the
-                // entry would be immune to every future eviction pass, with
-                // nothing to show for it. Refusing is loud; the alternative
-                // silently pins a row alive forever.
-                // The conversion is deliberately a separate statement from the
-                // fallible parse: folding it in as a `.map()` inside the
-                // propagated chain puts an infallible call on the `?` path,
-                // and the parity gate is right to ask what that call refuses.
-                // It refuses nothing — so it does not belong there.
-                let parsed = chrono::DateTime::parse_from_rfc3339(&ts).map_err(|e| {
-                    crate::federation::Error::Backend(format!(
-                        "list_known_wire_hashes_since: known_wire_hashes({kind}, \
-                         {content_hash}) has an unparseable last_advertised_at {ts:?}: {e}"
-                    ))
-                })?;
-                let last_advertised_at = parsed.with_timezone(&chrono::Utc);
-                Ok(crate::federation::KnownWireHash {
-                    kind,
-                    content_hash,
-                    last_advertised_at,
-                    advertised_by,
-                })
-            })
-            .collect()
-    }
-
-    /// CIRISPersist#785 — evict on a CALLER-SUPPLIED cutoff; the
-    /// floor wins over the bound.
-    async fn evict_known_wire_hashes(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-        bound: u64,
-    ) -> Result<crate::federation::KnownHashEviction, crate::federation::Error> {
-        // v60.0.0 (CIRISPersist#934 step 4) — the report is shared; the cutoff is
-        // the caller's (edge owns the wrap period), never derived here.
-        let report =
-            crate::federation::sweep_plan::evict_known_wire_hashes_planned(self, cutoff, bound)
-                .await?;
-        Ok(report)
-    }
-
     /// v38.4.0 (CIRISPersist#768) — expired ids, oldest first, bounded.
     async fn list_expired_attestation_ids(
         &self,
@@ -5238,27 +4976,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
 
     // ── CEG 0.7 identity_occurrence + family (v3.12.0, #153) ───────
 
-    // v62.0.0 (WD-fix9) — the retired trusted-local write survives as a
-    // TEST seam only; `put_identity_occurrence_local` refuses (trait default).
-    #[cfg(test)]
-    async fn test_seam_put_identity_occurrence(
-        &self,
-        occurrence: crate::federation::IdentityOccurrence,
-    ) -> Result<(), crate::federation::Error> {
-        crate::federation::occurrence_admit::put_identity_occurrence_local_planned(self, occurrence)
-            .await
-    }
-
-    async fn put_identity_occurrence_edition2(
-        &self,
-        bind: crate::federation::edition2::occurrence::OccurrenceBind,
-        _door: crate::federation::DoorToken,
-    ) -> Result<bool, crate::federation::Error> {
-        // v62.0.0 (wave O1) — the gates are the edition-2 door's.
-        crate::federation::occurrence_admit::put_identity_occurrence_edition2_planned(self, bind)
-            .await
-    }
-
     async fn store_projected_trust(
         &self,
         row: crate::federation::TrustRow,
@@ -5382,63 +5099,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
                 "list_identity_occurrences_by_occurrence_key: {e}"
             ))
         })
-    }
-
-    async fn list_identity_occurrence_history_by_occurrence(
-        &self,
-        occurrence_key_id: &str,
-    ) -> Result<Vec<crate::federation::OccurrenceAssertion>, crate::federation::Error> {
-        #[cfg(test)]
-        self.test_hooks
-            .fail_if_armed("list_identity_occurrence_history_by_occurrence")?;
-        let key = occurrence_key_id.to_owned();
-        let raw = self
-            .read(
-                move |conn| -> Result<
-                    Vec<(String, String, String, Option<String>, String)>,
-                    rusqlite::Error,
-                > {
-                    let mut stmt = conn.prepare(
-                        "SELECT identity_key_id, occurrence_key_id, asserted_at, valid_until, \
-                            attesting_key_id \
-                         FROM federation_identity_occurrence_history \
-                         WHERE occurrence_key_id = ?1",
-                    )?;
-                    let rows = stmt.query_map([&key], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-                    })?;
-                    rows.collect()
-                },
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "list_identity_occurrence_history_by_occurrence: {e}"
-                ))
-            })?;
-        let parse_history_instant = |s: &str| {
-            chrono::DateTime::parse_from_rfc3339(s)
-                .map(|t| t.with_timezone(&chrono::Utc))
-                .map_err(|e| {
-                    crate::federation::Error::Backend(format!(
-                        "occurrence history: instant {s:?}: {e}"
-                    ))
-                })
-        };
-        let mut out = raw
-            .into_iter()
-            .map(|(identity, occurrence, asserted, valid, attesting)| {
-                Ok(crate::federation::OccurrenceAssertion {
-                    identity_key_id: identity,
-                    occurrence_key_id: occurrence,
-                    asserted_at: parse_history_instant(&asserted)?,
-                    valid_until: valid.as_deref().map(parse_history_instant).transpose()?,
-                    attesting_key_id: (!attesting.is_empty()).then_some(attesting),
-                })
-            })
-            .collect::<Result<Vec<_>, crate::federation::Error>>()?;
-        crate::federation::sort_occurrence_history(&mut out);
-        Ok(out)
     }
 
     async fn lookup_identity_for_occurrence(
@@ -5729,72 +5389,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     }
 
     // ─── v4.8.0 (CIRISPersist#161, CEG §11.7.1) — membership revocations.
-
-    // v62.0.0 (WD-fix8) — the edition-2 eviction's STORE (the retired
-    // trusted-local verb `put_identity_occurrence_revocation_local` refuses
-    // by name, the trait default).
-    async fn put_identity_occurrence_revocation_edition2(
-        &self,
-        revocation: crate::federation::IdentityOccurrenceRevocation,
-        _door: crate::federation::DoorToken,
-    ) -> Result<(), crate::federation::Error> {
-        // #421 — trusted-local (grandfathered) write: NO signature gate, signed
-        // columns NULL. Engine-internal self-writes only; never reached from the
-        // replication apply (which delegates to the gated put). Mirrors
-        // `put_identity_occurrence_local`.
-        let mut row = revocation;
-        row.persist_row_hash = crate::federation::types::compute_persist_row_hash(&row)?;
-        let witness = serde_json::to_string(&row.witness_set)
-            .map_err(|e| crate::federation::Error::Backend(format!("witness_set encode: {e}")))?;
-        let fk_links = vec![row.identity_key_id.clone(), row.occurrence_key_id.clone()];
-        self.write(move |conn| -> Result<(), rusqlite::Error> {
-            // v36.0.0 (#668) — THIS node's serve position (V130).
-            let admitted_at = sqlite_next_plane_position(
-                conn,
-                "federation_identity_occurrence_revocations",
-                POS_REVOKED,
-            )?;
-            conn.execute(
-                "INSERT INTO federation_identity_occurrence_revocations (\
-                    identity_key_id, occurrence_key_id, revoked_at, effective_at, \
-                    reason, witness_set, persist_row_hash, admitted_at\
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                rusqlite::params![
-                    row.identity_key_id,
-                    row.occurrence_key_id,
-                    row.revoked_at.to_rfc3339(),
-                    row.effective_at.to_rfc3339(),
-                    row.reason,
-                    witness,
-                    row.persist_row_hash,
-                    admitted_at.to_rfc3339(),
-                ],
-            )?;
-            // #446 de-projection — mirrors the signed revocation path.
-            // v36.0.0 (#668/#707-class) — the retirement moves the route's
-            // serve position; see the signed twin.
-            let route_admitted_at =
-                sqlite_next_plane_position(conn, "transport_destinations", POS_ASSERTED)?;
-            conn.execute(
-                "UPDATE transport_destinations SET retired_at = ?1, admitted_at = ?4 \
-                 WHERE occurrence_key_id = ?2 AND transport_kind = ?3 \
-                   AND signature IS NULL AND retired_at IS NULL",
-                rusqlite::params![
-                    row.revoked_at.to_rfc3339(),
-                    row.occurrence_key_id,
-                    crate::federation::types::OccurrenceTransportBinding::TRANSPORT_KIND,
-                    route_admitted_at.to_rfc3339(),
-                ],
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(map_revocation_sqlite_err(
-            "identity_occurrence_revocation",
-            fk_links,
-        ))?;
-        Ok(())
-    }
 
     async fn note_self_roster_proposal(
         &self,
@@ -13695,8 +13289,6 @@ const POS_FOUNDED: &str = "COALESCE(admitted_at, founded_at)";
 const POS_REMOVED: &str = "COALESCE(admitted_at, removed_at)";
 /// v48.0.0 (#860) — the widening plane pages on its `joined_at`.
 const POS_JOINED: &str = "COALESCE(admitted_at, joined_at)";
-/// Occurrence-revocation plane.
-const POS_REVOKED: &str = "COALESCE(admitted_at, revoked_at)";
 /// Attestation plane — the legacy cursor was already half local
 /// (`promoted_at` when promoted), so the fallback keeps that expression.
 const POS_ATTESTATION: &str = "COALESCE(admitted_at, promoted_at, asserted_at)";
@@ -21209,91 +20801,6 @@ impl super::backend_plan::BackendStore for SqliteBackend {
     }
 }
 
-/// v61 (CIRISPersist#934) — the gated directory reads' executor on sqlite.
-/// Storage only: the decisions are `federation::read_plan`'s.
-#[async_trait::async_trait]
-impl crate::federation::read_plan::ReadPlanStore for SqliteBackend {
-    async fn read_key_registration_history(
-        &self,
-        key_id: &str,
-    ) -> Result<
-        Vec<crate::federation::read_plan::StoredKeyRegistrationHistory>,
-        crate::federation::Error,
-    > {
-        let kid = key_id.to_owned();
-        self.read(
-            move |conn| -> Result<
-                Vec<crate::federation::read_plan::StoredKeyRegistrationHistory>,
-                rusqlite::Error,
-            > {
-                let mut stmt = conn.prepare(
-                    "SELECT key_id, registration_envelope, original_content_hash, \
-                            scrub_signature_classical, scrub_signature_pqc, scrub_key_id, \
-                            scrub_timestamp, replaced_at, replaced_by_hash, \
-                            replaced_row_hash, replacement_kind \
-                     FROM federation_key_registration_history \
-                     WHERE key_id = ?1 ORDER BY history_id ASC",
-                )?;
-                let rows = stmt.query_map([&kid], |r| {
-                    Ok(crate::federation::read_plan::StoredKeyRegistrationHistory {
-                        key_id: r.get(0)?,
-                        registration_envelope: r.get(1)?,
-                        original_content_hash: r.get(2)?,
-                        scrub_signature_classical: r.get(3)?,
-                        scrub_signature_pqc: r.get(4)?,
-                        scrub_key_id: r.get(5)?,
-                        scrub_timestamp: parse_rfc3339(&r.get::<_, String>(6)?),
-                        replaced_at: parse_rfc3339(&r.get::<_, String>(7)?),
-                        replaced_by_hash: r.get(8)?,
-                        replaced_row_hash: r.get(9)?,
-                        replacement_kind: r.get(10)?,
-                    })
-                })?;
-                rows.collect()
-            },
-        )
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("list_key_registration_history: {e}"))
-        })
-    }
-
-    async fn read_renditions(
-        &self,
-        original_sha256: [u8; 32],
-    ) -> Result<Vec<crate::federation::renditions::Rendition>, crate::federation::Error> {
-        self.read(
-            move |conn| -> Result<Vec<crate::federation::renditions::Rendition>, rusqlite::Error> {
-                let mut stmt = conn.prepare(
-                    "SELECT rendition_sha256, original_sha256, format, size, width, height, \
-                            role, source_attestation_id, cohort_scope \
-                     FROM blob_renditions WHERE original_sha256 = ?1 \
-                     ORDER BY rendition_sha256 ASC",
-                )?;
-                let rows = stmt.query_map(rusqlite::params![original_sha256.to_vec()], |r| {
-                    let size: i64 = r.get("size")?;
-                    let width: Option<i64> = r.get("width")?;
-                    let height: Option<i64> = r.get("height")?;
-                    Ok(crate::federation::renditions::Rendition {
-                        rendition_sha256_hex: hex::encode(r.get::<_, Vec<u8>>("rendition_sha256")?),
-                        original_sha256_hex: hex::encode(r.get::<_, Vec<u8>>("original_sha256")?),
-                        format: r.get("format")?,
-                        size: u64::try_from(size).unwrap_or(0),
-                        width: width.and_then(|w| u32::try_from(w).ok()),
-                        height: height.and_then(|h| u32::try_from(h).ok()),
-                        role: r.get("role")?,
-                        source_attestation_id: r.get("source_attestation_id")?,
-                        cohort_scope: r.get("cohort_scope")?,
-                    })
-                })?;
-                rows.collect()
-            },
-        )
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("list_derived_hex: {e}")))
-    }
-}
-
 impl SqliteBackend {}
 
 /// v61 (CIRISPersist#934) — the directory executor on sqlite (the peer add,
@@ -22618,124 +22125,6 @@ impl crate::federation::occurrence_admit::OccurrenceStore for SqliteBackend {
             .flatten();
         Ok(crate::federation::occurrence_admit::OccurrenceWrite { applied, row_id })
     }
-
-    async fn store_planned_local_occurrence(
-        &self,
-        planned: crate::federation::occurrence_admit::PlannedOccurrence,
-    ) -> Result<(), crate::federation::Error> {
-        // #418 / v21.17.1 (#541) — the trusted-local upsert never mutates a
-        // SIGNED occurrence (`WHERE signature IS NULL`): a local self-write
-        // NULLing an envelope-covered column on a signed row replicated a row
-        // diverging from its own envelope.
-        let crate::federation::occurrence_admit::PlannedOccurrence {
-            row,
-            enc_x25519,
-            enc_ml_kem,
-            transport_binding_json,
-            ..
-        } = planned;
-        self.write(move |conn| -> Result<(), rusqlite::Error> {
-            // v36.0.0 (#668) — serve position (V130), unsigned rows only.
-            let tx = write_tx(conn)?;
-            let admitted_at =
-                sqlite_next_plane_position(&tx, "federation_identity_occurrences", POS_ASSERTED)?;
-            tx.execute(
-                "INSERT INTO federation_identity_occurrences (\
-                    identity_key_id, occurrence_key_id, device_class, \
-                    hardware_attestation, asserted_at, valid_until, persist_row_hash, \
-                    pubkey_x25519_base64, pubkey_ml_kem_768_base64, transport_binding, \
-                    admitted_at\
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
-                 ON CONFLICT(identity_key_id, occurrence_key_id) DO UPDATE SET \
-                    device_class = excluded.device_class, \
-                    hardware_attestation = excluded.hardware_attestation, \
-                    asserted_at = excluded.asserted_at, \
-                    valid_until = excluded.valid_until, \
-                    persist_row_hash = excluded.persist_row_hash, \
-                    pubkey_x25519_base64 = excluded.pubkey_x25519_base64, \
-                    pubkey_ml_kem_768_base64 = excluded.pubkey_ml_kem_768_base64, \
-                    transport_binding = excluded.transport_binding, \
-                    admitted_at = excluded.admitted_at \
-                 WHERE federation_identity_occurrences.signature IS NULL \
-                   AND federation_identity_occurrences.signed_envelope IS NULL",
-                rusqlite::params![
-                    row.identity_key_id,
-                    row.occurrence_key_id,
-                    row.device_class,
-                    row.hardware_attestation,
-                    row.asserted_at.to_rfc3339(),
-                    row.valid_until.map(|t| t.to_rfc3339()),
-                    row.persist_row_hash,
-                    enc_x25519,
-                    enc_ml_kem,
-                    transport_binding_json,
-                    admitted_at.to_rfc3339(),
-                ],
-            )?;
-            // v52.0.0 (#930) — a trusted-local assertion is history too.
-            sqlite_append_occurrence_history(
-                &tx,
-                &row.identity_key_id,
-                &row.occurrence_key_id,
-                &row.asserted_at,
-                row.valid_until.as_ref(),
-                None,
-                None,
-                None,
-            )?;
-            tx.commit()?;
-            Ok(())
-        })
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("put_identity_occurrence_local: {e}"))
-        })
-    }
-
-    async fn store_edition2_occurrence(
-        &self,
-        planned: crate::federation::occurrence_admit::PlannedOccurrence,
-    ) -> Result<bool, crate::federation::Error> {
-        // v62.0.0 (wave GC3; CC 2.7.3) — the FK parents, for the fold: a
-        // miss is a LINK NOT HELD, marked here, after the blocking write
-        // returns (the fold attempt is task-local; the closure runs on the
-        // blocking pool).
-        let mut fk_links = vec![
-            planned.row.identity_key_id.clone(),
-            planned.row.occurrence_key_id.clone(),
-        ];
-        if let Some(s) = &planned.signed {
-            fk_links.push(s.attesting_key_id.clone());
-        }
-        // v62.0.0 (wave O1) — the door's own transaction around the
-        // tx-level helper C1's genesis import also calls.
-        self.write(move |conn| -> Result<bool, crate::federation::Error> {
-            let tx = write_tx(conn).map_err(edition2_occurrence_err)?;
-            let applied = sqlite_store_edition2_occurrence(&tx, &planned)?;
-            tx.commit().map_err(edition2_occurrence_err)?;
-            Ok(applied)
-        })
-        .await
-        .map_err(|e| {
-            if is_edition2_occurrence_fk_miss(&e) {
-                fk_link_not_held(e, &fk_links)
-            } else {
-                e
-            }
-        })
-    }
-}
-
-/// v62.0.0 (wave GC3) — the prefix of the FK-miss refusal both occurrence
-/// writes raise. Persist's own text (never a peer's): the edition-2 write
-/// raises it inside a blocking transaction, and its async caller recognises
-/// it to mark the fold ([`is_edition2_occurrence_fk_miss`]).
-const EDITION2_OCCURRENCE_FK_MISS: &str = "FK constraint violated on identity_occurrence insert:";
-
-/// v62.0.0 (wave GC3) — is `e` the occurrence writes' own FK-miss refusal?
-fn is_edition2_occurrence_fk_miss(e: &crate::federation::Error) -> bool {
-    matches!(e, crate::federation::Error::InvalidArgument(m)
-        if m.starts_with(EDITION2_OCCURRENCE_FK_MISS))
 }
 
 /// v62.0.0 (wave O1) — a storage fault of the edition-2 occurrence write,

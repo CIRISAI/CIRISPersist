@@ -194,12 +194,10 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("store_planned_family_widening", Class::Plumbing),
     // v61 (CIRISPersist#934, S4b) — the identity-occurrence writes.
     ("put_identity_occurrence_planned", Class::Plan),
-    ("put_identity_occurrence_local_planned", Class::Plan),
     // The occurrence plans' shared body (same-file helper): the device-class and encryption-key gates, the hash, the encodings, the projected route.
     ("plan_occurrence", Class::Delegates),
     // The occurrence executor (storage only; compared across backends as the `OccurrenceStore` trait).
     ("store_planned_occurrence", Class::Plumbing),
-    ("store_planned_local_occurrence", Class::Plumbing),
     ("index_occurrence_row", Class::Plumbing),
     // v61 (CIRISPersist#1148) — the replicated community apply's put-time
     // audience precondition: the verdict refuses a record this node may not
@@ -278,14 +276,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // v61.1.0 (CIRISPersist#1190, #1163) — the narrowed serve reads.
     ("list_attestations_since_by_prefixes_planned", Class::Plan),
     ("list_owner_bindings_since_planned", Class::Plan),
-    // Caller input: no prefix, an empty prefix, too many prefixes.
-    // v61.1.0 (review D19) — caller input: a page size outside the serve
-    // read's bound (10_000 for the family read, 500 for the owner feed).
-    // The page cut: fails only when the executor dropped its LIMIT.
-    // v61.1.0 (review D6) — the one-past cut the #1225 subject read and the
-    // serve cut share: fails only when the executor dropped its LIMIT.
-    ("list_key_registration_history_planned", Class::Plan),
-    ("list_derived_hex_planned", Class::Plan),
     // The erasure doors' shared planner (same-file helper of both plans): the attester gate and the erasure plan.
     ("plan_trace_erasure", Class::Delegates),
     // The paged reads' bound and cursor-version refusals (caller input).
@@ -366,7 +356,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("live_consent_grants_planned", Class::Plan),
     ("consent_revocations_planned", Class::Plan),
     ("list_expired_attestation_ids_planned", Class::Plan),
-    ("evict_known_wire_hashes_planned", Class::Plan),
     ("evict_room_chunks_planned", Class::Plan),
     ("list_key_plane_wire_hashes_planned", Class::Plan),
     ("held_owner", Class::Plan),
@@ -1536,7 +1525,7 @@ mod tests {
     /// The traits whose impls are compared, and where each trait's **default**
     /// bodies live. A backend that does not override a defaulted method runs
     /// the default, so the default's gate sequence is what it contributes.
-    const TRAITS: [(&str, &str); 18] = [
+    const TRAITS: [(&str, &str); 17] = [
         // v61 (CIRISPersist#934, S4b) — the group supersede.
         (
             "GroupSupersedeStore",
@@ -1556,7 +1545,6 @@ mod tests {
         ("DirectoryStore", "src/federation/directory_admit.rs"),
         // v61 (CIRISPersist#934, S4a) — the Backend trait's erasure and fountain doors, and the gated directory reads.
         ("BackendStore", "src/store/backend_plan.rs"),
-        ("ReadPlanStore", "src/federation/read_plan.rs"),
         // v61 (CIRISPersist#934, S4a) — the location proof, touch claim and wholeness witness doors (v62.0.0: the accord evidence doors are gone, CC rc20).
         ("FederationDirectory", "src/federation/mod.rs"),
         ("BlobStorage", "src/federation/blobs.rs"),
@@ -1580,7 +1568,7 @@ mod tests {
     /// files: `(file, fn)`. Each body is held to the same [`CALL_CLASSES`]
     /// partition as a backend door, and its sequence is what a door's
     /// `plan:NAME` token stands for.
-    const SHARED_PLANS: [(&str, &str); 61] = [
+    const SHARED_PLANS: [(&str, &str); 58] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance.
         (
             "src/federation/transport_admit.rs",
@@ -1609,10 +1597,6 @@ mod tests {
         (
             "src/federation/occurrence_admit.rs",
             "put_identity_occurrence_planned",
-        ),
-        (
-            "src/federation/occurrence_admit.rs",
-            "put_identity_occurrence_local_planned",
         ),
         // v61 (CIRISPersist#934, S4b) — the transport-destination writes.
         (
@@ -1703,11 +1687,6 @@ mod tests {
             "src/federation/read_plan.rs",
             "list_owner_bindings_since_planned",
         ),
-        (
-            "src/federation/read_plan.rs",
-            "list_key_registration_history_planned",
-        ),
-        ("src/federation/read_plan.rs", "list_derived_hex_planned"),
         // v61 (CIRISPersist#934, S4a) — the location proof, touch claim and wholeness witness doors (v62.0.0: the accord evidence doors are gone, CC rc20).
         (
             "src/federation/evidence_admit.rs",
@@ -1783,7 +1762,7 @@ mod tests {
     /// a selection runs NO gate (a selection that starts refusing is a door
     /// in disguise, and belongs in [`SHARED_PLANS`]), and every selection is
     /// named by at least one door (a selection no door runs is dead code).
-    const SHARED_SELECTIONS: [(&str, &str); 6] = [
+    const SHARED_SELECTIONS: [(&str, &str); 5] = [
         (
             "src/federation/consent_admit.rs",
             "list_consent_peers_planned",
@@ -1800,10 +1779,6 @@ mod tests {
             "src/federation/sweep_plan.rs",
             "list_expired_attestation_ids_planned",
         ),
-        (
-            "src/federation/sweep_plan.rs",
-            "evict_known_wire_hashes_planned",
-        ),
         ("src/federation/sweep_plan.rs", "evict_room_chunks_planned"),
     ];
 
@@ -1814,7 +1789,7 @@ mod tests {
     /// this list on the commit that moves its decision into a plan, and
     /// cannot drift back: a gate added to one backend's copy fails
     /// [`shared_doors_decide_nothing_in_a_backend`].
-    const SHARED_DOORS: [(&str, &str, &str); 45] = [
+    const SHARED_DOORS: [(&str, &str, &str); 40] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance,
         // decoded by the row mapper both doors read through.
         (
@@ -1832,14 +1807,6 @@ mod tests {
             "FederationDirectory",
             "supersede_group_row",
             "supersede_group_row_planned",
-        ),
-        // v61 (CIRISPersist#934, S4b) — the family doors.
-        // v61 (CIRISPersist#934, S4b) — the identity-occurrence writes.
-        // v62.0.0 (WD-fix9) — the retired trusted-local write, a TEST seam.
-        (
-            "FederationDirectory",
-            "test_seam_put_identity_occurrence",
-            "put_identity_occurrence_local_planned",
         ),
         // v61 (CIRISPersist#934, S4b) — the transport-destination writes.
         (
@@ -1945,16 +1912,6 @@ mod tests {
             "put_aggregated_tier",
             "put_aggregated_tier_planned",
         ),
-        (
-            "FederationDirectory",
-            "list_key_registration_history",
-            "list_key_registration_history_planned",
-        ),
-        (
-            "FederationDirectory",
-            "list_derived_hex",
-            "list_derived_hex_planned",
-        ),
         // v61 (CIRISPersist#934, S4a) — the location proof, touch claim and wholeness witness doors (v62.0.0: the accord evidence doors are gone, CC rc20).
         (
             "FederationDirectory",
@@ -1988,11 +1945,6 @@ mod tests {
             "FederationDirectory",
             "list_expired_attestation_ids",
             "list_expired_attestation_ids_planned",
-        ),
-        (
-            "FederationDirectory",
-            "evict_known_wire_hashes",
-            "evict_known_wire_hashes_planned",
         ),
         (
             "BlobStorage",
@@ -2040,13 +1992,6 @@ mod tests {
             "FederationDirectory",
             "put_community_membership_widening",
             "put_community_membership_widening_planned",
-        ),
-        // v62.0.0 (TB2-prod2) — the point read keeps its own SELECT; its
-        // tail is the shared plan.
-        (
-            "FederationDirectory",
-            "lookup_signed_record_by_content_hash",
-            "point_read_planned",
         ),
     ];
 

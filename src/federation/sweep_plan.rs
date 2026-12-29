@@ -41,7 +41,7 @@
 use chrono::{DateTime, Utc};
 
 use super::attestation_query::{Bind, Dialect, Statement};
-use super::types::{attestation_type, KnownHashEviction};
+use super::types::attestation_type;
 use super::Error;
 
 // ── the PQC sweep's selection ─────────────────────────────────────────
@@ -153,34 +153,6 @@ where
 }
 
 // ── the known-hash eviction ───────────────────────────────────────────
-
-/// **The known-hash eviction's report** (CIRISPersist#785): what the
-/// delete removed, what remains, and by how much the remainder exceeds
-/// `bound`. The floor wins over the bound: an overage is REPORTED, never
-/// resolved by evicting below the caller's cutoff.
-#[must_use]
-pub(crate) fn known_hash_eviction(evicted: u64, remaining: u64, bound: u64) -> KnownHashEviction {
-    KnownHashEviction {
-        evicted,
-        remaining,
-        over_bound_by: remaining.saturating_sub(bound),
-    }
-}
-
-/// `evict_known_wire_hashes`: the executor's delete of every entry not
-/// advertised since `cutoff` (the caller's instant: persist never derives
-/// it), then the report.
-pub(crate) async fn evict_known_wire_hashes_planned<D>(
-    dir: &D,
-    cutoff: DateTime<Utc>,
-    bound: u64,
-) -> Result<KnownHashEviction, Error>
-where
-    D: SweepStore + ?Sized,
-{
-    let (evicted, remaining) = dir.evict_known_wire_hashes_before(cutoff).await?;
-    Ok(known_hash_eviction(evicted, remaining, bound))
-}
 
 /// The sweeps' executor: what a backend does for the shared selections.
 /// Storage only.

@@ -98,10 +98,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Open("every subject-side revocation since an instant (None = all): grows with history"),
     ),
     (
-        "list_derived_hex",
-        Bound::Schema("the V149 renditions of ONE original blob"),
-    ),
-    (
         "list_dial_hints",
         Bound::Open("every node this node holds signed dial hints for: grows with the peers it has met"),
     ),
@@ -140,10 +136,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
     (
         "list_holders_sized",
         Bound::Schema("one row per holder of ONE blob (the holding claim folded per holder)"),
-    ),
-    (
-        "list_identity_occurrence_history_by_occurrence",
-        Bound::Open("one occurrence key's append-only assertion history (V161): grows with every renewal"),
     ),
     (
         "list_open_self_roster_proposals",
@@ -195,14 +187,9 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         "list_keys_by_identity_type",
         Bound::Open("every key of one identity type: grows with the federation for the common types"),
     ),
-    ("list_known_wire_hashes_since", Bound::Paged),
     // v60.0.0 (CIRISPersist#1105) — one key-plane family's held hashes,
     // cursored on the hash like `list_wire_hashes_since`.
     ("list_key_plane_wire_hashes_since", Bound::Paged),
-    (
-        "list_key_registration_history",
-        Bound::Schema("one key's replaced registrations: one per same-key rebind ceremony"),
-    ),
     (
         "list_lineage_head_cosigns_for",
         Bound::Open("every cosign held for one lineage, across its heads"),
@@ -226,10 +213,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Schema("the signed twin of list_identity_occurrences_for: one per device"),
     ),
     ("list_signed_location_proofs_since", Bound::Paged),
-    (
-        "list_signed_records",
-        Bound::Open("every replicated record of one kind for one subject; the history-bearing kinds grow"),
-    ),
     (
         "list_signed_transport_destinations_for",
         Bound::Schema("the signed twin of list_transport_destinations_for: one row per transport kind"),

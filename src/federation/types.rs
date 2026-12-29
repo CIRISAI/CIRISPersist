@@ -4725,7 +4725,7 @@ pub struct KnownWireHash {
     /// When a peer most recently advertised this hash. **Moves**, once per
     /// wrap of edge's re-sweep — which is what makes it a sound ageing
     /// column and, for the same reason, an unsound cursor (see
-    /// [`FederationDirectory::list_known_wire_hashes_since`]).
+    /// `FederationDirectory::list_known_wire_hashes_since`).
     pub last_advertised_at: DateTime<Utc>,
     /// **LOCAL-ONLY.** The peer that advertised this hash to this node.
     ///

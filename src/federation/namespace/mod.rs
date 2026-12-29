@@ -1270,7 +1270,7 @@ pub fn tombstone_ceiling(plane: Plane<'_>, authority: AuthorityClass) -> Project
 
 /// **The closed set of replicated CEG object kinds** an edge engine fetches for
 /// a subject. Each maps to a byte-exact signed read via
-/// [`list_signed_records`](crate::federation::FederationDirectory::list_signed_records)
+/// `list_signed_records`
 /// — the generalization of #418's `list_signed_identity_occurrences_for` so the
 /// one engine fetches every kind uniformly instead of a bespoke selector per
 /// plane.
@@ -1323,7 +1323,7 @@ impl ReplicatedKind {
 /// A uniform signed record for the replication engine — the object's kind plus
 /// its canonical JSON (byte-exact producer form; the receiver's put gate
 /// re-canonicalizes via JCS, so serde round-tripping preserves verifiability).
-/// The uniform shape [`list_signed_records`](crate::federation::FederationDirectory::list_signed_records)
+/// The uniform shape `list_signed_records`
 /// returns so one engine handles every kind.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SignedReplicatedRecord {

@@ -575,10 +575,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("store_planned_family_widening", ConnClass::Write),
     // v61 (CIRISPersist#934, S4b) — the identity-occurrence executor.
     ("store_planned_occurrence", ConnClass::Write),
-    ("store_planned_local_occurrence", ConnClass::Write),
     // v62.0.0 (wave O1) — the edition-2 bind: the door's transaction, and
     // the tx-level helper C1's genesis import calls inside its own.
-    ("store_edition2_occurrence", ConnClass::Write),
     ("sqlite_store_edition2_occurrence", ConnClass::HelperWrite),
     // v62.0.0 (wave O1, S1) — the edition-2 self-roster receipts.
     ("note_edition2_roster_proposal", ConnClass::Write),
@@ -621,8 +619,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("read_naming_page", ConnClass::Read),
     // v61.1.0 (CIRISPersist#1163, #1190) — the narrowed serve-stream page.
     ("read_serve_stream_page", ConnClass::Read),
-    ("read_key_registration_history", ConnClass::Read),
-    ("read_renditions", ConnClass::Read),
     ("read_attestations", ConnClass::Read),
     // #846 (§6.1) — the adopt floor: row + declared binding + holder claim in
     // one transaction.
@@ -734,7 +730,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("index_stored_record", ConnClass::Write),
     ("insert_trace_events_batch", ConnClass::Write),
     ("insert_trace_llm_calls_batch", ConnClass::Write),
-    ("known_wire_hash_contains", ConnClass::Read),
     ("latest_stream_sth", ConnClass::Read),
     ("list_aggregations_at_level", ConnClass::Read),
     ("list_all_transport_destinations_unfolded", ConnClass::Read),
@@ -801,7 +796,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_identity_occurrences_for", ConnClass::Read),
     ("list_installed_storage_budgets", ConnClass::Read),
     ("list_keys_by_identity_type", ConnClass::Read),
-    ("list_known_wire_hashes_since", ConnClass::Read),
     ("read_live_consent_grant_candidates", ConnClass::Read),
     ("list_llm_calls", ConnClass::Read),
     ("list_local_tier_attestations", ConnClass::Read),
@@ -855,12 +849,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v52.0.0 (#930) — the V161 append, a free fn over the writer's
     // transaction, called from both occurrence doors.
     ("sqlite_append_occurrence_history", ConnClass::HelperWrite),
-    // v52.0.0 (#930) — the occurrence history (V161), read by the node-bearing fold.
-    (
-        "list_identity_occurrence_history_by_occurrence",
-        ConnClass::Read,
-    ),
-    ("lookup_keys_for_identity", ConnClass::Read),
     ("lookup_public_key", ConnClass::Read),
     ("lookup_role_withdrawal", ConnClass::Read),
     ("lookup_signed_community", ConnClass::Read),
@@ -982,10 +970,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v55.0.0 (CIRISPersist#989) — announce a holding claim for a held row.
     ("put_calibration_bundle", ConnClass::Write),
     ("put_edge_detection_event", ConnClass::Write),
-    (
-        "put_identity_occurrence_revocation_edition2",
-        ConnClass::Write,
-    ),
     ("put_installed_storage_budget", ConnClass::Write),
     // v50.0.0 (#928, V157) — the recorded admission depth of a `withdraws`.
     ("withdraws_admission_depth", ConnClass::Read),
@@ -997,7 +981,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("read_pool_handle", ConnClass::Door),
     ("rebuild_signed_wire_index", ConnClass::Write),
     ("record_announced_peer", ConnClass::Write),
-    ("record_role_withdrawal", ConnClass::Write),
     ("refresh_factor_rollup", ConnClass::Write),
     ("register_accord_public_key", ConnClass::Write),
     ("remove_peer_record", ConnClass::Write),

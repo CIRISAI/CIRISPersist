@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 178 delegations, generated. Every one: fault first, then delegate.
+// 166 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -621,16 +621,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .evict_fountain_content_to_tier(content_id, corpus_kind, tier)
             .await
     }
-    async fn evict_known_wire_hashes(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-        bound: u64,
-    ) -> Result<KnownHashEviction, Error> {
-        if let Some(e) = self.faulted("evict_known_wire_hashes") {
-            return Err(e);
-        }
-        self.inner.evict_known_wire_hashes(cutoff, bound).await
-    }
     async fn execute_attestation_query(
         &self,
         q: &attestation_query::AttestationQuery,
@@ -768,18 +758,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.key_grant_held_owner(axis).await
     }
-    async fn known_wire_hash_contains(
-        &self,
-        kind: &str,
-        content_hash: &str,
-    ) -> Result<bool, Error> {
-        if let Some(e) = self.faulted("known_wire_hash_contains") {
-            return Err(e);
-        }
-        self.inner
-            .known_wire_hash_contains(kind, content_hash)
-            .await
-    }
     async fn list_announced_peers(&self) -> Result<Vec<types::AnnouncedPeer>, Error> {
         if let Some(e) = self.faulted("list_announced_peers") {
             return Err(e);
@@ -907,15 +885,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.list_cosign_signatures(quorum_key).await
     }
-    async fn list_derived_hex(
-        &self,
-        original_sha256_hex: &str,
-    ) -> Result<Vec<renditions::Rendition>, Error> {
-        if let Some(e) = self.faulted("list_derived_hex") {
-            return Err(e);
-        }
-        self.inner.list_derived_hex(original_sha256_hex).await
-    }
     async fn list_dial_hints(&self) -> Result<Vec<edition2::contact::DialHints>, Error> {
         if let Some(e) = self.faulted("list_dial_hints") {
             return Err(e);
@@ -994,17 +963,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .list_held_fountain_content(publisher_key_id)
             .await
     }
-    async fn list_identity_occurrence_history_by_occurrence(
-        &self,
-        occurrence_key_id: &str,
-    ) -> Result<Vec<types::OccurrenceAssertion>, Error> {
-        if let Some(e) = self.faulted("list_identity_occurrence_history_by_occurrence") {
-            return Err(e);
-        }
-        self.inner
-            .list_identity_occurrence_history_by_occurrence(occurrence_key_id)
-            .await
-    }
     async fn list_identity_occurrence_revocations_for(
         &self,
         identity_key_id: &str,
@@ -1051,15 +1009,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .list_key_plane_wire_hashes_since(family, after_content_hash, limit)
             .await
     }
-    async fn list_key_registration_history(
-        &self,
-        key_id: &str,
-    ) -> Result<Vec<types::KeyRegistrationHistoryRow>, Error> {
-        if let Some(e) = self.faulted("list_key_registration_history") {
-            return Err(e);
-        }
-        self.inner.list_key_registration_history(key_id).await
-    }
     async fn list_keys_by_identity_type(
         &self,
         identity_type: &str,
@@ -1068,19 +1017,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.list_keys_by_identity_type(identity_type).await
-    }
-    async fn list_known_wire_hashes_since(
-        &self,
-        kind: &str,
-        after_content_hash: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<KnownWireHash>, Error> {
-        if let Some(e) = self.faulted("list_known_wire_hashes_since") {
-            return Err(e);
-        }
-        self.inner
-            .list_known_wire_hashes_since(kind, after_content_hash, limit)
-            .await
     }
     async fn list_lineage_head_cosigns_for(
         &self,
@@ -1335,12 +1271,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .lookup_identity_for_occurrence(occurrence_key_id)
             .await
     }
-    async fn lookup_keys_for_identity(&self, identity_ref: &str) -> Result<Vec<KeyRecord>, Error> {
-        if let Some(e) = self.faulted("lookup_keys_for_identity") {
-            return Err(e);
-        }
-        self.inner.lookup_keys_for_identity(identity_ref).await
-    }
     async fn lookup_public_key(&self, key_id: &str) -> Result<Option<KeyRecord>, Error> {
         if let Some(e) = self.faulted("lookup_public_key") {
             return Err(e);
@@ -1355,18 +1285,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.lookup_signed_community(community_key_id).await
-    }
-    async fn lookup_signed_record_by_content_hash(
-        &self,
-        kind: &str,
-        content_hash: &str,
-    ) -> Result<Option<Vec<u8>>, Error> {
-        if let Some(e) = self.faulted("lookup_signed_record_by_content_hash") {
-            return Err(e);
-        }
-        self.inner
-            .lookup_signed_record_by_content_hash(kind, content_hash)
-            .await
     }
     async fn note_accord_skip(
         &self,
@@ -1662,30 +1580,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.put_fold_record(rec).await
     }
-    async fn put_identity_occurrence_edition2(
-        &self,
-        bind: edition2::occurrence::OccurrenceBind,
-        door: DoorToken,
-    ) -> Result<bool, Error> {
-        if let Some(e) = self.faulted("put_identity_occurrence_edition2") {
-            return Err(e);
-        }
-        self.inner
-            .put_identity_occurrence_edition2(bind, door)
-            .await
-    }
-    async fn put_identity_occurrence_revocation_edition2(
-        &self,
-        revocation: types::IdentityOccurrenceRevocation,
-        door: DoorToken,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("put_identity_occurrence_revocation_edition2") {
-            return Err(e);
-        }
-        self.inner
-            .put_identity_occurrence_revocation_edition2(revocation, door)
-            .await
-    }
     async fn put_public_key(&self, record: SignedKeyRecord) -> Result<(), Error> {
         if let Some(e) = self.faulted("put_public_key") {
             return Err(e);
@@ -1739,20 +1633,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.record_hard_case(event).await
-    }
-    async fn record_role_withdrawal(
-        &self,
-        role: &str,
-        key_id: &str,
-        superseded_by: Option<&str>,
-        authority_decision_digest: &str,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("record_role_withdrawal") {
-            return Err(e);
-        }
-        self.inner
-            .record_role_withdrawal(role, key_id, superseded_by, authority_decision_digest)
-            .await
     }
     async fn remove_dial_hints(&self, node: &str) -> Result<bool, Error> {
         if let Some(e) = self.faulted("remove_dial_hints") {
@@ -1866,18 +1746,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.store_projected_trust(row).await
-    }
-    #[cfg(test)]
-    async fn test_seam_put_identity_occurrence(
-        &self,
-        occurrence: types::IdentityOccurrence,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("test_seam_put_identity_occurrence") {
-            return Err(e);
-        }
-        self.inner
-            .test_seam_put_identity_occurrence(occurrence)
-            .await
     }
     async fn trace_id_of_blob(&self, sha256: &[u8; 32]) -> Result<Option<String>, Error> {
         if let Some(e) = self.faulted("trace_id_of_blob") {
