@@ -247,7 +247,7 @@ impl Scene {
                 duty_holders: &[("moderate", &me), ("takedown", &me), ("review", &judge)],
                 consensus_protocol: "majority",
                 founded_at_ms: 1000,
-                nonce: &[8; 32],
+                nonce: &sha(&self.founding),
                 membership: None,
                 cites: &[],
                 voice: None,
@@ -1142,13 +1142,51 @@ async fn answers_for_a_large_file(dsn: String) {
 /// the first file is taken down, inside the window, and destroyed. The two
 /// files share the first chunk and not the list.
 async fn answers_for_a_shared_chunk(dsn: String) {
+    let both = r#"{"first", "other"}"#;
+    let in_the_first = [
+        ("blob_range(chunk)", ["the bytes"; 3]),
+        ("file_blobs_of(chunk)", [both, both, r#"{"other"}"#]),
+        ("first: audience::may_receive", ["Yes"; 3]),
+        ("first: file_plan", ["Some", "Some", "None"]),
+        ("first: its own chunk is held", ["true", "true", "false"]),
+        (
+            "first: may_offer_file_blob",
+            ["go", "wait_row", "no_file_row"],
+        ),
+        ("other: audience::may_receive", ["No"; 3]),
+        ("other: file_plan", ["Some"; 3]),
+        ("other: may_offer_file_blob", ["not_audience"; 3]),
+    ];
+    // A member of both rooms: the other file is theirs too.
+    let mut in_both = in_the_first;
+    in_both[6].1 = ["Yes"; 3];
+    in_both[8].1 = ["go"; 3];
+    for (member_of_both, want) in [(false, in_the_first), (true, in_both)] {
+        let dsn = dsn.replace("node.db", &format!("{member_of_both}-node.db"));
+        let table = shared_chunk_table(dsn, member_of_both).await;
+        assert_eq!(table.len(), want.len());
+        for (what, answers) in want {
+            assert_eq!(table[what], answers, "{what}, in both: {member_of_both}");
+        }
+    }
+}
+
+/// The answers of [`answers_for_a_shared_chunk`]: before, in the window,
+/// destroyed.
+async fn shared_chunk_table(
+    dsn: String,
+    member_of_both: bool,
+) -> std::collections::BTreeMap<&'static str, Vec<String>> {
     let mut table: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
     for state in ["before", "in the window", "destroyed"] {
         let mut sc = scene(&dsn.replace("node.db", &format!("{}.db", state.len()))).await;
         let bytes = Rng(36).bytes(50_000);
         let mut others = bytes[..20_000].to_vec();
         others.extend(Rng(37).bytes(30_000));
-        // The other file is in the author's own room, the first one here.
+        // The other file is in the author's own room, or in one of all three.
+        if member_of_both {
+            sc.found_with_duties(true).await;
+        }
         let other = sc.chunked(2, &others, 20_000, false).await;
         sc.hold_manifest(&other).await;
         sc.found_with_duties(true).await;
@@ -1222,26 +1260,7 @@ async fn answers_for_a_shared_chunk(dsn: String) {
         let own = e.has_blobs(&[sha(&first.plan.chunks[1])]).await.unwrap()[0];
         says("first: its own chunk is held", own.to_string());
     }
-    let both = r#"{"first", "other"}"#;
-    // before, in the window, destroyed
-    let want = [
-        ("blob_range(chunk)", ["the bytes"; 3]),
-        ("file_blobs_of(chunk)", [both, both, r#"{"other"}"#]),
-        ("first: audience::may_receive", ["Yes"; 3]),
-        ("first: file_plan", ["Some", "Some", "None"]),
-        ("first: its own chunk is held", ["true", "true", "false"]),
-        (
-            "first: may_offer_file_blob",
-            ["go", "wait_row", "no_file_row"],
-        ),
-        ("other: audience::may_receive", ["No"; 3]),
-        ("other: file_plan", ["Some"; 3]),
-        ("other: may_offer_file_blob", ["not_audience"; 3]),
-    ];
-    assert_eq!(table.len(), want.len());
-    for (what, answers) in want {
-        assert_eq!(table[what], answers, "{what}");
-    }
+    table
 }
 
 /// **A takedown that is reversed.** `owed_files` leaves the file out while it
