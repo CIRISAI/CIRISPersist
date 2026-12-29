@@ -3740,6 +3740,123 @@ not. **"Keys and fold":** 43 of its 80 functions are cut; the new keys in one wr
 and hold; an eviction on a store that lost facts freed nothing and wrote two statements at every
 pass (brought in by ce9293e8, with "blobs" to mend, and part S's last commit waits for it).
 
+### `v63.9.0` is tagged; the sum of the sums is in (2026-12-29, 06:46 UTC)
+
+**Persist `v63.9.0` is out**: commit 240124d0, and `main` stands on it. It is the merge of the
+branch at 82beaad3 into `main`, and its tree is that commit's to the letter (the lead looked: the
+diff is empty). So what the parts read and ran on 82beaad3 holds on the tag. The owner's word was
+"Once persist tags you can start your PRs". The repository has no template for a pull request and
+no branch for a next release, so the base is `main`, and the version is the maintainer's.
+**The order of the pull requests:** 1. the doors for files (part P, `ceg-store/doors-a-on-639`),
+when its whole suite has run on the tag with the reason `NotKept::TakenDown` in it; 2. the
+functions that nothing calls (`ceg-store/s5-uncalled`); 3. the new store behind its feature, when
+step 1's proof run and step 2's boxes are met. Each is opened by the lead, on the part's word and
+the lead's own look.
+
+**Merged: part C's 8322ba5c**, a sum of all the block sums in the head. An open compares them only
+where the volume says that it keeps few syncs; elsewhere nothing is read. The lead's whole check:
+461 passed, 0 failed, 23 ignored; the mistakes; clippy in four sets; the mac target; fmt; docs.
+**The store is 988,936 bytes; 59,640 are left.** By that part, not run by the lead: 410,427 disks
+that keep few syncs, with a damaged head: no wrong index. Some of them gave the error "damaged" in
+a later read, and the store makes the index again then; that is such a volume and a damaged head
+together, not a rate of a sound disk.
+
+### The record of halts: kept twice; the look before a move runs; reports at the tag (2026-12-29, 06:53 UTC)
+
+**The record of an accord's halts** (the rule "a halt has to arrive", second form). "Keys and
+fold" read what the record holds that the held statements do not: the time that ran, the fuse in
+force when the halt latched, that it latched at all, a counted confirmation, a counted
+resumption, and the name of a halt whose row is not held. Beginning the record anew leans to "the
+halt stands" for some of these and away from it for others. So "nothing written down" is not the
+answer for a damaged record, and the lead's first word is withdrawn. What is built in the new
+backend, with no change in `src/ask`:
+- the record is kept twice; one copy damaged: the other answers, nothing is lost, it is told;
+- both damaged: a halt stands under a fixed name that is no row, until the host clears it. This is
+  the owner's to accept, and it is behind one function;
+- a damaged fold record of the accord's families answers "none", counted and told;
+- a test damages every fact of a node, one at a time, and then lets a halt arrive.
+
+**Step 4:** the look that writes nothing runs (`ceg-store/s4-move` 031d10fb, the example
+`look_before_move`; 9 tests, 24 planted mistakes caught; not run on a real node, Windows or a
+Mac). Beside a running node SQLite's reader marks change, as with every reader. The two functions
+for the store crate are at 0121ce17, behind the feature `mover`, for part B to read before a
+merge. Of the 58 tables without a writer, 12 are still read and stop a move, 46 are read by
+nobody. **Decided:** for every table that is left in the old file and can hold text, the host says
+in the call "delete" or "keep, and I answer for erasing in them"; there is no default. Part C read
+the design for the index: count rows and not puts for a flush, 8 MB of cache for the copy, and the
+file's length doubles though its use of a disk grows evenly.
+**Layer 2 of the move** is "beside"'s, as product code on a branch `ceg-store/s4-answers`, after
+its run on step 2's last commit.
+
+**Reports at the tag, by the parts and not run by the lead:**
+- Part P merged the tag into `ceg-store/doors-a-on-639`. The whole suite without the doors: 2,494
+  passed, 18 skipped. `owed_files` under a reversed takedown ran: the file is left out while the
+  notice stands and listed again after the ruling that reverses it. Eight breaks for the reason
+  `TakenDown`, all caught. The suite on the final code is running; no pull request before it ends.
+- Part E (`ceg-store/e-proof` dcfc5193): its judges pass on b6b34a43 (an older value served: 0 of
+  27,004 disks); an index that breaks while the store runs, a cut at every operation: 40,560
+  disks, nothing wrong; few syncs through the store: 220,512 disks, no wrong or older value. The
+  long form of the disk-error run has no clean result yet.
+- "Beside": 800,527 steps in 763 worlds, no difference.
+- "Agent" (0cb013fc): after new content keys nothing was found by its name, since the names carry
+  the master; mended: the names are made anew before the new master is kept. Its suite: 3,219 of
+  3,247, with two failures that are not on the known list and are part S's and "blobs"' to mend.
+**Merged:** part C's 21372d48 (a measure, ignored, and one sentence in PROOF.md; nothing in src).
+
+### Step 3's design is in and reviewed; part E's judges are in step1; a rule for every run (2026-12-29, 07:20 UTC)
+
+**A rule for every part: one build folder for each worktree.** "Erase" found that cargo linked a
+test of one branch with the library of a trial in a folder that two worktrees shared, without a
+word. Part P then found that every whole-suite number it had sent for the doors came from such a
+folder, counts none of them, and runs everything again from nothing (about two hours). No pull
+request for the doors before that run. The lead's own runs of `step1` and `step2` each have a
+folder of their own (looked).
+
+**Merged: part E's 75546726**, its judges (few syncs, a broken index, names, faults), with the two
+tests for the open that says all is well ignored until part B's repair. The lead's whole check: 469
+passed, 0 failed, 28 ignored; the mistakes; clippy in four sets; the mac target; fmt; docs; 988,936
+bytes. `step1` is at f78a9b2f. Part E's page on a volume that says it keeps syncs and does not:
+17 of about 8,600 disks had an index that is a mix of two times; no wrong or older value on any.
+**Part D:** the tie is written and tested (an index of another store: made again, told, no name
+taken); it costs 2,120 bytes and needs five lines in the log's file, which part D commits by the
+lead's word. `lost::mend` is out; 360 bytes came back. **Part B** has not reported since 552f2624;
+the repair of the hole, and three questions from parts D and S, are with it.
+
+**Step 3: the design** is `design/ceg-store/step3/ROOMS.md` on `ceg-store/s3-kernel`. An answer
+notes which rooms, keys, rows and root it rests on, and is dropped only when a row touches one of
+them; the marks are worked out in `src/ask`, the same over both stores; nothing that step 3 keeps
+goes to the disk. Measured there on one machine, a room of 3,000: one message 5.6 to 6.3 ms;
+`room_tips_of` 404 ms, and 17 ms when it runs under the read door.
+**Decided by the lead:**
+- The Kernel's `Held` is NOT built now. This departs from the issue's words. The reasons: a
+  message is not among the rows a room's seats are read from; `Held` borrows its rows, which
+  Persist cannot keep beside it without unsafe code; and the issue itself says that the gain past
+  the fold comes from keeping answers. The counts of real rooms say whether it ever pays.
+- `room_tips_of` under the read door goes up as a small pull request of its own:
+  `ceg-store/s3-tips` f4ad7cb7 (the tag and one commit; read by the lead). Its whole suite runs first.
+- The first half of #1391 (a signer's proven keys kept) is step 3's part I, with a branch and a
+  pull request of its own. SQLite gets only the default of the room lists.
+- An eviction that was cut: the order stays (the node signs that it holds nothing, then deletes),
+  and the work is finished at an open.
+**Reviewed by "rows"** (`design/ceg-store/step2/ROOMS_REVIEW.md` on `ceg-store/s2-rows`): the idea
+holds; the table of what a row touches has six holes, each with a scene run at the tag. They are
+mended in the page before part A is built.
+**The question to the Constitution** on where a withdrawal or an objection is placed is open as
+CIRISAI/CIRISConstitution#333; until it is answered a row touches the room it states and the room
+of the row it names.
+
+**The doors and Edge:** Edge asks `Engine::may_offer_file_blob` before every blob and stops at
+anything but `go` (read by its lead). The test `answers_for_a_large_file` gets a line for
+`file_plan` and for `file_blobs_of`, since Edge's path rests on what they answer. A count by the
+Edge lead on the old and the new file path: the doors run no more proofs and read no more rows
+than the old path; the time is in the gates, which is step 3's work.
+**Step 5:** 150 functions go; 7 more that nothing calls stay, because `evidence/cc_impl.tsv` names
+them; 194 stay.
+**Step 4:** the move of statements runs with a kill at each of its 69 steps; its tests are being
+made stronger and it is not finished. Tables of an earlier form that are read only behind a
+function that is an error on every backend do not stop a move.
+**"Beside":** 901,846 steps in 860 worlds, no difference.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
