@@ -316,7 +316,9 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
   done. One panic of redb in closing, with a damaged head; no wrong index and no end of the process there. A
   shorter count before had one wrong index in 16,806 disks, with a damaged head too. So a panic can come there; a second
   one during the first, or a program built with `panic = "abort"`, ends the process. One panic in the open or in
-  closing is caught (`tests/index_heads.rs`).
+  closing is caught (`tests/index_heads.rs`). Over bytes forged under right sums two at once ended the process about once in 750
+  closes; no disk that keeps syncs has made such bytes in any run. What the store's rule adds is not counted yet: it uses an index
+  there only if the file `closed` says that the last close ended just where the log ends now.
 
 - **A real power cut.** All cuts are simulated. The simulator does not model a drive that lies about a sync or a
   sector torn in itself (`tests/index_cuts.rs` does the second for the index alone).

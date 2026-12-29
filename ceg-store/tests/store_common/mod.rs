@@ -1020,14 +1020,18 @@ pub fn raw_records(name: &str, file: &[u8]) -> Vec<Raw> {
 }
 
 /// What is wholly on the disk that an open found is shown, or was erased: each statement whose record is whole, in a segment
-/// with one file. And what the open cut off had no whole commit in it. How many statements were asked for.
+/// with one file that was not set aside. And what the open cut off had no whole commit in it. How many statements were asked for.
 pub fn nothing_on_the_disk_is_passed_over<F: Files, I: ceg_store::index::Index>(
     store: &Store<F, I, ByBytes>,
     before: &Disk,
     after: &Disk,
 ) -> std::result::Result<u64, String> {
     let number = |n: &str| n.strip_prefix("log-").and_then(|n| n.trim_end_matches("-b").parse::<u32>().ok());
-    let logs: Vec<_> = before.0.iter().filter_map(|(n, b)| Some((n, number(n)?, raw_records(n, b)))).collect();
+    // the files of a lost log are before the number that this note says
+    let begins =
+        after.0.get("log-first").and_then(|b| b.get(12..16)).map_or(1, |b| u32::from_le_bytes(b.try_into().unwrap()));
+    let of_the_log = |n: &String| number(n).filter(|n| *n >= begins);
+    let logs: Vec<_> = before.0.iter().filter_map(|(n, b)| Some((n, of_the_log(n)?, raw_records(n, b)))).collect();
     // an erasure, wherever it is, may have reached any statement of its row
     let (mut rows, mut numbers) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     for r in logs.iter().flat_map(|l| &l.2) {

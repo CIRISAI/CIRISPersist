@@ -73,7 +73,8 @@
 //! **An error of the index does not stop the store**, nor does a panic of its engine: the index is only a cache, and the call
 //! that met it makes it again from the log and is then answered (`again.rs`). Everybody else waits meanwhile, as long as
 //! reading the whole log takes: 0.2 s for 20,000 statements of 600 bytes, 2.2 s for 200,000, 13 s for 1,000,000
-//! (release build, a fast disk). Proofs are gone then. [`Store::index_news`] tells of it. If it fails twice in a row, what
+//! (release build, a fast disk). Proofs are gone then. [`Store::index_news`] tells of it, from before it begins.
+//! A making flushes the index: `flush_every` counts from there. If it fails twice in a row, what
 //! needs the index gives `Error::IndexBroken` until the host says [`Store::index_try_again`], and the rest goes on.
 //!
 //! **What cannot be caught:** a panic in a program built with `panic = "abort"`, and a second panic during the first.
@@ -92,7 +93,7 @@
 use crate::{
     files::{Durability, File, Files},
     index::{Commit, Fact, Index, Walk},
-    log::{self, Damage, Log, Reader, LOOSE, PIECES},
+    log::{self, Aside, Damage, Log, Reader, Which, LOOSE, PIECES},
     turns::Turns,
     types::{Id, Position, Rule, Space},
     Error, Result,
@@ -196,7 +197,13 @@ pub struct Opening {
     pub cut: u64,
     /// The index was made again from the whole log: it was gone, damaged, of another rule or of another log.
     pub index_made_again: bool,
-    /// What is damaged in the part of the log that was read.
+    /// Why the index that was there could not be used, or broke in this open. `None`: it was used, or there was none, or it
+    /// was sound and of another rule or another log, or it was not looked at, on a disk that keeps no syncs.
+    pub index_broke: Option<Broke>,
+    /// What is damaged in the part of the log that was read. With an index that was kept that is only what came after its
+    /// last flush, and whether each older segment is there: a damage in the middle of one is not found, and what
+    /// stands next to a missing one is not said. [`Log::look_through`] from the beginning tells all of it; it reads
+    /// the whole log and writes nothing.
     pub damage: Vec<Damage>,
     /// Files of pieces that were being written or removed, now gone.
     pub loose: usize,
@@ -230,15 +237,18 @@ pub struct Opening {
     /// ([`Store::tidy_facts`]), or the next open that makes the index again finds it once more. It errs to the careful side:
     /// what was given up counts, should the index be lost, also if each of its keys was written anew since.
     ///
-    /// **What it cannot tell of**, for nothing says that it was there: the last commits of the last segment, if that
-    /// lost its end or is damaged there, and the index has not seen them, because it is gone too or was not
-    /// flushed since. A power cut does not do that where syncs are kept. Where they are not ([`Store::durability`])
+    /// **What it cannot tell of**, for nothing says that it was there: a fact that was new in the last commits of the last
+    /// segment, if that lost its end or is damaged there, and the index has not seen them, because it is gone too or
+    /// was not flushed since. If the fact had an older value in the log, that one says it ([`log::Harm::LastWord`]). A power cut does not do that where syncs are kept. Where they are not ([`Store::durability`])
     /// whatever was confirmed last may be gone without a word.
     pub facts_lost: bool,
     /// Files of bytes that no fact names. An open looks for them only if `facts_lost`: a file is made after the fact that
     /// names it is safe and goes before that does, so there is none unless that fact is lost. While an index is
     /// kept that names it, the file is known. What `facts_lost` cannot tell of, this does not find either.
     pub unrecorded: Unrecorded,
+    /// The files of a log that was lost and begun anew ([`log::Settings::begin_lost_anew`]). They are told of at every
+    /// open until [`Store::remove_aside`] removes them.
+    pub aside: Vec<Aside>,
 }
 
 /// What an open says of files of bytes whose record was lost. The store neither removes them nor reads them again,
@@ -327,7 +337,12 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         let mut index = index()?;
         let (a, b, version) = index.covers();
         let (log, found) = open_log(&log_files, settings.log, (a, b))?;
-        let mut opening = Opening { cut: found.cut, ..Opening::default() };
+        let index_broke = index.thrown_away().map(|e| match e {
+            // so an index says that its engine panicked
+            Error::Invalid(_) => Broke::Panicked,
+            e => again::why(e),
+        });
+        let mut opening = Opening { cut: found.cut, index_broke, aside: log.aside().to_vec(), ..Opening::default() };
 
         let mut from = (a, b);
         let nothing = <(Position, Position)>::default();
@@ -350,6 +365,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 flush_if_new(&index, from == nothing, &walked)?;
                 Ok(walked)
             })
+            .map_err(|e| _ = opening.index_broke.get_or_insert_with(|| again::why(&e)))
             .ok();
         }
         let mut walked = match walked {
@@ -376,7 +392,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                         Ok(walked)
                     })
                 };
-                make().or_else(|_| make())?
+                make().or_else(|e| {
+                    opening.index_broke.get_or_insert_with(|| again::why(&e));
+                    make()
+                })?
             }
         };
         if from == nothing && walked.something {
@@ -411,6 +430,14 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             opening.unrecorded = store.unrecorded();
         }
         Ok((store, opening))
+    }
+
+    /// Remove the files of a lost log that are set aside ([`Opening::aside`]), after somebody has judged them. The store
+    /// itself never calls this. After an error or a power cut some may be left: the next open names them.
+    pub fn remove_aside(&self, log: Which) -> Result<()> {
+        let mut w = self.writer()?;
+        let removed = w.log.remove_aside(log);
+        self.done(&w, removed)
     }
 
     /// This is news and nothing depends on it, so an error here does not keep the store from being opened.
@@ -670,7 +697,7 @@ fn distrust<F: Files>(
                 mended = log.walk(log.covers(), rule, &mut |_| Ok(()))?;
             }
             // a log is lost, and this word may be all that says so: the next open is to know it too
-            Err(e @ Error::Damaged { .. }) => {
+            Err(e @ (Error::Lost { .. } | Error::Damaged { .. })) => {
                 write_closed(files, covers)?;
                 return Err(e);
             }
