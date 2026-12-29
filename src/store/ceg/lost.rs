@@ -570,6 +570,13 @@ impl Absence {
         }
     }
 
+    /// The damaged statements that are known: those that were met, and those that the open found.
+    pub(super) fn damaged_statements(&self) -> Vec<[u8; 32]> {
+        let mut known = self.met().statements.clone();
+        known.extend(self.0.at_open.iter().filter_map(|place| place.statement));
+        known.into_iter().collect()
+    }
+
     /// This statement is held and cannot be read. Whether that is new.
     pub(super) fn damaged_statement(&self, statement: [u8; 32]) -> bool {
         let mut met = self.met();

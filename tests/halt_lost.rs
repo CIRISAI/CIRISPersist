@@ -11,9 +11,10 @@ use ciris_persist::federation::edition2::fixture_genesis::{
     bundle_v2, install_ceremony_v2, mock_attestation_root_der, recover_v2, FAMILY_KEY_ID,
     HOLDER_SEEDS,
 };
-use ciris_persist::federation::edition2::genesis::add_test_attestation_root;
+use ciris_persist::federation::edition2::genesis::{add_test_attestation_root, genesis_in_force};
 use ciris_persist::federation::edition2::halt::{
-    halt_in_force, put_accord_row, FAMILY_CONSTITUTIONAL,
+    checkpoint_fuse, halt_in_force, put_accord_row, put_invocation, HaltRoster,
+    FAMILY_CONSTITUTIONAL,
 };
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::FederationDirectory;
@@ -175,6 +176,33 @@ async fn a_halt_by_a_key_that_has_no_seat_any_more_is_lost_with_the_records() {
             "NEWS {lost}: {:?}",
             ["get_halt_latch", "get_active_halt", "fold_state"].map(|r| told(&ceg, r))
         );
+        let left = ceg.halts_not_applied().await.unwrap();
+        if lost != "records" {
+            assert_eq!(left, []);
+            continue;
+        }
+        assert_eq!(left.len(), 1);
+        assert_eq!((left[0].row, &left[0].accord[..]), (row.0, FAMILY_KEY_ID));
+        assert!(!left[0].judged);
+        // offered again by the usual door it is judged under the bundle in force, and stays out
+        let again = put_accord_row(&ceg, &statement).await;
+        println!("AGAIN {again:?}");
+        assert!(again.is_err() && !stands(&ceg, row).await);
+        // the door that is named applies it, for good
+        let state = genesis_in_force(&ceg).await.unwrap();
+        let mut applied = 0;
+        for bundle in &state.valid {
+            let roster = HaltRoster::from_placement(bundle);
+            let put = put_invocation(&ceg, &statement, Some(&roster)).await;
+            applied += usize::from(put.is_ok());
+        }
+        assert_eq!(applied, 1, "one bundle seats the signer");
+        assert!(stands(&ceg, row).await);
+        assert_eq!(ceg.halts_not_applied().await.unwrap(), []);
+        checkpoint_fuse(&ceg, FAMILY_KEY_ID).await.unwrap();
+        drop(ceg);
+        let ceg = CegBackend::open(&path).await.expect("open");
+        assert!(stands(&ceg, row).await, "also after an open");
     }
 }
 
@@ -200,6 +228,13 @@ async fn a_halt_whose_statement_is_damaged_stands_by_its_latch_alone() {
         assert_eq!(stands(&ceg, row).await, lost == "the statement", "{lost}");
         let news = ceg.news();
         println!("NEWS {lost}: {:?} {:?}", news.damaged, news.damage_at_open);
+        let what = ceg.damaged_statements().await.unwrap();
+        assert_eq!(what.len(), 1);
+        assert_eq!(what[0].stopped, Some("a halt"));
+        assert_eq!(what[0].family.as_deref(), Some(FAMILY_CONSTITUTIONAL));
+        assert_eq!((what[0].row, what[0].row_can_be_read), (row.0, false));
+        // it cannot be read, so it is not among the halts that could be applied
+        assert_eq!(ceg.halts_not_applied().await.unwrap(), []);
         let damaged = news.damaged.iter().find(|d| d.kind == "statement");
         assert_eq!(damaged.map(|d| d.met), Some(1));
         assert_eq!(news.records_lost, lost != "the statement");

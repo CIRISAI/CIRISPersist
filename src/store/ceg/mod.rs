@@ -14,6 +14,7 @@
 //! | `rule.rs` | what a statement is found by, read from its bytes |
 //! | `held.rs` | every change of the held statements, the generation, merged receipts ([`CegBackend::statements`]) |
 //! | `rows.rs` | statements in and out, the `edition2_*` reads, heads, the generation |
+//! | `damaged.rs` | what can still be said of a damaged statement; the halts that are held and not applied |
 //! | `fold.rs` | fold records and their reads, roster proposals |
 //! | `erase.rs` | dropping, tombstones, purge |
 //! | `keys.rs` | keys and what is worked out about them, people, families and rooms, attestations, consent |
@@ -66,6 +67,7 @@ mod audit;
 mod blobs;
 #[cfg(test)]
 mod cuts;
+mod damaged;
 mod erase;
 mod fold;
 #[cfg(feature = "cirisgraph")]
@@ -83,6 +85,7 @@ use std::sync::Arc;
 use ceg_store::files::Durability;
 use ceg_store::index::RedbIndex;
 
+pub use damaged::{DamagedStatement, HaltNotApplied};
 pub use erase::{
     ErasedBytes, PurgeRemedy, PurgeToLookAt, PurgeTrouble, WordToAsk, WORD_MAY_BE_LOST,
 };
