@@ -412,6 +412,13 @@ mod below_every_door {
                         assert!(told.any(|s| s == Signal::LogLost { log }), "{case}");
                     }
                     assert_eq!(news.records_lost, log == Which::Facts, "{case}");
+                    let of_statements = log == Which::Statements;
+                    assert_eq!(news.statements_lost, of_statements, "{case}: at every open");
+                    // a root may have been in that log: it is said at every start, also where the store says no more of the log
+                    let root = news.opened_without_root.as_ref();
+                    assert_eq!(root.is_some(), log == Which::Statements, "{case}");
+                    let known = root.is_none_or(|r| r.log_lost && r.since.is_some() == again);
+                    assert!(known, "{case}, again: {again}: {root:?}");
                     // it goes on
                     let directory = engine.federation_directory();
                     let new = directory.put_edition2_statement(&row).await.unwrap();
@@ -423,7 +430,14 @@ mod below_every_door {
                 assert_eq!(engine.store_news().unwrap().logs_lost, []);
                 drop(engine);
                 let engine = open(&address).await.expect(&case);
-                assert_eq!(engine.store_news().unwrap().logs_lost, []);
+                let news = engine.store_news().unwrap();
+                assert_eq!(news.logs_lost, []);
+                let root = news.opened_without_root.is_some();
+                assert_eq!(
+                    root,
+                    log == Which::Statements,
+                    "{case}: until a root is in force"
+                );
             }
         }
     }
@@ -458,6 +472,13 @@ mod below_every_door {
         }
         let engine = open(&address).await.unwrap();
         let directory = engine.federation_directory();
+        // nobody has met it in this open. Who asks for everything has its name, and so has the news from then on
+        assert_eq!(engine.store_news().unwrap().damaged, []);
+        let all = engine.everything_lost().await.unwrap().unwrap();
+        assert_eq!((&all.statements[..], &all.facts[..]), (&[bad][..], &[][..]));
+        assert!(all.places.iter().any(|p| p.statement == Some(bad)));
+        assert!(!all.statements_lost && !all.records_lost && !all.no_index);
+        assert_eq!(engine.store_news().unwrap().damaged[0].keys, [bad.to_vec()]);
         assert_eq!(directory.edition2_statement(&bad).await.unwrap(), None);
         assert!(directory.edition2_statement(&good).await.unwrap().is_some());
         // it is taken again when it is put again
@@ -466,6 +487,8 @@ mod below_every_door {
             directory.edition2_statement(&bad).await.unwrap(),
             Some(rows[0].bytes.clone())
         );
+        let all = engine.everything_lost().await.unwrap().unwrap();
+        assert_eq!(all.statements, [[0; 32]; 0], "a peer has mended it");
     }
 }
 

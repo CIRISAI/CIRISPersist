@@ -738,7 +738,7 @@ async fn cascade_sqlite_a_self_note_reaches_the_second_device() {
         person(0xA7).await,
         person(0xA3).await,
     );
-    self_body(&p.engine, &p, &d, &e, &x).await;
+    Box::pin(self_body(&p.engine, &p, &d, &e, &x)).await;
 }
 
 #[cfg(feature = "postgres")]
@@ -757,7 +757,7 @@ async fn cascade_postgres_a_self_note_reaches_the_second_device() {
     let node = Engine::with_signer_pre_genesis(p.signer.clone(), &dsn)
         .await
         .expect("pg engine");
-    self_body(&node, &p, &d, &e, &x).await;
+    Box::pin(self_body(&node, &p, &d, &e, &x)).await;
 }
 
 /// Content is shared first; the second device's add arrives INCOMPLETE (it is

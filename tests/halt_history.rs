@@ -1,6 +1,7 @@
-//! **`Engine::accord_history` is a read that can put a halt in force** (CIRISPersist#1389, `design/ceg-store/step2/CUTS.md`). It asks
-//! which halt stands, as every question about the accord does, and that question writes the latch where a held halt is not in
-//! it. On SQLite and, with `ceg-under-test`, on the new store.
+//! **What `Engine::accord_history` says of a held halt that no latch has a record of** (CIRISPersist#1389,
+//! `design/ceg-store/step2/CUTS.md`). Every question about the accord puts such a halt in force. Since 63.9.0 so does each door that keeps
+//! a halt or a bundle, and with it the start, which puts its bundle: so it is done before the history is asked. On SQLite
+//! and, with `ceg-under-test`, on the new store.
 //!
 //! It applies what the usual door would apply, and no more: a halt whose signer has a seat in the bundle in force, or one that
 //! this node has a record of having judged. A halt whose signer has no seat any more, with that record gone, stays out.
@@ -220,12 +221,12 @@ async fn history(came: Came, gone: &[Gone]) -> (Said, Option<bool>) {
 
     let engine = open(&path).await;
     let d = engine.federation_directory();
-    let latched = || async { d.get_halt_latch(FAMILY_KEY_ID).await.unwrap().is_some() };
+    // a record that names no halt is written too
+    let latched = || async {
+        let latch = d.get_halt_latch(FAMILY_KEY_ID).await.unwrap();
+        latch.is_some_and(|l| l.contains(&row.hex()))
+    };
     let before = latched().await;
-    assert_eq!(
-        before,
-        came != Came::HeldOnly && !gone.contains(&Gone::Latch)
-    );
     let events = engine.accord_history(0).await;
     // where SQLite cannot read one statement, there is no history at all
     let no_history = gone.contains(&Gone::Statement) && cfg!(not(feature = "ceg-under-test"));
@@ -234,6 +235,7 @@ async fn history(came: Came, gone: &[Gone]) -> (Said, Option<bool>) {
     let listed = events.iter().find(|e| e.row == row);
     let listed = listed.map(|e| e.in_force_here);
     let latched = latched().await;
+    assert_eq!(before, latched, "the start has done it");
     let news = told(&engine, &row);
     let now = left(&engine, &row).await;
     #[cfg(feature = "ceg-under-test")]
@@ -288,8 +290,9 @@ async fn the_history_puts_a_held_halt_in_force() {
         let said = history(ByTheDoor, gone).await;
         assert_eq!(said, (stands(&[judged]), Some(false)), "{gone:?}");
     }
-    // nobody judged it: the read does
-    assert_eq!(history(HeldOnly, &[]).await, (stands(&[false]), None));
+    // the door for every statement writes it down as well, and what a cut behind its first write leaves the start does
+    assert_eq!(history(HeldOnly, &[]).await, (stands(&[]), None));
+    assert_eq!(history(HeldOnly, &[Latch]).await, (stands(&[false]), None));
     // the signer has no seat any more: the record that it was judged is enough
     let said = history(ThenItsSignerLostTheSeat, &[Latch]).await;
     assert_eq!(said, (stands(&[true]), Some(false)));

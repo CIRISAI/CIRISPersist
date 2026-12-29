@@ -16,11 +16,11 @@
 //! then, and the store goes on with the rest.
 //!
 //! What cannot be caught: a panic in a program that is built with `panic = "abort"`, and a second panic during the first.
-use super::{follow, lost, lost_names, write_down, Store, Writer};
+use super::{follow, lost, lost_names, name_again, write_down, Store, Writer};
 use crate::{
     files::Files,
     index::Index,
-    types::{Number, Rule},
+    types::{Number, Position, Rule},
     Error, Result,
 };
 use std::{
@@ -53,6 +53,8 @@ pub enum Broke {
     Panicked,
     /// It gave another error, or answered nothing any more.
     Stopped,
+    /// Nothing broke: it was made from the log of another store. Nothing was taken from it.
+    OtherLog,
 }
 
 /// The index broke while the store ran.
@@ -67,6 +69,8 @@ pub struct IndexNews {
     /// The log of facts has lost records, and the names of those went with this index: see [`super::Opening::facts_lost`],
     /// which every later open says.
     pub facts_lost: bool,
+    /// The same of the statements: [`super::Opening::statements_lost`].
+    pub statements_lost: bool,
 }
 
 #[derive(Default)]
@@ -195,13 +199,20 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 state.times += 1;
                 // told before it begins, for it can take long
                 let why = state.why.clone().unwrap_or(Broke::Stopped);
-                state.news.push(IndexNews { why, made_again: None, before: w.log.next_number(), facts_lost: false });
+                state.news.push(IndexNews {
+                    why,
+                    made_again: None,
+                    before: w.log.next_number(),
+                    facts_lost: false,
+                    statements_lost: false,
+                });
             }
-            let mut facts_lost = false;
-            let made = self.make_once(w, &mut index, &mut facts_lost);
+            let mut lost = (false, false);
+            let made = self.make_once(w, &mut index, &mut lost);
             let mut state = self.broken();
             if let Some(news) = state.news.last_mut() {
-                (news.made_again, news.facts_lost) = (Some(matches!(made, Ok(Ok(())))), facts_lost);
+                news.made_again = Some(matches!(made, Ok(Ok(()))));
+                (news.facts_lost, news.statements_lost) = lost;
             }
             match made? {
                 Ok(()) => {
@@ -216,19 +227,20 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     }
 
     /// The outer error is not the index's.
-    fn make_once(&self, w: &Writer<F>, index: &mut I, facts_lost: &mut bool) -> Result<Result<()>> {
+    fn make_once(&self, w: &Writer<F>, index: &mut I, lost: &mut (bool, bool)) -> Result<Result<()>> {
         // what it alone could name is gone with it
-        let mut news = lost::news(&w.log, &self.rule, None, true)?;
+        let mut news = lost::news(&w.log, Position::default(), None, true)?;
         lost_names(&*self.files, &*index, None, &mut news)?;
-        *facts_lost = news.lost;
+        *lost = (news.lost, news.statements);
         write_down(&*self.files, &news)?;
-        lost::mend(&w.log, &self.rule, &news)?;
         Ok(caught(|| {
             #[cfg(feature = "check")]
             index.leave_file(false);
             index.reset(self.rule.version())?;
+            index.tie(w.log.salts().0)?;
             // The files of pieces that are being written are among the loose ones: none is removed.
-            follow(&w.log, index, &self.rule, Default::default())?;
+            let mut walked = follow(&w.log, index, &self.rule, Default::default())?;
+            name_again(&w.log, index, &news.named, &mut walked)?;
             index.flush()
         }))
     }

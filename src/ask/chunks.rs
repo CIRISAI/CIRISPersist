@@ -64,6 +64,8 @@
 //! the verbs here.
 
 use crate::ask::blobs::{file_row_of, withdrawn, BlobPlaneError, FileAddress, FileRow};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+use crate::ask::blobs::{lets_go, Cutting};
 use crate::federation::at_rest_cascade::{sealed_plaintext_len, AtRestEnvelope};
 use crate::federation::blobs::{
     ChunkManifest, ChunkRef, CHUNK_MANIFEST_VERSION, CHUNK_MANIFEST_VERSION_STREAM,
@@ -637,6 +639,32 @@ where
         .map(|m| m.named(stream_id)))
 }
 
+/// v63.9.0 (CC 4.5.3) — `purge_tombstoned` where the file row `row` is taken down
+/// here: nothing of it is taken in, as a small file's bytes are not
+/// ([`crate::ask::blobs`]).
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn refuse_if_down<D>(dir: &D, row: &RowId) -> Result<(), ChunkError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    crate::ask::takedown::refuse_if_down(dir, row)
+        .await
+        .map_err(|e| BlobPlaneError::Directory(e).into())
+}
+
+/// v63.9.0 (CC 4.5.3) — whether the file row `row` is taken down here: then the
+/// host is given nothing of it either.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn is_down<D>(dir: &D, row: &RowId) -> Result<bool, ChunkError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(crate::ask::takedown::is_down(dir, row)
+        .await
+        .map_err(BlobPlaneError::Directory)?
+        .is_some())
+}
+
 /// The held file row `row` when it names a stream, with the stream id.
 async fn chunked<D>(dir: &D, row: &RowId) -> Result<Result<(FileRow, String), Not>, ChunkError>
 where
@@ -669,7 +697,8 @@ enum Not {
 /// `file-` id as read (CC 5.3.3.8).
 ///
 /// # Errors
-/// [`ChunkError`] for a read or store failure.
+/// [`ChunkError`] for a read or store failure; `purge_tombstoned` for a file that
+/// is taken down here.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) async fn put_manifest<D>(
     dir: &D,
@@ -688,6 +717,7 @@ where
     if withdrawn(dir, row).await? {
         return Ok(ManifestOutcome::Withdrawn);
     }
+    refuse_if_down(dir, row).await?;
     let not = |why: String| Ok(ManifestOutcome::NotTheManifest(why));
     let m = match ChunkManifest::from_manifest_bytes(bytes) {
         Ok(m) => m,
@@ -917,7 +947,8 @@ where
 ///
 /// # Errors
 /// [`ChunkError`] for a read or store failure (a stream another file row
-/// placed elsewhere is the store's refusal).
+/// placed elsewhere is the store's refusal); `purge_tombstoned` for a file that is
+/// taken down here.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) async fn put_chunk<D>(
     dir: &D,
@@ -936,6 +967,7 @@ where
     if withdrawn(dir, row).await? {
         return Ok(ChunkOutcome::Withdrawn);
     }
+    refuse_if_down(dir, row).await?;
     let Some(m) = manifest_of(dir, row, &sid).await? else {
         return Ok(ChunkOutcome::NoManifest);
     };
@@ -984,7 +1016,7 @@ where
 }
 
 /// **The manifest of the chunked file `row`**, when one bound to the held
-/// head of its stream is held.
+/// head of its stream is held. `None` for a file that is taken down here.
 ///
 /// # Errors
 /// [`ChunkError`] for a read failure.
@@ -994,8 +1026,8 @@ where
     D: crate::federation::blob_admit::BlobFloorStore,
 {
     match chunked(dir, row).await? {
-        Ok((_, sid)) => manifest_of(dir, row, &sid).await,
-        Err(_) => Ok(None),
+        Ok((_, sid)) if !is_down(dir, row).await? => manifest_of(dir, row, &sid).await,
+        _ => Ok(None),
     }
 }
 
@@ -1012,7 +1044,7 @@ where
     let Ok((_, sid)) = chunked(dir, row).await? else {
         return Ok(None);
     };
-    if manifest_of(dir, row, &sid).await?.is_none() {
+    if is_down(dir, row).await? || manifest_of(dir, row, &sid).await?.is_none() {
         return Ok(None);
     }
     Ok(dir.latest_stream_sth(&sid).await?)
@@ -1031,7 +1063,7 @@ where
     let Ok((_, sid)) = chunked(dir, row).await? else {
         return Ok(None);
     };
-    if dir.stream_producer(&sid).await? != signer_of(dir, row).await? {
+    if dir.stream_producer(&sid).await? != signer_of(dir, row).await? || is_down(dir, row).await? {
         return Ok(None);
     }
     let Some(at) = dir.stream_chunk_at(&sid, seq).await? else {
@@ -1277,11 +1309,11 @@ where
                 None => continue,
             },
         };
-        if whole || withdrawn(dir, &id).await? {
+        if whole || withdrawn(dir, &id).await? || is_down(dir, &id).await? {
             continue;
         }
         if let Some(root) = root {
-            if crate::ask::takedown::withheld(dir, &root)
+            if crate::ask::takedown::kept_back(dir, &id, &root)
                 .await
                 .map_err(BlobPlaneError::from)?
                 .is_some()
@@ -1643,7 +1675,8 @@ where
 /// digest, and, for a private room's file, each opened under the key of its
 /// epoch in `keys` at the slot its position and the head give it (a chunk
 /// whose STREAM nonce is not that slot's does not open: CC 5.3.3.1's
-/// truncation and reordering resistance). `None` while anything is missing.
+/// truncation and reordering resistance). `None` while anything is missing, and
+/// for a file that is taken down here.
 ///
 /// # Errors
 /// [`ChunkError::Invalid`] for a sealed file and no key of a chunk's epoch;
@@ -1660,6 +1693,9 @@ where
     let Ok((_, sid)) = chunked(dir, row).await? else {
         return Ok(None);
     };
+    if is_down(dir, row).await? {
+        return Ok(None);
+    }
     let Some(m) = manifest_of(dir, row, &sid).await? else {
         return Ok(None);
     };
@@ -1822,7 +1858,7 @@ async fn takes_the_stream<D>(
     dir: &D,
     row: &RowId,
     sid: &str,
-    node: &str,
+    by: &Cutting<'_>,
 ) -> Result<bool, ChunkError>
 where
     D: crate::federation::blob_admit::BlobFloorStore,
@@ -1831,14 +1867,13 @@ where
         return Ok(false);
     };
     if dir.stream_producer(sid).await?.is_some_and(|p| p != signer) {
-        tracing::warn!(row = %row.hex(), "a withdrawn file row names a stream of another producer: nothing is cut");
+        tracing::warn!(row = %row.hex(), "a file row that goes names a stream of another producer: nothing is cut");
         return Ok(false);
     }
     for other in file_rows_of_stream(dir, sid).await? {
         if other != *row
             && signer_of(dir, &other).await?.as_ref() == Some(&signer)
-            && !(withdrawn(dir, &other).await?
-                && crate::ask::blobs::may_cut_at(dir, &other, node).await?)
+            && !lets_go(dir, &other, by).await?
         {
             return Ok(false);
         }
@@ -1846,15 +1881,48 @@ where
     Ok(true)
 }
 
+/// v63.9.0 — does a stream (other than `sid`) still have the blob `sha`, as its own
+/// manifest or as a chunk placed in it? The same file posted twice, unsealed, is
+/// two streams over the same bytes, and so are two files with a piece in common.
+/// One whose file rows this node [`lets_go`] keeps nothing, whatever places are on
+/// record for it; nor does one of which no row is held any more, for a piece is only ever
+/// placed under a held row ([`put_chunk`]). A stream that is no file's (a call's) is not
+/// judged here and has what it has. What a manifest merely lists is no place.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn another_stream_has<D>(
+    dir: &D,
+    sha: &[u8; 32],
+    sid: Option<&str>,
+    by: &Cutting<'_>,
+) -> Result<bool, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let mut others: std::collections::BTreeSet<String> = dir
+        .stream_positions_of_chunk(sha)
+        .await?
+        .into_iter()
+        .map(|(s, _)| s)
+        .collect();
+    others.extend(dir.streams_of_manifest(sha).await?);
+    others.retain(|s| Some(s.as_str()) != sid);
+    for other in others {
+        if !is_file_stream_id(&other) {
+            return Ok(true);
+        }
+        for r in file_rows_of_stream(dir, &other).await? {
+            if !lets_go(dir, &r, by).await? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// **Cut the chunked file `row`'s bytes once a held withdrawal retracts it**
 /// (CC 3.1.3.4; the Kernel's answer, as [`crate::ask::blobs::cut_if_withdrawn`]
-/// reads it): its manifest and every chunk placed in the stream are deleted. A
-/// chunk another stream also holds at a position stays (its bytes are that
-/// stream's too), and so do bytes that came as another row's content.
-/// v63.8.0: only where the stream is the row's own ([`takes_the_stream`]), and
-/// never what its manifest merely lists: that list is text its producer typed,
-/// and can name anybody's bytes. `false` when the row is not withdrawn or
-/// nothing was held.
+/// reads it): [`cut_stream`]. `false` when the row is not withdrawn or nothing was
+/// held.
 ///
 /// # Errors
 /// [`ChunkError`] for a read or store failure.
@@ -1867,14 +1935,58 @@ pub(crate) async fn cut_if_withdrawn<D>(
 where
     D: crate::federation::blob_admit::BlobFloorStore,
 {
-    let Ok((_, sid)) = chunked(dir, row).await? else {
-        return Ok(false);
-    };
-    if !withdrawn(dir, row).await? || !crate::ask::blobs::may_cut_at(dir, row, node).await? {
+    if chunked(dir, row).await?.is_err()
+        || !withdrawn(dir, row).await?
+        || !crate::ask::blobs::may_cut_at(dir, row, node).await?
+    {
         return Ok(false);
     }
-    if !takes_the_stream(dir, row, &sid, node).await? {
-        return Ok(false);
+    Ok(cut_stream(dir, row, &Cutting::alone(node)).await? > 0)
+}
+
+/// v63.9.0 — every blob of the stream the held file row `row` names, held or not: its
+/// lists and the chunks placed in it. Empty for a row that is no chunked file's.
+///
+/// # Errors
+/// [`ChunkError`] for a read failure.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn blobs_of_stream<D>(
+    dir: &D,
+    row: &RowId,
+) -> Result<std::collections::BTreeSet<[u8; 32]>, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let Ok((_, sid)) = chunked(dir, row).await? else {
+        return Ok(Default::default());
+    };
+    let lists = dir.stream_manifests(&sid).await?;
+    let chunks = dir.stream_chunks(&sid).await?.chunks;
+    let chunks = chunks.iter().map(|c| c.chunk_sha);
+    Ok(lists.into_iter().chain(chunks).collect())
+}
+
+/// **Delete the stream of the chunked file `row`**, whose end the caller has read
+/// (its withdrawal's, or a takedown's: CC 4.5.3): its manifest and every chunk
+/// placed in the stream. What another stream still has stays
+/// ([`another_stream_has`]), and so do bytes that came as another row's content.
+/// v63.8.0: only where the stream is the row's own ([`takes_the_stream`]), and
+/// never what its manifest merely lists: that list is text its producer typed,
+/// and can name anybody's bytes. How many blobs are gone; 0 for a row that is no
+/// chunked file's.
+///
+/// # Errors
+/// [`ChunkError`] for a read or store failure.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn cut_stream<D>(dir: &D, row: &RowId, by: &Cutting<'_>) -> Result<u64, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let Ok((_, sid)) = chunked(dir, row).await? else {
+        return Ok(0);
+    };
+    if !takes_the_stream(dir, row, &sid, by).await? {
+        return Ok(0);
     }
     let manifests = dir.stream_manifests(&sid).await?;
     let shas: std::collections::BTreeSet<[u8; 32]> = dir
@@ -1884,29 +1996,26 @@ where
         .iter()
         .map(|c| c.chunk_sha)
         .collect();
-    let mut cut = false;
+    let mut cut = 0;
     for sha in &shas {
-        let elsewhere = dir
-            .stream_positions_of_chunk(sha)
-            .await?
-            .iter()
-            .any(|(s, _)| *s != sid);
+        let elsewhere = another_stream_has(dir, sha, Some(&sid), by).await?;
         // v62.2.0 (#1302) — nor a chunk another kept row names at its
         // digest (an inline file row, a trace body); v63.8.0 — nor one that is
         // somebody's words too.
         if !elsewhere
             && dir.has_blob(sha).await?
-            && !crate::ask::blobs::named_by_a_kept_row(dir, row, sha, node).await?
-            && !crate::ask::blobs::kept_as_content(dir, row, sha, node).await?
+            && !crate::ask::blobs::named_by_a_kept_row(dir, row, sha, by).await?
+            && !crate::ask::blobs::kept_as_content(dir, row, sha, by).await?
         {
-            cut |= dir.delete_blob(sha).await?;
+            cut += u64::from(dir.delete_blob(sha).await?);
         }
     }
     for m in &manifests {
         if dir.has_blob(m).await?
-            && !crate::ask::blobs::named_by_a_kept_row(dir, row, m, node).await?
+            && !another_stream_has(dir, m, Some(&sid), by).await?
+            && !crate::ask::blobs::named_by_a_kept_row(dir, row, m, by).await?
         {
-            cut |= dir.delete_blob(m).await?;
+            cut += u64::from(dir.delete_blob(m).await?);
         }
     }
     Ok(cut)

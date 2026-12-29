@@ -1,12 +1,15 @@
 //! A store, opened to be looked at.
 use super::{
     look::{Change, Look},
-    raw::{first, index_format, newer, note, AsIt, Body, Item, Kind, Record, Segment, What, HEADER, SMALL, TIDYING},
+    raw::{
+        first, index_format, newer, note, AsIt, Body, Item, Kind, Record, Segment, What, CONFIRMED, HEADER, SMALL,
+        TIDYING,
+    },
     say::{line, Stop},
 };
 use ceg_store::{
     index::{Index, MemoryIndex, RedbIndex, Walk, FORMAT},
-    log::{Log, Settings, Which, LOOSE, PIECES},
+    log::{salts, Log, Settings, Which, LOOSE, PIECES},
     types::{At, Id, Number, Position, Reading, Rule},
     Error, Result,
 };
@@ -52,7 +55,9 @@ pub enum Found {
     /// There is one, and it does not open. Why, if the index says it. Whoever opens it begins a new one in its place: here
     /// that was in memory only, and it is not used, for it is empty.
     Unusable(Option<String>),
-    /// It opens, and is not of this log, or the log has lost its end.
+    /// It opens, and says that it was made from a log that neither of these two is.
+    OfAnotherStore,
+    /// It opens, and covers more than there is of this log: the log has lost its end.
     OfAnotherLog,
     /// Never dropped: its engine would write once more, and on a file that was written wrong, under a right checksum, it
     /// may panic there twice, which ends the process.
@@ -76,14 +81,6 @@ pub struct View {
     unlocked: bool,
     /// Held as long as the process lives.
     _lock: Option<fs::File>,
-}
-
-/// Bytes at the end of a log that the next open cuts off, though not all of them are of a commit that was never confirmed.
-pub struct Confirmed {
-    pub file: String,
-    pub at: u64,
-    pub len: u64,
-    pub why: String,
 }
 
 /// What was erased.
@@ -181,7 +178,7 @@ fn signs(folder: &Path) -> io::Result<Signs> {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let small = SMALL.iter().any(|s| s.0 == name) && entry.metadata()?.len() > 0;
+        let small = (SMALL.iter().any(|s| s.0 == name) || name == CONFIRMED) && entry.metadata()?.len() > 0;
         if small || name.starts_with("log-0") || name.starts_with("own-0") {
             return Ok(Signs::Files);
         }
@@ -246,6 +243,17 @@ impl View {
 
         if signs == Signs::OnlyIndex && covers == Default::default() {
             return Err(no_store());
+        }
+
+        // As a store does it: an index of another one says nothing here. Where nothing of either log can be read nobody can
+        // tell. Two zeros: it was never said
+        if let Found::There(there) = &index {
+            let (salts, tied) = (salts(&Look::new(folder))?, Some(there.borrow().tied_to()));
+            // one that was just begun has nothing in it yet, but the version of its rule
+            let is_new = (covers.0, covers.1) == Default::default();
+            if salts != (None, None) && tied != salts.0 && tied != salts.1 && !is_new {
+                (index, covers) = (Found::OfAnotherStore, Default::default());
+            }
         }
 
         let open = |covers, begin_lost_anew| {
@@ -368,7 +376,7 @@ impl View {
     }
 
     /// The salt of a log, as its last sound header says it.
-    fn salt(&self, kind: Kind, as_it: AsIt) -> Result<Option<u64>> {
+    pub fn salt(&self, kind: Kind, as_it: AsIt) -> Result<Option<u64>> {
         for n in (1..=self.end(kind).segment).rev() {
             if let Some(h) = Segment::read(&self.look, kind, n, as_it)?.and_then(|s| s.header()) {
                 return Ok(Some(h.salt));
@@ -482,40 +490,6 @@ impl View {
         Ok(Some((*kind, segment, salt)))
     }
 
-    /// What the next open cuts off the end of a log as a commit that was never confirmed, though something there says that
-    /// commits before the last one were in it. A store syncs each commit before it writes the next, so a power cut
-    /// leaves a part of one commit at most. **Nothing said here is no proof:** if all of it is unreadable nothing can say it.
-    pub fn confirmed_and_cut(&self) -> std::result::Result<Vec<Confirmed>, Stop> {
-        let mut all = vec![];
-        for (name, change) in &self.changes {
-            let (Change::Cut { to, from }, Some((kind, n))) = (change, Segment::of_name(name)) else { continue };
-            let Some(segment) = Segment::read(&self.look, kind, n, AsIt::Lies)?.filter(|s| s.name == *name) else {
-                continue;
-            };
-            let salt = match segment.header() {
-                Some(h) => h.salt,
-                None => self.salt(kind, AsIt::Lies)?.unwrap_or(0),
-            };
-            let is_in = |at: u32| (*to..*from).contains(&at.into());
-            let why = segment.items(salt).find_map(|item| match item {
-                Item::Record(r) if is_in(r.at.offset) => match r.what {
-                    What::End { start, .. } if u64::from(start) > *to && is_in(start) => {
-                        Some(format!("the commit that ends at {} began at {start}, behind others", r.at.offset))
-                    }
-                    What::Put { old: Some((s, at)), .. } | What::Delete { old: Some((s, at)) }
-                        if s == n && is_in(at) =>
-                    {
-                        Some(format!("the record at {} takes the place of an older value at {at}", r.at.offset))
-                    }
-                    _ => None,
-                },
-                _ => None,
-            });
-            all.extend(why.map(|why| Confirmed { file: name.clone(), at: *to, len: from - to, why }));
-        }
-        Ok(all)
-    }
-
     /// Which of these files the index still names as a piece. The log has lost the record.
     pub fn named_by_index(&self, files: &[(Id, u64)]) -> Vec<bool> {
         let Some(index) = self.index() else { return vec![false; files.len()] };
@@ -575,6 +549,13 @@ impl View {
             Found::Unusable(why) => {
                 let why = why.as_ref().map(|why| format!(": {why}")).unwrap_or_default();
                 writeln!(out, "note: the index does not open{why}. The next open makes a new one")?;
+            }
+            Found::OfAnotherStore => {
+                let what = "a store takes nothing from it, and makes a new one";
+                writeln!(
+                    out,
+                    "note: the index was made from the log of another store, or of logs that were lost since: {what}"
+                )?;
             }
             Found::OfAnotherLog => {
                 writeln!(out, "note: the index does not fit this log, and is not used here. {KEEP_IT}")?;
@@ -643,7 +624,6 @@ impl View {
                 writeln!(out, "note: the next open refuses this store. Told to go on without what is lost, it would")?;
             }
         }
-        let confirmed = self.confirmed_and_cut()?;
         for (name, change) in &self.changes {
             match change {
                 Change::Made => writeln!(out, "  make {name}")?,
@@ -657,9 +637,6 @@ impl View {
                 Change::Cut { to, from } => {
                     let n = from - to;
                     writeln!(out, "  cut {n} bytes off {name} at {to}: they follow the last whole commit")?;
-                    if let Some(c) = confirmed.iter().find(|c| c.file == *name) {
-                        writeln!(out, "    AND A PART OF THEM WAS CONFIRMED: {}. Copy the store first", c.why)?;
-                    }
                 }
                 Change::Written { at } => writeln!(out, "  write in {name} from {at} on")?,
             }

@@ -235,7 +235,7 @@ and a host that is slow or gone holds nothing up. Whoever takes a receiver late 
 | `Unfinished { work }` | a work over the whole store did not come to its end; the news says how much is left |
 | `IndexBroke` | the index broke while the node ran |
 | `AtOpen { records_lost }` | this open found damage, or facts are lost, now or since an earlier open |
-| `OpenedWithoutRoot` | the engine's start put no genesis over damaged statements |
+| `OpenedWithoutRoot` | the engine's start put no genesis, for statements are damaged or their log was lost. At every start, until a root is in force |
 | `DeletionWaits { read }` | a deletion for good was held up, the first that rests on this read |
 | `KeyMissing { what }` | the content master or the pair is missing, and what needs it waits for the host |
 | `NewKey { what }` | the host ordered a new key for a missing one, now or before this open |
@@ -251,20 +251,26 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | what | about it |
 |---|---|
 | `records_lost`, `records_lost_since` | the state, and when the store first wrote it down (the time of its file, which a copy may change) |
+| `statements_lost` | signed statements were lost, and nobody can name them. It stays, like `records_lost` |
 | `logs_lost` | the logs that were lost whole, with the files that are set aside |
 | `index`, `index_broke_at_open` | what the index met while the node ran, and why this open made it again |
-| `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read (KEYS.md, section 11) |
+| `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read or was in a lost log; since when (KEYS.md, section 11). It is written down, so it is said at every start until one finds a root in force |
 | `keys_missing` | which key, and how: not found, there and not readable (with file and place), or under another master |
 | `new_keys` | the keys the host ordered for missing ones; see above |
 | `answers` | every line of the table above, with what mends it, the count and the time of the first |
 | `damage_at_open` | the store's own word for the kind of damage, file, place, length, the statement or the fact if a head still says which, and what stands sound next to it as far as the open read. An open tells only of the part it reads; when the index is made again it reads all |
 | `damaged` | the damaged records met since the open, by kind and with their keys, and what mends them. A damaged statement counts as missing until a peer offers it again |
-| `unfinished` | works over the whole store that did not go through the last time they ran, with how many things they could not do and the first error: `withdrawal_sweep`, `takedown_sweep` (it stops at the first error), `drop_held_row, at the open`. In the state "records lost" their reads go on and are counted like all others |
+| `unfinished` | works over the whole store that did not go through the last time they ran, with how many things they could not do and the first error: `withdrawal_sweep`, `takedown_sweep` (a notice that fails stops no other; which it is stands there, and why is in the log), `drop_held_row, at the open`. In the state "records lost" their reads go on and are counted like all others |
 | `halts_in_force_anew` | the held halts that a question put in force again after their record was lost, and since when their time counts (KEYS.md) |
 | `waiting` | the deletions that were held up, by the read they rest on |
 | `mended` | what the store mended by itself since the open |
 | `served_without_merged_receipts` | **the one exception from "damaged is never none"**: the statement is whole and signed, so it is served with the receipts it came with, at its first place (or, if the damage is met while the store is open, at the place the merge gave it, until the next open. ROWS.md, section 13). An error for its key would fail every page of the feed for ever |
 | `bytes_without_record` | files of bytes that nothing names, with hash and length; `None` if it cannot be found out. None unless facts were lost. The backend removes none and takes none back in |
+
+**`Engine::everything_lost()`** is for whoever has to judge, once the news tells of damage. The news has what the open read and what was met since; this
+looks at the whole log and the whole index and has every damaged statement and record by name, also those that nobody has met, and says
+whether more is lost that has no name. A lost record often has one now: the log knows how far it was confirmed, so it cuts nothing off that it had
+confirmed, and the index names what is damaged there. It takes about 0.6 s with 1,000,000 statements, and changes wait meanwhile.
 
 **Beside the news:** `Engine::purges_to_look_at()` lists the purges whose header does not fit their tombstones, or that have none, with what can be
 done. `Engine::words_to_ask()` lists the withdrawn rows that wait for the person's word, and `Engine::bytes_left()` the bytes that were to go
@@ -943,6 +949,12 @@ that brings up its own word alone, without the index.
 
 Not on a store that leaves nothing behind, nor on the simulated disk of the power-cut tests, whose operations are counted.
 
+**What can wait is written then too** (`later.rs`). Some changes of facts may be lost in a crash, for they can be made again, and are not worth a
+sync: `store.later(..)`. They wait in memory and go with the next change of facts, whoever makes it, in the same commit; or before this flush, or at
+the end; or by themselves when 4,096 wait. No read of the store sees them meanwhile: ask `store.waiting(space)` first and the store after it. For one key the
+last word counts. The first who use it are the proofs of statements: a proof kept in the index alone was made again with another outcome when only the index was
+lost.
+
 ## What is checked before a commit is named
 
 - The whole suite in a build folder that nothing else uses, with nothing else building or running beside it. Two worktrees with one folder replace each
@@ -952,6 +964,9 @@ Not on a store that leaves nothing behind, nor on the simulated disk of the powe
 - All tests built with a set that has Postgres (`postgres scrub sqlite test-anchor encrypted-kv secrets ceg ceg-under-test`). It was left out until 84ee84bf,
   and a test file did not build there. Nothing is run with Postgres, for lack of a server.
 - `shell.py check`, and the lists made again.
+- **All planted mistakes again, on the commit that is named.** That one was seen to fail once says nothing of later code: a plant of the log's own tests is
+  not found any more since the log writes more words. The shell's are in `step2/plants.py`, with one build for all, some 20 minutes. Each part
+  runs its own on that commit, and the report names each that is not found. A plant whose place has moved counts as not run.
 
 ## The commands
 

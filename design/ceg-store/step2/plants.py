@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""The planted mistakes of the shell: each has to make a test fail. Run on every commit that is named for a merge or a tag.
+
+    plants.py FEATURES [NAME ...]        FEATURES as for cargo. With names, only those plants.
+
+All are put in at once, each behind the variable PLANT, so there is one build. The files are put back at the end, and the
+script does not start if one of them has changes. A plant ends as one of these:
+
+    found         a test failed (or did not end)
+    NOT FOUND     every test passed: a test is missing, or no longer reaches the place
+    NOT PLANTED   its text is not in the file once: the code has moved, and the plant has to be written anew
+"""
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
+SRC = "src/store/ceg/"
+LIMIT = 300  # seconds for one plant
+
+# IF stands for "this plant is the one that runs".
+SHELL = "binary(ceg_shell) or binary(scan_advance) or test(ceg::lost) or test(mls_state_root)"
+KEYS = "binary(ceg_lost_keys) or binary(ceg_lost_key) or binary(ceg_agent_damage) or binary(ceg_shell) or test(ceg::own_keys) or test(ceg::lost) or test(ceg::blobs::tests)"
+START = "binary(ceg_lost_start) or binary(ceg_shell) or test(ceg::lost)"
+QUIET = "test(ceg::quiet)"
+LATER = "test(ceg::later)"
+
+PLANTS = [
+    # name, tests, [(file, text, what stands there instead)]
+    ("one folder is opened twice", SHELL, [("shared.rs", "        if let Some(store) = entry.as_ref().and_then(Weak::upgrade) {", "        if IF { break; }\n        if let Some(store) = entry.as_ref().and_then(Weak::upgrade) {")]),
+    ("a folder counts by its spelling", SHELL, [("shared.rs", "    let folder = folder.canonicalize()?;", "    let folder = if IF { folder.to_path_buf() } else { folder.canonicalize()? };")]),
+    ("a store is never closed", SHELL, [("shared.rs", "    MOVED.notify_all();\n    Ok(store)", "    if IF { std::mem::forget(Arc::clone(&store)); }\n    MOVED.notify_all();\n    Ok(store)")]),
+    ("statements are not told of", SHELL, [("held.rs", "        let mut moves = self.state.moves();\n        for row in rows {", "        if IF { return; }\n        let mut moves = self.state.moves();\n        for row in rows {")]),
+    ("all stores in memory are one", SHELL, [("mod.rs", "            let folder = TemporaryFolder::new();\n", "            if IF { return Self::open_now(&std::env::temp_dir().join(\"ceg-planted\"), Durability::BestEffort, None); }\n            let folder = TemporaryFolder::new();\n")]),
+    ("an answer that may lack is not counted", KEYS, [("lost.rs", "met.given.entry(read).or_insert((0, now)).0 += 1;", "met.given.entry(read).or_insert((0, now)).0 += u64::from(!IF);")]),
+    ("no signal at such an answer", KEYS, [("lost.rs", "met.send(Signal::Answered { read, errs });", "if !IF { met.send(Signal::Answered { read, errs }); }")]),
+    ("a late host hears nothing", KEYS, [("lost.rs", "let _ = host.send(*signal);", "if !IF { let _ = host.send(*signal); }")]),
+    ("a signal comes each time", KEYS, [("lost.rs", "if self.sent.contains(&signal) {", "if self.sent.contains(&signal) && !IF {")]),
+    ("a new key without its signal", KEYS, [("lost.rs", "met.send(Signal::NewKey { what });", "if !IF { met.send(Signal::NewKey { what }); }")]),
+    ("finished work stays unfinished", KEYS, [("lost.rs", "let mut met = self.met();\n        if left == 0 {", "let mut met = self.met();\n        if left == 0 && !IF {")]),
+    ("a damaged fact is not noted", KEYS, [("noted.rs", "self.absence.damaged_fact(space, key);", "if !IF { self.absence.damaged_fact(space, key); }")]),
+    ("no signal of a start without root", START, [("lost.rs", "        met.send(Signal::OpenedWithoutRoot);", "        if !IF { met.send(Signal::OpenedWithoutRoot); }")]),
+    ("a lost root is not written down", START, [("mod.rs", "        if !write_down {\n", "        if !write_down || IF {\n")]),
+    ("deletions do not wait", START, [("lost.rs", "        if self.sure() {\n            return Ok(());\n        }\n        self.deletion_waits(read);", "        if self.sure() || IF {\n            return Ok(());\n        }\n        self.deletion_waits(read);")]),
+    ("no signal that a deletion waits", START, [("lost.rs", "met.send(Signal::DeletionWaits { read });", "if !IF { met.send(Signal::DeletionWaits { read }); }")]),
+    ("damage without its keys", START, [("lost.rs", "                keys,\n", "                keys: if IF { vec![] } else { keys },\n")]),
+    ("wrapping anew is not told as unfinished", KEYS, [("own_keys.rs", "    absence.unfinished(WRAP_ANEW, shut, None);", "    if !IF { absence.unfinished(WRAP_ANEW, shut, None); }")]),
+    ("evidence of a missing key is not counted", KEYS, [("own_keys.rs", "            if counts {\n", "            if counts && !IF {\n")]),
+    ("names are not renamed before a new key", KEYS, [("own_keys.rs", "            if is_missing || half_named {\n", "            if (is_missing || half_named) && !IF {\n")]),
+    ("no signal of a lost log", KEYS, [("lost.rs", "            this.met().send(Signal::LogLost { log: lost.log });", "            if !IF { this.met().send(Signal::LogLost { log: lost.log }); }")]),
+    ("no signal of unfinished work", KEYS, [("lost.rs", "            met.send(Signal::Unfinished { work });", "            if !IF { met.send(Signal::Unfinished { work }); }")]),
+    ("a log begun anew is no loss", KEYS, [("lost.rs", "d.kind == Harm::BegunAnew", "d.kind == Harm::BegunAnew && !IF")]),
+    ("a lost log is not begun anew", KEYS, [("mod.rs", "begin_lost_anew: true", "begin_lost_anew: !IF")]),
+    ("what was removed is still told as set aside", KEYS, [("mod.rs", "            absence.aside().retain(|l| l.log != log);", "            if !IF { absence.aside().retain(|l| l.log != log); }")]),
+    ("lost statements are not in the news", SHELL, [("lost.rs", "statements_lost: self.0.statements_lost", "statements_lost: self.0.statements_lost && !IF")]),
+    ("the news does not learn from who asks for everything", SHELL, [("lost.rs", "            self.damaged_statement(held.statement);", "            if !IF { self.damaged_statement(held.statement); }")]),
+    ("the flush does not wait for quiet", QUIET, [("quiet.rs", "let left = (written + QUIET).saturating_sub(now);", "let left = if IF { Duration::ZERO } else { (written + QUIET).saturating_sub(now) };")]),
+    ("the flush comes again and again", QUIET, [("quiet.rs", "            self.written = None;", "            self.written = IF.then_some(now);")]),
+    ("the flush comes only once", QUIET, [("quiet.rs", "            self.waits = false;\n            return", "            self.waits = IF;\n            return")]),
+    ("a change of facts does not ask for a flush", QUIET, [("noted.rs", "        let done = self.store.change(changes);\n        self.quiet.wrote();", "        let done = self.store.change(changes);\n        if !IF { self.quiet.wrote(); }")]),
+    ("the flush is counted and not done", QUIET, [("quiet.rs", "                let done = open.store.flush();", "                let done = if IF { Ok(()) } else { open.store.flush() };")]),
+    ("what waits goes with nobody's change", LATER, [("noted.rs", "let done = self.later.with(&self.store, changes);", "let done = if IF { self.store.change(changes) } else { self.later.with(&self.store, changes) };")]),
+    ("what waits is not written at the flush", LATER, [("noted.rs", "let written = self.later.write(&self.store);", "let written = if IF { Ok(()) } else { self.later.write(&self.store) };")]),
+    ("nobody hears that something waits", LATER, [("noted.rs", "let done = self.later.add(&self.store, changes);\n        self.quiet.wrote();", "let done = self.later.add(&self.store, changes);\n        if !IF { self.quiet.wrote(); }")]),
+    ("many go on waiting", LATER, [("later.rs", "if waiting.len() < MANY {", "if waiting.len() < MANY || IF {")]),
+    ("an older word that waits comes after a newer one", LATER, [("later.rs", "    over(waiting, with);\n", "    if !IF { over(waiting, with); }\n")]),
+    ("an older word that waits comes after a newer one, where the first try was refused", LATER, [("later.rs", "                over(&mut waiting, changes);\n", "                if !IF { over(&mut waiting, changes); }\n")]),
+    ("what waits refuses somebody's change", LATER, [("later.rs", "Err(Error::Invalid(_)) => {", "Err(Error::Invalid(_)) if !IF => {")]),
+    ("what waits is let go before it is written", LATER, [("later.rs", "    store.change(&all)?;\n", "    let done = store.change(&all);\n    if IF && done.is_err() { drop(all); waiting.clear(); return done; }\n    done?;\n")]),
+    ("the lock is let go before a write", LATER, [("later.rs", "        match write_some(store, &mut waiting, changes) {", "        if IF {\n            let mut mine = std::mem::take(&mut *waiting);\n            drop(waiting);\n            return write_some(store, &mut mine, changes);\n        }\n        match write_some(store, &mut waiting, changes) {")]),
+    ("an erased statement counts as held", SHELL, [("for_tests.rs", "if held.erased {", "if held.erased && !IF {")]),
+    ("a test's damage changes nothing", SHELL, [("for_tests.rs", "record[byte] ^ 1", "record[byte] ^ u8::from(!IF)")]),
+]
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    features, only = sys.argv[1], sys.argv[2:]
+    unknown = set(only) - {p[0] for p in PLANTS}
+    if unknown:
+        sys.exit(f"no such plant: {sorted(unknown)}")
+    chosen = [p for p in PLANTS if not only or p[0] in only]
+    files = sorted({SRC + f for _, _, edits in chosen for f, _, _ in edits})
+    os.chdir(ROOT)
+    if subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *files]).returncode:
+        sys.exit("one of the files has changes; commit them first")
+    print("on", subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), flush=True)
+    kept = {f: open(f).read() for f in files}
+    ends = {}
+    try:
+        planted = []
+        for name, tests, edits in chosen:
+            condition = f'std::env::var("PLANT").is_ok_and(|p| p == "{name}")'
+            now = {SRC + f: open(SRC + f).read() for f, _, _ in edits}
+            if any(now[SRC + f].count(text) != 1 for f, text, _ in edits):
+                ends[name] = "NOT PLANTED"
+                continue
+            for f, text, other in edits:
+                now[SRC + f] = now[SRC + f].replace(text, re.sub(r"\bIF\b", lambda _: condition, other))
+            for f, text in now.items():
+                open(f, "w").write(text)
+            planted.append((name, tests))
+        # only the test programs that are asked for: all of them take many gigabytes
+        programs = sorted({b for _, t in planted for b in re.findall(r"binary\((\w+)\)", t)})
+        cargo = ["cargo", "nextest", "run", "--lib", *(a for b in programs for a in ("--test", b)), "--features", features]
+        build = subprocess.run([*cargo, "--no-run", "--color", "never"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if build.returncode:
+            errors = re.findall(r"^error.*(?:\n.+){0,8}", build.stderr, re.M)
+            sys.exit("it does not build with the plants:\n" + "\n".join(errors[:5]))
+        for tests in sorted({t for _, t in planted}):
+            if run(cargo, "none", tests)[0] != "passed":
+                sys.exit(f"without a plant these do not pass, so nothing can be said: {tests}")
+        for name, tests in planted:
+            how, by = run(cargo, name, tests)
+            ends[name] = {"passed": "NOT FOUND", "failed": f"found by {by}"}.get(how, how)
+            print(f"{name}: {ends[name]}", flush=True)
+    finally:
+        for f, text in kept.items():
+            open(f, "w").write(text)
+    bad = {n: e for n, e in ends.items() if not e.startswith("found")}
+    print(f"{len(chosen)} plants, {len(ends) - len(bad)} found")
+    for name, end in bad.items():
+        print(f"  {end}: {name}")
+    sys.exit(bool(bad) or len(ends) != len(chosen))
+
+
+def run(cargo, plant, tests):
+    """(passed | failed | what else, the tests that failed)"""
+    command = [*cargo, "--no-fail-fast", "--color", "never", "-E", tests]
+    # an own group, so that a test that does not end goes with its runner
+    child = subprocess.Popen(command, env={**os.environ, "PLANT": plant}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        said = child.communicate(timeout=LIMIT)[1]
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, 15)
+        said = child.communicate()[1]
+        return "failed", f"no end in {LIMIT} s"
+    if child.returncode == 0:
+        return "passed", ""
+    failed = sorted(set(re.findall(r"^ +(?:FAIL|TIMEOUT|SIG\w+|ABORT) \[.*?\] (?:\([^)]*\) )?(.+)$", said, re.M)))
+    if not failed:
+        return "NOT RUN (" + (said.strip().split("\n") or [""])[-1] + ")", ""
+    return "failed", f"{len(failed)}: {failed[0].split()[-1]}"
+
+
+main()

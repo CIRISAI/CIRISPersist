@@ -954,6 +954,13 @@ impl Engine {
         // witness found this constructor without the hook: a pre-genesis
         // node with V145 sentinels would have served a minter of nobody.
         engine.resolve_minter_sentinels_at_boot().await?;
+        // CIRISPersist#1389 — nothing is put here, whatever was lost. The host is told all the same.
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(ceg) = &engine.backend {
+            if let Some((lost, known)) = engine.lost_root(ceg).await {
+                Self::opened_without_root(ceg, lost, known).await;
+            }
+        }
         // v61 — the open legs every open runs, the Python `Engine(...)`
         // included ([`Self::settle_at_open`]). Never boot-fatal.
         // v62.0.0 (JSON-cut slice C) — the genesis posture, read from the
@@ -1012,10 +1019,13 @@ impl Engine {
     ) -> crate::federation::edition2::genesis::BootImport {
         #[cfg(feature = "ceg")]
         if let BackendDispatch::Ceg(ceg) = &self.backend {
-            if self.may_have_had_another_root(ceg).await {
-                return crate::federation::edition2::genesis::BootImport::Refused(
-                    "genesis_damaged_here".to_owned(),
-                );
+            if let Some((lost, known)) = self.lost_root(ceg).await {
+                if !self.had_the_built_in_root(&lost).await {
+                    Self::opened_without_root(ceg, lost, known).await;
+                    return crate::federation::edition2::genesis::BootImport::Refused(
+                        "genesis_damaged_here".to_owned(),
+                    );
+                }
             }
         }
         crate::federation::edition2::genesis::import_baked_genesis_at_boot(
@@ -1024,52 +1034,77 @@ impl Engine {
         .await
     }
 
-    /// CIRISPersist#1389 — **is the genesis that is built in to be kept out of this store?** Only where statements are damaged
-    /// and no bundle can be read that is in force. A node without a root trusts nobody by one and goes on; a node with a wrong
-    /// root trusts the wrong people. So the built-in one is put over damage only if
+    /// CIRISPersist#1389 — **has this node lost its root?** Only where statements are damaged or a whole log of them was lost, now or
+    /// before an earlier start, and no bundle can be read that is in force. A root in force ends it, and nothing else does. What
+    /// cannot be read counts as lost; the second value is `false` then, for an error of the disk may pass.
+    #[cfg(feature = "ceg")]
+    async fn lost_root(
+        &self,
+        ceg: &crate::store::ceg::CegBackend,
+    ) -> Option<(crate::store::ceg::WithoutRoot, bool)> {
+        use crate::store::ceg::WithoutRoot;
+        let (lost, known) = match ceg.unreadable_bundles().await {
+            Ok(lost) => (lost, true),
+            Err(e) => {
+                tracing::error!(error = %e, "the held genesis bundles could not be looked at");
+                let damaged_without_name = true;
+                let lost = WithoutRoot {
+                    damaged_without_name,
+                    ..Default::default()
+                };
+                (lost, false)
+            }
+        };
+        if lost == WithoutRoot::default() {
+            return None;
+        }
+        let held = crate::federation::edition2::genesis::genesis_in_force(ceg).await;
+        if !matches!(held, Ok(g) if g.is_held()) {
+            return Some((lost, known));
+        }
+        if let Err(e) = ceg.root_is_in_force().await {
+            tracing::warn!(error = %e, "that this node has its root again could not be written down");
+        }
+        None
+    }
+
+    /// CIRISPersist#1389 — **may the genesis that is built in be put where a root was lost?** A node without a root trusts nobody by one
+    /// and goes on; a node with a wrong root trusts the wrong people. So it is put only if
     /// - every damaged voice that the index still names is of that very bundle, and there is one: it is mended by this; or
     /// - an acceptance that names it is held, live, and signed by this node or its owner.
     ///
     /// Else nothing is put, and the host is told ([`News::opened_without_root`](crate::store::ceg::News)). What cannot be read
     /// counts as "keep it out".
     #[cfg(feature = "ceg")]
-    async fn may_have_had_another_root(&self, ceg: &crate::store::ceg::CegBackend) -> bool {
+    async fn had_the_built_in_root(&self, lost: &crate::store::ceg::WithoutRoot) -> bool {
         use crate::federation::edition2::genesis;
-        let left = match ceg.unreadable_bundles().await {
-            Ok(left) => left,
-            Err(e) => {
-                tracing::error!(error = %e, "the held genesis bundles could not be looked at");
-                crate::store::ceg::WithoutRoot {
-                    damaged_without_name: true,
-                    ..Default::default()
-                }
-            }
-        };
-        if left == crate::store::ceg::WithoutRoot::default() {
-            return false;
-        }
-        if matches!(genesis::genesis_in_force(ceg).await, Ok(g) if g.is_held()) {
-            return false;
-        }
         let genesis::Anchor::ObjectId(built_in) = genesis::baked_genesis_anchor() else {
-            return false;
+            return true;
         };
-        let named = &left.damaged_bundles;
-        if !named.is_empty() && named.iter().all(|b| *b == built_in) {
-            return false;
-        }
-        if matches!(self.accepts_bundle(&built_in).await, Ok(true)) {
-            return false;
-        }
+        let named = &lost.damaged_bundles;
+        !named.is_empty() && named.iter().all(|b| *b == built_in)
+            || matches!(self.accepts_bundle(&built_in).await, Ok(true))
+    }
+
+    /// CIRISPersist#1389 — the host is told, at this start and at each later one until a root is in force.
+    #[cfg(feature = "ceg")]
+    async fn opened_without_root(
+        ceg: &crate::store::ceg::CegBackend,
+        lost: crate::store::ceg::WithoutRoot,
+        known: bool,
+    ) {
         tracing::error!(
             posture = "opened_without_root",
-            damaged_bundles = ?named.iter().map(hex::encode).collect::<Vec<_>>(),
-            damaged_without_name = left.damaged_without_name,
-            "THIS NODE OPENED WITHOUT A ROOT: its statements are damaged and no genesis can be read. It may have had another \
+            damaged_bundles = ?lost.damaged_bundles.iter().map(hex::encode).collect::<Vec<_>>(),
+            damaged_without_name = lost.damaged_without_name,
+            log_lost = lost.log_lost,
+            since = ?lost.since,
+            "THIS NODE OPENED WITHOUT A ROOT: its statements are damaged or lost and no genesis can be read. It may have had another \
              root than the one this build has, so none was put. Give it its own bundle again (`put_genesis_bundle`)"
         );
-        ceg.opened_without_root(left);
-        true
+        if let Err(e) = ceg.opened_without_root(lost, known).await {
+            tracing::error!(error = %e, "that this node lost its root could not be written down: a later start may not know it");
+        }
     }
 
     /// Is a live acceptance held that names this bundle, signed by this node or by its owner?
@@ -1572,6 +1607,22 @@ impl Engine {
         match &self.backend {
             BackendDispatch::Ceg(b) => b.damaged_statements().await,
             _ => Ok(vec![]),
+        }
+    }
+
+    /// **Everything that is lost or damaged in the store, as it is now**: the places, and the statements and records by name where a name is
+    /// left. Ask when [`Self::store_news`] tells of damage; it reads all of the log, and changes wait meanwhile. `None` for SQLite and
+    /// Postgres. A name can be secret, as a record's key is one of its owner's words.
+    ///
+    /// # Errors
+    /// The disk's.
+    #[cfg(feature = "ceg")]
+    pub async fn everything_lost(
+        &self,
+    ) -> Result<Option<crate::store::ceg::EverythingLost>, crate::store::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.everything_lost().await.map(Some),
+            _ => Ok(None),
         }
     }
 
@@ -5294,20 +5345,46 @@ impl Engine {
         })?;
         let now = crate::host::clock::now();
         let from = crate::ask::takedown::origin::LOCAL;
-        match &self.backend {
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => {
-                crate::ask::takedown::execute(b.as_ref(), notice, &node, from, now).await
+        // In the scope that says which device keys this node holds, here and in the two
+        // doors below: whether another row that has the bytes is withdrawn is read by them.
+        self.with_own_copy_keys(async {
+            match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    Box::pin(crate::ask::takedown::execute(
+                        b.as_ref(),
+                        notice,
+                        &node,
+                        from,
+                        now,
+                    ))
+                    .await
+                }
+                #[cfg(feature = "ceg")]
+                BackendDispatch::Ceg(b) => {
+                    Box::pin(crate::ask::takedown::execute(
+                        b.as_ref(),
+                        notice,
+                        &node,
+                        from,
+                        now,
+                    ))
+                    .await
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    Box::pin(crate::ask::takedown::execute(
+                        b.as_ref(),
+                        notice,
+                        &node,
+                        from,
+                        now,
+                    ))
+                    .await
+                }
             }
-            #[cfg(feature = "ceg")]
-            BackendDispatch::Ceg(b) => {
-                crate::ask::takedown::execute(b.as_ref(), notice, &node, from, now).await
-            }
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => {
-                crate::ask::takedown::execute(b.as_ref(), notice, &node, from, now).await
-            }
-        }
+        })
+        .await
     }
 
     /// v62.0.3 — **the takedown sweep**: every held takedown notice this node
@@ -5324,22 +5401,38 @@ impl Engine {
             crate::federation::Error::Backend(format!("takedown_sweep signer: {e}"))
         })?;
         let now = crate::host::clock::now();
-        match &self.backend {
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => crate::ask::takedown::sweep(b.as_ref(), &node, now).await,
-            #[cfg(feature = "ceg")]
-            BackendDispatch::Ceg(b) => {
-                let swept = crate::ask::takedown::sweep(b.as_ref(), &node, now).await;
-                // it stops at the first notice that gives an error
-                let first = swept.as_ref().err().map(ToString::to_string);
-                b.unfinished("takedown_sweep", u64::from(first.is_some()), first);
-                swept
+        self.with_own_copy_keys(async {
+            match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    Box::pin(crate::ask::takedown::sweep(b.as_ref(), &node, now)).await
+                }
+                #[cfg(feature = "ceg")]
+                BackendDispatch::Ceg(b) => {
+                    let swept = Box::pin(crate::ask::takedown::sweep(b.as_ref(), &node, now)).await;
+                    // A notice that fails stops no other, and is in `skipped` (v63.9.0). Without the list
+                    // of the notices there is no sweep.
+                    let failed: Vec<String> = match &swept {
+                        Ok(done) => (done.skipped.iter())
+                            .filter(|(_, why)| why == crate::ask::takedown::SWEEP_FAILED)
+                            .map(|(notice, why)| format!("{why}: the notice {notice}"))
+                            .collect(),
+                        Err(e) => vec![e.to_string()],
+                    };
+                    b.unfinished(
+                        "takedown_sweep",
+                        failed.len() as u64,
+                        failed.into_iter().next(),
+                    );
+                    swept
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    Box::pin(crate::ask::takedown::sweep(b.as_ref(), &node, now)).await
+                }
             }
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => {
-                crate::ask::takedown::sweep(b.as_ref(), &node, now).await
-            }
-        }
+        })
+        .await
     }
 
     /// v62.0.3 — **finalize** (hard-delete) an executed takedown once its
@@ -5354,6 +5447,18 @@ impl Engine {
         &self,
         notice_id: &str,
     ) -> Result<crate::ask::takedown::TakedownFinalized, crate::federation::Error> {
+        self.purge_finalize_at(notice_id, crate::host::clock::now())
+            .await
+    }
+
+    /// [`Self::purge_finalize`] at the instant `now`: a test's way past a window.
+    #[doc(hidden)]
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn purge_finalize_at(
+        &self,
+        notice_id: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<crate::ask::takedown::TakedownFinalized, crate::federation::Error> {
         let mut id = [0u8; 32];
         hex::decode_to_slice(notice_id, &mut id).map_err(|_| {
             crate::federation::Error::PurgeRefused {
@@ -5362,21 +5467,23 @@ impl Engine {
             }
         })?;
         let notice = crate::federation::edition2::names::RowId(id);
-        let now = crate::host::clock::now();
-        match &self.backend {
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => {
-                crate::ask::takedown::finalize(b.as_ref(), &notice, now).await
+        self.with_own_copy_keys(async {
+            match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    Box::pin(crate::ask::takedown::finalize(b.as_ref(), &notice, now)).await
+                }
+                #[cfg(feature = "ceg")]
+                BackendDispatch::Ceg(b) => {
+                    Box::pin(crate::ask::takedown::finalize(b.as_ref(), &notice, now)).await
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    Box::pin(crate::ask::takedown::finalize(b.as_ref(), &notice, now)).await
+                }
             }
-            #[cfg(feature = "ceg")]
-            BackendDispatch::Ceg(b) => {
-                crate::ask::takedown::finalize(b.as_ref(), &notice, now).await
-            }
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => {
-                crate::ask::takedown::finalize(b.as_ref(), &notice, now).await
-            }
-        }
+        })
+        .await
     }
 
     /// v62.0.3 — **`purge_withheld`**: the takedown notice (row id, hex) that
@@ -5536,7 +5643,7 @@ impl Engine {
                     b.as_ref(),
                     None,
                     sha,
-                    &node,
+                    &crate::ask::blobs::Cutting::alone(&node),
                 ))
                 .await?
             }
@@ -5546,7 +5653,7 @@ impl Engine {
                     b.as_ref(),
                     None,
                     sha,
-                    &node,
+                    &crate::ask::blobs::Cutting::alone(&node),
                 ))
                 .await?
             }
@@ -5556,7 +5663,7 @@ impl Engine {
                     b.as_ref(),
                     None,
                     sha,
-                    &node,
+                    &crate::ask::blobs::Cutting::alone(&node),
                 ))
                 .await?
             }
@@ -6885,8 +6992,9 @@ impl Engine {
     /// ([`Self::trusted_through_of`]), which is right only where nobody else
     /// used the device; the app shows the list and lets the person take rows
     /// out. A binding the person does not keep is ended first
-    /// (`revoke_owner_binding`). The device's key in a private room is taken off
-    /// there, by [`Self::room_key_removal_next`]. See
+    /// (`claim_withdraw` for one kept at `self`, else `revoke_owner_binding`). The
+    /// device's key in a private room is taken off there, by
+    /// [`Self::room_key_removal_next`]. See
     /// [`ask::seats::device_removal_next`](crate::ask::seats::device_removal_next).
     ///
     /// # Errors
@@ -8013,7 +8121,8 @@ impl Engine {
             None => cg::late_list_of_target(directory.as_ref(), &p).await,
         };
         if let Some((device, person)) = late {
-            self.after_late_list(&device, &person).await;
+            // Rare, and the largest future on the admission path: on the heap.
+            Box::pin(self.after_late_list(&device, &person)).await;
         }
         let Some(cohort) = cg::cohort_touched(&p) else {
             return;

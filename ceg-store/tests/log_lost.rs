@@ -493,7 +493,7 @@ fn begun_anew_with_the_same_salt() {
     assert!(s.1.rows.is_empty() && s.1.facts.is_empty());
     let left: Vec<_> = files.image().into_keys().collect();
     let (one, two) = (["log-00000001", "log-00000002", "log-first", "newest-log"], ["newest-own", "own-00000001"]);
-    assert_eq!(left, [&one[..], &two, &["own-00000002", "own-first"]].concat());
+    assert_eq!(left, [&["confirmed"], &one[..], &two, &["own-00000002", "own-first"]].concat());
     (11..14).for_each(|i| put(&mut s, i, i));
     drop(s);
     let (s, _) = open(&files, word, Model::default()).unwrap();

@@ -1519,6 +1519,40 @@ pub fn is_addressed_family_id(family_id: &str) -> bool {
 /// The member that names an addressed row's recipient.
 const FOR_KEY_ID: &str = "for_key_id";
 
+/// v63.9.0 (CC 4.5.13) — the member that names the one duty a holder lays down, on their
+/// own `withdraws` of the row that seated them ([`crate::ask::elections::lay_down`]).
+const DUTY: &str = "duty";
+
+/// The families whose rows seat a duty holder: a room's record, a conferral, and an
+/// election's acceptance.
+const SEATING_FAMILIES: [&str; 3] = [
+    "group:roster",
+    "self:delegates_to",
+    "ballot:moderator_acceptance",
+];
+
+/// `payload` without the duty a holder lays down, where it states one.
+fn without_duty<'p>(
+    family_id: &str,
+    row_type: &str,
+    payload: &'p Value,
+) -> Result<std::borrow::Cow<'p, Value>, Error> {
+    let seats_a_holder = SEATING_FAMILIES
+        .iter()
+        .any(|f| ciris_verify_core::namespace_match::family_id(f) == family_id);
+    let withdraws = row_type == crate::federation::types::attestation_type::WITHDRAWS;
+    let stated = payload
+        .get_text(DUTY)
+        .filter(|_| withdraws && seats_a_holder);
+    match stated.map(|d| d.as_text().is_some_and(|d| !d.is_empty())) {
+        None => Ok(std::borrow::Cow::Borrowed(payload)),
+        Some(true) => Ok(without_member(payload, DUTY)),
+        Some(false) => Err(refuse(format!(
+            "{row_type} (a composer): `{DUTY}` names one duty"
+        ))),
+    }
+}
+
 /// v63.4.0 (CC 2.4.1.1: "The withdrawal reaches the row's audience, the
 /// named party among them"; CC 2.6.8: "The withdrawal carries the binding's
 /// `for_key_id`") -- **a composer of `family_id`**: [`check_composer`], and
@@ -1528,6 +1562,9 @@ const FOR_KEY_ID: &str = "for_key_id";
 /// it is placed where its target is. On every other family `for_key_id` is
 /// no member of a composer.
 ///
+/// v63.9.0 (CC 4.5.13): a `withdraws` of a row that seats a duty holder MAY carry `duty`,
+/// the one duty its signer lays down ([`SEATING_FAMILIES`]).
+///
 /// This is the rule of what this crate SIGNS: every producer runs it before
 /// it signs (`produce::row_protected`), and so do the pure gates of
 /// `door::admit_row`. The statement door judges a received composer by
@@ -1536,6 +1573,8 @@ const FOR_KEY_ID: &str = "for_key_id";
 /// # Errors
 /// `edition2_payload_invalid`, naming the member.
 fn check_composer_of(family_id: &str, row_type: &str, payload: &Value) -> Result<(), Error> {
+    let payload = without_duty(family_id, row_type, payload)?;
+    let payload = payload.as_ref();
     let Some(to) = payload
         .get_text(FOR_KEY_ID)
         .filter(|_| is_addressed_family_id(family_id))

@@ -150,6 +150,10 @@ pub(crate) trait BlobFloorStore: BlobStorage + FederationDirectory + Sized {
     /// a deleted manifest row, as V176's does.
     async fn stream_manifests(&self, stream_id: &str) -> Result<Vec<[u8; 32]>, BlobError>;
 
+    /// v63.9.0 — the streams the manifest `sha256` is related to, ascending: more
+    /// than one where the same unsealed file was posted more than once.
+    async fn streams_of_manifest(&self, sha256: &[u8; 32]) -> Result<Vec<String>, BlobError>;
+
     /// v63.8.0 — whose head seals the stream: the producer the newest held head was
     /// admitted for ([`PlannedSth::producer_key_id`], its signature proven then).
     async fn stream_producer(&self, stream_id: &str) -> Result<Option<String>, BlobError>;

@@ -1287,13 +1287,14 @@ async fn pair_of_persons(dsn: &str, named: bool) {
             role: None,
         },
     ];
+    let holder = [a.pen.iss.as_str()];
     let f = found_room(
         &a.pen,
         &Founding {
             kind: GroupKind::Community,
             name: "pair",
             founders: &founders,
-            duty_holders: &[],
+            duty_holders: &[("moderate", &holder)],
             consensus_protocol: "majority",
             founded_at_ms: 1000,
             nonce: &fresh(),
@@ -1597,13 +1598,14 @@ async fn an_old_shape_re_admission_is_counted_out_and_a_fresh_one_stands(dsn: &s
             role: (i == 0).then(|| "founder".into()),
         })
         .collect();
+    let holder = [a.pen.iss.as_str()];
     let f = found_room(
         &a.pen,
         &Founding {
             kind: GroupKind::Community,
             name: "three",
             founders: &founders,
-            duty_holders: &[],
+            duty_holders: &[("moderate", &holder)],
             consensus_protocol: "majority",
             founded_at_ms: 1000,
             nonce: &fresh(),

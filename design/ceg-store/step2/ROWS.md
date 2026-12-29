@@ -807,8 +807,7 @@ store, twice and apart from each other; the test is `tests/halt_history.rs` of "
 it was judged. It writes the latch, the fuse begins at that read, and the halt stands after a start. So a halt that was held and never judged is applied by the
 first question. The two cases with "the node goes on" are not applied by it, on either store.
 
-**Which door applies such a halt** (run). Not the usual one: `put_accord_row` judges it under the bundle in force and refuses it again.
-`halt::put_invocation` with the roster of the held bundle that seats the signer does, and the halt stands also after a checkpoint and an open. Neither
-`Engine` nor Python has a door for that: a host needs the crate's own functions.
+**Which door applies such a halt** (run). None, since 63.9.0: `put_accord_row` and `halt::put_invocation` judge it under the bundles in force and refuse it, and the crate's
+door takes no roster any more. Up to 63.8.0 `halt::put_invocation` with the roster of the held bundle that seats the signer did.
 
 A halt that was set by the Python door `set_active_halt` (`ffi/pyo3.rs:5241`) has no statement at all, so it is gone with its latch (read).

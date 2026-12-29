@@ -49,9 +49,9 @@ spaces! {
     BLOB_ROOM = 8;
     /// The epoch a blob is sealed under. Key: its hash.
     BLOB_EPOCH = 9;
-    /// A manifest's chunks. Key: the manifest, the chunk's place.
+    /// A manifest's chunks. Key: the manifest, a hash of the stream's id, the chunk's place.
     DAG_CHUNK = 10;
-    /// The same by chunk. Key: the chunk, the manifest, the place. No value.
+    /// The same by chunk. Key: the chunk, the manifest, a hash of the stream's id, the place. No value.
     DAG_OF_CHUNK = 11;
     /// The same by stream. Key: a hash of the stream's id, the manifest. No value.
     DAG_OF_STREAM = 12;
@@ -170,6 +170,13 @@ spaces! {
     /// All names of the graph and of the agents' records are being made anew under another content master. Key: one zero byte. No
     /// value. It is written before the first name, and goes in the write that keeps the master.
     NAMES_UNDER_WAY = 54;
+
+    // 55 is promised to step 4 (what was left at the move)
+
+    // ---- the part "rows" again. It is written later (`later.rs`)
+    /// This statement was proven a voice of its issuer. Key: the number of the rules, 8 bytes, the high byte first, then the
+    /// statement's id. No value.
+    VOICE_PROOF = 56;
 }
 
 #[cfg(test)]

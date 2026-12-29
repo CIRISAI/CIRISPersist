@@ -23,7 +23,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ceg_store::log::{Between, Harm, Which};
+use ceg_store::log::{Between, Damage, Harm, Which};
 use ceg_store::store::{Broke, IndexNews, Opening, Unrecorded};
 use ceg_store::types::Space;
 use chrono::{DateTime, Utc};
@@ -159,8 +159,10 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("stream_chunks", HoldsBack, Partly, "a chunk is missing in the list, and a withdrawal leaves it in its file", Some("the chunk offered again")),
     ("stream_manifests", HoldsBack, Partly, "a large file has no list of its chunks, and is not shown", Some("the file's manifest offered again with its head")),
     ("stream_positions_of_chunk", LetsThrough, Partly, "a chunk that another stream needs is deleted", None),
+    ("streams_of_manifest", LetsThrough, Partly, "the manifest of another file of the same bytes is deleted", None),
     ("stream_producer", LetsThrough, No, "whose a stream is is not known: a row of somebody else that names it counts as its own", Some("the bytes of its manifest deleted (CegBackend::delete_blob, which waits, then delete_bytes_left), and the manifest offered again with its head")),
     ("the takedowns of a blob", LetsThrough, Partly, "bytes that were taken down are kept and served again", None),
+    ("unreadable_bundles", LetsThrough, No, "a start does not know that the node had lost its root, and puts the genesis that is built in", Some("Engine::put_genesis_bundle, with the node's own bundle")),
     ("tree_cache_entries", Hint, No, "cached bytes are not counted, and are never made room of", None),
 ];
 
@@ -174,7 +176,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "edition2_row_heads", "edition2_rows_addressed_to", "edition2_rows_at_address", "edition2_rows_authored_in_family",
         "edition2_rows_naming", "edition2_rows_of_family", "edition2_rows_of_key", "edition2_rows_open_of_key",
         "edition2_rows_where", "edition2_statement", "edition2_statement_ids_since", "edition2_statements_about",
-        "edition2_statements_since", "edition2_subs_of_family", "edition2_voices", "first_row_stating", "unreadable_bundles",
+        "edition2_statements_since", "edition2_subs_of_family", "edition2_voices", "first_row_stating",
     ]),
     ("a proof that is lost is made again from the statement", &["note_voice_proofs", "voice_proofs"]),
     ("it asks other functions of this backend, and those say it", &[
@@ -202,7 +204,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "wrap_anew_from_old_masters",
     ]),
     ("it looks for what was lost or damaged", &[
-        "evidence_of_missing_keys",
+        "everything_lost", "evidence_of_missing_keys",
         "bytes_left", "damaged_statements", "halts_not_applied",
         "is_withheld_for_a_word", "purges_to_look_at", "words_to_ask",
     ]),
@@ -214,6 +216,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "put_at_rest_grant", "put_dial_hints", "put_disclosure_seal", "put_edition2_object", "put_edition2_statement",
         "put_erasure_execution", "put_fold_record", "put_scope_blob", "put_transport_destination", "record_announced_peer",
         "record_hard_case", "removal_ack_put", "remove_files_set_aside", "remove_transport_destination", "replace_at_rest_grant", "set_active_halt",
+        "opened_without_root", "root_is_in_force", "root_lost",
         "set_agent_record_feed", "set_agent_record_origin", "set_agent_record_view", "stamp_at_rest_grant",
         "store_planned_blob", "store_planned_dag", "store_planned_destination", "store_planned_hard_case",
         "store_purge_execution", "store_stream_sth", "store_trace_blob", "tree_cache_delete_blob", "tree_cache_forget",
@@ -500,6 +503,38 @@ pub struct Place {
     pub statement: Option<[u8; 32]>,
 }
 
+impl From<&Damage> for Place {
+    fn from(d: &Damage) -> Self {
+        let named = |(space, key): &(Space, Vec<u8>)| (spaces::name_of(*space), key.clone());
+        Self {
+            kind: d.kind,
+            fact: d.fact.as_ref().map(named),
+            between: d.between,
+            file: d.file.clone(),
+            at: d.at,
+            len: d.len,
+            statement: d.statement,
+        }
+    }
+}
+
+/// All that is lost or damaged in the store ([`super::CegBackend::everything_lost`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EverythingLost {
+    /// Where the log is damaged, and what stands sound next to it. **Also where nothing is lost by it**: an old value that nobody needs.
+    pub places: Vec<Place>,
+    /// The statements that are held and cannot be read. A peer that has one mends it.
+    pub statements: Vec<[u8; 32]>,
+    /// The records of this device that are there and cannot be read: the kind (a name in `spaces.rs`) and the key.
+    pub facts: Vec<(&'static str, Vec<u8>)>,
+    /// There was no index to ask, so the two lists are empty, and that says nothing.
+    pub no_index: bool,
+    /// More statements are lost, or may be, and nobody can name them.
+    pub statements_lost: bool,
+    /// The same of this device's records ([`super::News::records_lost`]).
+    pub records_lost: bool,
+}
+
 /// Whether "there is no such fact" can be believed, and all else that is wrong with this store. One for the open store;
 /// it can be taken along into the work on it.
 #[derive(Clone, Debug, Default)]
@@ -509,6 +544,8 @@ pub(crate) struct Absence(Arc<State>);
 struct State {
     /// It can turn true while the store runs, if the index breaks and takes names of lost facts with it.
     lost: AtomicBool,
+    /// Statements were lost, now or at an earlier open, and nobody knows which.
+    statements_lost: bool,
     aside: Mutex<Vec<LogLost>>,
     index_broke: Option<Broke>,
     since: Option<DateTime<Utc>>,
@@ -597,24 +634,10 @@ fn errs_of(read: &str) -> Errs {
 impl Absence {
     /// What the store said when it was opened. `folder`: where it is, if it is on the machine's disk.
     pub(super) fn new(found: &Opening, folder: Option<&Path>) -> Self {
-        let at_open: Vec<Place> = found
-            .damage
-            .iter()
-            .map(|d| Place {
-                kind: d.kind,
-                fact: d
-                    .fact
-                    .as_ref()
-                    .map(|(space, key)| (spaces::name_of(*space), key.clone())),
-                between: d.between,
-                file: d.file.clone(),
-                at: d.at,
-                len: d.len,
-                statement: d.statement,
-            })
-            .collect();
+        let at_open: Vec<Place> = found.damage.iter().map(Place::from).collect();
         let state = State {
             lost: AtomicBool::new(found.facts_lost),
+            statements_lost: found.statements_lost,
             aside: Mutex::new(logs_lost(found)),
             index_broke: found.index_broke.clone(),
             // the store writes this file when it first finds the loss
@@ -937,6 +960,25 @@ impl Absence {
         new
     }
 
+    /// All that the store finds lost or damaged now. The news has the names from then on, for each was met.
+    pub(super) fn everything(&self, found: ceg_store::store::Losses) -> EverythingLost {
+        for (space, key) in &found.facts {
+            self.damaged_fact(*space, key);
+        }
+        for held in &found.statements {
+            self.damaged_statement(held.statement);
+        }
+        let named = |(space, key): (Space, Vec<u8>)| (spaces::name_of(space), key);
+        EverythingLost {
+            places: found.damage.iter().map(Place::from).collect(),
+            statements: found.statements.iter().map(|h| h.statement).collect(),
+            facts: found.facts.into_iter().map(named).collect(),
+            no_index: found.no_index,
+            statements_lost: found.statements_lost,
+            records_lost: found.facts_lost,
+        }
+    }
+
     /// From now on, and from the beginning: every message that was sent since the open is there at once.
     pub(super) fn signals(&self) -> UnboundedReceiver<Signal> {
         let (host, receiver) = unbounded_channel();
@@ -982,6 +1024,7 @@ impl Absence {
             index_broke_at_open: self.0.index_broke.clone(),
             records_lost: !self.sure(),
             records_lost_since: self.0.since,
+            statements_lost: self.0.statements_lost,
             keys_missing: met.keys_missing.clone(),
             new_keys: met.new_keys.clone(),
             answers: READS

@@ -55,20 +55,20 @@ pub(crate) const GOVERNANCE_POLICY_JSON: &str = include_str!("governance_policy.
 
 /// SHA-256 of the vendored `governance_policy.json` FILE bytes.
 pub const VENDORED_GOVERNANCE_POLICY_FILE_SHA256: &str =
-    "0f3e48e41e1e77ffb3c930214dca8ee03097288daa1798c855f0f3828a6356f0";
+    "cc93d14b21f8139890f8b7f4479e446f72811bdb0023eb97bd32be53f73fc35c";
 
 /// The table's own `_meta.policy_sha256` (CC's hash over the rows; the
 /// vectors carry the same value, so a vector set is tied to its table).
 pub const VENDORED_GOVERNANCE_POLICY_SHA256: &str =
-    "4a52c2383109bc8b35ab7e9c8d319f2843494aea597244e829e6492ceb72e6c7";
+    "48f8195bfeef3f098cd1733d1165aef55ad36f9f329f6488bf983488539092d6";
 
 /// SHA-256 of the vendored `governance_policy_vectors.json` FILE bytes.
 pub const VENDORED_GOVERNANCE_POLICY_VECTORS_FILE_SHA256: &str =
-    "c5d4db9351c02229310687cbfbe615888d4b587d9e143dd5513fd8efbc5fc6a8";
+    "074be49d9765ff5368f769ac63b90c6a0df2a084beec8f8c508c9dcf35094b9f";
 
 /// SHA-256 of the vendored `csd4_chain.json` FILE bytes.
 pub const VENDORED_CSD4_CHAIN_FILE_SHA256: &str =
-    "5a3ff4a3ccb4ae5beadfe5d4de0f082dd452cc675b549fd74a3ea319ea350be7";
+    "be813273965bf72b1c54e69afd439a0428680b8f63caa7521fcda3addb16056a";
 
 /// SHA-256 of the vendored `topology_vocabulary.json` FILE bytes. The chain's
 /// `_meta.pins.vocabulary_sha256` and CIRISServer's catalogue pin
@@ -96,7 +96,7 @@ pub const VENDORED_WIRE_VOCABULARY_FILE_SHA256: &str =
 /// `shape` and `descends_on_withdrawal`), compiled in by
 /// [`super::family_table`].
 pub const VENDORED_FAMILY_MODEL_FILE_SHA256: &str =
-    "c777e658afbcb6f44641cf675b7003dd08578d208091a91ed74058d9d7e7d164";
+    "9042a4ae7f1439f5f51c77370144916fa138ddf6634a02320df094e5a6882881";
 
 /// The six files, `(file under src/federation/namespace/, pinned sha256)`,
 /// in the order `scripts/check_vendored_cc.sh` compares them.

@@ -456,6 +456,9 @@ So "none" is the wrong answer to damage. What is done, all in `src/store/ceg/hal
    write of the record does nothing then, and says so to nobody: with an error there 63.9.0 would refuse the halt. A host that sets or ends a halt itself gets the error. `checkpoint_fuse` answers that a halt
    stands, counts nothing and writes nothing. When the error has passed, the halts are as they were, with their time. If the latch was asked for during the error and is written after it, the write is refused, for it would lack what is in the record.
    **An error that was there at the open, and still is when somebody asks, counts as damage that stays** (2). So a start that asks for the halts itself, while the error lasts, writes the name down.
+   **For a host:** if you start a node on a disk that cannot be read, you may find it halted when the disk can be read again. Then `halt_records_damaged` names the accord, and you end the halt by its name (3).
+   **A held halt whose signer has no seat any more, when its record goes.** On 63.9.0 no door brings such a halt back (run there by the part "on 63.9"). Here, if both copies are *damaged*, the fixed name stands in its place (run,
+   `a_halt_that_only_the_record_told_of`). If both are *lost without a trace*, no name stands: the halt is not in force, and only `halts_not_applied` names it, if its statement is held.
 6. **A fold record of a row of the accord's families** (the invocations and the lifecycle) that is damaged answers "none", counted by the name of its read. An error for one of them stopped
    every later halt of the accord. For every other family it is an error, as before.
 
@@ -517,7 +520,7 @@ So the danger is not in the lost facts, and the state "records lost" does not te
 gives an error there. This store passes a damaged statement over as missing.
 
 **The rule**, decided by the lead on 2026-12-29 and built (`Engine::import_baked_genesis_at_boot`, on this backend only, before the question is asked). Only where
-statements are damaged and no bundle in force can be read. The built-in genesis is put only if
+statements are damaged, or the whole log of them was lost, and no bundle in force can be read. The built-in genesis is put only if
 
 - every damaged voice that the index still names is of that very bundle, and there is one. That mends it; or
 - a live acceptance (`trust:accepts`) that names it is held, signed by this node or its owner.
@@ -533,10 +536,23 @@ Tested with real starts: another root, damaged, twice in a row, and then offered
 the index, with an acceptance and without; another root that can be read, with damage beside it. Seven mistakes were planted, each caught by these tests: no rule; any name will do; no acceptance looked for; any acceptance
 will do; damage without a name not counted; the host not told; a genesis that can be read not looked at.
 
-**Two gaps, both in what the store can tell:**
+**It holds at every start until a root is in force, and nothing else ends it.** The store alone cannot say it for so long: damage without a name is known only to the open that reads that part of the log, and a
+lost log only while files of it are set aside (`News::logs_lost`), or for one open if they were gone. So the start that finds the node without its root writes that down, in `DEVICE` under `root lost`: since when,
+the ids of the damaged bundles, and the two other signs. A later start adds what it finds. The first start with a root in force takes it away. That the host had the files of the lost log removed ends nothing.
+A look that fails puts nothing on that start and tells the host, and is not written down, for an error of the disk may pass.
 
-1. *Damage without a name is known only to the open that reads that part of the log.* The next start knows nothing of it and puts the built-in genesis. The test holds that as
-   it is. A lasting note in the store ends it, and is asked for.
+A lost log takes the acceptances with it, so after one nothing is put on any node, also not on one of the built-in root, until its host puts the root or a peer brings it.
+
+`with_signer_pre_genesis` puts nothing, as before, and tells of a lost root like the others, also of the built-in one.
+
+Tested with real starts (`tests/ceg_lost_start.rs`): the whole log lost, its files gone or unreadable, on a node of another root and on one of the built-in root, four starts, the files removed in between, then the root
+put by the host and two starts more; damage without a name at a second start; the other constructor on a new store and on damaged ones. Seven more mistakes were planted, each caught: a lost log does not count;
+nothing is written down; what is written down is not read; a root in force does not take it away; the other constructor does not look; a look that failed is written down (caught by a test that was added for it); the built-in one is put after a lost log.
+
+**What is left:**
+
+1. *The note is a fact.* If the facts are lost too, after the start that wrote it, a later start does not know it, and puts the built-in genesis. The news has `records_lost` then, and counts
+   the answer under `unreadable_bundles`. (Run, with the note taken away by hand.)
 2. *A genesis that is the very last commit*, with the index gone too: damage in it looks like a write that a power cut stopped, and is cut off without a word. Any node that ran
    has something behind its genesis.
    **It is a limit of the store and stays one.** What it means hangs on the host: does it put its own bundle at every start, as it calls
@@ -546,4 +562,4 @@ will do; damage without a name not counted; the host not told; a genesis that ca
 
 **How a store comes to have another root only** (read). `Engine::with_signer` and its like put the built-in genesis at the first start of a store, before a host can put another. So another root alone
 comes from `with_signer_pre_genesis`, which never puts one, or from a build that has another one built in. The danger is at a later start by one of the first kind. A start by
-`with_signer_pre_genesis` puts nothing, and so it does not ask the rule either: with a damaged genesis it opens without a root, and `opened_without_root` does **not** say so yet.
+`with_signer_pre_genesis` puts nothing, whatever was lost.
