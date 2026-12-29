@@ -88,9 +88,7 @@ use ceg_store::index::RedbIndex;
 
 pub use blobs::{BytesLeft, WhyLeft};
 pub use damaged::{DamagedStatement, HaltNotApplied};
-pub use erase::{
-    ErasedBytes, PurgeRemedy, PurgeToLookAt, PurgeTrouble, WordToAsk, WORD_MAY_BE_LOST,
-};
+pub use erase::{PurgeRemedy, PurgeToLookAt, PurgeTrouble, WordToAsk, WORD_MAY_BE_LOST};
 use files::{HostFiles, TemporaryFolder};
 pub use lost::{
     Again, Answers, DamagedKind, Errs, HaltInForceAnew, Mended, NewKey, Place, Remedy, Signal,

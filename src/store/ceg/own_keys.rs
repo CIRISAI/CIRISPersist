@@ -13,12 +13,13 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::blobs::facts::{decode, encode, key, under, Batch, ONLY};
+use super::blobs::facts::{decode, encode, get, key, or_passed_over, under, Batch, ONLY};
 use super::lost::{Absence, KEM, MASTER};
+use super::sealed::Grant;
 use super::{spaces, CegBackend, CegStore, Failed};
 use crate::federation::at_rest_cascade::{
-    content_master_key, resolve_persisted_content_master_cached, ContentMasterRow,
-    ContentMasterSource,
+    content_master_key, resolve_persisted_content_master_cached, unwrap_dek_for_persist,
+    wrap_dek_for_persist, ContentMasterRow, ContentMasterSource, WRAP_ALGORITHM_CONTENT_MASTER,
 };
 use crate::federation::identity_aggregate::{
     mint_content_kem_keypair, seal_content_kem_private, unseal_content_kem_private,
@@ -161,7 +162,7 @@ pub struct KeyMissing {
 
 /// What the host can do about it.
 pub const KEY_REMEDY: &str = "Engine::bring_back_content_master with a copy of the old one, and all is as before; or \
-                              Engine::make_new_content_keys, and what was sealed under the old one stays shut";
+                              Engine::make_new_content_keys, and what was sealed under the old one stays shut until that is back";
 
 impl From<KeyMissing> for BlobError {
     fn from(missing: KeyMissing) -> Self {
@@ -451,52 +452,67 @@ impl CegBackend {
     /// [`BlobError::InvalidArgument`]: none is missing. Else the store's.
     pub async fn make_new_content_keys(&self) -> Result<Vec<&'static str>, BlobError> {
         const NAME: &str = "make_new_content_keys";
-        let mut made = vec![];
         let now = crate::host::clock::now();
-        let fresh = fresh_master(now).await?;
-        let absence = self.absence();
-        let new_master = self.statements(NAME, move |s| {
-            let (store, _alone) = (s.store, s.lock());
-            if !matches!(master_of(store, &absence)?, Found::Missing(_)) {
-                return Ok::<_, Failed<BlobError>>(false);
+        // `None`: the master is there, and only the pair can be missing
+        let (master, fresh) = match self.load_or_init_content_master().await {
+            Ok(master) => (Zeroizing::new(master), None),
+            Err(BlobError::ContentKeyMissing(_)) => {
+                let fresh = fresh_master(now).await?.row();
+                let master = resolved(&fresh).await.map_err(BlobError::Backend)?;
+                (master, Some(Master::of(&fresh)))
             }
-            put(
-                store,
-                spaces::CONTENT_MASTER,
-                &new_place(store, now)?,
-                &fresh,
-            )?;
-            absence.new_key(MASTER, now, false);
-            Ok(true)
-        });
-        if new_master.await? {
-            made.push(MASTER);
-        }
-        let master = Zeroizing::new(self.load_or_init_content_master().await?);
-        let fresh = Pair::new(&master, now)?;
+            Err(e) => return Err(e),
+        };
+        let pair = Pair::new(&master, now)?;
         let absence = self.absence();
-        let new_pair = self.statements(NAME, move |s| {
+        self.statements(NAME, move |s| {
             let (store, _alone) = (s.store, s.lock());
-            let Found::Missing(how) = pair_of(store, &absence, Some(&master))? else {
-                return Ok::<_, Failed<BlobError>>(false);
+            let is_missing = matches!(master_of(store, &absence)?, Found::Missing(_));
+            if is_missing != fresh.is_some() {
+                let why = format!("{NAME}: another call changed the keys meanwhile");
+                return Err(BlobError::InvalidArgument(why).into());
+            }
+            // no pair that is held opens under a new master
+            if !is_missing && !matches!(pair_of(store, &absence, Some(&master))?, Found::Missing(_))
+            {
+                let why = format!("{NAME}: no key is missing");
+                return Err(BlobError::InvalidArgument(why).into());
+            }
+            let mut old_pair = false;
+            for place in places(store, spaces::CONTENT_KEM)? {
+                old_pair |= matches!(
+                    read::<Pair>(store, spaces::CONTENT_KEM, &place)?,
+                    Found::Here(_)
+                );
+            }
+            // In one write: a cut leaves both or none, and never a master whose pair is still to be made.
+            let place = new_place(store, now)?;
+            let master = fresh.as_ref().map(encode).transpose()?.map(Zeroizing::new);
+            let pair = encode(&pair)?;
+            let put = |space, value| ceg_store::log::Change {
+                space,
+                key: &place,
+                value: Some(value),
             };
-            put(store, spaces::CONTENT_KEM, &new_place(store, now)?, &fresh)?;
-            absence.new_key(KEM, now, how == HowMissing::UnderAnotherMaster);
-            Ok(true)
-        });
-        if new_pair.await? {
+            let mut changes = vec![put(spaces::CONTENT_KEM, &pair[..])];
+            changes.extend(master.as_ref().map(|m| put(spaces::CONTENT_MASTER, &m[..])));
+            store.change(&changes)?;
+            let mut made = vec![];
+            if master.is_some() {
+                absence.new_key(MASTER, now, false);
+                made.push(MASTER);
+            }
+            absence.new_key(KEM, now, old_pair);
             made.push(KEM);
-        }
-        if made.is_empty() {
-            let why = format!("{NAME}: no key is missing");
-            return Err(BlobError::InvalidArgument(why));
-        }
-        Ok(made)
+            Ok(made)
+        })
+        .await
     }
 
     /// **The host brings back the content master**, from a copy that was kept of
     /// [`crate::federation::BlobStorage::load_or_init_content_master_row`]. What was sealed under it opens again. If new keys were
-    /// ordered meanwhile **the new ones still count**, and the answer is `false`: the old one lies beside them, and opens nothing.
+    /// ordered meanwhile **the new ones still count**, and the answer is `false`: the old one lies beside them, and what it wrapped is
+    /// wrapped anew ([`Self::wrap_anew_from_old_masters`]).
     ///
     /// # Errors
     /// [`BlobError::InvalidArgument`]: no master was lost here; another one is in its place; the row gives no key; or a pair is held
@@ -510,7 +526,7 @@ impl CegBackend {
         let key = resolved(row).await;
         let key = key.map_err(|_| refused("this row gives no key"))?;
         let (back, absence) = (Master::of(row), self.absence());
-        self.statements("bring_back_content_master", move |s| {
+        let back = self.statements("bring_back_content_master", move |s| {
             let (store, _alone) = (s.store, s.lock());
             let is_it = |held: &Master| (&held.kind, &held.key) == (&back.kind, &back.key);
             let (place, counts) = match master_of(store, &absence)? {
@@ -547,8 +563,95 @@ impl CegBackend {
                 false => absence.old_key_is_back(MASTER),
             }
             Ok(counts)
+        });
+        let counts = back.await?;
+        if !counts {
+            self.wrap_anew_from_old_masters().await?;
+        }
+        Ok(counts)
+    }
+
+    /// The masters that are there and can be read beside the one in use, the newest first.
+    pub(crate) async fn older_masters(&self) -> Result<Vec<ContentMasterRow>, BlobError> {
+        self.store("older_masters", |store| {
+            let mut older = vec![];
+            let mut all = places(store, spaces::CONTENT_MASTER)?;
+            all.pop();
+            for place in all.iter().rev() {
+                if let Found::Here(old) = read::<Master>(store, spaces::CONTENT_MASTER, place)? {
+                    older.push(old.row());
+                }
+            }
+            Ok(older)
         })
         .await
+    }
+
+    /// **What an older master sealed opens again**, where that one is there beside the one in use: it was brought back, or its record
+    /// reads whole again. The keys of private words and files that it wrapped are wrapped anew under the one in use, so every reader
+    /// goes on as before and none has to know of two. How many. It reads every wrapped key once, and does no harm if it is cut or
+    /// called again.
+    ///
+    /// Not opened by it: what a peer still wraps for an old pair. The readers take one pair.
+    ///
+    /// # Errors
+    /// The store's, or no master is in use.
+    pub async fn wrap_anew_from_old_masters(&self) -> Result<u64, BlobError> {
+        const NAME: &str = "wrap_anew_from_old_masters";
+        const PART: usize = 512;
+        let now = Zeroizing::new(self.load_or_init_content_master().await?);
+        let mut keys = vec![];
+        for row in self.older_masters().await? {
+            keys.extend(resolved(&row).await.ok());
+        }
+        if keys.is_empty() {
+            return Ok(0);
+        }
+        let (mut from, mut wrapped) = (vec![], 0);
+        let keys = std::sync::Arc::new((now, keys));
+        loop {
+            let keys = std::sync::Arc::clone(&keys);
+            // a page at a time, so that other writers wait for no more than one
+            let (n, last) = self
+                .statements(NAME, move |s| {
+                    let (store, _alone) = (s.store, s.lock());
+                    let (now, older) = &*keys;
+                    let (mut batch, mut n) = (Batch::default(), 0);
+                    let page = store.facts(spaces::BLOB_GRANT, &from, PART)?;
+                    for at in &page {
+                        let grant = get::<Grant>(store, spaces::BLOB_GRANT, at);
+                        let Some(mut grant) = or_passed_over(grant)? else {
+                            continue;
+                        };
+                        if grant.algorithm != WRAP_ALGORITHM_CONTENT_MASTER
+                            || unwrap_dek_for_persist(now, &grant.wrapped).is_ok()
+                        {
+                            continue;
+                        }
+                        let mut older = older.iter();
+                        let dek =
+                            older.find_map(|k| unwrap_dek_for_persist(k, &grant.wrapped).ok());
+                        if let Some(dek) = dek.map(Zeroizing::new) {
+                            grant.wrapped = wrap_dek_for_persist(now, &dek)
+                                .map_err(|e| BlobError::Backend(e.to_string()))?;
+                            batch.put(spaces::BLOB_GRANT, at.clone(), encode(&grant)?);
+                            n += 1;
+                        }
+                    }
+                    if n > 0 {
+                        batch.write(store)?;
+                    }
+                    let last = page.last().filter(|_| page.len() == PART);
+                    Ok::<_, Failed<BlobError>>((n, last.cloned()))
+                })
+                .await?;
+            wrapped += n;
+            // the next key there can be
+            let Some(last) = last else {
+                return Ok(wrapped);
+            };
+            from = [&last[..], &[0]].concat();
+        }
     }
 
     /// Somebody sent sealed content and it did not open. **Where a new pair was ordered** that may be because it was sealed for the
@@ -584,7 +687,8 @@ impl CegBackend {
         match new.iter().rev().find(|k| k.what == MASTER) {
             Some(new) if keyed => KVError::ContentMasterMadeAnew {
                 made: new.made,
-                remedy: "The device has to be added to its rooms again, with a new file",
+                remedy: "Engine::bring_back_content_master, and it opens again; or the device is added to its rooms again, with a new \
+                         file",
                 source: Box::new(said),
             },
             _ => said,
@@ -696,6 +800,64 @@ impl CegBackend {
 mod tests {
     use super::*;
 
+    async fn lose_the_master(ceg: CegBackend, folder: &std::path::Path) -> CegBackend {
+        let lose = ceg.store("test", |store| {
+            Ok(store.change(&[ceg_store::log::Change {
+                space: spaces::CONTENT_MASTER,
+                key: ONLY,
+                value: None,
+            }])?)
+        });
+        let lose: Result<(), crate::store::Error> = lose.await;
+        lose.unwrap();
+        drop(ceg);
+        crate::store::ceg::lost::say(folder).unwrap();
+        CegBackend::open(folder).await.unwrap()
+    }
+
+    /// More wrapped keys than one page. What an old master wrapped is wrapped anew when it is back, and what others may open, and
+    /// what nobody can open, is left as it is.
+    #[tokio::test]
+    async fn what_the_old_master_wrapped_is_wrapped_anew() {
+        const ME: &str = crate::federation::at_rest_cascade::PERSIST_SELF_RECIPIENT;
+        const V2: &str = crate::federation::at_rest_cascade::WRAP_ALGORITHM_V2;
+        let sha = |n: u16| {
+            let mut sha = [7; 32];
+            sha[..2].copy_from_slice(&n.to_be_bytes());
+            sha
+        };
+        let dek = |n: u16| [n.to_le_bytes()[0]; 32];
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let row = ceg.load_or_init_content_master_row().await.unwrap();
+        let old = ceg.load_or_init_content_master().await.unwrap();
+        for n in 0..1100 {
+            let key = if n == 5 { [9; 32] } else { old };
+            let wrap = wrap_dek_for_persist(&key, &dek(n)).unwrap();
+            let kind = WRAP_ALGORITHM_CONTENT_MASTER;
+            let at = sha(n);
+            let put = ceg.put_at_rest_grant(&at, ME, kind, &wrap, "self");
+            put.await.unwrap();
+        }
+        let at = sha(5);
+        let theirs = ceg.put_at_rest_grant(&at, "a peer", V2, "{}", "self");
+        theirs.await.unwrap();
+        let ceg = lose_the_master(ceg, folder.path()).await;
+        ceg.make_new_content_keys().await.unwrap();
+        let new = ceg.load_or_init_content_master().await.unwrap();
+        assert!(new != old, "no hardware here");
+        assert_eq!(ceg.wrap_anew_from_old_masters().await.unwrap(), 0);
+        assert!(!ceg.bring_back_content_master(&row).await.unwrap());
+        for n in 0..1100 {
+            let grant = ceg.get_at_rest_grant(&sha(n), ME).await.unwrap();
+            let opened = unwrap_dek_for_persist(&new, &grant.unwrap().1).ok();
+            assert_eq!(opened, (n != 5).then(|| dek(n)), "{n}");
+        }
+        let theirs = ceg.get_at_rest_grant(&sha(5), "a peer").await.unwrap();
+        assert_eq!(theirs, Some((V2.into(), "{}".into())));
+        assert_eq!(ceg.wrap_anew_from_old_masters().await.unwrap(), 0);
+    }
+
     /// There is no hardware here, so its key is given: that of a drawn master, whose pair is held. Only the record of the master is
     /// written, and only if the pair opens under the key.
     #[tokio::test]
@@ -710,18 +872,7 @@ mod tests {
         assert!(none.is_none(), "there was none: nothing is missing");
         let key = ceg.load_or_init_content_master().await.unwrap();
         ceg.load_or_init_content_kem_identity().await.unwrap();
-        let lose = ceg.store("test", |store| {
-            Ok(store.change(&[ceg_store::log::Change {
-                space: spaces::CONTENT_MASTER,
-                key: ONLY,
-                value: None,
-            }])?)
-        });
-        let lose: Result<(), crate::store::Error> = lose.await;
-        lose.unwrap();
-        drop(ceg);
-        crate::store::ceg::lost::say(folder.path()).unwrap();
-        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let ceg = lose_the_master(ceg, folder.path()).await;
         let other = ceg.the_hardwares_again(source([7; 32])).await.unwrap();
         assert!(other.is_none(), "another key than the pair's");
         assert_eq!(ceg.news().keys_missing[0].what, MASTER);

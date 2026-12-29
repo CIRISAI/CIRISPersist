@@ -69,11 +69,13 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// Read what the index and the log have to say together. `read` is first called while changes go on and gives
     /// `None` where it is in doubt; then once more with every change kept out, where it is never in doubt.
     pub(super) fn together<T>(&self, read: impl Fn(During) -> Result<Option<T>>) -> Result<T> {
-        if let Some(it) = read(During::Changes)? {
-            return Ok(it);
-        }
-        let _kept_out = self.no_changes();
-        read(During::Nothing)?.ok_or(Error::Stopped)
+        self.asking(|| {
+            if let Some(it) = read(During::Changes)? {
+                return Ok(it);
+            }
+            let _kept_out = self.no_changes();
+            read(During::Nothing)?.ok_or(Error::Stopped)
+        })
     }
 
     /// What the log's reader said. An error during changes is a doubt: the place may be an old one.
@@ -89,7 +91,12 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Ask the index for a list.
     fn list<T>(&self, limit: usize, walk: impl FnOnce(&I, &mut dyn FnMut(T) -> Walk) -> Result<()>) -> Result<Vec<T>> {
-        self.asked(first(limit, |f| walk(&self.index(), f)))
+        self.ask(|index| first(limit, |f| walk(index, f)))
+    }
+
+    /// A row's voices.
+    pub(super) fn of_row(&self, row: &Id) -> Result<Vec<Held>> {
+        self.list(usize::MAX, |i, f| i.voices(row, f))
     }
 
     /// The text of what the index has just said.
@@ -117,16 +124,17 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// The voices of a row that are this statement, oldest first. More than one: it was put again after it
     /// was erased or damaged.
     pub(super) fn copies(&self, id: &Id) -> Result<Vec<Held>> {
-        let index = self.index();
-        let Some(one) = self.asked(index.statement(id))? else { return Ok(vec![]) };
-        let mut copies = vec![];
-        self.asked(index.voices(&one.row, &mut |h| {
-            if h.statement == *id {
-                copies.push(h);
-            }
-            Walk::On
-        }))?;
-        Ok(copies)
+        self.ask(|index| {
+            let Some(one) = index.statement(id)? else { return Ok(vec![]) };
+            let mut copies = vec![];
+            index.voices(&one.row, &mut |h| {
+                if h.statement == *id {
+                    copies.push(h);
+                }
+                Walk::On
+            })?;
+            Ok(copies)
+        })
     }
 
     /// The copy of a statement that can be read, or else the newest.
@@ -147,7 +155,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Is this statement held? The index alone is asked: it does not know whether the record is still sound.
     pub fn held(&self, statement: &Id) -> Result<Option<Held>> {
-        let copies = self.copies(statement)?;
+        let copies = self.asking(|| self.copies(statement))?;
         Ok(copies.iter().find(|h| !h.erased).or(copies.last()).copied())
     }
 
@@ -159,7 +167,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// A row: all of its voices, in order of arrival. Empty: it is not held.
     pub fn row(&self, row: &Id) -> Result<Vec<Voice>> {
         self.together(|during| {
-            let held = self.voices(row)?;
+            let held = self.of_row(row)?;
             // the log has overwritten this one, and the index was not told of it yet
             let mut ahead = false;
             let mut voices = Vec::with_capacity(held.len());
@@ -174,79 +182,87 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         })
     }
 
-    /// The text of what a list gave. It may have been erased or moved since.
+    /// The text of what a list gave. It may have been erased or moved since. Without an index (`Error::IndexBroken`) it is read
+    /// from the place that `held` says: what was moved since is "damaged" then.
     pub fn read(&self, held: &Held) -> Result<Voice> {
-        self.together(|during| {
+        let read = self.together(|during| {
             let now = self.list(1, |i, f| i.feed(held.number.saturating_sub(1), f))?;
             match now.first() {
                 Some(now) if (now.number, now.statement) == (held.number, held.statement) => self.voice(during, *now),
                 _ => Err(Error::Invalid("a statement that this store does not hold")),
             }
-        })
+        });
+        match read {
+            Err(Error::IndexBroken) => {
+                let _kept_out = self.no_changes();
+                self.voice(During::Nothing, *held)?.ok_or(Error::Stopped)
+            }
+            read => read,
+        }
     }
 
     /// A row's voices, in order of arrival, without their text.
     pub fn voices(&self, row: &Id) -> Result<Vec<Held>> {
-        self.list(usize::MAX, |i, f| i.voices(row, f))
+        self.asking(|| self.of_row(row))
     }
 
     /// Who names this row, newest first.
     pub fn namers(&self, named: &Id, limit: usize) -> Result<Vec<Held>> {
-        self.list(limit, |i, f| i.namers(named, f))
+        self.asking(|| self.list(limit, |i, f| i.namers(named, f)))
     }
 
     /// The rows under a key, newest first.
     pub fn under(&self, key: &Key, limit: usize) -> Result<Vec<Held>> {
-        self.list(limit, |i, f| i.under(key, f))
+        self.asking(|| self.list(limit, |i, f| i.under(key, f)))
     }
 
     /// All rows of a room in these families, in order of arrival.
     pub fn room(&self, room: &Key, families: &[u16]) -> Result<Vec<Held>> {
-        self.list(usize::MAX, |i, f| i.room(room, families, f))
+        self.asking(|| self.list(usize::MAX, |i, f| i.room(room, families, f)))
     }
 
     /// What arrived after this number, in order of arrival. 0: from the beginning.
     pub fn feed(&self, after: Number, limit: usize) -> Result<Vec<Held>> {
-        self.list(limit, |i, f| i.feed(after, f))
+        self.asking(|| self.list(limit, |i, f| i.feed(after, f)))
     }
 
     /// The ids of the rows held, in order of hash from `from` on, itself among them.
     pub fn rows_from(&self, from: &Id, limit: usize) -> Result<Vec<Id>> {
-        self.list(limit, |i, f| i.rows_from(from, &mut |id| f(*id)))
+        self.asking(|| self.list(limit, |i, f| i.rows_from(from, &mut |id| f(*id))))
     }
 
     /// The ids of the rows under any of these keys (`Reading::by_row`), in order of the id, those after `after`,
     /// each once. A row is there as long as one of its voices under the keys is not erased. For the next page
     /// give the last id of this one.
     pub fn rows_under(&self, keys: &[Key], after: Option<&Id>, limit: usize) -> Result<Vec<Id>> {
-        self.list(limit, |i, f| i.rows_under(keys, after, &mut |id| f(*id)))
+        self.asking(|| self.list(limit, |i, f| i.rows_under(keys, after, &mut |id| f(*id))))
     }
 
     /// The ids of the statements held, in order of hash from `from` on, itself among them, without the erased ones.
     pub fn statements_from(&self, from: &Id, limit: usize) -> Result<Vec<Id>> {
-        self.list(limit, |i, f| i.statements_from(from, &mut |id| f(*id)))
+        self.asking(|| self.list(limit, |i, f| i.statements_from(from, &mut |id| f(*id))))
     }
 
     /// The statement that arrived last, erased or not. `None`: there has been none.
     pub fn newest(&self) -> Result<Option<Held>> {
-        self.asked(self.index().newest())
+        self.asking(|| self.ask(|index| index.newest()))
     }
 
     /// Who names this row while it is not held, in order of arrival.
     pub fn waiting(&self, missing: &Id) -> Result<Vec<Held>> {
-        self.list(usize::MAX, |i, f| i.waiting(missing, f))
+        self.asking(|| self.list(usize::MAX, |i, f| i.waiting(missing, f)))
     }
 
     /// The proof of a statement and the version of the rules it was made under.
     pub fn proof(&self, number: Number) -> Result<Option<(u64, Vec<u8>)>> {
-        self.asked(self.index().proof(number))
+        self.asking(|| self.ask(|index| index.proof(number)))
     }
 
     /// The statements that have a proof made under this version of the rules, in order of arrival, those after this
     /// number. 0: from the beginning. Proofs made under other rules are walked over, also while a limit is not
     /// reached.
     pub fn proofs(&self, rules: u64, after: Number, limit: usize) -> Result<Vec<Held>> {
-        self.list(limit, |i, f| i.proofs_under(rules, after, f))
+        self.asking(|| self.list(limit, |i, f| i.proofs_under(rules, after, f)))
     }
 
     /// One of this device's own facts. `Error::Damaged`: there is one, and it cannot be read.
@@ -265,7 +281,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     }
 
     pub(super) fn keys(&self, space: Space, from: &[u8], limit: usize) -> Result<Vec<Vec<u8>>> {
-        self.list(limit, |i, f| i.facts(space, from, &mut |key, _| f(key.to_vec())))
+        self.asking(|| self.list(limit, |i, f| i.facts(space, from, &mut |key, _| f(key.to_vec()))))
     }
 
     /// How many segments of statements there are. All but the last can be tidied.

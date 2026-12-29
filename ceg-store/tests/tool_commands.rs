@@ -434,7 +434,23 @@ fn no_index() {
     files.insert("index".into(), vec![9; 40_000]);
     let wrong = Folder::of(&files);
     let check = wrong.run("check", &[]);
-    assert!(check.code == 1 && check.out.contains("DAMAGED index: it does not open"), "{check:?}");
+    assert!(
+        check.code == 1 && check.out.contains("DAMAGED index: it does not open (it has no sound head): "),
+        "{check:?}"
+    );
+    let list = wrong.run("list", &[]);
+    assert!(
+        list.out.contains("the index does not open: it has no sound head. The next open makes a new one"),
+        "{list:?}"
+    );
+    // a block that is read when it opens
+    let mut index = sound.read("index");
+    let len = index.len();
+    index[3 * 4096..len].chunks_mut(4096).for_each(|block| block[100] ^= 1);
+    files.insert("index".into(), index);
+    let check = Folder::of(&files).run("check", &[]);
+    let told = check.out.lines().find(|l| l.starts_with("DAMAGED index: it does not open (the block at ")).unwrap();
+    assert!(told.contains(" does not match its checksum): damaged, or the power went"), "{check:?}");
     // every block, old or new, that knows this statement
     let mut index = sound.read("index");
     let places: Vec<_> = (0..index.len() - 32).filter(|i| index[*i..*i + 32] == id(103)).collect();
@@ -442,7 +458,11 @@ fn no_index() {
     files.insert("index".into(), index);
     let block = Folder::of(&files);
     let check = block.run("check", &[]);
-    assert!(check.code == 1 && check.out.contains("DAMAGED index"), "{check:?}");
+    assert!(check.code == 1 && check.out.contains("DAMAGED index at "), "{check:?}");
+    assert!(
+        check.out.contains("  a store that meets this makes its index again from the log, and the proofs"),
+        "{check:?}"
+    );
     for folder in [gone, wrong, block] {
         assert_eq!(folder.run("export", &[]).out, export);
         assert_eq!(folder.run("list", &[]).code, 0);
@@ -458,8 +478,16 @@ fn an_index_of_another_format() {
     let sound = closed();
     let export = sound.run("export", &[]).out;
     // this fails when the format is raised: the tool's `FORMAT` has to follow
-    let ours = sound.read("index");
+    let mut ours = sound.read("index");
     assert_eq!(ours[..8], *b"cegidx\0\x03");
+    // both heads are of one time, and after a power cut one can be older: it is made here
+    assert_eq!(ours[..512], ours[4096..][..512]);
+    let before = u64::from_le_bytes(ours[8..16].try_into().unwrap()) - 1;
+    ours[8..16].copy_from_slice(&before.to_le_bytes());
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(&ours[..24]);
+    crc.update(&ours[28..512]);
+    ours[24..28].copy_from_slice(&crc.finalize().to_le_bytes());
     assert!(sound.run("check", &[]).out.ends_with("what was checked is sound\n"));
     let with = |ours: &[u8], format: u8, heads: &[usize]| {
         let mut index = ours.to_vec();
@@ -558,7 +586,7 @@ fn without(gone: impl Fn(&str) -> bool) -> Vec<Folder> {
     for f in &folders {
         let copy = Folder::of(&f.files());
         let opened = Store::open_folder(&copy.0, Rules, Settings::default()).map(drop);
-        assert!(matches!(opened, Err(Error::Damaged { .. })), "{opened:?}");
+        assert!(matches!(opened, Err(Error::Lost { .. })), "{opened:?}");
     }
     folders
 }
@@ -689,7 +717,10 @@ fn an_index_that_knows_more() {
     let check = Folder::of(&files).run("check", &[]);
     let told = "DAMAGED own-00000001 at 1168, 80 bytes: no record";
     assert!(check.code == 1 && check.out.contains(told), "{check:?}");
-    assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+    // and the value that it had taken the place of says that something newer is lost
+    let older = "DAMAGED own-00000001 at 1024, 88 bytes: a fact was overwritten here because something newer came";
+    assert!(check.out.contains(older), "{check:?}");
+    assert!(check.out.ends_with("NOT SOUND: 2 faults\n"), "{check:?}");
 }
 
 /// The only header of a log is lost. The other log says the salt of the checksums, and all is there.
@@ -763,7 +794,9 @@ fn the_notes_of_the_newest_segments() {
         let (check, _) = look(&files);
         has(&check, format!("{line}{log}: {newest} is noted, and the files end at {}\n", newest - 1));
         has(&check, format!("DAMAGED {segment} at 0: the file is missing\n"));
-        assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+        // an older value in the log of facts says that something newer is lost
+        let faults = if log == "statements" { 1 } else { 2 };
+        assert!(check.out.ends_with(&format!("NOT SOUND: {faults} faults\n")), "{check:?}");
     }
 }
 
@@ -984,7 +1017,7 @@ fn a_record_of_an_unknown_kind() {
 }
 
 /// The log of statements was lost, and a store went on without it: the new one begins behind the old, and that is no
-/// damage. A file of the old one that a power cut brought back is not shown, and goes at the next open.
+/// damage. The files of the old one are set aside: they stay, and are no part of what is shown.
 #[test]
 fn a_log_that_begins_later() {
     let mut files = closed().files();
@@ -999,7 +1032,7 @@ fn a_log_that_begins_later() {
         "{list:?}"
     );
     assert!(list.out.contains("Told to go on without what is lost, it would"), "{list:?}");
-    assert!(list.out.contains("  remove log-00000002: its log begins behind it\n"), "{list:?}");
+    assert!(!list.out.contains("  remove "), "{list:?}");
     assert!(!list.out.contains("a tidying was interrupted"), "{list:?}");
 
     let mut settings = Settings::default();
@@ -1007,20 +1040,18 @@ fn a_log_that_begins_later() {
     let store = Store::open_folder(&folder.0, Rules, settings).unwrap().0;
     put(&store, 301, 1, b"");
     let folder = close(&folder, store);
-    let mut files = folder.files();
-    assert!(files.contains_key("log-first") && files.contains_key("log-00000005") && !files.contains_key(&old[0]));
-    for back in [false, true] {
-        if back {
-            files.insert("log-00000002".into(), closed().read("log-00000002"));
-        }
-        let folder = Folder::of(&files);
-        let (list, check) = (folder.run("list", &[]), folder.run("check", &[]));
-        assert_eq!((list.code, check.code), (0, 0), "{check:?}");
-        assert!(list.out.contains("segments of statements: 1\n  log-00000005  "), "{list:?}");
-        assert!(list.out.contains("\nstatements: 1\n"), "{list:?}");
-        assert_eq!(list.out.contains("  remove log-00000002: its log begins behind it\n"), back, "{list:?}");
-        assert_eq!(read_export(&folder.run("export", &[]).out).unwrap().unreadable, 0);
-    }
+    let files = folder.files();
+    assert!(
+        files.contains_key("log-first")
+            && files.contains_key("log-00000005")
+            && old.iter().all(|n| files.contains_key(n))
+    );
+    let folder = Folder::of(&files);
+    let (list, check) = (folder.run("list", &[]), folder.run("check", &[]));
+    assert_eq!((list.code, check.code), (0, 0), "{check:?}");
+    assert!(list.out.contains("segments of statements: 1\n  log-00000005  "), "{list:?}");
+    assert!(list.out.contains("\nstatements: 1\n") && !list.out.contains("  remove "), "{list:?}");
+    assert_eq!(read_export(&folder.run("export", &[]).out).unwrap().unreadable, 0);
 }
 
 /// The process is killed after each step of a tidying, before the log says that it is done.
@@ -1434,7 +1465,8 @@ fn a_place_that_was_written_over() {
     let check = folder.run("check", &[]);
     let told = format!("DAMAGED own-00000001 at {at}, ");
     assert!(check.out.lines().any(|l| l.starts_with(&told) && l.ends_with(WRITTEN_OVER)), "{check:?}");
-    assert!(check.code == 1 && check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+    // and the value before it says that something newer is lost
+    assert!(check.code == 1 && check.out.ends_with("NOT SOUND: 2 faults\n"), "{check:?}");
     let list = folder.run("list", &[]);
     let line = list.out.lines().find(|l| l.starts_with("  own-00000001")).unwrap();
     assert!(line.ends_with(" 0 values in it, and 1 places in which nothing can be read"), "{list:?}");

@@ -1487,7 +1487,7 @@ impl Engine {
     }
 
     /// **The host orders new keys in the place of the missing ones**: the content master, and the pair that others wrap for. What was
-    /// sealed under the old ones stays shut, the kept state of rooms ([`Self::open_mls_state`]) with it, and the host has to sign a new
+    /// sealed under the old ones stays shut until the old master is brought back, the kept state of rooms ([`Self::open_mls_state`]) with it, and the host has to sign a new
     /// `identity:occurrence` row with the new public halves ([`Self::local_identity_aggregate`]). Nothing is written over. The answer
     /// names the keys that were made.
     ///
@@ -1503,6 +1503,20 @@ impl Engine {
             _ => Err(crate::federation::BlobError::InvalidArgument(
                 "make_new_content_keys: this store does not lose a key by itself".into(),
             )),
+        }
+    }
+
+    /// **What an older content master sealed opens again**, where its record reads whole beside the one in use
+    /// ([`NewKey::old_is_there`](crate::store::ceg::NewKey)). [`Self::bring_back_content_master`] does it by itself. How many keys of
+    /// words and files were wrapped anew; 0 for SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's, or no master is in use.
+    #[cfg(feature = "ceg")]
+    pub async fn wrap_anew_from_old_masters(&self) -> Result<u64, crate::federation::BlobError> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.wrap_anew_from_old_masters().await,
+            _ => Ok(0),
         }
     }
 
@@ -1551,7 +1565,8 @@ impl Engine {
     }
 
     /// **The withdrawn rows that wait for the person's word**, because records were lost and the word to keep an own copy may be
-    /// among them. [`Self::own_copy_answer`] ends it. [`Self::own_copies_waiting`] is an error as a whole while one waits.
+    /// among them. It has them once this device's keys are told ([`Self::set_local_device_keys`]), and is empty before. Such a row is
+    /// given to nobody meanwhile. [`Self::own_copy_answer`] ends it.
     /// Empty for SQLite and Postgres.
     ///
     /// # Errors
@@ -2247,6 +2262,8 @@ impl Engine {
             e => KVError::Backend(format!("content master row: {e}")),
         })?;
         let path = path.as_ref().to_path_buf();
+        #[cfg(feature = "ceg")]
+        let file = path.clone();
         // TPM + filesystem I/O off the async workers — through sqlite's
         // dispatcher (`encrypted-kv` implies `sqlite`), so it runs inline
         // rather than panicking when no tokio runtime is current (#158).
@@ -2262,7 +2279,22 @@ impl Engine {
         .await;
         #[cfg(feature = "ceg")]
         if let BackendDispatch::Ceg(b) = &self.backend {
-            return opened.map_err(|e| b.why_not_opened(e));
+            let Err(why) = opened else { return opened };
+            // CIRISPersist#1389 — keyed from a master that a new one has taken the place of, and that is there: it stays its key.
+            let older = b.older_masters().await;
+            for row in older.map_err(|e| KVError::Backend(e.to_string()))? {
+                let file = file.clone();
+                let opened = crate::host::rt::dispatch_blocking(move || {
+                    let key = row.master_key_b64.as_ref().map(|b64| b64.as_str());
+                    let hardware = crate::encrypted_kv::hardware_mls_state_key;
+                    let (kind, descriptor) = (&row.key_kind, &row.descriptor);
+                    XChaChaKvStore::open_mls_state_from_row(file, kind, key, descriptor, hardware)
+                });
+                if let Ok(opened) = opened.await {
+                    return Ok(opened);
+                }
+            }
+            return Err(b.why_not_opened(why));
         }
         opened
     }

@@ -261,6 +261,7 @@ mod ceg {
             assert!(new.dial_hints_for(&node(1)).await.is_err());
             let left = new.list_dial_hints().await.unwrap();
             assert_eq!(left.iter().map(|h| &h.node).collect::<Vec<_>>(), [&node(2)]);
+            assert_eq!(new.for_tests().may_have_lacked("list_dial_hints"), 1);
             let told = new.news().damaged;
             assert_eq!((told.len(), told[0].kind), (1, "DIAL_HINTS"));
             assert_eq!(told[0].keys, [Sha256::digest(node(1)).to_vec()]);

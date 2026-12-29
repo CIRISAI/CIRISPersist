@@ -71,6 +71,16 @@ async fn whole(e: &Engine, space: &str) -> (usize, usize) {
     (whole, keys.len())
 }
 
+/// How often this read said something while a damaged fact was left out. No facts are lost in these scenes.
+fn counted(e: &Engine, read: &str) -> u64 {
+    ceg(e).for_tests().may_have_lacked(read)
+}
+
+/// The kinds that the news names as damaged.
+fn named(e: &Engine) -> Vec<&'static str> {
+    ceg(e).news().damaged.iter().map(|d| d.kind).collect()
+}
+
 /// Two places of the agent on the disk, which both show `user/1`, `user/2` and an edge between them.
 async fn scene(home: &std::path::Path) -> Two {
     let at = |n: &str| format!("sqlite:///{}", home.join(n).display());
@@ -278,4 +288,163 @@ async fn a_damaged_node_can_be_shown_again() {
     assert_eq!(failed(two, true).await, 0);
     assert_eq!(says(two, "user/1").await, Some(json!({"n": 1})));
     assert!(edges(two, "user/1").await.is_empty());
+}
+
+/// **After a change of owner a damaged note of the former owner's time stays damaged, and the node it was of stays in the graph**,
+/// with a sync that counts nothing as failed. The agent can neither change nor forget that node. The host can delete it from the
+/// graph alone, and then it stays away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_damaged_note_after_a_change_of_owner() {
+    use agent_scene::{hold, id_of, owns, sign};
+    use ciris_persist::ask::produce::{
+        revoke_owner_binding, BindingScope, GrantPlacement, KeyRevocation,
+    };
+    for hurt in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let t = scene(home.path()).await;
+        let (w, one) = (&t.w, t.one());
+        if hurt {
+            damage(one, "AGENT_NOTES", None).await;
+        }
+        let ends = KeyRevocation {
+            revoked_key: &w.a.pen.iss,
+            revoked_after_ms: None,
+            placement: GrantPlacement::SelfScope,
+            cites: &[],
+            trusted_through: &[],
+            asserted_at_ms: scene_clock::now_ms(),
+        };
+        let binding = id_of(&w.agent_bound().await[0]);
+        let end = revoke_owner_binding(&w.p.pen, &ends, &binding.0).unwrap();
+        hold(one, &[sign(&w.p, &end).await]).await;
+        let bound = owns(&w.q, &w.a, BindingScope::SelfScope, scene_clock::now_ms()).await;
+        hold(one, &bound).await;
+        for full in [false, true, true] {
+            assert_eq!(failed(one, full).await, 0);
+        }
+        // the sync takes the former owner's nodes out by their notes, and only a note that it can read
+        let left = hurt.then(|| json!({"n": 1}));
+        assert_eq!(says(one, "user/1").await, left);
+        assert_eq!(
+            whole(one, "AGENT_NOTES").await,
+            (0, if hurt { 3 } else { 0 })
+        );
+        assert_eq!(put_again(one, 9).await.is_err(), hurt);
+        let forgot = one.agent_graph_forget_node("user/2", GraphScope::Local);
+        assert_eq!(forgot.await.is_err(), hurt);
+        if hurt {
+            let here = GraphScope::Local;
+            assert!(ceg(one).delete_node("user/1", here, true).await.unwrap());
+            assert_eq!(failed(one, true).await, 0);
+            assert_eq!(says(one, "user/1").await, None);
+        }
+    }
+}
+
+/// What the lead asked of each "none" for a damaged fact: it is counted by its read, and named with its remedy. **After the
+/// mending the fact is whole, the news does not name it any more, and the count stands still.**
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_mended_is_named_no_more() {
+    for (space, read, facts) in [
+        ("AGENT_NOTES", "agent_record_noted", 3),
+        ("AGENT_FEED", "agent_record_feed", 1),
+        ("AGENT_ORIGIN", "agent_record_origin", 1),
+        ("AGENT_VIEWS", "agent_record_view", 3),
+        ("GRAPH_EDGES", "graph get_edges_for_node", 1),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let t = scene(home.path()).await;
+        let two = t.two();
+        let ids = edge_ids(two, "user/1").await;
+        damage(two, space, None).await;
+        assert_eq!((counted(two, read), named(two)), (0, vec![space]));
+        let mended_by = ceg(two).news().damaged[0].mended_by;
+        assert!(mended_by.is_some(), "{space}");
+
+        assert_eq!(failed(two, true).await, 0);
+        match space {
+            "AGENT_VIEWS" => {
+                for id in ["user/1", "user/2"] {
+                    put(two, id, json!({"n": 5})).await;
+                }
+            }
+            "GRAPH_EDGES" => {
+                assert!(edges(two, "user/1").await.is_empty());
+                let mut anew = an_edge("user/1", "user/2");
+                anew.edge_id.clone_from(&ids[0]);
+                ceg(two).upsert_edge(anew, false).await.unwrap();
+            }
+            _ => {}
+        }
+        assert_eq!(whole(two, space).await, (facts, facts), "{space}");
+        assert!(named(two).is_empty(), "{space}: {:?}", named(two));
+        let times = counted(two, read);
+        assert!(times > 0, "{read}");
+        let answers = ceg(two).news().answers;
+        assert!(answers.iter().any(|a| a.read == read && a.given == times));
+        assert_eq!(failed(two, true).await, 0);
+        put(two, "user/1", json!({"n": 6})).await;
+        assert_eq!(edges(two, "user/1").await.len(), 1);
+        assert_eq!(counted(two, read), times, "{read}: it stands still");
+    }
+}
+
+/// Without the key of this device's content nothing of the agent reads as "none", and nothing is written.
+///
+/// **What is after the host ordered new keys, and must not stay so:** the graph's nodes are kept under a hash with the old key in
+/// it. No call finds them, forgetting one says that there was none, and their words are in the store in clear.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_the_content_master_the_agent_waits_for_the_host() {
+    let home = tempfile::tempdir().unwrap();
+    let t = scene(home.path()).await;
+    put(t.two(), "user/1", json!({"name": "Quagga"})).await;
+    t.meet().await;
+    damage(t.two(), "CONTENT_MASTER", None).await;
+    drop(t);
+    let at = format!("sqlite:///{}", home.path().join("two").display());
+    let two = erase_scene::typed_person(0x17, &at, "agent").await.engine;
+    let (here, store) = (GraphScope::Local, ceg(&two));
+    let facts = async || store.for_tests().counts().await.unwrap().facts;
+    let before = facts().await;
+    let new = a_node("user/3", json!({"n": 7}), scene_clock::now());
+    let said = [
+        store
+            .get_node("user/1", here)
+            .await
+            .err()
+            .map(|e| e.to_string()),
+        two.agent_graph_sync(true)
+            .await
+            .err()
+            .map(|e| e.to_string()),
+        two.agent_record_read(&of_node("user/1"))
+            .await
+            .err()
+            .map(|e| e.to_string()),
+        two.agent_graph_forget_node("user/1", here)
+            .await
+            .err()
+            .map(|e| e.to_string()),
+        two.agent_graph_put_node(new, 0)
+            .await
+            .err()
+            .map(|e| e.to_string()),
+    ];
+    for said in said {
+        let said = said.expect("an error");
+        assert!(said.contains("the content master is missing"), "{said}");
+    }
+    assert_eq!(facts().await, before, "nothing is written");
+
+    store.make_new_content_keys().await.expect("ordered");
+    assert_eq!(failed(&two, true).await, 0);
+    assert_eq!(says(&two, "user/1").await, None);
+    let forgot = two.agent_graph_forget_node("user/1", here).await;
+    assert!(!forgot.expect("an answer"), "there was none, it says");
+    let mut there = false;
+    for key in store.for_tests().fact_keys("GRAPH_NODES").await.unwrap() {
+        let value = store.for_tests().fact("GRAPH_NODES", &key).await.unwrap();
+        there |= String::from_utf8_lossy(&value.unwrap()).contains("Quagga");
+    }
+    assert!(there, "its words are there");
 }

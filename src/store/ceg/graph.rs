@@ -340,6 +340,9 @@ impl GraphService for CegBackend {
             for k in under(store, spaces::GRAPH_EDGES_AT, &at)? {
                 // one that went since its key was read is left out, and so is a damaged one
                 let edge = get::<Edge>(store, spaces::GRAPH_EDGES, &sha_at(&k, 32)?);
+                if matches!(edge, Err(ceg_store::Error::Damaged { .. })) {
+                    absence.left_out("graph get_edges_for_node");
+                }
                 edges.extend(before(edge)?);
             }
             edges.retain(|e| {
