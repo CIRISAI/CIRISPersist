@@ -4691,6 +4691,50 @@ step 4.
 **Bytes:** 1,016,912 with the three parts' first pushes (31,664 left of the megabyte, abort
 build); 1,157,896 with unwinding. The reserve and part D's rest come on top.
 
+## The three pull requests were reviewed (19:47 UTC)
+
+By the repository's side, as comments on each. All three go in together after CIRISServer
+0.7.11 is tagged; the reviewer merges them. Nothing is pushed to them by us.
+
+- **#1408** (`room_tips_of` over kept rows): nothing to change.
+- **#1406** (doors for Edge): read in full; its 39 tests run on SQLite alone, and the reviewer
+  runs the main cases on Postgres itself.
+- **#1407** (126 functions): "a switch must go with what it switches". Two of the 126 are the
+  only reader of a setting that stays (`screen_inline_body` for `perceptual_hash_matcher`;
+  `community_dek_retain_past_epochs` for `community_dek_set_retain_past_epochs`), and
+  `put_scope_blob` stays while `evict_scope_blobs` goes. The reviewer takes the settings out
+  at the merge (CIRISPersist#1411).
+
+**What our count missed, and the rule from now on.** The rule "a function that a document
+names stays" was applied by name. A protection that a document describes in words, without
+the function's name, was not found. And "no caller" has two meanings: the work moved
+elsewhere, or it was never connected again. For everything that step 5 takes out:
+
+1. each function that limits, checks, screens, expires, evicts or deletes, by what its body
+   does: where the work is done today, or since which release nothing does it;
+2. each function or setting that stays and whose only reader or counterpart goes;
+3. each sentence in `FSD/` and `docs/` that promises a check, a limit or a deletion in words,
+   and which function is its means today.
+
+Step 5a does this for the 126 now; the list goes on #1407 as a comment before the merge.
+
+**Search.** GitHub's code search does not reach CIRISEdge and CIRISLens from our sessions (0
+even for a word that is there). Counts for those two stand only from a checkout. Checked from
+checkouts by the lead: none of the 126 is named in CIRISEdge `1bb0b27` or CIRISLens `cc033dd`.
+CIRISLens calls Persist's Python doors and pins 5.5.5; of step 5a's 30 doors it calls one,
+`list_tasks`, which stays: 29 go.
+
+**Step 3, a change of its own on main:** on SQLite the gate for a chunk reads the manifest
+with `get_blob`, and `owed_files` asks `has_blob` once for each chunk; both count the read in
+a write on the one writing connection. A read that does not count comes first, in two commits,
+measured before against after. Nobody decides by the counter today (read: Persist, Server,
+Agent, Edge, Lens). For a file's gates it is the file's own change that ends a kept answer,
+not any row of its room.
+
+**Step1's plants on 7fd41462, all in:** G 77 of 77, C 90 of 90 runs, D 56 of 56, B 73 of 73,
+E 64 of 65. The one not found (Z4) was a test gone blind, not a fault of the store: it rested
+on one chosen workload that no longer held the case. Mended on `ceg-store/e-proof`.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
