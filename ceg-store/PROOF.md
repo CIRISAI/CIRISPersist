@@ -133,6 +133,13 @@ On 5a73ea60 it was 1,002,824 bytes, 2,824 over. What could be cut was tried in a
 | crc32fast without the hardware's instructions | 800 bytes | not worth slower checksums |
 | `-C force-unwind-tables=no` | **nothing**, though 129 KB of `.eh_frame` are there | |
 
+**`--profile small` ends the process on a panic** (`panic = "abort"`), as a binary built for size does. Built to unwind, the same three
+programs give 1,152,040 bytes for the store (1,444,560 with it, 292,520 without), against 1,012,256 (measured by the lead on 3d9a8b14, Linux,
+with `CARGO_PROFILE_SMALL_PANIC=unwind`): 103,464 bytes over the megabyte. The hosts that are known unwind (Persist's wheel and the Server's
+library say `panic = "unwind"` in their release profiles), and the store needs that to catch a panic of redb on a damaged index. So the
+megabyte holds for a program that aborts on a panic, and such a program is ended by that panic. What the store adds to the Server's library
+is measured in step 5, as the issue asks.
+
 ## Each check was seen to fail
 
 "Seen to fail" holds for the code it was seen on, and for no other: so all breakages run again on each commit that is named for a merge or a tag.

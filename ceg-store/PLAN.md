@@ -4394,6 +4394,26 @@ the Intel Mac had a single long wait; Windows had none).
 on a way that no read door covers (`design/ceg-store/step3/OUTSIDE.md` on
 `ceg-store/s3-kernel`). The one to measure first is `owed_files`, which Edge asks.
 
+## The megabyte holds for a program that aborts on a panic (16:50 UTC)
+
+- Part E found that redb panics once in a plain test run, on Linux, macOS and Windows alike, when
+  it opens an index file that is a mix of two times. The store catches it, throws the index away
+  and makes it again. Nothing catches it in a program built with `panic = "abort"`.
+- The size of box 6 is measured with `--profile small`, which says `panic = "abort"`. Measured
+  by the lead on 3d9a8b14 with unwinding: 1,152,040 bytes, 103,464 over the megabyte
+  (1,012,256 with abort).
+- The hosts that are known unwind: Persist's release profile (Cargo.toml:1086) and the Server's
+  (its Cargo.toml says so for a reason of its own, the Windows 7 build). Edge sets no profile.
+- So: the box holds as the issue words it ("a binary built for size"); PROOF.md says both
+  numbers; the Server's library before and after is measured in step 5. Step 2's pull request
+  says in its text that the host must unwind. To tell the owner.
+- An open that finds the facts' first segment and both notes gone tries 65,536 names of files,
+  more than once: 281 ms on a real folder, where a sound open takes 2.3 ms. It ends in
+  `Error::Lost`. Not for the first named hash; part B lists the folder once after it, with the
+  counts of `log_opens` as its test.
+- Opens in the simulator since the last measure: with an index 0.69 ms (was 0.65); without one
+  2.5 ms (was 1.8); where syncs are not promised 2.6 ms (was 1.6). Not looked into yet.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
