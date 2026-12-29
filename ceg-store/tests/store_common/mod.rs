@@ -296,6 +296,17 @@ pub fn set_some_proofs<F: Files, I: ceg_store::index::Index>(
 /// Proofs may be lost, all or none of a commit. Those that are there are the ones that were given to that very
 /// statement, no erased one has one, and the list by rules says the same. How many there are.
 pub fn proofs_are_right<F: Files, I: ceg_store::index::Index>(store: &Store<F, I, ByBytes>) -> Result<usize> {
+    loop {
+        // an index that is made again in the middle of this has no proofs from then on
+        let before = store.index_news().len();
+        let found = all_proofs_are_right(store);
+        if store.index_news().len() == before {
+            return found;
+        }
+    }
+}
+
+fn all_proofs_are_right<F: Files, I: ceg_store::index::Index>(store: &Store<F, I, ByBytes>) -> Result<usize> {
     let mut by_rules = [vec![], vec![]];
     // of each number that has a proof: its commit, and who was in that
     let mut there: BTreeMap<Number, (u64, Vec<Number>)> = BTreeMap::new();

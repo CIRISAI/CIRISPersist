@@ -8,10 +8,7 @@ use crate::{
     types::Rule,
     Error, Result,
 };
-use std::{
-    panic::{catch_unwind, AssertUnwindSafe},
-    sync::atomic::Ordering,
-};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// What [`Store::check`] found.
 #[derive(Debug, Default)]
@@ -53,13 +50,12 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     ///
     /// An error is one of the log, or `Error::Stopped`. If the index gives an error, or its engine panics, what was
     /// found before is in the answer and `broke_off` says so. **An index with a damaged block is `Error::Damaged` there, with
-    /// the index's file and the place, and its file is left as it was.** A panic is `Error::Stopped`; it cannot be caught in
-    /// a program built with `panic = "abort"`.
+    /// the index's file and the place, and its file is left as it was.** A panic is `Error::IndexBroken`; it cannot be caught
+    /// in a program built with `panic = "abort"`.
     ///
-    /// **After `broke_off` this store is of no use any more**: the engine of the index answers nothing after one failed read, so
-    /// the store has stopped, as it does when an ordinary read meets such a block. Drop it and open it again. Nothing is
-    /// lost, for the log has everything. The open makes the index again if it meets the block; if not, the first read that
-    /// does stops the store once more, and the open after that makes it again.
+    /// The store goes on after that: the next call that needs the index makes it again from the log, which writes its file
+    /// anew. So whoever wants to look at the damaged one does so before. Another check does not make it again, and
+    /// gives `Error::IndexBroken`.
     pub fn check(&self) -> Result<Checked> {
         let w = self.no_changes();
         if self.is_stopped() {
@@ -76,13 +72,16 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         {
             // shared: nobody can want the index alone, for that takes the log, which is held here
             let index = self.index();
+            if self.is_broken() {
+                return Err(Error::IndexBroken);
+            }
             index.leave_file(true);
             if catch_unwind(AssertUnwindSafe(|| anew.compare(&*index, &mut answer))).is_err() {
-                answer.broke_off = Some(Error::Stopped);
+                answer.broke_off = Some(Error::IndexBroken);
             }
             match answer.broke_off {
                 // It stays so until the index is gone: closing it writes to the file too.
-                Some(_) => self.stopped.store(true, Ordering::Release),
+                Some(ref e) => self.mark_broken(e),
                 None => index.leave_file(false),
             }
         }

@@ -379,7 +379,6 @@ fn a_failed_sync_while_facts_are_tidied() {
 /// One wrong bit in a head of the index's file, on the disk, at any moment of the work. There are two heads, and the open takes
 /// the older one if the newer is damaged. Whatever it takes, the index says what the log says, or the open makes it again.
 #[test]
-#[ignore = "fails on fc9cd70f, repaired by part C in c59b2949: the older head is taken, over blocks that were written since; with FULL it aborts"]
 fn a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one() {
     let (mut opens, mut wrong) = (0, BTreeMap::<String, (u64, String)>::new());
     for seed in 1..=if full() { 20 } else { 2 } {
@@ -475,7 +474,6 @@ fn with_no_sound_head_the_index_is_made_again() {
 /// the same kinds of work, and is killed at any moment of it. Then one head has a wrong bit. The index says what the log says,
 /// or is made again.
 #[test]
-#[ignore = "fails on fc9cd70f, repaired by part C in c59b2949: as `a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one`"]
 fn a_wrong_bit_in_a_head_after_a_cut_and_more_work() {
     let (mut opens, mut wrong) = (0, BTreeMap::<String, (u64, String)>::new());
     for seed in 1..=if full() { 6 } else { 1 } {
