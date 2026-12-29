@@ -153,7 +153,10 @@
 //! One of the two logs lost whole is more than that: the open refuses, until the caller says to go on without it
 //! ([`Settings::begin_lost_anew`]). That it was there is known from the index, from the other log, and from
 //! `own-first`, `tidying` and the two notes, so the answer is the same without the index, but where both logs are gone
-//! and these files with them. Files cannot be listed, so pieces that are there say nothing. Where syncs are not kept a
+//! and these files with them. If all of these are gone too, the
+//! folder is listed once before a store is taken for new, and a segment behind the first says that it was used. **Two gaps
+//! stay:** a host that cannot list its files, and a folder where only the first segments are left with a header alone, as
+//! a first open that was cut short leaves it. Pieces that are there say nothing. Where syncs are not kept a
 //! note that names the first segment says nothing either: the first open of all may leave it alone.
 //!
 //! # How far a log goes
@@ -523,7 +526,14 @@ fn is_unused<F: Files>(files: &F, statements: &Place) -> Result<bool> {
     for note in [chain::first_note(Kind::Own), chain::first_note(Kind::Statements), tidy::NOTE] {
         used |= files.open(note, false)?.map_or(Ok(0), |f| f.size())? > 0;
     }
-    Ok(!used)
+    // With all of those lost the folder still shows later segments. The first of each log says nothing: a first open that was
+    // cut short leaves it. Only the store's own folder is listed, which a phone allows
+    // too. A host that cannot list its files does without this.
+    let later = |name: &String| {
+        let number = name.strip_prefix("log-").or(name.strip_prefix("own-"));
+        number.and_then(|n| n.get(..8)?.parse::<u32>().ok()).is_some_and(|n| n > 1)
+    };
+    Ok(!used && !files.names("")?.is_some_and(|names| names.iter().any(later)))
 }
 
 /// What [`Log::salts`] will say, before the log is opened, as far as its files say it. It writes nothing but what

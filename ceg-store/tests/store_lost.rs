@@ -6,7 +6,7 @@ mod store_common;
 use ceg_store::{
     log::{Change, Damage, Harm, Which, PIECES},
     sim::{Disk, Fault, Rng, SimFiles},
-    store::{Opening, Settings, Text},
+    store::{Broke, Opening, Settings, Text},
     types::{Id, Put},
     Error, Result,
 };
@@ -1087,4 +1087,54 @@ fn its_own_index_is_never_another_ones() {
         assert_eq!(opening.index_broke, None, "{gone:?}");
         assert!(opening.facts_lost || !gone.contains(&"own-0"), "{gone:?}: {opening:?}");
     }
+}
+
+/// The files of the facts are there and begin at the 30th; the statements and all that says where the facts begin are gone. That
+/// is no new store: it does not open by itself, and told to go on it has the facts. An index of another store in its folder is
+/// known for that.
+#[test]
+fn whole_facts_and_nothing_that_names_them() {
+    let (disk, ..) = filled(settings(), true);
+    let files = SimFiles::from_disk(disk, false);
+    let (s, _) = open(&files).unwrap();
+    while segments_of(&files)[0] < 30 {
+        s.change(&[change(&[9; 5], Some(&[1; 300]))]).unwrap();
+        s.flush().unwrap();
+        s.tidy_facts(false).unwrap();
+    }
+    s.close().unwrap();
+    let whole = files.disk();
+    let other = {
+        let files = SimFiles::new();
+        let mut set = settings();
+        set.log.salt = Some(99);
+        let (s, _) = open_as(&files, 1, set).unwrap();
+        for n in 0..9u8 {
+            s.change(&[change(&[b'o', n], Some(&[n; 300]))]).unwrap();
+        }
+        s.close().unwrap();
+        files.disk().0["index"].clone()
+    };
+    let mut anew = settings();
+    (anew.log.begin_lost_anew, anew.log.salt) = (true, Some(8));
+    for newest in [true, false] {
+        for index in [None, Some(&other)] {
+            let what = format!("newest-log there {newest}, an index of another store {}", index.is_some());
+            let mut disk = whole.clone();
+            let gone = ["log-", "own-first", "confirmed", "newest-own", "index", "closed", "facts-", "statements-"];
+            disk.0.retain(|n, _| !gone.iter().any(|g| n.starts_with(g)) && (newest || n != "newest-log"));
+            disk.0.extend(index.map(|b| ("index".to_owned(), b.clone())));
+            let files = SimFiles::from_disk(disk, false);
+            assert!(matches!(open(&files).map(drop), Err(Error::Lost { .. })), "{what}");
+            let (s, opening) = open_as(&files, 1, anew).unwrap();
+            assert_eq!(opening.index_broke == Some(Broke::OtherLog), index.is_some(), "{what}: {opening:?}");
+            assert!(opening.statements_lost && !opening.damage.is_empty(), "{what}: {opening:?}");
+            assert_eq!(s.fact(1, &[9; 5]).unwrap().unwrap(), [1; 300], "{what}");
+            assert!((0..9u8).all(|n| s.fact(1, &[b'o', n]).unwrap().is_none()), "{what}: a name of the other store");
+        }
+    }
+}
+
+fn segments_of(files: &SimFiles) -> Vec<u32> {
+    files.disk().0.keys().filter_map(|n| n.strip_prefix("own-0")?.parse().ok()).collect()
 }
