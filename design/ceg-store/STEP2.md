@@ -142,7 +142,15 @@ which. So the news names that direction apart from the others.
 
 **The table is `READS` in `src/store/ceg/lost.rs`**, and only there: each read that may say a wrong "none", which way that errs (it lets
 through, it holds back, it is a hint), whether held statements make the record again, what it means, and what mends it. A host gets the
-same table with the counts in `News::answers`.
+same table with the counts in `News::answers`. Each function that looks, does not write and says nothing is in the other list there,
+`SAYS_NOTHING`, by its reason. A new one that is in neither fails a test (`no_read_is_forgotten`). 22 reads of the part "blobs" are listed as not
+sorted yet.
+
+**One thing waits: a deletion for good that rests on an answer which may be wrong** (the lead's rule of 2026-12-29, the owner may overrule it).
+Everything else goes on. Whoever is about to delete says `absence.may_delete("<read>")?`: where facts were lost that is an error that says so,
+a signal (`DeletionWaits`), and a line in `News::waiting`. **No part calls it yet.** Read in the callers, the questions are `stream_positions_of_chunk`,
+`dag_manifests_of_chunk`, `blob_received_under` and `disclosure_seal_rows_at` before bytes go, and one of `purge_execution` before a person's own
+words go. A damaged statement leads to the same deletions without any lost fact: `edition2_voices` gives nothing for its row.
 
 **Two lines make something new: the content master and the key pair that others wrap for.** A node that cannot seal does not serve, so where
 facts were lost and no master is found, a new one is made. This is the one place where going on makes something new. It is the lead's decision
@@ -180,6 +188,8 @@ and a host that is slow or gone holds nothing up. Whoever takes a receiver late 
 | message | when |
 |---|---|
 | `AtOpen { records_lost }` | this open found damage, or facts are lost, now or since an earlier open |
+| `OpenedWithoutRoot` | the engine's start put no genesis over damaged statements |
+| `DeletionWaits { read }` | a deletion for good was held up, the first that rests on this read |
 | `NewKey { what }` | this device made itself a new key for a lost one, now or before this open |
 | `Mended { what }` | the store mended something by itself. Today only `the index`, when an open made it again |
 | `Answered { read, errs }` | before the first answer of a direction that may be wrong |
@@ -193,14 +203,19 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | what | about it |
 |---|---|
 | `records_lost`, `records_lost_since` | the state, and when the store first wrote it down (the time of its file, which a copy may change) |
+| `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read (KEYS.md, section 11) |
 | `new_keys` | the keys made anew because the old ones were lost; see above |
 | `answers` | every line of the table above, with what mends it, the count and the time of the first |
 | `damage_at_open` | file, place, length, and the statement if its head still says so. An open tells only of the part it reads; when the index is made again it reads all |
-| `damaged` | the damaged records met since the open, by kind, with what mends them. A damaged statement counts as missing until a peer offers it again |
-| `unfinished` | works over the whole store that did not go through the last time they ran, with how many things they could not do: `withdrawal_sweep`, `takedown_sweep` (it stops at the first error), `drop_held_row, at the open`. In the state "records lost" their reads go on and are counted like all others |
+| `damaged` | the damaged records met since the open, by kind and with their keys, and what mends them. A damaged statement counts as missing until a peer offers it again |
+| `unfinished` | works over the whole store that did not go through the last time they ran, with how many things they could not do and the first error: `withdrawal_sweep`, `takedown_sweep` (it stops at the first error), `drop_held_row, at the open`. In the state "records lost" their reads go on and are counted like all others |
+| `waiting` | the deletions that were held up, by the read they rest on |
 | `mended` | what the store mended by itself since the open |
 | `served_without_merged_receipts` | **the one exception from "damaged is never none"**: the statement is whole and signed, so it is served with the receipts it came with, at its first place (or, if the damage is met while the store is open, at the place the merge gave it, until the next open. ROWS.md, section 13). An error for its key would fail every page of the feed for ever |
 | `bytes_without_record` | files of bytes that nothing names, with hash and length; `None` if it cannot be found out. None unless facts were lost. The backend removes none and takes none back in |
+
+**Beside the news:** `Engine::purges_to_look_at()` lists the purges whose header does not fit their tombstones, or that have none, with what can be
+done (ERASE.md). It reads every header, so it is asked only when records were lost.
 
 Not in it yet: the sound records beside a loss and their times, and the kinds that an older index still names there. The store does not tell them.
 
@@ -469,7 +484,7 @@ inserted. This node's own trace, `keep_trace_local`, has no statement and is ref
 the functions that are left are sorted by who can reach them, in `step2/NOT-YET-DOORS.md` (`callers.py`, from the compiler's
 own list of calls): (a) nothing calls it, (b) no door reaches it, (c) a `pub` function of `Engine`, `ask`, `present` or `edition2` does.
 
-That does not say that the backend is done. 314 of the 482 functions still answer "not yet", by name in `step2/NOT-YET.md`
+That does not say that the backend is done. 301 of the 482 functions still answer "not yet", by name in `step2/NOT-YET.md`
 (`shell.py not-yet`); no test that takes an address reaches them. Edge's own suite may.
 
 `count.py now NOTES LOG` makes the number and the list of missing functions. The sorting is by the error each test gives.
