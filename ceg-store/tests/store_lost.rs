@@ -587,3 +587,35 @@ fn a_comparison_leaves_the_damage_as_it_is() {
     let (_, opening) = open(&without(&files, "index")).unwrap();
     assert!(same && stopped && opening.facts_lost, "the same: {same}, stopped: {stopped}, {opening:?}");
 }
+
+/// The log writes over what it cannot read, and a tidying goes past that without a word. So wherever the power goes in an
+/// open, what was written over is written down as lost already.
+#[test]
+fn a_loss_is_written_down_before_the_log_writes_over_it() {
+    let (whole, ..) = filled(settings(), true);
+    let (s, _) = open(&SimFiles::from_disk(whole.clone(), false)).unwrap();
+    let (file, at) = head_of(&s, &[9; 5], &whole);
+    drop(s);
+    let mut disk = hurt(&whole, &file, &Hurt::Bit(at, 1));
+    disk.0.remove("index");
+    let hurt_file = disk.0[&file].clone();
+    let files = SimFiles::from_disk(disk, true);
+    let (s, _) = open(&files).unwrap();
+    std::mem::forget(s);
+    let (record, mut rng) = (files.record(), Rng(2));
+    let (mut over, mut before) = (0, 0);
+    for after in 0..=record.len() {
+        for variant in 0..20 {
+            let disk = record.disk(after, variant, &mut rng);
+            let is_said = disk.0.contains_key("facts-lost");
+            if disk.0[&file] == hurt_file {
+                before += usize::from(is_said);
+                continue;
+            }
+            assert!(is_said, "cut after {after}, {variant}: written over, and nobody has said so");
+            over += 1;
+        }
+    }
+    println!("written over on {over} disks; said and not yet written over on {before}");
+    assert!(over > 20 && before > 20);
+}

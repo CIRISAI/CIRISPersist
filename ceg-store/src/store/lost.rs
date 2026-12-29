@@ -59,12 +59,15 @@ pub(super) struct News {
     pub indexed: bool,
 }
 
+/// It only looks: what cannot be read is written over by the walk that comes after this, and by then the store has
+/// written down that something is lost.
+///
 /// **Everything counts** that is damaged or gone behind what the index covers, so that a kind of damage that is new
 /// does too, but for the value of a fact whose key can be read.
 pub(super) fn news<F: Files>(log: &Log<F>, rule: &dyn Rule, covered: Option<Position>) -> Result<News> {
     let mut read = HashSet::new();
     let from = (log.covers().0, covered.unwrap_or_default());
-    let damage = log.walk(from, rule, &mut |commit| {
+    let damage = log.look_through(from, rule, &mut |commit| {
         for fact in commit.facts {
             if let Fact::Put(_, _, at) = fact {
                 read.insert((at.segment, u64::from(at.offset)));
