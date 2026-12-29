@@ -10,6 +10,7 @@ use ceg_store::{
         harness::{power_cuts_in, Ledger, Plan, Seen, Subject},
         Fault, SimFiles,
     },
+    store::Broke,
     types::Put,
     Error, Result,
 };
@@ -37,6 +38,8 @@ struct Counts {
     stopped: BTreeMap<String, u64>,
     /// Something is not as it was before the change that was refused.
     other: BTreeMap<String, u64>,
+    /// The index waited for room: what needs it said that the disk is full, and nothing wrong.
+    waits: BTreeMap<String, u64>,
     /// The close or the open was refused, and an open with room again was needed: there was no store that could go on.
     opened: u64,
 }
@@ -64,7 +67,7 @@ impl Subject for GoesOn {
             let what = if step % 2 == 0 { "put".to_owned() } else { format!("{:?}", KINDS[step / 2 % KINDS.len()]) };
             match run.step() {
                 Ok(()) => {}
-                Err(Error::Full) => {
+                Err(Error::Full | Error::NoRoomForIndex { .. }) => {
                     self.count(|c| &mut c.refused, what.clone());
                     until = until.or(Some((from, step + 3)));
                     if !run.is_open() {
@@ -80,11 +83,6 @@ impl Subject for GoesOn {
                         run.open_again()?;
                     }
                 }
-                // the index did not fit either, and it was given up: there is room again
-                Err(Error::IndexBroken) => {
-                    files.heal();
-                    run.store().index_try_again();
-                }
                 Err(e) => return Err(e),
             }
             if let Some((from, _)) = until.filter(|u| u.1 == step) {
@@ -96,7 +94,6 @@ impl Subject for GoesOn {
             ledger.part(PART, from..files.operations());
         }
         files.heal();
-        run.store().index_try_again();
         match content(run.store())? == run.truth.names() && index_is_right(run.store(), files.disk(), run.settings)? {
             true => {}
             false => self.count(|c| &mut c.other, "at the end of the work".to_owned()),
@@ -114,8 +111,10 @@ impl GoesOn {
         let right = |when: &str| match content(s) {
             Ok(is) if is == run.truth.names() => {}
             Ok(_) => self.count(|c| &mut c.other, format!("{what}, {when}")),
-            // made again when there is room
-            Err(Error::IndexBroken) => {}
+            // it waits for room, and is said to
+            Err(Error::Full) if s.trouble().no_index.is_some_and(|i| i.why == Broke::Full) => {
+                self.count(|c| &mut c.waits, what.to_owned());
+            }
             Err(e) => self.count(|c| &mut c.other, format!("{what}, {when}: {e}")),
         };
         right("after it");

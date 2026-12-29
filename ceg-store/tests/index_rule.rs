@@ -44,7 +44,7 @@ fn a_new_rule_on_a_full_disk() {
         let mut gone = disk.clone();
         gone.0.remove("index");
         let files = full(&gone);
-        assert!(matches!(open_as(&files, 3, settings), Err(Error::Full)));
+        assert!(matches!(open_as(&files, 3, settings), Err(Error::NoRoomForIndex { .. })));
         files.set_free(None);
         assert_eq!(lists(&open_as(&files, 3, settings).unwrap().0).unwrap(), said);
     }
@@ -64,7 +64,7 @@ fn a_new_rule_that_needs_more_room() {
     let mut disk = files.disk();
     disk.0.insert("index".into(), small);
     let files = full(&disk);
-    assert!(matches!(open_as(&files, 3, settings()), Err(Error::Full)));
+    assert!(matches!(open_as(&files, 3, settings()), Err(Error::NoRoomForIndex { .. })));
     files.set_free(None);
     assert_eq!(lists(&open_as(&files, 3, settings()).unwrap().0).unwrap(), said);
 }

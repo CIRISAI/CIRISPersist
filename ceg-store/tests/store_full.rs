@@ -44,12 +44,6 @@ fn a_flush_without_room_costs_nothing() {
         for n in 0..30 {
             s.set_proof(n + 2 + u64::from(n > 4), 2, &[9; 60_000]).unwrap();
         }
-        // more than there are free places in its file: the flush is refused, and not tried for ever
-        let refused = (20..30).any(|n| {
-            s.set_proof(n, 3, &[8; 300_000]).unwrap();
-            matches!(s.flush(), Err(Error::Full))
-        });
-        assert!(refused);
         let found = s.trouble();
         assert!(found.no_room > seen && found.stopped.is_none() && found.no_index.is_none(), "{found:?}");
         seen = found.no_room;
@@ -219,14 +213,15 @@ fn an_index_that_could_not_be_made_comes_back() {
     }
     files.fail_at(files.operations(), Fault::Full);
     let broken = (0..30).find_map(|n| s.statement(&id(n)).err());
-    assert!(matches!(broken, Some(Error::IndexBroken)), "{broken:?}");
+    assert!(matches!(broken, Some(Error::Full)), "{broken:?}");
     let found = s.trouble();
     let index = found.no_index.unwrap();
     assert!(index.why == Broke::Full && index.before == 31 && found.stopped.is_none(), "{index:?}");
+    assert!((60_000..1_000_000).contains(&found.room_at_least), "{}", found.room_at_least);
     // the same is not tried again and again
     let news = s.index_news().len();
     for n in 0..5 {
-        assert!(matches!(s.statement(&id(n)), Err(Error::IndexBroken)));
+        assert!(matches!(s.statement(&id(n)), Err(Error::Full)));
     }
     assert_eq!(s.index_news().len(), news);
     assert!(matches!(s.read(&held).unwrap().text, Text::Whole(b) if b == row(3)));
@@ -282,16 +277,66 @@ fn an_open_that_has_to_make_the_index() {
         let mut disk = files.disk();
         disk.0.remove("index");
         let copy = full(&SimFiles::from_disk(disk, false));
-        let mut tried = 0;
-        let s = loop {
-            match open(&copy) {
-                Ok((s, _)) => break s,
-                Err(Error::NoRoomForIndex { about }) => copy.set_free(Some(about)),
-                Err(e) => panic!("{rows} rows: {e}"),
-            }
-            tried += 1;
-        };
-        assert_eq!(tried, 1, "{rows} rows");
+        let had = files.disk().0["index"].len() as u64;
+        let Err(Error::NoRoomForIndex { at_least }) = open(&copy).map(drop) else { panic!("{rows} rows") };
+        assert!(at_least > 60_000 && at_least <= had, "{rows} rows: {at_least} of {had}");
+        copy.set_free(Some(at_least / 2));
+        assert!(matches!(open(&copy).map(drop), Err(Error::NoRoomForIndex { .. })), "{rows} rows");
+        copy.set_free(Some(had));
+        let (s, _) = open(&copy).unwrap();
         all_there(&s, rows, "no index");
     }
+}
+
+/// Many rows since the last flush, and no room for the index. With its usual cache they fit, and all is answered; a flush is
+/// refused, and not tried for ever. Without a cache they do not. Then what needs the index says that the disk is full, never that a
+/// row is not there; a place that is known is read. Nothing is deleted, and with room the next call has the index
+/// back, with its proofs, whichever call that is.
+#[test]
+fn where_the_rest_does_not_fit_nobody_gets_a_wrong_answer() {
+    let (mut waited, mut unflushed) = (0, 0);
+    for (n, free) in (0..400_000).step_by(9001).enumerate() {
+        for index_cache in [Some(0), None] {
+            let files = SimFiles::new();
+            let set = Settings { flush_every: 1000, index_cache, ..settings() };
+            let (s, _) = open_as(&files, 1, set).unwrap();
+            (0..60).for_each(|n| put(&s, n).unwrap());
+            s.set_proof(7, 1, b"proof").unwrap();
+            s.flush().unwrap();
+            let held = s.held(&id(5)).unwrap().unwrap();
+            files.set_free(Some(free));
+            let mut rows = 60;
+            while put(&s, rows).is_ok() {
+                rows += 1;
+            }
+            let flushed = s.flush();
+            assert!(matches!(flushed, Ok(()) | Err(Error::Full)), "{flushed:?}");
+            unflushed += u32::from(flushed.is_err() && index_cache.is_none());
+            let what = format!("{free} bytes free, {rows} rows, cache {index_cache:?}");
+            let mut full = 0;
+            for n in 0..rows {
+                match s.statement(&id(n)) {
+                    Ok(Some(v)) => assert!(matches!(v.text, Text::Whole(b) if b == row(n)), "{what}"),
+                    Err(Error::Full) => full += 1,
+                    other => panic!("{what}, {n}: {other:?}"),
+                }
+            }
+            assert!(matches!(s.read(&held).unwrap().text, Text::Whole(b) if b == row(5)), "{what}");
+            let found = s.trouble();
+            assert!(full == 0 || index_cache.is_some() && full == rows, "{what}: {full}");
+            assert_eq!(found.no_index.map(|i| i.why), (full > 0).then_some(Broke::Full), "{what}");
+            assert!(found.stopped.is_none());
+            waited += u32::from(full > 0);
+            files.set_free(Some(1 << 30));
+            match n % 2 {
+                0 => all_there(&s, rows, &what),
+                _ => put(&s, rows).unwrap(),
+            }
+            assert_eq!(s.proof(7).unwrap().unwrap().1, b"proof", "{what}");
+            assert!(s.trouble().no_index.is_none() && s.index_news().is_empty(), "{what}");
+            assert!(s.check().unwrap().found_nothing(), "{what}");
+        }
+    }
+    println!("{waited} times the index waited for room, {unflushed} times a flush was refused");
+    assert!(waited > 5 && unflushed > 5, "{waited}, {unflushed}");
 }

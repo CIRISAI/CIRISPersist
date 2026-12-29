@@ -80,14 +80,16 @@ ALL = [
     ("names that go with the index do not count", [(M, "            news.lost.append(&mut lost::marks(files, lost::INDEXED)?);\n", "")], LOST, "names_that_go"),
     ("what a tidying gives up has no place", [(C, "super::lost::INDEXED, &[mark])?;", "super::lost::INDEXED, &[mark & 0])?;")], LOST, "names_that_go"),
     # a full disk
-    ("a full disk deletes the index", [(A, "if self.broken().why == Some(Broke::Full) {", "if self.broken().why == Some(Broke::OtherLog) {")], FULL, ""),
-    ("an index that was opened again is not told the rest", [(A, "caught(|| follow(&w.log, index, &self.rule, (a, b), u32::MAX)).map_err(|_| Error::Stopped)?;", "_ = (a, b);")], FULL, ""),
-    ("what needs a flush goes on for ever", [(A, "Ok(()) if std::mem::replace(full, true) => return Err(Error::Full),", "Ok(()) if std::mem::replace(full, true) && false => return Err(Error::Full),")], FULL, ""),
+    ("a full disk deletes the index", [(A, "state.why == Some(Broke::Full) && !state.unmade", "false && !state.unmade")], FULL, ""),
+    ("where the rest does not fit it is made again", [(A, "                    Err(Error::Full) => {\n                        self.broken().waits = true;\n                        return Err(Error::Full);\n                    }\n", "")], FULL, "where_the"),
+    ("an index that was opened again is not told the rest", [(A, "caught(|| follow(&w.log, index, &self.rule, (a, b), u32::MAX))?;", "_ = (a, b);")], FULL, ""),
+    ("what needs a flush goes on for ever", [(A, "Ok(()) if std::mem::replace(full, true) => return Err(Error::Full),", "Ok(()) if std::mem::replace(full, true) && false => return Err(Error::Full),")], FULL, "where_the"),
     ("the flush is tried again at once", [(A, "        w.since = 0;\n        let mut state", "        let mut state")], FULL, ""),
-    ("an index that found no room waits for the host", [(A, "if state.why != Some(Broke::Full) || room <= state.room {", "if true || room <= state.room {")], FULL, "an_index"),
-    ("nobody asks whether there is more room", [(A, "if state.why != Some(Broke::Full) || room <= state.room {", "if state.why != Some(Broke::Full) {")], FULL, "an_index"),
+    ("a full disk uses up the tries", [(A, "(Some(Broke::Full), true, state.times - 1);", "(Some(Broke::Full), true, state.times);")], FULL, "an_index"),
+    ("it is made again and again while the disk is full", [(A, "if state.waits && room.is_some()", "if false && room.is_some()")], FULL, "an_index"),
+    ("an index that is half made is opened", [(A, "                state.unmade = true;\n", "")], FULL, "an_index"),
     ("a store that stopped does not say why", [(A, "let why = e.map_or(Broke::Stopped, why);", "let why = e.map_or(Broke::Stopped, |_| Broke::Stopped);")], FULL, "why_it"),
-    ("an open says too little room", [(M, "about: (log + LEAST_INDEX)", "about: (log / 9 + LEAST_INDEX / 9)")], FULL, "an_open"),
+    ("an open says too little room", [(M, "had.unwrap_or(0).max(least_room(next))", "had.unwrap_or(0).max(least_room(next) / 9)"), (M, "at_least: had.max(least_room(rows))", "at_least: had.max(least_room(rows) / 9)")], FULL, "an_open"),
 ]
 
 only = sys.argv[2:]

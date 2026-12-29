@@ -82,9 +82,11 @@
 //! needs the index gives `Error::IndexBroken` until the host says [`Store::index_try_again`], and the rest goes on.
 //!
 //! **A full disk does not cost the index.** If it finds no room for a flush its file is opened again and told what the log has
-//! since; only proofs that were set since the flush before are gone. It is not made again for that, unless what it has to be told is more
-//! than its cache takes: then it is made anew and small, for reads go before proofs. The next change flushes when that is due, so
-//! with room again nobody has to do anything. What is stopped or broken, since when and why: [`Store::trouble`].
+//! since; only proofs that were set since the flush before are gone. So reads are answered throughout, **as long as the rows since the last flush
+//! fit into the index's cache**: with 1 MB and 8 MB they did in 24 of 24 tries, with none or 64 KB in none; and of 1,000,000 rows with no
+//! free place in the file 53 commits of one row fitted into 8 MB, and not one commit of 100 rows. Where they do not fit, what needs the index gives
+//! `Error::Full`, never a wrong answer, and [`Store::read`] goes on. Nothing is deleted for that. With room again the next call has the index back
+//! by itself, and nobody has to do anything. What is stopped or missing, since when and why: [`Store::trouble`].
 //!
 //! **What cannot be caught:** a panic in a program built with `panic = "abort"`, and a second panic during the first.
 //!
@@ -106,10 +108,10 @@
 //! for exactly this log is deleted before anything reads it, and made again.
 use crate::{
     files::{Durability, File, Files},
-    index::{Commit, Fact, Index, Walk},
+    index::{least_room, Commit, Fact, Index, Walk},
     log::{self, Aside, Damage, Log, Reader, Which, LOOSE, PIECES},
     turns::Turns,
-    types::{At, Id, Position, Rule, Space},
+    types::{At, Id, Number, Position, Rule, Space},
     Error, Result,
 };
 use std::{
@@ -161,8 +163,6 @@ const CLOSED_MAGIC: [u8; 8] = *b"cegclose";
 /// after so many of those.
 const AT_ONCE: usize = 1024;
 const FLUSH_WALK: u32 = 64;
-/// An index with a few rows in it has this many bytes.
-const LEAST_INDEX: u64 = 160_000;
 
 /// How the store is set.
 #[derive(Clone, Copy, Debug)]
@@ -384,7 +384,15 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         // before the index or the word of a close is touched
         log::refuse_newer(&*log_files)?;
         let mended = distrust(&*files, &log_files, settings.log, &rule)?;
-        let mut index = index().map_err(|e| no_room(&*files, e))?;
+        let had = room_for(&*files, 0);
+        let mut index = match index() {
+            Err(Error::Full) => {
+                // how many rows there are the log says, if there is room to open it
+                let rows = open_log(&log_files, settings.log, Default::default()).map_or(0, |l| l.0.next_number());
+                return Err(Error::NoRoomForIndex { at_least: had.max(least_room(rows)) });
+            }
+            index => index?,
+        };
         let (mut a, mut b, version) = index.covers();
         let nothing = <(Position, Position)>::default();
         let (salts, tied) = (log::salts(&*log_files)?, Some(index.tied_to()));
@@ -470,7 +478,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                         opening.index_broke.get_or_insert_with(|| again::why(&e));
                         make()
                     })
-                    .map_err(|e| no_room(&*files, e))?
+                    .map_err(|e| match e {
+                        Error::Full => Error::NoRoomForIndex { at_least: had.max(least_room(log.next_number())) },
+                        e => e,
+                    })?
             }
         };
         if from == nothing && walked.something {
@@ -780,17 +791,10 @@ fn open_log<F: Files>(
     })
 }
 
-/// The index could not be made. If that was for want of room: how much more there should be, by the size of the statements' log.
-fn no_room<F: Files>(files: &F, e: Error) -> Error {
-    let size = |name: &str| files.open(name, false).ok().flatten().and_then(|f| f.size().ok()).unwrap_or(0);
-    match e {
-        Error::Full => {
-            let names = files.names("").ok().flatten().unwrap_or_default();
-            let log: u64 = names.iter().filter(|n| n.starts_with("log-")).map(|n| size(n)).sum();
-            Error::NoRoomForIndex { about: (log + LEAST_INDEX).saturating_sub(size(INDEX)) }
-        }
-        e => e,
-    }
+/// So many bytes an index takes at least: as many as the file that is there, or what the rows take alone.
+fn room_for<F: Files>(files: &F, next: Number) -> u64 {
+    let had = files.open(INDEX, false).ok().flatten().and_then(|f| f.size().ok());
+    had.unwrap_or(0).max(least_room(next))
 }
 
 /// On a disk that does not keep syncs: delete an index the store was not closed with, before anybody reads it.

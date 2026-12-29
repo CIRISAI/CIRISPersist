@@ -13,9 +13,9 @@ pub enum Error {
     /// The disk is full, and the store cannot be opened: its index has to be made from the log, for it is gone or of no use, and
     /// there is no room for it. Nothing is lost and nothing was changed. Open it again when there is more room.
     NoRoomForIndex {
-        /// So many bytes more should be free. A guess from the size of the log: with short statements or many names in them it
-        /// can be too little, with long statements it is too much.
-        about: u64,
+        /// So many bytes should be free at the least: as many as the index had, or what so many statements take that name
+        /// nothing. Usual ones took up to six times as much.
+        at_least: u64,
     },
     /// Another process holds the store.
     Locked,
@@ -53,8 +53,8 @@ impl fmt::Display for Error {
         match self {
             Error::Io(e) => write!(f, "the file layer: {e}"),
             Error::Full => f.write_str("the disk is full"),
-            Error::NoRoomForIndex { about } => {
-                write!(f, "the disk is full, and the index has to be made: about {about} bytes more are needed")
+            Error::NoRoomForIndex { at_least } => {
+                write!(f, "the disk is full, and the index has to be made: that takes {at_least} bytes at least")
             }
             Error::Locked => f.write_str("another process holds the store"),
             Error::Damaged { file, at } => write!(f, "a damaged record in {file} at {at}"),
