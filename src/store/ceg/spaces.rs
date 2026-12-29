@@ -142,7 +142,7 @@ spaces! {
     /// last note.
     ROUTES = 49;
 
-    // ---- the part "agent", for the group "rest" (DIAL.md)
+    // ---- the part "agent" again
     /// How a node can be dialled, from a code this device was shown (`ceg_dial_hints`). Key: SHA-256 of the node's id.
     DIAL_HINTS = 50;
 }

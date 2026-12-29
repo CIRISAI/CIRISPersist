@@ -94,8 +94,8 @@ async fn a_statement_is_there_after_a_close_and_an_open() {
 #[tokio::test]
 async fn a_function_that_is_not_written_says_so_by_its_name() {
     let engine = open("ceg::memory:").await.unwrap();
-    let said = engine.store_space().await.unwrap_err().to_string();
-    assert!(said.contains("ceg: not yet: store_space"), "{said}");
+    let said = engine.blackhole_list().await.unwrap_err().to_string();
+    assert!(said.contains("ceg: not yet: blackhole_list"), "{said}");
 }
 
 /// Edge's doors for a file's bytes in steps (`src/engine/piece_doors.rs`) reach this backend too: on an empty store
