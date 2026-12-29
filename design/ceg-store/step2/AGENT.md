@@ -359,7 +359,8 @@ mending the fact is whole, the news does not name it any more, and the count sta
 To end that needs a door that drops one damaged record by its key, for whoever has judged it. There is none, and none is designed yet.
 
 **After a change of owner** (ran). A full sync takes the former owner's nodes out by their notes, and only by those it can read. A damaged one is not written anew either, for the rows of the former owner's time are not
-opened any more. So **the node stays in the graph, and the sync counts nothing as failed**. The agent can neither put nor forget it: both are errors. The host can delete it from the graph alone, and it stays away.
+opened any more. So **the node stays in the graph, and the sync counts nothing as failed**. The agent can neither put nor forget it: both are errors. The host can delete it from the graph alone, and it stays away. The news says that beside the damaged note.
+**For step 3:** the sync could take out what it shows and cannot read the note of; the store cannot know whose it was.
 
 **What rests on "there is none" and deletes for good:** none of this part's reads (read: the callers in `ask::agent_records` and `engine::agent_doors`, and for the hints and the group of `DOORS-2.md` the doors themselves). A version
 that is missing lets another stay that would have been withdrawn, not the other way round.
@@ -391,10 +392,22 @@ Not run: the end of the key that wrote the forgetting, where the row stays and m
 A node, an edge and a record are found here by a hash with the content master in it (section 5; the record's name key is made so in `src/ask`, on both stores).
 
 - **While the master is missing** every read and every verb of the agent is an error that says so, and nothing is written (ran). None reads it as "none".
-- **After `make_new_content_keys` the old nodes are not found any more, and they are still there** (ran). `get_node` says none. `agent_graph_forget_node` says that there was none, and the node's words stay in the store in clear. A sync says
-  `failed: 0` and shows nothing again, for the versions' own keys were sealed under the old master.
-- **SQLite does not have this** (ran, `a_new_content_master_hides_no_node`): ids stand in clear there, a new master hides no node, and what is forgotten goes.
-- With the old master brought back all is found again (read: the hash is the same).
+- **When the host orders new keys, every name is made anew** (`rename_all` in `graph.rs` and in `agent_records.rs`, called by `make_new_content_keys` and by `bring_back_content_master` under their lock, before the master is kept). Without that no node was found, forgetting
+  one said that there was none, and its words stayed in clear (ran, before it was written). SQLite never had this: ids stand in clear there (ran, `a_new_content_master_hides_no_node`).
 
-**Proposal, not built.** Nodes and edges carry their scope and id in their value. So one pass can put each under its new key, with no need of the old one: when `make_new_content_keys` or `bring_back_content_master` has changed the master,
-in one `change`. A damaged one cannot be read and would go, and be told. It belongs to section 5's decision that the key has the master in it, and that was the lead's.
+- **No old key is needed**: nodes and edges have their scope and id in the value, and a note has the agent and the record's name.
+- **It is many commits, and a cut between any two harms nothing** (ran: `all_names_are_made_anew` in `tests/ceg_agent_cuts.rs`, the disk cut behind every operation, 9 states between on 444 disks). 256 nodes or edges are one commit, and each record of an agent is one. The new master is kept last. Every way out makes all names again from the values, whatever name a fact has: the host orders new
+  keys again, or brings the old master back.
+- **That it is under way is a fact, `NAMES_UNDER_WAY`.** It is the first commit, before the first name, and it is taken away in the write that keeps the master. It is there for the one case in which a master counts and some names are not its own: the order was
+  cut, and then the old master's record reads whole again by itself. While it stands:
+  - an open says `Signal::Unfinished` with the work "the names under a content key", and `News::unfinished` names it with the two calls that end it, `make_new_content_keys` and `bring_back_content_master`;
+  - every read by a name is an error that says the same, and never "none" (`get_node`, the edges, a record's versions and view, the full sync), and no verb of the graph writes;
+  - either call makes the names under the master that counts, and takes the fact away. `make_new_content_keys` then makes no key, and answers with an empty list. (All ran: the same test, and `an_open_tells_of_names_that_are_half_made` in `tests/ceg_agent_damage.rs`.)
+- **A forgetting does not say its record's name.** It is renamed with the versions that do. If none is left, which is the usual case after a forgetting, its note goes. The row is opened again by a sync, once another place of the agent has given its
+  key for the new pair; until then `AgentSync::sealed` counts it, and a version that had not heard of it counts. `rename_all` says how many (`nameless`).
+- The versions' own keys were sealed under the old master. So the node is shown as it was, its versions wait for their keys, and the agent can put it and forget it (ran).
+- **What `agent_graph_sync(true)` finds after new keys, and the old master is not back:** the records and what is shown of them. It opens no version, neither its own nor another place's, until their keys are given for the new pair.
+  **With the old master back** beside the new one it opens all again, the forgettings without a name too (ran, `with_the_old_master_back_the_versions_are_open`).
+- **How long:** 100,000 nodes of 300 bytes and 10,000 edges in 6.5 to 6.9 seconds with optimisation (three runs), 14.5 without, on this machine. The files grew from 97 to 171 MB until a tidying. Writers wait for that time, readers do not.
+  **The host orders the new keys, and so chooses the moment.** Where all names are right already, only `NAMES_UNDER_WAY` is written and taken away.
+- A damaged node or edge keeps its old name: no call finds it, and the news names it. A damaged note is tried again by each full sync.

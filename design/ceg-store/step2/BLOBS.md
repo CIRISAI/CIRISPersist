@@ -225,6 +225,7 @@ And for a chunked file, more:
 | a held row that cannot be read, and that names them or had them (`damaged_row_that_needs`, part "rows") | always, no record has to be lost | "bytes left: a damaged row may still need them", or "withdrawn words left: a damaged row may still need them" where a withdrawal's tombstone names them |
 | a held manifest that lists the chunk, and nothing says of which stream it is. It is a public file's, for a sealed one names its stream | where facts were lost | "a chunk left that a held file may still need" |
 | a held row that has the digest in it, and no record that it had the words | where facts were lost and nobody knows which | "words left: another row states their digest, and its record may be lost" |
+| a held row of a public file of the same size, where nothing says which list of chunks its stream has. The list may be the same: it does not name a stream | where facts were lost and nobody knows which | "bytes of a file left: another file of the same size may have them" |
 | the stream that the chunk or the manifest is of, where no head of it is held. The head says whose the stream is. Without it the withdrawal of anybody's file row that names the stream would take the file | where facts were lost | "bytes of a stream left: whose it is may be lost" |
 
 - **A takedown or a purge that names the bytes takes them all the same.** It is told from a withdrawal by the `legal_basis` in the header of the notice. A
@@ -236,6 +237,13 @@ And for a chunked file, more:
 - **A lost head does not come back with the manifest while the manifest is held:** `put_manifest` in `src/ask/chunks.rs` answers "already held" before it looks at
   the head (ran). So the manifest's bytes have to go first.
 - While the bytes wait, a withdrawn row gives them to nobody. They stay in the store's file, and what was sealed stays sealed.
+- **One public file in two streams.** The two have one list of chunks and the same chunks. If every fact that names the second stream is lost, its file row is still held, and it
+  states the stream and the size. So a row of the same size counts, unless its stream has another list. **A file whose row is held and whose bytes never came
+  looks the same**, and holds up the withdrawal of a file of just that size. In v63.8.0 the second stream never gets the list, so its file is not whole
+  here in any case; from 63.9.0 on it can be. What is judged goes in the order of `bytes_left()`, the chunks before their list, or the list alone and then the sweep.
+- **A list of files in the cache** (found by "keys and fold"): whoever makes room signs `none` for the list, asks for its delete, and signs `here` again after a "no". So
+  `tree_cache_entries` leaves out a list whose delete was asked for since the open and still waits. It is asked for once in an open, and its bytes are not counted
+  in the budget meanwhile. A list whose own row is whole does not wait: only a digest among hidden words counts.
 - `discard_trace_blob` does not wait. It looks at the index, which a damaged row is still in.
 - **Two rows had the same words, both are whole, and only the record of that is lost** (decided by the lead). What the store knows of its loss decides:
 
@@ -243,12 +251,19 @@ And for a chunked file, more:
   |---|---|
   | is damaged, and the index still has its key | leaves them, and nothing waits: the key says it all (`blob_received_under` reads keys) |
   | is not there, and no lost record is without a name (others may be damaged) | takes them: it is not in doubt |
-  | is not there, and the store lost records that nobody can name | waits, if a held row has the digest in it and no record |
+  | is not there, and the store lost records that nobody can name | waits, if a held row has the digest among its hidden words and no record |
 
   A row whose words are withdrawn does not count: the header of its notice names it. In the third case **a row that only quotes the digest looks the same** as one that
-  had the words, so it holds the delete up too. Its count has a name of its own. To find such a row every held statement is read, with the lock held.
+  had the words, so it holds the delete up too. Its count has a name of its own. Only rows that were there at the first such question after an open count:
+  nothing more is lost before the next open, so a row that comes later and has no record had no words.
+  To know them every held statement is read once, before the lock is taken, and the digests are kept in memory. **Measured** once on 2026-12-29, a release
+  build in a cloud machine (`how_long_a_delete_takes_after_a_loss`): the first such delete after an open took 115 ms with 10,000 held statements and 1.7 s with 100,000, each
+  later one 1 ms. In the test each statement hides one word.
+- **Where this rests on the store's own word.** It cannot tell that the very last commits of its log were lost, if the index is gone too (`../STEP2.md`, "What it
+  cannot tell of"; seen in a test here). And there is a state in which it loses its whole log of facts and says nothing (found by part S; parts B and D mend it). In
+  both it says "nothing is lost", and then the words go. Nothing above the store is built around that. **The commit that ends the second one is to be named here.**
 
-Ran, through the engine: `tests/ceg_bytes_left.rs` (words with one row, with two, with a damaged one, or one whose record is lost or damaged, and each end of the wait; a file whose head is lost),
+Ran, through the engine: `tests/ceg_bytes_left.rs` (words with one row, with two, with a damaged one, or one whose record is lost or damaged, and each end of the wait; a file whose head is lost; a file that was posted twice),
 `tests/ceg_damaged_row.rs` (part "rows"), `a_withdrawal_beside_a_file_whose_links_are_lost`. On the store alone: `a_delete_waits_for_a_damaged_row`,
 `a_delete_waits_where_the_header_is_damaged_and_for_a_child`, `a_lost_link_is_read_from_the_manifest`.
 

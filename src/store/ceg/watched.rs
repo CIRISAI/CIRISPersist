@@ -8,14 +8,15 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::ops::Deref;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ceg_store::index::RedbIndex;
 use ceg_store::log::Change;
 use ceg_store::store::{Kept, Opening, Settings};
-use ceg_store::types::{Id, Number, Put};
-use ceg_store::Result;
+use ceg_store::types::{Id, Number, Put, Space};
+use ceg_store::{Error, Result};
 
 use super::{CegRule, HostFiles};
 
@@ -25,6 +26,19 @@ type Inner = super::noted::Noted;
 pub(crate) struct CegStore {
     store: Inner,
     watch: Watch,
+    folder: Option<PathBuf>,
+}
+
+/// The kinds of facts for which the disk gives an error, by the store's folder.
+static CANNOT_READ: Mutex<BTreeSet<(PathBuf, Space)>> = Mutex::new(BTreeSet::new());
+
+pub(super) fn cannot_read(folder: &Path, space: Space, now: bool) {
+    let it = (folder.to_owned(), space);
+    if now {
+        open(&CANNOT_READ).insert(it);
+    } else {
+        open(&CANNOT_READ).remove(&it);
+    }
 }
 
 /// What one call of a function did.
@@ -149,8 +163,26 @@ impl CegStore {
         folder: Option<&std::path::Path>,
     ) -> Result<(Self, Opening)> {
         let (store, opening) = Inner::open(files, index, rule, settings, folder)?;
+        let folder = folder.map(std::path::Path::to_owned);
         let watch = Watch::default();
-        Ok((Self { store, watch }, opening))
+        let this = Self {
+            store,
+            watch,
+            folder,
+        };
+        Ok((this, opening))
+    }
+
+    /// The store's own, but where a test says that the disk gives an error ([`cannot_read`]).
+    pub(crate) fn fact(&self, space: Space, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        let folder = self.folder.as_ref();
+        let error = folder.is_some_and(|f| open(&CANNOT_READ).contains(&(f.clone(), space)));
+        if error && self.store.fact(space, key)?.is_some() {
+            return Err(Error::Io(std::io::Error::other(
+                "a test's: the disk gives an error",
+            )));
+        }
+        self.store.fact(space, key)
     }
 
     /// This thread works for this function now.

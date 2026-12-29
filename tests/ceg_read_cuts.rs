@@ -249,20 +249,18 @@ async fn the_host_decides_about_a_lost_key() {
             &[("the old one", &bring_back), ("a look", &look)],
         )
         .await
-        .is(&["make_new_content_keys", "make_new_content_keys"], &[]);
+        .is(&["make_new_content_keys"], &[]);
         let (master, kem) = ("the content master", "the content KEM identity");
         let both = if pair {
             vec![master, kem]
         } else {
             vec![master]
         };
-        // KNOWN: with the new master written and the pair not, a start says nothing where an old pair is there, which no key
-        // opens; the first need says it. To be turned round when the order is one write.
-        let half = if pair { vec![kem] } else { vec![] };
-        let expected = [(both.clone(), both), (half, vec![kem]), (vec![], vec![])];
-        assert_eq!(told.take(), expected);
-        // KNOWN: the old key counts only where nothing of the order was written
-        assert_eq!(back.take(), [(true, true), (false, false), (false, false)]);
+        // one write: the order is whole or not there, and the start says it
+        assert_eq!(told.take(), [(both.clone(), both), (vec![], vec![])]);
+        // the old key counts where the order was not written; behind it, it opens the old words all the same
+        assert_eq!(back.take(), [(true, true), (false, true)]);
+        // the door goes on on its disk, so each has one of its own
         let name = format!("the old key is brought back, {what} lost");
         cut(&name, &another, &start, &[], &bring_back, &[])
             .await
@@ -342,4 +340,101 @@ async fn a_read_makes_no_content_key() {
     )
     .await
     .is(&[], &[]);
+}
+
+/// The old master comes back behind an ordered one: what it wrapped is wrapped anew, a page of 512 keys at a time, and of 16 under test. Here are two pages.
+/// A cut leaves some for the next call, and that does the rest.
+#[tokio::test]
+async fn old_keys_are_wrapped_anew() {
+    let p = person(0xD9, M).await;
+    let (_, shown) = note(&p, "words from before", 500).await;
+    let id = row(&shown);
+    let (files, copy) = without_its_key(0xD9, &[p.record.clone(), shown], false).await;
+    let prepare: Door = Box::new(|e| {
+        Box::pin(async move {
+            let ciris_persist::BackendDispatch::Ceg(ceg) = e.backend() else {
+                panic!("not the CEG store");
+            };
+            let look = everything(e);
+            let grant = look.iter().find(|l| kind(l) == "BLOB_GRANT");
+            let key = grant.expect("a key").split(' ').nth(2).expect("its place");
+            let key = hex::decode(key).expect("hex");
+            let tests = ceg.for_tests();
+            let value = tests.fact("BLOB_GRANT", &key).await.expect("a look");
+            let value = value.expect("it is there");
+            // the same key at other places, before it and behind
+            for n in 0..24u16 {
+                let mut at = key.clone();
+                at[..2].copy_from_slice(&(n * 2700).to_be_bytes());
+                tests
+                    .put_fact("BLOB_GRANT", &at, &value)
+                    .await
+                    .expect("put");
+            }
+            e.make_new_content_keys().await.expect("ordered");
+            String::new()
+        })
+    });
+    let copy = Arc::new(copy);
+    let back: Door = Box::new(move |e| {
+        let copy = copy.clone();
+        Box::pin(async move {
+            let counts = e.bring_back_content_master(&copy).await.expect("taken");
+            assert!(!counts, "the ordered one counts");
+            let read = e.row_payload_opened(&id).await.expect("it opens");
+            assert!(format!("{read:?}").contains("words from before"));
+            let left = e.wrap_anew_from_old_masters().await.expect("asked");
+            assert_eq!(left, 0, "whatever a cut left, all are wrapped anew");
+            String::new()
+        })
+    });
+    // what a host sees at a start behind a cut: whether the old one is there, whether the old words are read, and whether it is told
+    // that keys are left to wrap
+    let seen = Rc::new(RefCell::new(vec![]));
+    let look: Door = {
+        let seen = seen.clone();
+        Box::new(move |e| {
+            let seen = seen.clone();
+            Box::pin(async move {
+                let news = e.store_news().expect("this backend has news");
+                let master = news
+                    .new_keys
+                    .iter()
+                    .find(|k| k.what == "the content master");
+                let there = master.expect("it was ordered").old_is_there;
+                let read = e.row_payload_opened(&id).await.is_ok();
+                let mut left = news.unfinished.iter();
+                let left =
+                    left.any(|u| u.work == "Engine::wrap_anew_from_old_masters" && u.left > 0);
+                seen.borrow_mut().push((there, read, left));
+                String::new()
+            })
+        })
+    };
+    let node = node(0xD9, &[]);
+    cut(
+        "old keys are wrapped anew",
+        &files,
+        &node,
+        &[&prepare],
+        &back,
+        &[("a look", &look)],
+    )
+    .await
+    .is(
+        &[
+            "bring_back_content_master",
+            "wrap_anew_from_old_masters",
+            "wrap_anew_from_old_masters",
+            // the note that none is left
+            "wrap_anew_from_old_masters",
+        ],
+        &[],
+    );
+    // behind the first write the news says that the old one is there, and that keys are left to wrap, until none is
+    let seen = seen.take();
+    assert_eq!(seen[..2], [(false, false, false), (true, false, true)]);
+    // which page the words' key is on is drawn
+    assert_eq!((seen.len(), seen[2].0, seen[2].2), (5, true, true));
+    assert_eq!(seen[3..], [(true, true, false); 2]);
 }

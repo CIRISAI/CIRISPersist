@@ -181,6 +181,17 @@ fn store(
             Err(e) => return Err(e.into()),
         }
     }
+    let aside = view.aside();
+    for kind in [Kind::Statements, Kind::Own] {
+        let files: Vec<_> = aside.iter().filter(|a| a.0 == kind).collect();
+        if !files.is_empty() {
+            let will = if view.is_lost(kind) { "the next open would set aside" } else { "set aside" };
+            writeln!(out, "files of {} that was lost, {will}: {}", kind.words(), files.len())?;
+            for (_, name, bytes) in files {
+                writeln!(out, "  {name:<14}  {bytes:>12} bytes")?;
+            }
+        }
+    }
     writeln!(out, "segments of own facts")?;
     view.segments(Kind::Own, AsIt::Lies, &mut |number, segment| {
         let Some((s, salt)) = segment else { return Ok(()) };

@@ -685,7 +685,7 @@ impl Statements<'_> {
                 }
                 Ok(past)
             }
-            RowSelector::Over(seeds) => self.over(seeds),
+            RowSelector::Over(seeds) => self.over(seeds, None),
             RowSelector::OverIn(seeds, families) => self.over_in(seeds, families),
             RowSelector::RoomRoster(group) => self.rows(&[Keys::roster(group)]),
         }
@@ -738,22 +738,52 @@ impl Statements<'_> {
         Ok(voice.is_some_and(|b| typ_of(&b).is_none_or(|t| t == ROW_TYP)))
     }
 
-    /// The held ones of these rows, and every held row that names one of them or a row over them.
-    fn over(&self, seeds: &[RowId]) -> Result<Rows, StoreError> {
+    /// The held ones of these rows, and every held row that names one of them or a row over them; only the ones among
+    /// `asked`, where it is given.
+    ///
+    /// A row whose text is damaged is missing: it is over nothing, and no way leads through it. The index still has its
+    /// names, so the text of each row on a way to an answer is read, and of no other.
+    fn over(&self, seeds: &[RowId], asked: Option<&Rows>) -> Result<Rows, StoreError> {
+        // from the seeds up, by the index alone
+        let mut namers: HashMap<RowId, Rows> = HashMap::new();
+        let mut names: HashMap<RowId, Vec<RowId>> = HashMap::new();
+        let mut next = seeds.to_vec();
+        while let Some(row) = next.pop() {
+            if namers.contains_key(&row) {
+                continue;
+            }
+            let above = self.naming(&row)?;
+            for namer in &above {
+                names.entry(*namer).or_default().push(row);
+                next.push(*namer);
+            }
+            namers.insert(row, above);
+        }
+        // the rows on a way from a seed to an answer
+        let is_asked = |row: &RowId| asked.is_none_or(|a| a.contains(row));
+        let mut on_a_way = Rows::new();
+        let mut next: Vec<RowId> = names.keys().copied().filter(is_asked).collect();
+        while let Some(row) = next.pop() {
+            if on_a_way.insert(row) {
+                next.extend(names.get(&row).into_iter().flatten().copied());
+            }
+        }
+        // and up again, through those that can be read
         let mut over = Rows::new();
         for seed in seeds {
-            if self.is_row(seed)? {
+            if is_asked(seed) && self.is_row(seed)? {
                 over.insert(*seed);
             }
         }
-        let (mut asked, mut next) = (Rows::new(), seeds.to_vec());
+        let (mut looked, mut next) = (Rows::new(), seeds.to_vec());
         while let Some(row) = next.pop() {
-            if !asked.insert(row) {
-                continue;
-            }
-            for namer in self.naming(&row)? {
-                over.insert(namer);
-                next.push(namer);
+            for namer in namers.get(&row).into_iter().flatten() {
+                if on_a_way.contains(namer) && looked.insert(*namer) && self.is_row(namer)? {
+                    next.push(*namer);
+                    if is_asked(namer) {
+                        over.insert(*namer);
+                    }
+                }
             }
         }
         Ok(over)
@@ -766,13 +796,12 @@ impl Statements<'_> {
     /// answer is the same either way.
     fn over_in(&self, seeds: &[RowId], families: &[String]) -> Result<Rows, StoreError> {
         if families.is_empty() {
-            return self.over(seeds);
+            return self.over(seeds, None);
         }
         let keys: Vec<Key> = families.iter().map(|f| Keys::family(f)).collect();
         let candidates = self.rows(&keys)?;
         if candidates.len() > FEW {
-            let over = self.over(seeds)?;
-            return Ok(over.intersection(&candidates).copied().collect());
+            return self.over(seeds, Some(&candidates));
         }
         let seeds: Rows = seeds.iter().copied().collect();
         let mut named_by: HashMap<RowId, Vec<RowId>> = HashMap::new();
@@ -794,7 +823,12 @@ impl Statements<'_> {
             let namers = named_by.get(&row).into_iter().flatten().copied();
             next.extend(namers.filter(|n| over.insert(*n)));
         }
-        over.extend(seeds);
+        // a seed is an answer itself, if it can be read
+        for seed in candidates.intersection(&seeds) {
+            if self.is_row(seed)? {
+                over.insert(*seed);
+            }
+        }
         Ok(candidates.intersection(&over).copied().collect())
     }
 

@@ -29,11 +29,14 @@
 //!   then the open takes the other. An open does the same if the last process did not come to it.
 //! - **All of it rests on syncs that are kept.** On a volume that says of a sync that it was done, and it was not, a
 //!   power cut can leave a mix of two times under sums that are right, above all if a head is damaged too
-//!   (`tests/index_no_syncs.rs` counts it). Then the index may say something wrong or redb may panic. The index catches one in an open or
-//!   in closing, the store the others. **A panic where the host is built with `panic = "abort"`, or a panic during another
-//!   panic, ends the process and nobody can catch it.**
-//!   So where [`crate::files::Durability`] promises nothing the store uses an index only
-//!   after a close, and that is only a help: the disk may have lost what was written before the word of the close.
+//!   (`tests/index_no_syncs.rs` counts it). Then the index may say something wrong or redb may panic. The index catches
+//!   a panic in an open or in closing, the store the others. **A panic where the host is built with `panic = "abort"`,
+//!   or a panic during another panic, ends the process and nobody can catch it.** Closing an index that is broken where
+//!   nobody has read did that about once in 750 times, over bytes that a test had forged; no disk that keeps syncs has
+//!   made such bytes in any run.
+//!   What the store adds: where [`crate::files::Durability`] promises nothing it uses an index only if the last close
+//!   wrote down, in the file `closed`, that it ended just where the log ends now, and else makes it again. That is a
+//!   help and no proof, for such a disk may have kept that word and lost blocks from before it.
 //! - redb never writes over a block that its last safe commit can reach, and with its two-phase commit it
 //!   names new blocks only after a sync of them. So a block or a sum that a power cut tore is one nobody
 //!   reads. A sums block is written in place, but the sums of all other blocks in it stay the same bytes.

@@ -216,9 +216,9 @@ Six functions were reached on 63.6.2, and `get_halt_latch` came with the tag v63
 
 | function | SQLite | the new store |
 |---|---|---|
-| `set_active_halt` | one line for each accord. The same halt again keeps `set_at` and takes the new latch, also none. A latch that is no JSON is refused (all ran) | a fact in `HALTS`, key SHA-256 of the accord's id. The look and the write under the lock |
-| `get_active_halt` | the line | the fact |
-| `get_halt_latch` | the latch of the line, also where no halt stands (ran) | the fact |
+| `set_active_halt` | one line for each accord. The same halt again keeps `set_at` and takes the new latch, also none. A latch that is no JSON is refused (all ran) | two facts in `HALTS` with the same value, keys SHA-256 of the accord's id, and the same with a 2 behind it. The look and the write under the lock |
+| `get_active_halt` | the line | the newer copy that can be read. None can: a halt with a fixed name ("The record of the halts") |
+| `get_halt_latch` | the latch of the line, also where no halt stands (ran) | the same. None can be read: none, and it is counted |
 | `clear_active_halt` | deletes the line only if it is of that halt (ran) | the same, under the lock |
 | `removal_ack_put` | one line for each request. The first answer stays (ran for the new store; for SQLite only that a second answer changes no list) | a fact in `REMOVAL_ACKS`, key the request's row id, value the time |
 | `removal_acks_among` | those of the list that have a line (ran) | the facts |
@@ -354,7 +354,7 @@ with Persist's rule. The rows about the accord are read on the tag v63.8.0, the 
 | a **key** in `KEYS` | the held `key:record` rows of the key | **yes**, by `project_recorded_key` | the places in the order of serving, and through which door the record came: a key that came in a bundle only has no fact today and would get one |
 | a **revocation** in `REVOCATIONS` | the key's lane and the Kernel's `key_ends` | **partly.** The Kernel is asked about today's rows. SQLite never takes a revocation away again, so one that was honoured once and is not now would be missing | the places, the order among those with one instant, and which voice and receipts its copy of the statement had |
 
-**A second copy is worth most for the latch and for the fold records.** The latch counts time, which nothing else knows. A lost one errs
+**A second copy is worth most for the latch, which has one now, and for the fold records.** The latch counts time, which nothing else knows. A lost one errs
 towards the halt; a lost fold record of a short bundle errs towards "trusted". Both are few and small: 48 fold records were written in
 275 tests, and there is one latch for each accord. For the keys and revocations a repair is enough.
 
@@ -417,11 +417,61 @@ made again from the statements that are held (section 9 has the detail; "read" b
 | `fold_held`, `fold_held_page`: a bundle short of its count | lets through, and little | its voices are read as a concluded bundle's. **Run: it is still not in force**, for the count is asked again of the voices. `STEP2.md` said that a first one is rooted by its own id; that was read, and is wrong for a short one | **partly**: short or not can be asked again; since when, and that it was concluded once, not |
 | ... a row of the accord's lifecycle that is short | **lets through** | a lift that is short reads as concluded | **yes**, from its voices and the roster |
 | ... an invocation held as a replay | **lets through** | the replay reads as a new one | **yes**, by `replay_fold` |
-| `fold_state`: a halt that was judged | holds back | it is judged anew and can latch again: it errs towards the halt | **no** |
+| `fold_state`: a halt that was judged; a lifecycle row that counted | **lets through** | the halt is judged anew. If its signer has no seat any more and the latch does not have it, it does not halt. A confirmation over a bundle that was replaced does not count | **no** |
 | `get_active_halt` | **lets through**, a host only | it says that there is no halt. `halt_in_force`, which the doors ask, errs towards the halt (below) | **partly**: the held halts are applied again, by the latch's own reading |
-| `get_halt_latch` | holds back | a halt that lapsed stands again, and its fuse runs anew | **partly**: not how much of a fuse has run |
+| `get_halt_latch` | **lets through** | see "The record of the halts" | **partly** |
 | `removal_acks_among` | holds back | the device stays silent; the person can answer again | **no** |
 | peers and routes (they do not ask) | a hint | they are announced again | **no** |
+
+### The record of the halts
+
+**The rule: a halt has to arrive.** Damage to what this device wrote down of an accord's halts must never make it refuse one. On 63.9.0 every door that keeps a row about a
+halt, or a bundle, reads this record first, so an error there would keep nothing. (Run on 63.9.0 with the error passed on: the halt is not held.)
+
+What the record has beside the statements, and what follows if it is taken for "nothing written down" (read in 63.9.0, but for the lines marked "run"):
+
+| in the record | without it |
+|---|---|
+| how much of a fuse has run | it runs anew. A halt that had lapsed stands once more. Towards the halt |
+| how long the fuse was when the halt latched | the fuse of the bundle in force counts. If that is shorter, the halt can end **sooner** |
+| that the halt latched | it latches anew only if its signer has a seat today, or if a fold record says that it was judged. Else it is **not in force** (run) |
+| a halt whose statement is damaged | **not in force** (run) |
+| a confirmation that counted | made again from its voices or its fold record. If neither can be, the halt **ends** with its fuse |
+| a resumption that counted | the same. If it cannot be, a halt that was lifted stands again. Towards the halt |
+| the name of a halt of the earlier form | **not in force**: the name is all there is |
+
+So "none" is the wrong answer to damage. What is done, all in `src/store/ceg/halt_record.rs`, and tested in `tests/ceg_halt_arrives.rs`:
+
+1. **The record is kept twice**, in one commit. One copy that can be read is enough: nothing is lost, the news counts the damaged one (`damaged`, kind `HALTS`), and the next write mends
+   it. Both are read at each question, and the one written last answers.
+2. **Neither can be read: a halt stands for the record.** `get_active_halt` answers one with the name `the-record-of-this-accords-halts-was-damaged` (`UNREADABLE_HALTS`), which is the id of no
+   row, so `halt_in_force` has a halt without a row and without an end. The write path goes on: what comes in is kept and latches, and the record is written anew with that name in it. The one
+   function `in_place_of_a_damaged_one` decides this.
+3. **Only the host ends it**: `clear_active_halt(accord, UNREADABLE_HALTS)`. What was written down since stays. A lift ends the halt that it names, and not this one.
+   Before the host does it, it should look at `halts_not_applied` and `damaged_statements`: a halt of which only the record told is named there, if its statement is held.
+4. **The news**: `News::halt_records_damaged` has the accord, the name, what was in the record that no statement says, when it was met, and whether the record is written anew;
+   `Signal::HaltRecordDamaged` goes with it. In every open, until the host ends it.
+5. **An error of the disk may pass, so it writes nothing down.** If the disk gives an error for the copies, and not a wrong text, a halt stands under the same name for that one question. It is counted,
+   and told once for each accord (`News::halt_records_not_read`, `Signal::HaltRecordNotRead`). A halt that comes in meanwhile is kept, and is applied at the first question behind the error. The door's own
+   write of the record does nothing then, and says so to nobody: with an error there 63.9.0 would refuse the halt. A host that sets or ends a halt itself gets the error. `checkpoint_fuse` answers that a halt
+   stands, counts nothing and writes nothing. When the error has passed, the halts are as they were, with their time. If the latch was asked for during the error and is written after it, the write is refused, for it would lack what is in the record.
+   **An error that was there at the open, and still is when somebody asks, counts as damage that stays** (2). So a start that asks for the halts itself, while the error lasts, writes the name down.
+6. **A fold record of a row of the accord's families** (the invocations and the lifecycle) that is damaged answers "none", counted by the name of its read. An error for one of them stopped
+   every later halt of the accord. For every other family it is an error, as before.
+
+The price: a node whose accord once had a halt, also one that ended long ago, stops when both copies are damaged, until its host says otherwise. A node that never held one has no record.
+
+**The limits.** Two tasks that ask for the latch at one time, one during an error and one behind it, are not told apart: the first can then write its poorer latch on 63.8.0 (63.9.0 reads the record again before it writes and takes over what is there; read). The copies lie side by side in one commit, so one bad sector can take both; then point 2 counts. To keep them apart, two commits do not help: the second lies right behind the first.
+It would take 4 KB or more of filling between them at each write, and there is a write every ten seconds while a fuse runs. Two commits would also bring a second sync for each, and a cut between
+them would leave two versions. So it is one commit. And a record that is gone without a trace cannot say that it was there: the answer is "none", counted where the store knows that it lost facts.
+
+**Every record damaged, one at a time, and then a halt comes** by either door, on a node with halts, a confirmation, a short lift, a later bundle and content keys; the same in a store
+that knows it lost facts (run, on 63.8.0 and on 63.9.0): the halt is kept, stands and is written down each time. Before this change three of the first four tries failed on 63.8.0. A halt's way reads three
+kinds of records (watched on 63.9.0): `HALTS`, `FOLD`, and `PURGE_NOTICES` where facts were lost. Damaged *statements* were not tried there: without a readable bundle there is no holder.
+
+**Eight mistakes were planted on 63.9.0, each caught:** the error passed on; "none" for a damaged record; one copy written; the host not told; what was written since thrown away with the name; any name
+ends it; the fold record's error passed on; the older copy answers. **Six more on 63.8.0, for the disk's errors, each caught:** an error writes the name down; one that is there at the open is not taken for damage; the door's write gives the error; the name is
+written over a record that can be read again; a latch that was made without the record is written; the host is not told.
 
 ### The halt and the revocations, exactly (for the owner)
 

@@ -580,13 +580,15 @@ async fn a_damaged_fact_is_said_to_be_damaged_and_is_mended_by_the_next_write() 
     ] {
         let mut found = 0;
         for (path, mut bytes) in files(&store, "own") {
-            if let Some(at) = bytes.windows(text.len()).position(|w| w == text.as_bytes()) {
+            while let Some(at) = bytes.windows(text.len()).position(|w| w == text.as_bytes()) {
                 bytes[at] ^= 1;
-                std::fs::write(path, bytes).unwrap();
+                std::fs::write(&path, &bytes).unwrap();
                 found += 1;
             }
         }
-        assert_eq!(found, 1, "{text}");
+        // the record of the halts is kept twice
+        let copies = if text == "a latch found once" { 2 } else { 1 };
+        assert_eq!(found, copies, "{text}");
     }
     let engine = open(&address).await;
     let d = engine.federation_directory();
@@ -597,14 +599,16 @@ async fn a_damaged_fact_is_said_to_be_damaged_and_is_mended_by_the_next_write() 
         said(d.fold_held_page(None, 9).await.unwrap_err()),
         said(d.lookup_public_key(&id(1)).await.unwrap_err()),
         said(d.revocations_for_subject(&digest(1)).await.unwrap_err()),
-        said(d.get_active_halt("accord a").await.unwrap_err()),
-        said(d.get_halt_latch("accord a").await.unwrap_err()),
-        // what would clear it must not say that it did
-        said(d.clear_active_halt("accord a", "one").await.unwrap_err()),
     ] {
         assert!(why.contains("damaged"), "{why}");
     }
     assert_eq!(d.fold_held(&RowId([4; 32])).await.unwrap(), None);
+    // a halt has to arrive, so the record of the halts gives no error: a halt stands for it (`ceg_halt_arrives.rs`)
+    use ciris_persist::store::ceg::UNREADABLE_HALTS;
+    assert_eq!(d.get_halt_latch("accord a").await.unwrap(), None);
+    d.clear_active_halt("accord a", "one").await.unwrap();
+    let stands = d.get_active_halt("accord a").await.unwrap().unwrap();
+    assert_eq!(stands.active_halt_id, UNREADABLE_HALTS);
     let engine = put(engine).await;
     let d = engine.federation_directory();
     assert_eq!(d.fold_held(&row).await.unwrap().unwrap().detail, words);

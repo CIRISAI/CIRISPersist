@@ -479,6 +479,16 @@ pub fn lose_fact(folder: &Path, key: &[u8]) -> std::io::Result<usize> {
     Ok(places)
 }
 
+/// From now on, and also in later opens, the disk gives an error for every fact of this kind in the store in `folder`, until the same is
+/// said with `false`. Nothing is damaged by it.
+///
+/// # Panics
+/// No such space.
+pub fn disk_gives_an_error(folder: &Path, space_name: &str, now: bool) {
+    let space = space(space_name).expect("a space");
+    super::watched::cannot_read(folder, space, now);
+}
+
 /// Say of the store in `folder`, which nobody has open, that it lost facts and nobody knows which. None is lost by this.
 ///
 /// # Errors

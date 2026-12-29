@@ -210,6 +210,7 @@ by the open of the first and kept by the second, on purpose, and the door asked 
 | a canonical seat is added | 1 | 0 | | |
 | a file list is kept | 4 | 3, and 4 with records lost | all | |
 | a file list is taken from the cache | 3 | 2 | 1 | 1, see 8 |
+| the same with records lost | 3 | 2 | 1 | 1, see 8. Up to the mend of "blobs" (a019ba25) nothing went here: the list waited for its own row |
 | a device's own content keys | 2 | 1 | 1 | |
 | the members remove a reported row | 1 | 0 | | |
 | that removal is closed | 2 | 1 | 1 | |
@@ -342,27 +343,54 @@ some way. The cases above are 24, 13 and 12, but these are cases and not functio
 
   Cut behind each operation there is one write, whole or not there, and the read asked again says "in force" from every state.
 - **`fetch_disclosures`, `statement_for_peer`, `statement_for_peer_by_statement`**: hidden words that came before the record which proves who wrote them wait in memory. Where the proof has come and nobody looked again,
-  the read stores the words and notes their row, two writes. **After any start they are forgotten**, before the proof comes or after it, cut or not: the read says then that there are no words, and it is ended only by the row coming again. Run on SQLite and on the
+  the read stores the words and notes their row, two writes. **After any start they are forgotten**, before the proof comes or after it, cut or not: the read says then that there are no words. For a row of a room there are two ways back: the row comes again, or the host asks `disclosures_wanted_since`, which lists the row, and fetches the words from a peer that has them (`fetch_disclosures` there, `put_disclosures` here). Nothing in this crate calls that by itself. **A private row is not in that list**, so only the row coming again brings its words. If no other node has the words yet, they are gone. Run on SQLite and on the
   new store (`tests/words_that_wait.rs`). From the state between the
   two writes the words are given, and the note is made when the row comes again. For a private row these reads do not look at what waits (run: nothing is written).
 - **`row_payload_opened` and `mls_commit_head` on a node that lost its content key**: they write nothing and say `ContentKeyMissing`; the news has the key in `keys_missing`. (Until the owner's decision of 2026-12-29 the first
   look at old words made a new key.) Where a device never had a key, the first need makes one, in one write; a cut leaves none, and nothing was sealed under the one that was drawn.
+
+**Who asks for the words again** (told by the Edge lead, read at its `store-doors` and at v47.10.1; not read by me). Edge's late reader (`src/mesh/late_reader.rs:383` and `:429`) asks `disclosures_wanted_since` when the store changes, when a peer is admitted, on
+a new session and every 60 seconds, and fetches by itself: first the whole row, then the words alone. So a row of a room has its words again within about a minute, while some peer has them. Nothing asks for a private row.
+
+**A proposal for private rows, for the owner, not built** (it is in `src/ask`). `wanted` in `src/ask/disclosures.rs`, which `disclosures_wanted_since` asks for each row, leaves out every row whose scope is `self` or `family` before it looks whether words are missing. It is on
+purpose: the function's own comment names it as a condition, for such words never leave a node in the open, only sealed, for a device that holds a grant. What the source does not say is who then asks for those that a node lacks; that looks like an omission. It would take: (1) in
+`wanted`, for such a row, look whether the digest has a seal here (`disclosure_seal_of`) and the sealed bytes are held, and list the row if not, under the same conditions as today (no tombstone, no withdrawal that cuts, the Kernel places the row for this key);
+(2) the asking side has to take the answer `Fetched::Sealed` to `put_sealed_disclosures`, for the whole row that a peer sends again comes bare at these scopes. The doors for (2) are there and were cut (`sealed_words_come_from_a_peer`); whether Edge's late reader does it
+is to be asked. (3) A device that no peer has granted the words stays in the list; the late reader's growing pauses bear that. Nothing would be served that is not served today: who may have the words is decided by the side that gives them. How a private row can lose waiting words at all: `statement_for_peer` sends such a row without its words, always, so
+over a peer's feed there is nothing that waits; it is so only where a host puts the row with its words itself. **The wider question is the same one**: the other devices of a person get the row bare, and the words only if somebody asks `fetch_disclosures` for that row, and
+this list never says to.
+
+**Who tells a node its device's keys** (counted by search by the part "step 5a", told by the lead; not run). CIRISServer on its branch `next/0.7.10` calls `set_local_device_keys` in `src/rooms.rs:2097`, by its comment at every start. Server `main` (0.5.255) and the Agent's `main` call it
+nowhere, and Edge only in tests. So on a node of that Server an author's own withdrawal is carried out after each start; a node that is never told its keys is the state of a host that does not do this, and of the time before the call.
 
 ### The host's two doors for a lost key
 
 `the_host_decides_about_a_lost_key` in `tests/ceg_read_cuts.rs`, with only the master lost and with the pair lost too.
 
 - `bring_back_content_master`: one write, whole or not there. Asked again it says that the old key counts, and the old words are read.
-- `make_new_content_keys`: **two writes, the master and then the pair.** The order asked again makes the pair, and then all is as after the whole order. But between the two (KNOWN, pinned by the test, told to part S):
-  - the new master counts already. A host that brings the old one back then hears `false`, and **the old words stay shut though the order never came to its end**;
-  - where the old pair is still there, **the next start says that nothing is missing**. The first need of the pair says it. Where the pair was lost too, the start says it.
-  One write with both records would leave neither.
+- `make_new_content_keys`: one write with both keys, whole or not there, and the next start says it. (It was two until ce9293e8. A cut between them shut the old key out, and a start could say that nothing was missing.)
+- `bring_back_content_master` behind ordered keys: the ordered one counts, and what the old one wrapped is wrapped anew, 512 keys in a write (`old_keys_are_wrapped_anew`: 601 keys, 7,278 disks). A cut leaves some, and the same call again does the rest,
+  from every state. **Nothing says that some are left**: the news says at the start that the old key is there, and words whose key is not wrapped yet are an error. A host that sees `old_is_there` has to call `wrap_anew_from_old_masters`,
+  which does no harm.
 
-So 6 of the 21 reads that write were cut, and with the 34 doors 40 of the 80 functions.
+### The other fifteen
+
+- `agent_record_read`, on a store that lost the key of the record: one write, the key kept for the next time, whole or not there; the record is read from every state (`a_record_is_read_for_the_first_time` in `tests/ceg_agent_cuts.rs`).
+- `owner_agent_record_read` and `owner_agent_records` on a device of the owner's: **they wrote nothing here**, for the key comes with the row that grants it. By reading they keep a key only where that row's own slot is missing.
+- 11 of the `mls_..` reads and `disclosures_wanted_since` were **not cut one by one**. Their writes are in one function, `disclosure_bytes`, which `row_payload_opened` and `mls_commit_head` ran: the content key where there never was one, and the note under which row old
+  bytes came. Each is one write that the next read makes again (read). The note was not brought about in a cut: it needs bytes of a version before 63.5.0, or a row that states somebody else's digest.
+
+So 9 of the 21 reads that write were cut, and with the 34 doors 43 of the 80 functions. The other 12 share the writes of one that was cut.
+
+### What step 3 should look at
+
+- **`evict` in `src/ask/tree_cache.rs` signs the node's "none" before it deletes the bytes.** A cut between leaves bytes of which the node says that it does not hold them, until the next eviction (`the_cache_of_file_lists`, run on the new store; the order is the same for
+  SQLite, read).
+- The signed row of a grant (5, 6), sealed bytes whose key was never kept (9), and the takedown that nobody closes (3).
 
 ## Not tested here
 
-- The other functions of the 80: the tables above. Of the reads that write, 15: 11 of the `mls_..`, `disclosures_wanted_since`, `agent_record_read`, `owner_agent_record_read`, `owner_agent_records`.
+- The other functions of the 80: the tables above. Of the reads that write, 12, which share the writes of one that was cut.
 - A panic or an error in a running process. That is the part "rows"'s test.
 - A full disk, a failed sync or a flipped bit under the backend. The store has tests for these, the backend has none with this harness.
 - `stamp_at_rest_grant`, `drop_edge`, the hints for a dial, `note_voice_proofs`: each makes one write (read). Proofs may be lost.

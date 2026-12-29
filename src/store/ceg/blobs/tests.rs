@@ -1772,6 +1772,117 @@ async fn a_delete_waits_for_a_damaged_row() {
     }
 }
 
+/// A signed row with this digest among its hidden words.
+#[cfg(feature = "ceg-under-test")]
+fn quote(n: u64, digest: &Sha) -> crate::federation::edition2::door::AdmittedRow {
+    use ciris_verify_core::cde::Value;
+    let hidden = Value::Simple(crate::federation::erasable::SIMPLE_REDACTED_KEYS);
+    let digests = Value::Array(vec![Value::Bytes(digest.to_vec())]);
+    row_with(n, Value::Map(vec![(hidden, digests)]))
+}
+
+/// How long a delete takes where facts were lost and nobody knows which, by how many statements are held. It prints and checks
+/// nothing; the numbers are in `BLOBS.md`. In a release build, by hand, for it signs every statement.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement"]
+async fn how_long_a_delete_takes_after_a_loss() {
+    let ms = |from: std::time::Instant| from.elapsed().as_secs_f64() * 1e3;
+    for many in [10_000u64, 100_000] {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        for from in (0..many).step_by(1_000) {
+            let part = |n: u64| {
+                let mine = from + n * 250..from + (n + 1) * 250;
+                std::thread::spawn(move || {
+                    let digest = |n: u64| sha(&n.to_be_bytes());
+                    mine.map(|n| quote(n, &digest(n))).collect::<Vec<_>>()
+                })
+            };
+            let parts = [0, 1, 2, 3].map(part).map(|p| p.join().unwrap());
+            let rows = parts.concat();
+            let put = ceg.statements("test", move |s| {
+                let new = rows.iter().map(|r| crate::store::ceg::held::New {
+                    statement: r.statement_id,
+                    row: r.row_id.0,
+                    bytes: &r.bytes,
+                });
+                let new: Vec<_> = new.collect();
+                Ok::<_, crate::store::ceg::Failed<BlobError>>(s.put(&mut s.lock(), &new)?)
+            });
+            put.await.unwrap();
+        }
+        for n in 0..3 {
+            ceg.store_planned_blob(plain(&body(n))).await.unwrap();
+        }
+        let ceg = after_a_loss(folder.path(), ceg).await;
+        let mut took = vec![];
+        for n in 0..3 {
+            let start = std::time::Instant::now();
+            assert!(ceg.delete_blob(&sha(&body(n))).await.unwrap());
+            took.push(ms(start));
+        }
+        println!("DELETE after a loss, {many} statements: {took:.1?} ms");
+    }
+}
+
+/// What the flush of a store that is left alone writes, by the statements that came since the last one. It prints and checks nothing;
+/// the numbers are in `STEP2.md`. By hand, on Linux.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement"]
+async fn how_much_a_flush_writes() {
+    let written = || -> u64 {
+        let io = std::fs::read_to_string("/proc/self/io").unwrap();
+        let line = io.lines().find_map(|l| l.strip_prefix("wchar: "));
+        line.unwrap().parse().unwrap()
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let put = async |from: u64, many: u64| {
+        let rows: Vec<_> = (from..from + many)
+            .map(|n| quote(n, &sha(&n.to_be_bytes())))
+            .collect();
+        let put = ceg.statements("test", move |s| {
+            let new = rows.iter().map(|r| crate::store::ceg::held::New {
+                statement: r.statement_id,
+                row: r.row_id.0,
+                bytes: &r.bytes,
+            });
+            let new: Vec<_> = new.collect();
+            Ok::<_, crate::store::ceg::Failed<BlobError>>(s.put(&mut s.lock(), &new)?)
+        });
+        put.await.unwrap();
+    };
+    let mut held = 0;
+    for many in [100, 17_000] {
+        while held < many {
+            let part = (many - held).min(500);
+            put(held, part).await;
+            held += part;
+        }
+        for burst in [1, 1, 1, 5, 5, 30, 30, 60] {
+            // the backend's own flush of what came before
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            let before = written();
+            put(held, burst).await;
+            held += burst;
+            let (put, start) = (written(), std::time::Instant::now());
+            below(&ceg, |s| s.flush()).await;
+            let ms = start.elapsed().as_secs_f64() * 1e3;
+            let index = std::fs::metadata(folder.path().join("index"))
+                .unwrap()
+                .len();
+            println!(
+                "FLUSH {held} statements, index {} KB: burst of {burst}: put {} KB, flush {} KB in {ms:.1} ms",
+                index / 1024,
+                (put - before) / 1024,
+                (written() - put) / 1024
+            );
+        }
+    }
+}
+
 /// Words that are kept as a sealed copy, at an address that is not their digest. Where facts were lost and nobody knows which, the
 /// delete of the copy waits for a held row that has the digest in it, until the record says that the row had them.
 #[cfg(feature = "ceg-under-test")]
@@ -1784,11 +1895,26 @@ async fn a_sealed_copy_waits_for_a_row_without_its_record() {
     let of = hex::encode([8; 32]);
     let seal = ceg.put_disclosure_seal(&digest, &copy, &of, "wrapped", "self");
     seal.await.unwrap();
-    let ceg = after_a_loss(folder.path(), ceg).await;
-    let bytes = ciris_verify_core::cde::Value::Bytes(digest.to_vec());
-    let row = row_with(1, bytes);
+    let row = quote(1, &digest);
     ceg.put_edition2_statement(&row).await.unwrap();
+    let erased = quote(3, &sha(&body(3)));
+    ceg.put_edition2_statement(&erased).await.unwrap();
+    ceg.store_planned_blob(plain(&body(3))).await.unwrap();
+    let ceg = after_a_loss(folder.path(), ceg).await;
     assert!(!ceg.delete_blob(&copy).await.unwrap());
+    // a row that is gone since needs nothing
+    assert!(!ceg.delete_blob(&sha(&body(3))).await.unwrap());
+    let gone = ceg.for_tests().erase_row(&erased.row_id.0).await;
+    assert_eq!(gone.unwrap(), 1);
+    assert!(ceg.delete_blob(&sha(&body(3))).await.unwrap());
+    // one that comes now has no record because it had no words
+    let later = [7; 32];
+    ceg.store_planned_blob(plain(&body(2))).await.unwrap();
+    let copy_of_it = sha(&body(2));
+    let seal = ceg.put_disclosure_seal(&later, &copy_of_it, &of, "wrapped", "self");
+    seal.await.unwrap();
+    ceg.put_edition2_statement(&quote(2, &later)).await.unwrap();
+    assert!(ceg.delete_blob(&copy_of_it).await.unwrap());
     let left = ceg.bytes_left().await.unwrap();
     let row = row.row_id.0;
     assert_eq!(left[0].why, WhyLeft::ItsRecordMayBeLost { row });
@@ -1797,6 +1923,42 @@ async fn a_sealed_copy_waits_for_a_row_without_its_record() {
     ceg.note_blob_received(&copy, &id).await.unwrap();
     assert_eq!(ceg.bytes_left().await.unwrap(), []);
     assert!(ceg.delete_blob(&copy).await.unwrap());
+}
+
+/// A list of files in the cache is evicted though its own row states its digest and facts were lost, for a row that only names bytes
+/// is seen by whoever asks. Where that row is damaged the delete waits, and from then on the list is not offered for it.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_cached_list_that_waits_is_asked_for_once() {
+    use ciris_verify_core::cde::Value;
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let cached = async |ceg: &CegBackend| {
+        let all = ceg.tree_cache_entries().await.unwrap();
+        all.into_iter().map(|e| e.sha256).collect::<Vec<_>>()
+    };
+    for n in 1..=2 {
+        let of = sha(&body(n));
+        ceg.store_planned_blob(plain(&body(n))).await.unwrap();
+        ceg.tree_cache_note(&of, "row", false, 1, 1).await.unwrap();
+    }
+    let (first, second) = (sha(&body(1)), sha(&body(2)));
+    let names_it = row_with(1, Value::Bytes(first.to_vec()));
+    ceg.put_edition2_statement(&names_it).await.unwrap();
+    let its_row = file_row(2, &second);
+    ceg.put_edition2_statement(&its_row).await.unwrap();
+    let ceg = after_a_loss(folder.path(), ceg).await;
+    assert!(ceg.tree_cache_delete_blob(&first).await.unwrap());
+
+    let id = its_row.statement_id;
+    ceg.for_tests().damage_statement(&id).await.unwrap();
+    assert_eq!(cached(&ceg).await, [second]);
+    assert!(!ceg.tree_cache_delete_blob(&second).await.unwrap());
+    assert!(cached(&ceg).await.is_empty(), "not again");
+    assert_eq!(waits(&ceg)[0].1, 1);
+    ceg.put_edition2_statement(&its_row).await.unwrap();
+    assert_eq!(cached(&ceg).await, [second]);
+    assert!(ceg.tree_cache_delete_blob(&second).await.unwrap());
 }
 
 /// A header that cannot be read does not say that this is a takedown, so the bytes stay. A child of a root waits with its root.

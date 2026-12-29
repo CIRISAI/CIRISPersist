@@ -316,6 +316,8 @@ async fn a_hard_case_seen_again_under_another_key() {
             BackendDispatch::Sqlite(b) => b.set_node_key_id(key),
             #[cfg(feature = "ceg")]
             BackendDispatch::Ceg(b) => b.set_node_key_id(key),
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => b.set_node_key_id(key),
         }
         dir.record_hard_case(event.clone()).await.unwrap();
         let there = dir.list_hard_case_events(HardCaseFilter::default()).await;
@@ -413,6 +415,8 @@ async fn how_many_past_epochs_to_keep_is_taken() {
             BackendDispatch::Sqlite(b) => b.community_dek_retain_past_epochs(room, me).await,
             #[cfg(feature = "ceg")]
             BackendDispatch::Ceg(b) => b.community_dek_retain_past_epochs(room, me).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => b.community_dek_retain_past_epochs(room, me).await,
         };
         assert_eq!(kept.unwrap(), keep);
     }
