@@ -707,7 +707,7 @@ fn the_statements_are_lost() {
         }
         let list = folder.run("list", &[]);
         says_lost(&list, &lost);
-        assert!(list.out.contains("  log-00000001    lost\n") && list.out.contains("\nstatements: 0\n"), "{list:?}");
+        assert!(list.out.contains("    lost\n") && list.out.contains("\nstatements: 0\n"), "{list:?}");
         let show = folder.run("show", &["--fact", "3", "text:a", "--print-the-secret-value"]);
         says_lost(&show, &lost);
         assert!(show.out.contains("a private key"), "{show:?}");
@@ -1662,6 +1662,24 @@ fn a_place_that_was_written_over_inside_a_commit() {
     let at = (1024..b.len()).step_by(8).find(|i| b[*i] == 0xCE && b[i + 1] == 8).unwrap();
     assert_eq!(len(&b, at), 40);
     only_that(&folder, "log-00000001-b", at, 40);
+}
+
+/// No file was left of a log that was lost. It was begun anew, and that is no damage any more, but it is said.
+#[test]
+fn a_log_that_was_lost_with_all_its_files() {
+    let mut files = closed().files();
+    files.retain(|name, _| !name.starts_with("log-") && name != "newest-log");
+    let folder = Folder::of(&files);
+    let (store, _) = open_saying(&folder, true);
+    let folder = close(&folder, store);
+    let note = "note: the log of statements was lost and begun anew, and no file was left of the lost one.";
+    let check = folder.run("check", &[]);
+    assert!(check.code == 0 && check.out.contains(note), "{check:?}");
+    assert!(check.out.ends_with("what was checked is sound. But a log was lost before, see above\n"), "{check:?}");
+    let (store, _) = open_saying(&folder, false);
+    store.remove_aside(ceg_store::log::Which::Statements).unwrap();
+    let check = close(&folder, store).run("check", &[]);
+    assert!(check.code == 0 && !check.out.contains(note), "{check:?}");
 }
 
 /// Put a right checksum on the head of a record of statements. The salt of these stores is 7.

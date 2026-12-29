@@ -704,6 +704,20 @@ mod no_sync {
         s.close().unwrap();
         let closed = files.disk();
         let made = |files: &SimFiles| open_best(files).unwrap().1.index_made_again;
+        // a log that was begun anew is told of at every open, and that costs no index
+        let mut lost = closed.clone();
+        lost.0.retain(|name, _| !name.starts_with("own-"));
+        let lost = SimFiles::from_disk(lost, false);
+        let (anew, index) = (Loose(lost.clone()), Loose(lost.clone()));
+        let mut word = settings();
+        word.log.begin_lost_anew = true;
+        let index = || ceg_store::index::RedbIndex::open(index);
+        Store::open(Arc::new(anew), index, ByBytes(1), word).unwrap().0.close().unwrap();
+        for _ in 0..2 {
+            let (s, opening) = open_best(&lost).unwrap();
+            assert!(!opening.damage.is_empty() && !opening.index_made_again, "{opening:?}");
+            s.close().unwrap();
+        }
         assert!(!made(&copy(&files)));
         // opened and not closed
         let (s, opening) = open_best(&files).unwrap();

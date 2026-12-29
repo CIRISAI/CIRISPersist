@@ -200,7 +200,9 @@ fn hex(b: &[u8]) -> String {
 /// Whether something is damaged where this record is.
 fn is_damaged(damage: &[Damage], log: &str, at: At) -> bool {
     let (name, from) = (format!("{log}-{:08}", at.segment), u64::from(at.offset));
-    damage.iter().filter(|d| d.file.strip_suffix("-b").unwrap_or(&d.file) == name).any(|d| {
+    // that a log was begun anew says nothing of a place in the new one
+    let damage = damage.iter().filter(|d| d.kind != crate::log::Harm::BegunAnew);
+    damage.filter(|d| d.file.strip_suffix("-b").unwrap_or(&d.file) == name).any(|d| {
         // no length: all of the segment is missing
         d.len == 0 || d.at < from + u64::from(at.len) && from < d.at + d.len
     })

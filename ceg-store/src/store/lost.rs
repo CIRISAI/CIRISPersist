@@ -15,7 +15,7 @@
 use crate::{
     files::{File, Files},
     index::{Fact, Index, Walk},
-    log::{Damage, Harm, Log, LOOSE},
+    log::{Damage, Harm, Log, Which, LOOSE},
     types::{At, Position, Reading, Rule},
     Error, Result,
 };
@@ -44,13 +44,18 @@ pub(super) fn say<F: Files>(files: &F, what: &str) -> Result<()> {
 
 /// Whether damage is in the log of facts: in a segment, or in a note that says where it begins or how far it goes.
 pub(super) fn is_of_facts(d: &Damage) -> bool {
-    d.file.starts_with("own-") || d.file == "newest-own"
+    d.file.starts_with("own-") || d.file == "newest-own" || is_the_word(d) && d.may_hide() == Some(Which::Facts)
+}
+
+/// How far each log was confirmed is not known any more, so it may have lost its end.
+fn is_the_word(d: &Damage) -> bool {
+    d.file == "confirmed"
 }
 
 /// Whether statements may be lost in this without anybody knowing which. Of a record that is damaged the id is known.
 pub(super) fn hides_statements(d: &Damage) -> bool {
     let hides = matches!(d.kind, Harm::Hole | Harm::End | Harm::Segment | Harm::BegunAnew);
-    hides && !is_of_facts(d)
+    (hides || is_the_word(d)) && !is_of_facts(d)
 }
 
 /// In which segment it is, of whichever log. `None`: in a note.
