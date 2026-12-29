@@ -425,6 +425,11 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   `CUTS=10000` takes five workloads; a plain run takes the first alone, and a number of this page that names no more was made with that one.
 - **A volume that does one sync of 2, 3, 5 or 9** (`proof_few_syncs`): the store is closed and the power goes, half of the time with a wrong
   bit in a head of the index too. What really happened is the judge, for the index can know more than a log that lost records.
+  The limit that stays: **files that say `Synced` and lie.** How far it reaches, ten workloads on 1ba1cdf6, about 8,600 disks: on 17 the
+  index is a mix of two times and no open says so. On 13 of them one to three whole statements read "damaged", for the index has
+  their places from before a tidying; on 4 a list of rows by several keys has one row too many, an erased one, and none is missing. No wrong or
+  older value was served on any, and the log is whole: without the index everything is right. A node would take a statement for damaged that it
+  has, and would show the id of an erased row without its text, until the index is made again. This counts disks, not how often it happens.
 - **The names of lost facts on their way to a new index** (`proof_names`): the power goes in the open that takes them along and again in the
   next one, and every lost fact reads "damaged" or the open says that facts are lost; no sound fact is touched. `Store::check` tells a wrong line of an
   index from a lost fact (`check_tells_a_wrong_index_from_a_lost_fact`; not on ebdfd613, repaired in 4daeba44).
