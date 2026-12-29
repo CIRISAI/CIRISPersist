@@ -10,9 +10,13 @@ red, and a sound one left there makes a plant read as NOT FOUND.
 All are put in at once, each behind the variable PLANT, so there is one build. The files are put back at the end, and the
 script does not start if one of them has changes. A plant ends as one of these:
 
-    found         a test failed (or did not end)
-    NOT FOUND     every test passed: a test is missing, or no longer reaches the place
-    NOT PLANTED   its text is not in the file once: the code has moved, and the plant has to be written anew
+    found          a test failed (or did not end)
+    NOT FOUND      every test passed: a test is missing, or no longer reaches the place
+    DOES NOT FIT   its text is not in the file once: the code has moved, and the plant has to be written anew
+    NOT RUN        it does not build, or its tests do not pass without it either
+
+One that does not fit stops no other. The last line counts them: "N planted, N found, 0 that did not fit, 0 not run", and the script
+ends with an error where not all were found.
 """
 import os
 import re
@@ -90,20 +94,26 @@ PLANTS = [
 ]
 
 
+def text_of(file):
+    """Nothing, where the file is gone: then a plant in it does not fit."""
+    file = os.path.join(ROOT, file)
+    return open(file).read() if os.path.exists(file) else ""
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     features, only = sys.argv[1], sys.argv[2:]
     if features == "places":
-        gone = [n for n, _, edits in PLANTS if any(open(os.path.join(ROOT, SRC, f)).read().count(t) != 1 for f, t, _ in edits)]
+        gone = [n for n, _, edits in PLANTS if any(text_of(SRC + f).count(t) != 1 for f, t, _ in edits)]
         print(f"{len(PLANTS)} plants, {len(gone)} without a place", *gone, sep="\n  ")
         sys.exit(bool(gone))
     unknown = set(only) - {p[0] for p in PLANTS}
     if unknown:
         sys.exit(f"no such plant: {sorted(unknown)}")
     chosen = [p for p in PLANTS if not only or p[0] in only]
-    files = sorted({SRC + f for _, _, edits in chosen for f, _, _ in edits})
     os.chdir(ROOT)
+    files = sorted({SRC + f for _, _, edits in chosen for f, _, _ in edits if os.path.exists(SRC + f)})
     if subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *files]).returncode:
         sys.exit("one of the files has changes; commit them first")
     print("on", subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), flush=True)
@@ -113,13 +123,14 @@ def main():
     os.environ["CARGO_TARGET_DIR"] = folder
     os.environ["CARGO_INCREMENTAL"] = "0"
     ends = {}
+    why = "NOT RUN"
     try:
         planted = []
         for name, tests, edits in chosen:
             condition = f'std::env::var("PLANT").is_ok_and(|p| p == "{name}")'
-            now = {SRC + f: open(SRC + f).read() for f, _, _ in edits}
+            now = {SRC + f: text_of(SRC + f) for f, _, _ in edits}
             if any(now[SRC + f].count(text) != 1 for f, text, _ in edits):
-                ends[name] = "NOT PLANTED"
+                ends[name] = "DOES NOT FIT"
                 continue
             for f, text, other in edits:
                 now[SRC + f] = now[SRC + f].replace(text, re.sub(r"\bIF\b", lambda _: condition, other))
@@ -132,11 +143,16 @@ def main():
         build = subprocess.run([*cargo, "--no-run", "--color", "never"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         if build.returncode:
             errors = re.findall(r"^error.*(?:\n.+){0,8}", build.stderr, re.M)
-            sys.exit("it does not build with the plants:\n" + "\n".join(errors[:5]))
-        for tests in sorted({t for _, t in planted}):
-            if run(cargo, "none", tests)[0] != "passed":
-                sys.exit(f"without a plant these do not pass, so nothing can be said: {tests}")
+            why = "NOT RUN, it does not build with the plants"
+            print(why + ":\n" + "\n".join(errors[:5]))
+            planted = []
+        # where the tests of a plant do not pass without it, nothing can be said of it; the others go on
+        sound = {t: run(cargo, "none", t)[0] == "passed" for t in sorted({t for _, t in planted})}
         for name, tests in planted:
+            if not sound[tests]:
+                ends[name] = f"NOT RUN, without a plant these do not pass: {tests}"
+                print(f"{name}: {ends[name]}", flush=True)
+                continue
             how, by = run(cargo, name, tests)
             ends[name] = {"passed": "NOT FOUND", "failed": f"found by {by}"}.get(how, how)
             print(f"{name}: {ends[name]}", flush=True)
@@ -144,11 +160,20 @@ def main():
         for f, text in kept.items():
             open(f, "w").write(text)
         shutil.rmtree(folder, ignore_errors=True)
-    bad = {n: e for n, e in ends.items() if not e.startswith("found")}
-    print(f"{len(chosen)} plants, {len(ends) - len(bad)} found")
-    for name, end in bad.items():
-        print(f"  {end}: {name}")
-    sys.exit(bool(bad) or len(ends) != len(chosen))
+    sys.exit(count(chosen, ends, why))
+
+
+def count(chosen, ends, why="NOT RUN"):
+    """The one line at the end, with all that was not found by name. Was there any?"""
+    ends = {p[0]: ends.get(p[0], why) for p in chosen}
+    for name, end in ends.items():
+        if not end.startswith("found"):
+            print(f"  {end}: {name}")
+    unfit = sum(e == "DOES NOT FIT" for e in ends.values())
+    idle = sum(e.startswith("NOT RUN") for e in ends.values())
+    found = sum(e.startswith("found") for e in ends.values())
+    print(f"{len(ends) - unfit} planted, {found} found, {unfit} that did not fit, {idle} not run", flush=True)
+    return found != len(ends)
 
 
 def run(cargo, plant, tests):

@@ -279,8 +279,20 @@ mod tests {
         id
     }
 
-    fn small_segments() {
+    /// The variable is the whole process's, and `cargo test` runs these tests beside each other: one that wants the sizes of a node waits for
+    /// those that want small ones.
+    static SIZES: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+    async fn small_segments() -> tokio::sync::RwLockReadGuard<'static, ()> {
+        let sizes = SIZES.read().await;
         std::env::set_var("CIRIS_CEG_SEGMENTS", "65536,16384");
+        sizes
+    }
+
+    async fn a_nodes_segments() -> tokio::sync::RwLockWriteGuard<'static, ()> {
+        let sizes = SIZES.write().await;
+        std::env::remove_var("CIRIS_CEG_SEGMENTS");
+        sizes
     }
 
     async fn work<T: Send + 'static>(
@@ -358,7 +370,7 @@ mod tests {
     /// there, and when all is done a call does nothing.
     #[tokio::test]
     async fn the_room_of_what_was_erased_is_given_back() {
-        small_segments();
+        let _sizes = small_segments().await;
         let folder = tempfile::tempdir().unwrap();
         let ceg = CegBackend::open(folder.path()).await.unwrap();
         fill(&ceg, 0..2000).await;
@@ -413,6 +425,7 @@ mod tests {
     /// With segments as they are for a node, a small store has one, and that is never tidied.
     #[tokio::test]
     async fn a_store_of_one_segment_gets_no_smaller() {
+        let _sizes = a_nodes_segments().await;
         let folder = tempfile::tempdir().unwrap();
         let ceg = CegBackend::open(folder.path()).await.unwrap();
         fill(&ceg, 0..500).await;
@@ -426,7 +439,7 @@ mod tests {
     /// A damaged segment stays as it is and is told of, and the others are tidied. When it is asked again it is still told of.
     #[tokio::test]
     async fn damage_stops_one_segment_and_no_other() {
-        small_segments();
+        let _sizes = small_segments().await;
         let folder = tempfile::tempdir().unwrap();
         {
             let ceg = CegBackend::open(folder.path()).await.unwrap();
@@ -458,7 +471,7 @@ mod tests {
     /// No free byte: no error, and it says why nothing was done. With room again it is done.
     #[tokio::test]
     async fn a_full_disk_is_no_error() {
-        small_segments();
+        let _sizes = small_segments().await;
         let files = SimFiles::new().deletes_are_safe();
         let ceg = CegBackend::open_on(&files).unwrap();
         fill(&ceg, 0..600).await;
@@ -595,6 +608,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     #[ignore = "a measurement: some GB and minutes"]
     async fn how_long_a_put_waits() {
+        let _sizes = a_nodes_segments().await;
         let rows = rows_to_measure();
         let folder = tempfile::tempdir().unwrap();
         let ceg = std::sync::Arc::new(CegBackend::open(folder.path()).await.unwrap());
