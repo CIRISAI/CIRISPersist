@@ -103,6 +103,9 @@ pub struct Trouble {
     /// So often the index found no room for a flush since this store was opened, and went on from its file. Nothing was
     /// lost but proofs that were set since the flush before.
     pub no_room: u32,
+    /// So many bytes are kept back for erasures, so that one finds room for its record on a full disk. 0: they were used, or
+    /// there was no room for them; they come back when there is.
+    pub reserve: u64,
 }
 
 #[derive(Default)]
@@ -224,7 +227,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         loop {
             match f(&mut w) {
                 Err(Error::IndexBroken) => self.make_again(&mut w, &mut full)?,
-                done => return done,
+                done => {
+                    self.reserve.store(w.log.reserve(), Ordering::Relaxed);
+                    return done;
+                }
             }
         }
     }
@@ -375,7 +381,13 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         let is_broken = self.broken.is.load(Ordering::Acquire);
         let index = state.why.clone().filter(|_| is_broken).map(|why| Halt { why, before: state.since });
         let room_at_least = if state.waits && state.unmade { state.needs } else { 0 };
-        Trouble { stopped: state.stopped.clone(), no_index: index, room_at_least, no_room: state.no_room }
+        Trouble {
+            stopped: state.stopped.clone(),
+            no_index: index,
+            room_at_least,
+            no_room: state.no_room,
+            reserve: self.reserve.load(Ordering::Relaxed),
+        }
     }
 
     /// The store takes no change from here on. The first reason counts.
