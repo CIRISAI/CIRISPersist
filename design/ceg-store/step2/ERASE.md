@@ -351,11 +351,14 @@ left the person's list since, a "none" would cut the person's own words. So `pur
 **From the open on nobody is given a row that waits:** the gate says No to every key (`purge_tombstone_notices` has a mark for it, which reads as a notice
 that stands), `Engine::statement_for_peer` has nothing, and the door by the statement's id asks the gate. Edge at its tag v47.10.1 calls only the door by the
 statement's id, at one place (read by the Edge session). After the answer "keep" the row is a kept copy as
-any other and answers as on SQLite. A withdrawal withholds a row only if it is by a person the row is of: a stranger's does nothing.
+any other and answers as on SQLite. On the device itself its person reads it as before, so that they can say whether it stays
+(`a_row_that_waits_is_read_on_its_own_device`). A withdrawal withholds a row only if it is by a person the row is of: a stranger's does nothing.
 
-**A node that is never told its device's keys.** It can stay so for good: Edge at v47.10.1 does not call `set_local_device_keys` outside its tests, so that is
-the host's doing. There each row that was withdrawn by its author before the loss, and not cut yet, waits until the host tells the keys or answers for the
-row. Nothing of it is deleted and nothing of it is given out. What is withdrawn after the loss waits for the keys too, as on SQLite.
+**A node that is not told its device's keys.** Each row that was withdrawn by its author before the loss, and not cut yet, waits there until the host tells the
+keys or answers for the row. Nothing of it is deleted and nothing of it is given out. What is withdrawn after the loss waits for the keys too, as on
+SQLite. How long that lasts is the host's doing. CIRISServer on its branch `next/0.7.10` tells them at `src/rooms.rs:2097`, by its comment at every start, so on
+such a node it is the time between the open and that call. Edge at v47.10.1 does not call `set_local_device_keys` outside its tests, and
+neither do Server's `main` (0.5.255) and the Agent's `main` (all found by search, none run). A node with a host that never does stays so.
 
 **Limits:** a host can note an answer for a row that is not withdrawn yet; if that is lost, its name is not known, and the withdrawal comes later, the copy
 is cut. No host is known that does it. And a second loss is not told apart from the first: a word noted between the two and lost by the second is taken

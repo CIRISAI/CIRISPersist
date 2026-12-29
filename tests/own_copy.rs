@@ -1047,6 +1047,61 @@ async fn waits_and_is_withheld(what: Whole, keys: &'static [K], answer: Answer) 
     }
 }
 
+/// While a row waits, nobody is given it, and **its own person reads it on this device**: they are to say whether it stays.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_that_waits_is_read_on_its_own_device() {
+    const MARK: &str = "KEEP-OR-DELETE";
+    // private words, then a file in its row, a file of one blob, a file in chunks
+    let sizes = [
+        None,
+        Some(Size::InRow),
+        Some(Size::OneBlob),
+        Some(Size::Chunks),
+    ];
+    for (nonce, size) in (150_u8..).zip(sizes) {
+        let (home, dsn, _scan) = disk("other.db");
+        let mut sc = scene(200, &dsn).await;
+        let (row, w) = match size {
+            None => put_row(&sc, MARK, nonce).await,
+            Some(size) => put_file(&sc, size, MARK, nonce).await,
+        };
+        let read = |sc: &Scene| {
+            let node = sc.n.engine.clone();
+            async move {
+                let opened = node.row_payload_opened(&row).await.expect("read");
+                let file = match size {
+                    Some(Size::OneBlob) => {
+                        // the bytes as `put_file` makes them
+                        let words = format!("{MARK} ").into_bytes().into_iter();
+                        let bytes: Vec<u8> = words.cycle().take(200 * 1024).collect();
+                        let sha = <sha2::Sha256 as sha2::Digest>::digest(&bytes).into();
+                        node.file_bytes(&sha).await.expect("read")
+                    }
+                    Some(Size::Chunks) => node.file_chunk(&row, 0).await.ok().flatten(),
+                    _ => None,
+                };
+                (format!("{opened:?}"), file)
+            }
+        };
+        let put = sc.n.engine.put_edition2_statement(&w, None).await;
+        put.expect("the withdrawal is held");
+        // what the device reads of a withdrawn row whose cut waits, with nothing lost
+        let before = read(&sc).await;
+        assert!(size.is_some() || before.0.contains(MARK));
+        let has_a_file = matches!(size, Some(Size::OneBlob | Size::Chunks));
+        assert_eq!(before.1.is_some(), has_a_file, "{size:?}");
+        sc.n = person(204, "sqlite::memory:").await;
+        let ceg = home.path().join("other.db.ceg");
+        ciris_persist::store::ceg::for_tests::say_facts_were_lost(&ceg).expect("said");
+        sc.n = person(204, &dsn).await;
+        let told = sc.n.engine.set_local_device_keys(keys_of(&sc, &[K::D]));
+        told.await.expect("the sweep");
+        assert_eq!(to_ask(&sc.n.engine).await, [row]);
+        assert!(read(&sc).await == before, "{size:?}");
+    }
+}
+
 /// After a loss a withdrawal by somebody else takes no row from anybody.
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
