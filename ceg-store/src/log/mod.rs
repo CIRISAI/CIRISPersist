@@ -553,6 +553,8 @@ impl<F: Files> Log<F> {
         let new = !noted && !a.has_some();
         let mut b = Place::find(&*files, Kind::Own, covers.1.segment, None, new)?;
         let new = new && !b.is_sure();
+        a.used = a.has_some() || b.has_some();
+        b.used = a.used;
         let (salt_a, salt_b) = (a.salt, b.salt);
         a.salt_from(&*files, salt_b, last.copy)?;
         b.salt_from(&*files, salt_a, None)?;

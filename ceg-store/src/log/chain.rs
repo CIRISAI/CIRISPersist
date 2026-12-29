@@ -72,6 +72,8 @@ pub(super) struct Place {
     pub anew: bool,
     /// What is noted of how far logs of this kind were confirmed.
     sure: Vec<Sure>,
+    /// Something was written to one of the two logs. Before that both have their word of how far they are confirmed.
+    pub used: bool,
 }
 
 impl Place {
@@ -98,6 +100,7 @@ impl Place {
             aside,
             anew,
             sure,
+            used: false,
         };
         loop {
             'up: loop {
@@ -173,7 +176,7 @@ impl Place {
         let notes = notes.map(|name| Damage::of(Harm::Note, name.into(), 0, 0));
         // nothing says then whether the last segment has lost its end, but an index that covers just all of it
         let is_all = covers == Position { segment: self.last, offset: self.size };
-        let no_word = self.has_some() && !is_all && self.salt.is_some_and(|salt| self.sure.iter().all(|s| s.1 != salt));
+        let no_word = self.used && !is_all && self.salt.is_some_and(|salt| self.sure.iter().all(|s| s.1 != salt));
         let len = (SURE_PLACES * COPY) as u64;
         notes.chain(no_word.then(|| Damage::of(Harm::Note, SURE.into(), sure_at(self.kind, 0), len))).collect()
     }

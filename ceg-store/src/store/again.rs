@@ -16,7 +16,7 @@
 //! then, and the store goes on with the rest.
 //!
 //! What cannot be caught: a panic in a program that is built with `panic = "abort"`, and a second panic during the first.
-use super::{follow, lost, lost_names, write_down, Store, Writer};
+use super::{follow, lost, lost_names, name_again, write_down, Store, Writer};
 use crate::{
     files::Files,
     index::Index,
@@ -239,7 +239,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             index.reset(self.rule.version())?;
             index.tie(w.log.salts().0)?;
             // The files of pieces that are being written are among the loose ones: none is removed.
-            follow(&w.log, index, &self.rule, Default::default())?;
+            let mut walked = follow(&w.log, index, &self.rule, Default::default())?;
+            name_again(&w.log, index, &news.named, &mut walked)?;
             index.flush()
         }))
     }

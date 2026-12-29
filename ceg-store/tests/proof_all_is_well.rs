@@ -138,7 +138,8 @@ fn lost(whole: &Whole, disk: Disk, small: bool, place: &str) -> (usize, usize, b
     let again = SimFiles::from_disk(without_index(files.disk()).disk(), false);
     let (_, second) = open_as(&again, 1, set(small)).unwrap_or_else(|e| panic!("{place}, again: {e}"));
     assert!(second.cut == 0, "{place}: the second open cuts off {}", second.cut);
-    let still = (gone == 0 || !second.damage.is_empty()) && (facts == 0 || second.facts_lost);
+    // a note that was lost is told once, and what may be missing for it is written down
+    let still = (gone == 0 || !second.damage.is_empty() || second.statements_lost) && (facts == 0 || second.facts_lost);
     (gone, facts, told && still, opening)
 }
 

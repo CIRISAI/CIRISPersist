@@ -15,7 +15,7 @@
 use crate::{
     files::{File, Files},
     index::{Fact, Index, Walk},
-    log::{Damage, Harm, Log, Which},
+    log::{Damage, Harm, Log, Which, LOOSE},
     types::{At, Position, Reading, Rule},
     Error, Result,
 };
@@ -58,8 +58,13 @@ pub(super) fn hides_statements(d: &Damage) -> bool {
     (hides || is_the_word(d)) && !is_of_facts(d)
 }
 
+/// In which segment it is, of whichever log. `None`: in a note.
+pub(super) fn segment(d: &Damage) -> Option<u32> {
+    d.file.split('-').nth(1)?.parse().ok()
+}
+
 /// Reads nothing in a statement.
-struct NoRule;
+pub(super) struct NoRule;
 impl Rule for NoRule {
     fn version(&self) -> u64 {
         0
@@ -89,6 +94,8 @@ pub(super) struct News {
     pub indexed: bool,
     /// Statements are lost, or may be, that this index does not have, or that the next one will not have.
     pub statements: bool,
+    /// Names of facts whose last word is lost, by what the log says itself: also without an old index.
+    pub named: Vec<Fact>,
     /// Where the log still has a fact whose key can be read.
     read: Vec<(u32, u32)>,
     /// What was deleted after the place that the index covers.
@@ -118,19 +125,25 @@ pub(super) fn news<F: Files>(log: &Log<F>, seen: Position, covered: Option<Posit
     })?;
     // the log was read from its beginning to its end
     debug_assert!(news.read.is_sorted());
-    news.statements = damage.iter().any(|d| {
-        let segment = d.file.strip_prefix("log-").and_then(|n| n.get(..8)?.parse::<u32>().ok());
-        hides_statements(d) && (all || segment.is_none_or(|n| n >= seen.segment))
-    });
+    news.statements =
+        damage.iter().any(|d| hides_statements(d) && (all || segment(d).is_none_or(|n| n >= seen.segment)));
     // the log ends before what the index has seen: what came after that is gone too, and it has not seen that
     news.lost = covered.is_some_and(|c| log.covers().1 < c);
     for d in damage.iter().filter(|d| is_of_facts(d)) {
-        let segment = d.file.strip_prefix("own-").and_then(|n| n.parse::<u32>().ok());
+        let segment = segment(d);
         let at = u32::try_from(d.at).unwrap_or(u32::MAX);
         if segment.is_some_and(|n| news.read.binary_search(&(n, at)).is_ok()) {
             continue;
         }
         news.any = true;
+        match (d.kind, segment, &d.fact) {
+            // Of a loose one a name would have its file removed, and it may have been finished.
+            (Harm::LastWord, Some(segment), Some((space, key))) if *space != LOOSE => {
+                news.named.push(Fact::Put(*space, key.clone(), At { segment, offset: at, len: 0 }));
+                continue;
+            }
+            _ => {}
+        }
         match (segment, covered) {
             // the index has seen all of it; it is told of again whenever an index is made from here
             (Some(n), Some(c)) if n < c.segment || n == c.segment && d.len > 0 && d.at + d.len <= c.offset.into() => {}
