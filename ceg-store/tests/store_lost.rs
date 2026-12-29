@@ -275,7 +275,7 @@ fn a_kept_index_names_what_a_lost_segment_had() {
     assert!(segments.len() > 1 && all > 5, "{segments:?} {all}");
 }
 
-/// The same hole, and the index is made again: its file is damaged, or the rule is new.
+/// The same hole, and the index is made again since its file is damaged.
 #[test]
 fn an_index_made_again_does_not_know_what_a_hole_had() {
     let (disk, _, last, _) = filled(settings(), true);
@@ -285,10 +285,11 @@ fn an_index_made_again_does_not_know_what_a_hole_had() {
     is_lost_for_good(&files);
 
     let files = SimFiles::from_disk(hole, false);
+    // a new rule makes it again too, and takes the names along: see `store_names.rs`
     let (s, opening) = open_as(&files, 2, settings()).unwrap();
-    assert!(opening.index_made_again && opening.facts_lost);
+    assert!(opening.index_made_again && !opening.facts_lost);
     drop(s);
-    is_lost_for_good(&files);
+    is_lost_for_good(&without(&files, "index"));
     // and the rule alone loses nothing
     let (s, opening) = open_as(&SimFiles::from_disk(disk, false), 2, settings()).unwrap();
     assert!(opening.index_made_again && !opening.facts_lost && facts(&s).len() == 13);

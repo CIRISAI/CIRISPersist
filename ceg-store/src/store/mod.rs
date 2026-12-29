@@ -86,7 +86,7 @@
 //! for exactly this log is deleted before anything reads it, and made again.
 use crate::{
     files::{Durability, File, Files},
-    index::{Commit, Index, Walk},
+    index::{Commit, Fact, Index, Walk},
     log::{self, Damage, Log, Reader, LOOSE, PIECES},
     turns::Turns,
     types::{Id, Position, Rule, Space},
@@ -194,28 +194,22 @@ pub struct Opening {
     /// Files of pieces that were being written or removed, now gone.
     pub loose: usize,
     /// **The log of this device's own facts lost confirmed records, and their keys are not known.** Then a fact, or a
-    /// piece, that is not found may have been there. It counts, where the index was gone or had to be made again:
+    /// piece, that is not found may have been there.
     ///
-    /// - a segment of facts that is gone or lost its end, and one whose header is damaged: that also said how long
-    ///   the one before it was;
-    /// - a record of which the key cannot be read, or whose kind this program does not know;
-    /// - the note where the facts begin, if it is lost;
-    /// - records that [`Store::tidy_facts`] gave up as damaged at any time before.
+    /// Where the keys are known the store says so key by key: a lost fact is in every list, and reading it says
+    /// "damaged". An index knows the keys, and **one that is made again takes the names of the lost ones along from the old one**,
+    /// whether the [`Rule`] is new or the index does not fit the log any more. So this counts only what no index can say:
     ///
-    /// With an index that was kept, of the first two only what lies behind the place up to which it was flushed. And always:
-    ///
+    /// - all that is lost, if the index was gone, or damaged so that it cannot be read to its end;
+    /// - what lies behind the place up to which the index was flushed: a segment of facts that is gone or lost its end, or
+    ///   whose header is damaged (that also said how long the one before it was), and a record of which the key cannot
+    ///   be read, or whose kind this program does not know. The **last** segment gone or shorter than the index knows
+    ///   always counts, for there may have been more;
     /// - the note how far the facts go, if it is lost: nothing says what there was behind that place;
-    /// - the facts begun anew ([`log::Settings::begin_lost_anew`]).
+    /// - the facts begun anew ([`log::Settings::begin_lost_anew`]): what the index knew is named, and there may have been more.
     ///
-    /// It does not count:
-    ///
-    /// - what an index that was kept still names: those keys are in every list, and reading one says "damaged";
-    /// - a damaged value whose key can be read: the same;
-    /// - what a power cut left of a commit that was never confirmed ([`Opening::cut`]);
-    /// - damage in the statements.
-    ///
-    /// An index is made again when its file is gone or damaged, when the [`Rule`] is new, and when the **last**
-    /// segment of the facts is gone or is shorter than the index knows: then this turns true, if there is a hole.
+    /// It does not count a damaged value whose key can be read, nor what a power cut left of a commit that was never
+    /// confirmed ([`Opening::cut`]), nor damage in the statements.
     ///
     /// It stays true at every later open, for the keys do not come back: the store writes it down in a file `facts-lost`
     /// before the index can go past the place. If the disk is so full that this cannot be
@@ -224,7 +218,7 @@ pub struct Opening {
     /// Nothing takes it back yet. When something does: who says "this is repaired" is Persist, at an operator's act; the
     /// store only records that it was said, when, and with what note. Before that a hole has to be given up
     /// ([`Store::tidy_facts`]), or the next open that makes the index again finds it once more. It errs to the careful side:
-    /// what was given up counts when the index is made again also if each of its keys was written anew since.
+    /// what was given up counts, should the index be lost, also if each of its keys was written anew since.
     ///
     /// **What it cannot tell of**, for nothing says that it was there: the last commits of the last segment, if that
     /// lost its end or is damaged there, and the index has not seen them, because it is gone too or was not
@@ -326,20 +320,17 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
         let mut from = (a, b);
         let nothing = <(Position, Position)>::default();
-        let mut walked = None;
         // before the index is told of anything: once it covers a place, no open tells of damage there
+        let covered = (b != nothing.1).then_some(b);
         let fits = found.index_fits && version == rule.version();
-        let knows = fits && b != nothing.1;
-        let news = lost::news(&log, &rule, knows.then_some(b))?;
-        opening.facts_lost = lost::is_said(&*files, lost::LOST)?
-            || news.lost
-            || mended.iter().any(lost::is_of_facts)
-            || !knows && lost::is_said(&*files, lost::INDEXED)?;
-        if opening.facts_lost {
-            lost::say(&*files, lost::LOST)?;
-        } else if news.indexed {
-            lost::say(&*files, lost::INDEXED)?;
+        let mut news = lost::news(&log, &rule, covered, !fits)?;
+        news.lost |= mended.iter().any(lost::is_of_facts) || lost::were_dropped(&*files, (a, b, version))?;
+        let mut names = vec![];
+        if !fits || covered.is_none() {
+            names = lost_names(&*files, &index, covered, &mut news)?;
         }
+        opening.facts_lost = write_down(&*files, &news)?;
+        let mut walked = None;
         if fits {
             // an index that cannot be brought up to date is made again: it is only a cache
             walked = follow(&log, &mut index, &rule, from).ok();
@@ -347,21 +338,29 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         let mut walked = match walked {
             Some(it) => it,
             None => {
-                let gone =
-                    || Ok::<_, Error>(lost::is_said(&*files, lost::INDEXED)? || lost::news(&log, &rule, None)?.lost);
-                if knows && !opening.facts_lost && gone()? {
-                    lost::say(&*files, lost::LOST)?;
-                    opening.facts_lost = true;
+                if fits && covered.is_some() {
+                    news = lost::news(&log, &rule, covered, true)?;
+                    names = lost_names(&*files, &index, covered, &mut news)?;
+                    opening.facts_lost |= write_down(&*files, &news)?;
+                }
+                if !names.is_empty() {
+                    lost::begin_to_move(&*files, (a, b, version))?;
                 }
                 index.reset(rule.version())?;
                 from = nothing;
-                follow(&log, &mut index, &rule, from)?
+                let mut walked = follow(&log, &mut index, &rule, from)?;
+                if !names.is_empty() {
+                    name_again(&log, &mut index, names, &mut walked)?;
+                }
+                walked
             }
         };
         if from == nothing && walked.something {
             index.flush()?;
             (from, walked.since, opening.index_made_again) = (log.covers(), 0, true);
         }
+        // the names are safe, or it is written down that they are lost
+        lost::have_moved(&*files)?;
         opening.damage = walked.damage;
         for damage in mended {
             if !opening.damage.contains(&damage) {
@@ -540,6 +539,63 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         (w.since, w.flushed) = (0, covers);
         Ok(())
     }
+}
+
+/// The facts that the old index alone still names, before it is made again. If it cannot say all of them, what is lost is
+/// lost without a name.
+fn lost_names<F: Files, I: Index>(
+    files: &F,
+    index: &I,
+    covered: Option<Position>,
+    news: &mut lost::News,
+) -> Result<Vec<Fact>> {
+    let indexed = lost::is_said(files, lost::INDEXED)?;
+    if !news.any && !indexed {
+        return Ok(vec![]);
+    }
+    let names = covered.map_or(Err(Error::Stopped), |_| lost::names(index, news));
+    match names {
+        Ok(names) => {
+            news.indexed |= !names.is_empty();
+            Ok(names)
+        }
+        Err(_) => {
+            news.lost = true;
+            Ok(vec![])
+        }
+    }
+}
+
+/// Write down what is lost, before anything takes away what says it. Whether facts are lost without a name, now or before.
+fn write_down<F: Files>(files: &F, news: &lost::News) -> Result<bool> {
+    if news.indexed {
+        lost::say(files, lost::INDEXED)?;
+    }
+    if news.lost {
+        lost::say(files, lost::LOST)?;
+    }
+    lost::is_said(files, lost::LOST)
+}
+
+/// Put the names of lost facts into an index that was just made from the log, so that reading them says "damaged".
+fn name_again<F: Files, I: Index>(log: &Log<F>, index: &mut I, names: Vec<Fact>, walked: &mut Walked) -> Result<()> {
+    let mut facts = vec![];
+    for name in names {
+        let Fact::Put(space, key, _) = &name else { continue };
+        // the log has another value for it
+        if index.fact(*space, key)?.is_some() {
+            continue;
+        }
+        if *space == LOOSE {
+            walked.loose.extend(Id::try_from(&key[..]).ok());
+        }
+        facts.push(name);
+    }
+    let (covers, covers_facts) = log.covers();
+    index.add(&Commit { covers, covers_facts, facts, ..Commit::default() })?;
+    // so it is flushed, also if there is nothing else in it
+    walked.something = true;
+    Ok(())
 }
 
 /// Open the log. What it found lost in the facts and is about to write over is written down first: afterwards nothing

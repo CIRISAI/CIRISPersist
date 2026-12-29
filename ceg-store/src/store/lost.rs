@@ -3,15 +3,18 @@
 //! An index that covers the place of a lost record still names its key, and reading it says "damaged". Once that index is
 //! made again nobody knows the key, and an open tells of such damage only while the index has not gone past it: the next
 //! one reads on behind it. The log also mends its notes, and a tidying that gives up what is damaged leaves no
-//! trace. So it is written down before any of that, in one of two files that the store never removes:
+//! trace. So an index that is made again takes the names along from the old one ([`names`]), and it is written down
+//! before any of that, in one of two files that the store never removes:
 //!
 //! - `facts-lost`: the keys are not known;
 //! - `facts-indexed`: the index names them and the log has no trace of them any more. If the index goes, they are lost.
+//!
+//! A third one, `facts-moving`, is there while the names are on their way from the old index to the new one.
 use crate::{
     files::{File, Files},
-    index::Fact,
+    index::{Fact, Index, Walk},
     log::{Damage, Log},
-    types::{Position, Rule},
+    types::{Position, Rule, Space},
     Error, Result,
 };
 use std::collections::HashSet;
@@ -53,10 +56,16 @@ pub(super) fn what_to_say(d: &Damage) -> &'static str {
 /// What the log of facts says of itself, to an index that covers it up to some place, or to none.
 #[derive(Default)]
 pub(super) struct News {
-    /// Records are lost whose keys the index does not have either.
+    /// Records are lost, whoever has their keys.
+    pub any: bool,
+    /// Records are lost, or may be, whose keys the index does not have.
     pub lost: bool,
     /// The log may have lost records that the index has, and will not say so again.
     pub indexed: bool,
+    /// Where the log still has a fact whose key can be read.
+    read: HashSet<(u32, u32)>,
+    /// What was deleted after the place that the index covers.
+    deleted: HashSet<(Space, Vec<u8>)>,
 }
 
 /// It only looks: what cannot be read is written over by the walk that comes after this, and by then the store has
@@ -64,28 +73,89 @@ pub(super) struct News {
 ///
 /// **Everything counts** that is damaged or gone behind what the index covers, so that a kind of damage that is new
 /// does too, but for the value of a fact whose key can be read.
-pub(super) fn news<F: Files>(log: &Log<F>, rule: &dyn Rule, covered: Option<Position>) -> Result<News> {
-    let mut read = HashSet::new();
-    let from = (log.covers().0, covered.unwrap_or_default());
-    let damage = log.look_through(from, rule, &mut |commit| {
+///
+/// `covered`: up to where the index has the facts. `all`: it is to be made again, so the log is read from its beginning.
+pub(super) fn news<F: Files>(log: &Log<F>, rule: &dyn Rule, covered: Option<Position>, all: bool) -> Result<News> {
+    let mut news = News::default();
+    let from = if all { Position::default() } else { covered.unwrap_or_default() };
+    let damage = log.look_through((log.covers().0, from), rule, &mut |commit| {
         for fact in commit.facts {
-            if let Fact::Put(_, _, at) = fact {
-                read.insert((at.segment, u64::from(at.offset)));
+            match fact {
+                Fact::Put(_, _, at) => _ = news.read.insert((at.segment, at.offset)),
+                Fact::Deleted(space, key) if covered.is_some_and(|c| commit.covers_facts > c) => {
+                    news.deleted.insert((space, key));
+                }
+                Fact::Deleted(..) => {}
             }
         }
         Ok(())
     })?;
-    let mut news = News::default();
+    // the log ends before what the index has seen: what came after that is gone too, and it has not seen that
+    news.lost = covered.is_some_and(|c| log.covers().1 < c);
     for d in damage.iter().filter(|d| is_of_facts(d)) {
-        let segment = d.file.strip_prefix("own-").and_then(|n| n.parse().ok());
+        let segment = d.file.strip_prefix("own-").and_then(|n| n.parse::<u32>().ok());
+        let at = u32::try_from(d.at).unwrap_or(u32::MAX);
+        if segment.is_some_and(|n| news.read.contains(&(n, at))) {
+            continue;
+        }
+        news.any = true;
         match (segment, covered) {
-            (Some(n), _) if read.contains(&(n, d.at)) => {}
             // the index has seen all of it; it is told of again whenever an index is made from here
-            (Some(n), Some(c)) if n < c.segment || n == c.segment && d.at + d.len <= c.offset.into() => {}
+            (Some(n), Some(c)) if n < c.segment || n == c.segment && d.len > 0 && d.at + d.len <= c.offset.into() => {}
             // where the facts begin is before all that the index covers
             (None, Some(_)) if d.file == "own-first" => news.indexed = true,
             _ => news.lost = true,
         }
     }
+    news.any |= news.lost;
     Ok(news)
+}
+
+/// The facts that an index has and the log has lost: with their places, which say nothing any more. The index is about to
+/// be made again, and the new one would not know them. An error: it cannot say all of them.
+pub(super) fn names<I: Index>(index: &I, news: &News) -> Result<Vec<Fact>> {
+    let mut names = vec![];
+    index.all_facts(&mut |space, key, at| {
+        let is_there = news.read.contains(&(at.segment, at.offset));
+        if !is_there && !news.deleted.contains(&(space, key.to_vec())) {
+            names.push(Fact::Put(space, key.to_vec(), at));
+        }
+        Walk::On
+    })?;
+    Ok(names)
+}
+
+/// While names are in no index on the disk: which index had them. If it is not that one any more, they are lost.
+const MOVING: &str = "facts-moving";
+
+pub(super) type Covers = (Position, Position, u64);
+
+fn encode(c: Covers) -> Vec<u8> {
+    let places = [c.0.segment, c.0.offset, c.1.segment, c.1.offset];
+    places.iter().flat_map(|n| n.to_le_bytes()).chain(c.2.to_le_bytes()).chain([1]).collect()
+}
+
+/// Whether names were on their way when the power went, and this is not the index any more that has them.
+pub(super) fn were_dropped<F: Files>(files: &F, index: Covers) -> Result<bool> {
+    let Some(f) = files.open(MOVING, false)? else { return Ok(false) };
+    let mut b = [0; 26];
+    let n = f.read_at(&mut b, 0)?;
+    // an empty one came back after it was deleted
+    Ok(n > 0 && b.get(..n) != Some(&encode(index)[..]))
+}
+
+pub(super) fn begin_to_move<F: Files>(files: &F, index: Covers) -> Result<()> {
+    let Some(f) = files.open(MOVING, true)? else { return Err(Error::Invalid("a file layer that makes no file")) };
+    f.write_at(&encode(index), 0)?;
+    f.sync()
+}
+
+pub(super) fn have_moved<F: Files>(files: &F) -> Result<()> {
+    if let Some(f) = files.open(MOVING, false)? {
+        f.truncate(0)?;
+        f.sync()?;
+        drop(f);
+        files.delete(MOVING)?;
+    }
+    Ok(())
 }

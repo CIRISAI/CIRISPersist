@@ -1,5 +1,5 @@
 //! Does the index of an open store say what its log says? Behind the feature `check`.
-use super::{lost, Store};
+use super::{lost, Store, Writer};
 use crate::{
     check::{Anew, Answer, How, Part, Wrong},
     files::Files,
@@ -21,8 +21,8 @@ pub struct Checked {
     pub answer: Answer,
     /// What is damaged in all of the log.
     pub damage: Vec<Damage>,
-    /// So many facts are named by the index alone, for [`Store::tidy_facts`] gave their damaged records up. That is as it
-    /// should be, and none of them is among the differences. **Only this index has these keys: do not throw it away.**
+    /// So many facts are named by the index alone: the log lost their records and has no trace of them any more, or
+    /// [`Store::tidy_facts`] gave them up. That is as it should be, and none of them is among the differences. **Only this index has these keys: do not throw it away.**
     pub given_up: usize,
 }
 
@@ -89,22 +89,21 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         if !told_all {
             answer.differences.retain(|d| d.wrong != Wrong::End);
         }
-        let given_up = self.take_given_up(&anew, &mut answer)?;
+        let given_up = self.take_given_up(&w, &anew, &mut answer)?;
         Ok(Checked { answer, damage: anew.damage, given_up })
     }
 
-    /// Take out of the differences the facts that a tidying gave up. The store has said that there may be some; the segment
-    /// that this one is in was tidied away, so its file is gone and the log does not miss it; and the log has no
-    /// other value for the key.
-    fn take_given_up(&self, anew: &Anew, answer: &mut Answer) -> Result<usize> {
+    /// Take out of the differences the facts that are lost and that the index names all the same. The store has said that
+    /// there may be some; reading this one says "damaged"; and the log has no other value for the key.
+    fn take_given_up(&self, w: &Writer<F>, anew: &Anew, answer: &mut Answer) -> Result<usize> {
         if !lost::is_said(&*self.files, lost::INDEXED)? {
             return Ok(0);
         }
         let (all, mut given_up) = (std::mem::take(&mut answer.differences), 0);
         for d in all {
             if let (Wrong::TooMany, Some(Line::Fact(space, key, at))) = (&d.wrong, &d.entry) {
-                let there = self.files.open(&format!("own-{:08}", at.segment), false)?.is_some();
-                if !there && anew.index.fact(*space, key)?.is_none() {
+                let lost = matches!(w.log.fact(*at, *space, key), Err(Error::Damaged { .. }));
+                if lost && anew.index.fact(*space, key)?.is_none() {
                     given_up += 1;
                     continue;
                 }
