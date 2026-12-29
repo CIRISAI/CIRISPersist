@@ -162,7 +162,7 @@ async fn it_waits_for_a_judgement() {
         let said = said.unwrap_err().to_string();
         assert!(said.contains(WHY), "{said}");
     }
-    // THE PUT OF A PRIVATE NOTE SAYS THAT IT WAS HELD: its row is, and its words are not (`after_admission`)
+    // a private note is put now: its row is kept, and its words are not
     let (bare, whole, ..) = note(&b, "WORDS WHILE IT WAITS", 3000).await;
     b.engine.put_edition2_statement(&whole, None).await.unwrap();
     assert_eq!(reads(&b, &bare, "WORDS WHILE IT WAITS").await, Ok(false));

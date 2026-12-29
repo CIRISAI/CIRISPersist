@@ -211,12 +211,17 @@ And for a chunked file, more:
   that a delete was carried out.
 - **A withdrawal, and a second file with the same chunk** (decided by the lead). A withdrawal asks whether another file has the chunk, and a lost link would
   say "no". So where facts were lost, `stream_positions_of_chunk` and `dag_manifests_of_chunk` also read every manifest that is held and
-  look for the chunk in its list (`blobs/from_manifests.rs`). The chunk stays as long as the second file's manifest is held and
-  something still says of which stream it is: the manifest itself (a sealed one), a link of any of its chunks, or the stream's own list.
-  Where nothing does, the chunk is deleted, and that has a count of its own, "a chunk removed that a held file may still need". Where its
-  manifest is lost too, only the read's own count tells of it. Either way: a withdrawal has to take bytes away, and the second file can be fetched
-  again. A place that is read so has the manifest's epoch, or 0. It costs a read of every manifest for each chunk, in this state only.
-  Ran, both halves, with a real withdrawal: `a_withdrawal_beside_a_file_whose_links_are_lost`.
+  look for the chunk in its list (`blobs/from_manifests.rs`). It costs a read of every manifest for each chunk, in this state only. A place that
+  is read so has the manifest's epoch, or 0.
+
+  | what is left of the second file | the chunk |
+  |---|---|
+  | its manifest, and its stream is known: the manifest says it (a sealed one), or a link of any of its chunks, or the stream's own list | stays: the withdrawal hears that another file has it |
+  | its manifest, and nothing says of which stream it is | **waits**: `delete_blob` leaves it, answers "nothing deleted", and counts "a chunk left that a held file may still need". Such a manifest is a public file's, for a sealed one names its stream |
+  | nothing | goes. Nobody can know, and only the read's own count tells |
+
+  A takedown that names the chunk itself takes it in every case. Ran, all three, with a real withdrawal:
+  `a_withdrawal_beside_a_file_whose_links_are_lost`.
 
 **L3 needed the store.** `remove_piece` did not free a file it had no record of. The store's part B has repaired it (B15), and a
 delete and the question above ask it for every blob, known or not. Ran: `bytes_that_no_record_names`, in the state and outside
@@ -279,9 +284,9 @@ nothing writes a child, so a delete finds none. Whoever writes `store_planned_se
   The key of the hardware kind is not in the store: only its row is lost, and the next call derives the same key again (read).
 - **The switch** is one line: `NEW_KEYS_AFTER_A_LOSS` in `sealed.rs`. With `false` no new key is made. Then the node opens and serves what is not sealed;
   a read of sealed words and `local_identity_aggregate` give an error that says why; and with the old key brought back all of that reads
-  again. **But a private note that is put while the node waits loses its words:** `Engine::put_edition2_statement` answers that the row is
-  held, for `after_admission` in `src/engine.rs` writes a failure to seal into the log only, as it does on SQLite. The row stays without its words until somebody
-  puts them again.
+  again. A private note that is put while the node waits is kept as a
+  row without its words, and `Engine::put_edition2_statement` answers as for any row: `after_admission_disclosures` in `src/engine.rs` writes the failure to seal
+  into the log. The words are kept when the note is put again with them later. SQLite does the same: `tests/private_note_not_sealed.rs`.
 
 Ran, through the engine's doors: `tests/ceg_lost_key.rs`, both ways of the switch, the old key back in each. And `a_lost_content_key`,
 `a_lost_key_pair`.

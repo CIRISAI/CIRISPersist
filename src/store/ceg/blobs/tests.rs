@@ -1640,19 +1640,24 @@ async fn a_lost_link_is_read_from_the_manifest() {
     assert_eq!(manifests(&ceg).await, both);
     let places = streams(ceg.stream_positions_of_chunk(&chunk).await.unwrap());
     assert_eq!(places, [("s-0".to_owned(), 1)]);
-    // A delete now takes a chunk that this file may need, and that has a name of its own. Not so where every manifest that
-    // lists the chunk is known by its stream: then whoever deletes was told.
+    // A delete now leaves a chunk that this file may need, and says so by a name of its own. Not so where every manifest
+    // that lists the chunk is known by its stream: then whoever deletes was told.
     ceg.for_tests()
-        .let_go_on("a chunk removed that a held file may still need");
+        .let_go_on("a chunk left that a held file may still need");
     let counted = ceg.absence().unsure();
     ceg.store_planned_blob(plain(&body(1))).await.unwrap();
     let told = ceg.absence().unsure();
     assert!(ceg.delete_blob(&sha(&body(1))).await.unwrap());
     assert_eq!(ceg.absence().unsure(), told, "only s-0 has it, {counted}");
-    assert!(ceg.delete_blob(&chunk).await.unwrap());
-    assert_eq!(ceg.absence().unsure(), told + 1);
-    assert!(!ceg.delete_blob(&chunk).await.unwrap());
-    assert_eq!(ceg.absence().unsure(), told + 1, "nothing was removed");
+    for n in 1..=2 {
+        assert!(!ceg.delete_blob(&chunk).await.unwrap(), "it waits");
+        assert_eq!(ceg.absence().unsure(), told + n);
+        assert!(ceg.get_blob(&chunk).await.unwrap().is_some());
+    }
+    // a takedown that names the chunk itself takes it all the same
+    take_down(&ceg, &chunk).await;
+    assert!(as_a_purge_does(&ceg, &chunk).await);
+    assert_eq!(files_with(folder.path(), &body(2)), 0);
     // and nothing of it
     forget(&ceg, spaces::BLOB, &m1).await;
     assert_eq!(manifests(&ceg).await, [m0].into());
