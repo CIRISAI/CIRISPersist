@@ -5015,7 +5015,12 @@ impl Engine {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => crate::ask::takedown::sweep(b.as_ref(), &node, now).await,
             #[cfg(feature = "ceg")]
-            BackendDispatch::Ceg(b) => crate::ask::takedown::sweep(b.as_ref(), &node, now).await,
+            BackendDispatch::Ceg(b) => {
+                let swept = crate::ask::takedown::sweep(b.as_ref(), &node, now).await;
+                // it stops at the first notice that gives an error
+                b.unfinished("takedown_sweep", u64::from(swept.is_err()));
+                swept
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::takedown::sweep(b.as_ref(), &node, now).await
@@ -8418,6 +8423,10 @@ impl Engine {
             }
         }
         out.settled = settled.len() as u64;
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            b.unfinished("withdrawal_sweep", out.failed);
+        }
         Ok(out)
     }
 

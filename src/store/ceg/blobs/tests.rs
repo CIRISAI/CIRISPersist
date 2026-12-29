@@ -1410,6 +1410,14 @@ async fn a_damaged_fact_is_never_none() {
             matches!(said, Err(ceg_store::Error::Damaged { .. })),
             "{name}"
         );
+        // whoever meets it, it is counted by its kind and the host is told, before anything else is asked
+        let news = ceg.news().damaged;
+        assert!(
+            matches!(&news[..], [d] if d.kind == name && d.met == 1),
+            "{name}: {news:?}"
+        );
+        let kind = crate::store::ceg::Signal::Damaged { kind: name };
+        assert_eq!(ceg.signals().try_recv(), Ok(kind), "{name}");
         let after = all(&ceg).await;
         let differ: Vec<_> = before.iter().zip(&after).filter(|(b, a)| a != b).collect();
         for (b, a) in &differ {

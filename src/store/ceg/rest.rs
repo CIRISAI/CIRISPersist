@@ -1309,9 +1309,11 @@ impl CegBackend {
             let mut answered = std::collections::BTreeSet::new();
             for request in requests {
                 // that there is one is the answer, as in SQLite; the time is not looked at
-                match store.fact(spaces::REMOVAL_ACKS, &request.0)? {
-                    Some(_) => _ = answered.insert(request),
-                    None => absence.may_lack("removal_acks_among"),
+                // and for an error the caller would take all of them as answered
+                if super::blobs::facts::is_there(store, spaces::REMOVAL_ACKS, &request.0)? {
+                    answered.insert(request);
+                } else {
+                    absence.may_lack("removal_acks_among");
                 }
             }
             Ok(answered)
@@ -1476,8 +1478,9 @@ mod tests {
         }
         assert_eq!(found, 1);
         let ceg = CegBackend::open(folder.path()).await.unwrap();
-        let why = ceg.removal_acks_among(&[row]).await.unwrap_err();
-        assert!(why.to_string().contains("damaged"), "{why}");
+        // its key says that the person answered, and the others are answered for truly
+        let answered = ceg.removal_acks_among(&ROWS).await.unwrap();
+        assert_eq!(answered.into_iter().collect::<Vec<_>>(), [row]);
         // the person can answer again
         ceg.removal_ack_put(&row, at).await.unwrap();
         assert_eq!(ceg.removal_acks_among(&[row]).await.unwrap().len(), 1);

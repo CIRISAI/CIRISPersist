@@ -84,7 +84,9 @@ use ceg_store::files::Durability;
 use ceg_store::index::RedbIndex;
 
 use files::{HostFiles, TemporaryFolder};
-pub use lost::{Again, Answers, DamagedKind, Errs, Place, Remedy, Signal};
+pub use lost::{
+    Again, Answers, DamagedKind, Errs, Mended, NewKey, Place, Remedy, Signal, Unfinished,
+};
 use rule::CegRule;
 
 /// The store as this crate uses it.
@@ -112,6 +114,9 @@ pub struct News {
     pub records_lost: bool,
     /// When the store first found that, by the time of the file in which it wrote it down.
     pub records_lost_since: Option<chrono::DateTime<chrono::Utc>>,
+    /// **The keys this device made anew because the old ones were lost.** The gravest of all, so it is named first: what was
+    /// sealed under an old one is shut for good.
+    pub new_keys: Vec<NewKey>,
     /// Each read whose "none" can be wrong then: which way it errs, whether what was lost can be made again, and how many
     /// such answers were given since the open. All are here, also those that gave none.
     pub answers: Vec<Answers>,
@@ -121,6 +126,11 @@ pub struct News {
     /// The records that were met since the open, are there, and cannot be read, by their kind. A damaged statement counts as
     /// missing until a peer offers it again.
     pub damaged: Vec<DamagedKind>,
+    /// Works over the whole store that did not go through the last time: `withdrawal_sweep`, or a step of the open. What they
+    /// were to cut or to end is still there.
+    pub unfinished: Vec<Unfinished>,
+    /// What the store mended by itself since the open. Nothing is to be done for it.
+    pub mended: Vec<Mended>,
     /// So many statements are served with the receipts they came with, because those that were merged in later are
     /// damaged. A peer that has them mends it.
     pub served_without_merged_receipts: usize,
@@ -136,6 +146,8 @@ impl News {
         !self.records_lost
             && self.damage_at_open.is_empty()
             && self.damaged.is_empty()
+            && self.new_keys.is_empty()
+            && self.unfinished.is_empty()
             && self.served_without_merged_receipts == 0
             && self
                 .bytes_without_record
@@ -188,8 +200,13 @@ impl OpenStore {
             ..Default::default()
         };
         let index = || settings.open_index(for_index);
-        let (store, _found) = CegStore::open(Arc::new(files), index, CegRule, settings, folder)?;
+        let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings, folder)?;
         // before anybody has the store, and this before the others
+        // a new key is the first thing a host hears of
+        sealed::at_open(&store, store.absence())?;
+        if found.index_made_again {
+            store.absence().mended("the index");
+        }
         blobs::at_open(&store, store.absence())?;
         erase::at_open(&store)?;
         let held = held::HeldState::open(&store)?;
@@ -283,6 +300,11 @@ impl CegBackend {
     pub fn news(&self) -> News {
         let around = self.open.held.without_merged_receipts();
         self.open.store.absence().news(around)
+    }
+
+    /// `work` has run over the store and could not do `left` things ([`News::unfinished`]).
+    pub(crate) fn unfinished(&self, work: &'static str, left: u64) {
+        self.open.store.absence().unfinished(work, left);
     }
 
     /// The messages to the host, from now on; those that were sent since the open are there at once ([`lost`]).

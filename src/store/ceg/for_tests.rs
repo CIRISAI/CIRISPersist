@@ -85,6 +85,19 @@ impl ForTests<'_> {
             .await
     }
 
+    /// The keys of a space, in order.
+    ///
+    /// # Errors
+    /// No such space; the store's.
+    pub async fn fact_keys(&self, space_name: &str) -> Result<Vec<Vec<u8>>, Error> {
+        let space = space(space_name)?;
+        self.0
+            .store("for_tests", move |store| {
+                Ok(store.facts(space, &[], usize::MAX)?)
+            })
+            .await
+    }
+
     /// Read a fact.
     ///
     /// # Errors

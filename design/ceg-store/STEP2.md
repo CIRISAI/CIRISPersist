@@ -87,9 +87,9 @@ writer too.
 - **Every write that looks before it writes takes it**, before it looks, and holds it until its last step has returned: a
   put of statements, a fold record, a tombstone, a blob. In step 2 the bytes of a blob are written under it too. (Edge's
   receivers gather in memory until `finish`. Writing the bytes outside the lock is step 3.)
-- **A read never takes it, but for three in rare cases**, all of the part "blobs": `has_blob`, where a blob has no row and a
-  takedown names it or a delete of it was cut (then it removes the file and says no); `stream_chunks`; and a read of bytes whose
-  piece is gone, which looks once more. So code that holds the lock must not call them. `blobs::is_held` takes no lock.
+- **A read never takes it, but for three**, all of the part "blobs": `has_blob`, where a blob has no row and a
+  takedown names it or a delete of it was cut (then it removes the file and says no); `stream_chunks`, at every
+  call; and a read of bytes whose piece is gone, which looks once more. So code that holds the lock must not call them. `blobs::is_held` takes no lock.
 - While it is held: never take it again (that waits for ever), never wait for a signer or the network, never keep it over an
   `.await`. The words at `lock` say the same with an example.
 - **Never take it in the rule** (`rule.rs`): the store asks the rule while it holds its own log, also in `check`.
@@ -130,7 +130,8 @@ which. So the news names that direction apart from the others.
 - **No read and no write stops.** Whoever looked for a fact and found none says `absence.may_lack("<read>")` **before it answers**, and for every
   answer where a list could lack something. That counts the answer under its own name, with the time of the first, and puts the signal
   into the host's queue. A part adds its line to `READS` in `lost.rs`. A test (`the_table_has_every_read_that_may_lack`) compares the lines
-  with the calls in the sources.
+  with the calls in the sources. The count rises in the store's own read. So it does not matter if a caller turns the answer, or an error, into
+  something else.
 - **`Error::Damaged` from `fact()` is never read as "there is none".** The key is known, so this is not that state. A read of the key says
   "damaged". **For a list the direction decides:** where a missing entry would let something through (the versions of an agent's record: the
   damaged one may be the forgetting), the list of that key says "damaged"; a list to show, a hint, and a list where a missing entry only holds
@@ -170,19 +171,38 @@ which. So the news names that direction apart from the others.
 | `purge_drop_tombstoned_row` | lets through | partly | a row stays that was to be dropped | - |
 | `purge_execution` | lets through | partly | a purge counts as not executed, and a person's keep or delete as not said | - |
 | `purge_row_stub` | holds back | no | a dropped row reads as never held, and what names it waits | - |
-| `purge_tombstone_notices` | lets through | partly | bytes that were taken down are served | - |
-| `purge_tombstoned` | lets through | partly | what was taken down is taken in again | - |
+| `purge_tombstone_notices` | lets through | partly | an erasure does not hold against a peer's copy: the bytes are served again | - |
+| `purge_tombstoned` | lets through | partly | an erasure does not hold against a peer's copy: the row is taken in again | - |
 | `purge_tombstones_of` | lets through | partly | a purge is closed though something of it is still held | - |
 | `removal_acks_among` | holds back | no | the device stays silent though its person has answered | the person answers again |
 | `remove_dial_hints` | lets through | no | none was held, a person hears, though its text may be left in a damaged record | - |
 | `revocations_for_subject` | lets through | partly | a revoked key looks as if it were not | the revocation offered again |
 | `stream_positions_of_chunk` | lets through | partly | a chunk that another stream needs is deleted | - |
 | `the content KEM identity` | holds back | no | a new key pair is made; what others wrapped for the old one stays shut | - |
-| `the content master` | holds back | no | a new key is made; what was sealed under the old one stays shut | - |
+| `the content master` | holds back | no | a new key is made; what was sealed under the old one stays shut, and Engine::open_mls_state refuses its file | - |
 | `the takedowns of a blob` | lets through | partly | bytes that were taken down are kept and served again | - |
 
-**Two lines write something new over the gap:** without the content key, or the key pair for grants, a new one is made, since a node that cannot
-seal does not serve. What was sealed under the old one stays shut unless somebody restores that record.
+**Two lines make something new: the content master and the key pair that others wrap for.** A node that cannot seal does not serve, so where
+facts were lost and no master is found, a new one is made. This is the one place where going on makes something new. It is the lead's decision
+of 2026-12-29, and the owner is told of it by name; if the owner wants it to wait for a judgement, it becomes a switch.
+
+- **It is the first thing a host hears of:** `Signal::NewKey { what }`, a message of its own, before any answer that uses the key, and at each
+  later open again behind `AtOpen`. `News::new_keys` says which, when it was made and what it means. Words and files from before are unreadable
+  for good, unless the old master was the hardware's: that one is the same again, and nothing is shut.
+- **Nothing is written over.** The new record has a key of its own, behind the time. The newest is in use. If somebody restores the old one, the
+  news says that both are there (`old_is_there`). Nothing opens old words with it yet.
+- **A new pair is made too** where the new master does not open the pair that is there. Peers wrap for the old pair until this node's identity
+  occurrence names the new one. A host makes that from `Engine::local_identity_aggregate`; the store cannot publish it.
+- **A damaged master, whose key is known, is still an error**, and such a node cannot seal. Whether it makes a new one too is not decided.
+
+**The kept state of rooms (`Engine::open_mls_state`) is not in this store.** It is a SQLite file of its own at a path the host names, and only
+its key comes from the content master. So nothing this store loses reads there as "this node is not in the group". Under a new master its
+open is an error, the file is not touched, and with the old master it opens again (`tests/ceg_lost_keys.rs`). Damage in that file itself is
+SQLite's to tell, and this store's news says nothing of it.
+
+**A node does not start on a disk where a whole log is lost** ("a damaged record in own-..."). That is known, against the owner's word, and
+being mended: `ceg-store` is to set the files of a lost log aside, begin anew and say so. Until then the open is as it was: `begin_lost_anew`
+is not set, for it removes the lost log's files, and with them what there is to judge by.
 
 Nobody makes again yet what could be made again. For who writes a test: `for_tests::say_facts_were_lost(folder)` puts a closed store into
 the state and loses nothing, `for_tests::lose_fact(folder, key)` loses a fact, `for_tests().may_have_lacked("<read>")` is the count.
@@ -198,19 +218,25 @@ and a host that is slow or gone holds nothing up. Whoever takes a receiver late 
 | message | when |
 |---|---|
 | `AtOpen { records_lost }` | this open found damage, or facts are lost, now or since an earlier open |
+| `NewKey { what }` | this device made itself a new key for a lost one, now or before this open |
+| `Mended { what }` | the store mended something by itself. Today only `the index`, when an open made it again |
 | `Answered { read, errs }` | before the first answer of a direction that may be wrong |
 | `Damaged { kind }` | the first damaged record of a kind is met |
 
-The form is a proposal until the Edge session has agreed.
+Each message is sent once in an open, so a queue that nobody reads holds one for each kind of fact and a few more
+(`a_queue_that_nobody_reads_stays_short`). The channel is the lead's decision; the Edge session has nothing between a host and this door.
 
 **The news** (`News` in `mod.rs`) is the evidence, as data:
 
 | what | about it |
 |---|---|
 | `records_lost`, `records_lost_since` | the state, and when the store first wrote it down (the time of its file, which a copy may change) |
+| `new_keys` | the keys made anew because the old ones were lost; see above |
 | `answers` | every line of the table above, with what mends it, the count and the time of the first |
 | `damage_at_open` | file, place, length, and the statement if its head still says so. An open tells only of the part it reads; when the index is made again it reads all |
 | `damaged` | the damaged records met since the open, by kind, with what mends them. A damaged statement counts as missing until a peer offers it again |
+| `unfinished` | works over the whole store that did not go through the last time they ran, with how many things they could not do: `withdrawal_sweep`, `takedown_sweep` (it stops at the first error), `drop_held_row, at the open`. In the state "records lost" their reads go on and are counted like all others |
+| `mended` | what the store mended by itself since the open |
 | `served_without_merged_receipts` | **the one exception from "damaged is never none"**: the statement is whole and signed, so it is served with the receipts it came with, at its first place (or, if the damage is met while the store is open, at the place the merge gave it, until the next open. ROWS.md, section 13). An error for its key would fail every page of the feed for ever |
 | `bytes_without_record` | files of bytes that nothing names, with hash and length; `None` if it cannot be found out. None unless facts were lost. The backend removes none and takes none back in |
 
@@ -424,13 +450,15 @@ On the tag `v63.8.0`, all features but those that need Postgres, Python or a mod
 | c8902fea | 1,090 | 1,026 |
 | 76eb4fbb | 1,095 | **1,069** |
 | 214dde61 | 1,095 | 1,069, the same |
+| 9298c066 | 1,100 | **1,074** |
+| a3d9e7b1 | 1,112 | **1,086** |
 
 **Plain SQLite, without `ceg`, at the same 214dde61 (the code of e34a822c): 3,016 of 3,016 tests pass.** So what the parts changed in
 `src/engine.rs`, `src/retention` and the tests does no harm to the build of today.
 
 On the base before the tag the new backend had 18, 73 and 894 of about 960.
 
-At 76eb4fbb every test that takes no address passes, and **no test stops at a missing function**. The 26 that do not pass:
+At each of them since 76eb4fbb every test that takes no address passes, and **no test stops at a missing function**. The 26 that do not pass:
 
 | why | tests |
 |---|---|
@@ -449,14 +477,17 @@ that is free asks for its next lines.
 | `fold_slot_held`, `fold_slot_rows`, `put_scope_blob`, `get_scope_blob` | blobs | written |
 | on the way of `receive_and_persist` 1: `list_identity_occurrences_by_occurrence_key` | agent | written |
 | on the way of `receive_and_persist` 8: `resolve_identity_for_occurrence`, `admission_community_key_ids`, `admission_family_key_ids`, `lookup_community`, `lookup_family`, `list_identity_occurrences_for`, `list_signed_identity_occurrences_for`, `list_identity_occurrence_revocations_for` | nobody | **a way by the code that an error of today's Persist shuts**: they are behind `admission::owner_of`, which is an error on every backend (ROOM-TRACES.md) |
-| `drop_held_row`, `purge_delete_tombstoned_trace` | erase | in work |
+| `drop_held_row`, `purge_delete_tombstoned_trace` | erase | written |
+| `storage_summary` | blobs | written |
 | `accord_skips`, `note_accord_skip`, `clear_accord_skip` | rows | after its threads test |
-| `get_attestation`, `execute_attestation_query`, `list_attestations_referencing`, `key_edition`, `list_canonical_withdrawals`, `record_hard_case`, `community_dek_set_retain_past_epochs` | keys and fold | after its power-cut test |
-| `blackhole_` 5 | open | whoever is free first |
+| `record_hard_case`, `list_hard_case_events`, `community_dek_set_retain_past_epochs` | keys and fold | to write: sent through on SQLite, they are reached |
+| `execute_attestation_query`, `list_canonical_withdrawals` | keys and fold | reached, and SQLite always answers "none" |
+| `get_attestation`, `list_attestations_referencing`, `key_edition` | nobody | not reached through `Engine` when sent through on SQLite |
+| `blackhole_` 5 | open | to write: reached. Whoever is free first |
 | trace reads 4, detection events 3, aggregation tiers 3, fountain content 5, storage budgets 3 | part S | **refused by name**, see below |
 
 **Before anybody writes one of these, something is sent through its door on SQLite, and it is written only if that reaches it.** The part "agent"
-does the sending for the attestations' seven and the five `blackhole_`.
+did the sending for twelve of them (`step2/DOORS-2.md`, `tests/ceg_doors_2.rs`).
 
 **What this store does not keep, it refuses by name** (`not_kept` in `mod.rs`): "this store keeps no fountain content: such rows are not
 statements of the CEG". `Engine::keeps_tables()` says it beforehand, and no such call is noted in `CIRIS_CEG_NOT_YET`. The rule for which answer:

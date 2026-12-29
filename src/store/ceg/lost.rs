@@ -107,19 +107,20 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("purge_drop_tombstoned_row", LetsThrough, Partly, "a row stays that was to be dropped", None),
     ("purge_execution", LetsThrough, Partly, "a purge counts as not executed, and a person's keep or delete as not said", None),
     ("purge_row_stub", HoldsBack, No, "a dropped row reads as never held, and what names it waits", None),
-    ("purge_tombstone_notices", LetsThrough, Partly, "bytes that were taken down are served", None),
-    ("purge_tombstoned", LetsThrough, Partly, "what was taken down is taken in again", None),
+    ("purge_tombstone_notices", LetsThrough, Partly, "an erasure does not hold against a peer's copy: the bytes are served again", None),
+    ("purge_tombstoned", LetsThrough, Partly, "an erasure does not hold against a peer's copy: the row is taken in again", None),
     ("purge_tombstones_of", LetsThrough, Partly, "a purge is closed though something of it is still held", None),
     ("removal_acks_among", HoldsBack, No, "the device stays silent though its person has answered", Some("the person answers again")),
     ("remove_dial_hints", LetsThrough, No, "none was held, a person hears, though its text may be left in a damaged record", None),
     ("revocations_for_subject", LetsThrough, Partly, "a revoked key looks as if it were not", Some("the revocation offered again")),
     ("stream_positions_of_chunk", LetsThrough, Partly, "a chunk that another stream needs is deleted", None),
     ("the content KEM identity", HoldsBack, No, "a new key pair is made; what others wrapped for the old one stays shut", None),
-    ("the content master", HoldsBack, No, "a new key is made; what was sealed under the old one stays shut", None),
+    ("the content master", HoldsBack, No, "a new key is made; what was sealed under the old one stays shut, and Engine::open_mls_state refuses its file", None),
     ("the takedowns of a blob", LetsThrough, Partly, "bytes that were taken down are kept and served again", None),
 ];
 
-/// A message to the host. What there is to judge by is in `Engine::store_news`, which it asks then.
+/// A message to the host. What there is to judge by is in `Engine::store_news`, which it asks then. Each is sent once in an
+/// open at the most, so a receiver that nobody reads holds only a few.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Signal {
@@ -128,6 +129,17 @@ pub enum Signal {
     AtOpen {
         /// Facts were lost, and nobody knows which.
         records_lost: bool,
+    },
+    /// **This device made itself a new key, for the old one is lost** ([`NewKey`]). It comes before every answer that uses the
+    /// key, and at each later open again.
+    NewKey {
+        /// Which key.
+        what: &'static str,
+    },
+    /// The store mended something by itself.
+    Mended {
+        /// What.
+        what: &'static str,
     },
     /// The first answer that may be wrong in this direction is about to be given, by this read.
     Answered {
@@ -160,6 +172,58 @@ pub struct Answers {
     pub given: u64,
     /// When the first was given.
     pub first: Option<DateTime<Utc>>,
+}
+
+/// A key that this device made for itself because the old one was lost with other records. A node that cannot seal does not
+/// serve, so it goes on with a new one; the old one is written over by nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewKey {
+    /// `the content master` or `the content KEM identity`.
+    pub what: &'static str,
+    /// When it was made.
+    pub made: DateTime<Utc>,
+    /// The old one is there too: somebody restored it. The new one is the one in use.
+    pub old_is_there: bool,
+    /// What it means.
+    pub because: &'static str,
+}
+
+/// The two keys a device makes for itself, and what a new one means.
+const NEW_KEYS: &[(&str, &str)] = &[
+    (
+        MASTER,
+        "private words, files and the kept state of rooms from before are unreadable for good, unless the old key was the \
+         hardware's, which is the same again",
+    ),
+    (
+        KEM,
+        "what others wrapped for the old pair stays shut, and they wrap for it until this node's identity occurrence names \
+         the new one (Engine::local_identity_aggregate has it)",
+    ),
+];
+/// The key that seals content on this device.
+pub(super) const MASTER: &str = "the content master";
+/// The key pair that others wrap content keys for.
+pub(super) const KEM: &str = "the content KEM identity";
+
+/// Something the store did by itself to mend what was wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mended {
+    /// What.
+    pub what: &'static str,
+    /// How often since the open.
+    pub times: u64,
+    /// When, the last time.
+    pub last: DateTime<Utc>,
+}
+
+/// A work over the whole store that did not go through the last time it ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unfinished {
+    /// Its name, of the door or of the step of the open.
+    pub work: &'static str,
+    /// How many things it could not do.
+    pub left: u64,
 }
 
 /// The damaged records of one kind that were met since the open. Their keys are known, and only they cannot be read.
@@ -207,23 +271,27 @@ struct Met {
     /// The damaged facts, each once.
     facts: BTreeSet<(Space, Vec<u8>)>,
     statements: BTreeSet<[u8; 32]>,
+    new_keys: Vec<NewKey>,
+    mended: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
+    unfinished: BTreeMap<&'static str, u64>,
     sent: Vec<Signal>,
     hosts: Vec<UnboundedSender<Signal>>,
 }
 
 impl Met {
+    /// Once: the queue of a host that never reads stays short.
     fn send(&mut self, signal: Signal) {
+        if self.sent.contains(&signal) {
+            return;
+        }
         self.sent.push(signal);
         // who has let its receiver go wants no more
         self.hosts.retain(|host| host.send(signal).is_ok());
     }
 
     fn damaged(&mut self, kind: &'static str) {
-        let signal = Signal::Damaged { kind };
-        if !self.sent.contains(&signal) {
-            tracing::error!(kind, "ceg: a damaged record was met");
-            self.send(signal);
-        }
+        tracing::error!(kind, "ceg: a damaged record was met");
+        self.send(Signal::Damaged { kind });
     }
 }
 
@@ -303,6 +371,41 @@ impl Absence {
         }
     }
 
+    /// A new key was made after the old one was lost, now or before this open. Say it before the key is used.
+    pub(super) fn new_key(&self, what: &'static str, made: DateTime<Utc>, old_is_there: bool) {
+        let because = NEW_KEYS.iter().find(|(k, _)| *k == what);
+        let because = because.map_or("", |(_, because)| *because);
+        tracing::error!(what, %made, old_is_there, because, "ceg: RECORDS LOST: a new key was made");
+        let mut met = self.met();
+        met.new_keys.push(NewKey {
+            what,
+            made,
+            old_is_there,
+            because,
+        });
+        met.send(Signal::NewKey { what });
+    }
+
+    /// The store mended `what` by itself.
+    pub(super) fn mended(&self, what: &'static str) {
+        tracing::warn!(what, "ceg: mended");
+        let now = crate::host::clock::now();
+        let mut met = self.met();
+        let times = met.mended.get(what).map_or(0, |m| m.0) + 1;
+        met.mended.insert(what, (times, now));
+        met.send(Signal::Mended { what });
+    }
+
+    /// `work` has run over the store and could not do `left` things. None: it went through.
+    pub(super) fn unfinished(&self, work: &'static str, left: u64) {
+        let mut met = self.met();
+        if left == 0 {
+            met.unfinished.remove(work);
+        } else {
+            met.unfinished.insert(work, left);
+        }
+    }
+
     /// How many answers of this read may have been wrong.
     #[cfg(any(test, feature = "ceg-under-test"))]
     pub(super) fn given(&self, read: &str) -> u64 {
@@ -363,6 +466,7 @@ impl Absence {
         super::News {
             records_lost: self.0.lost,
             records_lost_since: self.0.since,
+            new_keys: met.new_keys.clone(),
             answers: READS
                 .iter()
                 .map(|(read, errs, again, because, mended_by)| Answers {
@@ -382,6 +486,20 @@ impl Absence {
                     kind,
                     met,
                     mended_by: remedy(kind),
+                })
+                .collect(),
+            unfinished: met
+                .unfinished
+                .iter()
+                .map(|(work, left)| Unfinished { work, left: *left })
+                .collect(),
+            mended: met
+                .mended
+                .iter()
+                .map(|(what, (times, last))| Mended {
+                    what,
+                    times: *times,
+                    last: *last,
                 })
                 .collect(),
             served_without_merged_receipts,
@@ -472,6 +590,39 @@ mod tests {
         well.may_lack("fold_held");
         assert!(well.news(0).is_well());
         assert_eq!(all(&mut well.signals()), []);
+    }
+
+    /// A receiver that nobody reads: whatever is met, and however often, it holds each message once, and nothing waits for it.
+    #[test]
+    fn a_queue_that_nobody_reads_stays_short() {
+        let store = Absence::new(&found(true), None);
+        let silent = store.signals();
+        for n in 0..100u32 {
+            READS.iter().for_each(|(read, ..)| store.may_lack(read));
+            for (_, space) in spaces::ALL {
+                store.damaged_fact(*space, &n.to_be_bytes());
+            }
+            store.damaged_statement([n as u8; 32]);
+            store.mended("the index");
+            store.new_key(MASTER, Utc::now(), false);
+            store.new_key(KEM, Utc::now(), false);
+        }
+        // the open, three directions, each kind and the statements, two keys, the index
+        assert_eq!(silent.len(), 1 + 3 + spaces::ALL.len() + 1 + 2 + 1);
+        assert_eq!(store.news(0).mended[0].times, 100);
+    }
+
+    /// A work that did not go through is in the news until it does.
+    #[test]
+    fn a_work_that_did_not_go_through_is_in_the_news() {
+        let store = Absence::new(&found(false), None);
+        store.unfinished("withdrawal_sweep", 2);
+        let news = store.news(0);
+        let work = "withdrawal_sweep";
+        assert_eq!(news.unfinished, [Unfinished { work, left: 2 }]);
+        assert!(!news.is_well());
+        store.unfinished(work, 0);
+        assert!(store.news(0).is_well());
     }
 
     /// Who comes late is told what was told before, in its order. Who has gone, or never reads, is in nobody's way.

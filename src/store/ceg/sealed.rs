@@ -1,10 +1,13 @@
 //! What is sealed, and the keys it is sealed under: the content master, the keys of rooms and streams, the grants of a
 //! key to a device, the seals of private words.
 #![allow(unused_variables)] // until the last "not yet" here has gone
+use ceg_store::types::Space;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::blobs::facts::{encode, get, hash, is_there, key, sha_at, under, Batch, Sha, ONLY};
+use super::lost::{Absence, KEM, MASTER};
 use super::{not_yet, spaces, CegBackend, CegStore};
 use crate::federation::at_rest_cascade::{
     ContentMasterRow, PERSIST_SELF_RECIPIENT, WRAP_ALGORITHM_CONTENT_MASTER, WRAP_ALGORITHM_V2,
@@ -74,8 +77,41 @@ mod wiped {
     }
 }
 
+/// The keys of the records of a key that this device made for itself, the newest last. There is one, [`ONLY`], unless
+/// records were lost: then a new one has a key of its own ([`key_for_a_new_one`]), and nothing is written over the old one.
+fn made_here(store: &CegStore, space: Space) -> ceg_store::Result<Vec<Vec<u8>>> {
+    under(store, space, ONLY)
+}
+
+/// Where the record of a new key goes. After a loss: behind the time, so that the newest is the last.
+fn key_for_a_new_one(absence: &Absence, now: DateTime<Utc>) -> Vec<u8> {
+    if absence.sure() {
+        return ONLY.to_vec();
+    }
+    key(&[ONLY, &now.timestamp_millis().to_be_bytes()])
+}
+
+/// Tell the host of the keys that were made for lost ones, before anybody has the store.
+pub(super) fn at_open(store: &CegStore, absence: &Absence) -> ceg_store::Result<()> {
+    for (what, space) in [(MASTER, spaces::CONTENT_MASTER), (KEM, spaces::CONTENT_KEM)] {
+        let keys = made_here(store, space)?;
+        let old_is_there = keys.iter().any(|k| k == ONLY);
+        for k in keys {
+            let made = k[ONLY.len()..].try_into().map(i64::from_be_bytes);
+            if let Some(made) = made.ok().and_then(DateTime::from_timestamp_millis) {
+                absence.new_key(what, made, old_is_there);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The content key in use, the newest.
 fn master_of(store: &CegStore) -> ceg_store::Result<Option<ContentMasterRow>> {
-    let Some(value) = store.fact(spaces::CONTENT_MASTER, ONLY)? else {
+    let Some(newest) = made_here(store, spaces::CONTENT_MASTER)?.pop() else {
+        return Ok(None);
+    };
+    let Some(value) = store.fact(spaces::CONTENT_MASTER, &newest)? else {
         return Ok(None);
     };
     let row: Master = super::blobs::facts::decode(&Zeroizing::new(value))?;
@@ -135,6 +171,29 @@ struct Kem {
     made: String,
 }
 
+/// The key pair in use, the newest. After a loss the content key may be a new one, and a pair that it does not open is of no
+/// use: then there is none.
+fn pair_of(
+    store: &CegStore,
+    absence: &Absence,
+    master: &[u8; 32],
+) -> ceg_store::Result<Option<Kem>> {
+    for k in made_here(store, spaces::CONTENT_KEM)?.iter().rev() {
+        let Some(pair) = get::<Kem>(store, spaces::CONTENT_KEM, k)? else {
+            continue;
+        };
+        let opens = |sealed| {
+            let half =
+                crate::federation::identity_aggregate::unseal_content_kem_private(master, sealed);
+            half.map(Zeroizing::new).is_ok()
+        };
+        if absence.sure() || (opens(&pair.x25519_sealed) && opens(&pair.ml_kem_768_sealed)) {
+            return Ok(Some(pair));
+        }
+    }
+    Ok(None)
+}
+
 /// SQLite's table takes no other.
 fn check_algorithm(function: &str, algorithm: &str) -> Result<(), BlobError> {
     if [WRAP_ALGORITHM_V2, WRAP_ALGORITHM_CONTENT_MASTER].contains(&algorithm) {
@@ -156,16 +215,16 @@ impl CegBackend {
 
         const NAME: &str = "load_or_init_content_kem_identity";
         let master = Zeroizing::new(self.load_or_init_content_master().await?);
+        let (key, absence) = (master.clone(), self.absence());
         let held = self
-            .store(NAME, |store| {
-                Ok::<_, super::Failed<BlobError>>(get::<Kem>(store, spaces::CONTENT_KEM, ONLY)?)
+            .store(NAME, move |store| {
+                Ok::<_, super::Failed<BlobError>>(pair_of(store, &absence, &key)?)
             })
             .await?;
         if let Some(held) = held {
             return Ok((held, master));
         }
-        // A new pair over one that was lost makes unreadable what others wrapped for the old one.
-        self.absence().may_lack("the content KEM identity");
+        let now = crate::host::clock::now();
         let (x_private, x_public, ml_private, ml_public) = mint_content_kem_keypair()?;
         let (x_private, ml_private) = (Zeroizing::new(x_private), Zeroizing::new(ml_private));
         let fresh = Kem {
@@ -173,18 +232,25 @@ impl CegBackend {
             ml_kem_768: B64.encode(&ml_public),
             x25519_sealed: seal_content_kem_private(&master, &x_private[..])?,
             ml_kem_768_sealed: seal_content_kem_private(&master, &ml_private[..])?,
-            made: crate::host::clock::now().to_rfc3339(),
+            made: now.to_rfc3339(),
         };
+        let (key, absence) = (master.clone(), self.absence());
         let kem = self
             .statements(NAME, move |s| {
                 let (store, _alone) = (s.store, s.lock());
                 // another call may have made one meanwhile, and that one counts
-                if let Some(held) = get::<Kem>(store, spaces::CONTENT_KEM, ONLY)? {
+                if let Some(held) = pair_of(store, &absence, &key)? {
                     return Ok(held);
                 }
+                let at = key_for_a_new_one(&absence, now);
                 let mut batch = Batch::default();
-                batch.put(spaces::CONTENT_KEM, ONLY.to_vec(), encode(&fresh)?);
+                batch.put(spaces::CONTENT_KEM, at, encode(&fresh)?);
                 batch.write(store)?;
+                if !absence.sure() {
+                    let old = is_there(store, spaces::CONTENT_KEM, ONLY)?;
+                    absence.new_key(KEM, now, old);
+                }
+                absence.may_lack("the content KEM identity");
                 Ok::<_, super::Failed<BlobError>>(fresh)
             })
             .await?;
@@ -893,10 +959,9 @@ impl CegBackend {
         if let Some(row) = held {
             return Ok(row);
         }
-        // A new key over one that was lost would lose for good what is sealed under the old one.
-        self.absence().may_lack("the content master");
         let source = crate::host::rt::dispatch_blocking(|| content_master_key(true)).await;
-        let made = crate::host::clock::now().to_rfc3339();
+        let now = crate::host::clock::now();
+        let made = now.to_rfc3339();
         let row = match source {
             ContentMasterSource::Hardware { descriptor, .. } => Master {
                 kind: "hardware".into(),
@@ -918,6 +983,7 @@ impl CegBackend {
                 }
             }
         };
+        let absence = self.absence();
         self.statements("load_or_init_content_master_row", move |s| {
             let (store, _alone) = (s.store, s.lock());
             // another call may have made one meanwhile, and that one counts
@@ -925,9 +991,13 @@ impl CegBackend {
                 let value = Zeroizing::new(encode(&row)?);
                 store.change(&[ceg_store::log::Change {
                     space: spaces::CONTENT_MASTER,
-                    key: ONLY,
+                    key: &key_for_a_new_one(&absence, now),
                     value: Some(&value),
                 }])?;
+                if !absence.sure() {
+                    absence.new_key(MASTER, now, false);
+                }
+                absence.may_lack("the content master");
             }
             master_of(store)?.ok_or_else(|| {
                 BlobError::Backend("the content master is not there after it was written".into())
