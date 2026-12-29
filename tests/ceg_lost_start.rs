@@ -176,7 +176,17 @@ fn told(engine: &Engine) -> Option<(Vec<String>, bool)> {
     );
     let left = news.opened_without_root?;
     let named = left.damaged_bundles.iter().map(|b| hex::encode(&b[..4]));
+    assert!(!left.log_lost, "nothing here loses a whole log");
     Some((named.collect(), left.damaged_without_name))
+}
+
+/// What the start has written down of a lost root.
+async fn noted(engine: &Engine) -> bool {
+    let note = ceg_of(engine)
+        .for_tests()
+        .fact("DEVICE", b"root lost")
+        .await;
+    note.expect("read").is_some()
 }
 
 /// The tests of a start set the process to the mode of a test and back.
@@ -212,13 +222,10 @@ async fn the_start_puts_no_genesis_over_a_damaged_one() {
         damage_the_genesis(folder.path(), nameless).await;
         for again in 0..2 {
             let engine = start(folder.path()).await;
-            if nameless && again == 1 {
-                // KNOWN: only the open that reads that part of the log tells of damage without a name. The next one knows
-                // nothing of it, until the store writes it down
-                assert_eq!(told(&engine), None);
-                assert_eq!(in_force(ceg_of(&engine)).await, [&BUILT_IN[..8]]);
-                continue;
-            }
+            // only one open reads that part of the log and finds damage without a name. The start has written it down
+            let news = engine.store_news().unwrap();
+            let since = news.opened_without_root.expect("told").since;
+            assert_eq!(since.is_some(), again > 0);
             assert!(
                 in_force(ceg_of(&engine)).await.is_empty(),
                 "nothing was put"
@@ -231,7 +238,7 @@ async fn the_start_puts_no_genesis_over_a_damaged_one() {
                 .await;
             key.expect("the node goes on");
         }
-        if !nameless {
+        {
             let (offer, other) = another();
             let ceg = CegBackend::open(folder.path()).await.unwrap();
             put_genesis_bundle(&ceg, &offer, Some(&other))
@@ -285,6 +292,176 @@ async fn the_start_mends_the_genesis_that_is_built_in() {
         }
         assert_eq!(in_force(ceg_of(&engine)).await, [&BUILT_IN[..8]]);
     }
+}
+
+/// **The whole log of statements is lost**, its files gone or nothing in them readable, on a node of another root and on one of the root that is
+/// built in. Nothing is left that says which it was, so nothing is put: at no start, also after the host had the files removed. A root in
+/// force ends it, and then the start puts nothing and tells nothing.
+#[tokio::test]
+async fn the_whole_log_of_statements_is_lost() {
+    use ciris_persist::store::ceg::Which;
+    let _alone = SERIAL.lock().await;
+    for (gone, built_in_one) in [(true, true), (true, false), (false, true), (false, false)] {
+        let case = format!("gone {gone}, the built-in one {built_in_one}");
+        let (offer, other) = another();
+        let folder = tempfile::tempdir().unwrap();
+        if !built_in_one {
+            let ceg = CegBackend::open(folder.path()).await.unwrap();
+            put_genesis_bundle(&ceg, &offer, Some(&other))
+                .await
+                .expect("placed");
+        }
+        let engine = start(folder.path()).await;
+        let mine = in_force(ceg_of(&engine)).await;
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0] == BUILT_IN[..8], built_in_one);
+        assert!(!noted(&engine).await);
+        drop(engine);
+        for file in std::fs::read_dir(folder.path()).unwrap() {
+            let file = file.unwrap();
+            if file.file_name().to_string_lossy().starts_with("log-") {
+                if gone {
+                    std::fs::remove_file(file.path()).unwrap();
+                } else {
+                    let len = file.metadata().unwrap().len() as usize;
+                    std::fs::write(file.path(), vec![7; len]).unwrap();
+                }
+            }
+        }
+        let mut first = None;
+        for again in 0..4 {
+            let engine = start(folder.path()).await;
+            assert!(
+                in_force(ceg_of(&engine)).await.is_empty(),
+                "{case}, {again}"
+            );
+            let news = engine.store_news().unwrap();
+            let left = news.opened_without_root.clone().expect("told");
+            assert!(left.log_lost && left.damaged_bundles.is_empty(), "{case}");
+            assert!(noted(&engine).await && !news.is_well());
+            // it is known since the first start
+            match again {
+                0 => assert_eq!(left.since, None),
+                1 => first = left.since,
+                _ => assert_eq!(left.since, first),
+            }
+            assert_eq!(first.is_some(), again > 0);
+            // it goes on
+            let key = engine.register_self_federation_key("node", None, None);
+            key.await.expect("the node goes on");
+            if again == 1 {
+                let removed = engine.remove_files_set_aside(Which::Statements).await;
+                assert_eq!(removed.unwrap(), !gone, "{case}");
+            }
+        }
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        if built_in_one {
+            import_baked_genesis(&ceg).await.expect("put by the host");
+        } else {
+            std::env::set_var("CIRIS_TESTING_MODE", "true");
+            put_genesis_bundle(&ceg, &offer, Some(&other))
+                .await
+                .expect("it comes again");
+        }
+        drop(ceg);
+        for _ in 0..2 {
+            let engine = start(folder.path()).await;
+            assert_eq!(in_force(ceg_of(&engine)).await, mine, "{case}");
+            assert!(engine.store_news().unwrap().opened_without_root.is_none());
+            assert!(!noted(&engine).await, "a root in force ends it");
+        }
+    }
+}
+
+/// The other constructor, `with_signer_pre_genesis`: it puts no genesis, whatever is held, and tells of a lost root as the others do. On a
+/// new store there is nothing to tell.
+#[tokio::test]
+async fn a_start_that_never_puts_a_genesis_tells_of_a_lost_one() {
+    let _alone = SERIAL.lock().await;
+    let pre_genesis = |folder: std::path::PathBuf| async move {
+        let key = SigningKey::from_bytes(&[0x64; 32]);
+        let signer = LocalSigner::from_parts(key, "ceg-lost-start".into(), None, None);
+        let address = format!("ceg://{}", folder.display());
+        let engine = Engine::with_signer_pre_genesis(Arc::new(signer), &address).await;
+        engine.expect("it opens")
+    };
+    let new = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let engine = pre_genesis(new.path().to_owned()).await;
+        assert_eq!(told(&engine), None);
+        assert!(!noted(&engine).await && in_force(ceg_of(&engine)).await.is_empty());
+    }
+    for nameless in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let engine = start(folder.path()).await;
+        let key = engine.register_self_federation_key("node", None, None);
+        key.await.expect("something comes after it");
+        drop(engine);
+        let engine = pre_genesis(folder.path().to_owned()).await;
+        assert_eq!(told(&engine), None, "whole");
+        drop(engine);
+        damage_the_genesis(folder.path(), nameless).await;
+        let named = if nameless {
+            vec![]
+        } else {
+            vec![BUILT_IN[..8].to_owned()]
+        };
+        for _ in 0..2 {
+            let engine = pre_genesis(folder.path().to_owned()).await;
+            assert_eq!(told(&engine), Some((named.clone(), nameless)));
+            assert!(in_force(ceg_of(&engine)).await.is_empty());
+        }
+        // another constructor puts it where the index named it
+        let engine = start(folder.path()).await;
+        assert_eq!(in_force(ceg_of(&engine)).await.is_empty(), nameless);
+        assert_eq!(told(&engine).is_some(), nameless);
+    }
+}
+
+/// The disk gives an error for what an earlier start wrote down, and it passes. On that start nothing is put and the host is told. Nothing is
+/// written because of it.
+#[tokio::test]
+async fn an_error_of_the_disk_is_no_lost_root() {
+    let _alone = SERIAL.lock().await;
+    let folder = tempfile::tempdir().unwrap();
+    // the switch works for a fact that is there: a note that says nothing, of a node whose root is held
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let note =
+        br#"{"since":"2026-01-01T00:00:00Z","bundles":[],"without_name":false,"log_lost":false}"#;
+    let tests = ceg.for_tests();
+    tests.put_fact("DEVICE", b"root lost", note).await.unwrap();
+    drop(ceg);
+    for_tests::disk_gives_an_error(folder.path(), "DEVICE", true);
+    let engine = start(folder.path()).await;
+    assert!(in_force(ceg_of(&engine)).await.is_empty());
+    assert_eq!(told(&engine), Some((vec![], true)));
+    drop(engine);
+    for_tests::disk_gives_an_error(folder.path(), "DEVICE", false);
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let now = ceg.for_tests().fact("DEVICE", b"root lost").await.unwrap();
+    assert_eq!(
+        now.as_deref(),
+        Some(&note[..]),
+        "nothing is written because of it"
+    );
+}
+
+/// The look for a lost root fails on a new node, for one start. Nothing is put and the host is told, but that is not written down: the next
+/// start puts the genesis as on any new node.
+#[tokio::test]
+async fn a_look_that_fails_once_is_no_lost_root() {
+    let _alone = SERIAL.lock().await;
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    ceg.for_tests().fails("unreadable_bundles");
+    let engine = start(folder.path()).await;
+    assert!(in_force(ceg_of(&engine)).await.is_empty());
+    assert_eq!(told(&engine), Some((vec![], true)));
+    assert!(!noted(&engine).await);
+    drop((engine, ceg));
+    let engine = start(folder.path()).await;
+    assert_eq!(in_force(ceg_of(&engine)).await, [&BUILT_IN[..8]]);
+    assert_eq!(told(&engine), None);
 }
 
 /// Damage elsewhere, without a name, and the genesis of another root can be read: nobody is told that there is no root.

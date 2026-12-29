@@ -381,7 +381,9 @@ impl CegBackend {
             // The caller asked for the latch, and an error of the disk stood in the way. What they write now lacks what is in the record.
             let without = absence.take_latch_was_answered_without(&accord);
             match old.as_ref().map(|old| (&old.how, &old.halt.halt)) {
-                // A door comes on its way, for it keeps a halt, and what it keeps is applied at the next question. Nothing is written.
+                // The door's own write of the record does nothing and answers Ok while the error lasts. From 63.9.0 on `settle_halts` stands
+                // before the put, and an error here would refuse the halt. A halt has to arrive, and it is applied at the first question behind
+                // the error. A host that sets or ends a halt itself gets the error, below.
                 Some((How::NotRead(e), _)) if of_a_damaged_one => {
                     absence.halt_record_not_read(&accord, e);
                     return Ok(());
