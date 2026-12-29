@@ -3803,6 +3803,60 @@ its run on step 2's last commit.
   3,247, with two failures that are not on the known list and are part S's and "blobs"' to mend.
 **Merged:** part C's 21372d48 (a measure, ignored, and one sentence in PROOF.md; nothing in src).
 
+### Step 3's design is in and reviewed; part E's judges are in step1; a rule for every run (2026-12-29, 07:30 UTC)
+
+**A rule for every part: one build folder for each worktree.** "Erase" found that cargo linked a
+test of one branch with the library of a trial in a folder that two worktrees shared, without a
+word. Part P then found that every whole-suite number it had sent for the doors came from such a
+folder, counts none of them, and runs everything again from nothing (about two hours). No pull
+request for the doors before that run. The lead's own runs of `step1` and `step2` each have a
+folder of their own (looked).
+
+**Merged: part E's 75546726**, its judges (few syncs, a broken index, names, faults), with the two
+tests for the open that says all is well ignored until part B's repair. The lead's whole check: 469
+passed, 0 failed, 28 ignored; the mistakes; clippy in four sets; the mac target; fmt; docs; 988,936
+bytes. `step1` is at f78a9b2f. Part E's page on a volume that says it keeps syncs and does not:
+17 of about 8,600 disks had an index that is a mix of two times; no wrong or older value on any.
+**Part D:** the tie is written and tested (an index of another store: made again, told, no name
+taken); it costs 2,120 bytes and needs five lines in the log's file, which part D commits by the
+lead's word. `lost::mend` is out; 360 bytes came back. **Part B** has not reported since 552f2624;
+the repair of the hole, and three questions from parts D and S, are with it.
+
+**Step 3: the design** is `design/ceg-store/step3/ROOMS.md` on `ceg-store/s3-kernel`. An answer
+notes which rooms, keys, rows and root it rests on, and is dropped only when a row touches one of
+them; the marks are worked out in `src/ask`, the same over both stores; nothing that step 3 keeps
+goes to the disk. Measured there on one machine, a room of 3,000: one message 5.6 to 6.3 ms;
+`room_tips_of` 404 ms, and 17 ms when it runs under the read door.
+**Decided by the lead:**
+- The Kernel's `Held` is NOT built now. This departs from the issue's words. The reasons: a
+  message is not among the rows a room's seats are read from; `Held` borrows its rows, which
+  Persist cannot keep beside it without unsafe code; and the issue itself says that the gain past
+  the fold comes from keeping answers. The counts of real rooms say whether it ever pays.
+- `room_tips_of` under the read door goes up as a small pull request of its own:
+  `ceg-store/s3-tips` f4ad7cb7 (the tag and one commit; read by the lead). Its whole suite runs first.
+- The first half of #1391 (a signer's proven keys kept) is step 3's part I, with a branch and a
+  pull request of its own. SQLite gets only the default of the room lists.
+- An eviction that was cut: the order stays (the node signs that it holds nothing, then deletes),
+  and the work is finished at an open.
+**Reviewed by "rows"** (`design/ceg-store/step2/ROOMS_REVIEW.md` on `ceg-store/s2-rows`): the idea
+holds; the table of what a row touches has six holes, each with a scene run at the tag. They are
+mended in the page before part A is built.
+**The question to the Constitution** on where a withdrawal or an objection is placed is open as
+CIRISAI/CIRISConstitution#333; until it is answered a row touches the room it states and the room
+of the row it names.
+
+**The doors and Edge:** Edge asks `Engine::may_offer_file_blob` before every blob and stops at
+anything but `go` (read by its lead). The test `answers_for_a_large_file` gets a line for
+`file_plan` and for `file_blobs_of`, since Edge's path rests on what they answer. A count by the
+Edge lead on the old and the new file path: the doors run no more proofs and read no more rows
+than the old path; the time is in the gates, which is step 3's work.
+**Step 5:** 150 functions go; 7 more that nothing calls stay, because `evidence/cc_impl.tsv` names
+them; 194 stay.
+**Step 4:** the move of statements runs with a kill at each of its 69 steps; its tests are being
+made stronger and it is not finished. Tables of an earlier form that are read only behind a
+function that is an error on every backend do not stop a move.
+**"Beside":** 901,846 steps in 860 worlds, no difference.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
