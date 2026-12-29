@@ -1060,3 +1060,31 @@ fn a_word_that_was_missed_is_told() {
     s.note_the_end().unwrap();
     assert_eq!(s.losses().unwrap(), Default::default());
 }
+
+/// The store's own index counts as its own whichever of the files are lost that say which log it is of, all of them too. The
+/// facts begin far behind their first segment, so without the notes nobody finds them quickly.
+#[test]
+fn its_own_index_is_never_another_ones() {
+    let (disk, ..) = filled(settings(), true);
+    let files = SimFiles::from_disk(disk, false);
+    let (s, _) = open(&files).unwrap();
+    while !segments(&files)[0].ends_with("30") {
+        s.change(&[change(&[9; 5], Some(&[1; 300]))]).unwrap();
+        s.flush().unwrap();
+        s.tidy_facts(false).unwrap();
+    }
+    s.close().unwrap();
+    let disk = files.disk();
+    let all = ["log-0", "own-first", "own-0", "confirmed", "newest-own", "newest-log"];
+    let mut anew = settings();
+    (anew.log.begin_lost_anew, anew.log.salt) = (true, Some(8));
+    for set in 0..1u32 << all.len() {
+        let gone: Vec<_> = (0..all.len()).filter(|i| set >> i & 1 == 1).map(|i| all[i]).collect();
+        let mut disk = disk.clone();
+        disk.0.retain(|n, _| !gone.iter().any(|g| n.starts_with(g)));
+        let files = SimFiles::from_disk(disk, false);
+        let (_, opening) = open_as(&files, 1, anew).unwrap();
+        assert_eq!(opening.index_broke, None, "{gone:?}");
+        assert!(opening.facts_lost || !gone.contains(&"own-0"), "{gone:?}: {opening:?}");
+    }
+}
