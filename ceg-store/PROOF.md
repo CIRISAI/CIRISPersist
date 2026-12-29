@@ -636,6 +636,8 @@ open whether an index is of this store. From the commit that brought this (betwe
 
 Files opened (`tests/log_opens.rs`): 51 by the look at a new store and 106 by its open. Where the store was used and it is lost where
 its facts begin, or all their files are, some 65,600 by the look and as many by the open: that is what the many names are for.
+Since then a store that looks new is asked for four more notes and the log looks for `reserve` and makes it: 55 and 113 (from ea49cda8 on). The next open: 36 by the
+look and 73. The two lost cases: 65,574 and 65,619; 65,572 and 65,609.
 
 ## The lock: how many reads may pass a change that waits (2026-12-29)
 
@@ -678,3 +680,29 @@ slices made them is an inference.
 `where_syncs_are_not_kept_nothing_wrong_is_served` counts about 1,200 disks of 6,300 for each workload that do not open; it was about 30. On the new ones every file
 is there and **empty**, with later segments among them: a store that was used and lost everything. It was opened as a new store, without a word. Now it refuses, and
 opens when told to go on. Disks with first segments only refuse as often as before (31 and 32 of 6,293 in workload 1; the one more has the store's own note of a loss).
+
+## A full disk: what the log does, and the reserve (2026-12-29)
+
+A write that finds no room is taken back and refused, and the same open log takes the next one when there is room (`src/log/mod.rs`, "A full disk does not
+stop the log", names where it stops all the same). 64 KB, the file `reserve`, are kept for erasing (`src/log/reserve.rs`).
+
+| Shown | by | numbers |
+|---|---|---|
+| Whatever is tried when the disk gets full, the same log goes on, and nothing of it is left | `log_faults::a_full_disk_refuses_and_the_same_log_goes_on`, 40 workloads | about 2,200 refusals, 0 stops |
+| The same on a file system that needs room to write over old bytes | the same test | it goes on where nothing was committed; else it stops |
+| The power goes while a refused change is taken back | `a_power_cut_while_a_refused_change_is_taken_back` | 112 refusals, 10,020 disks |
+| A piece is removed or refused whole, never "no room" with the piece gone | `a_removal_on_a_full_disk_is_done_or_it_is_not` | 1,936 removed, 920 refused |
+| "No room" from a sync stops the log | `no_room_at_a_sync_stops_the_log` | |
+| Without a free byte: erasures until the reserve is used up, then refused whole | `log_reserve::erasing_on_a_disk_without_a_free_byte` | 384 rows of two voices with short texts, 403 single voices, 448 facts |
+| The same asked of the store, and with messages coming all the while | `proof_reserve` (part E) | 168 rows, with messages and without |
+| The power goes at each step of cutting, giving back and filling | `log_reserve::a_power_cut_at_each_step_of_it`, `a_put_makes_it_whole_first`; `proof_reserve` | every disk opens without a word |
+
+**What it does not do.**
+- It does not hold the room between the cut and the record. Another program can take it just then, or the index. Whoever writes a piece that was begun before asks
+  first (`a_piece_that_was_begun_takes_nothing_from_erasures`: 384 erasures with and without); one write that is on its way in another thread just then can take some.
+- **Erasing gives no room back.** It writes over old bytes and adds a record. Room comes back from `remove_piece`, from `tidy_facts` where whole old segments are
+  needed no more, and from `tidy`, which first writes what is needed of a segment anew (up to 64 MB) and is refused on a full disk. `tidy_facts` works
+  without a free byte: the note it needs is written with room from the reserve, which has it back in the same call. So on a disk that stays full the reserve makes some 150 to 400 erasures possible; it does not make room.
+- The simulator counts single bytes. A real file system gives whole blocks.
+
+Five of the tests of `log_reserve` were written after the code: planted mistakes show that they can fail. Part E's six, and those of the tidying and of the pieces, were seen red before.

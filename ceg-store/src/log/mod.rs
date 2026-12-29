@@ -277,8 +277,8 @@ use chain::{Chain, Found, Kind, New, Place};
 pub use pieces::PieceWriter;
 pub use reader::Reader;
 use record::{Body, Head, Target, What};
-use reserve::Use;
 pub use reserve::RESERVE_WHOLE;
+use reserve::{Mark, Use};
 use std::{
     collections::{HashMap, HashSet},
     hash::{BuildHasher, Hasher},
@@ -512,7 +512,7 @@ pub struct Log<F: Files> {
     /// How many bytes are left of the file `reserve`.
     reserve: u64,
     /// Which one it is, for the writers of pieces: they may outlive it.
-    instance: Arc<()>,
+    instance: Arc<Mark>,
     /// The files of the pieces that are being written.
     writers: Vec<(Id, Weak<pieces::OpenFile<F>>)>,
     /// Damage the open met beside the log itself; every walk tells of it.

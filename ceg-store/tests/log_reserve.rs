@@ -1,7 +1,7 @@
 //! The file `reserve`: erasing on a disk without a free byte.
 mod log_common;
 use ceg_store::{
-    log::{Change, Log, RESERVE_WHOLE},
+    log::{Change, Log, PIECES, RESERVE_WHOLE},
     sim::{Fault as SimFault, SimFiles},
     types::Put,
     Error,
@@ -334,10 +334,8 @@ fn what_gives_room_back_makes_it_whole() {
             }
             "tidy facts" => {
                 let tidy = |log: &mut Log<SimFiles>, m: &Model| log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), false);
-                // the first one of all has to make the note of where the facts begin
-                assert!(matches!(tidy(&mut log, &m), Err(Error::Full)));
-                assert_eq!((log.reserve(), log.is_stopped()), (had, false));
-                files.set_free(Some(532));
+                // the first one of all has to make the note of where the facts begin, and there is not a free byte
+                assert!(!files.disk().0.contains_key("own-first"));
                 match tidy(&mut log, &m) {
                     Ok(c) => c.iter().for_each(|c| m.add(c)),
                     Err(e) => panic!("{e}"),
@@ -349,4 +347,48 @@ fn what_gives_room_back_makes_it_whole() {
         assert_eq!(files.disk().0["reserve"].len() as u64, WHOLE, "{what}");
         same(&made_again(&log).unwrap(), &m);
     }
+}
+
+/// Pieces that were begun before the disk was full write on between erasures. They are refused while the reserve is not whole, and
+/// stay as they are: as many erasures as with none, and not a byte of a piece taken. With room they go on and are finished.
+#[test]
+fn a_piece_that_was_begun_takes_nothing_from_erasures() {
+    let count = |pieces: bool| {
+        let (files, log, m) = full();
+        let mut s = (log, m);
+        files.set_free(None);
+        let mut writers = vec![];
+        for i in 0..3u8 {
+            let (mut w, c) = s.0.begin(&[100 + i; 32], 30_000, &|k, key| s.1.fact(k, key)).unwrap();
+            s.1.add(&c);
+            w.write(&[i; 100]).unwrap();
+            writers.push(w);
+        }
+        files.set_free(Some(0));
+        let mut erased = 0;
+        while let Ok(c) = erase(&mut s.0, &s.1, 0, erased) {
+            s.1.add(&c);
+            erased += 1;
+            for (i, w) in writers.iter_mut().enumerate().filter(|_| pieces) {
+                for len in [1, 60, 5000] {
+                    assert!(matches!(w.write(&vec![i as u8; len]), Err(Error::Full)), "{erased} erased, {len} bytes");
+                }
+                assert_eq!(w.missing(), 29_900);
+            }
+        }
+        assert!(!s.0.is_stopped());
+        files.set_free(None);
+        s.0.note_the_end().unwrap();
+        for (i, mut w) in writers.into_iter().enumerate() {
+            w.write(&vec![i as u8; 29_900]).unwrap();
+            let c = s.0.finish_piece(&mut w, &|k, key| s.1.fact(k, key)).unwrap();
+            s.1.add(&c);
+            let at = s.1.fact(PIECES, &[100 + i as u8; 32]).unwrap().unwrap();
+            assert_eq!(s.0.read_piece(at, &[100 + i as u8; 32], 0, 30_000).unwrap(), vec![i as u8; 30_000]);
+        }
+        erased
+    };
+    let (alone, beside) = (count(false), count(true));
+    println!("{alone} erasures, and {beside} while pieces are written");
+    assert_eq!(alone, beside);
 }

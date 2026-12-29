@@ -1,6 +1,11 @@
 //! Large pieces of bytes, one file each. The log knows of them by a fact in [`PIECES`]: their length and a
 //! checksum of each block. A file that must go is a fact in [`LOOSE`] first, since no file can be listed.
-use super::{chain, record::Bytes, reserve::Use, Change, Current, Log, LOOSE, PIECES};
+use super::{
+    chain,
+    record::Bytes,
+    reserve::{Mark, Use},
+    Change, Current, Log, LOOSE, PIECES,
+};
 use crate::{
     files::{File, Files},
     index::{Commit, Fact},
@@ -83,7 +88,7 @@ pub struct PieceWriter<F: Files> {
     at: u64,
     state: State,
     /// Which log it is of, and which fact in [`LOOSE`].
-    log: Arc<()>,
+    log: Arc<Mark>,
     token: Vec<u8>,
 }
 
@@ -108,6 +113,9 @@ impl<F: Files> PieceWriter<F> {
 
     /// Write the next bytes, not more than are missing. After an error of the file nothing more can be
     /// written: give the piece up. The log itself goes on.
+    ///
+    /// While the log's reserve is not whole this writes nothing and gives `Error::Full`: what room there is belongs to erasures. The
+    /// piece stays as it is, and [`PieceWriter::missing`] too. It goes on once the reserve is whole, which [`Log::note_the_end`] sees to if there is room.
     pub fn write(&mut self, mut bytes: &[u8]) -> Result<()> {
         if self.state == State::Broken {
             return Err(Error::Stopped);
@@ -117,6 +125,9 @@ impl<F: Files> PieceWriter<F> {
         }
         if bytes.is_empty() {
             return Ok(());
+        }
+        if self.log.is_short() {
+            return Err(Error::Full);
         }
         let file = lock(&self.file);
         let open = file.as_ref().ok_or(NOT_OURS)?;

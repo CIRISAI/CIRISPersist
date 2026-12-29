@@ -860,9 +860,9 @@ impl<F: Files> Log<F> {
     /// them says "damaged" until they are written anew or deleted.
     pub fn tidy_facts(&mut self, safe: Position, current: Current, give_up_damaged: bool) -> Result<Option<Commit>> {
         self.ready()?;
-        let done = self.tidy_facts_now(safe, current, give_up_damaged)?;
+        let done = self.tidy_facts_now(safe, current, give_up_damaged);
         self.fill_reserve();
-        Ok(done)
+        done
     }
 
     fn tidy_facts_now(&mut self, safe: Position, current: Current, give_up_damaged: bool) -> Result<Option<Commit>> {
@@ -876,7 +876,11 @@ impl<F: Files> Log<F> {
             first += 1;
         }
         if first > self.own.first {
-            let dropped = self.own.drop_before(first);
+            let mut dropped = self.own.drop_before(first);
+            // the note is some hundred bytes, and what it lets go is at least a segment
+            if matches!(dropped, Err(Error::Full)) && self.own.intact && self.give_room() {
+                dropped = self.own.drop_before(first);
+            }
             self.or_stop(dropped)?;
         }
         if live.is_empty() {
