@@ -10,7 +10,8 @@ use ceg_store::{
         harness::{faults, power_cuts, Ledger, Plan, Report, Seen, Subject},
         Rng, SimFiles,
     },
-    store::Settings,
+    store::{Settings, Text},
+    types::Put,
     Error, Result,
 };
 use std::{
@@ -124,4 +125,45 @@ fn a_fault_while_the_index_breaks_and_is_made_again() {
         println!("seed {seed}: {r}; the index was made again {} times", work.again.load(Relaxed));
         assert!(r.clean(), "seed {seed}: {r}");
     }
+}
+
+/// The index breaks again and again, or the disk is full, so it is given up. A caller has places from before a tidying and reads them. The
+/// statements are whole: the store may say that it cannot look them up without its index, but not that they are damaged.
+#[test]
+#[ignore = "fails on f78a9b2f, as the words of `Store::read` say: without an index a place from before a tidying reads \"damaged\""]
+fn a_whole_statement_is_not_called_damaged_because_the_index_is_gone() {
+    let set = Settings { index_cache: Some(0), ..settings() };
+    let files = SimFiles::new();
+    let (s, _) = open_as(&files, 1, set).unwrap();
+    let mut rng = Rng(1);
+    for n in 0..12 {
+        let bytes = statement(&[1], &[2], 1, 1, &text(&mut rng, 600));
+        s.put(&[Put { statement: id(n), row: id(100 + n), first_held: 1, bytes: &bytes }]).unwrap();
+    }
+    s.erase(&id(100)).unwrap();
+    let held = s.feed(0, 99).unwrap();
+    assert!(s.tidy(1).unwrap());
+    // every block of the index is hurt, each time that it was made again, until the store gives it up
+    let mut broken = Ok(None);
+    for _ in 0..5 {
+        let len = files.disk().0["index"].len() as u64;
+        (0..len / 4096).for_each(|block| _ = files.damage("index", block * 4096 + 100, 1));
+        broken = s.statement(&id(1)).map(|v| v.map(drop));
+        if broken.is_err() {
+            break;
+        }
+    }
+    println!("a statement by its id: {broken:?}; {} times made again", s.index_news().len());
+    assert!(matches!(broken, Err(Error::IndexBroken)));
+    let mut said = std::collections::BTreeMap::<String, u32>::new();
+    for h in &held {
+        let read = s.read(h).map(|v| match v.text {
+            Text::Whole(_) => "whole",
+            Text::Erased => "erased",
+            Text::Damaged => "damaged",
+        });
+        *said.entry(format!("{read:?}")).or_default() += 1;
+    }
+    println!("read by the places from before: {said:?}");
+    assert!(!said.contains_key("Ok(\"damaged\")"), "{said:?}");
 }
