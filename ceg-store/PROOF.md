@@ -607,6 +607,16 @@ f127b14d, which passed on all three, no kill cut a commit off: 273 on the arm64 
 the Intel one, 37 and 110 on Windows. On Windows and arm64 it was never seen, and only the simulator shows that case. The
 test says "NOT SEEN" when it saw none.
 
+**OPEN, and red: what a refused open found is told to nobody** (`what_a_refused_open_found_is_told_by_the_next`, ignored; measured on 4c3bada88). An open that is refused for want of
+room has mended the log already, and returns only the error. Of 1,626 refused opens (one workload, every 23rd cut, nine kinds of hurt, with the index and without) 754 were followed by an open that
+tells less than an open with room at once: a note that was hurt is not in `damage`, nor (2 cases, on a disk that keeps no syncs) that the log was begun anew; `cut` is 0 where bytes were cut off;
+`counts` is another; `index_broke` is `None`. **What is read, `facts_lost` and `statements_lost` were the same in all 1,626**, and each store opened when there was room. A second refused open loses no more than the first.
+How far it reaches: the run with FULL is not made, and only opens refused for want of room were asked, no other error.
+
+**Which reads can say "the disk is full"** (4c3bada88). When the index waits for room, every question that needs it does: `statement`, `held`, `feed`, `newest`, `row`, `voices`, `rows_from`, `statements_from`,
+`namers`, `waiting`, `under`, `rows_under`, `room`, `facts`, `fact`, `pieces`, `has_piece`, `read_piece`, `losses`. `Store::read` with a place in hand works, but where that record is damaged (9 of 15); `trouble` always
+works; `check` says that the index is broken. It takes a small cache: with the default of 8 MB none of 151 opens waited, with 0 or 64 KB about 36 of 285.
+
 ## The index on a full disk (2026-12-29, part C)
 
 Shown on the simulated disk (`index_full`, `index_rule`), not on a real volume. The store's part of it is part D's.

@@ -6,11 +6,12 @@
 #![cfg(feature = "redb")]
 mod store_common;
 use ceg_store::{
+    files::{Durability, Files},
     sim::{
         harness::{power_cuts, power_cuts_in, Ledger, Plan, Seen, Subject},
-        Fault, SimFiles,
+        Fault, SimFile, SimFiles,
     },
-    store::Broke,
+    store::{Broke, Store},
     types::Put,
     Error, Result,
 };
@@ -499,4 +500,158 @@ fn a_damaged_log_is_told_of_on_a_full_disk_as_with_room() {
     }
     counts.iter().for_each(|(what, (n, first))| println!("{n:6} {what} | first: {first}"));
     assert!(opened > 300 && counts.keys().all(|k| !k.starts_with("WRONG")));
+}
+
+/// The simulator's files, that say of themselves what is asked for.
+#[derive(Clone)]
+struct Says(SimFiles, Durability);
+impl Files for Says {
+    type File = SimFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<SimFile>> {
+        self.0.open(name, create)
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.0.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.0.free_space()
+    }
+    fn durability(&self) -> Durability {
+        self.1
+    }
+}
+
+/// An open that is refused for want of room has already opened the log, and mended what it could. The open that comes after it, with
+/// room, tells everything that an open with room at once tells of the same disk, and shows the same; also after two refused ones.
+#[test]
+#[ignore = "red: a refused open mends the log and tells nobody what it found (src/store/mod.rs, NoRoomForIndex)"]
+fn what_a_refused_open_found_is_told_by_the_next() {
+    let full = std::env::var("FULL").is_ok();
+    let mut counts = BTreeMap::<String, (u64, String)>::new();
+    let mut refused = BTreeMap::<String, u64>::new();
+    for seed in 1..=if full { 4 } else { 1 } {
+        let files = SimFiles::new();
+        let mut run = Run::new(&files, seed, settings(), None).unwrap();
+        (0..STEPS).for_each(|_| run.step().unwrap());
+        drop(run);
+        let (record, mut rng) = (files.record(), seeded(seed));
+        for after in (0..=record.len()).step_by(if full { 3 } else { 23 }) {
+            let cut = record.disk(after, after as u64 % 4, &mut rng);
+            for hurt in
+                ["", "log-0", "own-0", "newest-own", "own-first", "newest-log", "confirmed", "tidying", "a segment"]
+            {
+                let mut disk = cut.clone();
+                let of = if hurt == "a segment" { "log-0" } else { hurt };
+                let name = disk.0.keys().rfind(|n| n.starts_with(of)).cloned();
+                match (hurt, name) {
+                    ("", _) => {}
+                    (_, None) => continue,
+                    ("a segment", Some(name)) => _ = disk.0.remove(&name),
+                    (_, Some(name)) => {
+                        let b = std::sync::Arc::make_mut(disk.0.get_mut(&name).unwrap());
+                        match hurt {
+                            "log-0" | "own-0" => (60..b.len())
+                                .step_by(700)
+                                .for_each(|at| b.iter_mut().skip(at).take(40).for_each(|b| *b ^= 0x5A)),
+                            _ => b.fill(0),
+                        }
+                    }
+                }
+                for (index, version, says) in [
+                    ("gone", 1, Durability::Synced),
+                    ("gone", 1, Durability::BestEffort),
+                    ("kept", 1, Durability::Synced),
+                    ("kept", 1, Durability::BestEffort),
+                    // the index is there, and has to be made again
+                    ("kept", 2, Durability::Synced),
+                    ("kept", 2, Durability::BestEffort),
+                ] {
+                    let disk = if index == "gone" { without_index(disk.clone()).disk() } else { disk.clone() };
+                    let mut set = settings();
+                    set.log.begin_lost_anew = true;
+                    let open = |files: &SimFiles| {
+                        let files = Says(files.clone(), says);
+                        Store::open(
+                            std::sync::Arc::new(files.clone()),
+                            || set.open_index(files.clone()),
+                            ByBytes(version),
+                            set,
+                        )
+                    };
+                    let place =
+                        format!("seed {seed}, after {after}, hurt: {hurt}, index {index}, rule {version}, {says:?}");
+                    let mut say = |what: String| counts.entry(what).or_insert((0, place.clone())).0 += 1;
+                    // the room at once
+                    let Ok((s, at_once)) = open(&SimFiles::from_disk(disk.clone(), false)) else {
+                        say("does not open with room either".to_owned());
+                        continue;
+                    };
+                    let was = (content(&s), lists(&s));
+                    for times in 1..=2 {
+                        let files = SimFiles::from_disk(disk.clone(), false);
+                        let mut kinds = vec![];
+                        for _ in 0..times {
+                            files.set_free(Some(0));
+                            match open(&files) {
+                                Ok(_) => break,
+                                Err(e) => kinds.push(format!("{e:?}").split(' ').next().unwrap().to_owned()),
+                            }
+                        }
+                        if kinds.len() < times {
+                            continue;
+                        }
+                        *refused.entry(format!("{} times {}", times, kinds.join(", "))).or_default() += 1;
+                        files.set_free(None);
+                        let (s, then) = match open(&files) {
+                            Ok(is) => is,
+                            Err(e) => {
+                                say(format!("DOES NOT OPEN after {times}: {e}"));
+                                continue;
+                            }
+                        };
+                        let is = (content(&s), lists(&s));
+                        let same =
+                            |a: &(Result<Names>, Result<String>), b: &(Result<Names>, Result<String>)| match (a, b) {
+                                ((Ok(a), Ok(x)), (Ok(b), Ok(y))) => a == b && x == y,
+                                _ => false,
+                            };
+                        let mut other = vec![];
+                        let mut field = |name: &str, a: String, b: String| {
+                            if a != b {
+                                other.push(name.to_owned());
+                            }
+                        };
+                        field("damage", format!("{:?}", at_once.damage), format!("{:?}", then.damage));
+                        field("cut", format!("{:?}", at_once.cut), format!("{:?}", then.cut));
+                        field("loose", format!("{:?}", at_once.loose), format!("{:?}", then.loose));
+                        field("aside", format!("{:?}", at_once.aside), format!("{:?}", then.aside));
+                        field("facts_lost", at_once.facts_lost.to_string(), then.facts_lost.to_string());
+                        field("statements_lost", at_once.statements_lost.to_string(), then.statements_lost.to_string());
+                        field("counts", format!("{:?}", at_once.counts), format!("{:?}", then.counts));
+                        field("unrecorded", format!("{:?}", at_once.unrecorded), format!("{:?}", then.unrecorded));
+                        field("index_broke", format!("{:?}", at_once.index_broke), format!("{:?}", then.index_broke));
+                        field(
+                            "index_made_again",
+                            at_once.index_made_again.to_string(),
+                            then.index_made_again.to_string(),
+                        );
+                        if !same(&was, &is) {
+                            other.push("WHAT IS READ".to_owned());
+                        }
+                        match other.is_empty() {
+                            true => say(format!("the same after {times}")),
+                            false => say(format!("OTHER after {times}, {says:?}: {}", other.join(", "))),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("refused: {refused:?}");
+    counts.iter().for_each(|(what, (n, first))| println!("{n:6} {what} | first: {first}"));
+    assert!(refused.values().sum::<u64>() > 500);
+    assert!(counts.keys().all(|k| k.starts_with("the same") || k.starts_with("does not open with room either")));
 }
