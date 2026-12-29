@@ -470,7 +470,17 @@ impl CegBackend {
         self.statements("delete_blob", move |s| {
             let alone = s.lock();
             let said = has_bytes_without_a_row(s, &absence, pieces.as_deref(), &sha)?;
-            Ok(work::delete(s.store, &alone, &sha)? || said)
+            // The one place where this state makes the store remove something that a file it holds may need: a manifest
+            // lists the chunk, and nothing says any more of which stream that manifest is, so nobody could be told.
+            let needed = !absence.sure()
+                && from_manifests::that_list(s.store, &sha)?
+                    .iter()
+                    .any(|listed| listed.stream.is_none());
+            let deleted = work::delete(s.store, &alone, &sha)? || said;
+            if needed && deleted {
+                _ = absence.is_sure::<BlobError>("a chunk removed that a held file may still need");
+            }
+            Ok(deleted)
         })
         .await
     }

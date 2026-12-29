@@ -79,14 +79,103 @@ mod wiped {
 /// key, until somebody has judged.
 const NEW_KEYS_AFTER_A_LOSS: bool = true;
 
-/// Whether a key may be made because `what` is not there.
-fn may_make(absence: &super::lost::Absence, what: &str) -> Result<(), BlobError> {
-    if absence.sure() || NEW_KEYS_AFTER_A_LOSS {
-        return Ok(());
+/// With this name in [`super::for_tests::ForTests::fails`] a test turns the switch.
+#[cfg(feature = "ceg-under-test")]
+const NEW_KEYS: &str = "new keys after a loss";
+
+impl CegBackend {
+    /// Whether a key may be made because `what` is not there.
+    fn may_make(&self, what: &str) -> Result<(), BlobError> {
+        #[allow(unused_mut)] // a test turns it
+        let mut may = NEW_KEYS_AFTER_A_LOSS;
+        #[cfg(feature = "ceg-under-test")]
+        {
+            may &= self.for_tests().may_run::<BlobError>(NEW_KEYS).is_ok();
+        }
+        if may || self.absence().sure() {
+            return Ok(());
+        }
+        Err(BlobError::Backend(format!(
+            "{what} was lost, and no new one is made until somebody has judged"
+        )))
     }
-    Err(BlobError::Backend(format!(
-        "{what} was lost, and no new one is made"
-    )))
+
+    /// **Bring back a lost content key**, from a copy that was kept of
+    /// [`crate::federation::BlobStorage::load_or_init_content_master_row`]. It goes to its old place and opens what was
+    /// sealed under it. If a new key was made meanwhile **the new one still counts**, and the answer is `false`.
+    ///
+    /// # Errors
+    /// - No key was lost here, or another one is in that place.
+    /// - The key pair that is held was not sealed under this key: it is another store's, or not the key it is taken for.
+    /// - What the store says.
+    pub async fn bring_back_content_master(
+        &self,
+        row: &ContentMasterRow,
+    ) -> Result<bool, BlobError> {
+        let refused =
+            |why: &str| BlobError::InvalidArgument(format!("bring_back_content_master: {why}"));
+        let key = crate::federation::at_rest_cascade::resolve_persisted_content_master_cached(
+            &row.key_kind,
+            row.master_key_b64.as_ref().map(|b64| b64.as_str()),
+        )
+        .await
+        .map_err(|_| refused("this row gives no key"))?;
+        let key = Zeroizing::new(key);
+        let back = Master {
+            kind: row.key_kind.clone(),
+            key: row.master_key_b64.clone(),
+            descriptor: row.descriptor.clone(),
+            made: crate::host::clock::now().to_rfc3339(),
+        };
+        let absence = self.absence();
+        self.statements("bring_back_content_master", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            match store.fact(spaces::CONTENT_MASTER, ONLY) {
+                // one that cannot be read is as good as lost
+                Err(ceg_store::Error::Damaged { .. }) => {}
+                Err(e) => return Err(e.into()),
+                Ok(None) if !absence.sure() => {}
+                Ok(None) => return Err(refused("no key was lost here").into()),
+                Ok(Some(held)) => {
+                    let held: Master = super::blobs::facts::decode(&Zeroizing::new(held))?;
+                    if (held.kind, held.key) != (back.kind, back.key) {
+                        return Err(refused("another key is in its place").into());
+                    }
+                    return Ok(last_of(store, spaces::CONTENT_MASTER)?.as_deref() == Some(ONLY));
+                }
+            }
+            let pair: Option<Kem> = get(store, spaces::CONTENT_KEM, ONLY)?;
+            if pair.is_some_and(|pair| !opens(&key, &pair)) {
+                return Err(refused("the key pair was not sealed under this key").into());
+            }
+            let value = Zeroizing::new(encode(&back)?);
+            store.change(&[ceg_store::log::Change {
+                space: spaces::CONTENT_MASTER,
+                key: ONLY,
+                value: Some(&value),
+            }])?;
+            Ok(last_of(store, spaces::CONTENT_MASTER)?.as_deref() == Some(ONLY))
+        })
+        .await
+    }
+
+    /// Somebody sent sealed content and it did not open. **Where a new key pair was made after a loss** that may be because it
+    /// was sealed for the old one: the host has not signed the row that states the new one, or the sender does not hold it
+    /// yet. It is counted by a name of its own.
+    pub(crate) async fn note_not_opened(&self, kept: &crate::ask::content_grants::KeepSealed) {
+        use crate::ask::content_grants::KeepSealed;
+        let absence = self.absence();
+        let the_wrap = matches!(kept, KeepSealed::NotOpened(why) if why.starts_with("wrap"));
+        if !the_wrap || absence.sure() {
+            return;
+        }
+        let pair = self.store("note_not_opened", |store| {
+            Ok::<_, super::Failed<BlobError>>(last_of(store, spaces::CONTENT_KEM)?)
+        });
+        if pair.await.is_ok_and(|at| at.is_some_and(|at| at != ONLY)) {
+            _ = absence.is_sure::<BlobError>("content sealed for the lost key pair");
+        }
+    }
 }
 
 /// The key of the fact that counts in a space of one thing: the last one. There is more than one only where facts were lost.
@@ -230,7 +319,7 @@ impl CegBackend {
         // What others wrapped for the old pair is not opened by a new one. They wrap for the new one when they hold this
         // device's next `identity:occurrence` row, which states it (`encryption_pubkeys`). The host signs that.
         absence.is_sure::<BlobError>("the content KEM identity")?;
-        may_make(&absence, "the content KEM identity")?;
+        self.may_make("the content KEM identity")?;
         let (x_private, x_public, ml_private, ml_public) = mint_content_kem_keypair()?;
         let (x_private, ml_private) = (Zeroizing::new(x_private), Zeroizing::new(ml_private));
         let fresh = Kem {
@@ -963,7 +1052,7 @@ impl CegBackend {
         // What is sealed under a lost one stays closed. A new one is written behind it and not over it.
         let absence = self.absence();
         absence.is_sure::<BlobError>("the content master")?;
-        may_make(&absence, "the content master")?;
+        self.may_make("the content master")?;
         let source = crate::host::rt::dispatch_blocking(|| content_master_key(true)).await;
         let made = crate::host::clock::now().to_rfc3339();
         let row = match source {

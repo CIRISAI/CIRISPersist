@@ -516,9 +516,12 @@ async fn a_withdrawal_beside_a_file_whose_links_are_lost() {
         node.set_local_device_keys(Default::default())
             .await
             .unwrap();
+        let unsure = || node.store_news().unwrap().records_lost.unwrap();
+        let before = unsure();
         node.put_edition2_statement(&withdrawal, None)
             .await
             .unwrap();
+        assert!(unsure() > before, "the withdrawal was told as unsure");
         // the rest of the first file is gone either way
         let held = node.has_blobs(&blobs[1..]).await.unwrap();
         assert_eq!(held, [!its_manifest_too, false, false]);

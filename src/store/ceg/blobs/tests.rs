@@ -1588,7 +1588,11 @@ async fn after_a_loss(folder: &Path, ceg: CegBackend, reads: &[&str]) -> CegBack
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test]
 async fn a_lost_link_is_read_from_the_manifest() {
-    const READS: &[&str] = &["dag_manifests_of_chunk", "stream_positions_of_chunk"];
+    const READS: &[&str] = &[
+        "dag_manifests_of_chunk",
+        "stream_positions_of_chunk",
+        "the takedowns of a blob",
+    ];
     let folder = tempfile::tempdir().unwrap();
     let ceg = CegBackend::open(folder.path()).await.unwrap();
     let chunk = sha(&body(2));
@@ -1636,6 +1640,19 @@ async fn a_lost_link_is_read_from_the_manifest() {
     assert_eq!(manifests(&ceg).await, both);
     let places = streams(ceg.stream_positions_of_chunk(&chunk).await.unwrap());
     assert_eq!(places, [("s-0".to_owned(), 1)]);
+    // A delete now takes a chunk that this file may need, and that has a name of its own. Not so where every manifest that
+    // lists the chunk is known by its stream: then whoever deletes was told.
+    ceg.for_tests()
+        .let_go_on("a chunk removed that a held file may still need");
+    let counted = ceg.absence().unsure();
+    ceg.store_planned_blob(plain(&body(1))).await.unwrap();
+    let told = ceg.absence().unsure();
+    assert!(ceg.delete_blob(&sha(&body(1))).await.unwrap());
+    assert_eq!(ceg.absence().unsure(), told, "only s-0 has it, {counted}");
+    assert!(ceg.delete_blob(&chunk).await.unwrap());
+    assert_eq!(ceg.absence().unsure(), told + 1);
+    assert!(!ceg.delete_blob(&chunk).await.unwrap());
+    assert_eq!(ceg.absence().unsure(), told + 1, "nothing was removed");
     // and nothing of it
     forget(&ceg, spaces::BLOB, &m1).await;
     assert_eq!(manifests(&ceg).await, [m0].into());

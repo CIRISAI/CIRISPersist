@@ -213,7 +213,8 @@ And for a chunked file, more:
   say "no". So where facts were lost, `stream_positions_of_chunk` and `dag_manifests_of_chunk` also read every manifest that is held and
   look for the chunk in its list (`blobs/from_manifests.rs`). The chunk stays as long as the second file's manifest is held and
   something still says of which stream it is: the manifest itself (a sealed one), a link of any of its chunks, or the stream's own list.
-  Where nothing does, the chunk is deleted, and the answer was counted: a withdrawal has to take bytes away, and the second file can be fetched
+  Where nothing does, the chunk is deleted, and that has a count of its own, "a chunk removed that a held file may still need". Where its
+  manifest is lost too, only the read's own count tells of it. Either way: a withdrawal has to take bytes away, and the second file can be fetched
   again. A place that is read so has the manifest's epoch, or 0. It costs a read of every manifest for each chunk, in this state only.
   Ran, both halves, with a real withdrawal: `a_withdrawal_beside_a_file_whose_links_are_lost`.
 
@@ -267,11 +268,23 @@ nothing writes a child, so a delete finds none. Whoever writes `store_planned_se
 - **Nothing is written over.** The first one is under the key 0, a new one after a loss under the next number, and **the last one counts**. If somebody
   brings the old one back there are two, and the new one still counts: all since the loss is sealed under it, and others may
   have heard of its pair. What is under the old one can be opened again only by whoever takes the old one by hand.
-- Others go on wrapping for the old pair until they hold this device's next `identity:occurrence` row, which states the new one in
-  `encryption_pubkeys`. The host has to sign it, from `Engine::local_identity_aggregate`; nothing here does it by itself (read).
-- **The switch** is one line: `NEW_KEYS_AFTER_A_LOSS` in `sealed.rs`. `false` gives an error in place of a new key. That way was not run.
+- **The remedy: the host signs a new `identity:occurrence` row** that states the new pair in `encryption_pubkeys`, from
+  `Engine::local_identity_aggregate`. Nothing here does it by itself (read). **Until the others hold that row they seal for the old pair, and this node
+  cannot open what they send.** Each such opening that fails is counted as "content sealed for the lost key pair", so it can be seen that the
+  remedy is not done yet, or has not reached the sender. It is counted at the engine's door `put_sealed_disclosures`. An agent's records are
+  opened elsewhere (`src/ask/agent_records.rs`), which passes over what does not open and tells nobody: those are not counted.
+- **Bringing the old one back: `CegBackend::bring_back_content_master(row)`**, with a copy that was kept of `load_or_init_content_master_row`. It goes to
+  its old place. It is refused where no key was lost, where another is in that place, and where the pair that is held does not open under it. If a new
+  key was made meanwhile the answer is `false`: the new one still counts. No door of `Engine` leads to it yet, and nothing makes such a copy.
+  The key of the hardware kind is not in the store: only its row is lost, and the next call derives the same key again (read).
+- **The switch** is one line: `NEW_KEYS_AFTER_A_LOSS` in `sealed.rs`. With `false` no new key is made. Then the node opens and serves what is not sealed;
+  a read of sealed words and `local_identity_aggregate` give an error that says why; and with the old key brought back all of that reads
+  again. **But a private note that is put while the node waits loses its words:** `Engine::put_edition2_statement` answers that the row is
+  held, for `after_admission` in `src/engine.rs` writes a failure to seal into the log only, as it does on SQLite. The row stays without its words until somebody
+  puts them again.
 
-Ran: `a_lost_content_key`, `a_lost_key_pair`.
+Ran, through the engine's doors: `tests/ceg_lost_key.rs`, both ways of the switch, the old key back in each. And `a_lost_content_key`,
+`a_lost_key_pair`.
 
 What `Stop` costs here: **a store in this state takes no new bytes and fetches none**, and a blob that it has just deleted answers
 with the error and not with "no", unless a takedown names it. What `GoOn` would risk: at the look before a write, that bytes come back that were taken

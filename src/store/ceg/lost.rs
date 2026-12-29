@@ -39,6 +39,8 @@ const READS: &[(&str, InState)] = &[
     ("agent_records_noted", Stop),
     ("agent_records_to_grant", Stop),
     ("blob_received_under", Stop),
+    ("a chunk removed that a held file may still need", Stop),
+    ("content sealed for the lost key pair", Stop),
     ("dag_manifests_of_chunk", Stop),
     ("dial_hints_for", Stop),
     ("fold_held", Stop),
