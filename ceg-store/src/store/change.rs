@@ -200,6 +200,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             return Err(e);
         }
         let tidied = w.log.finish_tidy(&mut t);
+        self.look_at_reserve(&w);
         let Some(mut commit) = self.done(&w, tidied)? else { return Ok(false) };
         // Every read waits while a commit is applied, so not all moves at once. Until the last part the index
         // covers what it covered: should it be read again from there, it is told of all of them once more.

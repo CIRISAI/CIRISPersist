@@ -5,9 +5,9 @@
 
 As `proof_breakages.py`: it works in a git worktree of HEAD that it makes in that folder, with a build folder of its own beside it
 that it removes, and never in this one; what is not committed is not in it. First each test runs on the sound code, and has to pass.
-With `SHIFT=1`, `2`, .. in the environment every test has other workloads:
-a breakage that is only seen without it was seen by luck. Then, each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it does not compile, or no test ran). A breakage that no longer fits
-the code is told of before any is run. Remove the folder with `git worktree remove --force <folder>`.
+Then, each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it does not compile, or no test ran). A breakage that no longer fits
+the code is told of before any is run. With `SHIFT=1`, `2`, .. in the environment every test has other workloads: a breakage that is
+only seen without it was seen by luck. Remove the folder with `git worktree remove --force <folder>`.
 """
 import atexit
 import os
@@ -33,16 +33,16 @@ AGAIN, LOST, NAMES, TROUBLE, FULL = "store_again", "store_lost", "store_names", 
 ALL = [
     # an index that is made again while the store runs
     ("a panic is not caught", [(A, "    _ = catch_unwind(AssertUnwindSafe(f));", "    _ = catch_unwind(|| ());\n    AssertUnwindSafe(f)();")], AGAIN, ""),
-    ("a change is told that it failed, and is in the log", [(M, "                _ = self.make_again(w);\n                Ok(())", "                self.make_again(w)")], AGAIN, ""),
+    ("a change is told that it failed, and is in the log", [(M, "                _ = self.make_again(w, &mut false);\n                Ok(())", "                self.make_again(w, &mut false)")], AGAIN, ""),
     ("no bound to the makings", [(A, "if state.times >= TIMES {", "if state.times >= 50 {")], AGAIN, "twice"),
     ("a flush does not count as working", [(M, "        self.index_works();\n", "")], AGAIN, ""),
     ("what went with the index is not written down", [(A, "        write_down(&*self.files, &news)?;\n", "")], AGAIN, "what_only"),
     ("the next flush is due too early", [(A, "(w.since, w.flushed) = (0, w.log.covers());", "w.flushed = w.log.covers();")], AGAIN, "a_making"),
     ("nor known where it was flushed", [(A, "(w.since, w.flushed) = (0, w.log.covers());", "w.since = 0;")], AGAIN, "a_making"),
-    ("an open tries once", [(M, "                    make()\n                })?", "                    Err(e)\n                })?")], AGAIN, ""),
+    ("an open tries once", [(M, "                        make()\n                    })", "                        Err(e)\n                    })")], AGAIN, ""),
     ("a making is told of when it is over", [(A, "                    made_again: None,", "                    made_again: Some(false),")], AGAIN, "it_is_told"),
     ("an open does not say why the index was of no use", [(M, "index_broke, aside", "aside")], TROUBLE, "why_"),
-    ("a statement that was moved is damaged without an index", [(R, "                    Voice { text: Text::Damaged, .. } => Err(Error::IndexBroken),\n", "")], "proof_broken", "a_whole"),
+    ("a statement that was moved is damaged without an index", [(R, "                    Voice { text: Text::Damaged, .. } => Err(e),\n", "")], "proof_broken", "a_whole"),
     # which log the index is of
     ("any index is this log's", [(M, "let is_other = !is_ours", "let is_other = false && !is_ours")], TROUBLE, "an_index"),
     ("another store's index says how far the log goes", [(M, "        if is_other {\n            (a, b) = nothing;\n        }\n", "")], TROUBLE, "an_index"),
@@ -91,6 +91,8 @@ ALL = [
     ("an index that is half made is opened", [(A, "                state.unmade = true;\n", "")], FULL, "an_index"),
     ("a store that stopped does not say why", [(A, "let why = e.map_or(Broke::Stopped, why);", "let why = e.map_or(Broke::Stopped, |_| Broke::Stopped);")], FULL, "why_it"),
     ("what is left for erasures is not told", [(A, "self.reserve.store(w.log.reserve(), Ordering::Relaxed);", "")], FULL, "an_erasure"),
+    ("nor after a tidying", [(C, "        self.look_at_reserve(&w);\n", "")], FULL, "erasures_and"),
+    ("nor how much of it is missing", [(A, "RESERVE_WHOLE.saturating_sub(reserve)", "0")], FULL, "erasures_and"),
     ("an open says too little room", [(M, "had.unwrap_or(0).max(least_room(next))", "had.unwrap_or(0).max(least_room(next) / 9)"), (M, "at_least: had.max(least_room(rows))", "at_least: had.max(least_room(rows) / 9)")], FULL, "an_open"),
 ]
 
