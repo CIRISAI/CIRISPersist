@@ -594,7 +594,8 @@ impl View {
                     out,
                     "note: {log} was lost and begun anew. {n} files of the lost one, {bytes} bytes, are set aside: no store \
                      reads them, and no erasure reaches what is in them. See list. Whoever has judged them can have the \
-                     program remove them (Store::remove_aside); this tool does not"
+                     program remove them (Store::remove_aside); this tool does not. Old files of it are brought back into a \
+                     copy only: an open can take one for a segment that was tidied away, and delete it"
                 )?;
             }
         }
@@ -646,7 +647,9 @@ impl View {
         for (name, change) in &self.changes {
             match change {
                 Change::Made => writeln!(out, "  make {name}")?,
-                Change::Removed if is_before(name) => writeln!(out, "  remove {name}: its log begins behind it")?,
+                Change::Removed if is_before(name) => {
+                    writeln!(out, "  remove {name}: its log begins behind it. If somebody put it there, copy it first")?
+                }
                 Change::Removed if name.starts_with("log-") => {
                     writeln!(out, "  remove {name}: a tidying was interrupted, and the segment's other file counts")?;
                 }
