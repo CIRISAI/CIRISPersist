@@ -435,10 +435,9 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   index wrong on all 17. With forty workloads,
   217,688 disks: 309 such mixes, `Store::check` finds each; no list lacks a whole row on any; on 23 more something that the log has is not there with the
   index, and in the six that were looked at the open told of damage; the other 17 were not looked at. Files that say `BestEffort`, 220,512 disks: none of all that.
-- **A whole statement called "damaged" because the index is gone** (f78a9b2f; `proof_broken::a_whole_statement_is_not_called_damaged_...`, ignored;
-  met first by three threads on a full disk, in one of about six runs). The index is given up, and a caller reads by a place from
-  before a tidying: `Store::read` says "damaged", as its words say. How far it reaches: every statement of a tidied segment, 5 of 12
-  in the test, for whoever holds places from before, until the index is made again. Nothing is lost.
+- **A whole statement is not called "damaged" because the index is gone** (`proof_broken::a_whole_statement_is_not_called_damaged_...`; it was
+  on f78a9b2f, met first by three threads on a full disk, in one of about six runs). The index is given up, and a caller reads by a place from
+  before a tidying: `Store::read` gives `Error::IndexBroken`, for 5 of 12 in the test, until the index is made again. Nothing is lost.
 - **The names of lost facts on their way to a new index** (`proof_names`): the power goes in the open that takes them along and again in the
   next one, and every lost fact reads "damaged" or the open says that facts are lost; no sound fact is touched. `Store::check` tells a wrong line of an
   index from a lost fact (`check_tells_a_wrong_index_from_a_lost_fact`; not on ebdfd613, repaired in 4daeba44).

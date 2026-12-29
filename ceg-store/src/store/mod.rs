@@ -222,8 +222,10 @@ pub struct Opening {
     /// - the note how far the facts go, if it is lost: nothing says what there was behind that place;
     /// - the facts begun anew ([`log::Settings::begin_lost_anew`]): what the index knew is named, and there may have been more.
     ///
-    /// An index says nothing of which log it is of. One of another store, copied into this folder, gives names that never
-    /// were here, if this log has lost something: they read "damaged".
+    /// An index says which log it was made from, and nothing is taken from one of another store ([`Broke::OtherLog`]). A
+    /// limit: where nothing of either log can be read, an index of another store would still give false names. And if
+    /// the facts are lost whole and begun anew, and later the statements too, the store's own index looks like another
+    /// one's. Then the names are lost, and this has been true since the first of the two.
     ///
     /// It does not count a damaged value whose key can be read, nor what a power cut left of a commit that was never
     /// confirmed ([`Opening::cut`]), nor damage in the statements.
@@ -242,6 +244,16 @@ pub struct Opening {
     /// was not flushed since. If the fact had an older value in the log, that one says it ([`log::Harm::LastWord`]). A power cut does not do that where syncs are kept. Where they are not ([`Store::durability`])
     /// whatever was confirmed last may be gone without a word.
     pub facts_lost: bool,
+    /// **The log of signed statements lost records, and nobody knows which.** Then a statement, or a row, that is not found
+    /// may have been there; ask others for it. [`Opening::damage`] says where, at the open that finds it.
+    ///
+    /// While an index is kept it knows the ids of what was lost before its last flush, and reading one says "damaged": that
+    /// does not count. An index that is made again does not take them along. A damaged record whose head can be read does
+    /// not count either, for its id is known.
+    ///
+    /// It stays true at every later open: the store writes it down in a file `statements-lost`. Nothing takes it back
+    /// yet. What it cannot tell of is as with [`Opening::facts_lost`].
+    pub statements_lost: bool,
     /// Files of bytes that no fact names. An open looks for them only if `facts_lost`: a file is made after the fact that
     /// names it is safe and goes before that does, so there is none unless that fact is lost. While an index is
     /// kept that names it, the file is known. What `facts_lost` cannot tell of, this does not find either.
@@ -335,7 +347,16 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         log::refuse_newer(&*log_files)?;
         let mended = distrust(&*files, &log_files, settings.log, &rule)?;
         let mut index = index()?;
-        let (a, b, version) = index.covers();
+        let (mut a, mut b, version) = index.covers();
+        let nothing = <(Position, Position)>::default();
+        let (salts, tied) = (log::salts(&*log_files)?, Some(index.tied_to()));
+        // An index of another store says nothing about this log: not how far it goes, and not which facts were lost. Where
+        // nothing of either log can be read nobody can tell, and it may be the only one that has the names.
+        let is_ours = salts == (None, None) || tied == salts.0 || tied == salts.1;
+        let is_other = !is_ours && (a, b) != nothing;
+        if is_other {
+            (a, b) = nothing;
+        }
         let (log, found) = open_log(&log_files, settings.log, (a, b))?;
         let index_broke = index.thrown_away().map(|e| match e {
             // so an index says that its engine panicked
@@ -344,23 +365,29 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         });
         let mut opening = Opening { cut: found.cut, index_broke, aside: log.aside().to_vec(), ..Opening::default() };
 
+        if is_other {
+            opening.index_broke = Some(Broke::OtherLog);
+        }
+        let salt = log.salts().0;
         let mut from = (a, b);
-        let nothing = <(Position, Position)>::default();
         // before the index is told of anything: once it covers a place, no open tells of damage there
         let covered = (b != nothing.1).then_some(b);
-        let fits = found.index_fits && version == rule.version();
-        let mut news = lost::news(&log, &rule, covered, !fits)?;
+        let fits = !is_other && found.index_fits && version == rule.version();
+        let mut news = lost::news(&log, a, covered, !fits)?;
+        news.statements |= mended.iter().any(lost::hides_statements);
         news.lost |= mended.iter().any(lost::is_of_facts) || lost::were_dropped(&*files, (a, b, version))?;
         let mut names = vec![];
         if !fits || covered.is_none() {
             names = lost_names(&*files, &index, covered, &mut news)?;
         }
         opening.facts_lost = write_down(&*files, &news)?;
-        lost::mend(&log, &rule, &news)?;
         let mut walked = None;
         if fits {
             // an index that cannot be brought up to date is made again: it is only a cache
             walked = again::caught(|| {
+                if tied != Some(salt) {
+                    index.tie(salt)?;
+                }
                 let walked = follow(&log, &mut index, &rule, from)?;
                 flush_if_new(&index, from == nothing, &walked)?;
                 Ok(walked)
@@ -372,10 +399,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             Some(it) => it,
             None => {
                 if fits && covered.is_some() {
-                    news = lost::news(&log, &rule, covered, true)?;
+                    news = lost::news(&log, a, covered, true)?;
                     names = lost_names(&*files, &index, covered, &mut news)?;
                     opening.facts_lost |= write_down(&*files, &news)?;
-                    lost::mend(&log, &rule, &news)?;
                 }
                 if !names.is_empty() {
                     lost::begin_to_move(&*files, (a, b, version))?;
@@ -384,6 +410,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 let mut make = || {
                     again::caught(|| {
                         index.reset(rule.version())?;
+                        index.tie(salt)?;
                         let mut walked = follow(&log, &mut index, &rule, from)?;
                         if !names.is_empty() {
                             name_again(&log, &mut index, &names, &mut walked)?;
@@ -401,6 +428,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         if from == nothing && walked.something {
             (from, walked.since, opening.index_made_again) = (log.covers(), 0, true);
         }
+        opening.statements_lost = lost::is_said(&*files, lost::STATEMENTS)?;
         // the names are safe, or it is written down that they are lost
         lost::have_moved(&*files)?;
         opening.damage = walked.damage;
@@ -628,6 +656,9 @@ fn write_down<F: Files>(files: &F, news: &lost::News) -> Result<bool> {
     if news.indexed {
         lost::say(files, lost::INDEXED)?;
     }
+    if news.statements {
+        lost::say(files, lost::STATEMENTS)?;
+    }
     if news.lost {
         lost::say(files, lost::LOST)?;
     }
@@ -673,6 +704,9 @@ fn open_log<F: Files>(
     Log::open_saying(files.clone(), settings, covers, &mut |damage| {
         for d in damage.iter().filter(|d| lost::is_of_facts(d)) {
             lost::say(&**files, lost::what_to_say(d))?;
+        }
+        if damage.iter().any(lost::hides_statements) {
+            lost::say(&**files, lost::STATEMENTS)?;
         }
         Ok(())
     })
