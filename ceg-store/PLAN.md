@@ -4630,6 +4630,27 @@ and the two with a second handle passes on the new store. Part S's plants on the
 **The fork:** the arm64 Mac got no runner for 7bec04fa in both tries. The lock's two tests
 have not run there in their mended form.
 
+## Step 2's first commit is named (19:04 UTC)
+
+`35674644dea6836092f148114fc0666910cce63c` on `ceg-store/s2-shell`, on the tag v63.9.0, with
+step1 at 0c119b37. Checked by the lead on the hash: the tag is its ancestor; `src/ask` is the
+same as in the tag; outside `src/store/ceg` it changes 16 files of `src`.
+
+Run on this hash by part S: the new store 3,415 of 3,441; of the tests that take a store
+address 1,225 of 1,251 pass, and the 26 are open (ten in `src/ask`, two with a second handle,
+ten on SQLite's own file, four on tables the new store does not keep); SQLite 3,152 of 3,152;
+Postgres 16 `test-anchor-pg` 412 of 412; 20 of 20 runs of `ceg_last_cuts`; clippy in three
+sets. Planted mistakes, all found: the shell 44, "rows" 92, "keys and fold" 52, "blobs" 43,
+"erase" 71, "agent" 149 and 13.
+
+Not run: Postgres' other sets, Python, a model's features, a phone, a real loss of power, a
+hardware key.
+
+Its three faults, for which no pull request is opened on it: a node that lost records and
+starts for the first time on a full disk does not start; after a full disk no write is taken
+until a new start; a store without its index does not open without room for one. The pull
+request is opened on the second commit, which waits for step1's new hash.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
