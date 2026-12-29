@@ -3857,6 +3857,44 @@ made stronger and it is not finished. Tables of an earlier form that are read on
 function that is an error on every backend do not stop a move.
 **"Beside":** 901,846 steps in 860 worlds, no difference.
 
+### What step 5 waits for, read; what stays because a document names it (2026-12-29, 07:35 UTC)
+
+**The two that the issue names as "waits for" are open pull requests, not merged** (read by the lead):
+- CIRISAI/CIRISServer#1148, "0.7.11: one agent can run on several of its owner's devices". It pins
+  Persist 63.8.0 and Edge 47.11.0.
+- CIRISAI/CIRISAgent#1513, "3.2.0: one agent in several places keeps the same memory, settings and
+  consent". Identity, consent, settings and memory become signed records through
+  `Engine::agent_graph_*` and `agent_record_*`. Measurements, audit, summaries, adapters and models
+  stay in the agent's own tables. It is active only with ciris-server 0.7.11.
+- Its page `FSD/CEG_NATIVE_AGENT.md`: a place is "a home with its own store and its own key", and
+  the node runs in the agent's process. Several processes on one store are there only as
+  processes that share one PostgreSQL.
+**What follows:**
+- Step 5's "the agent's and lens's tables" is not only a matter of waiting: what stays in the
+  agent's own tables has no way into records. Step 4's rule answers "the move waits" for every
+  home that runs an agent until those tables have another home. This is told to the owner.
+- One process for a store: the lead goes on with it, as the lock has it. The owner has the
+  question and can say otherwise.
+
+**Step 5, the functions nothing calls.** A function stays where a document of this repository
+names it as a protection, as evidence, or as the means of a rule, whether anything calls it or not:
+`evidence/cc_impl.tsv` (7), `docs/THREAT_MODEL.md` (4, and one that the first of them calls), the
+specifications in `FSD/` outside the archive (13, with what they need). Of 351 functions in the two
+traits about 135 go; the exact numbers come with that part's report. The branch is
+`ceg-store/s5-uncalled`. The new backend then need not have 164 of its 483.
+
+**Step 4, the move of statements** is built (`ceg-store/s4-move`, d1044b06): look, hold the old
+file alone, copy, compare every line both ways on the store opened anew, the mark, empty the old
+file; a rehearsal does all but the mark. Ran by that part: a kill at each of 96 steps, and each time
+exactly one store was in use with every answer; 16 of 16 planted mistakes caught. A store with a
+row in any table of facts is refused by name, so no real node can be moved with it yet. Not done:
+a power cut, a full disk, a read-only root, 100,000 rows, the facts, the pieces. Part G accepts the
+change of its guard for the feature `mover` (4d98be1e).
+
+**The doors:** a second test, `answers_for_a_shared_chunk`, pins what each question answers for a
+chunk that two files in two rooms share when one of them is taken down (f7c4f587). The whole suite
+from a clean folder: `sqlite` 2,531 passed, 18 skipped, none failed; the other sets are running.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
