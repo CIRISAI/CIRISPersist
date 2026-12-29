@@ -345,19 +345,6 @@ fn has(noted: &[u8], place: &[u8]) -> bool {
     false
 }
 
-/// **The graph and the agent's records are found by names with the master in them**, so each gets the name it has under the one that
-/// is to count. The caller has the lock, and keeps the master after this.
-fn names_under(store: &CegStore, absence: &Absence, master: &[u8; 32]) -> ceg_store::Result<()> {
-    #[cfg(feature = "cirisgraph")]
-    super::graph::rename_all(store, master)?;
-    let records = super::agent_records::rename_all(store, master)?;
-    if records.nameless > 0 {
-        // what it means and what mends it is in the table
-        absence.left_out("agent_record_versions");
-    }
-    Ok(())
-}
-
 async fn resolved(row: &ContentMasterRow) -> Result<Zeroizing<[u8; 32]>, String> {
     let key = row.master_key_b64.as_ref().map(|b64| b64.as_str());
     let key = resolve_persisted_content_master_cached(&row.key_kind, key).await;
@@ -376,6 +363,24 @@ fn put<T: Serialize>(
         key: place,
         value: Some(&value),
     }])
+}
+
+/// The names of the graph and of the agents' records have the master in them: all are made anew under the one that is to count,
+/// **before it is kept**. Where this is cut that one is still missing, nothing is read, and whichever is given next makes all names
+/// again, from whatever state. Where they are right already nothing is written.
+fn make_names(store: &CegStore, master: &[u8; 32], absence: &Absence) -> ceg_store::Result<()> {
+    #[cfg(feature = "cirisgraph")]
+    super::graph::rename_all(store, master)?;
+    let done = super::agent_records::rename_all(store, master)?;
+    if done.nameless > 0 {
+        // what it means and what mends it is in the table
+        absence.left_out("agent_record_versions");
+        tracing::warn!(
+            forgettings = done.nameless,
+            "ceg: whose record's name nobody knows here under the new key"
+        );
+    }
+    Ok(())
 }
 
 impl CegBackend {
@@ -574,8 +579,7 @@ impl CegBackend {
                 );
             }
             if is_missing {
-                // Before the master is kept: a cut leaves it missing, and whichever comes, this is done again for it.
-                names_under(store, &absence, &master)?;
+                make_names(store, &master, &absence)?;
             }
             // In one write: a cut leaves both or none, and never a master whose pair is still to be made.
             let place = new_place(store, now)?;
@@ -623,7 +627,11 @@ impl CegBackend {
             let is_it = |held: &Master| (&held.kind, &held.key) == (&back.kind, &back.key);
             let (place, counts) = match master_of(store, &absence)? {
                 Found::None => return Err(refused("no key was lost here").into()),
-                Found::Here(held) if is_it(&held) => return Ok(true),
+                Found::Here(held) if is_it(&held) => {
+                    // it reads whole again by itself, and an order for a new one may have been cut meanwhile
+                    make_names(store, &key, &absence)?;
+                    return Ok(true);
+                }
                 // new ones were ordered: the old place is asked for
                 Found::Here(_) => match read::<Master>(store, spaces::CONTENT_MASTER, ONLY)? {
                     Found::Here(held) if is_it(&held) => return Ok(false),
@@ -650,8 +658,8 @@ impl CegBackend {
                 return Err(refused("the key pair was not sealed under this key").into());
             }
             if counts {
-                // an order for new keys that was cut may have given other names already
-                names_under(store, &absence, &key)?;
+                // an order for a new one may have been cut in the middle of its names
+                make_names(store, &key, &absence)?;
             }
             put(store, spaces::CONTENT_MASTER, &place, &back)?;
             match counts {
@@ -960,7 +968,7 @@ mod tests {
         let absence = ceg.absence();
         let cut = ceg.statements("test", move |s| {
             let _alone = s.lock();
-            Ok(names_under(s.store, &absence, &[9; 32])?)
+            Ok(make_names(s.store, &[9; 32], &absence)?)
         });
         let cut: Result<(), crate::store::Error> = cut.await;
         cut.unwrap();
