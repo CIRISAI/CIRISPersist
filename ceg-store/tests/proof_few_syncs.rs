@@ -11,7 +11,7 @@ use ceg_store::{
     log::Change,
     sim::{harness::Found, Disk, Rng, SimFile, SimFiles},
     store::{Store, Text},
-    types::Put,
+    types::{Held, Id, Put},
     Error, Result,
 };
 use std::{
@@ -94,6 +94,12 @@ struct Count {
     damaged: u64,
     /// Another list, or something else, and neither open tells of any loss.
     untold: u64,
+    /// A whole statement that both show is missing from a list with the index, or is there too much; untold.
+    not_listed: u64,
+    listed_too_much: u64,
+    /// Of the untold ones: `Store::check` finds that the index is not the log's.
+    check_finds: u64,
+    check_does_not: u64,
     /// The index knew more, and that was right.
     more: u64,
     panics: u64,
@@ -115,7 +121,7 @@ fn what_a_volume_that_lies_costs() {
 fn count(says: Durability) -> u64 {
     let full = std::env::var("FULL").is_ok();
     let mut counts = BTreeMap::<(u64, &str), Count>::new();
-    for seed in 1..=if full { 40 } else { 2 } {
+    for seed in 1..=env("SEEDS", if full { 40 } else { 2 }) {
         for one_of in [2, 3, 5, 9] {
             let (files, mut rng) = (SimFiles::new(), Rng(seed * 100 + one_of));
             let (mut closed, mut history) = (vec![], History::new());
@@ -176,7 +182,9 @@ fn count(says: Durability) -> u64 {
 }
 
 /// What is shown, its lists, whether the index was made again, whether a loss was told, and what reads "damaged".
-type Answer = (Names, String, bool, bool, Vec<Vec<u8>>);
+type Answer = (Names, String, bool, bool, Vec<Vec<u8>>, Lists, Option<bool>);
+/// Each list by its question: the statements or rows in it. A statement has the id of its row here.
+type Lists = BTreeMap<String, std::collections::BTreeSet<Id>>;
 /// All that was ever under a name, in order.
 type History = BTreeMap<Vec<u8>, Vec<Found>>;
 
@@ -191,7 +199,22 @@ fn look(c: &mut Count, disk: Disk, (one_of, says): (u64, Durability), history: &
             _ => matches!(s.statement(&name[1..33].try_into().unwrap()), Ok(Some(v)) if v.text == Text::Damaged),
         });
         let damaged: Vec<Vec<u8>> = damaged.cloned().collect();
-        let answer = (content(&s)?, lists(&s)?, opening.index_made_again, told, damaged);
+        let mut all = Lists::new();
+        let mut add =
+            |name: String, held: Vec<Held>| _ = all.insert(name, held.into_iter().map(|h| h.statement).collect());
+        for n in 0..IDS {
+            add(format!("names {n}"), s.namers(&id(n), usize::MAX)?);
+            add(format!("under {n}"), s.under(&key(n), usize::MAX)?);
+            add(format!("room {n}"), s.room(&key(n), &[0, 1, 2, 3])?);
+        }
+        add("feed".to_owned(), s.feed(0, usize::MAX)?);
+        all.insert(
+            "rows".to_owned(),
+            s.rows_under(&(0..IDS).map(key).collect::<Vec<_>>(), None, usize::MAX)?.into_iter().collect(),
+        );
+        let (shown, said) = (content(&s)?, lists(&s)?);
+        let sound = s.check().ok().map(|c| c.found_nothing());
+        let answer = (shown, said, opening.index_made_again, told, damaged, all, sound);
         // closing writes too
         s.close()?;
         Ok::<_, Error>(answer)
@@ -243,6 +266,18 @@ fn look(c: &mut Count, disk: Disk, (one_of, says): (u64, Durability), history: &
     c.more += u64::from(more);
     c.damaged += u64::from(damaged);
     c.untold += u64::from(untold);
+    if untold {
+        let whole = |id: &Id| {
+            let name = voice_name(id);
+            matches!(with.0.get(&name), Some(Found::Value(_))) && with.0.get(&name) == without.0.get(&name)
+        };
+        let lack = |a: &Lists, b: &Lists| b.iter().any(|(q, ids)| ids.iter().any(|id| whole(id) && !a[q].contains(id)));
+        c.not_listed += u64::from(lack(&with.5, &without.5));
+        let more = with.5.iter().any(|(q, ids)| ids.iter().any(|id| !without.5[q].contains(id)));
+        c.listed_too_much += u64::from(more);
+        c.check_finds += u64::from(with.6 == Some(false));
+        c.check_does_not += u64::from(with.6 != Some(false));
+    }
     if c.first.is_empty() && (wrong || less || untold) {
         c.first = format!("{place}: wrong {wrong}, less {less}, untold {untold}");
     }

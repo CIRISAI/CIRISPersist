@@ -182,6 +182,7 @@ fn check_tells_a_wrong_index_from_a_lost_fact() {
         let mut index = MemoryIndex::new();
         index.reset(1).unwrap();
         let (log, _) = Log::open(files.clone(), settings().log, Default::default()).unwrap();
+        index.tie(log.salts().0).unwrap();
         log.walk(Default::default(), &ByBytes(1), &mut |c| index.add(&c)).unwrap();
         let (covers, covers_facts, _) = index.covers();
         let mut facts: Vec<_> =

@@ -143,7 +143,8 @@ impl Beside {
                 }
                 // an erasure that failed half way stops the store, and nothing else can do this to a statement
                 Text::Damaged => {
-                    assert!(s.is_stopped() && v.erased.is_some(), "a statement is damaged that nobody erases");
+                    let reason = s.is_stopped() && v.erased.is_some();
+                    assert!(reason, "a statement is damaged that nobody erases: {:?}, {:?}", held.at, s.index_news());
                     return Err(Error::Stopped);
                 }
             };
