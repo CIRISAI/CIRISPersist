@@ -283,7 +283,11 @@ impl BlobReceiver {
     /// # Errors
     /// [`ChunkError`]: a read or store failure. A takedown, and the withdrawn
     /// row of a small file, which those doors give as errors, are reasons here
-    /// ([`NotKept::TakenDown`], [`NotKept::Withdrawn`]). Where the id
+    /// ([`NotKept::TakenDown`], [`NotKept::Withdrawn`]). One refusal stays an
+    /// error: that of the store's own write (`BlobError::Purged`), where a
+    /// mark that does not bind this row, a takedown of another room, landed on
+    /// the bytes in that moment. The file may have them, so it is no answer for
+    /// good, and the next attempt passes over it. Where the id
     /// has several positions, those before the one that failed are kept;
     /// asked again they are `AlreadyHeld`.
     pub async fn finish(self) -> Result<Received, ChunkError> {
@@ -467,8 +471,11 @@ impl Engine {
             },
             _ => false,
         };
-        // The write refuses a mark that landed since the door read the marks,
-        // also one of another room, which does not bind this row.
+        // The store's write refuses every mark on these bytes that landed since
+        // the door read them, and does not know the row. A mark of another
+        // room's takedown does not bind this row: the file may have the bytes,
+        // so to say for good that it may not would be wrong. That stays an
+        // error, and the next attempt passes over the mark.
         if at_write
             && on_backend!(self, b => takedown::withheld_from(b, row, id).await)
                 .map_err(BlobPlaneError::Directory)?

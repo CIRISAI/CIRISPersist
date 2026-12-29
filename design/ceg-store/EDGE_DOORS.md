@@ -131,7 +131,7 @@ and proven four times.
 | `Chunk(list)` | The file is chunked. For each position, in order, what `put_file_chunk` answered. Never empty, and nearly always one entry. |
 | `NotKept(NotTheBlob)` | Wrong bytes, or fewer or more than declared. Strike the sender. |
 | `NotKept(` the others `)` | As at `begin_blob`: something changed while the bytes came. `NoManifest` is a deferral here too. |
-| `Err` | The store could not answer now. A takedown and a withdrawn row, which the two doors give as errors, are `NotKept(TakenDown)` and `NotKept(Withdrawn)` here. |
+| `Err` | The store could not answer now. A takedown and a withdrawn row, which the two doors give as errors, are `NotKept(TakenDown)` and `NotKept(Withdrawn)` here. One refusal stays an error: a takedown of **another room** that landed on the same bytes in the moment they were written. It does not bind this file, and the next attempt passes over it. |
 
 **`held()` is true when the blob is held at every place that names it.** Then give the receipt, as today. If the
 caller takes the first entry of a list for the whole, it does what it did before.

@@ -18,8 +18,9 @@ use ciris_persist::ask::chunks::{
 };
 use ciris_persist::ask::own_copy::with_device_keys;
 use ciris_persist::ask::produce::{
-    file_row, found_room, further_voice, takedown_notice, ContentFacts, FileAddress, FileBody,
-    Founder, Founding, GroupKind, RoomVoice, TakedownNotice,
+    file_row, found_room, further_voice, reconsideration, takedown_notice, ContentFacts,
+    FileAddress, FileBody, Founder, Founding, GroupKind, Reconsideration, RoomVoice,
+    TakedownNotice,
 };
 use ciris_persist::engine::piece_doors::{Begun, BlobReceiver, NotKept, Received, Wrote};
 use ciris_persist::engine::BackendDispatch;
@@ -218,6 +219,11 @@ impl Scene {
     /// people of the two nodes are its members too.
     async fn found_with_duties(&mut self, both_nodes: bool) {
         let me = [self.author.pen.iss.as_str()];
+        // Nobody rules on their own notice.
+        let judge = [[&self.author, &self.node][usize::from(both_nodes)]
+            .pen
+            .iss
+            .as_str()];
         let mut people = vec![&self.author];
         if both_nodes {
             people.extend([&self.node, &self.whole]);
@@ -234,7 +240,7 @@ impl Scene {
                         role: None,
                     })
                     .collect::<Vec<_>>(),
-                duty_holders: &[("moderate", &me), ("takedown", &me), ("review", &me)],
+                duty_holders: &[("moderate", &me), ("takedown", &me), ("review", &judge)],
                 consensus_protocol: "majority",
                 founded_at_ms: 1000,
                 nonce: &[8; 32],
@@ -1116,6 +1122,83 @@ async fn answers_for_a_large_file(dsn: String) {
     }
 }
 
+/// **A takedown that is reversed.** `owed_files` leaves the file out while it
+/// stands and lists it again after, on a node that carried it out and on one
+/// that did not; and `begin_blob` takes its chunks again.
+async fn a_reversed_takedown(dsn: String) {
+    let mut sc = scene(&dsn).await;
+    sc.found_with_duties(true).await;
+    let c = sc.chunked(1, &Rng(34).bytes(50_000), 20_000, false).await;
+    sc.hold_manifest(&c).await;
+    let (row, chunks) = (&c.file.row, &c.plan.chunks);
+    let (e, w) = (&sc.node.engine, &sc.whole.engine);
+    e.put_file_chunk(row, 0, &chunks[0]).await.unwrap();
+    let owed = || async {
+        let mut out = Vec::new();
+        for (x, me) in [(e, &sc.node.pen.iss), (w, &sc.whole.pen.iss)] {
+            let list = x.owed_files(me, None, 9, None).await.unwrap();
+            out.push(list.iter().any(|o| o.row == *row));
+        }
+        out
+    };
+    assert_eq!(owed().await, [true, true], "before");
+    let name = c.file.name.expect("a name");
+    let notice = sc.notice(&c.file, &name, "community_standards").await;
+    assert_eq!(owed().await, [false, false], "the notice is held");
+    e.takedown_tombstone(&notice).await.expect("carried out");
+    assert_eq!(owed().await, [false, false], "carried out on one node");
+    let id = sha(&chunks[0]);
+    assert_eq!(refused(e, row, &id, 20_000).await, NotKept::TakenDown);
+
+    let d = reconsideration(
+        &sc.node.pen,
+        &Reconsideration {
+            grounds: "procedural_error",
+            outcome: Some("reversed"),
+            kind: GroupKind::Community,
+            group: &sc.group,
+            head: Some(&sc.head),
+            notice: &notice.0,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 6000,
+        },
+    )
+    .expect("ruling");
+    sc.hold(&e.sign_draft(&d).await.expect("sign")).await;
+    assert_eq!(owed().await, [true, true], "reversed: owed again");
+    assert!(here(e, row, &chunks[0]).await.held());
+    for x in [e, w] {
+        let mut r = begin(x, row, &chunks[1]).await;
+        send(&mut r, std::slice::from_ref(&chunks[1])).await;
+        assert!(r.finish().await.unwrap().held());
+    }
+}
+
+/// A small file of one room has the bytes of a chunk of another room's file,
+/// and is taken down in its own. The mark does not bind the other file.
+async fn a_mark_of_another_room(dsn: String) {
+    let mut sc = scene(&dsn).await;
+    let c = sc.chunked(1, &Rng(35).bytes(50_000), 20_000, false).await;
+    sc.hold_manifest(&c).await;
+    sc.found_with_duties(false).await;
+    let blob = &c.plan.chunks[0];
+    let small = sc.small(blob, 2400).await;
+    let (e, w) = (&sc.node.engine, &sc.whole.engine);
+    let mut on_its_way = begin(e, &c.file.row, blob).await;
+    send(&mut on_its_way, std::slice::from_ref(blob)).await;
+    let notice = sc.notice(&small, &sha(blob), "ncmec_csam").await;
+    for x in [e, w] {
+        x.takedown_tombstone(&notice).await.expect("carried out");
+        // The small file itself is down.
+        let no = x.put_file_bytes(&small.row, blob).await.unwrap_err();
+        assert!(no.to_string().contains("purge_tombstoned"), "{no}");
+    }
+    let got = on_its_way.finish().await.unwrap();
+    assert!(got.held());
+    assert_eq!(got, old_way(w, &c.file.row, blob).await.unwrap());
+    assert!(here(e, &c.file.row, blob).await.held());
+}
+
 /// A manifest may name one id with two lengths. Each position answers for
 /// itself, and the blob is not held at every place.
 async fn two_lengths(dsn: String) {
@@ -1765,6 +1848,8 @@ both!(
     one_manifest_two_streams,
     taken_down,
     answers_for_a_large_file,
+    a_reversed_takedown,
+    a_mark_of_another_room,
     two_lengths,
     withdrawn_on_the_way,
     changed_on_the_way,

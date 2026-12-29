@@ -30,9 +30,10 @@ calls.
   never a wait for a manifest that the takedown destroyed. The caller does not ask for the bytes again until
   `owed_files` lists the row again. A withdrawn row is `Withdrawn` in the same way. An error means only that the store
   could not answer now.
-- **Ask `may_offer_file_blob` before you serve a part of a large file.** `blob` and `blob_range` read by the id alone,
-  and give the bytes of a taken-down file for as long as they are held, as `ask::blobs::get` does.
-  `audience::may_receive` of the row does not know of the takedown either. A test pins what each question answers.
+- **For a part of a large file, the one question that knows of a takedown is `may_offer_file_blob`.** While the bytes
+  are held it answers `wait_row`, and `no_file_row` when they were destroyed. `may_serve` is `Undecided` for every
+  chunked row. `audience::may_receive` of the row says `Yes` all the while. `blob_range` and `blob` give what is held.
+  The test `answers_for_a_large_file` pins these answers.
 
 ## Please look at
 
