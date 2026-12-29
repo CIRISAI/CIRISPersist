@@ -178,8 +178,10 @@ fn signs(folder: &Path) -> io::Result<Signs> {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let small = (SMALL.iter().any(|s| s.0 == name) || name == CONFIRMED) && entry.metadata()?.len() > 0;
-        if small || name.starts_with("log-0") || name.starts_with("own-0") {
+        // an empty one says nothing: so a deleted file comes back after a power cut
+        let is_a_log = name.starts_with("log-0") || name.starts_with("own-0");
+        let is_one = is_a_log || SMALL.iter().any(|s| s.0 == name) || name == CONFIRMED;
+        if is_one && entry.metadata()?.len() > 0 {
             return Ok(Signs::Files);
         }
         if name == "index" {
@@ -280,8 +282,10 @@ impl View {
         if matches!(index, Found::There(_)) && (trouble.is_some() || !opening.index_fits) {
             index = Found::OfAnotherLog;
         }
-        let changes = look.changes()?;
         let unlocked = lock.is_none();
+        let mut changes = look.changes()?;
+        // every open that follows no close notes how far the logs go: that mends nothing
+        changes.retain(|(name, change)| name != "confirmed" || !matches!(change, Change::Written { .. }));
         let mut view = View { look, index, covers, log, changes, trouble, lost: vec![], unlocked, _lock: lock };
         if refused {
             for kind in [Kind::Statements, Kind::Own] {
@@ -464,6 +468,15 @@ impl View {
         Ok(files)
     }
 
+    /// The logs that a store has begun anew, and nobody has said since that this is judged.
+    pub fn was_lost(&self) -> impl Iterator<Item = Kind> + '_ {
+        let is = |kind: &Kind| {
+            let log = if *kind == Kind::Statements { Which::Statements } else { Which::Facts };
+            self.log.is_begun_anew(log) && !self.is_lost(*kind)
+        };
+        [Kind::Statements, Kind::Own].into_iter().filter(is)
+    }
+
     /// Files of a log that was lost: which log, the name, how long. They lie in the folder under the names they had, and no
     /// store reads them. If the log is one that only this look has begun anew, the next open would set them aside.
     pub fn aside(&self) -> Vec<(Kind, String, u64)> {
@@ -577,6 +590,13 @@ impl View {
                      reads them, and no erasure reaches what is in them. See list. Whoever has judged them can have the \
                      program remove them (Store::remove_aside); this tool does not. Old files of it are brought back into a \
                      copy only: an open can take one for a segment that was tidied away, and delete it"
+                )?;
+            } else if self.was_lost().any(|lost| lost == kind) {
+                let log = kind.words();
+                writeln!(
+                    out,
+                    "note: {log} was lost and begun anew, and no file was left of the lost one. The program says so at every \
+                     open until somebody has judged it (Store::remove_aside)"
                 )?;
             }
         }

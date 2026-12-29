@@ -82,8 +82,10 @@ fn all_losses(s: &Sim, files: &SimFiles, opening: &Opening) {
     assert!(before == files.disk(), "it writes");
     assert!(!found.no_index && s.index_news().is_empty());
     assert_eq!((found.facts_lost, found.statements_lost), (opening.facts_lost, opening.statements_lost));
+    assert_eq!((found.counts.facts > 0, found.counts.statements > 0), (found.facts_lost, found.statements_lost));
+    assert_eq!(found.counts, opening.counts);
     for d in &opening.damage {
-        let mended = matches!(d.kind, Harm::Note | Harm::BegunAnew);
+        let mended = d.kind == Harm::Note;
         // with an index the open has not read what stands next to it
         let is_it = |f: &&Damage| (f.kind, &f.file, f.at, f.len, &f.fact) == (d.kind, &d.file, d.at, d.len, &d.fact);
         assert!(mended || found.damage.iter().any(|f| is_it(&f)), "{d:?} is not in {:?}", found.damage);
@@ -132,8 +134,9 @@ fn hurt(disk: &Disk, file: &str, how: &Hurt) -> Disk {
 #[derive(Debug, Default)]
 struct Count {
     disks: usize,
-    refused: usize,
     lost: usize,
+    /// Of these, with an index that had all of the facts: only this may do that.
+    lost_with_the_note: usize,
     damaged_and_not_lost: usize,
     untold: usize,
 }
@@ -181,6 +184,8 @@ fn no_fact_is_missing_without_a_word() {
                         && n.damaged_and_not_lost > if index { 50 } else { 5 },
                     "{n:?}"
                 );
+                // the whole file, or both of its copies: no more than that
+                assert!(n.lost_with_the_note <= 2, "{n:?}");
                 // each fact here had an older value, which says that something newer is lost
                 assert_eq!(n.untold, 0, "{n:?}");
             });
@@ -191,17 +196,15 @@ fn no_fact_is_missing_without_a_word() {
 fn one(disk: &Disk, truth: &Truth, kept: bool, what: &str, n: &mut Count) {
     n.disks += 1;
     let files = SimFiles::from_disk(disk.clone(), false);
-    let (first, missing, damaged) = match look(&files, truth) {
-        Err(Error::Lost { .. }) => return n.refused += 1,
-        other => other.unwrap(),
-    };
+    let (first, missing, damaged) = look(&files, truth).unwrap();
     n.lost += usize::from(first.facts_lost);
     n.damaged_and_not_lost += usize::from(damaged > 0 && !first.facts_lost);
     // never where an index was kept that had all of it
-    assert!(
-        !(first.facts_lost && kept && !first.index_made_again) || what.starts_with("newest-own"),
-        "{what}: {first:?}"
-    );
+    let has_all = kept && !first.index_made_again;
+    // The note how far the facts go is lost, all of it: the index does not know either what came after it.
+    let no_note = first.damage.iter().any(|d| d.kind == Harm::Note && d.file == "newest-own");
+    n.lost_with_the_note += usize::from(has_all && first.facts_lost && no_note);
+    assert!(!(first.facts_lost && has_all) || no_note, "{what}: {first:?}");
     let mut untold = !missing.is_empty() && !first.facts_lost;
     for index in [true, false] {
         if !index {
@@ -558,6 +561,44 @@ fn on_a_full_disk() {
     }
 }
 
+/// A loss was written down before, and now there is a new one on a full disk: the number may miss it, but the open tells of it
+/// and it is in the list of all losses, now and when there is room again.
+#[test]
+fn a_new_loss_on_a_full_disk_is_told_all_the_same() {
+    let (mut disk, _, last) = filled(settings(), true);
+    let files = SimFiles::from_disk(disk.clone(), false);
+    let (s, _) = open(&files).unwrap();
+    let at = disk.0[&last].len() as u64;
+    (0..2).for_each(|n| s.change(&[change(&[n; 2], Some(b"v"))]).unwrap());
+    let index = disk.0.remove("index").unwrap();
+    disk = files.disk();
+    disk.0.insert("index".into(), index);
+    disk = hurt(&disk, &last, &Hurt::Bit(at + 8, 0));
+    let mut before = b"records are lost; where:".to_vec();
+    before.extend(77u64.to_le_bytes());
+    disk.0.insert("facts-lost".into(), Arc::new(before));
+    let is_new = |d: &Damage| d.file == last && d.kind == Harm::Hole;
+    for (free, counted) in [(Some(0), 1), (Some(7), 1), (None, 2)] {
+        let files = SimFiles::from_disk(disk.clone(), false);
+        files.set_free(free);
+        let (s, opening) = open(&files).unwrap();
+        let what = format!("{free:?} free: {opening:?}");
+        assert!(opening.facts_lost && opening.damage.iter().any(is_new) && !opening.index_made_again, "{what}");
+        assert_eq!(opening.counts.facts, counted, "{what}");
+        assert!(s.losses().unwrap().damage.iter().any(is_new), "{what}");
+        files.heal();
+        assert!(s.losses().unwrap().damage.iter().any(is_new), "{what}");
+        s.close().unwrap();
+        // with the index that was brought past it nobody finds it anew, but the list has it
+        let (s, opening) = open(&files).unwrap();
+        assert_eq!((opening.facts_lost, opening.counts.facts), (true, counted));
+        assert!(s.losses().unwrap().damage.iter().any(is_new));
+        s.close().unwrap();
+        ceg_store::files::Files::delete(&files, "index").unwrap();
+        assert!(open(&files).unwrap().1.counts.facts >= 2, "found again, with room");
+    }
+}
+
 /// A fact whose head is damaged is written anew, and the log writes over the old record. That is no loss: a tidying
 /// without leave goes past it, and nobody says that facts are lost, also when the index is made again.
 #[test]
@@ -669,15 +710,19 @@ fn numbered(n: u64) -> Put<'static> {
 /// kept finds all of it.
 #[test]
 fn no_statement_is_missing_without_a_word() {
-    let look = |files: &SimFiles| {
+    // `hurt`: only what is in this file may be damaged or gone
+    let look = |files: &SimFiles, hurt: &str, places: &BTreeMap<u64, String>| {
         let (s, opening) = open(files)?;
         let mut missing = vec![];
         for n in 0..40 {
             match s.statement(&id(100 + n)).unwrap().map(|v| v.text) {
                 Some(Text::Whole(b)) => assert!(n != 5 && b == vec![n as u8; 500]),
                 Some(Text::Erased) => assert_eq!(n, 5),
-                Some(Text::Damaged) => {}
-                None => missing.push(n),
+                Some(Text::Damaged) => assert!(places[&n].starts_with(hurt), "{n} is in {}, not in {hurt}", places[&n]),
+                None => {
+                    assert!(places[&n].starts_with(hurt), "{n} was in {}, not in {hurt}", places[&n]);
+                    missing.push(n);
+                }
             }
         }
         all_losses(&s, files, &opening);
@@ -691,7 +736,12 @@ fn no_statement_is_missing_without_a_word() {
         if !index {
             disk.0.remove("index");
         }
-        let (sound, missing) = look(&SimFiles::from_disk(disk.clone(), false)).unwrap();
+        let sound = SimFiles::from_disk(disk.clone(), false);
+        let s = open(&sound).unwrap().0;
+        let segment = |n: u64| s.held(&id(100 + n)).unwrap().unwrap().at.segment;
+        let places: BTreeMap<u64, String> = (0..40).map(|n| (n, format!("log-{:08}", segment(n)))).collect();
+        drop(s);
+        let (sound, missing) = look(&SimFiles::from_disk(disk.clone(), false), "none", &places).unwrap();
         assert!(!sound.statements_lost && missing.is_empty(), "{sound:?}");
         let files: Vec<String> = disk.0.keys().filter(|n| n.contains("log")).cloned().collect();
         assert!(files.len() > 4, "{files:?}");
@@ -705,10 +755,7 @@ fn no_statement_is_missing_without_a_word() {
             for how in all {
                 let what = format!("{file} {how:?}, closed {close}, index {index}");
                 let files = SimFiles::from_disk(hurt(&disk, &file, &how), false);
-                let (first, missing) = match look(&files) {
-                    Err(Error::Lost { .. }) => continue,
-                    other => other.unwrap(),
-                };
+                let (first, missing) = look(&files, &file, &places).unwrap();
                 disks += 1;
                 assert!(first.statements_lost || missing.is_empty(), "{what}: {missing:?}, {first:?}");
                 if index && !first.index_made_again {
@@ -718,13 +765,13 @@ fn no_statement_is_missing_without_a_word() {
                 whole += u32::from(first.statements_lost && missing.is_empty());
                 only_damaged += u32::from(!first.damage.is_empty() && !first.statements_lost);
                 for _ in 0..2 {
-                    let (again, missing) = look(&files).unwrap();
+                    let (again, missing) = look(&files, &file, &places).unwrap();
                     assert!(again.statements_lost >= first.statements_lost, "{what}: forgotten");
                     assert!(again.statements_lost || missing.is_empty(), "{what}: {missing:?}, {again:?}");
                     // the index that knew them goes
                     ceg_store::files::Files::delete(&files, "index").unwrap();
                 }
-                let (again, missing) = look(&files).unwrap();
+                let (again, missing) = look(&files, &file, &places).unwrap();
                 assert!(again.statements_lost || missing.is_empty(), "{what}: {missing:?}, {again:?}");
             }
         }
@@ -839,4 +886,89 @@ fn what_was_put_again_or_erased_is_no_loss() {
     s.erase(&id(n + 1)).unwrap();
     assert_eq!(lost(&s), before[2..]);
     assert!(!s.losses().unwrap().damage.is_empty(), "the place is still damaged");
+}
+
+/// The same loss is one, however often it is found and whatever becomes of the index. The next one counts more.
+#[test]
+fn a_second_loss_is_told_apart_from_the_first() {
+    let gone = |files: &SimFiles, name: &str| ceg_store::files::Files::delete(files, name).unwrap();
+    let (disk, ..) = filled(settings(), true);
+    let files = SimFiles::from_disk(disk, false);
+    // so that there are statements to lose, too
+    let (s, _) = open(&files).unwrap();
+    (0..40).for_each(|n| _ = s.put(&[numbered(n + 10)]).unwrap());
+    s.close().unwrap();
+    let counts = |rule| open_as(&files, rule, settings()).unwrap().1.counts;
+    assert_eq!(counts(1), Default::default());
+    // as often as it likes: the index goes, there is a new rule, nothing happens
+    let stays = || {
+        let now = counts(1);
+        for rule in [1, 2, 2, 1] {
+            assert_eq!(counts(rule), now);
+            gone(&files, "index");
+            assert_eq!(counts(rule), now);
+        }
+        now
+    };
+    let own = segments(&files);
+    let mut seen = stays();
+    let statements: Vec<String> = files.disk().0.keys().filter(|n| n.starts_with("log-0")).cloned().collect();
+    for n in [1, 2] {
+        gone(&files, "index");
+        gone(&files, &own[n]);
+        let now = stays();
+        assert!(now.facts > seen.facts && now.statements == seen.statements, "{seen:?} {now:?}");
+        gone(&files, &statements[n]);
+        gone(&files, "index");
+        seen = stays();
+        assert!(seen.statements > now.statements && seen.facts == now.facts, "{now:?} {seen:?}");
+    }
+}
+
+/// What a tidying gave up only the index names. It is lost when that goes, each time once.
+#[test]
+fn names_that_go_with_the_index_count() {
+    let (disk, ..) = filled(settings(), true);
+    let files = SimFiles::from_disk(disk, false);
+    let mut seen = 0;
+    for _ in 0..2 {
+        let first = segments(&files)[0].clone();
+        ceg_store::files::Files::delete(&files, &first).unwrap();
+        let (s, opening) = open(&files).unwrap();
+        assert_eq!(opening.counts.facts, seen, "the index has the names");
+        while segments(&files)[0] == first || s.losses().unwrap().damage.iter().any(|d| d.file == first) {
+            s.tidy_facts(true).unwrap();
+        }
+        s.close().unwrap();
+        assert_eq!(open(&files).unwrap().1.counts.facts, seen);
+        ceg_store::files::Files::delete(&files, "index").unwrap();
+        let now = open(&files).unwrap().1.counts.facts;
+        assert!(now > seen, "{now} after {seen}");
+        ceg_store::files::Files::delete(&files, "index").unwrap();
+        assert_eq!(open(&files).unwrap().1.counts.facts, now);
+        seen = now;
+    }
+}
+
+/// The last mark that is written, and the first that is not: the number stays, and the loss is still told.
+#[test]
+fn after_so_many_losses_none_is_counted() {
+    const MOST: usize = 131_069;
+    for (had, counted) in [(MOST - 1, MOST), (MOST, MOST)] {
+        let (mut disk, ..) = filled(settings(), true);
+        disk.0.retain(|n, _| n != "index");
+        let mut file = b"records are lost; where:".to_vec();
+        (0..had as u64).for_each(|n| file.extend((n + 1).to_le_bytes()));
+        disk.0.insert("facts-lost".into(), Arc::new(file));
+        let files = SimFiles::from_disk(disk, false);
+        assert_eq!(open(&files).unwrap().1.counts.facts, had);
+        ceg_store::files::Files::delete(&files, "index").unwrap();
+        ceg_store::files::Files::delete(&files, &segments(&files)[1]).unwrap();
+        for _ in 0..2 {
+            let (s, opening) = open(&files).unwrap();
+            assert!(opening.facts_lost && opening.counts.facts == counted, "{:?}", opening.counts);
+            assert!(s.losses().unwrap().damage.iter().any(|d| d.kind == Harm::Segment));
+            assert_eq!(files.disk().0["facts-lost"].len(), 24 + 8 * counted);
+        }
+    }
 }

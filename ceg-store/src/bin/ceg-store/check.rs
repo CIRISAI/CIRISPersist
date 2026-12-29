@@ -76,6 +76,10 @@ impl Faults {
 
     /// Add what the log's own reader says, unless it is said already.
     fn add_new(&mut self, d: &Damage) {
+        // that a log is lost is said already, and that it was is in the notes
+        if d.kind == Harm::BegunAnew {
+            return;
+        }
         let known = self.0.iter_mut().find(|f| f.file == d.file && f.at.is_some_and(|(at, _)| at == d.at));
         if let Some(known) = known {
             known.between = known.between.take().or_else(|| between(d));
@@ -84,6 +88,9 @@ impl Faults {
         let what = match (&d.statement, d.at) {
             _ if [OWN_FIRST.0, LOG_FIRST.0].contains(&&*d.file) => {
                 "it does not say which segment of its log is the first: what is there says it".into()
+            }
+            _ if d.file == "confirmed" => {
+                format!("no sound word of how far this log goes, so it may have lost its end ({NO_SYNCS})")
             }
             _ if d.file == TIDYING.0 => "no sound note of the last tidying, and a segment with two files".into(),
             _ if NEWEST.iter().any(|n| n.0 == d.file) => {
@@ -190,7 +197,7 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
         0 if view.facts_lost()?.is_some() => {
             writeln!(out, "what was checked is sound. But facts were lost before, see above")?;
         }
-        0 if !view.aside().is_empty() => {
+        0 if view.was_lost().next().is_some() => {
             writeln!(out, "what was checked is sound. But a log was lost before, see above")?;
         }
         0 => writeln!(out, "what was checked is sound")?,
@@ -396,7 +403,20 @@ fn words(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), St
         let up_to = found.words.iter().filter(is_its_own).map(|w| (w.1, w.2)).max();
         let others = found.words.iter().filter(|w| !is_its_own(w)).count();
         match up_to {
-            Some((n, at)) => writeln!(out, "{log} is confirmed up to {at} in segment {n}, as noted")?,
+            Some((n, at)) => {
+                let places = found.words.iter().filter(|w| is_its_own(w) && (w.1, w.2) == (n, at)).count();
+                let end = view.end(kind);
+                let behind = match (end.segment, end.offset) == (n, at) {
+                    true => String::new(),
+                    false => {
+                        format!(". It goes on up to {} in segment {}, as after a power cut", end.offset, end.segment)
+                    }
+                };
+                writeln!(
+                    out,
+                    "{log} is confirmed up to {at} in segment {n}, as noted in {places} of 3 places{behind}"
+                )?;
+            }
             None => writeln!(out, "{log}: no word of how far it is confirmed. So an open cuts nothing off its end")?,
         }
         if others > 0 {
