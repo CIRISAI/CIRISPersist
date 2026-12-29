@@ -815,6 +815,12 @@ impl Seen {
         self.keys.all.iter()
     }
 
+    /// The rows seen so far.
+    #[cfg(feature = "ceg")]
+    pub fn rows(&self) -> impl Iterator<Item = &RowId> {
+        self.rows.all.iter()
+    }
+
     /// Every read about everything seen so far.
     ///
     /// Of the costly ones, one in four: `held_reason`, who holds a file, and the

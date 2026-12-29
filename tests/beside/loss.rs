@@ -93,12 +93,11 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
     Ok(out)
 }
 
-/// For looking into one row by hand (`BESIDE_ROW`, its id): what each side says
+/// For looking into one row by hand (`BESIDE_ROW`, its id or how it begins): what each side says
 /// of it now, whom it is given to, and the same after one more withdrawal sweep.
 fn trace(pair: &mut Pair, seen: &Seen, row: &str) {
-    let mut id = [0u8; 32];
-    hex::decode_to_slice(row, &mut id).expect("BESIDE_ROW is a row id");
-    let id = RowId(id);
+    let known = seen.rows().find(|r| r.hex().starts_with(row));
+    let id = *known.expect("BESIDE_ROW begins the id of a row of this world");
     let say = |pair: &mut Pair, when: &str| {
         println!("=== {row} {when}");
         // The door's own look at each of its statements.
@@ -111,12 +110,12 @@ fn trace(pair: &mut Pair, seen: &Seen, row: &str) {
         }
         let all = seen.everything();
         let about = all.into_iter().filter(|q| q.r.first() == Some(&id));
-        let peers = seen
-            .keys()
-            .map(|k| read("statement_for_peer", &[id], &[k], &[]));
-        for q in about.chain(peers) {
+        // The gate, then the door that hands the statement out.
+        let of_peers = ["may_receive", "statement_for_peer"].into_iter();
+        let of_peers = of_peers.flat_map(|n| seen.keys().map(move |k| read(n, &[id], &[k], &[])));
+        for q in about.chain(of_peers) {
             let (a, b, _) = pair.ask_with_news(&q);
-            if a != b {
+            if a != b || q.name == "may_receive" {
                 let (a, b) = Ans::show(&a, &b);
                 println!("{} {:?}\n  A {a}\n  B {b}", q.name, q.k);
             }
