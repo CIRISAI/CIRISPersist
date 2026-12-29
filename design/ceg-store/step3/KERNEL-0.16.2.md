@@ -670,7 +670,8 @@ The question: take a list of today (4.1) and put the room before its key. Does o
 without all that is refused, but for the accord's rows, and for a key record or a seat's binding that a genesis bundle names. So:
 
 - **Every row says where IT is placed. A withdrawal does too**, and so does a row that follows another (custody, stream head, duty, view consent). ROWS.md, section 3, says that a following row "names no room": by this door it does.
-- **But that is not always the room the row is ABOUT.** I found no rule, in the door or in the Kernel, that a withdrawal is placed where the row it withdraws is. The Kernel says that a signer MAY keep a row and its `withdraws` at `self` (`src/withdraws.rs:58`).
+- **But that is not always the room the row is ABOUT.** The door reads one row alone and cannot compare. **The Constitution's text does say it for many families** (`v1.0-rc24` and `rc25`, CC 2.6.1.4 and 2.7.5; quoted below as "the text"). An earlier form of this page had not looked there.
+  For a withdrawal in general, and for an objection to an act of a room, I found no such sentence. The Kernel says that a signer MAY keep a row and its `withdraws` at `self` (`src/withdraws.rs:58`).
   Persist's door checks only that the two are of one family (`check_composer_target`). Such a row still counts in the room: the Kernel finds it by the row it names.
 
 **The families whose rows name another row.** READ: the door's shape rules (`edition2/family_shapes.rs`), Persist's `payloads.rs`, the Kernel's placement table (`src/audience_table.rs`) and `src/audience.rs`.
@@ -688,16 +689,16 @@ without all that is refused, but for the accord's rows, and for a key record or 
 | content: `chat`, `file`, and the other nine of a room's content | the row before, the message answered, the file revised | **own** | the row's placement is the room of its content |
 | `self:delegates_to` over a room; `quarantine`, `slashing`, `takedown_notice`, `reconsideration` | the seat or act they stand on or are about | **own** | a room's act by its `community_id` or `family_id` alone: Persist takes the act's room from there (`present/seat.rs`). One placed at `self` or at the commons is no act of a room |
 | `content_class` (reports, withholds) | the item, a release | **placement** | the row says where the report is; the item it names can be in another place, and I found no rule that compares them |
-| `membership` acceptance and decline | what they answer | **placement** | "a reply is placed as that row is", says the door's doc, and that it does not check it (`check_reply_placement`). `group` is optional for it in the Kernel's copy of the family model |
-| `act:ack` | the acts | **placement** | any of four places. The act decides |
-| `window` held, landed, refused | the opener, the held row, what was counted | **placement** | `self`, a family or a room. The opener decides |
-| `objection` | what it answers | **placement** | any of four places. A vote in a person's own list is about the person (`cohort_key_id`), not a room |
+| `membership` acceptance and decline | what they answer | **placement** | The text: "as the row it answers". The door's doc says that it does not check it (`check_reply_placement`). `group` is optional for it in the Kernel's copy of the family model |
+| `act:ack` | the acts | **own**, by the text | "the scope of the acts it names". And CC 2.7.5: "A receipt placed elsewhere than the scope of an act it names is kept, and is no receipt of that act." Whether the Kernel leaves such a receipt out I did not look for |
+| `window` held, landed, refused | the opener, the held row, what was counted | **placement** | `self`, a family or a room. The text: "as the opener it holds or lands". The door does not check it |
+| `objection` | what it answers | **placement** | any of four places. The text speaks of the self roster only ("a self-roster vote states self"). A vote in a person's own list is about the person (`cohort_key_id`), not a room |
 | `identity:occurrence`, `identity:occurrence_revocation` of a room key | the roster of the voice | **placement** | the map puts them in the room (`WIRE_MAP.md:409`). The voice's roster decides, and its founding record says `room` |
-| `custody` | nothing by id: a digest | **placement** | "The follower's own placement must equal the followed row's" (`src/audience.rs:90`): the kind of placement is compared, not the room's id. A blob can be in several rooms, and a report is for the one it states |
-| `stream:head`, `view_consent` | the stream by `sub`; the item | **placement** | the same rule |
+| `custody` | nothing by id: a digest | **placement** | "The follower's own placement must equal the followed row's" (`src/audience.rs:90`): the kind of placement is compared, not the room's id. The text: "the scope of the content it reports". A blob can be in several rooms, and a report is for the one it states |
+| `stream:head`, `view_consent` | the stream by `sub`; the item | **placement** | the same rule. The text for a view consent: "where the item is placed" |
 | `duty` | the permission it cites | **placement** | the same or narrower, so it may be in a room while the permission is not |
 | `deferral:request`, `deferral:response` | what they answer | **placement** | the request at `self`, a family or a room; the response also at the commons |
-| **`withdraws` and `recants` of ANY family** | the row they take back | **placement** | the target decides. The payload has the common members only: of the family's own (`group`, `community`, `room`) it carries none |
+| **`withdraws` and `recants` of ANY family** | the row they take back | **placement** | the target decides. The text has a place for four of them only: the end of a grant ("as the grant it ends"), a duty laid down (the room), a vouch's withdrawal ("the room whose scope it is placed at, read from the row alone", CC 5.1) and the self-kept copy. The payload has the common members only: of the family's own (`group`, `community`, `room`) it carries none |
 | `supersedes` of any family | the row it replaces | as its family | it carries its family's full payload |
 | `key:revocation` of a room key | the owner's binding, where an owner signs | **placement** | the Kernel reads its room over all held records of the key in `sub`, and takes the narrower (`key_room_of_records`). To keep: key to room, from the records |
 | **`mls:welcome`** | one Commit | **no** | the door asks for `self`, so a group id is refused. To keep: this Welcome is for this room, taken from the Commit, when the Commit is held |
@@ -712,7 +713,8 @@ Not in the table: the families that are about no room (consent, ownership, confi
    are held when it is admitted, for the door makes it wait for its target. The other families can come first; `waiting` gives them when the named row comes.
 3. For the two *no* lines a fact is needed in every case: for a Welcome from its Commit, for a vouch from its opened words.
 
-**A question for whoever keeps the text (CC 2.1, CC 2.4.1.1):** must a withdrawal, a receipt, a window row and an objection be placed where the row they name is? If yes, point 2 falls away. How many held rows differ today was not looked at.
+**A question for whoever keeps the text (CC 2.1, CC 2.4.1.1):** must a withdrawal or a recant, and an objection to an act of a room, be placed where the row they name is? And does a row that breaks such a sentence count? For a receipt the text says that it does not; for the others it is
+silent. If the answer is yes to both, point 2 falls away. How many held rows differ today was not looked at.
 Rows admitted by a release from before this rule of the door may state no placement; whether a store holds such rows was not looked at either.
 
 **Each ask, and its list:**
