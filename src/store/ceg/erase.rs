@@ -827,7 +827,7 @@ impl CegBackend {
             // What cannot be read from the statements goes first: after a cut the row is still held, and the same
             // call does the rest.
             let mut changes = Changes::default();
-            if s.store.voices(&row.0)?.iter().any(|v| !v.erased) {
+            if !numbers_left(s.store, &row)?.is_empty() {
                 stub_for(s.store, &mut changes, &row, withdrawal, stub)?;
             }
             // also where no voice is held, as SQLite does
@@ -931,9 +931,11 @@ impl CegBackend {
                 absence.may_lack("purge_drop_tombstoned_row");
                 return Ok(0);
             }
+            let there = !numbers_left(s.store, &row)?.is_empty();
             let mut changes = Changes::default();
-            if let Some((notice, stub)) = stub {
-                // also for a row that is not held, as SQLite does
+            // Of a row that is not held there is nothing to keep, and no count of changes would tell a kept reading
+            // that a stub came.
+            if let Some((notice, stub)) = stub.filter(|_| there) {
                 stub_for(s.store, &mut changes, &row, notice, stub)?;
             }
             changes.done(s.store)?;

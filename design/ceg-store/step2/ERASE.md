@@ -132,15 +132,16 @@ In the store:
 SQLite, in one transaction:
 
 1. Stops with 0 unless a tombstone on `plane` names `record`.
-2. Writes the stub, if one was given and none is there. **Also for a row that is not held** (ran).
-3. Deletes the statements and names, and leaves the fold record (ran).
+2. Deletes the statements and names, and leaves the fold record (ran).
+3. Writes the stub, if a statement went, one was given and none is there. **None for a row that is not held** (ran): no count of changes
+   would tell a kept reading that it came. 63.9.0 still wrote it.
 
 In the store:
 
 | step | call | a cut after it leaves | mended by |
 |---|---|---|---|
 | 1 | the first key of `TOMBSTONED` under the record | nothing | |
-| 2 | one `change`: the stub, if one is to be written | the row still held, with a stub | the same call. The header is marked final last, so the finalize runs again |
+| 2 | one `change`: the stub, if one is to be written and a voice is held | the row still held, with a stub | the same call. The header is marked final last, so the finalize runs again |
 | 3, 4 | as in `drop_erased_row` | the same | the same |
 
 - One caller does not come through a finalize: `execute_cut` with a row to drop (`src/ask/disclosures.rs:1330`). It
