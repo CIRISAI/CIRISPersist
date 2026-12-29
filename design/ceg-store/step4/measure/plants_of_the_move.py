@@ -59,6 +59,7 @@ EDITS = [
     (COPY, "self.why(self.store.put(&puts)).map(drop)", "self.why(self.store.put(&puts)).map(drop)?;\n        if P(28) && !changes.is_empty() {\n            self.why(self.store.change(&changes))?;\n        }\n        Ok(())"),
     (COPY, "Some(Ok(held)) => held.is_none(),", "Some(Ok(held)) => P(39) || held.is_none(),"),
     (COPY, "            facts = true;", "            facts = !P(41);"),
+    (COPY, "let lost = found.facts_lost || found.statements_lost;", "let lost = (found.facts_lost && !P(50)) || (found.statements_lost && !P(49));"),
     (COPY, "name.to_str().is_some_and(mover::is_the_stores)", 'name.to_str().is_some_and(|n| mover::is_the_stores(n) || (P(17) && n == "notes.txt"))'),
 ]
 NAMES = {
@@ -74,6 +75,7 @@ NAMES = {
     40: "only the first name written down", 41: "a lost fact does not count as records lost", 42: "the mark not synced",
     43: "the head of the write-ahead file not first", 44: "the write-ahead file not written over", 45: "written over before it is in the database",
     46: "a rehearsal leaves what stands beside", 47: "the look does not name what stands beside", 48: "the zeros not synced",
+    49: "a copy that lost statements is gone on with", 50: "a copy that lost facts is gone on with",
 }
 # the test program, and the tests of it, that see a plant. All others: the short tests of move_over, then the long ones
 LONG = ["a_power_cut", "a_kill_at_every_step"]

@@ -428,6 +428,21 @@ async fn a_stopped_move_goes_on_and_a_copy_of_another_state_does_not() {
     stop_at(1);
     stop_at(300);
     assert_eq!(seen, [256, 512], "it went on where it was");
+    // A copy that says of itself that it lost something is made anew, and nothing of the word stays. No other damage is in it.
+    for note in ["statements-lost", "facts-lost"] {
+        let note = folder_of(&path).join(note);
+        std::fs::write(&note, [1]).expect("write");
+        let mut first = 0;
+        let stopped = move_store(&path, &How::default(), &mut |at| {
+            if let At::Statements(have, _) = at {
+                first = have;
+            }
+            ControlFlow::Break(())
+        });
+        assert!(matches!(stopped, Err(Refused::Stopped)), "{stopped:?}");
+        assert_eq!(first, 256, "it went on with {note:?}");
+        assert!(!note.exists());
+    }
 
     // a program that knows nothing of a move used the old store and dropped a row that the copy has
     let c = Connection::open(&path).expect("open");
