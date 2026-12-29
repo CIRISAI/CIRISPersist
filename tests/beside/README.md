@@ -167,6 +167,8 @@ With the feature `ceg-under-test`, `BESIDE_GO_ON=all` lets every read answer fro
 often the same gates say yes for bytes both sides hold. One case is told apart and counted (`another_file`): a file with the same
 piece stands, and SQLite refuses for the bytes alone. Not proven: that the standing file's own audience is the right one. The gate
 decides that by the rows, the same on both sides.
+`read_file` can give such a standing file whole on side B where SQLite gives none, for its last piece waits on side B. It is
+counted as `PieceWaits`: only `read_file`, only where side B alone gives the file, only where a piece of it is in `bytes_left()`.
 
 **A difference that stays**, decided by the lead (`taken_down_again` in `loss.rs`): side B has lost the record that a takedown was
 carried out, the takedown ended, the row was taken in again, and the takedown came into force again. Then side B carries it out a

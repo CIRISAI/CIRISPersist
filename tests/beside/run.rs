@@ -257,6 +257,9 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
             stats.fired = pair.fired();
             return (stats, Ok(None));
         }
+        if (n + 1).is_multiple_of(s.all_every) {
+            pair.all_was_read(&mut stats);
+        }
     }
     // The end: read everything.
     if let Some(step) = given.last().cloned() {
@@ -272,6 +275,9 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
                 b,
             };
             return (stats, Err(Box::new((f, given))));
+        }
+        if !pair.ended {
+            pair.all_was_read(&mut stats);
         }
     }
     stats.fired = pair.fired();

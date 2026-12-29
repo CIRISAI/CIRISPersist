@@ -184,6 +184,8 @@ pub struct Pair {
     pub ended: bool,
     /// A kill came at once.
     at_once: bool,
+    /// Such a kill lost a proof on side B, and nothing was read in full since.
+    lost_a_proof: bool,
 }
 
 impl Pair {
@@ -197,6 +199,7 @@ impl Pair {
             places: Places::default(),
             ended: false,
             at_once: false,
+            lost_a_proof: false,
         };
         for h in [&mut p.a, &mut p.b] {
             h.open(now_ms, s.genesis(), p.tell_keys.as_ref(), &Json::Null);
@@ -255,6 +258,20 @@ impl Pair {
         a.iter().any(|p| !b.contains(p))
     }
 
+    /// Every read was asked and equal: count whether side B has a proof again that
+    /// a kill at once had lost.
+    pub fn all_was_read(&mut self, stats: &mut Stats) {
+        if std::mem::take(&mut self.lost_a_proof) {
+            let now = if self.a_proof_is_missing(stats) {
+                "a proof is still missing after all was read"
+            } else {
+                "the proof was made again, all reads equal"
+            };
+            let kind = ("(a kill at once)", now.to_owned());
+            *stats.by_kind.entry(kind).or_default() += 1;
+        }
+    }
+
     /// Give the step to both.
     pub fn act(&mut self, s: &Step, stats: &mut Stats) -> (Ans, Ans, bool) {
         self.now_ms = s.now_ms;
@@ -282,7 +299,8 @@ impl Pair {
             }
         }
         if s.op == Op::Kill && s.n.is_multiple_of(4) && !in_memory(&self.b.url) {
-            let missing = if self.a_proof_is_missing(stats) {
+            self.lost_a_proof = self.a_proof_is_missing(stats);
+            let missing = if self.lost_a_proof {
                 "a proof was missing on side B"
             } else {
                 "no proof was missing"

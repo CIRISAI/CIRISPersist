@@ -239,9 +239,28 @@ pub enum How {
     Before,
     /// The row or the bytes are in the store's list of what waits.
     Waits,
+    /// The answer about a file rests on a piece in that list: [`a_piece_waits`].
+    PieceWaits,
     /// [`taken_down_again`]: a difference that stays, by the lead's decision.
     TakenDownAgain,
     Silent,
+}
+
+/// Is this a read of a whole file that side B can give and SQLite cannot, for a
+/// piece of it waits on side B and SQLite has deleted it?
+fn a_piece_waits(pair: &mut Pair, q: &Read, (a, b): (&Ans, &Ans), waits: &BTreeSet<RowId>) -> bool {
+    if q.name != "read_file" || a.says() || !b.says() {
+        return false;
+    }
+    let (_, Ans::Text(pieces), _) = pair.ask_with_news(&read("file_chunks", &q.r, &[], &[0, 1000]))
+    else {
+        return false;
+    };
+    let named = |r: &RowId| {
+        let whole = hex::encode(r.0);
+        pieces.contains(&whole) || pieces.contains(&format!("{:?}", r.0))
+    };
+    waits.iter().any(named)
 }
 
 /// The record that a takedown was carried out is lost on side B; the takedown
@@ -641,6 +660,9 @@ fn ask_everything(pair: &mut Pair, seen: &Seen) -> Answered {
         let mut told = how(&q, &a, &b, &heard, &waits);
         if told > How::Once && taken_down_again(pair, &q) {
             told = How::TakenDownAgain;
+        }
+        if told > How::Once && a_piece_waits(pair, &q, (&a, &b), &waits) {
+            told = How::PieceWaits;
         }
         let n = out.other.entry((q.name, told)).or_default();
         *n += 1;
