@@ -534,8 +534,8 @@ fn a_note_lost_with_what_it_named() {
     }
 }
 
-/// On a full disk an empty file says it. Where there is no room for that either the store stays shut: opened, it would
-/// forget.
+/// On a full disk the note that says it takes its room from what is kept for erasures. Where nothing is left of that an empty file
+/// says it, and where there is no room for that either the store stays shut: opened, it would forget.
 #[test]
 fn on_a_full_disk() {
     let (mut disk, truth, last) = filled(settings(), true);
@@ -548,11 +548,18 @@ fn on_a_full_disk() {
     disk = files.disk();
     disk.0.insert("index".into(), index);
     let disk = hurt(&disk, &last, &Hurt::Bit(at + 8, 0));
-    for (free, opens) in [(0, false), (1, true)] {
-        let files = SimFiles::from_disk(disk.clone(), false);
+    for (free, reserve, opens) in [(0, true, true), (0, false, false), (1, false, true)] {
+        let mut disk = disk.clone();
+        if !reserve {
+            disk.0.remove("reserve").unwrap();
+        }
+        let files = SimFiles::from_disk(disk, false);
         files.set_free(Some(free));
         match look(&files, &truth) {
-            Ok((opening, ..)) => assert!(opens && opening.facts_lost && !opening.index_made_again, "{opening:?}"),
+            Ok((opening, ..)) => {
+                assert!(opens && opening.facts_lost && !opening.index_made_again, "{opening:?}");
+                assert!(opening.used_reserve || !reserve, "{opening:?}");
+            }
             Err(e) => assert!(!opens && matches!(e, Error::Full), "{e}"),
         }
         assert_eq!(said(&files), [opens, false]);
