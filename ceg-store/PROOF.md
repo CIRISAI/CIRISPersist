@@ -313,7 +313,9 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
 - **A drive that lies and still says `Synced`: there the index can be wrong, or a program can end.** The index's file rests on syncs
   (`src/index/blocks.rs`). Where the volume itself says that it promises nothing (`Durability::BestEffort`) an open
   compares a sum of all the sums of the file, and a mix of two times is thrown away: of 410,427 disks that kept one sync of 2, 3, 5
-  or 9 and had a damaged head, none gave a wrong index or a panic (`tests/index_no_syncs.rs`, the index alone). Without the
+  or 9 and had a damaged head, none gave a wrong index or a panic (`tests/index_no_syncs.rs`, the index alone).
+  Some 1 to 2 in 100 of them still gave `Damaged` in a later read. **That is no rate of a sound disk**: it takes a volume that keeps few
+  syncs AND a damaged head together. It is an error and not a wrong answer, and the store then makes the index again. Without the
   comparison, which is what a lying drive has: one panic of redb in closing on 823,899 such disks, and in a run before one
   wrong index on 16,806; that disk is kept as a test. One panic in the open or in closing is caught
   (`tests/index_heads.rs`); a second one during the first, or a program built with `panic = "abort"`, ends the process. Over
