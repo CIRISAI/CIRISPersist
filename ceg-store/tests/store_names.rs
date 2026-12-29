@@ -5,7 +5,7 @@ mod store_common;
 use ceg_store::{
     files::Files,
     log::Change,
-    sim::{Disk, Rng, SimFiles},
+    sim::{Disk, SimFiles},
     store::{Opening, Settings},
     types::Put,
     Error,
@@ -25,7 +25,7 @@ fn filled() -> (Disk, Truth) {
     let (s, _) = open(&files).unwrap();
     s.put(&[Put { statement: id(1), row: id(1), first_held: 1, bytes: &[0; 9] }]).unwrap();
     s.put_piece(&id(7), 5, &mut &b"piece"[..]).unwrap();
-    let (mut truth, mut rng) = (Truth::new(), Rng(5));
+    let (mut truth, mut rng) = (Truth::new(), seeded(5));
     for n in 0..56u8 {
         let (key, value) = (vec![n % 14; 5], text(&mut rng, 180));
         s.change(&[change(&key, Some(&value))]).unwrap();
@@ -283,7 +283,7 @@ fn no_name_is_lost_without_a_word_when_the_power_goes() {
         assert_eq!(look(&s, &truth, &lost, "uncut").len(), 0);
         std::mem::forget(s);
         assert!(!files.disk().0.contains_key("facts-moving"));
-        let (record, mut rng, mut named, mut said) = (files.record(), Rng(3), 0, 0);
+        let (record, mut rng, mut named, mut said) = (files.record(), seeded(3), 0, 0);
         for after in 0..=record.len() {
             for variant in 0..8 {
                 for next in [1, 2] {

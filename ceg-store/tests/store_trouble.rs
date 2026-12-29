@@ -4,7 +4,7 @@ use ceg_store::{
     files::Files,
     index::MemoryIndex,
     log::Change,
-    sim::{Fault, Rng, SimFiles},
+    sim::{Fault, SimFiles},
     store::{Store, Text},
     types::{Held, Id, Put},
     Error,
@@ -236,7 +236,7 @@ fn tidying_flushes_the_index_first() {
     let files = SimFiles::new();
     let settings = ceg_store::store::Settings { flush_every: 100_000, ..settings() };
     let (s, _) = open_as(&files, 1, settings).unwrap();
-    let mut rng = Rng(2);
+    let mut rng = seeded(2);
     let all: Vec<Vec<u8>> = (0..30).map(|_| random_statement(&mut rng)).collect();
     // flushed in the middle of the first segment
     for (n, b) in all.iter().enumerate() {
@@ -286,7 +286,7 @@ fn a_wrong_bit_while_opening() {
     for read in 0..reads {
         for bit in 0..4u64 {
             let files = copy(&files);
-            files.flip_in_read(read, Rng(read << 8 | bit).next());
+            files.flip_in_read(read, seeded(read << 8 | bit).next());
             let (s, opening) = match open(&files) {
                 Ok(it) => it,
                 Err(_) => {
@@ -454,7 +454,7 @@ fn an_old_index_comes_back() {
 fn an_index_from_before_a_tidying_is_not_current() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
-    let mut rng = Rng(2);
+    let mut rng = seeded(2);
     let all: Vec<Vec<u8>> = (0..30).map(|_| random_statement(&mut rng)).collect();
     all.iter().enumerate().for_each(|(i, b)| _ = s.put(&[put(i as u64, i as u64, b)]).unwrap());
     s.erase(&id(0)).unwrap();
@@ -769,7 +769,7 @@ mod no_sync {
     fn an_old_file_is_back() -> (Disk, Vec<Vec<u8>>) {
         let files = SimFiles::new();
         let (s, _) = open_best(&files).unwrap();
-        let mut rng = Rng(2);
+        let mut rng = seeded(2);
         let all: Vec<Vec<u8>> = (0..30).map(|_| random_statement(&mut rng)).collect();
         all.iter().enumerate().for_each(|(i, b)| _ = s.put(&[put(i as u64, i as u64, b)]).unwrap());
         s.erase(&id(0)).unwrap();
@@ -871,7 +871,7 @@ mod no_sync {
         let (mut opened, mut refused, mut tried) = (0, 0, 0);
         for seed in 0..env("LOOSE", 60) {
             let files = SimFiles::new();
-            let mut rng = Rng(seed);
+            let mut rng = seeded(seed);
             let (mut s, _) = open_best(&files).unwrap();
             let mut texts = vec![];
             for n in 0..60 {
