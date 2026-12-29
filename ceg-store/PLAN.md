@@ -3178,6 +3178,37 @@ after a checkpoint and an open. Neither `Engine` nor the Python door has this. N
 may apply a halt is not the store's to say. The news names the halts and says that no door of the
 engine applies them. **A question for the owner.**
 
+### The check tells of a wrong place again; the index made again in a running store is designed (2026-12-29, 03:45 UTC)
+
+**Merged and checked by the lead: part D's d70393c8.** 419 passed, 0 failed, 21 ignored; the planted
+mistakes; clippy in four sets; the Mac; fmt; docs; **954,176 bytes, 94,400 left** (3,120 fewer than
+before: a sorted list in place of two sets).
+- Part G's question, from reading only, was right: on a store that had said its facts are indexed,
+  `Store::check` passed over a wrong place in the index, and part D's own test had asserted that as
+  right. Now a fact counts as given up only if its place has length 0 or its segment's file is gone.
+- Part D corrected a report of its own: a run it had named as done had been cut off by its time
+  limit; run again whole, with the lead's count.
+
+**Decided for the index made again in a running store (part D builds it; nothing built yet):**
+- It is noticed at every question to the index and every change of it: an error, or a panic that is
+  caught. Whoever notices takes the log and the index alone, looks whether somebody did it
+  meanwhile, writes down what is lost if the facts have a hole, makes the index from the log, and
+  the call that met it is asked again. A change whose commit is in the log already is not written
+  again.
+- **Twice, then stop, with an error of its own, `Error::IndexBroken`** (a change of the contract;
+  yes). Every call that needs the index then answers that; the host's process goes on; what does
+  not need the index goes on answering. The count starts again after a flush that succeeded, and
+  when the host asks through one door, so that an agent that has judged can say "try now" without
+  a restart.
+- The news of it: a list in memory, each entry with a kind a program can sort.
+- **A limit nobody can lift:** a panic where the host is built to abort on a panic, or during
+  another panic, ends the process. In the docs of parts C and D in the same words.
+- **The index is tied to its log by the log's random number** (yes; 200 to 400 bytes): an index of
+  another store is then made again without taking names, which closes the one limit of "the names
+  are taken along".
+- Estimates, as guesses: made again in place 4,000 to 7,000 bytes; the note for lost statements 500
+  to 1,500; the door for all losses 2,500 to 5,000; a lasting count of losses 1,000 to 2,000.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
