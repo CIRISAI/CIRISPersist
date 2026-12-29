@@ -140,47 +140,9 @@ which. So the news names that direction apart from the others.
   other way than by these errors, one for each key. The one exception is merged receipts, below.
 - An open removes no piece that has no note while facts are lost (`absence.sure()`).
 
-| read | a wrong "none" | can it be made again from held statements | what it means | what mends it |
-|---|---|---|---|---|
-| `agent_record_feed` | a hint | yes | the agent's statements are looked at from the beginning | Engine::agent_graph_sync(true) |
-| `agent_record_noted` | a hint | yes | a version is opened and noted again | Engine::agent_graph_sync(true) |
-| `agent_record_origin` | holds back | partly | this place takes itself for the beginning of the agent's records, and what it writes counts for less | Engine::agent_graph_sync(true) |
-| `agent_record_readers` | lets through | no | another agent here is not told what was forgotten; its next sync writes its line again | Engine::agent_graph_sync(true) |
-| `agent_record_versions` | lets through | yes | forgetting finds nothing to withdraw, and what a person had forgotten comes back | Engine::agent_graph_sync(true) |
-| `agent_record_view` | holds back | no | a node of the graph follows its record no more | - |
-| `agent_record_writers` | holds back | yes | a new key of the agent is given nothing | Engine::agent_graph_sync(true) |
-| `agent_records_forgotten_beside` | lets through | no | what another agent on this store forgot comes back | - |
-| `agent_records_noted` | lets through | yes | after a change of owner the former owner's nodes stay in the graph | Engine::agent_graph_sync(true) |
-| `agent_records_to_grant` | holds back | yes | a new key of the agent is not given single records | Engine::agent_graph_sync(true) |
-| `blob_received_under` | lets through | no | bytes are offered wider than they came, or deleted though a row still needs them | - |
-| `dag_manifests_of_chunk` | lets through | partly | a chunk that another file needs is deleted; the bytes of finished manifests say which | - |
-| `dial_hints_for` | a hint | no | a node is not dialled by its code | Engine::record_dial_hints, with the code shown again |
-| `fold_held` | lets through | partly | a row that was held back counts as concluded | - |
-| `fold_held_page` | lets through | partly | a held row is missing in the list, and the list looks whole | - |
-| `fold_slot_held` | lets through | no | bytes that were held back are served | - |
-| `fold_state` | holds back | no | a halt that was judged can be judged again | - |
-| `get_active_halt` | lets through | partly | a halted node goes on; the invocation is still held | - |
-| `get_halt_latch` | holds back | partly | a halt can latch again, and how much of its fuse had run is not known | - |
-| `graph delete_node` | lets through | partly | nothing was there, it says, though its text may be left in a damaged record | Engine::agent_graph_sync(true) |
-| `graph get_edges_for_node` | lets through | partly | a node is forgotten and the text of its edge is not | Engine::agent_graph_sync(true) |
-| `graph get_node` | lets through | partly | a node is missing, and it may have been an objection or the end of a consent | Engine::agent_graph_sync(true) |
-| `has_blob` | holds back | no | the bytes are fetched and put again, which mends it; but a withdrawal leaves them in their file | the same bytes put again |
-| `list_dial_hints` | a hint | no | a contact is missing in the list | Engine::record_dial_hints, with the code shown again |
-| `list_purge_executions_since` | lets through | partly | a purge is not told to who asks for them | - |
-| `lookup_public_key` | holds back | yes | a key is not known; its held record says it | the key's record offered again |
-| `purge_drop_tombstoned_row` | lets through | partly | a row stays that was to be dropped | - |
-| `purge_execution` | lets through | partly | a purge counts as not executed, and a person's keep or delete as not said | - |
-| `purge_row_stub` | holds back | no | a dropped row reads as never held, and what names it waits | - |
-| `purge_tombstone_notices` | lets through | partly | an erasure does not hold against a peer's copy: the bytes are served again | - |
-| `purge_tombstoned` | lets through | partly | an erasure does not hold against a peer's copy: the row is taken in again | - |
-| `purge_tombstones_of` | lets through | partly | a purge is closed though something of it is still held | - |
-| `removal_acks_among` | holds back | no | the device stays silent though its person has answered | the person answers again |
-| `remove_dial_hints` | lets through | no | none was held, a person hears, though its text may be left in a damaged record | - |
-| `revocations_for_subject` | lets through | partly | a revoked key looks as if it were not | the revocation offered again |
-| `stream_positions_of_chunk` | lets through | partly | a chunk that another stream needs is deleted | - |
-| `the content KEM identity` | holds back | no | a new key pair is made; what others wrapped for the old one stays shut | - |
-| `the content master` | holds back | no | a new key is made; what was sealed under the old one stays shut, and Engine::open_mls_state refuses its file | - |
-| `the takedowns of a blob` | lets through | partly | bytes that were taken down are kept and served again | - |
+**The table is `READS` in `src/store/ceg/lost.rs`**, and only there: each read that may say a wrong "none", which way that errs (it lets
+through, it holds back, it is a hint), whether held statements make the record again, what it means, and what mends it. A host gets the
+same table with the counts in `News::answers`.
 
 **Two lines make something new: the content master and the key pair that others wrap for.** A node that cannot seal does not serve, so where
 facts were lost and no master is found, a new one is made. This is the one place where going on makes something new. It is the lead's decision
@@ -480,10 +442,10 @@ that is free asks for its next lines.
 | `drop_held_row`, `purge_delete_tombstoned_trace` | erase | written |
 | `storage_summary` | blobs | written |
 | `accord_skips`, `note_accord_skip`, `clear_accord_skip` | rows | after its threads test |
-| `record_hard_case`, `list_hard_case_events`, `community_dek_set_retain_past_epochs` | keys and fold | to write: sent through on SQLite, they are reached |
-| `execute_attestation_query`, `list_canonical_withdrawals` | keys and fold | reached, and SQLite always answers "none" |
+| `record_hard_case`, `list_hard_case_events`, `community_dek_set_retain_past_epochs`, `community_dek_retain_past_epochs` | agent | written |
+| `execute_attestation_query`, `list_canonical_withdrawals` | agent | written: always "none", as on SQLite |
 | `get_attestation`, `list_attestations_referencing`, `key_edition` | nobody | not reached through `Engine` when sent through on SQLite |
-| `blackhole_` 5 | open | to write: reached. Whoever is free first |
+| `blackhole_` 5 | agent | written |
 | trace reads 4, detection events 3, aggregation tiers 3, fountain content 5, storage budgets 3 | part S | **refused by name**, see below |
 
 **Before anybody writes one of these, something is sent through its door on SQLite, and it is written only if that reaches it.** The part "agent"
