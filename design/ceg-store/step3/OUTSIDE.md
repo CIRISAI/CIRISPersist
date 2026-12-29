@@ -15,7 +15,18 @@ Edge timed its file path against Persist's doors (one run, four tests on four co
 | `may_serve_blob` | 412 repeats of `blob_not_held` | not given |
 | `owed_blobs` | 188 | 1.4 s |
 
-Only `may_receive_blob` is a name in Persist. The other two, and the word `blob_not_held`, are Edge's, so they stand for one or more of Persist's doors; which ones is asked. Below, Persist's own doors are named: `may_receive_blob`, `may_receive_file_blob`, `may_offer_file_blob`, `may_serve`, `owed_files`.
+Edge timed its own functions; each asks several of Persist's doors in turn (told by Edge, read in its adapter):
+
+| Edge's name | for a chunk of a file | for a file of one blob |
+|---|---|---|
+| `may_receive_blob` | `file_row_of`, `may_receive_file_blob` (and `file_plan` where the stream's address is asked) | `file_row_of`, `may_receive_blob` |
+| `may_serve_blob` | `file_row_of`, `file_rows_of_stream`, `file_blobs_of`, `may_receive`, `blob_len`; for the manifest `file_manifest` and `file_head` | `file_row_of`, `may_serve`, `blob_len` |
+| `owed_blobs` | `owed_files` | `owed_files` |
+
+`blob_not_held` is Edge's word: the row may be given, and then `blob_len` finds nothing. So each of the 412 repeats ran the whole chain for bytes that were not there; `blob_len` asked first would have said it.
+
+**The 1.6 s are the gate for a chunk**, in this setting: four rooms of three nodes, twelve stores in one process on four cores; each store in memory; a development build in which the signature and hash crates alone are optimised; private rooms; a file of 6 chunks of 512 KiB; one receipt of the poster for each of 7 stored objects. Up to six gates of one file now start together.
+So the figure cannot be read as the time on a node, where the store is a file and the build is optimised.
 
 **All of this section is READ in `v63.9.0`. Nothing was run.** Whether the time is work or waiting is not known before it is measured.
 
@@ -26,7 +37,7 @@ Only `may_receive_blob` is a name in Persist. The other two, and the word `blob_
 3. **On SQLite that read is a write.** The manifest is read with `get_blob`, which counts each read in the row (`access_count`) in a transaction on the one writing connection (`sqlite.rs`, `get_blob`). So the gate for a chunk waits for every write, the chunks that are being stored among them, and other gate calls wait for it. The readers do not help there.
 4. Then the file rows at the digest or the stream, every receipt for the digest, for each receipt its withdrawals, the takedowns of each file row, the owners and keys of both sides.
 
-A store in memory has no readers at all: there every call waits for one connection.
+A store in memory has no readers at all: there every call waits for one connection, whether it writes or not. So in Edge's test, point 3 can save the write and not the waiting.
 
 ### What can change the answer
 
