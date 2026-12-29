@@ -1128,6 +1128,154 @@ async fn a_row_that_waits_is_read_on_its_own_device() {
     }
 }
 
+/// The doors by which the device reads its own file are not a way out: while a withdrawn file waits for its person's word, the
+/// device has its bytes and each door that a host asks before it gives them to a peer refuses. Before the withdrawal the same
+/// peer was given them.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_that_waits_is_offered_to_nobody() {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    use ciris_persist::ask::blobs::{may_offer_blob, may_serve, MayServe};
+    use ciris_persist::federation::custody_ack::CustodyState;
+    use ciris_persist::present::k5::copy::{LinkFacts, Want};
+    use ciris_persist::present::k5::planes::LinkShaping;
+    use sha2::Digest as _;
+    for (nonce, size) in [(170, Size::OneBlob), (171, Size::Chunks)] {
+        let (home, dsn, _scan) = disk("other.db");
+        let mut sc = scene(200, &dsn).await;
+        let (row, w) = put_file(&sc, size, "NOT-FOR-A-PEER", nonce).await;
+        let sid = stream_id(&sc.a.pen.iss, &[nonce; 32]);
+        // each blob of the file, as the device reads them
+        let blobs = |node: ciris_persist::Engine| async move {
+            let mut blobs = Vec::new();
+            match size {
+                Size::Chunks => {
+                    let list = node.file_manifest(&row).await.expect("read");
+                    blobs.push(list.expect("the device has the list").sha256);
+                    for n in 0..6 {
+                        let chunk = node.file_chunk(&row, n).await.expect("read");
+                        let chunk = chunk.expect("the device has the chunk");
+                        blobs.push(sha2::Sha256::digest(chunk).into());
+                    }
+                }
+                _ => {
+                    let bytes = b"NOT-FOR-A-PEER ".iter().copied().cycle();
+                    let bytes: Vec<u8> = bytes.take(200 * 1024).collect();
+                    let sha = sha2::Sha256::digest(&bytes).into();
+                    let read = node.file_bytes(&sha).await.expect("read");
+                    assert!(read.is_some_and(|b| b == bytes), "the device has it");
+                    blobs.push(sha);
+                }
+            }
+            blobs
+        };
+        let all = blobs(sc.n.engine.clone()).await;
+        let whole = match size {
+            Size::Chunks => plan_size(&sc.n.engine, &row).await,
+            _ => 200 * 1024,
+        };
+        // the node says that it has them, as the offer asks for
+        let its_key = sc.n.engine.put_edition2_statement(&sc.n.record, None).await;
+        its_key.expect("the node's key is held");
+        for blob in &all {
+            let (here, voice) = (CustodyState::Here, RoomVoice::Public);
+            let node = &sc.n;
+            let said = match size {
+                Size::Chunks => {
+                    let r = node
+                        .engine
+                        .own_file_blob_receipt(&node.pen, &row, blob, here, voice, 2_600);
+                    r.await.expect("a receipt")
+                }
+                _ => {
+                    let held = node.engine.federation_directory();
+                    let file = held.edition2_voices(&row).await.expect("read").remove(0);
+                    let receipt = ciris_persist::ask::produce::Receipt {
+                        file_statement: &file,
+                        state: here,
+                        voice,
+                        asserted_at_ms: 2_600,
+                    };
+                    ciris_persist::ask::produce::custody_ack(&node.pen, &receipt)
+                        .expect("a receipt")
+                }
+            };
+            let said = node.engine.sign_draft(&said).await.expect("signed");
+            let put = node.engine.put_edition2_statement(&said, None).await;
+            put.expect("the receipt is held");
+        }
+        // what the doors say of each blob, to the author's first key and to another person
+        let asked = |sc: &Scene, all: Vec<[u8; 32]>| {
+            let (node, me, sid) = (sc.n.engine.clone(), sc.n.pen.iss.clone(), sid.clone());
+            let peers = [&sc.a, &sc.o].map(|p| p.pen.iss.clone());
+            async move {
+                let dir = node.federation_directory();
+                let mut gives = Vec::new();
+                for (n, peer) in peers.iter().enumerate() {
+                    if matches!(
+                        may_receive(dir.as_ref(), &row, peer).await,
+                        Ok(MayReceive::Yes)
+                    ) {
+                        gives.push(format!("the gate, to {n}"));
+                    }
+                    let link = LinkFacts {
+                        attributed: Some(peer.clone()),
+                        key_matches_row: true,
+                        announced: false,
+                        shaping: LinkShaping::None,
+                        wants: Want::Bytes,
+                        whole_size: whole,
+                    };
+                    for blob in &all {
+                        let said = match size {
+                            Size::Chunks => node
+                                .may_offer_file_blob(&me, peer, &sid, blob, &link, true)
+                                .await
+                                .expect("asked")
+                                .word(),
+                            _ => may_offer_blob(dir.as_ref(), &me, peer, blob, &link, true)
+                                .await
+                                .expect("asked")
+                                .word(),
+                        };
+                        if said == "go" {
+                            gives.push(format!("the offer, to {n}"));
+                        }
+                        let served = may_serve(dir.as_ref(), peer, &row, blob).await;
+                        if matches!(served, Ok(MayServe::Yes)) {
+                            gives.push(format!("the serving, to {n}"));
+                        }
+                    }
+                }
+                gives
+            }
+        };
+        let before = asked(&sc, all.clone()).await;
+        for door in ["the gate, to 0", "the offer, to 0"] {
+            assert!(before.iter().any(|g| g == door), "{size:?}: {before:?}");
+        }
+        let put = sc.n.engine.put_edition2_statement(&w, None).await;
+        put.expect("the withdrawal is held");
+        sc.n = person(204, "sqlite::memory:").await;
+        let ceg = home.path().join("other.db.ceg");
+        ciris_persist::store::ceg::for_tests::say_facts_were_lost(&ceg).expect("said");
+        sc.n = person(204, &dsn).await;
+        let told = sc.n.engine.set_local_device_keys(keys_of(&sc, &[K::D]));
+        told.await.expect("the sweep");
+        assert_eq!(to_ask(&sc.n.engine).await, [row]);
+        assert_eq!(blobs(sc.n.engine.clone()).await, all, "the device has all");
+        let gives = asked(&sc, all).await;
+        assert!(gives.is_empty(), "{size:?}: {gives:?}");
+    }
+}
+
+/// How large the file is as it is stored.
+#[cfg(feature = "ceg-under-test")]
+async fn plan_size(node: &ciris_persist::Engine, row: &RowId) -> u64 {
+    let list = node.file_manifest(row).await.expect("read").expect("held");
+    list.manifest.total_size
+}
+
 /// After a loss a withdrawal by somebody else takes no row from anybody.
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
