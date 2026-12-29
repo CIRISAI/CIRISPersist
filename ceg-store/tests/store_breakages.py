@@ -3,13 +3,15 @@
 
     python3 tests/store_breakages.py <a folder that does not exist> [part of a name ..]
 
-As `proof_breakages.py`: it works in a git worktree of HEAD that it makes in that folder, and never in this one; what is not
-committed is not in it. First each test runs on the sound code, and has to pass.
+As `proof_breakages.py`: it works in a git worktree of HEAD that it makes in that folder, with a build folder of its own beside it
+that it removes, and never in this one; what is not committed is not in it. First each test runs on the sound code, and has to pass.
 Then, each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it does not compile, or no test ran). A breakage that no longer fits
 the code is told of before any is run. Remove the folder with `git worktree remove --force <folder>`.
 """
+import atexit
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -20,6 +22,10 @@ TOP = os.path.abspath(sys.argv[1])
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 subprocess.run(["git", "worktree", "add", "-q", "--detach", TOP, "HEAD"], cwd=HERE, check=True)
 W = TOP + "/ceg-store"
+# What is built here is broken, so nobody else may be given it: a build folder of its own, whatever the environment says.
+BUILT = TOP + "-target"
+os.environ["CARGO_TARGET_DIR"] = BUILT
+atexit.register(shutil.rmtree, BUILT, ignore_errors=True)
 A, M, C, P, L, O, R = (f"src/store/{n}.rs" for n in ("again", "mod", "change", "pieces", "lost", "losses", "read"))
 AGAIN, LOST, NAMES, TROUBLE = "store_again", "store_lost", "store_names", "store_trouble"
 # (name, [(file, text, what it becomes)], the test, which of its tests)
