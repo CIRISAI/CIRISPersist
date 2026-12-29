@@ -311,7 +311,6 @@ entry has a count, a kind and a key of 32 bytes. It means: an answer to a questi
 
 - It is not on the disk: no value outlives the process. It begins anew, with a new token, at each open, **and whenever the index is made again or a damaged record is met for the first time while the store runs**: then an answer can be another though nothing was changed.
 - It reaches back 65,536 entries, not 4,096: one list of some thousand chunks makes an entry for each. Past that the answer is "cannot say", once.
-- After lost records a file without its row counts as here until it is removed. That removal comes after the commit, so it makes an entry of its own.
 
 **Where the note is made** (from "rows", who read it in the new store; not built). Every fact goes through one function, `CegStore::change(&[Change])` in `store/ceg/noted.rs`. The kind can be told from the space that is written, so no caller has to remember to tell:
 
@@ -323,15 +322,22 @@ entry has a count, a kind and a key of 32 bytes. It means: an answer to a questi
 | `TOMBSTONED` | `Tombstone`. The key there is a hash of plane and record already, so one kind is enough; the reader must make the same hash |
 | `ROW_STUBS` | `Stub` |
 | `SEAL`, `SEAL_AT` | `Seal` |
-| `STREAM`, `STREAM_HEAD`, `DAG_OF_STREAM` | `Stream` |
+| `STREAM`, `STREAM_HEAD` | `Stream` |
+| `DAG_OF_STREAM` | two: `Stream` from the first 32 bytes of its key, `Named` from the last 32, the digest of the list. The same file posted a second time adds a stream to a list that is here already |
 | `STREAM_CHUNK` | `Place` |
 | `STREAM_OF_CHUNK`, `DAG_OF_CHUNK`, `CHILD_ROOT` | `Named` |
 
-`put_piece` and `remove_piece` change what is held without that function and make a `Blob` entry of their own. `begun` and `ended` go round all three, and round `put`, `erase` and `erase_voice`. Open: whether `ROOT_CHILD` and `DAG_CHUNK` need an entry ("blobs" is to say). 65,536 entries are about 3 MB.
+For the spaces of blobs the key of an entry is the first 32 bytes of the key that is written. `begun` and `ended` go round `change`, `put`, `erase` and `erase_voice`. **Not round `put_piece`:** whether a blob is here is told by its `BLOB` row alone, so bytes in a file change no answer before the commit, and with it no value would hold while a chunk is written. 65,536 entries are about 3 MB.
 
-**The check that none is missed:** in a test build the store notes each space that a gate read, and the test fails if one of them is not in the table above.
+Spaces that need no entry ("blobs"): `DAG_CHUNK`, for `DAG_OF_STREAM` is written in the same commit; `ROOT_CHILD`, which only a delete reads. `TOMBSTONES`, by notice, needs none either: a gate comes to a notice only from the record, and reads there the tombstone of that same record, which is written in one commit with `TOMBSTONED` (READ in `ask/takedown.rs` and `store/ceg/erase.rs`).
 
-**Two questions search the text of every statement** (`first_row_stating`, `held_blob_is_a_disclosure`), so no key can stand for them. A value that asked one is good for one state of the rows.
+**After lost records the store always answers "cannot say".** Four reads look through every held list then, so no key stands for them; and the late removal of a file without its row needs no entry.
+
+**Whether chunk n is here cannot be told by `Place` alone:** a chunk whose blob row goes, or comes back to a place that is still written down, changes only `BLOB`. `file_holders` and `owed_files` note `Blob` for each digest they have from the list, also for one that is missing. A reading that asks by place and has no digest gives a value that is false.
+
+**The check that none is missed:** a test goes over **every** space. Each has a line above, or a reason why not. A new space fails it on the day it is made. Beside it, in a test build, the store notes each space that a gate read.
+
+**One question searches every statement** (`first_row_stating`), so no key can stand for it. A value that asked it is good for one state of the rows. `held_blob_is_a_disclosure` reads the blob's own bytes, and `Blob` covers it.
 
 **The moment between the change and the note.** A commit makes the change readable before the list in memory can say so. An entry made before the commit leaves the same hole for a value that is read between the two. So there are **two counters: `begun`, moved before each change, and `ended`, moved after it**, also after an error or a panic, for
 the change may be there. A value can hold only if both were equal when its question was asked and `begun` has not moved up to the `catch_up` that saw it. `still_good` is true only if `begun` has not moved since the last `catch_up`. It reads two numbers and waits for nobody.
