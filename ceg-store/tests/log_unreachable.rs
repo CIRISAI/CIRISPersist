@@ -454,3 +454,45 @@ fn a_cut_while_it_is_written_over() {
     }
     assert!(torn > 5, "{torn}");
 }
+
+/// The end of an erasure's commit is damaged, and the segment it wrote to was tidied after that. The erasure was done
+/// before anything came after it, and its places are those of the old file: nobody may write there once more.
+#[test]
+fn an_old_erasure_is_not_done_again_in_a_tidied_segment() {
+    let mut between = 0;
+    for first in (400..1100).step_by(8) {
+        let files = Mem::default();
+        let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+        for i in 0..14u8 {
+            let mut b = text(i);
+            b.resize(if i == 0 { first } else { 260 }, 0);
+            let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &b };
+            m.add(&log.put(&[put], &TestRule).unwrap());
+        }
+        m.add(&log.erase(&[0; 32], &m.voices(&[0; 32]), &TestRule).unwrap());
+        let (at, was) = (m.covers.0, m.rows[&4].at);
+        m.add(&log.erase(&[3; 32], &[was], &TestRule).unwrap());
+        let end = m.covers.0;
+        assert!(was.segment == 1 && at.segment == end.segment);
+        let put = Put { statement: [77; 32], row: [77; 32], first_held: 1, bytes: &text(77) };
+        while m.covers.0.segment == 1 {
+            m.add(&log.put(&[put], &TestRule).unwrap());
+        }
+        m.add(&log.tidy(1, m.covers.0).unwrap().unwrap());
+        let live: Vec<_> = m.rows.values().filter(|e| !m.erased.contains(&e.number)).cloned().collect();
+        between += usize::from(live.iter().any(|e| e.at.segment == 1 && e.at.offset == was.offset + was.len));
+        drop(log);
+        let mut image = files.image();
+        let name = if at.segment == 1 { "log-00000001-b".into() } else { format!("log-{:08}", at.segment) };
+        let f = image.get_mut(&name).unwrap();
+        // the last record before the next commit: 56 bytes
+        f[end.offset as usize - 50] ^= 1;
+        let ((log, now), damage) = open(&Mem::from(image), SETTINGS, Model::default()).unwrap();
+        assert!(!damage.is_empty());
+        for e in &live {
+            let read = log.statement(now.rows[&e.number].at, &e.statement);
+            assert!(read.as_ref().is_ok_and(|s| s.bytes.is_some()), "{first}: number {}: {read:?}", e.number);
+        }
+    }
+    assert!(between > 0, "no old place ends where a record begins now");
+}

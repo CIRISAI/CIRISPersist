@@ -75,6 +75,8 @@ impl<F: Files> Log<F> {
                 damaged.push(Damage::of(file, at, 0));
             }
         }
+        // what the commits ask for that are not whole
+        let mut undone = vec![];
         for n in from.segment..=chain.last {
             let s = match chain.segment(n) {
                 Err(Error::Damaged { file, at }) => {
@@ -100,8 +102,8 @@ impl<F: Files> Log<F> {
             let mut scan = chain.scan(&s, start)?;
             let (mut c, mut some, mut end) = (Commit::default(), false, start);
             let mut holes = vec![];
-            // what the records of this commit ask for beside themselves, and that of those that are not whole
-            let (mut asked, mut undone, mut whole) = (vec![], vec![], true);
+            // what the records of this commit ask for beside themselves
+            let (mut asked, mut whole) = (vec![], true);
             while let Some(item) = scan.next()? {
                 let mut note = |at: u32, to: u32, statement| {
                     let len = u64::from(to.saturating_sub(at));
@@ -138,6 +140,14 @@ impl<F: Files> Log<F> {
                 }
                 if let Some(unsaid) = &mut unsaid {
                     unsaid.note(&h, &body);
+                }
+                // Whatever is behind an erasure was written after that was done. Its places may be those of a file from before
+                // a tidying: to do it once more would write over what is there now.
+                for of in [&mut asked, &mut undone] {
+                    of.retain(|(e, _): &(Head, Body)| {
+                        let its_end = matches!(h.what, What::End { start, .. } if start == e.at.offset);
+                        !e.what.is_erasure() || its_end && e.at.segment == n
+                    });
                 }
                 whole &= body != Body::Damaged;
                 match h.what {
@@ -202,10 +212,7 @@ impl<F: Files> Log<F> {
                 }
             }
             chain.fill(&s, &holes, &scan.left)?;
-            // It is told all the same, so it has to be done: a commit that is not whole may be the last one, and a cut
-            // may have come before that.
             undone.append(&mut asked);
-            self.finish(&undone)?;
             if some {
                 tell(c, Position { segment: n, offset: end })?;
             }
@@ -215,6 +222,9 @@ impl<F: Files> Log<F> {
                 damaged.push(Damage::of(s.name.clone(), size.into(), len));
             }
         }
+        // It is told all the same, so it has to be done: a commit that is not whole may be the last one, and a cut may
+        // have come before that.
+        self.finish(&undone)?;
         Ok(())
     }
 
