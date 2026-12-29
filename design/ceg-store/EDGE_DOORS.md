@@ -108,6 +108,16 @@ manifest, a takedown, and whether the blob is here already.
 change: a stream has one manifest for good, and another is a `Conflict`, also after the first was deleted. So a
 chunk in steps costs what it cost before: one read of the list, one `put_file_chunk`.
 
+**`begin_blob` reads over the rows that Persist keeps in memory** (`ask::rows::held`), so the file row is not read
+and proven four times.
+
+- Persist keeps two states of a store for the whole process: the present one and the one before it. A process with
+  several open stores, such as a test, pushes them out more often.
+- Pushed out means slower, never wrong: the rows are read again. A state is asked for by the store's own token,
+  which is new at each change of a statement, and a row that changed is not carried over.
+- Only rows are kept, no takedown. `begin_blob` does not answer about a takedown, and `finish` asks for one in the
+  store's own write. So nothing kept from before a takedown is trusted after it.
+
 | answer | meaning |
 |---|---|
 | `File(o)` | The file is one blob. `o` is what `put_file_bytes` answered: `Stored` or `AlreadyHeld`; anything else is not held. |
