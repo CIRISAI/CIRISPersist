@@ -15,17 +15,19 @@ use ceg_store::files::{File, Files};
 use ceg_store::types::{Held, Id, Key, Rule};
 use ceg_store::Result;
 
-use super::files::{HostFile, HostFiles};
+use super::files::HostFiles;
 use super::rule::CegRule;
 use super::CegStore;
+use crate::federation::edition2::names::RowId;
 use crate::federation::edition2::receipts::statement_id_of;
 
 /// So many of the newest.
-const NEWEST: usize = 16;
-/// So many places of the log by chance.
-const FROM_ANYWHERE: usize = 48;
+const NEWEST: usize = 8;
+/// So many places of the log by chance. Each costs a third of a millisecond with 1,000,000 statements, and an open is not to wait 5 ms for all of
+/// this (measured, `ROWS.md`, section 22).
+const FROM_ANYWHERE: usize = 4;
 /// So far down a list.
-const DEEP: usize = 32;
+const DEEP: usize = 8;
 /// So much is read at a place: a message has some 4 KB, and one that is longer than this is not looked at.
 const AT_ONCE: usize = 16 * 1024;
 
@@ -35,7 +37,7 @@ pub(super) const MENDED: &str = "the index, which lacked entries of held stateme
 /// What the look found.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Seen {
-    /// The statements of the sample that are held.
+    /// The statements of the sample that were looked for, without those that are not held any more.
     pub(super) statements: usize,
     /// The places of the index where one was looked for and it could be said whether it is there.
     pub(super) places: usize,
@@ -92,27 +94,33 @@ fn length_of(b: &[u8]) -> Option<usize> {
     Some(at)
 }
 
-/// The statements that are whole in these bytes, in their order. A statement is in the log byte for byte as it came: tag 18, four parts,
-/// and the first is a string of bytes.
-fn statements_in(b: &[u8]) -> Vec<&[u8]> {
-    let (mut all, mut at) = (vec![], 0);
-    while at + 3 <= b.len() {
-        let begins = b[at] == 0xd2 && b[at + 1] == 0x84 && b[at + 2] >> 5 == 2;
-        let len = begins.then(|| length_of(&b[at..])).flatten();
-        // bytes of something else can look like it
-        match len.filter(|len| statement_id_of(&b[at..at + len]).is_some()) {
-            Some(len) => {
-                all.push(&b[at..at + len]);
-                at += len;
+/// A statement and its id.
+type Found = (Id, Vec<u8>);
+
+/// The statements that are whole in these bytes, in their order, read one by one. A statement is in the log byte for byte as it came: tag
+/// 18, four parts, and the first is a string of bytes.
+fn statements_in(b: &[u8]) -> impl Iterator<Item = Found> + '_ {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while at + 3 <= b.len() {
+            let begins = b[at] == 0xd2 && b[at + 1] == 0x84 && b[at + 2] >> 5 == 2;
+            let len = begins.then(|| length_of(&b[at..])).flatten();
+            // bytes of something else can look like it
+            let found = len.and_then(|len| {
+                let text = &b[at..at + len];
+                Some((statement_id_of(text)?, text.to_vec()))
+            });
+            at += found.as_ref().map_or(1, |(_, text)| text.len());
+            if found.is_some() {
+                return found;
             }
-            None => at += 1,
         }
-    }
-    all
+        None
+    })
 }
 
-/// The files of the log of statements, in their order, with their lengths.
-fn segments(files: &HostFiles) -> Result<Vec<(HostFile, u64)>> {
+/// The names of the files of the log of statements, in their order.
+fn segments(files: &HostFiles) -> Result<Vec<String>> {
     let mut names = files.names("")?.unwrap_or_default();
     names.retain(|n| {
         // `-b` is one that was written anew without what was erased
@@ -122,34 +130,26 @@ fn segments(files: &HostFiles) -> Result<Vec<(HostFile, u64)>> {
         number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     });
     names.sort();
-    let mut all = vec![];
-    for name in names {
-        if let Some(file) = files.open(&name, false)? {
-            let size = file.size()?;
-            all.push((file, size));
-        }
-    }
-    Ok(all)
+    Ok(names)
 }
 
 /// Some statements out of the log, by its files alone. `chance`: another number gives other ones.
-pub(super) fn sample(files: &HostFiles, chance: u64) -> Result<Vec<Vec<u8>>> {
+pub(super) fn sample(files: &HostFiles, chance: u64) -> Result<Vec<Found>> {
     let segments = segments(files)?;
-    let mut found: Vec<Vec<u8>> = vec![];
+    let mut found: Vec<Found> = vec![];
     let mut window = vec![0; AT_ONCE];
     // the newest, from the end backwards. Windows overlap by nothing, so one that lies across two is not seen
-    'newest: for (file, size) in segments.iter().rev() {
-        let mut end = *size;
+    'newest: for name in segments.iter().rev() {
+        let Some(file) = files.open(name, false)? else {
+            continue;
+        };
+        let mut end = file.size()?;
         // an end that was written ahead has nothing in it
         for _ in 0..2 * NEWEST {
             let from = end.saturating_sub(AT_ONCE as u64);
             let n = file.read_at(&mut window[..(end - from) as usize], from)?;
-            found.extend(
-                statements_in(&window[..n])
-                    .into_iter()
-                    .rev()
-                    .map(<[u8]>::to_vec),
-            );
+            let here: Vec<Found> = statements_in(&window[..n]).collect();
+            found.extend(here.into_iter().rev());
             if found.len() >= NEWEST {
                 break 'newest;
             }
@@ -160,17 +160,16 @@ pub(super) fn sample(files: &HostFiles, chance: u64) -> Result<Vec<Vec<u8>>> {
         }
     }
     found.truncate(NEWEST);
-    let all: u64 = segments.iter().map(|(_, size)| size).sum();
     let mut chance = Chance(chance);
+    // a segment, and a place in it: they are of one size but for the last, so only those that are looked at are opened
     for _ in 0..FROM_ANYWHERE {
-        let mut at = chance.to(all);
-        for (file, size) in &segments {
-            if at < *size {
-                let n = file.read_at(&mut window, at)?;
-                found.extend(statements_in(&window[..n]).first().map(|s| s.to_vec()));
-                break;
-            }
-            at -= size;
+        let Some(name) = segments.get(chance.to(segments.len() as u64) as usize) else {
+            break;
+        };
+        if let Some(file) = files.open(name, false)? {
+            let at = chance.to(file.size()?);
+            let n = file.read_at(&mut window, at)?;
+            found.extend(statements_in(&window[..n]).next());
         }
     }
     found.sort_unstable();
@@ -200,46 +199,52 @@ pub(super) fn at_open(files: &HostFiles, store: &CegStore) -> Option<Seen> {
     .ok()
 }
 
+/// The id before this one.
+fn before(id: &Id) -> Id {
+    let mut before = *id;
+    for byte in before.iter_mut().rev() {
+        let (less, borrows) = byte.overflowing_sub(1);
+        *byte = less;
+        if !borrows {
+            break;
+        }
+    }
+    before
+}
+
 /// Are these statements in the index where the rule puts them?
-pub(super) fn look(store: &CegStore, sample: &[Vec<u8>]) -> Result<Seen> {
+pub(super) fn look(store: &CegStore, sample: &[Found]) -> Result<Seen> {
     let mut seen = Seen::default();
     let mut lists: HashMap<Key, Vec<Held>> = HashMap::new();
-    for text in sample {
-        let Some(id) = statement_id_of(text) else {
-            continue;
-        };
-        let Some(held) = store.held(&id)?.filter(|h| !h.erased) else {
-            continue;
-        };
-        seen.statements += 1;
-        let reading = CegRule::default().read(text);
+    let rule = CegRule::default();
+    for (id, text) in sample {
+        let reading = rule.read(text);
         let mut places = vec![];
         for key in &reading.keys {
             if !lists.contains_key(key) {
                 lists.insert(*key, store.under(key, DEEP)?);
             }
-            places.push(is_in(&lists[key], &id));
+            places.push(is_in(&lists[key], id));
         }
         for named in &reading.names {
-            places.push(is_in(&store.namers(named, DEEP)?, &id));
+            places.push(is_in(&store.namers(named, DEEP)?, id));
         }
-        for key in &reading.by_row {
-            // the first behind the id before it
-            let mut before = held.row;
-            for byte in before.iter_mut().rev() {
-                let (less, borrows) = byte.overflowing_sub(1);
-                *byte = less;
-                if !borrows {
-                    break;
-                }
+        if let Some(row) = RowId::of_statement(text).filter(|_| !reading.by_row.is_empty()) {
+            for key in &reading.by_row {
+                let first = store.rows_under(&[*key], Some(&before(&row.0)), 1)?;
+                places.push(Some(first.first() == Some(&row.0)));
             }
-            let first = store.rows_under(&[*key], Some(&before), 1)?;
-            places.push(Some(first.first() == Some(&held.row)));
         }
         let decided: Vec<bool> = places.into_iter().flatten().collect();
+        // whether it is held at all is asked last, and only where that matters: it costs as much as all of the above
+        let lacks = decided.contains(&false);
+        if lacks && !store.held(id)?.is_some_and(|h| !h.erased) {
+            continue;
+        }
+        seen.statements += 1;
         seen.places += decided.len();
-        if decided.contains(&false) {
-            let (_, n) = seen.lacks.get_or_insert((id, 0));
+        if lacks {
+            let (_, n) = seen.lacks.get_or_insert((*id, 0));
             *n += 1;
         }
     }
@@ -354,6 +359,10 @@ mod tests {
             "{seen:?}"
         );
         assert!(seen.places >= 4 * seen.statements, "{seen:?}");
+        // a text that a cut left in the log and nobody holds
+        let left = row(&mark, 900);
+        let left = [(statement_id_of(&left).unwrap(), left)];
+        assert_eq!(look(&ceg.open.store, &left).unwrap(), Seen::default());
         drop(ceg);
         assert_eq!(mended(&open(folder.path()).await), Vec::<&str>::new());
     }
@@ -370,7 +379,7 @@ mod tests {
         let which = |chance| -> std::collections::BTreeSet<usize> {
             let sample = sample(&files(folder.path()), chance).unwrap();
             let place = |s: &Vec<u8>| all.iter().position(|a| a == s).expect("one of them, whole");
-            sample.iter().map(place).collect()
+            sample.iter().map(|(_, text)| place(text)).collect()
         };
         let (one, other) = (which(1), which(2));
         assert_eq!(one, which(1));
@@ -378,11 +387,11 @@ mod tests {
         let old =
             |s: &std::collections::BTreeSet<usize>| s.range(..300).copied().collect::<Vec<_>>();
         assert!(
-            old(&one).len() > 10 && old(&one) != old(&other),
+            !old(&one).is_empty() && old(&one) != old(&other),
             "{one:?} {other:?}"
         );
-        let many: std::collections::BTreeSet<_> = (0..60).flat_map(which).collect();
-        assert!(many.len() > 380, "{} of 400", many.len());
+        let many: std::collections::BTreeSet<_> = (0..300).flat_map(which).collect();
+        assert!(many.len() > 350, "{} of 400", many.len());
     }
 
     #[test]
@@ -401,7 +410,8 @@ mod tests {
             &one[..900],
         ]
         .concat();
-        assert_eq!(statements_in(&log), [&one[..], &two]);
+        let found: Vec<Vec<u8>> = statements_in(&log).map(|(_, text)| text).collect();
+        assert_eq!(found, [one, two]);
         // lengths that no file has
         for b in [
             &[0x9b, 255, 255, 255, 255, 255, 255, 255, 255][..],

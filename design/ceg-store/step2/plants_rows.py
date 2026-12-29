@@ -14,7 +14,7 @@ folder at the end. The new store beside SQLite in memory.
 A mistake has its place by the text of the source, whatever the spaces. Where the text is gone, the script says which and stops: then the mistake
 has to be written anew and seen to fail again. It is not left out in silence.
 """
-import concurrent.futures, os, re, shutil, subprocess, sys
+import concurrent.futures, os, re, resource, shutil, subprocess, sys
 
 FEATURES = "sqlite test-anchor ceg ceg-under-test"
 D = "src/store/ceg/"
@@ -23,11 +23,8 @@ WORK, FOLD, REST = D + "blobs/work.rs", D + "fold.rs", D + "rest.rs"
 C, N, L = D + "changed.rs", D + "noted.rs", D + "lost.rs"
 P = 'std::env::var("PLANT").is_ok_and(|p| p == "%s")'
 
-HELPER = '''
-pub(crate) fn planted(name: &str) -> bool {
-    std::env::var("PLANT").is_ok_and(|p| p == name)
-}
-'''
+# Some mistakes make a list go round for ever. Such a run is to end by itself and not by the system, which may choose another program.
+MEMORY = 6 << 30
 
 ROWS, THREADS, CHANGED = "store::ceg::rows", "store::ceg::threads", "store::ceg::changed"
 RULE, LOOK = "store::ceg::rule", "store::ceg::look"
@@ -145,8 +142,9 @@ EDITS = [
      "let version = if %s { number_of(&[REVISION, READINGS, crate::ask::voice_gate::PROOF_RULES]) } else { number_of(&[REVISION, READINGS]) };", RULE),
     ("a kept proof outlives a change of the rules", H, "let of_these = rules.to_be_bytes();",
      "let of_these = if %s { vec![] } else { rules.to_be_bytes().to_vec() };", ROWS),
-    ("a missing key is passed over", O, "if decided.contains(&false)", "if decided.contains(&false) && !%s", LOOK),
-    ("a missing place in order of row is passed over", O, "Some(first.first() == Some(&held.row))", "Some(first.first() == Some(&held.row) || %s)", LOOK),
+    ("a missing key is passed over", O, "let lacks = decided.contains(&false);", "let lacks = decided.contains(&false) && !%s;", LOOK),
+    ("a missing place in order of row is passed over", O, "Some(first.first() == Some(&row.0))", "Some(first.first() == Some(&row.0) || %s)", LOOK),
+    ("one that is erased is missed", O, "if lacks && !store.held(id)?.is_some_and(|h| !h.erased)", "if !%s && lacks && !store.held(id)?.is_some_and(|h| !h.erased)", LOOK),
     ("the look takes the same each time", O, "let mut chance = Chance(chance);", "let mut chance = Chance(if %s { 0 } else { chance });", LOOK),
     ("the newest are not looked at", O, "found.truncate(NEWEST);", "found.truncate(if %s { 0 } else { NEWEST });", LOOK),
     ("an index made again gets the wrong number", U, "self.doubted.swap(false, std::sync::atomic::Ordering::Relaxed)",
@@ -210,9 +208,12 @@ def told_spaces(folder):
     return re.findall(r"\((\w+), (?:First|Two)\(", open(os.path.join(folder, C)).read())
 
 
-def write(folder, only_look=False):
+def write(folder, leave_out=(), only_look=False):
+    """Write them all, but for these. The names of those that have no place any more; the rest are there."""
     gone, texts = [], {}
     for name, path, old, new, _ in edits(folder):
+        if name in leave_out:
+            continue
         path, on = os.path.join(folder, path), P % name
         text = texts.get(path) or open(path).read()
         if old is None:
@@ -240,7 +241,7 @@ def write(folder, only_look=False):
         if at:
             texts[path] = texts[path][: at.start()] + new + texts[path][at.end():]
         else:
-            gone.append("no lock (%s)" % os.path.basename(path))
+            gone += ["no lock: " + f for f in lock_functions(folder)]
     # A line of the table left out: the space tells nothing.
     changed = os.path.join(folder, C)
     at = changed in texts and place(texts[changed], "match tells(space) { // beside")
@@ -250,47 +251,75 @@ def write(folder, only_look=False):
         texts[changed] = (texts[changed][: at.start()] + 'if std::env::var("PLANT").is_ok_and(|p| p.strip_prefix("no line: ") == '
                           "Some(spaces::name_of(space))) { return true; } " + texts[changed][at.start():])
     else:
-        gone.append("no line")
-    texts[held] += HELPER
-    if gone:
-        sys.exit("the text of these mistakes is not there any more; write them anew: " + "; ".join(gone))
-    if only_look:
-        return
-    for path, text in texts.items():
-        open(path, "w").write(text)
+        gone += ["no line: " + s for s in told_spaces(folder)]
+    if not only_look:
+        for path, text in texts.items():
+            open(path, "w").write(text)
+    return list(dict.fromkeys(gone))
+
+
+def all_plants(folder):
+    """Name and tests of each."""
+    plants = [(name, tests) for name, _, _, _, tests in edits(folder)]
+    plants += [("no lock: " + f, THREADS + "::writes_from") for f in lock_functions(folder)]
+    return plants + [("no line: " + s, CHANGED) for s in told_spaces(folder)]
+
+
+def do_not_compile(folder, said):
+    """The names of the mistakes on whose lines the compiler found an error."""
+    names = set()
+    for path, line in re.findall(r"^error.*?\n\s*--> (\S+?):(\d+):", said, re.M):
+        text = open(os.path.join(folder, path)).read().split("\n")[int(line) - 1]
+        names |= set(re.findall(r'p == "([^"]+)"', text))
+    return sorted(names)
 
 
 def main():
     if sys.argv[1:] == ["places"]:
         root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../.."))
-        write(root, only_look=True)
-        return print(len(edits(root)) + len(lock_functions(root)) + len(told_spaces(root)), "mistakes, each has its place")
+        gone = write(root, only_look=True)
+        print(len(all_plants(root)), "mistakes;", len(gone), "have no place any more" + "".join("\n    " + g for g in gone))
+        sys.exit(1 if gone else 0)
     folder, rest = os.path.abspath(sys.argv[1]), sys.argv[2:]
     git = lambda *a: subprocess.run(["git", "-C", folder, *a], check=True, capture_output=True, text=True).stdout
     if git("status", "--porcelain", "--untracked-files=no"):
         sys.exit("the checkout has changes in it")
     if rest == ["--write"]:
-        return write(folder)
+        return print("no place any more:", write(folder) or "none")
     # a library with a mistake in it is left nowhere that others build
     build = os.path.join(folder, "target", "plants")
-    plants = [(name, tests) for name, _, _, _, tests in edits(folder)]
-    plants += [("no lock: " + f, THREADS + "::writes_from") for f in lock_functions(folder)]
-    plants += [("no line: " + s, CHANGED) for s in told_spaces(folder)]
+    plants = all_plants(folder)
     if rest:
         plants = [p for p in plants if p[0] in rest]
+    if not plants:
+        sys.exit("no mistake has such a name")
+    unfit, clean, missed, ran = [], [], [], 0
     try:
-        write(folder)
         env = {**os.environ, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_TARGET_DIR": build}
-        built = subprocess.run(["cargo", "test", "--locked", "--lib", "--no-run", "--features", FEATURES], cwd=folder, env=env,
-                               capture_output=True, text=True)
-        if built.returncode:
-            sys.exit(built.stderr[-4000:])
+        # one that does not compile is named and left out, and the rest are built without it
+        while True:
+            unfit += [g for g in write(folder, unfit) if g not in unfit]
+            built = subprocess.run(["cargo", "test", "--locked", "--lib", "--no-run", "--features", FEATURES], cwd=folder, env=env,
+                                   capture_output=True, text=True)
+            if not built.returncode:
+                break
+            wrong = [n for n in do_not_compile(folder, built.stderr) if n not in unfit]
+            if not wrong:
+                print(built.stderr[-4000:])
+                return
+            print("do not compile:", "; ".join(wrong), flush=True)
+            unfit += wrong
+            git("checkout", "--", "src")
+        if rest:
+            unfit = [n for n in unfit if n in rest]
+        plants = [p for p in plants if p[0] not in unfit]
         binary = os.path.join(folder, re.search(r"src/lib\.rs \((.*)\)", built.stderr).group(1))
 
         def found_by(plant):
             name, tests = plant
             try:
-                run = subprocess.run([binary, tests], cwd=folder, env={**env, "PLANT": name}, capture_output=True, text=True, timeout=300)
+                run = subprocess.run([binary, tests], cwd=folder, env={**env, "PLANT": name}, capture_output=True, text=True, timeout=300,
+                                     preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY)))
             except subprocess.TimeoutExpired:
                 return name, ["it did not end (300 s)"]
             red = [t.split("::")[-1] for t in re.findall(r"^test (\S+) \.\.\. FAILED", run.stdout, re.M)]
@@ -299,17 +328,23 @@ def main():
         print("on", git("rev-parse", "HEAD").strip())
         clean = [t for tests in sorted({tests for _, _, _, _, tests in edits(folder)}) for t in found_by(("none", tests))[1]]
         print("no mistake planted:", "all pass" if not clean else "FAILED: " + ", ".join(clean), flush=True)
-        missed = []
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             for name, red in pool.map(found_by, plants):
                 print("%-48s %s" % (name, ", ".join(red) if red else "NOT FOUND"), flush=True)
+                ran += 1
                 if not red:
                     missed.append(name)
-        print(len(plants), "planted; not found:", "; ".join(missed) if missed else "none")
-        sys.exit(1 if missed or clean else 0)
     finally:
         git("checkout", "--", "src")
         shutil.rmtree(build, ignore_errors=True)
+        for what, names in [("NOT FOUND", missed), ("DID NOT FIT", unfit)]:
+            if names:
+                print(what + ":", "; ".join(names))
+        not_run = len(plants) - ran - len([p for p in plants if p[0] in unfit])
+        print("%d planted, %d found, %d not found, %d that did not fit, %d not run%s" % (
+            ran, ran - len(missed), len(missed), len(unfit), not_run, "; TESTS FAIL WITH NONE PLANTED" if clean else ""))
+        if missed or unfit or not_run or clean or not ran:
+            sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -919,7 +919,40 @@ Read in 27.4.0, and compared with 26.1.0 and 27.0.0, the two before it here.
 | `namespace_match::resolve`, which reads the registry | one name, that of the custody receipts | the registry did; this answer was not run on the old one |
 | `edition2::hash_digest_value`, `IDENTITY_REF_PREFIX` | the address of a custody receipt; to whom a welcome is addressed | no |
 
-**So a fingerprint of families and addresses is not enough**: it would have missed the one change there was. (That one does no harm by itself. A read decodes each statement again, so an entry too many is
-passed over. The other way round, a decoder that takes what it refused before, a statement would be held and not be found.)
+**So a fingerprint of families and addresses is not enough**: it would have missed the one change there was. The rest of the rule is Persist's own (`address_of`, `names_of`, `placement_of`,
+`room_of`), and until section 22 nothing noticed if one of them changed and `REVISION` stayed.
 
-The rest of the rule is Persist's own (`address_of`, `names_of`, `placement_of`, `room_of`), and **nothing notices today if one of them changes and `REVISION` stays**.
+## 22. When the index is made again, and what stands before a wrong one
+
+**Decided by the lead.** `PROOF_RULES` is out of the version. A new CIRISVerify that leaves alone what the rule takes makes no index again. The version is `REVISION` and `rule/readings.txt`.
+
+**Measured, 1,000,000 statements, the first open after `PROOF_RULES` moved: 90 s before, the time of any other open now.** The kept proofs end by themselves: each has the number of its rules in its own
+key. After such a release no old one is given out, and the first read of a row proves it again (2,000 of 2,000, 5.2 ms a row; 0.16 ms at the next read).
+
+An index that is wrong tells nobody: a statement is held and not found. **Guards 1 and 2 are the nets for a change of the rule. The third catches what they cannot know of: a store that another build has written.**
+
+1. **One hash of what the rule reads** from 138,865 statements made from fixed seeds (`rule/tests.rs`): each family it knows, each member there, missing and of every kind of value, every refusal of the
+   decoder, spoilt bytes. It is compared in every run of the tests, 15 s in a debug build. Its file is part of the version, so whoever writes the new hash has every index made again.
+2. **A hash of the text of what the rule uses of CIRISVerify.** It is red when that text changes, until somebody has looked. The test asks `cargo metadata` for the folder, and **fails where the source is not
+   there**. It does not have `namespace_match::resolve`, whose one answer that counts is in guard 1.
+3. **A look at each open** (`look.rs`). The newest 8 statements and 4 from places by chance are taken out of the files of the log, by a function that has no store in its hands, and are looked for in the index under
+   each name and key. If one is not there, the index is made again within that open, the names of lost facts are taken over, and the news and a signal say it (`Mended`).
+
+**The check that counts:** CIRISVerify's own decoder was put back by hand to what it was in 26.1.0, for the one decimal of section 21. Both hashes turned red.
+
+**What the look does not see.** An old statement under a long list, such as its family, for a list is read 8 deep. A statement that the index does not hold at all, for a cut leaves such texts in the log too, and the index
+would be made again for nothing. An entry too many. And it is small, for an open is not to wait 5 ms for it:
+
+| the look alone, nine opens each | in the system's cache | not in it |
+|---|---|---|
+| 17,000 statements | 2.8 to 4.7 ms, the middle 3.5 | 10 to 14 ms |
+| 1,000,000 | 4.0 to 6.6 ms, the middle 4.9; the first after a while 10 | 11 to 25 ms |
+
+If a changed rule reads one statement in 10 otherwise, one open misses it with a chance of 28 %. One in 100: 89 %. One in 1,000: 99 %. That is the best case, where the key that is missing is one that could be looked for.
+So it is a net with wide holes, and an open more is a new throw.
+
+**Planted, each found:** eleven mistakes in `plants_rows.py`, with "a kept proof outlives a change of the rules" among them; also: the address of a file is read otherwise, one name is left out, the decoder takes what it refused, a
+missing key is passed over. "The sample is taken through the index" cannot be written, for the function has no store; a test takes the sample with the index gone.
+
+**Which question reads everything at the start of an `Engine`** (section 20; seen with a debugger). On SQLite `plan_statistics_at_open`, at every open. On the new store `unreadable_bundles`, by `Engine::lost_root`, and **only where no
+root is in force**: 1,000,000 statements open in 20 ms with a root (cold 57), and in 1.5 s without (cold 3.3 s).
