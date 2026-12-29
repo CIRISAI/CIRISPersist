@@ -208,6 +208,9 @@ pub struct Opening {
     /// - the note how far the facts go, if it is lost: nothing says what there was behind that place;
     /// - the facts begun anew ([`log::Settings::begin_lost_anew`]): what the index knew is named, and there may have been more.
     ///
+    /// An index says nothing of which log it is of. One of another store, copied into this folder, gives names that never
+    /// were here, if this log has lost something: they read "damaged".
+    ///
     /// It does not count a damaged value whose key can be read, nor what a power cut left of a commit that was never
     /// confirmed ([`Opening::cut`]), nor damage in the statements.
     ///

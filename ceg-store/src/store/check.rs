@@ -1,5 +1,5 @@
 //! Does the index of an open store say what its log says? Behind the feature `check`.
-use super::{lost, Store, Writer};
+use super::{lost, Store};
 use crate::{
     check::{Anew, Answer, How, Part, Wrong},
     files::Files,
@@ -89,20 +89,21 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         if !told_all {
             answer.differences.retain(|d| d.wrong != Wrong::End);
         }
-        let given_up = self.take_given_up(&w, &anew, &mut answer)?;
+        let given_up = self.take_given_up(&anew, &mut answer)?;
         Ok(Checked { answer, damage: anew.damage, given_up })
     }
 
     /// Take out of the differences the facts that are lost and that the index names all the same. The store has said that
-    /// there may be some; reading this one says "damaged"; and the log has no other value for the key.
-    fn take_given_up(&self, w: &Writer<F>, anew: &Anew, answer: &mut Answer) -> Result<usize> {
+    /// there may be some; this one was taken along from an older index, or its segment was tidied away; and the log has no
+    /// other value for the key. Any other place that says nothing is a wrong one.
+    fn take_given_up(&self, anew: &Anew, answer: &mut Answer) -> Result<usize> {
         if !lost::is_said(&*self.files, lost::INDEXED)? {
             return Ok(0);
         }
         let (all, mut given_up) = (std::mem::take(&mut answer.differences), 0);
         for d in all {
             if let (Wrong::TooMany, Some(Line::Fact(space, key, at))) = (&d.wrong, &d.entry) {
-                let lost = matches!(w.log.fact(*at, *space, key), Err(Error::Damaged { .. }));
+                let lost = at.len == 0 || self.files.open(&format!("own-{:08}", at.segment), false)?.is_none();
                 if lost && anew.index.fact(*space, key)?.is_none() {
                     given_up += 1;
                     continue;

@@ -3178,6 +3178,113 @@ after a checkpoint and an open. Neither `Engine` nor the Python door has this. N
 may apply a halt is not the store's to say. The news names the halts and says that no door of the
 engine applies them. **A question for the owner.**
 
+### The check tells of a wrong place again; the index made again in a running store is designed (2026-12-29, 03:45 UTC)
+
+**Merged and checked by the lead: part D's d70393c8.** 419 passed, 0 failed, 21 ignored; the planted
+mistakes; clippy in four sets; the Mac; fmt; docs; **954,176 bytes, 94,400 left** (3,120 fewer than
+before: a sorted list in place of two sets).
+- Part G's question, from reading only, was right: on a store that had said its facts are indexed,
+  `Store::check` passed over a wrong place in the index, and part D's own test had asserted that as
+  right. Now a fact counts as given up only if its place has length 0 or its segment's file is gone.
+- Part D corrected a report of its own: a run it had named as done had been cut off by its time
+  limit; run again whole, with the lead's count.
+
+**Decided for the index made again in a running store (part D builds it; nothing built yet):**
+- It is noticed at every question to the index and every change of it: an error, or a panic that is
+  caught. Whoever notices takes the log and the index alone, looks whether somebody did it
+  meanwhile, writes down what is lost if the facts have a hole, makes the index from the log, and
+  the call that met it is asked again. A change whose commit is in the log already is not written
+  again.
+- **Twice, then stop, with an error of its own, `Error::IndexBroken`** (a change of the contract;
+  yes). Every call that needs the index then answers that; the host's process goes on; what does
+  not need the index goes on answering. The count starts again after a flush that succeeded, and
+  when the host asks through one door, so that an agent that has judged can say "try now" without
+  a restart.
+- The news of it: a list in memory, each entry with a kind a program can sort.
+- **A limit nobody can lift:** a panic where the host is built to abort on a panic, or during
+  another panic, ends the process. In the docs of parts C and D in the same words.
+- **The index is tied to its log by the log's random number** (yes; 200 to 400 bytes): an index of
+  another store is then made again without taking names, which closes the one limit of "the names
+  are taken along".
+- Estimates, as guesses: made again in place 4,000 to 7,000 bytes; the note for lost statements 500
+  to 1,500; the door for all losses 2,500 to 5,000; a lasting count of losses 1,000 to 2,000.
+
+### A row that waits is withheld at once; green on three systems; the room state after a lost master (2026-12-29, 03:50 UTC)
+
+**A correction to the lead's rule "a deletion on doubt waits", found by the part "beside" before the
+commit went in.** As built, a row withdrawn before a loss, whose cut had not run, waited for its
+person's word, and while it waited the gate answered for it as before the cut. For rows whose
+content is in the row itself that would keep them given out until somebody answers. **The rule, said
+so that this cannot be read into it: what waits is the deletion of the bytes, since only that cannot
+be undone; withholding the row from others deletes nothing, so it happens at once.** A row that
+waits is in the state of a row whose person answered "keep": cut for the others, the bytes kept. It
+waits only where the row is this node's own person's; elsewhere there is no answer to lose and the
+cut goes through as ever; where the node cannot tell, as its own. The part "erase" first runs on
+SQLite what a kept copy answers today, then builds it; part S takes the earlier commit only with
+this one. The comparison counts by family how often the gate gives a row that waits; it has to be 0.
+
+**The fork: 8df4f1db is green on all three systems, the first commit that is** (run 52432877498):
+arm64 Mac 384 passed, Intel Mac 384, Windows 381, 0 failed on each; the planted mistakes and clippy
+clean on each. The size test passes on Windows with the line endings pinned by the attribute alone.
+The lock's three and the kills pass everywhere; no commit was ever cut off half. One step that may
+fail did, on all three, as expected: the gate alone. ebdfd613 runs now; 4daeba44 is named after it.
+
+**The room state of a device whose content master was lost** (part S, run for the software key,
+`tests/ceg_lost_keys.rs`): `Engine::open_mls_state` answers with an error; nothing is written or
+removed, the file is the same byte for byte, and with the old master brought back it opens with
+everything in it. It never answers "this node is not in the group". So the device is added to its
+rooms again, or the old master is brought back. The error's words speak of missing hardware today;
+it gets a kind of its own that says the master was made anew. Read, not run: a hardware master. The
+room state is a file of its own beside this store; this store's news says nothing of damage there.
+The newest key is told by the number of the newest statement when it was made, then the time; one
+gap is written down (two losses with no statement between, the clock set back, the older restored).
+
+**The comparison:** 302,682 steps in 292 worlds, no difference (03:40 UTC); the end between 10:30
+and 11:45 UTC.
+
+### The backend with "keep serving and say so" is named; more doors cut (2026-12-29, 04:00 UTC)
+
+**Part S names 1dc11798 for `ceg-store/step2`.** In it: the new `lost.rs`, the news and the signals;
+no read stops; each answer that may be wrong is counted in the store's own read and signalled
+before it goes out; new keys are named first by a signal of their own; a deletion for good waits
+(the function is there, nobody calls it yet). By part S, alone on its machine: 1,100 of the 1,126
+tests that take an address pass, 3,178 of 3,204 of all; the 26 that fail are the names known (12
+SQLite's own, 10 in `src/ask`, 4 tables of step 5); 18 planted mistakes, each caught; clippy in
+three sets. The table's completeness is a test now; it knew eight of the nine silent reads the
+comparison found, as "not sorted yet", and missed one for a named reason. The lead merged it (the
+tree is that commit's tree exactly) and runs the whole suite on the new store itself before the
+push.
+
+**The part "keys and fold": 34 of the 80 functions are cut now** (96392089; the 7 with writes of
+their own and the 3 sweeps; 6,036 disks; 4 planted mistakes caught). `begin_blob` ends the same on
+both stores. Run:
+- The sweep of withdrawals cuts nothing after a start until the host has said its device's keys;
+  then all bytes are gone, from every state. A host that never says them ends none of these.
+- A person's own words are sealed under a drawn key that is written down last. After a cut before
+  that, the first sealed bytes stay for good and nobody can open them; asked again the door seals
+  anew and the words are read. On both stores. They take room and tell nobody anything.
+By following the source, not run: 20 reads write on their way (a content key where there is none;
+under which row old bytes came; marks on grants); three hand-out reads carry all that follows an
+admission, for statements that waited for a proof; **and the read of an accord's history sets the
+halt's latch where a halt is held and was never applied.** That last one meets what the part "rows"
+ran (a held halt has no door); the two parts settle it by a run. These reads are being cut.
+
+**The halt and the read of an accord's history, settled by a run from each of the two parts on both
+stores** (`tests/halt_history.rs`; 2026-12-29, 04:00 UTC). Both statements were true, of different
+cases. Every question about an accord asks "which halt stands", and that applies a held halt which
+the latch lacks; it applies what the usual door would apply and no more.
+1. Latch lost, the signer has a seat in the bundle in force: the first read puts the halt in force,
+   also after another start. **The halt's time counts from that read.**
+2. A halt held and never judged (a cut behind the door's first write): the same.
+3. The signer without a seat, only the latch lost: the same, by the record that it was judged.
+4. The signer without a seat, latch and that record lost: listed as "not in force here"; no latch is
+   written; **the node goes on**, and no door brings it back.
+5. The statement damaged and the latch lost: **the node goes on**; the halt is not listed.
+So the list of halts that are not applied names case 4 only, and the news says, for cases 1 to 3,
+that a halt was put in force again at a read and that its time counts from then. Of the three file
+rows the comparison saw given while their withdrawal waited: one seen with its bytes in the row, two
+inferred. The comparison: 320,000 steps, no difference.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
@@ -3189,9 +3296,23 @@ for, and both start the organisation's CI.
 | **B. The new store behind a feature** | the crate `ceg-store/`, `src/store/ceg/`, the features `ceg` and `ceg-under-test`, the third arms in tests, the patch to the CI | step 1's six boxes and step 2's four conditions | nothing changes unless the feature is on; with it a node can run on the new store |
 | **C. Persist without SQL** | steps 3 to 5: rooms kept ready, the mover, SQLite taken out | each step's own conditions, not yet written | the refactor as the issue names it |
 
-**What stands between today and A (2026-12-29, 01:20 UTC): the change is made (above); Edge's paired
-run and the lead's whole suite on `ceg-store/doors-a` are left.** As it stood at 00:05 UTC: one change
-and one run. The receiver keeps
+**What stands between today and A (2026-12-29, 03:50 UTC): the owner's word.** The change is made, the
+lead's whole suite on `ceg-store/doors-a` passes (above), and Edge's paired table is in (its CI, run
+52428814507; five machines, six rounds each, the order swapped every round; adopt is Edge's main on
+`v63.8.0`, doors is Edge's doors branch on 17f7ff13). **Not run by the lead.**
+- **By the measure named as main before the run, level:** 473 against 483 of 960 receivers had the
+  whole file of several parts in time; no difference that stands out from chance.
+- **By the time from part to part, about 8% behind** (1.04 to 1.12), on every machine, slower in 23
+  of 30 rounds. On slow machines it was 1.19 before the change and is 1.09 now. So the condition as
+  written here, "no slower than adopt", is met by the first measure and **not shown met** by the
+  second. It compares the whole doors path with the whole adopt path.
+- By Edge's own store timer (one machine, so a proportion): taking the bytes in costs about 5 s of
+  summed store time by the doors and about 4 s by adopt, in a run that spends 1,200 to 1,400 s in
+  readings of the gate. So the 8% is not in begin, write and finish; Edge keeps it open as its own
+  condition for moving its main onto the doors, and does not ask to hold the tag for it.
+- The lead's advice: go on. The doors are an addition beside adopt, and the tag moves nobody onto
+  them. The pull request and the tag are the owner's to ask for.
+As it stood at 00:05 UTC: one change and one run. The receiver keeps
 what `begin_blob` found, so that `finish` does not read the chunk list again: Edge's paired runs have the
 doors level with the tag's adopt on two fast machines (0.97 and 1.04 of its time) and behind on a slow
 one (about 1.19; 38 receivers in time against 51). The part "erase" makes it on a new branch
