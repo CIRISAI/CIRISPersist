@@ -135,6 +135,7 @@ fn erases(op: &Op) -> bool {
         Op::Cut(_)
             | Op::WithdrawalSweep
             | Op::Takedown(_)
+            | Op::Remove(..)
             | Op::TakedownSweep
             | Op::Purge(..)
             | Op::Finalize(_)

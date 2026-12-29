@@ -98,6 +98,9 @@ pub enum Op {
     WithdrawalSweep,
     /// `Engine::takedown_tombstone` for a notice.
     Takedown(RowId),
+    /// `ask::moderation::members_action_tombstone`: the members of this room remove
+    /// what this report is about.
+    Remove(String, RowId),
     /// `Engine::takedown_sweep`.
     TakedownSweep,
     /// `Engine::purge_finalize` for a notice.
@@ -169,6 +172,7 @@ impl Op {
             Op::Admit { .. } => "Admit",
             Op::WithdrawalSweep => "WithdrawalSweep",
             Op::Takedown(_) => "Takedown",
+            Op::Remove(..) => "Remove",
             Op::TakedownSweep => "TakedownSweep",
             Op::Finalize(_) => "Finalize",
             Op::Purge(..) => "Purge",
@@ -266,6 +270,7 @@ impl Step {
             Op::Reopen => json!("reopen"),
             Op::Kill => json!("kill"),
             Op::Takedown(r) => json!({ "takedown": r.hex() }),
+            Op::Remove(g, r) => json!({ "remove": r.hex(), "room": g }),
             Op::Finalize(r) => json!({ "finalize": r.hex() }),
             Op::Purge(r, sel) => json!({ "purge": r.hex(), "selection": sel }),
             Op::KeepBytes(r, b) => json!({ "keep": r.hex(), "bytes": hex::encode(b) }),
@@ -324,6 +329,8 @@ impl Step {
             }
         } else if let Some(r) = row("takedown") {
             Op::Takedown(r)
+        } else if let Some(r) = row("remove") {
+            Op::Remove(o["room"].as_str()?.to_owned(), r)
         } else if let Some(r) = row("finalize") {
             Op::Finalize(r)
         } else if let Some(r) = row("purge") {
@@ -2331,6 +2338,35 @@ impl World {
         let st = self.sign(hand, &d);
         self.row(&st, "content_class:v1", Kind::Other, by, Some(r));
         self.push("a row is flagged", &st);
+        // Nobody defends most of them; when the window has closed the node carries
+        // the members' removal out.
+        if class == "reported" && kind == GroupKind::Community && self.rng.chance(60) {
+            let id = RowId::of_statement(&st).expect("row id");
+            let soon = self.n + 4 + self.rng.below(12);
+            let what = "the members remove a reported row";
+            let days = 3 + i64::try_from(self.rng.below(12)).expect("small");
+            self.plans
+                .push((soon, days, what, Op::Remove(group.clone(), id)));
+            if self.rng.chance(50) {
+                // Once more: the first can have come too soon, or did it all.
+                let later = soon + 1 + self.rng.below(30);
+                self.plans
+                    .push((later, 8, what, Op::Remove(group.clone(), id)));
+            }
+            if self.rng.chance(50) {
+                let then = soon + 1 + self.rng.below(20);
+                let days = i64::try_from(self.rng.below(32)).expect("small");
+                self.plans
+                    .push((then, days, "finalize a removal", Op::Finalize(id)));
+            }
+            if self.rng.chance(40) {
+                self.bytes_later(item, 40);
+            }
+            // Three of four stand.
+            if self.rng.chance(75) {
+                return;
+            }
+        }
         if self.rng.chance(35) {
             let end = Retraction {
                 target_statement: &st,

@@ -183,6 +183,45 @@ pub async fn about_itself(engine: &ciris_persist::Engine, what: &str) -> Ans {
                 .map(|b| RowId(b.sha256))
                 .collect(),
         ),
+        // The purges carried out once more, for their header could not be read:
+        // what ordered each, and the rows that went.
+        "again" => {
+            use ciris_persist::store::ceg::PurgeTrouble::CarriedOutAgain;
+            let all = engine.purges_to_look_at().await.expect("the purges");
+            let again = all
+                .iter()
+                .filter(|p| matches!(p.trouble, CarriedOutAgain { .. }))
+                .map(|p| {
+                    let rows: Vec<_> = p.deleted_again.iter().map(hex::encode).collect();
+                    let t = format!("{} {:?}", hex::encode(p.notice), p.trouble);
+                    json!([p.legal_basis, rows, t])
+                })
+                .collect::<Vec<_>>();
+            Ans::Text(Json::from(again).to_string())
+        }
+        // How many seals the news call damaged.
+        "damaged seals" => {
+            let news = engine.store_news();
+            let met = news.iter().flat_map(|n| &n.damaged);
+            let met = met.filter(|d| d.kind == "SEAL").map(|d| d.met);
+            Ans::Text(met.sum::<usize>().to_string())
+        }
+        // The purges for which a signal came: each since the open is there again.
+        "again by signal" => {
+            use ciris_persist::store::ceg::Signal::PurgeMadeAgain;
+            let mut signals = engine.store_signals().expect("the new store has signals");
+            let mut all = BTreeSet::new();
+            while let Ok(s) = signals.try_recv() {
+                if let PurgeMadeAgain { notice, .. } = s {
+                    all.insert(RowId(notice));
+                }
+            }
+            Ans::Ids(all.into_iter().collect())
+        }
+        "again in the news" => {
+            let news = engine.store_news().and_then(|n| n.purges_made_again);
+            Ans::Text(format!("{news:?}"))
+        }
         // Empty where nothing is lost and nothing damaged was met.
         "news" => {
             let news = engine.store_news().filter(|n| !n.is_well());
@@ -272,11 +311,22 @@ pub enum How {
     PieceWaits,
     /// [`taken_down_again`]: a difference that stays, by the lead's decision.
     TakenDownAgain,
+    /// The same after a header that was damaged and not lost: side B names the row
+    /// among those that went when the purge was carried out once more. A takedown,
+    /// a steward's purge.
+    AgainByName,
+    /// A header that was made again says otherwise where it came from and whether
+    /// it is done: [`header_made_again`].
+    HeaderMadeAgain,
+    /// The same of a removal by the members.
+    RemovedAgain,
     /// A list, or an answer that names such a row: SQLite's without it ([`Gone`]).
     WithoutThatRow,
     /// A person or thing that no row of a family is about any more, for the row that
     /// was is such a row.
     WithoutItsSub,
+    /// A seal is damaged, and it is missing in the list.
+    SealDamaged,
     /// The record of a withdrawal's cut is damaged and made again: whose it was, its
     /// digest and its times are not known any more ([`cut_made_again`]).
     CutMadeAgain,
@@ -508,8 +558,152 @@ fn cut_made_again(q: &Read, a: &Ans, b: &Ans) -> bool {
             .any(|basis| p.contains(&format!("claimant_key_id: \"\", legal_basis: \"{basis}\"")))
     };
     let (a, b) = (parts(&a), parts(&b));
-    let same = |(a, b): (&String, &String)| a == b || (made(b) && known(a) == known(b));
+    // Or whoever had the cut to write wrote it anew: then all is there but the
+    // instant, which is that of the writing.
+    let anew = |a: &str, b: &str| {
+        let cut = |p: &str| -> Option<(String, String, String)> {
+            let (head, rest) = p.split_once(", executed_at: ")?;
+            let (at, rest) = rest.split_once(", admitted_at: ")?;
+            let (admitted, rest) = rest.split_once(", finalized_at: ")?;
+            let (done, rest) = rest.split_once(" }; ordinals")?;
+            let all = format!("{head} {admitted} {rest}");
+            Some((all, at.to_owned(), done.to_owned()))
+        };
+        let (Some(a), Some(b)) = (cut(a), cut(b)) else {
+            return false;
+        };
+        let cut_of_a_withdrawal = b.0.contains("legal_basis: \"withdrawal_descent\"");
+        cut_of_a_withdrawal && a.0 == b.0 && a.1 < b.1 && b.2 == format!("Some({})", b.1)
+    };
+    let same =
+        |(a, b): (&String, &String)| a == b || (made(b) && known(a) == known(b)) || anew(a, b);
+    if std::env::var("BESIDE_TELL").is_ok() {
+        let left = a.iter().zip(&b).filter(|(a, b)| !same((a, b)));
+        for (a, b) in left {
+            println!("  another header:\n    A {a}\n    B {b}");
+        }
+    }
     a.len() == b.len() && a.iter().zip(&b).all(same)
+}
+
+/// Do the two answers differ only in `origin` and `finalized_at` of purges whose
+/// header side B says it made again?
+fn made_again(pair: &mut Pair, q: &Read, a: &Ans, b: &Ans) -> bool {
+    let Ans::Text(all) = pair.ask_b_itself("again") else {
+        return false;
+    };
+    header_made_again(&all, q, a, b)
+}
+
+fn header_made_again(all: &str, q: &Read, a: &Ans, b: &Ans) -> bool {
+    let (true, Ans::Text(a), Ans::Text(b)) = (q.name.starts_with("purge_execution"), a, b) else {
+        return false;
+    };
+    let all: Vec<(Option<String>, Vec<String>, String)> =
+        serde_json::from_str(all).expect("the purges as text");
+    let without = |s: &str| {
+        let s = s.replace('\\', "");
+        let mut parts = s.split("PurgeExecution { notice_id: \"");
+        let mut out = parts.next().unwrap_or_default().to_owned();
+        for p in parts {
+            let made = all
+                .iter()
+                .any(|(_, _, t)| p.len() > 64 && t.starts_with(&p[..64]));
+            let mut p = p.to_owned();
+            if made {
+                for (from, to) in [
+                    (" origin: ", ", executed_at: "),
+                    (" finalized_at: ", " }; ordinals"),
+                ] {
+                    if let Some(i) = p.rfind(from) {
+                        let j = p[i..].find(to).map_or(p.len(), |j| i + j);
+                        p.replace_range(i..j, "");
+                    }
+                }
+            }
+            out += &p;
+        }
+        out
+    };
+    without(a) == without(b)
+}
+
+/// Which purge that side B carried out once more names this row as gone?
+fn named_again(pair: &mut Pair, row: &RowId) -> How {
+    let Ans::Text(all) = pair.ask_b_itself("again") else {
+        return How::TakenDownAgain;
+    };
+    let all: Vec<(Option<String>, Vec<String>, String)> =
+        serde_json::from_str(&all).expect("the purges as text");
+    match all.iter().find(|(_, rows, _)| rows.contains(&row.hex())) {
+        Some((Some(basis), ..)) if basis == "community_standards" => How::RemovedAgain,
+        Some(_) => How::AgainByName,
+        None => How::TakenDownAgain,
+    }
+}
+
+fn lines(a: &Ans) -> usize {
+    format!("{a:?}").matches("Ok(").count()
+}
+
+/// Differences planted into the answer `b`, which a rule allows: the rule must
+/// allow none of them. How many were tried is counted by the rule's name.
+fn not_covered(
+    tried: &mut BTreeMap<&'static str, u64>,
+    rule: &'static str,
+    (a, b): (&Ans, &Ans),
+    fits: &dyn Fn(&Ans) -> bool,
+    q: &Read,
+) {
+    let mut wrong = Vec::new();
+    match b {
+        Ans::Ids(v) => {
+            // One more is missing, and one that nobody has.
+            wrong.extend((!v.is_empty()).then(|| Ans::Ids(v[1..].to_vec())));
+            let stranger = RowId([0xAB; 32]);
+            wrong.push(Ans::Ids(v.iter().copied().chain([stranger]).collect()));
+        }
+        Ans::Bytes(v) => {
+            wrong.extend((!v.is_empty()).then(|| Ans::Bytes(v[1..].to_vec())));
+        }
+        Ans::Text(s) => {
+            let mut change = |from: &str, to: &str| {
+                if s.contains(from) {
+                    wrong.push(Ans::Text(s.replacen(from, to, 1)));
+                }
+            };
+            change("record_count: ", "record_count: 7");
+            change("ordinal: ", "ordinal: 7");
+            change("legal_basis: ", "legal_basis: other ");
+            // One entry of a list goes, and a stranger comes.
+            for between in ["\", \"", "), ("] {
+                if let Some(i) = s.find(between) {
+                    let start = s.find('[').map_or(0, |i| i + 1);
+                    let rest = &s[i + between.len()..];
+                    let open = &between[between.len() - 1..];
+                    wrong.push(Ans::Text(format!("{}{open}{rest}", &s[..start])));
+                    let (l, r) = s.split_at(i);
+                    wrong.push(Ans::Text(format!("{l}{between}a stranger{r}")));
+                }
+            }
+            if s == "Ok([])" {
+                wrong.push(Ans::Text("Ok([\"a stranger\"])".into()));
+            }
+        }
+    }
+    for w in wrong {
+        // SQLite's own answer is no difference.
+        if w == *b || w == *a {
+            continue;
+        }
+        assert!(
+            !fits(&w),
+            "{rule} IS TOO WIDE: {} {:?}",
+            q.to_json(),
+            Ans::show(b, &w)
+        );
+        *tried.entry(rule).or_default() += 1;
+    }
 }
 
 fn how(q: &Read, a: &Ans, b: &Ans, heard: &Heard, waits: &BTreeSet<RowId>) -> How {
@@ -592,7 +786,24 @@ fn spoil(url: &str, heads: &[String], rng: &mut Rng) {
             places.extend((0..used.saturating_sub(64)).filter(|i| bytes[*i..].starts_with(h)));
         }
     }
-    if places.is_empty() {
+    let lose = std::env::var("BESIDE_LOSE").unwrap_or_default();
+    if lose.starts_with("headers") {
+        places = headers_of(&bytes[..used], &lose, rng);
+    }
+    if lose == "seals" {
+        // The fact of a seal has the digest as its key and names its row.
+        for seal in heads.iter().filter_map(|s| hex::decode(s).ok()).take(2) {
+            let (digest, row) = seal.split_at(32);
+            let is_one = |i: &usize| {
+                let after = &bytes[*i..(*i + 160).min(used)];
+                after.starts_with(digest) && after.windows(32).any(|w| w == row)
+            };
+            places.extend((0..used.saturating_sub(200)).filter(is_one));
+        }
+    }
+    if places.is_empty() && !lose.is_empty() && lose != "heads" {
+        println!("  nothing of this kind is there to spoil");
+    } else if places.is_empty() {
         places.extend((0..1 + rng.below(3)).map(|_| used / 10 + rng.usize(used * 7 / 10)));
     }
     println!(
@@ -607,6 +818,41 @@ fn spoil(url: &str, heads: &[String], rng: &mut Rng) {
     }
     std::fs::write(file, bytes).expect("the facts are written");
     std::fs::remove_file(folder.join("index")).expect("the index goes");
+}
+
+/// Where the headers of purges lie: of one kind of purge, by what ordered it. The
+/// kind is that after `headers:`, or one of those that are there.
+fn headers_of(bytes: &[u8], lose: &str, rng: &mut Rng) -> Vec<usize> {
+    let all = [
+        "withdrawal_descent",
+        "steward_purge",
+        "community_standards",
+        "dmca512",
+        "ncmec_csam",
+    ];
+    let of = |basis: &str| -> Vec<usize> {
+        let text = format!("\"legal_basis\":\"{basis}\"");
+        let at = (0..bytes.len().saturating_sub(64))
+            .filter(|i| bytes[*i..].starts_with(text.as_bytes()));
+        at.collect()
+    };
+    let there: Vec<(&str, Vec<usize>)> = all.iter().map(|b| (*b, of(b))).collect();
+    let mut there: Vec<_> = there
+        .into_iter()
+        .filter(|(b, at)| !at.is_empty() && lose.split_once(':').is_none_or(|(_, k)| k == *b))
+        .collect();
+    if there.is_empty() {
+        return Vec::new();
+    }
+    let (basis, mut at) = there.swap_remove(rng.usize(there.len()));
+    // A header is written anew when the purge is finalized: all of them, or of
+    // the many cuts the last ones.
+    let from = at
+        .len()
+        .saturating_sub(if basis == "withdrawal_descent" { 3 } else { 40 });
+    at.drain(..from);
+    println!("  headers of {basis}: {} places", at.len());
+    at
 }
 
 /// Let reads go on after a loss, as if the store's table said so: those that
@@ -643,6 +889,8 @@ pub struct Answered {
     pub first: Vec<String>,
     /// The functions that were named for each read, with the way they err.
     pub named: BTreeMap<&'static str, BTreeSet<String>>,
+    /// By rule: how many planted differences it did not allow ([`not_covered`]).
+    pub narrow: BTreeMap<&'static str, u64>,
 }
 
 impl Answered {
@@ -656,6 +904,9 @@ impl Answered {
         }
         for (k, v) in o.named {
             self.named.entry(k).or_default().extend(v);
+        }
+        for (k, n) in o.narrow {
+            *self.narrow.entry(k).or_default() += n;
         }
     }
 
@@ -673,6 +924,10 @@ impl Answered {
                 Vec::from_iter(by.clone()).join(", ")
             );
         }
+        println!(
+            "planted differences that a rule did not allow: {:?}",
+            self.narrow
+        );
     }
 }
 
@@ -904,6 +1159,32 @@ fn ask_everything(pair: &mut Pair, seen: &Seen) -> Answered {
     if !gone.rows.is_empty() {
         println!("  {} rows gone that SQLite withholds", gone.rows.len());
     }
+    if let Ans::Text(all) = pair.ask_b_itself("again") {
+        println!("  purges carried out once more: {all}");
+        // Asked after `purges_to_look_at`: what it names, the news have to name.
+        if let Ans::Text(told) = pair.ask_b_itself("again in the news") {
+            println!("  the news say of them: {told}");
+            assert_eq!(
+                all == "[]",
+                told == "None",
+                "the news and the purges: {all} {told}"
+            );
+            let Ans::Ids(signals) = pair.ask_b_itself("again by signal") else {
+                panic!("the signals are ids")
+            };
+            let named: Vec<(Option<String>, Vec<String>, String)> =
+                serde_json::from_str(&all).expect("the purges as text");
+            println!("  signals of a purge made again: {}", signals.len());
+            assert_eq!(
+                named.len(),
+                signals.len(),
+                "the signals and the purges: {all}"
+            );
+            for s in &signals {
+                assert!(named.iter().any(|n| n.2.starts_with(&s.hex())), "{all}");
+            }
+        }
+    }
     let mut out = Answered::default();
     for q in seen.everything() {
         let (a, b, heard) = pair.ask_with_news(&q);
@@ -915,17 +1196,45 @@ fn ask_everything(pair: &mut Pair, seen: &Seen) -> Answered {
         }
         let mut told = how(&q, &a, &b, &heard, &waits);
         if told > How::Once && matches!(q.r[..], [row] if gone.rows.contains(&row)) {
-            told = How::TakenDownAgain;
+            told = named_again(pair, &q.r[0]);
         }
         let stands = |k: &str| heard.stands.iter().any(|s| s == k);
+        if told == How::Once && ["seals", "seal_recipients"].contains(&q.name) {
+            // Not more seals are missing than the news call damaged.
+            let Ans::Text(n) = pair.ask_b_itself("damaged seals") else {
+                panic!("a number")
+            };
+            let n: usize = n.parse().expect("a number");
+            let fits = |b: &Ans| only_lacks(&a, b) && lines(&a) <= lines(b) + n;
+            if stands("damaged SEAL") && fits(&b) {
+                told = How::SealDamaged;
+                not_covered(&mut out.narrow, "SealDamaged", (&a, &b), &fits, &q);
+            } else if stands("damaged SEAL") {
+                told = How::Before;
+            }
+        }
         if told > How::Once && stands("damaged PURGE_NOTICES") && cut_made_again(&q, &a, &b) {
             told = How::CutMadeAgain;
+            let fits = |b: &Ans| cut_made_again(&q, &a, b);
+            not_covered(&mut out.narrow, "CutMadeAgain", (&a, &b), &fits, &q);
         }
         if told > How::Once && gone.lacks_a_sub(&q, &a, &b) {
             told = How::WithoutItsSub;
+            let fits = |b: &Ans| gone.lacks_a_sub(&q, &a, b);
+            not_covered(&mut out.narrow, "WithoutItsSub", (&a, &b), &fits, &q);
         }
         if told > How::Once && gone.explains(&q, &a, &b) {
             told = How::WithoutThatRow;
+            let fits = |b: &Ans| gone.explains(&q, &a, b);
+            not_covered(&mut out.narrow, "WithoutThatRow", (&a, &b), &fits, &q);
+        }
+        if told > How::Once && made_again(pair, &q, &a, &b) {
+            told = How::HeaderMadeAgain;
+            let Ans::Text(all) = pair.ask_b_itself("again") else {
+                panic!("text")
+            };
+            let fits = |b: &Ans| header_made_again(&all, &q, &a, b);
+            not_covered(&mut out.narrow, "HeaderMadeAgain", (&a, &b), &fits, &q);
         }
         if told > How::Once && a_piece_waits(pair, &q, (&a, &b), &waits) {
             told = How::PieceWaits;
@@ -1040,7 +1349,20 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
             was.words.1 += u64::from(with_words(&b));
         }
     }
-    let heads = seen.withdrawn_heads();
+    let mut heads = seen.withdrawn_heads();
+    if std::env::var("BESIDE_LOSE").is_ok_and(|l| l == "seals") {
+        let (a, _, _) = pair.ask_with_news(&read("seals", &[], &[], &[]));
+        let Ans::Text(a) = a else {
+            panic!("the seals are text")
+        };
+        let all: Vec<String> = serde_json::from_str(&a).expect("a list");
+        let mut words = all
+            .iter()
+            .map(|s| s.split(' ').take(2).collect::<String>())
+            .collect::<Vec<_>>();
+        words.retain(|w| w.len() == 128);
+        heads = words;
+    }
     pair.kill_and(|url| spoil(url, &heads, &mut rng))?;
     // The control: rows that nobody withdrew and that are held with their words,
     // asked for by keys that SQLite's gate lets have them.

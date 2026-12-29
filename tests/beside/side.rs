@@ -12,12 +12,14 @@ use super::reads::{ask, Ans, Read};
 use super::roots;
 use super::rules::TOKEN_TWICE;
 use super::small;
-use super::world::{genesis as genesis_of_the_world, Door, Op, Step, NODE_SEED};
+use super::world::{genesis as genesis_of_the_world, node_ref, Door, Op, Step, NODE_SEED};
 use ciris_keyring::{Ed25519SoftwareSigner, MlDsa65SoftwareSigner};
 use ciris_persist::ask::admit::admit;
 use ciris_persist::ask::concluded::SeatsConcluded;
+use ciris_persist::ask::moderation::members_action_tombstone;
 use ciris_persist::ask::own_copy::Answer;
 use ciris_persist::ask::rows::{decode_statement, forget_kept_for_tests};
+use ciris_persist::ask::seats::group_id32;
 use ciris_persist::ask::takedown::origin::LOCAL;
 use ciris_persist::engine::BackendDispatch;
 use ciris_persist::federation::edition2::fixture_genesis::install_ceremony_v2;
@@ -399,6 +401,14 @@ impl Side {
                 "{:?}",
                 self.engine().steward_purge_execute(n, sel, LOCAL).await
             )),
+            Op::Remove(group, report) => {
+                let now = ciris_persist::host::clock::now();
+                let room = group_id32(group).expect("a room's name");
+                let d = self.engine().federation_directory();
+                let done =
+                    members_action_tombstone(d.as_ref(), &room, report, &node_ref(), now).await;
+                Ans::Text(format!("{done:?}"))
+            }
             Op::TakedownSweep => Ans::Text(format!("{:?}", self.engine().takedown_sweep().await)),
             Op::Finalize(n) => Ans::Text(format!(
                 "{:?}",

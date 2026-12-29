@@ -130,7 +130,7 @@ pub fn compare(q: Option<&Read>, a: &Ans, b: &Ans) -> Verdict {
 }
 
 /// The kinds of step that can be left out. (`genesis`: a world begins without.)
-const STEPS: [&str; 21] = [
+const STEPS: [&str; 22] = [
     "genesis",
     "Mark",
     "Reopen",
@@ -138,6 +138,7 @@ const STEPS: [&str; 21] = [
     "WithdrawalSweep",
     "Takedown",
     "TakedownSweep",
+    "Remove",
     "Finalize",
     "Purge",
     "KeepBytes",

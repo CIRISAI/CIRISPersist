@@ -215,7 +215,9 @@ impl Seen {
         self.now_ms = s.now_ms;
         match &s.op {
             Op::Mark => self.marks.push(s.n),
-            Op::Takedown(n) | Op::Purge(n, _) | Op::Finalize(n) => self.notices.add(*n),
+            Op::Takedown(n) | Op::Purge(n, _) | Op::Finalize(n) | Op::Remove(_, n) => {
+                self.notices.add(*n)
+            }
             _ => {}
         }
         if let Some((row, Some(sha))) = s.op.file() {
@@ -351,7 +353,7 @@ impl Seen {
             read("changed_since", &[], &[], &[last]),
         ];
         // A notice carried out: the bytes and rows it takes down.
-        if let Op::Takedown(n) | Op::Purge(n, _) | Op::Finalize(n) = op {
+        if let Op::Takedown(n) | Op::Purge(n, _) | Op::Finalize(n) | Op::Remove(_, n) = op {
             out.push(read("purge_execution", &[], &[&n.hex()], &[]));
             out.push(read("tombstones_of", &[], &[&n.hex()], &[]));
             out.push(read("purge_executions_since", &[], &[], &[1000]));
@@ -638,6 +640,7 @@ impl Seen {
             Op::Takedown(_)
                 | Op::Purge(..)
                 | Op::Finalize(_)
+                | Op::Remove(..)
                 | Op::TakedownSweep
                 | Op::WithdrawalSweep
                 | Op::Reopen
