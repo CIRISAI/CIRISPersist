@@ -1,7 +1,8 @@
 # Layer 2 of the move: which reads, asked for what
 
 The list for `design/ceg-store/step4/MOVE.md` (branch `ceg-store/s4-move`), section 3. **Made by reading the code at 0121ce17b;
-nothing here has been run.** The module comes later. It will hold one list of reads for the mover and for `tests/beside`.
+nothing here has been run.** The module comes later, as
+`src/store/moving/answers.rs` behind the feature `ceg`. It will hold one list of reads for the mover and for `tests/beside`.
 
 Each question goes to the old store and to its moved copy. The answers must be the same, with their order; an error counts by
 its text. Each kind of question is also asked for something that neither store holds.
@@ -88,7 +89,6 @@ An argument that only the NEW store has is not asked for here. Layer 1 finds it:
 | `list_at_rest_grant_recipients` | addresses | has, for seals only |
 | `get_at_rest_grant`, `get_at_rest_grant_row` | each address with each recipient | new |
 | `tree_cache_entries` | once | new; `beside` asks its sum |
-| `get_scope_blob` | every record and symbol | new; SQLite WRITES the time of the read, see section 4 |
 
 ### Agent and node
 
@@ -104,7 +104,6 @@ An argument that only the NEW store has is not asked for here. Layer 1 finds it:
 | `list_hard_case_events` | once, without a filter | new |
 | `community_dek_retain_past_epochs` | each line of its table | new |
 | `execute_attestation_query`, tier `federation` | once: both say none | new |
-| the content master and the key pair | once; equal or not, never a value | new; a careful one, see section 4 |
 
 ## 3. What is not asked, and why
 
@@ -112,6 +111,8 @@ An argument that only the NEW store has is not asked for here. Layer 1 finds it:
 - The readings above the store (`room`, `may_receive`, `person_keys` and the rest): layer 3 of the move.
 - 47 reads that both lists missed and that still say "not yet" on the new store; `step2/NOT-YET.md` has them by name. There is no
   second answer. A row in a table they read stops the move, or is told and stays in the old file.
+- `get_scope_blob`, the content master and its key pair: left to layer 1 (agreed with step 4). SQLite's read of a scope blob writes
+  `last_accessed_at`, and `load_or_init_content_master` makes a master where there is none; the old store must not change.
 - `list_held_fountain_content`: refused by name. The new store does not keep it.
 
 ## 4. What this layer cannot see
@@ -122,9 +123,7 @@ An argument that only the NEW store has is not asked for here. Layer 1 finds it:
    - `STREAM`, its "abandoned": only the next append reads it.
    - `ROOT_CHILD`: only a deletion reads it. (`CHILD_ROOT`, the way up, is seen by `dag_manifests_of_chunk`.)
 
-   A wrong one shows days later, at a write or a deletion. **Only layer 1 guards them, so layer 1 must have a plant for each.**
-3. **A read that writes.** SQLite's `get_scope_blob` sets `last_accessed_at`. The old store must not change while it is compared, so
-   this one goes to a copy, or after everything else, or is left to layer 1. To decide. Asking for the content master must not make
-   one where there is none (`load_or_init_...` would): a way to look without making is needed on both sides.
+   A wrong one shows days later, at a write or a deletion. **Only layer 1 guards them, so layer 1 has a plant for each** (step 4 has taken this).
+3. **What a read would change** (scope blobs, the content master): left to layer 1, see section 3.
 4. **An empty answer on both sides proves little.** The answer of the layer therefore has, for each read, how often it was asked and
    how often the answer held something. A read that never held anything is told by name.
