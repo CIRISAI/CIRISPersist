@@ -1244,9 +1244,14 @@ fn a_hurt_takes_nothing_but_what_it_is_in() {
                                     (Some(Text::Whole(_)), _) => say("another statement has another text, or is back"),
                                 }
                             }
+                            // the hurt took the word that a fact was deleted, and no index knows it: then it may have been a value
+                            let no_word = index == "gone"
+                                && name.starts_with("own-0")
+                                && all.windows(2).any(|r| content[r[0] + 1] == 3 && r[0] < hit.end && r[1] > hit.start);
                             for key in &deleted {
                                 match s.fact(1, key) {
                                     Ok(None) => {}
+                                    Err(Error::Damaged { .. }) if no_word => {}
                                     Ok(Some(_)) => say("a fact that was deleted is back"),
                                     Err(_) => say("a fact that was deleted is damaged"),
                                 }
