@@ -3933,7 +3933,7 @@ impl SignerForm {
 /// surface, and for the `trace:*` family (already the one recipient-gated
 /// family) it would leak exactly who is reading whose reasoning. Validated
 /// at admission via [`crate::federation::admission::check_cohort_scope`].
-/// A consumer of [`crate::federation::FederationDirectory::lookup_freshness_floor`]
+/// A consumer of `crate::federation::FederationDirectory::lookup_freshness_floor`
 /// MUST apply the same cohort/consent gating persist applies to any other
 /// cohort-scoped read — this type does NOT expose a global read-receipt
 /// trail on its own.
@@ -4016,7 +4016,7 @@ pub const NODE_LOCAL_TOUCH_FORM: &str = "node_local";
 /// CC_FAMILYMAP_ANSWER: a NODE-LOCAL fold, CC 2.4.1 "node-local derived
 /// state") — **a freshness floor as this node holds it**: the fields the
 /// floor's fold reads, whichever write set them (the node-local
-/// [`crate::federation::FederationDirectory::put_touch_claim_local`] or the
+/// `crate::federation::FederationDirectory::put_touch_claim_local` or the
 /// earlier-form signed `put_touch_claim`). Read with
 /// [`crate::federation::FederationDirectory::freshness_floor`].
 ///
@@ -4187,8 +4187,8 @@ pub struct SignedTrustRevocation {
 
 /// A row from the directory — the grant + its `trusted_at`
 /// timestamp. Returned by
-/// [`super::FederationDirectory::lookup_trust`] and
-/// [`super::FederationDirectory::list_trusted_keys`].
+/// `super::FederationDirectory::lookup_trust` and
+/// `super::FederationDirectory::list_trusted_keys`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrustRow {
     /// Subject of the grant.
@@ -4209,7 +4209,7 @@ pub struct TrustRow {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
-/// Filter for [`super::FederationDirectory::list_trusted_keys`].
+/// Filter for `super::FederationDirectory::list_trusted_keys`.
 /// All fields AND-composed; every field optional.
 #[derive(Debug, Clone, Default)]
 pub struct TrustFilter {

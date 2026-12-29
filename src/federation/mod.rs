@@ -68,11 +68,6 @@ pub(crate) mod consent_admit;
 /// `DirectoryStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod directory_admit;
-/// v61 (CIRISPersist#934, S4a) — the location proof, touch claim and
-/// wholeness witness doors, decided once, with the per-backend
-/// `EvidenceStore` executor.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) mod evidence_admit;
 /// v61 (CIRISPersist#934, S4b) — the family doors, decided once, with the
 /// per-backend `FamilyStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -3721,27 +3716,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v53.1.2 (CIRISPersist#984 row 16) — the earlier-form withdrawal of a
-    /// `location_proof`. v62.0.0: refused on every backend
-    /// (`earlier_form_signature`); a proof is ended by a `withdraws` row
-    /// through the statement door
-    /// ([`crate::ask::produce::location_proof_withdraw`]), and whether a held
-    /// proof is in force is the rule crate's reading (v62.0.3).
-    async fn withdraw_location_proof(&self, proof: SignedLocationProof) -> Result<(), Error>;
-
-    /// v4.10.0 — every stored `location_proof` for `subject_key_id`
-    /// (in-force and withdrawn — full history; callers filter on
-    /// `withdrawn_at` / `valid_until` per their freshness policy, same
-    /// shape as `list_identity_occurrences_for`).
-    ///
-    /// v62.0.3 (CIRISServer#912) — reads the earlier-form table, which no
-    /// v62 door writes. A `location_proof:v1` row is read by
-    /// [`crate::ask::reads::location_proofs_of`].
-    async fn list_location_proofs_for(
-        &self,
-        subject_key_id: &str,
-    ) -> Result<Vec<LocationProof>, Error>;
-
     /// v4.11.0 (CIRISPersist#154 Ask 5, CEG 0.8 §0.8.2) — geographic
     /// communities whose constraint cell **contains** `cell_id` (the
     /// emergency-broadcast cascade read: "which geo-communities does this
@@ -4898,29 +4872,6 @@ pub trait FederationDirectory: Send + Sync {
     // does not auto-sign because the audit chain's self-signed
     // identity model (AV-49) requires the caller's Ed25519 key.
 
-    /// Point lookup — the raw trust row, no transitive resolution.
-    /// `None` if no trust row exists for `key` (i.e., the row
-    /// exists in `federation_keys` but `trusted_by` is NULL — a
-    /// pre-V020 row, or a key registered without a trust grant).
-    async fn lookup_trust(&self, key: &str) -> Result<Option<TrustRow>, Error> {
-        let _ = key;
-        Err(Error::Unsupported {
-            method: "lookup_trust",
-        })
-    }
-
-    /// All currently-trusted keys matching `filter`. Server-side
-    /// filtering for relationship + domain; expired rows excluded
-    /// unless `filter.include_expired = true`. Pre-V020 rows
-    /// (`trusted_by IS NULL`) are excluded — the surface returns
-    /// only rows with an explicit trust grant.
-    async fn list_trusted_keys(&self, filter: TrustFilter) -> Result<Vec<TrustRow>, Error> {
-        let _ = filter;
-        Err(Error::Unsupported {
-            method: "list_trusted_keys",
-        })
-    }
-
     // v60.0.0 (CIRISPersist#988 item 4) — a Goal is a signed
     // `goal:{scale}:v1` row (see [`goal`]); the `goals` table is the
     // projection of the goal rows this node holds ([`goal_projection`]),
@@ -4933,22 +4884,6 @@ pub trait FederationDirectory: Send + Sync {
     // to aggregate goals by declarer, scale and M-1 dimension. The hot path
     // skips retired goals (the `(retired_at IS NULL)` partial index), so
     // `list_goals` defaults to live-only.
-
-    /// The projected [`Goal`] whose declaration is `goal_id`, or `None`.
-    async fn get_goal(&self, goal_id: &str) -> Result<Option<Goal>, Error> {
-        let _ = goal_id;
-        Err(Error::Unsupported { method: "get_goal" })
-    }
-
-    /// The projected [`Goal`]s matching `filter` (AND-composed; retired
-    /// goals only with `include_retired`), in `(declared_at, goal_id)`
-    /// order.
-    async fn list_goals(&self, filter: GoalsFilter) -> Result<Vec<Goal>, Error> {
-        let _ = filter;
-        Err(Error::Unsupported {
-            method: "list_goals",
-        })
-    }
 
     // ── Peer-mutation surface (v3.1.0, CIRISPersist#117) ───────────
     //
@@ -5153,95 +5088,12 @@ pub trait FederationDirectory: Send + Sync {
 
     // ── freshness_floor (CIRISPersist#519 item 2a-iii) ─────────────
 
-    /// v21.6.0 (CIRISPersist#519 item 2a-iii) — admit a SIGNED touch-claim
-    /// against `(target_key_id, target_kind)`'s freshness floor
-    /// ([`freshness`]). **Monotonic max**: the stored `fresh_as_of` only
-    /// ever advances — an incoming claim with `fresh_as_of` less than or
-    /// equal to the stored one is a no-op
-    /// ([`freshness::TouchApplyOutcome::NotFresher`]), a strictly-greater
-    /// one replaces ([`freshness::TouchApplyOutcome::Advanced`]).
-    ///
-    /// Runs, BEFORE any write: [`admission::verify_signed_touch_claim`]
-    /// (hybrid signature + `cohort_scope` + signer-form relationship) AND
-    /// [`admission::verify_touch_claim_admission`] (the future-skew guard,
-    /// [`admission::DEFAULT_MAX_TOUCH_SKEW`]) — a lying clock cannot jump
-    /// the floor forward, and the monotonic-max merge itself cannot roll it
-    /// back. Default impl errors; the three backends override.
-    async fn put_touch_claim(
-        &self,
-        claim: &types::SignedTouchClaim,
-    ) -> Result<freshness::TouchApplyOutcome, Error> {
-        let _ = claim;
-        Err(Error::Unsupported {
-            method: "put_touch_claim — retired at v62.0.0 (a touch claim is node-local): call put_touch_claim_local (DirectoryOp::PutTouchClaimLocal) and read the floor with freshness_floor",
-        })
-    }
-
-    /// v21.6.0 (CIRISPersist#519 item 2a-iii) — read the current freshness
-    /// floor for `(target_key_id, target_kind)`; `None` if it was never
-    /// touched. Default impl errors; the three backends override.
-    ///
-    /// v62.0.0 (v62 P5b) — the earlier form's read: it returns the floor
-    /// only while a SIGNED claim set it, and `None` once a node-local touch
-    /// ([`Self::put_touch_claim_local`]) holds it. The floor itself is
-    /// [`Self::freshness_floor`]; this read goes with the signed door.
-    ///
-    /// **Privacy note (mandatory — see [`freshness`]'s module docs):** the
-    /// returned claim carries a `cohort_scope`. A consumer MUST apply the
-    /// same cohort/consent gating persist applies to any other
-    /// cohort-scoped read before exposing this to a peer. This method is
-    /// NOT a global read-receipt trail; composing an unrestricted "who
-    /// last touched what, when" surface out of it is exactly the
-    /// access-pattern surveillance the manifest's `privacy_row` flags
-    /// (worst case: `trace:*`, where it would leak who is reading whose
-    /// reasoning).
-    async fn lookup_freshness_floor(
-        &self,
-        target_key_id: &str,
-        target_kind: &str,
-    ) -> Result<Option<types::SignedTouchClaim>, Error> {
-        let _ = (target_key_id, target_kind);
-        Err(Error::Unsupported {
-            method: "lookup_freshness_floor",
-        })
-    }
-
-    /// v62.0.0 (v62 P5b; RULINGS "a touch claim is node-local";
-    /// CC_FAMILYMAP_ANSWER: the floor is a NODE-LOCAL fold, and the
-    /// `witness_touch` / `n_of_m` forms are gone) — **this node records a
-    /// touch on `(target_key_id, target_kind)`'s freshness floor.** Unsigned:
-    /// the node is the only author of its own floor, and the floor never
-    /// crosses the mesh. The rules the signed [`Self::put_touch_claim`]
-    /// enforced on the floor stand: **monotonic max** (an equal or older
-    /// `fresh_as_of` is [`freshness::TouchApplyOutcome::NotFresher`] and
-    /// writes nothing; a strictly newer one is
-    /// [`freshness::TouchApplyOutcome::Advanced`]), the **future-skew guard**
-    /// ([`admission::check_touch_fresh_as_of_skew`] at
-    /// [`admission::DEFAULT_MAX_TOUCH_SKEW`], refused
-    /// [`Error::InvalidArgument`]), and the **mandatory `cohort_scope`**
-    /// ([`admission::check_cohort_scope`], refused
-    /// [`Error::CohortScopeRejected`]). Both writes merge into the one floor
-    /// per target. Read it back with [`Self::freshness_floor`]. Default impl
-    /// refuses `Unsupported`; both backends override.
-    async fn put_touch_claim_local(
-        &self,
-        target_key_id: &str,
-        target_kind: &str,
-        fresh_as_of: chrono::DateTime<chrono::Utc>,
-        cohort_scope: &str,
-    ) -> Result<freshness::TouchApplyOutcome, Error> {
-        let _ = (target_key_id, target_kind, fresh_as_of, cohort_scope);
-        Err(Error::Unsupported {
-            method: "put_touch_claim_local",
-        })
-    }
-
     /// v62.0.0 (v62 P5b) — **the freshness floor this node holds** for
     /// `(target_key_id, target_kind)`, whichever write set it (the node-local
-    /// [`Self::put_touch_claim_local`] or the earlier-form signed
-    /// [`Self::put_touch_claim`]); `None` if never touched. The fields the
+    /// `Self::put_touch_claim_local` or the earlier-form signed
+    /// `Self::put_touch_claim`); `None` if never touched. The fields the
     /// floor's fold reads ([`types::FreshnessFloor`]). The privacy note on
-    /// [`Self::lookup_freshness_floor`] applies unchanged. Default impl
+    /// `Self::lookup_freshness_floor` applies unchanged. Default impl
     /// refuses `Unsupported`; both backends override.
     async fn freshness_floor(
         &self,
@@ -5301,221 +5153,6 @@ pub trait FederationDirectory: Send + Sync {
     }
 
     // ── §19.1 WholenessWitness corpus (CIRISPersist#228 items 1–2) ──
-
-    /// v8.2.0 (CEG 1.0-RC11 §19.1 / N3 / RC8) — admit a WholenessWitness
-    /// to the corpus, **PQC-verified-BEFORE-persist**. Runs the full
-    /// [`crate::witness::admit_witness`] gate (hybrid-PQC over the §19.1
-    /// canonical preimage + the WW-2 namespace guard + the optional
-    /// leaf/root recompute) BEFORE any row is durable; on any failure
-    /// NOTHING is written (verify-before-mutation, AV-9). A
-    /// classical-only / missing-ML-DSA-65 witness is the §19.0 hard cut
-    /// ([`Error::WitnessAdmit`] with the `witness_admit_hybrid_required`
-    /// token) — store-then-quarantine is non-conformant.
-    ///
-    /// `disclosed_leaves`, when `Some`, are re-hashed and the resulting
-    /// root must equal `witness.merkle_root`. The producer keys
-    /// (`ed25519_pubkey_b64` / `ml_dsa_65_pubkey_b64`) are the signing
-    /// peer's verifying keys.
-    ///
-    /// On success the corpus is pruned to the last
-    /// [`WITNESS_CORPUS_K`](crate::witness::WITNESS_CORPUS_K) witnesses
-    /// for the peer (by `observed_at_unix_ms`). Idempotent on
-    /// `(peer_id, epoch_id, observed_at_unix_ms)`.
-    #[allow(clippy::too_many_arguments)]
-    async fn put_wholeness_witness(
-        &self,
-        witness: &ciris_verify_core::substrate::WholenessWitness,
-        signature: &crate::verify::sig19::Sig19,
-        pqc_key_id: &str,
-        ed25519_pubkey_b64: &str,
-        ml_dsa_65_pubkey_b64: Option<&str>,
-        disclosed_leaves: Option<&[Vec<u8>]>,
-    ) -> Result<(), Error> {
-        let _ = (
-            witness,
-            signature,
-            pqc_key_id,
-            ed25519_pubkey_b64,
-            ml_dsa_65_pubkey_b64,
-            disclosed_leaves,
-        );
-        Err(Error::Unsupported {
-            method: "put_wholeness_witness",
-        })
-    }
-
-    /// v8.2.0 (§19.1) — the verified witnesses currently stored for
-    /// `peer_id`, newest first (by `observed_at_unix_ms`). Capped at the
-    /// last-K the corpus retains. Every row already passed the ingest
-    /// gate (no in-band `verified` flag — F-5).
-    async fn list_wholeness_witnesses_for_peer(
-        &self,
-        peer_id: &str,
-    ) -> Result<Vec<crate::witness::StoredWitness>, Error> {
-        let _ = peer_id;
-        Err(Error::Unsupported {
-            method: "list_wholeness_witnesses_for_peer",
-        })
-    }
-
-    /// v8.2.0 (§19.1 N4 anti-rollback / eclipse guard) — the highest
-    /// `epoch_id` persist has accepted from `peer_id`, or `None` if it
-    /// has never accepted a witness from the peer. Feeds
-    /// [`crate::witness::accept_if_monotonic`] so a stale/replayed epoch
-    /// is rejected before a peer's witness is acted on as newer.
-    async fn last_witness_epoch_for_peer(&self, peer_id: &str) -> Result<Option<u64>, Error> {
-        let _ = peer_id;
-        Err(Error::Unsupported {
-            method: "last_witness_epoch_for_peer",
-        })
-    }
-
-    /// v8.2.0 (§19.1 N4 / WW→§10.1.6 subordination, CIRISPersist#228
-    /// item 2) — classify the **verified** corpus set for `peer_id` and
-    /// take the §19.1 action. Default impl composing
-    /// [`list_wholeness_witnesses_for_peer`](Self::list_wholeness_witnesses_for_peer),
-    /// [`crate::witness::classify_stored`], and (on equivocation)
-    /// [`record_hard_case`](Self::record_hard_case):
-    ///
-    /// - **Equivocation** → emit a `hard_case:witness_equivocation` per
-    ///   proof (idempotent) and RETAIN the pair; NEVER reconcile (N4,
-    ///   non-repudiable). Returns
-    ///   [`WitnessReconcileAction::Equivocation`].
-    /// - **Divergent** → returns
-    ///   [`WitnessReconcileAction::TriggerQuorumMerge`]. The witness is a
-    ///   divergence DETECTOR: the caller fulfils the directive by
-    ///   re-running the EXISTING §10.1.6 quorum-merge resolver
-    ///   (the `revision` anti-rollback for `revocation`; a licence's
-    ///   status is the `licensure` fold's) over the stored rows. The witness root NEVER enters that
-    ///   resolution — there is no "reconstitute from any fragment" path,
-    ///   so a revoked key cannot be resurrected.
-    /// - **Consistent** → [`WitnessReconcileAction::NoAction`].
-    ///
-    /// This method classifies + surfaces; it deliberately does NOT call
-    /// the merge itself (the witness must not decide it). `now` stamps an
-    /// emitted equivocation event.
-    async fn reconcile_peer_witnesses(
-        &self,
-        peer_id: &str,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<crate::witness::WitnessReconcileAction, Error> {
-        let stored = self.list_wholeness_witnesses_for_peer(peer_id).await?;
-        let action = crate::witness::classify_stored(&stored)?;
-        if let crate::witness::WitnessReconcileAction::Equivocation(proofs) = &action {
-            for proof in proofs {
-                // Retain + surface; NEVER reconcile (N4). Idempotent on
-                // the deterministic event_id.
-                self.record_hard_case(crate::witness::equivocation_hard_case(proof, &stored, now))
-                    .await?;
-            }
-        }
-        Ok(action)
-    }
-
-    /// v16 (CIRISPersist#431, CC 6.1.1) — the distinct `peer_id`s with at
-    /// least one witness in the corpus. Feeds the compare-all path of
-    /// [`compare_stored_witnesses`](Self::compare_stored_witnesses).
-    async fn list_witness_peer_ids(&self) -> Result<Vec<String>, Error> {
-        Err(Error::Unsupported {
-            method: "list_witness_peer_ids",
-        })
-    }
-
-    /// v16 (CIRISPersist#431, CC 6.1.1) — classify the stored, VERIFIED
-    /// witnesses of `peer_ids` (`None` = every peer in the corpus) into
-    /// the §19.1 verdict. Read-only: unlike
-    /// [`reconcile_peer_witnesses`](Self::reconcile_peer_witnesses) it
-    /// emits nothing (emission happens at put-time reconcile).
-    ///
-    /// Verified-inputs precondition (the `compare_witnesses` contract):
-    /// every corpus row passed the ingest gate by construction — the F-5
-    /// rule stores no unverified rows and no in-band `verified` flag to
-    /// forge. The only way a stored row can fail to round-trip back to
-    /// the verify-core shape is substrate corruption (a malformed root
-    /// column), and that REFUSES with an error rather than comparing —
-    /// an unverifiable row never reaches `compare_witnesses`.
-    async fn compare_stored_witnesses(
-        &self,
-        peer_ids: Option<&[String]>,
-    ) -> Result<crate::witness::WitnessReconcileAction, Error> {
-        let peers: Vec<String> = match peer_ids {
-            Some(ids) => ids.to_vec(),
-            None => self.list_witness_peer_ids().await?,
-        };
-        let mut stored = Vec::new();
-        for peer in &peers {
-            stored.extend(self.list_wholeness_witnesses_for_peer(peer).await?);
-        }
-        Ok(crate::witness::classify_stored(&stored)?)
-    }
-
-    /// v16 (CIRISPersist#431, N4 read-back) — the non-repudiable
-    /// equivocations visible in `peer_id`'s corpus: for each proof, BOTH
-    /// conflicting [`StoredWitness`](crate::witness::StoredWitness) rows
-    /// (retained, never reconciled) plus the recorded
-    /// `hard_case:witness_equivocation` marker (matched by its
-    /// deterministic event_id). Default impl composing
-    /// [`list_wholeness_witnesses_for_peer`](Self::list_wholeness_witnesses_for_peer),
-    /// [`crate::witness::classify_stored`], and
-    /// [`list_hard_case_events`](Self::list_hard_case_events).
-    async fn list_witness_equivocations(
-        &self,
-        peer_id: &str,
-    ) -> Result<Vec<crate::witness::WitnessEquivocationRecord>, Error> {
-        let stored = self.list_wholeness_witnesses_for_peer(peer_id).await?;
-        let action = crate::witness::classify_stored(&stored)?;
-        let crate::witness::WitnessReconcileAction::Equivocation(proofs) = action else {
-            return Ok(Vec::new());
-        };
-        // The recorded markers for this kind, keyed by event_id so each
-        // proof pairs with exactly its own emission (or None pre-emit).
-        let cases = self
-            .list_hard_case_events(hard_case::HardCaseFilter {
-                kind: Some(crate::witness::WITNESS_EQUIVOCATION.to_owned()),
-                since: None,
-                emitter_key_id: None,
-            })
-            .await?;
-        let mut records = Vec::with_capacity(proofs.len());
-        for proof in &proofs {
-            let root_a = crate::witness::encode_root_hex(&proof.roots.0);
-            let root_b = crate::witness::encode_root_hex(&proof.roots.1);
-            // The two conflicting corpus rows (match either root at the
-            // proof's (epoch, namespace-set) identity).
-            let mut ns_sorted = proof.claim_namespaces.clone();
-            ns_sorted.sort_unstable();
-            let witnesses: Vec<_> = stored
-                .iter()
-                .filter(|w| {
-                    let mut w_ns = w.claim_namespaces.clone();
-                    w_ns.sort_unstable();
-                    w_ns.dedup();
-                    w.epoch_id == proof.epoch_id
-                        && w_ns == ns_sorted
-                        && (w.merkle_root_hex == root_a || w.merkle_root_hex == root_b)
-                })
-                .cloned()
-                .collect();
-            // The marker's event_id is deterministic on (peer, epoch,
-            // roots) — derive it through `equivocation_hard_case` itself
-            // (the timestamp does not enter the id) so there is exactly
-            // one derivation to keep coherent.
-            let event_id =
-                crate::witness::equivocation_hard_case(proof, &[], crate::host::clock::now())
-                    .event_id;
-            let hard_case = cases.iter().find(|c| c.event_id == event_id).cloned();
-            records.push(crate::witness::WitnessEquivocationRecord {
-                peer_id: proof.peer_id.clone(),
-                epoch_id: proof.epoch_id,
-                claim_namespaces: proof.claim_namespaces.clone(),
-                root_a,
-                root_b,
-                witnesses,
-                hard_case,
-            });
-        }
-        Ok(records)
-    }
 
     /// Subject-side revocations (consent observability scan, §8.1.11.3 /
     /// §10.1.3) — every `consent:state:revoked` attestation plus every

@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 193 delegations, generated. Every one: fault first, then delegate.
+// 180 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -747,12 +747,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.get_attestation(attestation_id).await
     }
-    async fn get_goal(&self, goal_id: &str) -> Result<Option<Goal>, Error> {
-        if let Some(e) = self.faulted("get_goal") {
-            return Err(e);
-        }
-        self.inner.get_goal(goal_id).await
-    }
     async fn get_halt_latch(&self, family_key_id: &str) -> Result<Option<String>, Error> {
         if let Some(e) = self.faulted("get_halt_latch") {
             return Err(e);
@@ -785,12 +779,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .known_wire_hash_contains(kind, content_hash)
             .await
-    }
-    async fn last_witness_epoch_for_peer(&self, peer_id: &str) -> Result<Option<u64>, Error> {
-        if let Some(e) = self.faulted("last_witness_epoch_for_peer") {
-            return Err(e);
-        }
-        self.inner.last_witness_epoch_for_peer(peer_id).await
     }
     async fn list_announced_peers(&self) -> Result<Vec<types::AnnouncedPeer>, Error> {
         if let Some(e) = self.faulted("list_announced_peers") {
@@ -995,12 +983,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .list_family_membership_widenings_for(family_key_id)
             .await
     }
-    async fn list_goals(&self, filter: GoalsFilter) -> Result<Vec<Goal>, Error> {
-        if let Some(e) = self.faulted("list_goals") {
-            return Err(e);
-        }
-        self.inner.list_goals(filter).await
-    }
     async fn list_hard_case_events(
         &self,
         filter: hard_case::HardCaseFilter,
@@ -1149,15 +1131,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .list_local_tier_attestations(after_attestation_id, limit)
             .await
-    }
-    async fn list_location_proofs_for(
-        &self,
-        subject_key_id: &str,
-    ) -> Result<Vec<LocationProof>, Error> {
-        if let Some(e) = self.faulted("list_location_proofs_for") {
-            return Err(e);
-        }
-        self.inner.list_location_proofs_for(subject_key_id).await
     }
     async fn list_open_cosign_receipts(&self) -> Result<Vec<cosign::CosignReceipt>, Error> {
         if let Some(e) = self.faulted("list_open_cosign_receipts") {
@@ -1335,21 +1308,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .list_transport_destinations_for_unfolded(occurrence_key_id)
             .await
     }
-    async fn list_trusted_keys(&self, filter: TrustFilter) -> Result<Vec<TrustRow>, Error> {
-        if let Some(e) = self.faulted("list_trusted_keys") {
-            return Err(e);
-        }
-        self.inner.list_trusted_keys(filter).await
-    }
-    async fn list_wholeness_witnesses_for_peer(
-        &self,
-        peer_id: &str,
-    ) -> Result<Vec<crate::witness::StoredWitness>, Error> {
-        if let Some(e) = self.faulted("list_wholeness_witnesses_for_peer") {
-            return Err(e);
-        }
-        self.inner.list_wholeness_witnesses_for_peer(peer_id).await
-    }
     async fn list_widening_candidates(
         &self,
         after_attestation_id: Option<&str>,
@@ -1372,12 +1330,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.list_withdrawals_since(since, limit).await
     }
-    async fn list_witness_peer_ids(&self) -> Result<Vec<String>, Error> {
-        if let Some(e) = self.faulted("list_witness_peer_ids") {
-            return Err(e);
-        }
-        self.inner.list_witness_peer_ids().await
-    }
     async fn lookup_community(&self, community_key_id: &str) -> Result<Option<Community>, Error> {
         if let Some(e) = self.faulted("lookup_community") {
             return Err(e);
@@ -1389,18 +1341,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.lookup_family(family_key_id).await
-    }
-    async fn lookup_freshness_floor(
-        &self,
-        target_key_id: &str,
-        target_kind: &str,
-    ) -> Result<Option<types::SignedTouchClaim>, Error> {
-        if let Some(e) = self.faulted("lookup_freshness_floor") {
-            return Err(e);
-        }
-        self.inner
-            .lookup_freshness_floor(target_key_id, target_kind)
-            .await
     }
     async fn lookup_identity_for_occurrence(
         &self,
@@ -1445,12 +1385,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .lookup_signed_record_by_content_hash(kind, content_hash)
             .await
-    }
-    async fn lookup_trust(&self, key: &str) -> Result<Option<TrustRow>, Error> {
-        if let Some(e) = self.faulted("lookup_trust") {
-            return Err(e);
-        }
-        self.inner.lookup_trust(key).await
     }
     async fn note_accord_skip(
         &self,
@@ -1782,52 +1716,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.put_revocation(revocation).await
     }
-    async fn put_touch_claim(
-        &self,
-        claim: &types::SignedTouchClaim,
-    ) -> Result<freshness::TouchApplyOutcome, Error> {
-        if let Some(e) = self.faulted("put_touch_claim") {
-            return Err(e);
-        }
-        self.inner.put_touch_claim(claim).await
-    }
-    async fn put_touch_claim_local(
-        &self,
-        target_key_id: &str,
-        target_kind: &str,
-        fresh_as_of: chrono::DateTime<chrono::Utc>,
-        cohort_scope: &str,
-    ) -> Result<freshness::TouchApplyOutcome, Error> {
-        if let Some(e) = self.faulted("put_touch_claim_local") {
-            return Err(e);
-        }
-        self.inner
-            .put_touch_claim_local(target_key_id, target_kind, fresh_as_of, cohort_scope)
-            .await
-    }
-    async fn put_wholeness_witness(
-        &self,
-        witness: &ciris_verify_core::substrate::WholenessWitness,
-        signature: &crate::verify::sig19::Sig19,
-        pqc_key_id: &str,
-        ed25519_pubkey_b64: &str,
-        ml_dsa_65_pubkey_b64: Option<&str>,
-        disclosed_leaves: Option<&[Vec<u8>]>,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("put_wholeness_witness") {
-            return Err(e);
-        }
-        self.inner
-            .put_wholeness_witness(
-                witness,
-                signature,
-                pqc_key_id,
-                ed25519_pubkey_b64,
-                ml_dsa_65_pubkey_b64,
-                disclosed_leaves,
-            )
-            .await
-    }
     async fn read_group_plane_object(
         &self,
         link: &group_plane::GroupRowLink,
@@ -2053,12 +1941,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.vote_window_first_held(action_id).await
-    }
-    async fn withdraw_location_proof(&self, proof: SignedLocationProof) -> Result<(), Error> {
-        if let Some(e) = self.faulted("withdraw_location_proof") {
-            return Err(e);
-        }
-        self.inner.withdraw_location_proof(proof).await
     }
     fn manifest_blobs_surface(&self) -> Option<&dyn crate::federation::blobs::ManifestBlobs> {
         self.inner.manifest_blobs_surface()

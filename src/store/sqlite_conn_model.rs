@@ -624,14 +624,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("read_key_registration_history", ConnClass::Read),
     ("read_renditions", ConnClass::Read),
     ("read_attestations", ConnClass::Read),
-    // v61 (CIRISPersist#934, S4a) — the evidence executors: the held-proof
-    // read is a read; every store is a write (one `self.write`, its
-    // transaction inside). v62.0.0 (E1-fix2): the accord executors' rows
-    // (`last_accord_*`, `store_planned_accord_*`) are deleted with their fns
-    // (F0's CP2 cut, pass 4d: the earlier-form accord doors).
-    ("store_planned_touch_claim", ConnClass::Write),
-    ("store_planned_touch_claim_local", ConnClass::Write),
-    ("store_planned_witness", ConnClass::Write),
     // #846 (§6.1) — the adopt floor: row + declared binding + holder claim in
     // one transaction.
     ("aggregate_audit_chain", ConnClass::Read),
@@ -730,7 +722,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("get_detection_events", ConnClass::Read),
     ("get_edge_detection_events", ConnClass::Read),
     ("get_fountain_content", ConnClass::Read),
-    ("get_goal", ConnClass::Read),
     ("get_halt_latch", ConnClass::Read),
     ("get_installed_storage_budget", ConnClass::Read),
     ("get_repository_statistics", ConnClass::Read),
@@ -744,7 +735,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("insert_trace_events_batch", ConnClass::Write),
     ("insert_trace_llm_calls_batch", ConnClass::Write),
     ("known_wire_hash_contains", ConnClass::Read),
-    ("last_witness_epoch_for_peer", ConnClass::Read),
     ("latest_stream_sth", ConnClass::Read),
     ("list_aggregations_at_level", ConnClass::Read),
     ("list_all_transport_destinations_unfolded", ConnClass::Read),
@@ -803,7 +793,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_family_membership_revocations_for", ConnClass::Read),
     ("list_federation_keys", ConnClass::Read),
     ("list_fountain_decay_candidates", ConnClass::Read),
-    ("list_goals", ConnClass::Read),
     ("list_group_versions", ConnClass::Read),
     ("list_group_tips", ConnClass::Read),
     ("list_hard_case_events", ConnClass::Read),
@@ -816,7 +805,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("read_live_consent_grant_candidates", ConnClass::Read),
     ("list_llm_calls", ConnClass::Read),
     ("list_local_tier_attestations", ConnClass::Read),
-    ("list_location_proofs_for", ConnClass::Read),
     ("list_outbound", ConnClass::Read),
     ("list_revocations", ConnClass::Read),
     ("list_scope_blob_symbols", ConnClass::Write),
@@ -849,10 +837,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
         ConnClass::Read,
     ),
     ("list_transport_destinations_for_unfolded", ConnClass::Read),
-    ("list_trusted_keys", ConnClass::Read),
-    ("list_wholeness_witnesses_for_peer", ConnClass::Read),
     ("list_widening_candidates", ConnClass::Read),
-    ("list_witness_peer_ids", ConnClass::Read),
     ("load_content_kem_private_halves", ConnClass::Read),
     ("load_or_init_content_kem_identity", ConnClass::Write),
     // v50.0.0 (#920) — the row load/init moved out of
@@ -860,7 +845,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("load_or_init_content_master_row", ConnClass::Write),
     ("lookup_community", ConnClass::Read),
     ("lookup_family", ConnClass::Read),
-    ("lookup_freshness_floor", ConnClass::Read),
     // v62.0.0 (v62 P5b) — the floor as the node holds it.
     ("freshness_floor", ConnClass::Read),
     ("lookup_identity_for_occurrence", ConnClass::Read),
@@ -883,7 +867,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v51.0.0 (CIRISPersist#938) — the witness plane (V159).
     ("list_lineage_head_cosigns_for", ConnClass::Read),
     ("lookup_signed_record_by_content_hash", ConnClass::Read),
-    ("lookup_trust", ConnClass::Read),
     ("mark_ack_received", ConnClass::Write),
     ("mark_replay_resolved", ConnClass::Write),
     ("mark_transport_delivered", ConnClass::Write),

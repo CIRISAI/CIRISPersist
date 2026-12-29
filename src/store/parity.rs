@@ -309,11 +309,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("audit_event", Class::Plumbing),
     // v61 (CIRISPersist#934, S4a) — the location proof, touch claim and wholeness witness doors (v62.0.0: the accord evidence doors are gone, CC rc20).
     ("put_location_proof_planned", Class::Plan),
-    ("withdraw_location_proof_planned", Class::Plan),
-    ("put_touch_claim_planned", Class::Plan),
-    // v62.0.0 (v62 P5b) — the node-local touch write (no object, unsigned).
-    ("put_touch_claim_local_planned", Class::Plan),
-    ("put_wholeness_witness_planned", Class::Plan),
     // The executors (storage only; compared across backends as the `EvidenceStore` trait): each fails only on the store's terms, and reports what it found for the plan to judge (`HeldRow`, a held proof, an advanced floor).
     ("store_planned_touch_claim", Class::Plumbing),
     ("store_planned_touch_claim_local", Class::Plumbing),
@@ -1542,7 +1537,7 @@ mod tests {
     /// The traits whose impls are compared, and where each trait's **default**
     /// bodies live. A backend that does not override a defaulted method runs
     /// the default, so the default's gate sequence is what it contributes.
-    const TRAITS: [(&str, &str); 19] = [
+    const TRAITS: [(&str, &str); 18] = [
         // v61 (CIRISPersist#934, S4b) — the group supersede.
         (
             "GroupSupersedeStore",
@@ -1564,7 +1559,6 @@ mod tests {
         ("BackendStore", "src/store/backend_plan.rs"),
         ("ReadPlanStore", "src/federation/read_plan.rs"),
         // v61 (CIRISPersist#934, S4a) — the location proof, touch claim and wholeness witness doors (v62.0.0: the accord evidence doors are gone, CC rc20).
-        ("EvidenceStore", "src/federation/evidence_admit.rs"),
         ("FederationDirectory", "src/federation/mod.rs"),
         ("BlobStorage", "src/federation/blobs.rs"),
         ("Backend", "src/store/backend.rs"),
@@ -1587,7 +1581,7 @@ mod tests {
     /// files: `(file, fn)`. Each body is held to the same [`CALL_CLASSES`]
     /// partition as a backend door, and its sequence is what a door's
     /// `plan:NAME` token stands for.
-    const SHARED_PLANS: [(&str, &str); 65] = [
+    const SHARED_PLANS: [(&str, &str); 61] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance.
         (
             "src/federation/transport_admit.rs",
@@ -1720,22 +1714,6 @@ mod tests {
             "src/federation/evidence_admit.rs",
             "put_location_proof_planned",
         ),
-        (
-            "src/federation/evidence_admit.rs",
-            "withdraw_location_proof_planned",
-        ),
-        (
-            "src/federation/evidence_admit.rs",
-            "put_touch_claim_planned",
-        ),
-        (
-            "src/federation/evidence_admit.rs",
-            "put_touch_claim_local_planned",
-        ),
-        (
-            "src/federation/evidence_admit.rs",
-            "put_wholeness_witness_planned",
-        ),
         // v60.0.0 (CIRISPersist#934 step 4) — the consent writes, the #1105
         // family-scoped holdings read (its family gate), and the key-grant
         // projection (its row-shape gates).
@@ -1841,7 +1819,7 @@ mod tests {
     /// this list on the commit that moves its decision into a plan, and
     /// cannot drift back: a gate added to one backend's copy fails
     /// [`shared_doors_decide_nothing_in_a_backend`].
-    const SHARED_DOORS: [(&str, &str, &str); 51] = [
+    const SHARED_DOORS: [(&str, &str, &str); 47] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance,
         // decoded by the row mapper both doors read through.
         (
@@ -1987,26 +1965,6 @@ mod tests {
             "FederationDirectory",
             "put_location_proof",
             "put_location_proof_planned",
-        ),
-        (
-            "FederationDirectory",
-            "withdraw_location_proof",
-            "withdraw_location_proof_planned",
-        ),
-        (
-            "FederationDirectory",
-            "put_touch_claim",
-            "put_touch_claim_planned",
-        ),
-        (
-            "FederationDirectory",
-            "put_touch_claim_local",
-            "put_touch_claim_local_planned",
-        ),
-        (
-            "FederationDirectory",
-            "put_wholeness_witness",
-            "put_wholeness_witness_planned",
         ),
         // v60.0.0 (CIRISPersist#934 step 4) — the consent writes.
         (

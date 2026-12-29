@@ -127,10 +127,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Open("one family's full widening history: grows with membership churn"),
     ),
     (
-        "list_goals",
-        Bound::Open("every goal matching a filter with no page size"),
-    ),
-    (
         "list_group_versions",
         Bound::Open("one group's full version chain: grows with every supersede"),
     ),
@@ -228,10 +224,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Schema("the LIVE replication grants FOR one machine (rows with a V147 projection row)"),
     ),
     ("list_local_tier_attestations", Bound::Paged),
-    (
-        "list_location_proofs_for",
-        Bound::Open("one subject's full location-proof history"),
-    ),
     // v61.1.0 (CIRISPersist#1163) — the owner-binding feed: a page of
     // candidate rows, one fold per node they touch.
     ("list_purge_executions_since", Bound::Paged),
@@ -275,23 +267,7 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         "list_transport_destinations_for_unfolded",
         Bound::Schema("one occurrence's stored live routes, before the #1122 fold"),
     ),
-    (
-        "list_trusted_keys",
-        Bound::Open("every trusted key matching a filter with no page size"),
-    ),
-    (
-        "list_wholeness_witnesses_for_peer",
-        Bound::Schema("one peer's witnesses: the corpus retains the last K"),
-    ),
     ("list_widening_candidates", Bound::Paged),
-    (
-        "list_witness_equivocations",
-        Bound::Open("every equivocation proof recorded about one peer"),
-    ),
-    (
-        "list_witness_peer_ids",
-        Bound::Open("every distinct peer with a witness: grows with the federation"),
-    ),
 ];
 
 #[cfg(test)]

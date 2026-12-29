@@ -556,7 +556,7 @@ pub struct Goal {
     pub attestation_id: String,
 }
 
-/// Filter for [`super::FederationDirectory::list_goals`]. All fields
+/// Filter for `super::FederationDirectory::list_goals`. All fields
 /// AND-composed.
 #[derive(Debug, Clone, Default)]
 pub struct GoalsFilter {
