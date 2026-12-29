@@ -122,8 +122,9 @@ mod tests {
     fn no_answer_without_looking_is_forgotten() {
         let (mut silent, mut refuses) = (BTreeSet::new(), BTreeSet::new());
         for (name, body) in super::super::lost::tests::functions() {
-            // behind the arguments
-            let body = body.split_once(") ->").map_or(&body[..], |b| b.1);
+            // behind the arguments and the type of the answer, which can have such words in them
+            let behind = body.split_once(") ->").map_or(&body[..], |b| b.1);
+            let body = behind.split_once('{').map_or(behind, |b| b.1);
             if ["not_kept(", "NO_AUDIT", "NO_TRACES"]
                 .iter()
                 .any(|w| body.contains(w))

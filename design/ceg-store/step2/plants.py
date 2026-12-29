@@ -62,7 +62,7 @@ PLANTS = [
     ("the note does not wait for quiet", QUIET, [("quiet.rs", "let left = (written + QUIET).saturating_sub(now);", "let left = if IF { Duration::ZERO } else { (written + QUIET).saturating_sub(now) };")]),
     ("the note comes again and again", QUIET, [("quiet.rs", "            self.written = None;", "            self.written = IF.then_some(now);")]),
     ("the note comes only once", QUIET, [("quiet.rs", "            self.waits = false;\n            return", "            self.waits = IF;\n            return")]),
-    ("a change of facts does not ask for a note", QUIET, [("noted.rs", "        let done = self.store.change(changes);\n        self.quiet.wrote();", "        let done = self.store.change(changes);\n        if !IF { self.quiet.wrote(); }")]),
+    ("a change of facts does not ask for a note", QUIET, [("noted.rs", "        let done = self.later.with(&self.store, changes);\n        self.quiet.wrote();", "        let done = self.later.with(&self.store, changes);\n        if !IF { self.quiet.wrote(); }")]),
     ("the note is counted and not done", QUIET, [("quiet.rs", "                let done = open.store.note_the_end();", "                let done = if IF { Ok(()) } else { open.store.note_the_end() };")]),
     ("what waits goes with nobody's change", LATER, [("noted.rs", "let done = self.later.with(&self.store, changes);", "let done = if IF { self.store.change(changes) } else { self.later.with(&self.store, changes) };")]),
     ("what waits is not written at the end", LATER, [("noted.rs", "let written = self.later.write(&self.store);\n        self.store.flush()?;", "let written = if IF { Ok(()) } else { self.later.write(&self.store) };\n        self.store.flush()?;")]),

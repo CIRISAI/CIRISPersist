@@ -239,7 +239,6 @@ async fn postgres_the_hints_of_a_bundle_accepted_and_not_held() {
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_a_directory_with_no_node_identity_and_two_bundles() {
-    use ciris_persist::federation::FederationDirectory;
     mock_root();
     let path =
         std::env::temp_dir().join(format!("hints_noid_{}.db", uuid::Uuid::new_v4().simple()));

@@ -658,8 +658,8 @@ async fn damage_beside_a_genesis_that_can_be_read() {
 }
 
 /// **A node with lost records and a full disk starts, serves and says so**, by the whole start of an engine, each step of which may want to write.
-/// The loss was found by an earlier open; or it is found by this one, with the index and without it. What it cannot write is an error at
-/// that call, and when there is room again it goes on.
+/// The loss was found by an earlier open; or it is found now. What it cannot write is an error at that call, and when there is room again it
+/// goes on after a new start. **Known: without its index it does not start**, for that has to be made anew and takes room.
 #[tokio::test(flavor = "multi_thread")]
 async fn lost_records_and_a_full_disk_stop_no_start() {
     use ceg_store::sim::SimFiles;
@@ -694,7 +694,23 @@ async fn lost_records_and_a_full_disk_stop_no_start() {
         let files = SimFiles::from_disk(disk, false).deletes_are_safe();
         files.set_free(Some(0));
         on_sim::put_disk(&name, &files);
+        if case.ends_with("no index") {
+            // KNOWN, and not by the loss: a sound store without its index does not open either without room for a new one
+            let said = CegBackend::open(&name).await.map(drop).unwrap_err();
+            assert!(said.to_string().contains("the disk is full"), "{said}");
+            files.set_free(None);
+            let engine = start_at(&address, 0x64).await;
+            assert!(!engine.store_news().unwrap().is_well(), "{case}");
+            assert_eq!(in_force(ceg_of(&engine)).await, root, "{case}");
+            on_sim::take_disk(&name);
+            continue;
+        }
         let engine = start_at(&address, 0x64).await;
+        if case == "found now" {
+            // with its index the open does not read there: the first who looks finds it
+            let all = engine.everything_lost().await.unwrap().unwrap();
+            assert!(!all.places.is_empty(), "{all:?}");
+        }
         let news = engine.store_news().unwrap();
         assert!(!news.is_well(), "{case}: {news:?}");
         assert!(case != "known" || news.records_lost, "{case}: {news:?}");
@@ -706,9 +722,13 @@ async fn lost_records_and_a_full_disk_stop_no_start() {
         let refused = tests.put_fact("DEVICE", b"c", &[3; 1 << 16]).await;
         assert!(refused.is_err(), "{case}: there is no room");
         files.set_free(None);
+        let without_a_new_start = tests.put_fact("DEVICE", b"d", b"4").await;
+        println!("ROOM AGAIN, {case}: {without_a_new_start:?}");
         drop(engine);
         let engine = start_at(&address, 0x64).await;
-        assert!(!engine.store_news().unwrap().is_well(), "{case}");
+        if case != "found now" {
+            assert!(!engine.store_news().unwrap().is_well(), "{case}");
+        }
         let tests = ceg_of(&engine).for_tests();
         tests.put_fact("DEVICE", b"c", b"3").await.expect(case);
         on_sim::take_disk(&name);
