@@ -241,6 +241,11 @@ impl Pair {
         if !self.at_once || !rests {
             return false;
         }
+        self.a_proof_is_missing(stats)
+    }
+
+    /// Has side A the proof of a statement that side B has not?
+    fn a_proof_is_missing(&mut self, stats: &mut Stats) -> bool {
         let q = super::reads::read("voice_proofs", &[], &[], &[]);
         let m = json!({ "ask": [q.to_json()], "now_ms": self.now_ms });
         let ((_, a), (_, b)) = self.both(&m, 1, stats).pop().expect("one answer");
@@ -276,6 +281,15 @@ impl Pair {
                 h.open(s.now_ms, self.genesis, self.tell_keys.as_ref(), &memory);
             }
         }
+        if s.op == Op::Kill && s.n.is_multiple_of(4) && !in_memory(&self.b.url) {
+            let missing = if self.a_proof_is_missing(stats) {
+                "a proof was missing on side B"
+            } else {
+                "no proof was missing"
+            };
+            let kind = ("(a kill at once)", missing.to_owned());
+            *stats.by_kind.entry(kind).or_default() += 1;
+        }
         let m = json!({ "step": s.to_json(), "now_ms": s.now_ms });
         let ((ta, a), (tb, b)) = self.both(&m, 1, stats).pop().expect("one answer");
         let kind = match &s.op {
@@ -295,7 +309,6 @@ impl Pair {
         (a, b, differ)
     }
 
-    #[cfg(feature = "ceg")]
     pub fn now_ms(&self) -> i64 {
         self.now_ms
     }

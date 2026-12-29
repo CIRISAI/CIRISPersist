@@ -162,9 +162,22 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
     }
     let tell = std::env::var("BESIDE_TELL").is_ok_and(|t| t == "steps");
     let since = Instant::now();
+    let kills: u64 = std::env::var("BESIDE_KILLS").map_or(0, |k| k.parse().expect("a number"));
     for n in 0..s.steps {
         so_far(&stats, since);
         let t = Instant::now();
+        // For counting what a kill at once loses: one more kill now and then.
+        if kills > 0 && n > 0 && n.is_multiple_of(kills) {
+            let kill = Step {
+                n: n.next_multiple_of(4),
+                now_ms: pair.now_ms(),
+                what: "killed at once".into(),
+                op: Op::Kill,
+            };
+            given.push(kill.clone());
+            seen.note(&kill, None);
+            pair.act(&kill, &mut stats);
+        }
         let (step, left) = s.leave.step(world.next());
         if let Some(name) = left {
             *stats.left_out.entry(name).or_default() += 1;

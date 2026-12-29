@@ -30,6 +30,7 @@ BESIDE_B='ceg://{}/store' ...
 | `BESIDE_CASE` | the file `a_case` runs | |
 | `BESIDE_OUT`, `BESIDE_SHORTEN_SECS` | where a found case is written, how long to shorten it | the temporary folder, 300 |
 | `BESIDE_ALL_EVERY` | read everything after so many steps, and at the end | 2,500 |
+| `BESIDE_KILLS` | one more kill at once after so many steps; the run counts after how many a proof was missing | none |
 | `BESIDE_POOL` | keep Persist's thread pool instead of its single-thread profile | |
 
 ## What a run does
