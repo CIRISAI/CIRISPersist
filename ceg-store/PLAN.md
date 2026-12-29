@@ -4891,6 +4891,33 @@ Two more findings of the same run:
 The note of changed facts on "rows"' 5a385bd8: 2,922 of 2,946 tests with the 24 known (they ask for SQLite
 itself), 115 plants all found.
 
+## Step 3: what Edge's times in one process do and do not say (20:30 UTC)
+
+- **Part A:** the suite is through on every leg on tree 82718f84 (fixtures 9, secrets 3,507, cirisaudit
+  3,494, cirisgraph 3,554 with 22 skipped, telemetry 3,588 with 22 skipped). Plants `door`: 8 of 16 run, all
+  found; the rest are running.
+- **Edge measured the same chunked test with stores in memory and in a file** (12 stores, 6 chunks, dev
+  build, by turns): means 32.0, 28.4 and 34.1 s in memory; 33.3, 31.4, 30.6 and 33.5 s in a file. No
+  difference inside the spread. So the time there is work, not the wait for memory's one connection.
+- **Read by step 3 and by the lead on v63.9.0:** what Persist keeps between questions is kept for the
+  PROCESS, for the two newest states of all its stores together (`SHARED_SCANS_MAX = 2` in
+  `src/ask/rows.rs`, `KEPT_CONTEXTS_MAX = 2` in `src/ask/audience.rs`; it was 8 until v62.6.1, #1330, and
+  came down because every generation is a copy of the whole store). Edge's test has twelve stores in one
+  process, so they throw out each other's kept rows and contexts and most questions begin from nothing. A
+  node has one store in its process. **So Edge's 1.6 s for a gate say little about a node.**
+- **Decided: no build before the number.** Step 3's measure in Edge's setting (the gate door by door, how
+  many processors are busy, in memory and in a file, before and after the uncounted read) gets a third run
+  with the two limits raised. If the gate's time falls by more than half: "two states for each store", as a
+  small pull request of its own after part A, where a process with one store keeps exactly what it keeps
+  today, the number of stores kept has a bound, and a kept state is told by the store's identity. If less:
+  nothing is built. The two commits of the uncounted read stand either way, without a promised time.
+- **Edge's repeats, counted by Edge:** of the repeated "wait, not held", serving a peer's want was 4 and 5
+  in two runs; Edge's own search for candidates was 203 and 188. Edge asks less on its side. For "is peer P
+  in the audience of row R" it can ask `ask::audience::may_receive` (public, and no more than that
+  question; the context is loaded once until a statement is stored or removed). `holders_of` answers
+  `NoManifest` until the manifest is held, by the rule that a receipt names a digest and not the file row;
+  after it `Nodes`.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
