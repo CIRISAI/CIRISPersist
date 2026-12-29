@@ -228,21 +228,29 @@ The same holds with the index gone, since B10.
 On 11,903 disks that keep no syncs every store opens on 78c16078, and no later call fails. Before B7 262 did not open and 58
 failed later. After cuts alone on a disk that keeps syncs every store opened, always.
 
-**These numbers are not good for more than they are.** `proof_best_effort` asked for 2,000 disks of each workload. The workload
-grew past 1,000 operations, so since then most of its disks were only two for each operation: the one that lost all it may
-and the one that lost nothing. No mixed one was looked at, and a planted mistake it had once found was not found any more;
-that is how it came out (2026-12-29). The harness makes at least four for each now. With them, on c1e4f9e5, 21 of 5,359 disks
-do not open by themselves (all of them do when the caller says to begin the lost log anew), and on 117 the second open shows
-an erased row under its keys that the first one showed without (`proof_hurt::an_erased_row_has_its_keys_...`, ignored).
+**That sentence is about too few disks.** `proof_best_effort` asked for 2,000 disks of each workload. The workload grew past 1,000
+operations, so since then most of its disks were only two for each operation: the one that lost all it may and the one that
+lost nothing. No mixed one was looked at, and a planted mistake it had once found was not found any more; that is how it came
+out (2026-12-29). The harness makes at least four for each now. With them 21 of 5,359 disks do not open by themselves. The
+error is `Damaged` with the file's name, and does not say what to do. All of them open when the caller says to begin the lost log anew,
+and tell of it.
 
-**Three things that the hurts above did not ask,** found by others or by the above, asked now:
+**With that leave every hurt store opens** (`with_leave_to_begin_anew_every_hurt_store_opens_and_says_what_it_lost`): headers, zeros
+or nothing in place of each file, of each log, of all notes, of all files, with the index and without; 285 disks, 73 of which do
+not open without it. What is not there is told of, and every call works. Beginning anew removes what is left of the lost log.
+An empty folder is a new store, and a store of a newer program is refused.
 
-- Whether one wrong bit takes something that it is not in. `a_hurt_takes_nothing_but_what_it_is_in`: a bit in every record
-  of 3 stores, in its head, mark, fields and body. It fails on c1e4f9e5 (ignored): a wrong bit in the end of an erasure's
-  commit, its segment tidied since, an open without the index: a statement that nobody erased is gone at the next open.
-- Whether `Store::check` writes. It does on c1e4f9e5, on 44 of the 600 disks with a flipped bit of `proof_faults`. What is asked
-  of those after the check (that it takes changes, and that an erasure leaves no text) is not shown for a store that nobody
-  checked. On no disk that was only cut. The table of hurts above never calls it. Each look compares the files now.
+**A hurt takes only what it is in** (`a_hurt_takes_nothing_but_what_it_is_in`): one bit in the head, mark, fields and body of every
+record, and its sector as zeros and as noise, after erasures, tidyings and changed facts, with the index kept and gone, two
+opens: 11,729 hurts on 41d1b3f1, and nothing else reads differently. On c1e4f9e5 a statement that nobody erased was gone after 4
+of 7,653 single bits: an old erasure was done again on a tidied segment. The table above could not see that, for it takes any
+"damaged" as an answer. The last commit of each log is left out, for it may be cut off.
+
+Two more faults of c1e4f9e5 that are repaired: an erased row was shown with its keys only from the second open on (117 of 5,359
+disks that keep no syncs); and
+
+- `Store::check` wrote, on 44 of the 600 disks with a flipped bit of `proof_faults`. Each look compares the log's files before and
+  after now.
 - Zeros over whole records: above.
 
 **Facts that are gone, and whether the store says so** (`Opening::facts_lost`, written down for every later open). After each
@@ -256,9 +264,9 @@ A cut in the very open that finds the loss does not hide it: it is written down 
 Tested by part D, and in `proof_hurt::a_cut_in_the_open_that_finds_facts_lost_does_not_hide_it` with a cut after every
 operation of that open, after 89 hurts that lose facts.
 
-**Not so on c1e4f9e5, where a tidying meets a segment whose records are all zeros** (three ignored tests in `proof_hurt`): it
-takes them for what is needed no more, also without leave to give anything up, and deletes them. While the index is kept
-they read "damaged"; once it is made again nothing says that they ever were. For facts and for statements.
+**Zeros that the log did not write are damage** since 41d1b3f1. Before, a tidying took a run of whole records of zeros for what
+is needed no more, also without leave to give anything up, and nothing said afterwards that they ever were, for facts and for
+statements (found on c1e4f9e5, four tests in `proof_hurt`).
 
 Zeros over whole records in a segment that is not the last (from the header, to the end, or one record; 255 disks, both logs):
 
@@ -268,8 +276,8 @@ Zeros over whole records in a segment that is not the last (from the header, to 
 | the index made again | always, at that open and at each later one that makes it again |
 | rows erased with the index kept, then the index made again | always |
 | an erasure searching a tidied segment for a place that moved | always; every erasure works and no text is left |
-| tidied without leave, then the index made again | **never** (c1e4f9e5) |
-| the index made again, tidied with leave, made again once more | facts: always. Statements: only by the first open |
+| tidied without leave, then the index made again | always (never on c1e4f9e5): the tidying stops |
+| the index made again, tidied with leave, made again once more | always |
 
 A segment of facts that is gone, or without its header, can be given up by a tidying: tested with a cut at every fifth
 operation of the tidying and of writing the lost facts anew, each disk opened twice, with the index and without.
@@ -390,7 +398,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 44 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 47 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);
