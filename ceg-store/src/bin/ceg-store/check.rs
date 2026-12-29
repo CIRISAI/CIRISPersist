@@ -453,8 +453,9 @@ fn index(view: &View, anew: &Anew, faults: &mut Faults, out: &mut dyn Write) -> 
                 "index: it has format {f}, which this tool does not know, so it was not checked"
             )?);
         }
-        Found::Unusable => {
-            faults.add("index", None, "it does not open: damaged, or the power went when it was begun");
+        Found::Unusable(why) => {
+            let why = why.as_ref().map(|why| format!(" ({why})")).unwrap_or_default();
+            faults.add("index", None, format!("it does not open{why}: damaged, or the power went when it was begun"));
             return Ok(writeln!(out, "index: it does not open, so nothing was compared")?);
         }
         // it is not the index's fault, and the log tells of what is lost
@@ -519,6 +520,10 @@ fn index(view: &View, anew: &Anew, faults: &mut Faults, out: &mut dyn Write) -> 
     }
     if let Some(e) = done.err().or(answer.broke_off) {
         writeln!(out, "  and what is not named here was not compared, for the index could not be read to its end")?;
+        writeln!(
+            out,
+            "  a store that meets this makes its index again from the log, and the proofs in it are gone then"
+        )?;
         match e {
             Error::Damaged { file, at } => {
                 faults.add(&file, Some((at, 0)), "a block that does not match its checksum, or an entry that is none");

@@ -2,7 +2,7 @@
 use super::{
     look::{Change, Look},
     raw::{first, index_format, newer, note, AsIt, Body, Item, Kind, Record, Segment, What, HEADER, SMALL, TIDYING},
-    say::Stop,
+    say::{line, Stop},
 };
 use ceg_store::{
     index::{Index, MemoryIndex, RedbIndex, Walk, FORMAT},
@@ -49,8 +49,9 @@ pub enum Found {
     Missing,
     /// It is sound as far as its head, and of a format this tool does not know.
     OtherFormat(u8),
-    /// There is one, and it does not open.
-    Unusable,
+    /// There is one, and it does not open. Why, if the index says it. Whoever opens it begins a new one in its place: here
+    /// that was in memory only, and it is not used, for it is empty.
+    Unusable(Option<String>),
     /// It opens, and is not of this log, or the log has lost its end.
     OfAnotherLog,
     /// Never dropped: its engine would write once more, and on a file that was written wrong, under a right checksum, it
@@ -216,15 +217,21 @@ impl View {
         let mut covers = Default::default();
         let format = index_format(&files)?.filter(|f| *f != FORMAT);
         let mut index = match there {
-            Some(_) if format.is_some() => format.map_or(Found::Unusable, Found::OtherFormat),
+            Some(_) if format.is_some() => format.map_or(Found::Unusable(None), Found::OtherFormat),
             Some(m) if m.len() > 0 => match guarded(|| RedbIndex::open(files.clone())) {
-                // it was deleted to begin a new one
-                Ok(_) if files.is_deleted("index") || !is_whole(&files) => Found::Unusable,
+                Ok(index) if index.thrown_away().is_some() => {
+                    let why = index.thrown_away().map(why);
+                    // it is a new one, whose file is sound
+                    drop(index);
+                    Found::Unusable(why)
+                }
+                // it was deleted to begin a new one: there was none in it
+                Ok(_) if files.is_deleted("index") || !is_whole(&files) => Found::Unusable(None),
                 Ok(index) => {
                     covers = index.covers();
                     Found::There(RefCell::new(ManuallyDrop::new(index)))
                 }
-                Err(_) => Found::Unusable,
+                Err(e) => Found::Unusable(Some(why(&e))),
             },
             _ => Found::Missing,
         };
@@ -497,7 +504,10 @@ impl View {
                             opened by a program as old as this one throws it away";
                 writeln!(out, "note: the index has format {f}, and this tool knows {FORMAT}: {what}")?;
             }
-            Found::Unusable => writeln!(out, "note: the index does not open. The next open makes a new one")?,
+            Found::Unusable(why) => {
+                let why = why.as_ref().map(|why| format!(": {why}")).unwrap_or_default();
+                writeln!(out, "note: the index does not open{why}. The next open makes a new one")?;
+            }
             Found::OfAnotherLog => {
                 writeln!(out, "note: the index does not fit this log, and is not used here. {KEEP_IT}")?;
             }
@@ -569,6 +579,17 @@ impl View {
             writeln!(out, "  remove {loose} files of pieces that were not finished, or not removed")?;
         }
         Ok(())
+    }
+}
+
+/// Why an index does not open.
+fn why(e: &Error) -> String {
+    match e {
+        Error::Damaged { at: 0, .. } => "it has no sound head".into(),
+        Error::Damaged { at, .. } => format!("the block at {at} does not match its checksum"),
+        Error::Invalid(what) => (*what).into(),
+        // an engine's error can have bytes of the file in it
+        e => line(e),
     }
 }
 
