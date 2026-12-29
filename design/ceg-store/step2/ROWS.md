@@ -873,3 +873,53 @@ a process of its own. How: `index_again_measure.rs.txt`.
 - **It happens today with every release that moves `PROOF_RULES`**, for that text is in the version: from 63.4.0 to 63.9.0 it moved twice (26.1.0, 27.0.0, 27.4.0). It is there because
   a family and an address are read by tables of CIRISVerify. Most releases may leave these as they are; that was not looked into.
 - Not measured: a phone, a slow disk, a store with facts and blobs.
+
+## 20. The same update on SQLite, and where the time goes
+
+**Measured** on 2026-12-29, same machine and kind of build; `after_an_update_measure.rs.txt`: two builds that differ in the text of `PROOF_RULES` alone. A store has 2,000 key records with
+sound signatures, which are read, and for the rest messages that nobody reads. The time of an open is here that of the whole `Engine`.
+
+| 1,000,000 statements | SQLite | the new store |
+|---|---|---|
+| an open, the same release, nothing in the system's cache | 15.8 s | 3.3 s |
+| the same, in its cache | 1.9 s | 1.7 s |
+| **the first open after `PROOF_RULES` moved** | **1.9 s**: nothing is made again | **90 s**: the index is made again |
+| the first read of a row after it, which proves its statement again | 5.3 ms | 4.9 ms |
+| any other read of a row | 0.14 to 0.16 ms | 0.13 to 0.19 ms |
+| **the first open after a release that reads its columns from the statements anew** | **463 s** | the same 90 s |
+| most memory of the process | 1.0 to 1.1 GB | 33 MB, 47 MB while the index is made |
+
+With 17,000: after `PROOF_RULES` moved 0.07 s and 0.8 s; the columns anew 1.1 s.
+
+- **On both stores the proofs are run again at the reads and not at the open**, each once, and kept. That part costs the same. The index comes on top of it on the new store.
+- SQLite has the like of our making again: `index_v` (V309) says of a statement that its columns are to be read again, and the open does it before anybody is served, 500 to a
+  transaction. The test set it to 0 for all.
+- That an `Engine` opens in seconds and not in milliseconds is on both stores: on the new one its start reads all statements once (4 GB). Which question does it was not looked into.
+
+**Where the 86 s go**, by a clock around each part:
+
+| | |
+|---|---|
+| the index's own inserts (`index.add`, redb) | 70 s |
+| the rule reads the statement | 12 s |
+| the index is flushed on the way | 2.3 s |
+| the log is read and checked | 1.9 s |
+
+One of the four processors works. **No signature is proven** (none was counted, and `CegRule` calls no such thing). **More memory does not help**: with 64 and 256 MB for the index it is 89 and 91 s, with
+1 GB 68 s. So it is the work in redb and not the disk.
+
+## 21. What the rule takes from CIRISVerify
+
+Read in 27.4.0, and compared with 26.1.0 and 27.0.0, the two before it here.
+
+| what | where the rule uses it | did it change since 26.1.0 |
+|---|---|---|
+| `cde::decode`, which also refuses what is not in the one form | every statement, its header and its payload | **yes**, 26.1.0 to 27.0.0: a decimal whose large mantissa is divisible by ten is refused |
+| `namespace_match::family_id`, which only writes a name in another way | about ten names that stand in Persist | no |
+| `namespace_match::resolve`, which reads the registry | one name, that of the custody receipts | the registry did; this answer was not run on the old one |
+| `edition2::hash_digest_value`, `IDENTITY_REF_PREFIX` | the address of a custody receipt; to whom a welcome is addressed | the second no; the first was not compared |
+
+**So a fingerprint of families and addresses is not enough**: it would have missed the one change there was. (That one does no harm by itself. A read decodes each statement again, so an entry too many is
+passed over. The other way round, a decoder that takes what it refused before, a statement would be held and not be found.)
+
+The rest of the rule is Persist's own (`address_of`, `names_of`, `placement_of`, `room_of`), and **nothing notices today if one of them changes and `REVISION` stays**.
