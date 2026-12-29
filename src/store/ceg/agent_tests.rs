@@ -581,10 +581,11 @@ fn damage(folder: &Path, text: &str) {
     assert!(places > 0, "{text} is in no fact");
 }
 
-/// A damaged fact is an error for what asks for it and never "none"; others are not touched by it. What was damaged can
-/// be deleted, and a note or a cursor that is written anew is whole again.
+/// A list serves what is left of it, the versions of a record are an error, and what is written anew by whoever finds none
+/// counts as not there. Each damaged fact is told by its key. What was damaged can be deleted, and what is written anew is
+/// whole again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_damaged_fact_is_never_none() {
+async fn what_is_served_of_damaged_facts() {
     let folder = tempfile::tempdir().unwrap();
     let (a, here, either) = (AGENTS[0], GraphScope::Local, EdgeDirection::Both);
     let (hurt, whole) = (note(1, 1, 0), note(2, 2, 1));
@@ -600,6 +601,10 @@ async fn a_damaged_fact_is_never_none() {
     new.set_agent_record_view(a, &hurt.name_key, Some(&view(&[], 77_002)))
         .await
         .unwrap();
+    let beside = view(&[1], View::FORGOTTEN_BESIDE);
+    new.set_agent_record_view(a, &whole.name_key, Some(&beside))
+        .await
+        .unwrap();
     let heard = Heard {
         origin: hurt.origin.unwrap(),
         at_us: 77_003,
@@ -611,30 +616,66 @@ async fn a_damaged_fact_is_never_none() {
     let mut tie = edge("tie", ("user/1", "user/2"), here, 1);
     tie.attributes = json!("Numbat");
     new.upsert_edge(tie, false).await.unwrap();
+    let other = edge("other", ("user/2", "user/3"), here, 1);
+    new.upsert_edge(other, false).await.unwrap();
     drop(new);
-    for text in ["Quagga-1", "77001", "77002", "77003", "Zorilla", "Numbat"] {
+    let beside = format!(":{}", View::FORGOTTEN_BESIDE);
+    for text in [
+        "Quagga-1", "77001", "77002", "77003", "Zorilla", "Numbat", &beside,
+    ] {
         damage(folder.path(), text);
     }
     let new = CegBackend::open(folder.path()).await.unwrap();
     assert!(new.absence().sure(), "each key is known");
-    assert!(new.agent_record_noted(&hurt.row).await.is_err());
+    assert_eq!(new.agent_record_noted(&hurt.row).await.unwrap(), None);
     assert!(new.agent_record_versions(a, &hurt.name_key).await.is_err());
-    assert!(new.agent_records_noted(a).await.is_err());
-    assert!(new.agent_record_writers(a).await.is_err());
-    assert!(new
-        .agent_records_to_grant(a, &hurt.by, &id(9), 9)
-        .await
-        .is_err());
+    let left = std::slice::from_ref(&whole);
+    assert_eq!(new.agent_records_noted(a).await.unwrap(), left);
+    assert_eq!(
+        new.agent_record_writers(a).await.unwrap(),
+        std::slice::from_ref(&whole.by)
+    );
+    let owed = async |n: &Note| {
+        new.agent_records_to_grant(a, &n.by, &id(9), 1)
+            .await
+            .unwrap()
+    };
+    assert_eq!(owed(&hurt).await, []);
+    assert_eq!(owed(&whole).await, left);
     assert!(new.agent_record_granted(&hurt.row, &id(9)).await.is_err());
-    assert!(new.agent_record_feed(a).await.is_err());
-    assert!(new.agent_record_readers().await.is_err());
-    assert!(new.agent_record_view(a, &hurt.name_key).await.is_err());
-    assert!(new.agent_record_origin(a).await.is_err());
+    assert_eq!(new.agent_record_feed(a).await.unwrap(), None);
+    assert!(new.agent_record_readers().await.unwrap().is_empty());
+    assert_eq!(
+        new.agent_record_view(a, &hurt.name_key).await.unwrap(),
+        None
+    );
+    let beside = new.agent_record_view(a, &whole.name_key).await.unwrap();
+    assert!(beside.is_some_and(|v| v.is_forgotten_beside()));
+    assert_eq!(new.agent_record_origin(a).await.unwrap(), None);
     assert!(new.get_node("user/1", here).await.is_err());
-    assert!(new
-        .get_edges_for_node("user/2", here, either, None)
-        .await
-        .is_err());
+    let edges = new.get_edges_for_node("user/2", here, either, None).await;
+    assert_eq!(edges.unwrap().len(), 1, "the whole one");
+    let told: Vec<_> = new
+        .news()
+        .damaged
+        .into_iter()
+        .map(|d| (d.kind, d.met))
+        .collect();
+    let once = [
+        "AGENT_FEED",
+        "AGENT_NOTES",
+        "AGENT_ORIGIN",
+        "AGENT_VIEWS",
+        "GRAPH_EDGES",
+        "GRAPH_NODES",
+    ];
+    let met = |k: &'static str| (k, 1 + usize::from(k == "AGENT_VIEWS"));
+    assert_eq!(told, once.map(met));
+    let mut anew = edge("tie", ("user/1", "user/2"), here, 1);
+    anew.attributes = json!("Wombat");
+    new.upsert_edge(anew, false).await.unwrap();
+    let edges = new.get_edges_for_node("user/2", here, either, None).await;
+    assert_eq!(edges.unwrap().len(), 2);
     let over = new
         .upsert_node(node("user/1", here, 1, 1, ""), 0, false)
         .await;
@@ -657,7 +698,8 @@ async fn a_damaged_fact_is_never_none() {
     assert!(new.delete_node("user/1", here, true).await.unwrap());
     assert_eq!(new.get_node("user/1", here).await.unwrap(), None);
     let edges = new.get_edges_for_node("user/2", here, either, None).await;
-    assert!(edges.unwrap().is_empty());
+    assert_eq!(edges.unwrap().len(), 1, "of another node");
+    assert!(!new.delete_node("user/3", here, true).await.unwrap());
     let of_the_graph = [
         spaces::GRAPH_NODES,
         spaces::GRAPH_EDGES,
@@ -688,6 +730,25 @@ async fn a_damaged_fact_is_never_none() {
     ];
     assert_eq!(keys_in(&new, &of_notes).await, 3, "of the whole one");
     assert!(files_with(folder.path(), b"uagga-1").is_empty());
+}
+
+/// A page of what is owed is full though a damaged note stands before the others, and their writer is still one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_damaged_note_is_not_in_the_way_of_the_next() {
+    let folder = tempfile::tempdir().unwrap();
+    let (a, hurt) = (AGENTS[0], note(1, 1, 0));
+    let behind = (2..).map(|n| note(n, n, 0)).find(|n| n.row > hurt.row);
+    let behind = behind.unwrap();
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    for n in [&hurt, &behind] {
+        new.agent_record_note(a, n).await.unwrap();
+    }
+    drop(new);
+    damage(folder.path(), "Quagga-1\"");
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    let owed = new.agent_records_to_grant(a, &hurt.by, &id(9), 1).await;
+    assert_eq!(owed.unwrap(), [behind]);
+    assert_eq!(new.agent_record_writers(a).await.unwrap(), [hurt.by]);
 }
 
 /// In a store that lost facts nobody knows of, each read that finds none goes on and is counted, and what is there is read.

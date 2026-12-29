@@ -4,7 +4,8 @@
 //!
 //! - Each write is one change of facts under the one writer's lock, so a cut or a panic leaves all of it or nothing.
 //! - **A record's name is a text about somebody.** It is in the value of a note and in no key.
-//! - A damaged fact is an error for its key, never "none". A write that puts the whole fact anew mends it.
+//! - A damaged fact of these is met by [`super::noted`], which tells the host. What is served then is in section 13 there: a
+//!   list serves the rest; the versions of a record are an error; what a sync or a put writes anew counts as not there.
 //!
 //! `shell.py` does not write this trait, because it has a constant beside its functions. A new function is added here by
 //! hand.
@@ -14,7 +15,8 @@ use ciris_verify_core::cde::{self, Value};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::blobs::facts::{decode, encode, get, hash, is_there, key, sha_at, under, Batch, Sha};
+use super::blobs::facts::{encode, get, hash, is_there, key, sha_at, under, Batch, Sha};
+use super::fold::before;
 use super::{spaces, CegBackend, CegStore, Failed};
 use crate::ask::agent_record_notes::{
     AgentRecordNotes, Heard, NameKey, Note, Origin, Seen, StoreMark, View, Writer,
@@ -170,15 +172,17 @@ fn forget(store: &CegStore, batch: &mut Batch, row: &Sha) -> Kept<()> {
     Ok(())
 }
 
-/// The notes of these rows, in their order. One that went since its key was read is left out: reads take no lock.
-fn notes(store: &CegStore, rows: impl IntoIterator<Item = Sha>) -> Kept<Vec<Note>> {
-    let mut out = vec![];
-    for row in rows {
-        if let Some(n) = get::<Noted>(store, spaces::AGENT_NOTES, &row)? {
-            out.push(n.note(row)?);
-        }
-    }
-    Ok(out)
+/// The note of this row.
+fn note_of(store: &CegStore, row: Sha) -> Kept<Option<Note>> {
+    let noted = get::<Noted>(store, spaces::AGENT_NOTES, &row)?;
+    noted.map(|n| n.note(row)).transpose()
+}
+
+/// The notes of these rows, in their order, at most `limit`. One that went since its key was read is left out, for reads
+/// take no lock, and so is a damaged one: a full sync opens its row again and writes it anew.
+fn notes(store: &CegStore, rows: Vec<Sha>, limit: usize) -> Kept<Vec<Note>> {
+    let notes = rows.into_iter().map(|row| before(note_of(store, row)));
+    notes.filter_map(Result::transpose).take(limit).collect()
 }
 
 /// The keys of `space` that begin with `prefix`, but for those that begin with `prefix` and `but`, which are jumped over.
@@ -257,7 +261,8 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_noted(&self, row: &RowId) -> Result<Option<Note>, Error> {
         let (row, absence) = (row.0, self.absence());
         self.store("agent_record_noted", move |store| {
-            let note = notes(store, [row])?.pop();
+            // whoever asks opens the row then, and writes the note anew
+            let note = before(note_of(store, row))?;
             if note.is_none() {
                 absence.may_lack("agent_record_noted");
             }
@@ -271,8 +276,12 @@ impl AgentRecordNotes for CegBackend {
         self.store("agent_record_versions", move |store| {
             absence.may_lack("agent_record_versions");
             let keys = under(store, spaces::AGENT_NOTES_NAMED, &prefix)?;
-            let rows: Vec<Sha> = keys.iter().map(|k| sha_at(k, 64)).collect::<Kept<_>>()?;
-            Ok(notes(store, rows)?)
+            // A damaged one is an error here: it may be a forgetting, and without it an older version would count again. So it
+            // is too where its row is gone and no sync can write it anew.
+            let versions = keys.iter().map(|k| note_of(store, sha_at(k, 64)?));
+            Ok(versions
+                .filter_map(Result::transpose)
+                .collect::<Kept<_>>()?)
         })
         .await
     }
@@ -284,7 +293,7 @@ impl AgentRecordNotes for CegBackend {
             let keys = under(store, spaces::AGENT_NOTES_NAMED, &agent)?;
             let mut rows: Vec<Sha> = keys.iter().map(|k| sha_at(k, 64)).collect::<Kept<_>>()?;
             rows.sort_unstable();
-            Ok(notes(store, rows)?)
+            Ok(notes(store, rows, usize::MAX)?)
         })
         .await
     }
@@ -321,12 +330,12 @@ impl AgentRecordNotes for CegBackend {
                 .find(|k| k.starts_with(&agent))
             {
                 let row = sha_at(&k, 96)?;
-                from = match get::<Noted>(store, spaces::AGENT_NOTES, &row)? {
+                from = match before(get::<Noted>(store, spaces::AGENT_NOTES, &row))? {
                     Some(n) => {
                         out.push(n.writer()?);
                         behind(&k[..64])
                     }
-                    // it went since its key was read: the next of this writer
+                    // it went since its key was read, or is damaged: the next of this writer
                     None => key(&[&k, &[0]]),
                 };
             }
@@ -351,8 +360,7 @@ impl AgentRecordNotes for CegBackend {
             let keys = under_but(store, spaces::AGENT_NOTES_GIVEN, &prefix, &set)?;
             let mut rows: Vec<Sha> = keys.iter().map(|k| sha_at(k, 96)).collect::<Kept<_>>()?;
             rows.sort_unstable();
-            rows.truncate(limit as usize);
-            Ok(notes(store, rows)?)
+            Ok(notes(store, rows, limit as usize)?)
         })
         .await
     }
@@ -380,7 +388,17 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_view(&self, agent: &str, name: &NameKey) -> Result<Option<View>, Error> {
         let (at, absence) = (view_key(agent, name), self.absence());
         self.store("agent_record_view", move |store| {
-            let Some(v) = get::<Shown>(store, spaces::AGENT_VIEWS, &at)? else {
+            let view = get::<Shown>(store, spaces::AGENT_VIEWS, &at);
+            // An error would keep the agent from changing the node and from forgetting it, for nothing writes a view
+            // without reading it first. That another agent forgot the record is known without the value.
+            let damaged = matches!(view, Err(StoreError::Damaged { .. }));
+            if damaged && is_there(store, spaces::AGENT_BESIDE, &at)? {
+                return Ok(Some(View {
+                    shown: vec![],
+                    graph_version: View::FORGOTTEN_BESIDE,
+                }));
+            }
+            let Some(v) = before(view)? else {
                 absence.may_lack("agent_record_view");
                 return Ok(None);
             };
@@ -442,7 +460,7 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_origin(&self, agent: &str) -> Result<Option<Heard>, Error> {
         let (agent, absence) = (hash(agent), self.absence());
         self.store("agent_record_origin", move |store| {
-            let Some(b) = get::<Began>(store, spaces::AGENT_ORIGIN, &agent)? else {
+            let Some(b) = before(get::<Began>(store, spaces::AGENT_ORIGIN, &agent))? else {
                 absence.may_lack("agent_record_origin");
                 return Ok(None);
             };
@@ -470,7 +488,7 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_feed(&self, agent: &str) -> Result<Option<StatementCursor>, Error> {
         let (agent, absence) = (hash(agent), self.absence());
         self.store("agent_record_feed", move |store| {
-            let Some(r) = get::<ReadTo>(store, spaces::AGENT_FEED, &agent)? else {
+            let Some(r) = before(get::<ReadTo>(store, spaces::AGENT_FEED, &agent))? else {
                 absence.may_lack("agent_record_feed");
                 return Ok(None);
             };
@@ -502,9 +520,8 @@ impl AgentRecordNotes for CegBackend {
             absence.may_lack("agent_record_readers");
             let mut out = vec![];
             for k in under(store, spaces::AGENT_FEED, &[])? {
-                if let Some(value) = store.fact(spaces::AGENT_FEED, &k)? {
-                    out.push(decode::<ReadTo>(&value)?.agent);
-                }
+                let reads = before(get::<ReadTo>(store, spaces::AGENT_FEED, &k))?;
+                out.extend(reads.map(|r| r.agent));
             }
             out.sort();
             Ok::<_, Failed<Error>>(out)
