@@ -284,7 +284,8 @@ Three things read rows and note too little today, because no kept reading asks t
 
 | | an answer that rests on rows alone | an answer that rests on a fact of the table above |
 |---|---|---|
-| SQLite, Postgres | `still_good` may be true: rows move a count | **`still_good` is always false.** The form is there, and Edge asks again as today. A test pins it |
+| SQLite | `still_good` may be true: rows move a count | **`still_good` is always false.** The form is there, and Edge asks again as today. A test pins it |
+| Postgres | always false, see below | always false |
 | the new store | may be true | may be true: the store notes each such change at its commit |
 
 It is not the gate that decides which column holds, but what the reading asked: one that met a fact has met it, whatever gate it was. A message row can be told by rows alone; a small file's row asks for a tombstone.
@@ -311,8 +312,9 @@ entry has a count, a kind and a key of 32 bytes. It means: an answer to a questi
 **The moment between the change and the note.** A commit makes the change readable before the list in memory can say so. An entry made before the commit leaves the same hole for a value that is read between the two. So there are **two counters: `begun`, moved before each change, and `ended`, moved after it**, also after an error or a panic, for
 the change may be there. A value can hold only if both were equal when its question was asked and `begun` has not moved up to the `catch_up` that saw it. `still_good` is true only if `begun` has not moved since the last `catch_up`. It reads two numbers and waits for nobody.
 
-The same holds for the statements on every store, today's too: the count in the database is right, but between two `catch_up`s only the process knows that something was written. There `begun` and `ended` are moved by **every** write of the backend, whatever it writes, at the one place where all writes go through. So none can be
+The same holds for the statements on every store, today's too: the count in the database is right, but between two `catch_up`s only the process knows that something was written. SQLite has one place where every write goes through (`SqliteBackend::write`, READ), so `begun` and `ended` are moved there by **every** write, whatever it writes. None can be
 forgotten, and a write that changed nothing the value rests on costs one `catch_up`, after which the value says true again.
+**Postgres has no such place**: reads and writes both take a client from the pool (`get_client`), and another process may write beside it. So on Postgres every value says false, those of the rows too, until somebody needs it and builds such a place.
 
 **The door in the directory trait**, with a default for every store that keeps no such log:
 
