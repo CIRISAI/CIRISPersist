@@ -2321,6 +2321,15 @@ with nothing left out. 25 steps a second on two worlds at a time; expected to en
   groups of functions into the backend after it; a shorter run of 100,000 steps on the commit named for
   tag B comes on top.
 
+**The door that says what a store takes on disk answers on the new store** (part "blobs", a8e03451;
+`Engine::store_space`; not merged yet). A put that has returned is counted, with no call before: the
+number is the lengths of the store's files. The index grows in steps that can come at any put (mostly
+some 100 KB, sometimes a third of itself), so the growth is never less than the bytes put and can be a
+step more: 1.20 MB of rows took 1.84 MB. "Free inside" is 0 and means "not known" there, since erased
+text keeps its room until a tidying and nothing tidies a node. The first call after an open takes 0.12
+s for 100,000 pieces, every later one under 0.1 ms, with no lock. Six planted mistakes caught, two of
+them only after a new test of a race.
+
 The dial hints are written (part "agent", 1e53c403; three tests through the engine's doors on both
 stores, 600 random calls beside SQLite, 11 planted mistakes caught); part S runs the whole suite before
 they are merged, then Edge runs its five again.
