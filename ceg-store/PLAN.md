@@ -3944,6 +3944,66 @@ with the known ones. A test file of step 2 had no arm for Postgres; mended there
 **The doors:** their test file did not build where Postgres is built in; mended (c24a4636); every
 set runs again from nothing.
 
+### Step 2's last commit on v63.8.0 is merged; step 2 stands on the tag; the repair's gap (2026-12-29, 08:48 UTC)
+
+**`ceg-store/step2` is at 5af66abc:** part S's e02aff66, the last commit on v63.8.0, and 84ee84bf
+on it (two arms for Postgres in one test file).
+- The lead's check of that tree, a build folder made from nothing, `sqlite test-anchor ceg
+  ceg-under-test`, every test file but `key_walk_needed`: 2,777 passed, 24 failed, 27 ignored. The
+  24 are all on `design/ceg-store/step2/tests/take-an-address-and-fail.tsv`, by name; the list's
+  other two are not built in that set. `cargo check` with SQLite alone; clippy in three sets;
+  `shell.py check`: 482 wanted, 0 new, 0 twice. Not run by the lead: Postgres, Python.
+- Part S's own whole run: 3,299 tests, 3,271 pass, the 26 of the list; two ran out of time beside
+  its planted mistakes and pass alone.
+**Step 2 on the tag** ("on 63.9", `ceg-store/s2-on-639` at 2cf9b238, its runs): SQLite 2,657 of
+2,657; the new store 2,784 of 2,808 and, with more features, 3,257 of 3,284, the rest known by
+name; without the new store, with Postgres 16 and Python, 4,130 of 4,130; the anchor's files on
+Postgres 412 of 412. The new store with Postgres is compiled and not run. It merges 5af66abc next;
+part S then makes the first commit on the tag on that head (its 45ce2115: "agent" 28d15b04, the
+halts' record, "blobs" 7c5f9d50), and "beside" runs the final million on it.
+**"Beside", the final run, agreed:** 1,000,000 steps, new seeds, both sides on disk, with real
+shares for what the first run did not reach (the accord 3.5%, builds and trees 3.2%, the agent's
+graph 4.3%, grants 2.6%, MLS 2.5%, files 9.8%); 40 worlds of lost facts apart. A trial of 100,000
+steps runs on 5af66abc now and is reported as a trial.
+
+**The hole's repair** is pushed by part B (`ceg-store/b-log`, d44c7a14; not merged): the witness is
+the file `confirmed`, three places for each log; +4,256 bytes. Part E tried it: 0 of 1,776 closed
+disks silent (888 of 888 without an index before), no alarm on 8,544 ordinary power cuts.
+- **A gap, to mend before the merge:** if two of the three places are hurt after a clean close and
+  the old first one is left, it reads as "nothing was confirmed", and every commit goes without a
+  word. A hurt witness must not be worse than none.
+- **The limit reaches further than one commit:** as many commits as the word lags behind, and the
+  word waits for no sync. The lead does not accept a reach that the system's page cache sets:
+  part B bounds it by a number of commits or seconds that the store controls.
+- Part G's tool agrees with the store on every disk of its simulator (`ceg-store/g-tool`,
+  26ec6ba1, on d44c7a14): of 20,000 logs damaged up to their end, 852 are told by nobody, all
+  within the limit above. It takes part B's next hash as its base.
+**Decided: a whole statement is never called "damaged".** Where the index was given up and a
+reader holds a place from before a tidying, `Store::read` answers `IndexBroken`. Part D changed it.
+**Merged into step1** (d592d907): part E's 86b86736, with few syncs at full size. 220,512 disks
+that say `BestEffort`: nothing wrong, missing or untold. 217,688 that say `Synced` and lie: no
+wrong or older value; 309 mixed indexes that no open tells of, a row too many on 140 of them, a
+row missing on none; `Store::check` finds 309 of 309. The lead's check: 469 passed, 0 failed, 29
+ignored. **Staged, in the lead's check:** step 4's mover for the crate (621e46b2; read by the lead).
+**The fork:** 49c005d1 is green on all six jobs: arm64 445 passed, Intel 445, Windows 442, none
+failed. The one failure on arm64 was on the commit before, in a test of the turns; part B has it.
+
+**The halts' record:** a read error that passes answers "a halt stands" for that question and
+writes nothing; an error that is still there at the next open counts as damage (43a1b19f). The
+door's own write does nothing while the error lasts, so that a halt arrives.
+**Step 5:** of 351 functions 132 go, 37 stay because a document names them, 182 stay. Of 186
+Python doors 111 have a caller in a host, 4 only in tests, 71 none; the 71 are for a later pull
+request.
+**Step 4:** "go on without these, by name" is built: naming a row never loses it; only a row that
+is damaged and named is left out, and it is told at each open. 3,589 power cuts under the files of
+both stores, all well; 38 of 38 planted mistakes caught. Persist's whole suite on it is running.
+**The doors:** the test for a chunk that two files share also has a peer who is in both rooms
+(b3749bc8). The Edge lead mends how its adapter chooses the stream that the file gate is asked for.
+A scene it met (the same bytes posted as two files under two stream ids) is run on both stores by "blobs".
+**Step 3:** part A is built in another form than the table: a reading notes each question it puts
+to the store, and a changed row ends the readings whose question it can answer. Each hole of the
+review gets a scene and a planted mistake. The suite on `ceg-store/s3-tips` runs.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
