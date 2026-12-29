@@ -607,11 +607,24 @@ f127b14d, which passed on all three, no kill cut a commit off: 273 on the arm64 
 the Intel one, 37 and 110 on Windows. On Windows and arm64 it was never seen, and only the simulator shows that case. The
 test says "NOT SEEN" when it saw none.
 
-**OPEN, and red: what a refused open found is told to nobody** (`what_a_refused_open_found_is_told_by_the_next`, ignored; measured on 4c3bada88). An open that is refused for want of
-room has mended the log already, and returns only the error. Of 1,626 refused opens (one workload, every 23rd cut, nine kinds of hurt, with the index and without) 754 were followed by an open that
-tells less than an open with room at once: a note that was hurt is not in `damage`, nor (2 cases, on a disk that keeps no syncs) that the log was begun anew; `cut` is 0 where bytes were cut off;
-`counts` is another; `index_broke` is `None`. **What is read, `facts_lost` and `statements_lost` were the same in all 1,626**, and each store opened when there was room. A second refused open loses no more than the first.
-How far it reaches: the run with FULL is not made, and only opens refused for want of room were asked, no other error.
+**OPEN, and red: what an open that did not succeed has found is told to nobody** (`what_a_refused_open_found_is_told_by_the_next`, ignored; the code of 4c3bada88). An open mends the log before it
+is done, and if it ends in an error, or is killed, the next one finds it mended. One workload, 15 disks (one of them made: a segment was tidied, its new file is lost, the old one is back), 15 kinds of
+hurt, with the index, without, and with a new rule, syncs kept and not. Each number is of opens that did not succeed, and after how many of them the next one told all that an open at once tells of the same disk:
+
+| How the open ended | Of these | told all |
+|---|---|---|
+| no room, once; twice in a row; once and killed behind it | 648 each | 374 each |
+| no room, killed in it; the power went in it | 648; 648 | 488; 497 |
+| room, killed in it; the power went in it | 1,236; 1,236 | 834; 807 |
+| room, a sync failed; a write stopped half way | 421; 394 | 301; 298 |
+
+Not told is that a note was hurt (`damage`), how much was cut off (`cut`), why the index was given up (`index_broke`), and `counts` is another. **What is read was the same after each** (a run with five times the disks met what is next here), but for the names of lost facts and
+pieces that only the index had, where it was torn off while it was made again: then `facts_lost` says that some are lost. How far it reaches: the run with FULL is not made, and one place of each open was tried, chosen anew for each disk.
+
+**OPEN, and red: a kill in an open can cost statements that are whole, and nothing says so** (`a_kill_in_the_open_that_cuts_the_end_takes_nothing_confirmed`, ignored; the code of 4c3bada88). It takes three things at once: the
+last confirmed commit is damaged, behind it is the torn end of another one, and the process is killed between two operations of the open that cuts that end off. The end of a commit says that the one before it was confirmed,
+and the first open listens to it. It cuts it off before it has written that down. So the next one takes the damaged commit for a torn one, and cuts it off with the statements in it that are whole. On 67 made disks 24 of 5,349 opens after a kill did that.
+Without the torn end the same damage looks like a torn commit from the start, as long as the log's own word waits for its sync (up to 32 commits): that limit was known. With `vouch_safely` before the cut, in a copy, it was 0 of 5,416.
 
 **Which reads can say "the disk is full"** (4c3bada88). When the index waits for room, every question that needs it does: `statement`, `held`, `feed`, `newest`, `row`, `voices`, `rows_from`, `statements_from`,
 `namers`, `waiting`, `under`, `rows_under`, `room`, `facts`, `fact`, `pieces`, `has_piece`, `read_piece`, `losses`. `Store::read` with a place in hand works, but where that record is damaged (9 of 15); `trouble` always
