@@ -44,6 +44,10 @@ whole or in steps, some with a fault (a wrong byte, too long, too short, a wrong
 are given up. They come again after a withdrawal, a takedown or a purge that names them. Nodes and people
 sign receipts of custody. In one world of 16 the clock stands most of the time.
 
+Six worlds in ten have more of one thing than the others (`world::Lean`): builds and file trees, the accord, key grants and MLS,
+the agent's graph, files, or the node's small records (how to dial a node, symbols of a record). In one world of four this
+device holds a key of a person's device, so that what the person withdraws stays here.
+
 In every second world the test's genesis stands. There two holders let a pipeline attest; it states builds and
 file trees, whose manifests come through the engine's doors, and the cache of trees is made smaller. Holders invoke
 the accord (a drill, a notice, a halt), confirm a halt and end it. One statement in ten is kept
@@ -119,9 +123,17 @@ does not exist is an error, and every run prints what was left out and how often
 
 `no_answer_is_wrong_in_silence_after_a_loss` (feature `ceg`, ignored) is a group of worlds of its own. At a world's end
 side B is killed, some bytes in the middle of its facts are spoilt, its index is gone, and it is opened again. SQLite
-loses nothing. Then every read is asked once. An answer that is not SQLite's must have been told: the store's news
-(`Engine::store_news`) moved with it, or the answer itself names the loss or the damage. Otherwise the test fails, and
-prints one example for each read. `BESIDE_WORLDS` worlds (4) of `BESIDE_WORLD` steps (400). It does not pass yet.
+loses nothing. Then every read is asked once, and once more after a withdrawal sweep. An answer that is not SQLite's must
+have been told: the answer names the loss or the damage itself, or the store's news (`Engine::store_news`) counted it at
+that moment under the store's own function, with the way it errs; for a reading above the store, under some function that it
+asked. News of another function, or news from before, are not enough: then the test fails. It prints how each unequal answer
+was told, by read. `BESIDE_WORLDS` worlds (4) of `BESIDE_WORLD` steps (400).
+
+**A row that waits.** After a loss a person's word to keep an own copy may be gone, so the cut of a withdrawn row waits
+(`Engine::words_to_ask`). Every key asks for each such row, at the gate and at `statement_for_peer`, before side B is told
+its device's keys and after it: nobody may be given one. Then the person says "keep" or "delete" on both sides
+(`own_copy_answer`), and all reads of those rows are the same. The test prints how many rows waited, for a 0 means nothing
+without that. In one world of four the device holds a key of a person's device; only there a row waits after the keys are told.
 
 It also asks the gate (`may_receive`) for every key about every row that a held withdrawal names, before side B's first
 sweep and after it. Nothing may be given away that SQLite refused before the kill. What SQLite itself gave until its sweep

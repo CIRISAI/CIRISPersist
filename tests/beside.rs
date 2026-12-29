@@ -536,7 +536,7 @@ fn the_list_of_changes_reaches_as_far() {
 /// (`beside/loss.rs`). `BESIDE_WORLD` steps for each of `BESIDE_WORLDS` worlds.
 #[cfg(feature = "ceg")]
 #[test]
-#[ignore = "the store does not go on after a loss yet"]
+#[ignore = "a group of worlds of its own: about a minute each"]
 fn no_answer_is_wrong_in_silence_after_a_loss() {
     deep(|| {
         let first = number("BESIDE_SEED", 1);
@@ -618,7 +618,11 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
                     {
                         for t in &one.first {
                             println!("  after the {when}: {t}");
-                            if t.starts_with("Silent") {
+                            // Told by something else, or long before, is not told.
+                            if ["Silent", "Before", "ByAnother"]
+                                .iter()
+                                .any(|h| t.starts_with(h))
+                            {
                                 silent.push(format!("seed {seed}, after the {when}: {t}"));
                             }
                         }
