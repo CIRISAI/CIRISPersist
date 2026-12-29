@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Every planted mistake of step 3, on the commit that is checked out (CIRISPersist#1389).
 
-    python3 plants.py tips|a|door FOLDER        FOLDER: a checkout that nothing else uses, with no change in it
+    python3 plants.py tips|a|door FOLDER [MISTAKE ...]        FOLDER: a checkout that nothing else uses, with no change in it
 
 It writes all mistakes of a set into the source, each behind the variable PLANT, builds once, and runs the tests once with none and once with
 each. It ends with the names of those that NO test found, and with a failure if there is one, or if the tests fail with no mistake planted. The
@@ -58,6 +58,8 @@ A = {
         "kept_reading_scenes": {},
         "kept_seat_readings": {"args": ["sqlite"]},
         "kept_readings_random": {"env": {"KEPT_WORLDS": "1..3"}},
+        # The library's own: `put` is a race in the random worlds, found in one run and not in the next.
+        "lib": {"args": ["ask::seats::kept_sets", "ask::touches"]},
     },
     "plants": ["all", "ids", "keys", "targets", "rooms", "groups", "about", "families", "over", "behind", "wide", "put", "stub", "bound",
                "sql"],
@@ -102,7 +104,10 @@ def main():
     if git("status", "--porcelain", "--untracked-files=no"):
         sys.exit("the checkout has changes in it")
     head = git("rev-parse", "HEAD").strip()
-    plants, unfit, tried, missed = which["plants"], [], [], []
+    chosen = sys.argv[3:] or which["plants"]
+    if set(chosen) - set(which["plants"]):
+        sys.exit("no such mistake: " + ", ".join(set(chosen) - set(which["plants"])))
+    plants, unfit, tried, missed = chosen, [], [], []
     clean = ["nothing ran"]
     try:
         for name, path, old, new in which["edits"]:
@@ -114,16 +119,17 @@ def main():
                 text = text.replace(old, new.replace("%s", on(name)), 1) if old in text else None
             if text is None:
                 print("%-14s DOES NOT FIT: its text is not in %s any more" % (name, path), flush=True)
-                unfit.append(name)
+                if name in plants:
+                    unfit.append(name)
                 continue
             open(path, "w").write(text)
         cargo = ["cargo", "test", "--features", "sqlite test-anchor", "--no-fail-fast"]
         for t in which["tests"]:
-            cargo += ["--test", t]
+            cargo += ["--lib"] if t == "lib" else ["--test", t]
         built = subprocess.run(cargo + ["--no-run"], cwd=folder, capture_output=True, text=True)
         if built.returncode:
             sys.exit(built.stderr[-3000:])
-        bins = {t: re.search(r"tests/%s\.rs \((.*)\)" % t, built.stderr).group(1) for t in which["tests"]}
+        bins = {t: re.search(r"%s\.rs \((.*)\)" % ("src/lib" if t == "lib" else "tests/" + t), built.stderr).group(1) for t in which["tests"]}
 
         def found_by(plant):
             red, ran = [], 0
