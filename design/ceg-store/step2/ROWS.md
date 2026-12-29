@@ -738,7 +738,7 @@ names, as Persist does. A read is never an error, a blob is never half there, an
 
 **All of them again, on any commit:** `python3 design/ceg-store/step2/plants_rows.py FOLDER` writes 85 mistakes into a checkout, builds once and runs the tests
 with each: 49 of the reads, the rule, a genesis and the threads, and a write without the lock for each of the 36 functions, `drop_held_row` among
-them. It takes some 20 minutes on four cores. On `c38d7e5b` none was missed. A mistake whose text is gone stops it, by name. Not in it: the
+them. It takes some 20 minutes on four cores. On `c38d7e5b` none was missed (that commit is taken back since). A mistake whose text is gone stops it, by name. Not in it: the
 comparison with a deceived count (chance), the stub of a row not held (`tests/ceg_erase.rs`, by hand), and `tests/ceg_damaged_row.rs` and `tests/halt_lost.rs`.
 
 **Mistakes planted, each alone:**
