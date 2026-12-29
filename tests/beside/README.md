@@ -23,7 +23,7 @@ BESIDE_B='ceg://{}/store' ...
 | `BESIDE_SEED`, `BESIDE_STEPS` | the world, and how long it is | 1, 600 (the long run 1,000,000) |
 | `BESIDE_WORLD`, `BESIDE_JOBS` | long run: steps of a world, worlds at a time | 1,000, half the cores |
 | `BESIDE_KEEP` | long run: a file that keeps the counts of each world that ended; a run started again with it goes on after them. It refuses a file of another program or of other settings | nothing kept |
-| `BESIDE_TELL` | print counts and times by read, by step and by the door's answer; `steps`: a case prints each step's answers | |
+| `BESIDE_TELL` | print counts and times by read, by step and by the door's answer; `steps`: each step's answers too | |
 | `BESIDE_LEAVE_OUT` | what a store cannot do yet (below) | nothing |
 | `BESIDE_PLANT` | a planted difference around side B, by name | none |
 | `BESIDE_ONLY` | `every_planted_difference_is_found`: only names with one of these words | all |

@@ -153,6 +153,7 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
     if begins_with_genesis(s.seed) && !s.genesis() {
         stats.left_out.insert("step:genesis".into(), 1);
     }
+    let tell = std::env::var("BESIDE_TELL").is_ok_and(|t| t == "steps");
     let since = Instant::now();
     for n in 0..s.steps {
         so_far(&stats, since);
@@ -170,6 +171,12 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
 
         let (a, b, differ) = pair.act(&step, &mut stats);
         stats.steps += 1;
+        if tell {
+            let (a, b) = Ans::show(&a, &b);
+            let of = step.op.file().map(|(row, _)| row.hex());
+            let (n, what) = (step.n, &step.what);
+            println!("step {n} {what} {of:?}\n  A {a}\n  B {b}");
+        }
         if !matches!(step.op, Op::Mark | Op::Reopen | Op::Kill) {
             let out = match step.op.file() {
                 Some(_) => outcome_of_bytes(&a),
