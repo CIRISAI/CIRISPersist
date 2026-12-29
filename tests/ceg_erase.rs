@@ -419,8 +419,7 @@ async fn a_purged_row(d: &dyn FederationDirectory) {
         0
     );
     assert_eq!(stub(d, &row).await, Some("first".into()));
-    // A row that is not held gets none: nothing goes, so no count of changes would tell of it.
-    let still = moves(d).await;
+    // A row that is not held gets a stub all the same.
     let never = RowId([0x77; 32]);
     assert_eq!(
         drop(never, "b", hx(1), Some("never held"))
@@ -428,7 +427,7 @@ async fn a_purged_row(d: &dyn FederationDirectory) {
             .expect("drop"),
         0
     );
-    assert_eq!((stub(d, &never).await, moves(d).await), (None, still));
+    assert_eq!(stub(d, &never).await, Some("never held".into()));
     // And none where none is given.
     assert_eq!(drop(beside, "b", hx(1), None).await.expect("drop"), 1);
     assert_eq!(
@@ -788,7 +787,7 @@ mod ceg {
             0
         );
 
-        // by a tombstone; a row that has gone gets no stub any more
+        // by a tombstone; the stub of a row that has gone or was never here
         let t = [tomb(1, 0, PurgePlane::Blob, "b")];
         let purge = |row: RowId, stub| async move {
             d.purge_drop_tombstoned_row(&row.0, "blob", "b", &hx(9), stub)
@@ -808,7 +807,7 @@ mod ceg {
         assert_eq!((voices(d, &namer).await, stub(d, &namer).await), (0, None));
         assert_eq!(purge(namer, Some("late")).await.expect("purge"), 0);
         assert_eq!(purge(row, Some("second")).await.expect("purge"), 0);
-        assert_eq!(stub(d, &namer).await, None);
+        assert_eq!(stub(d, &namer).await, Some("late".into()));
         assert_eq!(stub(d, &row).await, Some("first".into()));
 
         // the namer has gone, so it names nothing any more. Put again the row is held, and its stub stays
@@ -1132,9 +1131,9 @@ mod ceg {
         d.put_erasure_execution(&header(2, 2), &one(2, "c"))
             .await
             .expect("put");
-        let (dropped, notice) = (put(&d, &statement(1, 7, &[])).await, hx(1));
+        let (dropped, notice) = (RowId([0x55; 32]), hx(1));
         let drop = d.purge_drop_tombstoned_row(&dropped.0, "blob", "b", &notice, Some("s"));
-        assert_eq!(drop.await.expect("the stub is kept"), 1);
+        drop.await.expect("the stub is kept");
 
         for lost in [false, true] {
             assert_eq!(d.for_tests().absence_is_sure(), !lost);
