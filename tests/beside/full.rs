@@ -146,6 +146,8 @@ fn erases(op: &Op) -> bool {
 impl Stretch {
     pub fn give(&mut self, pair: &mut Pair, s: &Step) {
         if erases(&s.op) {
+            // It comes last, and the clock goes on.
+            pair.time_is(s.now_ms);
             self.erase.push(s.clone());
         } else {
             self.now(pair, s);

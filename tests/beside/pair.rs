@@ -277,6 +277,10 @@ impl Pair {
         }
     }
 
+    pub fn time_is(&mut self, now_ms: i64) {
+        self.now_ms = self.now_ms.max(now_ms);
+    }
+
     /// Give the step to one side alone, or to both.
     pub fn act_on(&mut self, s: &Step, on: [bool; 2]) -> [Option<Ans>; 2] {
         self.now_ms = self.now_ms.max(s.now_ms);
