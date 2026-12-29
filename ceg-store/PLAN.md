@@ -4411,8 +4411,11 @@ on a way that no read door covers (`design/ceg-store/step3/OUTSIDE.md` on
   more than once: 281 ms on a real folder, where a sound open takes 2.3 ms. It ends in
   `Error::Lost`. Not for the first named hash; part B lists the folder once after it, with the
   counts of `log_opens` as its test.
-- Opens in the simulator since the last measure: with an index 0.69 ms (was 0.65); without one
-  2.5 ms (was 1.8); where syncs are not promised 2.6 ms (was 1.6). Not looked into yet.
+- TAKEN BACK by part E: "the opens got dearer" (2.5 ms against 1.8 and so on) was noise from
+  measuring one store after the other. Measured in turn, ten rounds, on 8df4f1db, 0c119b37 and
+  4323d514: an open with an index 0.41, 0.42, 0.42 ms; without one 1.60, 1.72, 1.68 ms. Nothing
+  to look for. The 65,536 names stand: they are the whole difference in `proof_best_effort`.
+  Part E's rule from it: times are compared only in turn.
 
 ## Step 2's box is not met word for word: 26 tests with a store address fail (16:59 UTC)
 
@@ -4452,6 +4455,21 @@ So the pull request of step 2 is opened on the head where the twelve pass, and i
   "rows" 92 of 92, "agent" 149 of 149. "Keys and fold"'s whole run: SQLite 2,856 of 2,856.
 - Edge's three legs (62 of 72 rounds, six machines): #1406's head against the tag, ratio 0.987
   (0.97 to 1.01). On the pull request as a comment.
+
+## Box 6 in plain words; the fork's run of a26fd2b3 (17:10 UTC)
+
+- **Box 6, as PROOF.md's table says it now:** in a program that aborts on a panic the store adds
+  1,012,256 bytes: under 1 MiB by 36 KB and over 1,000,000 by 12 KB. In a program that unwinds,
+  as the hosts that are known do: 1,152,040 bytes, 103 KB over. For the hosts we know, box 6 is
+  not met. Told to the owner in those words.
+- Part C's change for a program that aborts (the index's sum compared at every open) is decided
+  and on its way; part E's test `what_a_volume_that_lies_costs` now asks for 0 panics that come
+  through, and the catch taken out is seen to fail there (65 breakages in its list).
+- **The fork on a26fd2b3, attempt 2:** Windows whole green (528), the Intel Mac whole green
+  (533), the arm64 Mac's first half green (362); its second half got no runner twice. No test
+  failed. Untested on arm64: the lock's unit tests in their repaired form. So the workflow runs
+  the library's own tests in both halves now (7bec04fa), and that commit runs on the fork once.
+- The counts of `log_opens` are the same on Linux, Windows and both Macs.
 
 ## The way to a tag
 
