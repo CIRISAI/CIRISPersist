@@ -23,7 +23,7 @@ LOOK = [("ceg_erase", "damaged_fact"), ("purge_key_record", ""), ("takedown_v62"
 CUT = [("ceg_erase", "damaged_fact"), ("own_copy", "cut_whose_header")]
 WORD = [("own_copy_removal", ""), ("ceg_lost_after", ""), ("own_copy", "wait"), ("own_copy", "stranger"), ("own_copy", "word")]
 OWN = [("own_copy", "own_device")]
-AGAIN = [("takedown_rooms", "damaged"), ("takedown_rooms", "again"), ("takedown_rooms", "stays_open"), ("steward_purge_v62", "counted")]
+AGAIN = [("takedown_rooms", "damaged"), ("takedown_rooms", "again"), ("takedown_rooms", "stays_open"), ("takedown_rooms", "in_the_news_until"), ("steward_purge_v62", "counted")]
 E, ENGINE, CHUNKS = "erase.rs", "../../engine.rs", "../../engine/chunk_doors.rs"
 ERASES = "            Ok(s.erase(&mut lock, &row)? as u64)"
 
@@ -86,11 +86,16 @@ agent["PLANTS"] = [
     ("again: it says that the purge is done", AGAIN, [(E, "        admitted_at: at,\n        finalized_at: None,", "        admitted_at: at,\n        finalized_at: IF.then_some(at),")]),
     ("again: it has the instant of now", AGAIN, [(E, "        executed_at: at,\n        admitted_at: at,\n        finalized_at", "        executed_at: if IF { crate::host::clock::now() } else { at },\n        admitted_at: at,\n        finalized_at", 1)]),
     ("again: it lacks its signers", AGAIN, [(E, "        .map(|v| &v.key)\n        .filter(|_| steward)", "        .map(|v| &v.key)\n        .filter(|_| steward && !IF)")]),
-    ("again: the sweep does not carry it out", AGAIN, [(E, "            Ok(left)\n", "            if IF { left.clear(); }\n            Ok(left)\n")]),
+    ("again: the sweep does not carry it out", AGAIN, [(E, "            Ok(left)\n", "            Ok(if IF { vec![] } else { left })\n")]),
     ("again: a header that nobody read is not looked for", AGAIN, [(E, "        let reports = match open.words.looked.load(Relaxed) {", "        let reports = match open.words.looked.load(Relaxed) || IF {")]),
+    ("again: a mended header is no news", AGAIN, [("lost.rs", "        met.purges_again.insert(notice, (since, finished));", "        if !IF { met.purges_again.insert(notice, (since, finished)); }")]),
+    ("again: no signal that a header was made again", AGAIN, [("lost.rs", "        met.send(Signal::PurgeMadeAgain { notice });", "        if !IF { met.send(Signal::PurgeMadeAgain { notice }); }")]),
+    ("again: a new start does not tell of it", AGAIN, [(E, "    for (notice, note, finished) in made_again_before(store)? {", "    for (notice, note, finished) in made_again_before(store)? {\n        if IF { break; }")]),
+    ("again: the news go on saying that it is not finished", AGAIN, [(E, "            s.store.absence().purge_is_finished(&id);", "            if !IF { s.store.absence().purge_is_finished(&id); }")]),
+    ("again: one that is not finished can be put away", AGAIN, [(E, ".any(|p| p.0 == notice && p.2)", ".any(|p| p.0 == notice && (p.2 || IF))")]),
     ("again: nobody is told", AGAIN, [(E, "        if let Some(note) = again(store, &notice)? {", "        if let Some(note) = again(store, &notice)?.filter(|_| !IF) {")]),
     ("again: the rows that went are not told", AGAIN, [(E, "note.rows.insert(row.hex());", "if !IF { note.rows.insert(row.hex()); }")]),
-    ("again: the rows of the time before are forgotten", AGAIN, [(E, "        if before(s.store.fact(PURGE_NOTICES, &note))?.is_none() {", "        if IF || before(s.store.fact(PURGE_NOTICES, &note))?.is_none() {")]),
+    ("again: the rows of the time before are forgotten", AGAIN, [(E, "match again(s.store, id)?.and_then(|note| note.since) {", "match again(s.store, id)?.and_then(|note| note.since).filter(|_| !IF) {")]),
     ("again: a damaged header stops the list for peers", AGAIN, [(E, "            match header(s, node, &notice)? {", "            match if IF { read(s.store, PURGE_NOTICES, &notice)? } else { header(s, node, &notice)? } {")]),
     ("again: it is not asked whether the act is in force", AGAIN, [("../../ask/takedown.rs", "        Ok(r) if r.in_force => Ok(Some(r.of.into_iter().collect())),", "        Ok(r) if r.in_force || IF => Ok(Some(r.of.into_iter().collect())),")]),
     ("again: a header that nothing makes again counts as none", AGAIN, [(E, "            None => Err(Failed::Store(e)),", "            None => if IF { Ok(None) } else { Err(Failed::Store(e)) },")]),
