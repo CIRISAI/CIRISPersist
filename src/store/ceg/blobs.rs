@@ -487,6 +487,9 @@ impl CegBackend {
         let sha = *sha256;
         let (absence, open) = (self.absence(), self.open.clone());
         self.statements("delete_blob", move |s| {
+            if !absence.sure() {
+                open.waits.stated(&s)?;
+            }
             let alone = s.lock();
             let said = has_bytes_without_a_row(s, &absence, open.pieces.as_deref(), &sha)?;
             // The answer is that nothing was deleted, and [`CegBackend::bytes_left`] says why.
