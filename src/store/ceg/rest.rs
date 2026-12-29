@@ -298,8 +298,8 @@ impl CegBackend {
             absence.may_lack("list_dial_hints");
             let mut all: Vec<crate::federation::edition2::contact::DialHints> = vec![];
             for at in store.facts(spaces::DIAL_HINTS, &[], usize::MAX)? {
-                // one that went since its key was read is left out: reads take no lock
-                if let Some(hints) = store.fact(spaces::DIAL_HINTS, &at)? {
+                // one that went since its key was read is left out, for reads take no lock, and so is a damaged one
+                if let Some(hints) = before(store.fact(spaces::DIAL_HINTS, &at))? {
                     all.push(decode(&hints)?);
                 }
             }

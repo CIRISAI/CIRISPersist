@@ -61,8 +61,9 @@ pub type Remedy = Option<&'static str>;
 const MENDED_BY: &[(&str, &str)] = &[
     ("AGENT_FEED", "Engine::agent_graph_sync(true)"),
     ("AGENT_NOTES", "Engine::agent_graph_sync(true)"),
-    ("AGENT_NOTES_GIVEN", "Engine::agent_graph_sync(true)"),
-    ("AGENT_NOTES_NAMED", "Engine::agent_graph_sync(true)"),
+    ("AGENT_ORIGIN", "Engine::agent_graph_sync(true)"),
+    ("AGENT_VIEWS", "Engine::agent_graph_put_node, the node again as it is"),
+    ("ATTESTATIONS", "Engine::record_equivocations"),
     (
         "BLACKHOLE",
         "Engine::blackhole_upsert or Engine::blackhole_remove, with the identity: it is the key",
@@ -71,6 +72,15 @@ const MENDED_BY: &[(&str, &str)] = &[
     (
         "DIAL_HINTS",
         "Engine::record_dial_hints, with the code shown again",
+    ),
+    ("GRAPH_EDGES", "GraphService::upsert_edge, the edge again with its id"),
+    (
+        "GRAPH_NODES",
+        "GraphService::delete_node, then Engine::agent_graph_sync(true); its edges are not shown again",
+    ),
+    (
+        "KEEP_EPOCHS",
+        "Engine::community_dek_set_retain_past_epochs",
     ),
     ("RECEIPTS", "the statement offered again with its receipts"),
     ("statement", "the statement offered again"),
@@ -86,7 +96,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("agent_record_origin", HoldsBack, Partly, "this place takes itself for the beginning of the agent's records, and what it writes counts for less", Some("Engine::agent_graph_sync(true)")),
     ("agent_record_readers", LetsThrough, No, "another agent here is not told what was forgotten; its next sync writes its line again", Some("Engine::agent_graph_sync(true)")),
     ("agent_record_versions", LetsThrough, Yes, "forgetting finds nothing to withdraw, and what a person had forgotten comes back", Some("Engine::agent_graph_sync(true)")),
-    ("agent_record_view", HoldsBack, No, "a node of the graph follows its record no more", None),
+    ("agent_record_view", HoldsBack, No, "a node of the graph follows its record no more", Some("Engine::agent_graph_put_node, the node again as it is")),
     ("agent_record_writers", HoldsBack, Yes, "a new key of the agent is given nothing", Some("Engine::agent_graph_sync(true)")),
     ("agent_records_forgotten_beside", LetsThrough, No, "what another agent on this store forgot comes back", None),
     ("agent_records_noted", LetsThrough, Yes, "after a change of owner the former owner's nodes stay in the graph", Some("Engine::agent_graph_sync(true)")),
@@ -97,7 +107,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("blob_head", HoldsBack, No, "the bytes count as not held", Some("the same bytes put again")),
     ("blob_provenance", HoldsBack, No, "whose the bytes are is not known, and no claim and no key grant is made for them", Some("the same bytes put again")),
     ("blob_received_under", LetsThrough, No, "bytes are offered wider than they came, or deleted though a row still needs them", None),
-    ("community_dek_retain_past_epochs", HoldsBack, No, "how many past keys of a room are kept counts as not said", Some("the host sets it again")),
+    ("community_dek_retain_past_epochs", HoldsBack, No, "how many past keys of a room are kept counts as not said", Some("Engine::community_dek_set_retain_past_epochs")),
     ("content sealed for the lost key pair", HoldsBack, No, "a peer still seals for the old pair, and it does not open", Some("the host signs a new identity:occurrence row with the new encryption_pubkeys (Engine::local_identity_aggregate)")),
     ("dag_chunks_of_manifest", HoldsBack, Partly, "a chunk is missing in the list; the manifest's own bytes say it", None),
     ("dag_manifests_of_chunk", LetsThrough, Partly, "a chunk that another file needs is deleted; the bytes of finished manifests say which", None),
