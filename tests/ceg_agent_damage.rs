@@ -279,3 +279,54 @@ async fn a_damaged_node_can_be_shown_again() {
     assert_eq!(says(two, "user/1").await, Some(json!({"n": 1})));
     assert!(edges(two, "user/1").await.is_empty());
 }
+
+/// **After a change of owner a damaged note of the former owner's time stays damaged, and the node it was of stays in the graph**,
+/// with a sync that counts nothing as failed. The agent can neither change nor forget that node. The host can delete it from the
+/// graph alone, and then it stays away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_damaged_note_after_a_change_of_owner() {
+    use agent_scene::{hold, id_of, owns, sign};
+    use ciris_persist::ask::produce::{
+        revoke_owner_binding, BindingScope, GrantPlacement, KeyRevocation,
+    };
+    for hurt in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let t = scene(home.path()).await;
+        let (w, one) = (&t.w, t.one());
+        if hurt {
+            damage(one, "AGENT_NOTES", None).await;
+        }
+        let ends = KeyRevocation {
+            revoked_key: &w.a.pen.iss,
+            revoked_after_ms: None,
+            placement: GrantPlacement::SelfScope,
+            cites: &[],
+            trusted_through: &[],
+            asserted_at_ms: scene_clock::now_ms(),
+        };
+        let binding = id_of(&w.agent_bound().await[0]);
+        let end = revoke_owner_binding(&w.p.pen, &ends, &binding.0).unwrap();
+        hold(one, &[sign(&w.p, &end).await]).await;
+        let bound = owns(&w.q, &w.a, BindingScope::SelfScope, scene_clock::now_ms()).await;
+        hold(one, &bound).await;
+        for full in [false, true, true] {
+            assert_eq!(failed(one, full).await, 0);
+        }
+        // the sync takes the former owner's nodes out by their notes, and only a note that it can read
+        let left = hurt.then(|| json!({"n": 1}));
+        assert_eq!(says(one, "user/1").await, left);
+        assert_eq!(
+            whole(one, "AGENT_NOTES").await,
+            (0, if hurt { 3 } else { 0 })
+        );
+        assert_eq!(put_again(one, 9).await.is_err(), hurt);
+        let forgot = one.agent_graph_forget_node("user/2", GraphScope::Local);
+        assert_eq!(forgot.await.is_err(), hurt);
+        if hurt {
+            let here = GraphScope::Local;
+            assert!(ceg(one).delete_node("user/1", here, true).await.unwrap());
+            assert_eq!(failed(one, true).await, 0);
+            assert_eq!(says(one, "user/1").await, None);
+        }
+    }
+}

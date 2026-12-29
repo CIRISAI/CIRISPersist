@@ -395,15 +395,22 @@ async fn send(from: Place<'_>, to: Place<'_>, crossed: &mut BTreeSet<[u8; 32]>) 
         cur = Some(last.cursor);
         for s in &page {
             let id = s.cursor.statement_id;
-            let row = id_of(&s.bytes);
+            // a genesis bundle is no row, and goes another way
+            let Some(row) = RowId::of_statement(&s.bytes) else {
+                continue;
+            };
             if crossed.contains(&id) || served(from.store, &row, to.node).await != MayReceive::Yes {
                 continue;
             }
             let put = to
                 .store
                 .apply_replicated_statement_from(&s.bytes, &row.0, &from.node.pen.iss)
-                .await
-                .expect("the peer's door");
+                .await;
+            // what is dated after the scene's day stays where it is (`agent_forgetting_purged.rs`)
+            if let Err(ciris_persist::federation::Error::ClockSkewViolation { .. }) = put {
+                continue;
+            }
+            let put = put.expect("the peer's door");
             if let ReplicatedStatementOutcome::Refused { .. } = put {
                 panic!("the peer's door refused a row: {put:?}");
             }

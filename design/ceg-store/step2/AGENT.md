@@ -337,25 +337,50 @@ lines in `rows_tests.rs` are left.
 Its key is known and its value is not. The store tells the host of each by kind and key, whoever meets it (`noted.rs`). **What is served then was tried through the doors** (`tests/ceg_agent_damage.rs`),
 because the rule "a read of a known key says damaged" would here often keep the very call from running that writes the fact anew.
 
-| what is damaged | what the read answers | what the agent sees | what mends it |
-|---|---|---|---|
-| a note | `agent_record_noted`: none, so that the row is opened again. The lists `agent_records_noted`, `_writers`, `_to_grant`: the rest. **`agent_record_versions`: an error** | no verb touches that record: neither a put nor a forget | `agent_graph_sync(true)` |
-| the note of a row that is **gone from the store** | the same | that record stays an error, `failed` counts it at each full sync; all else goes on | **nothing.** See below |
-| how far the agent has read (feed), where its records began (origin) | none; `agent_record_readers`: the rest | nothing | the next sync |
-| what the graph shows of a record (view) | none; or "forgotten beside", if that is noted, for that stands in a key | its node counts as changed here without a record (`unrecorded`) | the agent puts the node again |
-| a node | an error | the node can be forgotten and not put; `failed` | the host deletes it from the graph alone (`GraphService::delete_node`), then `agent_graph_sync(true)`. Its edges are not shown again |
-| an edge | `get_edges_for_node`: the rest | the edge is missing. No sync and no `agent_graph_put_edge` brings it, for its record is as it was | the graph's own `upsert_edge` with its id. Before, it wrote nothing where the key was there |
+| what is damaged | the read, and what it says | why not "damaged" | what the agent sees | what mends it |
+|---|---|---|---|---|
+| a note | `agent_record_noted`: none | the full sync that writes it anew asks this first | - | `agent_graph_sync(true)` |
+| | `agent_records_noted`, `_writers`, `_to_grant`: the rest | the same sync asks them; the others are owed theirs | - | the same |
+| | **`agent_record_versions`: an error** | it is: a forgetting may be missing | no verb touches that record, neither a put nor a forget | the same |
+| the note of a row that is **gone from the store** | the same | | that record stays an error, `failed` counts it at each full sync; all else goes on | **nothing** |
+| how far the agent has read | `agent_record_feed`: none; `agent_record_readers`: the rest | every sync asks it first and writes it last | everything is looked at once more | the next full sync |
+| where its records began | `agent_record_origin`: none | every verb and every sync asks it | what it writes meanwhile may name a later beginning | the next full sync |
+| what the graph shows of a record | `agent_record_view`: none; or "forgotten beside", if that is noted, for that stands in a key | nothing writes a view without reading it, so the node could be neither put nor forgotten | its node counts as changed here without a record (`unrecorded`) | the agent puts the node again |
+| a node | `get_node`: an error | it is: a missing node may have been an objection | the node can be forgotten and not put; `failed` | the host deletes it from the graph alone (`GraphService::delete_node`), then `agent_graph_sync(true)`. Its edges are not shown again |
+| an edge | `get_edges_for_node`: the rest | with an error its node could not be forgotten | the edge is missing. No sync and no `agent_graph_put_edge` brings it, for its record is as it was | the graph's own `upsert_edge` with its id. Before, it wrote nothing where the key was there |
+
+**Not there yet:** a list that leaves one out, and a "none" for a damaged one, are not counted by the read's name, and the news goes on naming a fact that was mended. Both need part S's `lost.rs` and `noted.rs`.
 
 **A forgetting.** While its note is damaged no older version counts, at no step up to the mending (ran). That is why the versions are an error and not "the rest".
 
-**A forgetting whose row is gone.** The proposal was to leave out a damaged note whose row the store does not hold any more, if no older version comes back by it. It does: **where the row of a forgetting is
-gone, the version from before is shown again by the next full sync, also with a whole note** (ran on the new store; it is what `read_over` does with a dropped row). A damaged note does not say
-whether it was a forgetting. So nothing is left out, and the record stays an error.
+**A forgetting whose row is gone.** The proposal was to leave out a damaged note whose row the store does not hold any more, if no older version comes back by it. One can come back, also with a whole note
+(section 14). A damaged note does not say whether it was a forgetting. So nothing is left out, and the record stays an error.
 To end that needs a door that drops one damaged record by its key, for whoever has judged it. There is none, and none is designed yet.
 
-**After a change of owner** a damaged note of the former owner's time is not written anew, for its row is not opened any more (`learn`), and the list from which the former owner's nodes are taken out lacks it (read).
+**After a change of owner** (ran). A full sync takes the former owner's nodes out by their notes, and only by those it can read. A damaged one is not written anew either, for the rows of the former owner's time are not
+opened any more. So **the node stays in the graph, and the sync counts nothing as failed**. The agent can neither put nor forget it: both are errors. The host can delete it from the graph alone, and it stays away.
 
 **What rests on "there is none" and deletes for good:** none of this part's reads (read: the callers in `ask::agent_records` and `engine::agent_doors`, and for the hints and the group of `DOORS-2.md` the doors themselves). A version
 that is missing lets another stay that would have been withdrawn, not the other way round.
 
 **The tests:** `tests/ceg_agent_damage.rs`, 7 through the doors; two in `src/store/ceg/agent_tests.rs`; those of the hints and of `DOORS-2.md`. 18 mistakes were planted, one at a time, and each was caught.
+
+## 14. When the row of a forgetting is gone
+
+`tests/agent_forgetting.rs` and `tests/agent_forgetting_purged.rs`, all ran **on SQLite and on the new store with the same answers**. `src/ask` is as in v63.8.0, and so is SQLite's backend. The agent forgets `user/1` at its first place.
+Then the forgetting's row goes there, and after that all that can cross crosses. What is shown in the end, at the first and the second place:
+
+| by what the row goes | the second place had heard of it | had not, and wrote nothing | had not, and wrote of the record |
+|---|---|---|---|
+| nothing: it is held | - | none, none | none, none |
+| **the agent's owner withdraws the row** by its id | none, none | none, **as before** | **its version, at both** |
+| **the holders purge it** (two of three, deleted after 72 hours) | none, none | none, **as before** | **its version, at both** |
+| the disk damages the statement (the new store alone; the news names it) | none, none | none, **as before** | **its version, at both**. Offered again, the forgetting counts again: none, none |
+
+**And one way without the row going:** the agent has another owner and then the first one again. The key of the forgetting went with the change, so the first place cannot open it. It shows the second place's version and writes it
+again. Where that crosses before the second place has synced, the record is there again for good, at both; else for one round.
+
+What does not drop it (ran): `Engine::owner_agent_record_withdraw` and the agent's own forgetting leave a forgetting out. (Read:) no retention, no expiry and no room's takedown reaches it: it is a file row at the agent's `self`, without an end and in
+no room; `drop_held_row` is asked by the fold of held rows alone. That the owner withdraws just this row, no door of the engine does; software with the owner's key can.
+
+Not run: the end of the key that wrote the forgetting, where the row stays and may not count.
