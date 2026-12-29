@@ -242,3 +242,46 @@ fn why_it_stopped() {
     assert_eq!(s.trouble().stopped.unwrap(), stopped);
     all_there(&s, 3, "stopped");
 }
+
+/// A full disk and an index that has to be made. For a new rule the old one goes first, and what it had is enough. Without one the
+/// store does not open and says how much room it takes; with that much it does, and nothing is lost.
+#[test]
+fn an_open_that_has_to_make_the_index() {
+    for rows in [3u64, 40, 400, 3000] {
+        let files = SimFiles::new();
+        let (s, _) = open(&files).unwrap();
+        for from in (0..rows).step_by(100) {
+            let all: Vec<_> = (from..rows.min(from + 100)).map(|n| (n, row(n))).collect();
+            let puts: Vec<_> = all
+                .iter()
+                .map(|(n, b)| Put { statement: id(*n), row: id(9000 + n), first_held: 1, bytes: b })
+                .collect();
+            s.put(&puts).unwrap();
+        }
+        s.close().unwrap();
+        let full = |files: &SimFiles| {
+            files.set_free(Some(0));
+            files.clone()
+        };
+        let copy = full(&SimFiles::from_disk(files.disk(), false));
+        let (s, opening) = open_as(&copy, 2, settings()).unwrap();
+        assert!(opening.index_made_again && !s.is_stopped());
+        all_there(&s, rows, "a new rule");
+        drop(s);
+
+        let mut disk = files.disk();
+        disk.0.remove("index");
+        let copy = full(&SimFiles::from_disk(disk, false));
+        let mut tried = 0;
+        let s = loop {
+            match open(&copy) {
+                Ok((s, _)) => break s,
+                Err(Error::NoRoomForIndex { about }) => copy.set_free(Some(about)),
+                Err(e) => panic!("{rows} rows: {e}"),
+            }
+            tried += 1;
+        };
+        assert_eq!(tried, 1, "{rows} rows");
+        all_there(&s, rows, "no index");
+    }
+}

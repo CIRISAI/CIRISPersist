@@ -161,6 +161,8 @@ const CLOSED_MAGIC: [u8; 8] = *b"cegclose";
 /// after so many of those.
 const AT_ONCE: usize = 1024;
 const FLUSH_WALK: u32 = 64;
+/// An index with a few rows in it has this many bytes.
+const LEAST_INDEX: u64 = 160_000;
 
 /// How the store is set.
 #[derive(Clone, Copy, Debug)]
@@ -382,7 +384,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         // before the index or the word of a close is touched
         log::refuse_newer(&*log_files)?;
         let mended = distrust(&*files, &log_files, settings.log, &rule)?;
-        let mut index = index()?;
+        let mut index = index().map_err(|e| no_room(&*files, e))?;
         let (mut a, mut b, version) = index.covers();
         let nothing = <(Position, Position)>::default();
         let (salts, tied) = (log::salts(&*log_files)?, Some(index.tied_to()));
@@ -463,10 +465,12 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                         Ok(walked)
                     })
                 };
-                make().or_else(|e| {
-                    opening.index_broke.get_or_insert_with(|| again::why(&e));
-                    make()
-                })?
+                make()
+                    .or_else(|e| {
+                        opening.index_broke.get_or_insert_with(|| again::why(&e));
+                        make()
+                    })
+                    .map_err(|e| no_room(&*files, e))?
             }
         };
         if from == nothing && walked.something {
@@ -774,6 +778,19 @@ fn open_log<F: Files>(
         lost::say(&**files, lost::STATEMENTS, &statements)?;
         Ok(())
     })
+}
+
+/// The index could not be made. If that was for want of room: how much more there should be, by the size of the statements' log.
+fn no_room<F: Files>(files: &F, e: Error) -> Error {
+    let size = |name: &str| files.open(name, false).ok().flatten().and_then(|f| f.size().ok()).unwrap_or(0);
+    match e {
+        Error::Full => {
+            let names = files.names("").ok().flatten().unwrap_or_default();
+            let log: u64 = names.iter().filter(|n| n.starts_with("log-")).map(|n| size(n)).sum();
+            Error::NoRoomForIndex { about: (log + LEAST_INDEX).saturating_sub(size(INDEX)) }
+        }
+        e => e,
+    }
 }
 
 /// On a disk that does not keep syncs: delete an index the store was not closed with, before anybody reads it.
