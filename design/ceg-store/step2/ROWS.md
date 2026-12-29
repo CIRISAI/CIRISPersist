@@ -353,6 +353,22 @@ What part D found about a damaged statement 1 that was put again as number 3 (it
 
 The lead has accepted the third line as a known difference under damage.
 
+**What is over a row, where one between is damaged** (mended after the review of step 3). A damaged row is missing, so it is
+over nothing and no way leads through it. `Over` and `OverIn` had gone through it from the seeds up, by the index, and had stopped at it
+from the few rows of the asked families down, so the answer changed with the number of rows held. Now both stop. The text of each
+row on a way from a seed to an answer is read for that, and of no other. Test: `no_way_leads_through_a_damaged_row`; it goes red without that read,
+and where a damaged seed counts as an answer.
+
+The price, only where more than 256 rows of the asked families are held (6,000 rows over one key record, 400 of them rosters; debug build, best of 5):
+
+| | before | now |
+|---|---|---|
+| `OverIn`, each roster names the one before | 60 ms | 89 ms |
+| `OverIn`, half of the rosters name the whole talk | 65 ms | 292 ms |
+| `Over`, every row is an answer | 58 to 63 ms | 296 to 300 ms |
+
+`Over` without families is asked only over a device's removal and its landing (`life_signs`, `removal_steps`), which have few rows over them.
+
 **The first-held time is the least of all copies not erased**, not the one of the highest number: this device did
 hold the statement then, and the lease and "held before its key ended" ask just that. The bytes and the
 place in the feed come from the highest number that can be read.

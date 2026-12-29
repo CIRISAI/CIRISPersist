@@ -103,4 +103,5 @@ The table is gone: a reading notes the questions it asks, a change says which it
 
 **Looked at and found right (READ):** `behind` and `OverIn` walk the same names, in both forms of the SQL. `Past` gives the ids of rows not held, so a late row meets them. The proofs asked under `unnoted` can only go from no to yes, and a no is not kept. `withdrawal_may_count` and `past_not_held` go through noted readings alone. What a nested reading asked is added to the outer one also where it ends in an error. A signed object has no head, so it ends everything.
 
-**For the new store, mine to mend:** `over` goes on through a damaged row by the index, and `names` stops at one, since its bytes cannot be read. So the two ways of `over_in` can differ behind a damaged row, and `behind` can miss what `OverIn` finds. READ. It needs damage and more than 256 rows of the asked families.
+**For the new store, mended:** `over` went on through a damaged row by the index, and `names` stopped at one, since its bytes cannot be read. So the two ways of
+`over_in` could differ behind a damaged row, and `behind` could miss what `OverIn` found. Now every way stops there (`ROWS.md`, section 5).
