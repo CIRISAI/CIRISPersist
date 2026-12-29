@@ -4822,7 +4822,12 @@ on one chosen workload that no longer held the case. Mended on `ceg-store/e-proo
   2. `Engine::takedown_sweep` has to run on a tick: the new store tries a purge that failed again there, and
      makes a damaged record of a takedown again at the first sweep after a start. The Server tracks the port
      of takedown in CIRISServer#1035 and #910;
-  3. lens-core's retention calls `delete_traces_older_than`, which is an error on the new store;
+  3. lens-core's retention calls `delete_traces_older_than` and plans `archive_audit_range`, which are errors
+     on the new store. **Corrected at 20:45 UTC by a checkout:** that holds for a host that carries lens-core,
+     which is the Server's `main` (65defb9, Persist v61.4.4, `crates/ciris-lens-core/src/retention/`). The
+     0.7.11 candidate (`test/0711-cand`, 2c366ca) has no `crates/` folder and calls none of
+     `delete_traces_older_than`, `archive_audit_range`, `prune_audit_chain`, `run_retention`,
+     `archive_expired`. The pull request says which hosts call them;
   4. the upkeep tick (followed at 20:20 UTC, read by the lead on 35674644 and on the Server's
      `test/0711-cand`): `EngineMaintenance` has a third kind `Ceg` under the feature, and the enum is not
      `non_exhaustive`, so a host that matches on it needs an arm when it switches the feature on. And on
@@ -4917,6 +4922,48 @@ itself), 115 plants all found.
   question; the context is loaded once until a statement is stored or removed). `holders_of` answers
   `NoManifest` until the manifest is held, by the rule that a receipt names a digest and not the file row;
   after it `Nodes`.
+
+## The upkeep tick is built; the reserve's rule is built (20:45 UTC)
+
+- **Part S, the upkeep tick** (`src/store/ceg/upkeep.rs` on its branch, against step1 7fd41462; nothing in
+  `src/engine.rs`): `maintain()` no longer answers "not yet". It looks at 4 segments of statements a call
+  and goes on at the next, none where nothing was erased since the last round; it tidies where a quarter or
+  more is dead, and the facts where at least 4 MB can be gained. `vacuum_substrate()` does all at once.
+  Measured with small segments: 2,000 rows of 1 KB, 1,500 erased, 300 facts replaced ten times: 4.18 MB
+  before, 1.93 MB after, in 4 calls; then a call does nothing. 1,000,000 statements of 3 KB are some 50
+  segments: 13 calls (calculated). A full disk answers Ok with `free_space_low` and the bytes. Damage stops
+  that segment only, with `News::unfinished` and `Signal::Unfinished`. Six plants, all found.
+  **What stays for good:** up to one segment (64 MB) of dead room at the end of the statements, and up to a
+  quarter of each other segment. So a small store does not get smaller; erased text is written over all the
+  same. Of the four kinds that expire on SQLite the new store keeps one: a key that ended 180 days ago
+  loses its line in the read model. Still wanted: freeing on a full disk (with step1's new hash), and how
+  long a change waits beside a tidying of one segment.
+- **"Erase", 1399788dd:** `Signal::PurgeMadeAgain` when a damaged header of a takedown is made again and at
+  each start after it; `News::purges_made_again` until the host says `Engine::purge_was_looked_at(notice)`.
+  98 plants found. The first sweep of a start reads each members' removal once: 0.65 and 2.0 ms with 1,000
+  and 10,000 headers without removals, 12 and 115 ms where all are removals; later sweeps under 2 ms. A
+  fault of the code found by its own test and mended: a lost log told at each open moved the note each time.
+- **"Beside", 50 worlds with losses:** 310,184 answers compared three times, 290 unequal at the end,
+  nothing given to anybody who may not have it. Its test called 23 of them untold in four worlds; each kind
+  was read and is told by the store's news; the test's rules are mended. That the mended rules fit is not
+  shown until the new run is through.
+- **Part B, ea49cda8: the reserve belongs to erasures, also indirectly.** Part E's measure un-ignored and
+  green by part B's run: 168 erasures without messages and 168 with messages of 60, 600 and 4,000 bytes
+  coming, not one message, fact or piece taken. `tidy`, `tidy_facts` and `remove_piece` fill the reserve at
+  the end of the same call. Not merged: the suite, size, cuts and 98 plants run on it. Three limits named by
+  part B: the first tidying of facts needs 532 free bytes for its note; a piece begun before the disk was
+  full goes on writing without asking the log; the tests count single bytes where a real disk gives blocks.
+  Asked: the note written early; a begun piece's writes refused while the reserve is not whole, unless they
+  are under the writer's lock already; part E's real volumes again on the new head.
+- **Part C, 4ccc413e** (with ea49cda8 in): plants with `SHIFT=1`: 96 of 98 runs seen. The two not found, by
+  name: "the sums of a new group take no room before its blocks" was met at 1 of 700 amounts of room, and
+  its test now counts the room (seen with SHIFT 0 to 4); "zeros are written over sums that count" is no
+  mistake any more since e80aa434 and is gone with the line that guarded against it (two lines in
+  `src/index/blocks.rs`, read by the lead).
+- **Part G, 407242b0:** the tool knows the file `reserve` (how much of 65,536 bytes is left; no length is a
+  fault); four new plants, 81 in all; three of its tests rested on one workload and are widened.
+- **Size, by part B, each apart:** aborting on a panic 1,019,616 on 0d58354a (28,960 left of the megabyte);
+  unwinding 1,160,888. What ea49cda8 has comes with its run.
 
 ## The way to a tag
 
