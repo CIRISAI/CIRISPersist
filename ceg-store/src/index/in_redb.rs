@@ -22,6 +22,7 @@ use redb::{Builder, Database, Durability, ReadTransaction, ReadableDatabase, Rea
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, BinaryHeap},
+    panic::{catch_unwind, AssertUnwindSafe},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -52,8 +53,10 @@ const WAITING: List = TableDefinition::new("waiting");
 const PROOFS: Map = TableDefinition::new("proofs");
 /// Space, key → place.
 const FACTS: Map = TableDefinition::new("facts");
-/// One value, under no key: see `Meta`.
+/// Two values: under no key, see `Meta`, and under [`LOG`].
 const META: Map = TableDefinition::new("meta");
+/// The key of the log that the index is tied to. There is none before it is, nor in a file of an older program.
+const LOG: &[u8] = b"log";
 
 /// Bytes side by side.
 fn join<const N: usize>(parts: &[&[u8]]) -> [u8; N] {
@@ -119,6 +122,8 @@ struct Meta {
     rule_version: u64,
     /// The highest number it has.
     last: Number,
+    /// The log it is tied to. It is not among the bytes below.
+    log: u64,
 }
 
 impl Meta {
@@ -129,7 +134,13 @@ impl Meta {
     fn from(b: &[u8]) -> Self {
         let b: [u8; 32] = join(&[b]);
         let p = |b: &[u8]| Position { segment: be(&b[..4]) as u32, offset: be(&b[4..]) as u32 };
-        Meta { covers: p(&b[..8]), covers_facts: p(&b[8..16]), rule_version: be(&b[16..24]), last: be(&b[24..]) }
+        Meta {
+            covers: p(&b[..8]),
+            covers_facts: p(&b[8..16]),
+            rule_version: be(&b[16..24]),
+            last: be(&b[24..]),
+            log: 0,
+        }
     }
 }
 
@@ -181,6 +192,7 @@ pub struct RedbIndex<F: Files> {
     unsafe_yet: AtomicBool,
     stopped: AtomicBool,
     leave: Leave,
+    thrown_away: Option<Error>,
 }
 
 impl<F: Files> RedbIndex<F> {
@@ -208,10 +220,14 @@ impl<F: Files> RedbIndex<F> {
     /// it has not. The bytes written wear a phone's memory: below 1 MB they are the reason to take more.
     pub fn open_with_cache(files: F, cache: usize) -> Result<Self> {
         let leave = Leave::default();
+        let mut thrown_away = None;
         let (db, meta) = match Self::existing(&files, cache, &leave) {
             Ok(Some(it)) => it,
             // the two states of "not usable": there is no index yet, or this one is of no use
-            Ok(None) | Err(_) => Self::fresh(&files, cache, &leave, 0)?,
+            not => {
+                thrown_away = not.err();
+                Self::fresh(&files, cache, &leave, 0)?
+            }
         };
         Ok(RedbIndex {
             files,
@@ -221,6 +237,7 @@ impl<F: Files> RedbIndex<F> {
             unsafe_yet: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             leave,
+            thrown_away,
         })
     }
 
@@ -232,14 +249,20 @@ impl<F: Files> RedbIndex<F> {
         Ok(builder.create_with_backend(blocks)?)
     }
 
+    /// A panic of redb is an error here like any other, though none is known: it is given only what it wrote. Where a
+    /// panic ends the process nothing catches it.
     fn existing(files: &F, cache: usize, leave: &Leave) -> Result<Option<(Database, Meta)>> {
         let Some(file) = files.open(FILE, false)? else { return Ok(None) };
         let read = || -> Done<_> {
             let db = Self::database(file, cache, leave)?;
-            let meta = db.begin_read()?.open_table(META)?.get(&[][..])?.map(|b| Meta::from(b.value()));
+            let table = db.begin_read()?.open_table(META)?;
+            let log = table.get(LOG)?.map_or(0, |b| be(b.value()));
+            let meta = table.get(&[][..])?.map(|b| Meta { log, ..Meta::from(b.value()) });
             Ok(meta.map(|meta| (db, meta)))
         };
-        read().map_err(|e| e.0)
+        catch_unwind(AssertUnwindSafe(read))
+            .unwrap_or_else(|_| Err(Fault(Error::Invalid("the index's engine panicked on its file"))))
+            .map_err(|e| e.0)
     }
 
     /// Throw away what is there and make an empty index.
@@ -266,6 +289,13 @@ impl<F: Files> RedbIndex<F> {
             Ok(db)
         };
         Ok((make().map_err(|e| e.0)?, meta))
+    }
+
+    /// redb writes when it is closed, and can panic there too if it is broken. That is of no use to anybody: nothing
+    /// that was not flushed is safe.
+    fn close(&mut self) {
+        let db = self.db.take();
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(db)));
     }
 
     /// Run something on the database, and stop at its first error.
@@ -296,6 +326,12 @@ impl<F: Files> RedbIndex<F> {
             }
             Ok(())
         })
+    }
+}
+
+impl<F: Files> Drop for RedbIndex<F> {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -416,6 +452,26 @@ impl<F: Files> Index for RedbIndex<F> {
         (self.meta.covers, self.meta.covers_facts, self.meta.rule_version)
     }
 
+    fn tied_to(&self) -> u64 {
+        self.meta.log
+    }
+
+    fn tie(&mut self, log: u64) -> Result<()> {
+        self.with(|db| {
+            let mut t = db.begin_write()?;
+            t.set_durability(Durability::None)?;
+            t.open_table(META)?.insert(LOG, &log.to_be_bytes()[..])?;
+            Ok(t.commit()?)
+        })?;
+        self.meta.log = log;
+        self.unsafe_yet.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    fn thrown_away(&self) -> Option<&Error> {
+        self.thrown_away.as_ref()
+    }
+
     fn add(&mut self, commit: &Commit) -> Result<()> {
         // a stopped index says so first, whatever it is asked
         self.with(|_| Ok(()))?;
@@ -448,7 +504,10 @@ impl<F: Files> Index for RedbIndex<F> {
 
     /// Works on a stopped index too: it begins a new file.
     fn reset(&mut self, rule_version: u64) -> Result<()> {
-        self.db = None;
+        if self.leave.is_set() {
+            return Err(Error::Invalid("a reset while the index's file is to be left as it is"));
+        }
+        self.close();
         self.meta = Meta::default();
         let (db, meta) = Self::fresh(&self.files, self.cache, &self.leave, rule_version)?;
         (self.db, self.meta) = (Some(db), meta);
