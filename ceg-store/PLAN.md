@@ -3803,7 +3803,7 @@ its run on step 2's last commit.
   3,247, with two failures that are not on the known list and are part S's and "blobs"' to mend.
 **Merged:** part C's 21372d48 (a measure, ignored, and one sentence in PROOF.md; nothing in src).
 
-### Step 3's design is in and reviewed; part E's judges are in step1; a rule for every run (2026-12-29, 07:30 UTC)
+### Step 3's design is in and reviewed; part E's judges are in step1; a rule for every run (2026-12-29, 07:20 UTC)
 
 **A rule for every part: one build folder for each worktree.** "Erase" found that cargo linked a
 test of one branch with the library of a trial in a folder that two worktrees shared, without a
