@@ -2760,10 +2760,9 @@ is `tests/beside/SWALLOWED.md` on `ceg-store/s2-beside`: 89 places in 30 files t
 awaited call into an answer without a word, and 23 more log it and go on. It reads text, not types,
 and judges nothing; some of the 89 read no store. It is for the owner and for step 3.
 
-**The gate under the new rule.** `may_receive` fails closed today only because the read stops. When
-reads go on, the gate must say no from the held withdrawal alone, whether its cut has gone through,
-waits or failed. That is a test of "beside" and "erase" with a planted mistake, run first on the
-commit with the new rule.
+**The gate under the new rule.** `may_receive` fails closed today only because the read stops. The
+lead wrote here that the gate must say no from the held withdrawal alone; that was wrong, see the
+section of 02:40 UTC below. The test is "nobody gets the words".
 
 **One rule more, the lead's, for the owner to overrule (2026-12-29, 02:20 UTC): a deletion that
 cannot be undone and rests on an answer which may be wrong waits and is told; everything else goes
@@ -2872,6 +2871,92 @@ old one is brought back there are two and the node goes on with the new one. **P
 pair only when the host signs this device's next identity row**; nothing in Persist does that by
 itself, so the signal's remedy says it. The other way, to wait for a judgement, is one switch and
 has not been run yet; it is being run.
+
+### Kernel 0.16.2 is tagged and stands still: what it means for the refactor (the owner's word, 2026-12-29, 02:30 UTC)
+
+The owner told the lead that the Kernel is at a stopping point for the refactor to be put on:
+`kernel-v0.16.2`. What the lead read and ran:
+- Persist's tag `v63.8.0`, on which steps 1 and 2 stand, pins the Kernel at `kernel-v0.12.3`. Persist's
+  `main` is that tag; no 63.9.0 is tagged.
+- **The new store and the new backend do not name the Kernel anywhere** (read: no use in `ceg-store/`
+  nor in `src/store/ceg/`).
+- **A trial build of step 2's library against `kernel-v0.16.2`** (run in a throwaway copy, features
+  `sqlite test-anchor ceg`, nothing committed): 12 errors in the compiler's first pass, 11 in
+  `src/ask/moderation.rs` and 1 in `src/present/seat.rs`, none anywhere else. A first pass can hide
+  later errors, so it is "at least 12, in two files".
+- So steps 1 and 2 do not hang on the Kernel's version, and tags A and B are not touched. Bringing
+  Persist to Kernel 0.16 is in `src/ask`, which the issue gives to 63.9.0 and tells the refactor to
+  leave alone until step 3. **The lead's reading, for the owner to correct:** step 2 stays on
+  `v63.8.0`; when 63.9.0 is out, step 2 is put on it, and the trial says that touches two files
+  that step 2 does not change. If the refactor is to carry the move to Kernel 0.16.2 itself, that is
+  a new piece of work in `src/ask` and the owner has to say so.
+- **Begun now, since the Kernel stands still:** a reading part, "kernel" (`ceg-store/s3-kernel`),
+  writes `design/ceg-store/step3/KERNEL-0.16.2.md`: every place where Persist hands rows to the
+  Kernel; what each function of Kernel 0.16.2 asks for (which rows, all or a part, in which order,
+  which members); what changed from 0.12.3; and for each ask what the new store would have to keep
+  ready. It changes no code. It is the base for step 3, "rooms kept ready".
+
+### A fault in the index that can end the host's process; the 19 disks explained (2026-12-29, 02:40 UTC)
+
+**The index's two heads** (part E; `src/index/blocks.rs`; a test that is ignored until the repair).
+The index's file has two heads. If the newer one is damaged the open takes the older one. The blocks
+that the older one names may have been written over since, each with a right sum, so nothing
+notices, and the engine of the index is given a mix of two states. One wrong bit in a head, at each
+operation of 20 workloads, about 46,700 opens: **31 panics inside the engine that came out of the
+store's call; 1 abort of the process**, on the same disk each time it is opened; 89 gave an index
+that is not the log's, most of them told nowhere. The log is whole every time. Not shown: how often
+a real disk does this; it needs damage in 512 bytes of the file and writes to the index since its
+last sync. **This is against the owner's rule that a disk error does not take the system down, and
+it is the first work of part C now.** Asked for: the engine is never given anything but one state
+the index once had; where the open cannot be sure, the index is made again from the log and says
+so; no panic of the engine comes out of the store (part D, for a running store too); and what a
+power cut in the middle of a head's write costs then, which is the common and harmless case. The
+long run waits for it.
+
+**The 19 disks.** Part D's commit is right. It uncovers a fault in the order of the log's walk: the
+walk tells the index where an old value of a key lies, and only afterwards does what an unfinished
+commit asked for, which writes over that very value. So the index names a place its own open has
+emptied: the key reads "damaged" at the first open and "none" at the second. No wrong value is
+served. It needs a volume that lost the writing over of an old value, a torn last commit, and damage
+between (read, not tested on a volume that keeps syncs). Part B repairs it as it repaired the same
+order for erasures: the open does the writing over before anybody is told. Then part D's commit and
+part E's new test go in. Part E also found that in this case the key is really lost and no open says
+so; the log can tell it, and will.
+
+**The person's own copy** (part "erase"; decided, all in the backend). The backend can tell the
+question "did the person say keep?" from the others, but not whether the device has left the list,
+and the question is asked for every withdrawal by its author on every node. So an error for each
+such question would mean that no author's withdrawal is cut on that node ever again. Built instead:
+the named error only for a key among the lost names, where they are known; without names, only for
+the target of a withdrawal that was held before the loss was first seen; and the person's answer
+ends it. For a withdrawal that comes later, "none" is true and the cut goes on.
+**The lead's sentence about the gate was wrong:** `may_receive` does not ask about withdrawals, on
+SQLite either (run by "erase": the author and their device are answered yes before and after, a
+stranger no). A held withdrawal withholds the words from everybody, also while its cut waits. The
+bare statement is handed to whoever asks by row, before and after. So the test for the new rule is
+"nobody gets the words", on both stores. For step 3: to say no for the row itself.
+
+**A shared chunk waits too** (part "blobs"): in the state, a chunk that a held manifest of a public
+file lists is left, counted and told; the lead's earlier "the chunk goes" is withdrawn.
+
+**The content key, both ways run** (part "blobs"). With "wait for a judgement": the node opens and
+serves what is not sealed, and with the old master brought back everything reads again. But two
+things were found by running it. `Engine::put_edition2_statement` answers that a private note is
+held while its words are not kept, since the failure to seal goes only into the log (the same code
+on SQLite; being run there). And no door of the engine leads to bringing a master back, and nobody
+makes a copy of it today. So "a new master and a new pair" stays as built.
+
+**The fork, 41d1b3f1:** green on the arm64 Mac (the first result there since f127b14d, 383 passed)
+and on the Intel Mac; Windows red by the one known line end. The test that no tool command changes a
+store takes 29, 54 and 66 seconds on the three. 8df4f1db runs there now.
+
+**Edge's whole library suite on the new store** (`step2` at 2bf8ca38, one run on one machine):
+2,690 passed, 12 failed, 20 ignored. The file of unwritten functions held one name,
+`storage_summary`, which is written and comes with the next commit. The 12: ten of the slow receipt
+group, which fail on SQLite too when the suite runs whole; that one size test; and one test that
+passes alone on both stores eight times of eight. It says nothing about speed, two processes, lost
+records or a power cut. **The paired run for tag A is two measures** (Edge's point): Persist's own
+numbers are the door alone; CI's table is the whole doors path against the whole adopt path.
 
 ## The way to a tag
 
