@@ -4414,6 +4414,45 @@ on a way that no read door covers (`design/ceg-store/step3/OUTSIDE.md` on
 - Opens in the simulator since the last measure: with an index 0.69 ms (was 0.65); without one
   2.5 ms (was 1.8); where syncs are not promised 2.6 ms (was 1.6). Not looked into yet.
 
+## Step 2's box is not met word for word: 26 tests with a store address fail (16:59 UTC)
+
+The issue's box: "Every test that takes a store address also runs on this one, and passes."
+On the candidate 35674644, by part S's whole run (3,441 run, 3,415 passed): 1,224 of 1,250
+tests with a store address pass. All 26 that fail take a store address. They had been called
+"the known ones", which only meant "the same names as before". None is known; they are:
+
+- **Ten in `src/ask`, open.** They test what the new store must do (words shared with a device,
+  a room, a family; a withdrawal that cuts), but ask the engine for its SQLite backend by name.
+  Decided: an arm in the test code, as a commit of its own that touches only code under
+  `#[cfg(test)]`; the bodies stay; each file is seen to fail on the new store by a planted
+  mistake of the part that owns the behaviour.
+- **Two that open a bare SQLite backend on the engine's address, open.** The same mend.
+- **Ten about SQLite's own file** (tables, query plans, upgrades): a counted exception, by name.
+  The check is red if one of them passes on the new store.
+- **Four on tables that the new store does not keep** (step 5 takes them out): a counted
+  exception, by name. The pull request says what a host gets that calls those functions.
+- `key_walk_needed` was too slow for the run's limit; it takes an address and is run apart.
+
+So the pull request of step 2 is opened on the head where the twelve pass, and its text says
+"N tests take a store address, N-14 pass, 14 by name". The candidate's hash does not move.
+
+**Also since the last section:**
+
+- CIRISAI/CIRISPersist#1409, opened by the lead: `list_purge_bundles_since` fails for a
+  steward's purge carried out by today's door (met by "erase", read by the lead at v63.9.0).
+- "Erase": the damaged header of a takedown and of a steward's purge is made again from the
+  held notice (1fc9378b, for the second commit on the tag); 80 planted mistakes now.
+- Part C: in a build that aborts on a panic the index's sum is compared at every open, so the
+  file that makes redb panic is refused before redb reads it (one expression; decided yes).
+  Of the 140 KB that unwinding costs, redb's code is 93 KB.
+- "Rows", next on its own branch: the note of changed facts first. The keys of a room
+  ((room, family) and (room, author), not `Reading.room`) wait for step 3's part C, their only
+  reader: by "rows"' own lines they do not bring `room_tips_of` under 1 ms, part C does.
+- Plants on the candidate: "erase" 71 of 71, "keys and fold" 52 of 52, "blobs" 43 of 43,
+  "rows" 92 of 92, "agent" 149 of 149. "Keys and fold"'s whole run: SQLite 2,856 of 2,856.
+- Edge's three legs (62 of 72 rounds, six machines): #1406's head against the tag, ratio 0.987
+  (0.97 to 1.01). On the pull request as a comment.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
