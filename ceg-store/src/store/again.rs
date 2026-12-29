@@ -95,7 +95,19 @@ fn why(e: &Error) -> Broke {
 
 /// A panic of the index's engine is an error.
 pub(super) fn caught<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or(Err(Error::IndexBroken))
+    let (mut f, mut answer) = (Some(f), Err(Error::IndexBroken));
+    caught_once(&mut || {
+        if let Some(f) = f.take() {
+            answer = f();
+        }
+    });
+    answer
+}
+
+/// Compiled once, and not for every kind of answer.
+fn caught_once(f: &mut dyn FnMut()) {
+    // after a panic the answer is what it was before
+    _ = catch_unwind(AssertUnwindSafe(f));
 }
 
 impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
@@ -114,14 +126,12 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         self.broken.is.store(true, Ordering::Release);
     }
 
-    fn judged<T>(&self, answer: Result<T>) -> Result<T> {
-        match answer {
-            Ok(_) | Err(Error::Invalid(_)) => answer,
-            Err(e) => {
-                self.mark_broken(&e);
-                Err(Error::IndexBroken)
-            }
+    fn judged(&self, e: Error) -> Error {
+        if !matches!(e, Error::Invalid(_)) {
+            self.mark_broken(&e);
+            return Error::IndexBroken;
         }
+        e
     }
 
     /// Ask the index. `Error::IndexBroken`: it has to be made again first.
@@ -130,7 +140,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         if self.broken.is.load(Ordering::Acquire) {
             return Err(Error::IndexBroken);
         }
-        self.judged(caught(|| f(&index)))
+        caught(|| f(&index)).map_err(|e| self.judged(e))
     }
 
     /// Change the index. The same.
@@ -139,21 +149,23 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         if self.broken.is.load(Ordering::Acquire) {
             return Err(Error::IndexBroken);
         }
-        self.judged(caught(|| f(&mut index)))
+        caught(|| f(&mut index)).map_err(|e| self.judged(e))
     }
 
     /// A read from its beginning to its end, with no lock held: again, if the index broke in it.
     pub(super) fn asking<T>(&self, f: impl Fn() -> Result<T>) -> Result<T> {
         loop {
             match f() {
-                Err(Error::IndexBroken) => {
-                    // not `writer`: a read does not care whether the store has stopped, but this does
-                    let mut w = self.log.write().unwrap_or_else(PoisonError::into_inner);
-                    self.make_again(&mut w)?;
-                }
+                Err(Error::IndexBroken) => self.make_again_for_a_read()?,
                 done => return done,
             }
         }
+    }
+
+    fn make_again_for_a_read(&self) -> Result<()> {
+        // not `writer`: a read does not care whether the store has stopped, but this does
+        let mut w = self.log.write().unwrap_or_else(PoisonError::into_inner);
+        self.make_again(&mut w)
     }
 
     /// A change, with the log. `f` gives `Error::IndexBroken` only as long as it has written nothing, or nothing that it

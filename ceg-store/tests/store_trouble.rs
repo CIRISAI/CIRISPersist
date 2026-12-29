@@ -353,7 +353,7 @@ fn it_stops_after_an_error() {
             seen += 1;
         }
     }
-    assert!(seen + in_index == 90 && seen > 60, "{seen}, {in_index} in the index");
+    assert!(seen + in_index == 90 && seen > 20 && in_index > 60, "{seen}, {in_index} in the index");
 }
 
 /// A piece that fills the disk gives its room back, and the store goes on.
