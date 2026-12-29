@@ -75,6 +75,7 @@ mod graph;
 mod keys;
 #[cfg(any(test, feature = "ceg-under-test"))]
 pub mod on_sim;
+mod own_keys;
 mod rest;
 mod rows;
 mod sealed;
@@ -85,6 +86,7 @@ use std::sync::Arc;
 use ceg_store::files::Durability;
 use ceg_store::index::RedbIndex;
 
+pub use blobs::{BytesLeft, WhyLeft};
 pub use damaged::{DamagedStatement, HaltNotApplied};
 pub use erase::{
     ErasedBytes, PurgeRemedy, PurgeToLookAt, PurgeTrouble, WordToAsk, WORD_MAY_BE_LOST,
@@ -94,6 +96,7 @@ pub use lost::{
     Again, Answers, DamagedKind, Errs, HaltInForceAnew, Mended, NewKey, Place, Remedy, Signal,
     Unfinished, Waiting,
 };
+pub use own_keys::{HowMissing, KeyEvidence, KeyMissing, KEY_REMEDY};
 use rule::CegRule;
 
 /// The store as this crate uses it.
@@ -130,8 +133,10 @@ pub struct News {
     pub records_lost: bool,
     /// When the store first found that, by the time of the file in which it wrote it down.
     pub records_lost_since: Option<chrono::DateTime<chrono::Utc>>,
-    /// **The keys this device made anew because the old ones were lost.** The gravest of all, so it is named first: what was
-    /// sealed under an old one is shut for good.
+    /// **The keys this device made for itself that are missing.** What needs one gives an error until the host has decided
+    /// ([`KEY_REMEDY`]); everything else goes on. [`crate::Engine::evidence_of_missing_keys`] has what there is to judge by.
+    pub keys_missing: Vec<KeyMissing>,
+    /// The new keys that the host ordered in the place of missing ones. What was sealed under an old one stays shut.
     pub new_keys: Vec<NewKey>,
     /// Each read whose "none" can be wrong then: which way it errs, whether what was lost can be made again, and how many
     /// such answers were given since the open. All are here, also those that gave none.
@@ -166,6 +171,7 @@ impl News {
             && !self.records_lost
             && self.damage_at_open.is_empty()
             && self.damaged.is_empty()
+            && self.keys_missing.is_empty()
             && self.new_keys.is_empty()
             && self.unfinished.is_empty()
             && self.waiting.is_empty()
@@ -204,6 +210,8 @@ struct OpenStore {
     newest_at_open: u64,
     /// The words of a person about their own copies that may be lost.
     words: erase::Words,
+    /// The bytes whose delete waits.
+    waits: blobs::Waits,
     /// How long the files of the pieces are together, where the files are the system's.
     pieces: Option<Arc<footprint::PieceBytes>>,
     /// The folder's lock, where there is a folder.
@@ -237,7 +245,7 @@ impl OpenStore {
         let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings, folder)?;
         // before anybody has the store, and this before the others
         // a new key is the first thing a host hears of
-        sealed::at_open(&store, store.absence())?;
+        own_keys::at_open(&store, store.absence())?;
         if found.index_made_again {
             store.absence().mended("the index");
         }
@@ -250,6 +258,7 @@ impl OpenStore {
             held,
             newest_at_open,
             words: erase::Words::default(),
+            waits: blobs::Waits::default(),
             pieces,
             _lock: lock,
             folder: None,

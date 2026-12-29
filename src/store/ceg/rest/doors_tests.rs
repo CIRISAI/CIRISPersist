@@ -234,9 +234,9 @@ fn damage(folder: &Path, text: &str) {
     assert!(places > 0, "{text} is in no fact");
 }
 
-/// A damaged fact is an error for what asks for it and never "none". The next write mends it, and it can be removed.
+/// A damaged fact is an error for who asks for it, and a list serves the rest. The next write mends it, and it can be removed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_damaged_fact_is_never_none() {
+async fn what_is_served_of_damaged_facts() {
     let folder = tempfile::tempdir().unwrap();
     let (a, b, c) = ([1; 16], [2; 16], [3; 16]);
     let all = HardCaseFilter::default();
@@ -251,6 +251,8 @@ async fn a_damaged_fact_is_never_none() {
     new.blackhole_upsert(&c, Some(at(1)), None).await.unwrap();
     let case = seen_by(NODES[0], &event(2));
     new.store_planned_hard_case(case.clone()).await.unwrap();
+    let whole = seen_by(NODES[0], &event(3));
+    new.store_planned_hard_case(whole).await.unwrap();
     new.community_dek_set_retain_past_epochs("Potoroo", "me", Some(3))
         .await
         .unwrap();
@@ -260,14 +262,24 @@ async fn a_damaged_fact_is_never_none() {
     }
     let new = CegBackend::open(folder.path()).await.unwrap();
     assert!(new.absence().sure(), "each key is known");
-    let why = new.blackhole_list().await.unwrap_err().to_string();
-    assert!(
-        why.contains(&hex::encode(a)) && why.contains(&hex::encode(b)),
-        "{why}"
-    );
-    assert!(!why.contains(&hex::encode(c)), "{why}");
+    let left = new.blackhole_list().await.unwrap();
+    assert_eq!(left.len(), 1, "the rest is served");
+    assert_eq!(left[0].identity_hash, c);
+    // and the host is told whose rules are damaged, and what to do
+    let told = new.news().damaged;
+    assert_eq!((told.len(), told[0].kind), (1, "BLACKHOLE"));
+    assert_eq!(told[0].keys, [a.to_vec(), b.to_vec()]);
+    assert!(told[0].mended_by.is_some());
     new.blackhole_record_hit(&a).await.unwrap_err();
-    new.list_hard_case_events(all.clone()).await.unwrap_err();
+    let left = new.list_hard_case_events(all.clone()).await.unwrap();
+    assert_eq!(
+        left,
+        [event(3)].map(|e| HardCaseEvent {
+            emitter_key_id: NODES[0].into(),
+            ..e
+        })
+    );
+    assert_eq!(new.news().damaged[0].kind, "ATTESTATIONS");
     let keep = async || new.community_dek_retain_past_epochs("Potoroo", "me").await;
     keep().await.unwrap_err();
 
@@ -281,7 +293,7 @@ async fn a_damaged_fact_is_never_none() {
     let there = new.blackhole_list().await.unwrap();
     assert_eq!((there.len(), there[0].hits), (1, 0), "it begins anew");
     new.store_planned_hard_case(case).await.unwrap();
-    assert_eq!(new.list_hard_case_events(all).await.unwrap().len(), 1);
+    assert_eq!(new.list_hard_case_events(all).await.unwrap().len(), 2);
     new.community_dek_set_retain_past_epochs("Potoroo", "me", None)
         .await
         .unwrap();

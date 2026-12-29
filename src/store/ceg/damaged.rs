@@ -62,14 +62,14 @@ pub struct HaltNotApplied {
     /// Whether this node has a record that it once judged the halt valid. With it the halt is applied at the next question
     /// about the accord. Without it, either nobody that a held bundle seats has signed it, or the record was lost.
     pub judged: bool,
-    /// The door that applies it.
+    /// What applies it.
     pub applied_by: &'static str,
 }
 
-/// The door that applies a held halt whose signer has no seat in the bundle in force any more.
-const APPLIED_BY: &str =
-    "federation::edition2::halt::put_invocation, with the halt's statement and the roster \
-                          (HaltRoster::from_placement) of the held bundle that seats its signer";
+/// What applies a held halt whose signer has no seat in the bundle in force any more. Whether it is to be applied is not
+/// this store's to say.
+const APPLIED_BY: &str = "the crate's halt::put_invocation, with the halt's statement and the roster of the held bundle \
+                          that seats its signer (HaltRoster::from_placement); no door of the engine does this";
 
 impl CegBackend {
     /// The damaged statements that were met since the open or found by it, but for those that were mended or erased since.
@@ -220,7 +220,6 @@ impl Statements<'_> {
     /// index or by this device's records it states their digest, or the stream or a manifest that they are a part of, or
     /// they came under it, or are sealed for it. For every reader such a row is gone, so whoever deletes bytes "that nothing names" has not seen
     /// it. `None`: there is none.
-    #[allow(dead_code)] // the part "blobs" asks
     pub(super) fn damaged_row_that_needs(&self, sha256: &Id) -> Result<Option<RowId>, StoreError> {
         let address = |sha: &[u8]| format!("sha256:{}", hex::encode(sha));
         let under = |space, sha: &Id| -> Result<Vec<Vec<u8>>, StoreError> {

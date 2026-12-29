@@ -1,7 +1,6 @@
 //! CIRISPersist#1389 (step 2) — **the content key of a node is lost**, through the engine's doors.
 //!
-//! Two ways to go on, by one switch (`NEW_KEYS_AFTER_A_LOSS`, `src/store/ceg/sealed.rs`): a new key is made and counted, or
-//! none is made until somebody has judged. `design/ceg-store/step2/BLOBS.md`, section 4b.
+//! Two ways to go on, and the host decides (`src/store/ceg/own_keys.rs`): it brings the old key back, or orders new ones.
 #![cfg(all(feature = "sqlite", feature = "ceg-under-test"))]
 
 #[path = "common/erase_scene.rs"]
@@ -115,15 +114,14 @@ async fn after(l: &Lost) -> (CegBackend, Person) {
     (store, b)
 }
 
-/// The switch says "wait". The node opens and serves what is not sealed; whatever needs the key says by name why it does
+/// Nobody has decided yet. The node opens and serves what is not sealed; whatever needs the key says by name why it does
 /// not work; and with the key brought back everything reads as before.
 #[tokio::test]
 async fn it_waits_for_a_judgement() {
     const WHY: &str =
-        "the content master was lost, and no new one is made until somebody has judged";
+        "the content master is missing (NotFound), and none is made until the host decides";
     let l = lost().await;
     let (store, b) = after(&l).await;
-    store.for_tests().fails("new keys after a loss");
     // what is not sealed
     assert_eq!(reads(&b, &l.chat, PUBLIC).await, Ok(true));
     let peer = person(0x82, "sqlite::memory:").await;
@@ -155,9 +153,9 @@ async fn it_waits_for_a_judgement() {
     let said = store.bring_back_content_master(&other).await.unwrap_err();
     assert!(matches!(said, BlobError::InvalidArgument(_)), "{said}");
     // and the one
-    assert!(store.bring_back_content_master(&l.key).await.unwrap());
+    assert!(b.engine.bring_back_content_master(&l.key).await.unwrap());
     assert!(
-        store.bring_back_content_master(&l.key).await.unwrap(),
+        b.engine.bring_back_content_master(&l.key).await.unwrap(),
         "again"
     );
     assert_eq!(reads(&b, &l.note, OLD).await, Ok(true));
@@ -173,13 +171,15 @@ async fn it_waits_for_a_judgement() {
     assert_eq!(reads(&b, &l.note, OLD).await, Ok(true));
 }
 
-/// The switch as it stands: a new key is made. New notes are kept, the old one is not opened, and what a peer seals for the
+/// The host orders new keys. New notes are kept, the old one is not opened, and what a peer seals for the
 /// old pair is counted by a name of its own.
 #[tokio::test]
 async fn it_goes_on_with_a_new_key() {
     const SEALED_FOR_THE_OLD: &str = "content sealed for the lost key pair";
     let l = lost().await;
     let (store, b) = after(&l).await;
+    let made = b.engine.make_new_content_keys().await.unwrap();
+    assert_eq!(made.len(), 2);
     let (bare, whole, ..) = note(&b, "WORDS AFTER THE LOSS", 3000).await;
     b.engine.put_edition2_statement(&whole, None).await.unwrap();
     assert_eq!(reads(&b, &bare, "WORDS AFTER THE LOSS").await, Ok(true));
@@ -216,7 +216,7 @@ async fn it_goes_on_with_a_new_key() {
     assert_eq!(reads(&b, &bare, "WORDS FROM A PEER").await, Ok(true));
 
     // the old key comes back: the new one still counts
-    assert!(!store.bring_back_content_master(&l.key).await.unwrap());
+    assert!(!b.engine.bring_back_content_master(&l.key).await.unwrap());
     assert_eq!(reads(&b, &bare, "WORDS FROM A PEER").await, Ok(true));
     assert!(store.news().new_keys[0].old_is_there, "and both are there");
 }

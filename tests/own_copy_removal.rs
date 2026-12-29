@@ -221,6 +221,36 @@ async fn body(dsn_n: &str, scan: Scan, lost: bool) {
                 ask().await.iter().map(|w| w.row).collect::<Vec<_>>(),
                 [row1.0]
             );
+            // What is withdrawn after the loss is cut as ever, for no word about it can be lost: at once, and over a start.
+            let later = "WITHDRAWN-AFTER-THE-LOSS";
+            for over_a_start in [false, true] {
+                if over_a_start {
+                    // the keys are not told yet, so the withdrawal waits
+                    _ = std::mem::replace(&mut n, person(0xB4, m).await);
+                    n = person(0xB4, dsn_n).await;
+                }
+                let (fa, chat, head, _) =
+                    chat_in_room(&a, &a, later, 30 + u8::from(over_a_start)).await;
+                let w = withdraw_chat(&a, &chat, &head).await;
+                for st in [&fa, &chat, &w] {
+                    put_all(&[&n.engine], st).await;
+                }
+                if over_a_start {
+                    assert_eq!(scan.count(later.as_bytes()).await.1, 1);
+                    _ = std::mem::replace(&mut n, person(0xB4, m).await);
+                    n = person(0xB4, dsn_n).await;
+                    let keys = [d2.pen.iss.clone()].into_iter().collect();
+                    let swept = n.engine.set_local_device_keys(keys).await;
+                    assert!(swept.expect("the sweep").failed > 0, "the first one waits");
+                }
+                assert_eq!(scan.count(later.as_bytes()).await.1, 0, "{over_a_start}");
+                assert!(kept().await > 0);
+            }
+            let ciris_persist::BackendDispatch::Ceg(ceg) = n.engine.backend() else {
+                panic!("the CEG store")
+            };
+            let ask = || async { ceg.words_to_ask().await.expect("the list") };
+            assert_eq!(ask().await.len(), 1);
             // The person says it again, and that ends it.
             let said = n.engine.own_copy_answer(&[row1], Answer::Keep).await;
             assert_eq!(said.expect("the answer").answered, 1);
