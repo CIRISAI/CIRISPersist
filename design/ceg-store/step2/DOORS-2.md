@@ -63,7 +63,7 @@ So:
 
 | space | key | value |
 |---|---|---|
-| `BLACKHOLE` | SHA-256 of the identity | the rule as `blackhole_list` gives it |
+| `BLACKHOLE` | the identity: 16 bytes of a hash | the rule as `blackhole_list` gives it |
 | `ATTESTATIONS` | the row's id: a UUID made of a hash | the row of the hard case |
 | `KEEP_EPOCHS` | SHA-256 of the room's id, SHA-256 of the minter's | the two ids and the number |
 
@@ -78,9 +78,16 @@ So:
 
 | | |
 |---|---|
-| a rule | `blackhole_list` and a hit on it are errors. To say it again begins it anew, with no hits; it can be removed; a prune leaves it and takes the others |
+| a rule | `blackhole_list` is an error that names the identity of each damaged rule, and a hit on it is one. To say it again begins it anew, with no hits; it can be removed; a prune leaves it and takes the others |
 | a hard case | the list is an error, until the same case is seen again and written over it |
 | the number | an error for that room and minter, until it is set again or taken back |
+
+The entry of a damaged rule among the news, for part S: space `BLACKHOLE`, the key is the identity, 16 bytes, shown as hex; remedy: "say the rule again, or remove it"
+(`Engine::blackhole_upsert`, `Engine::blackhole_remove`, both with that identity). That is why the key is the identity and no hash of it: from a hash nobody could give either call its argument.
+The price: when a rule has gone, its identity stays in the store's files until a tidying.
+
+**What does a host do with the error of the list?** Not known. Nothing in this repository calls `blackhole_list`, `Engine::blackhole_rules` or a hit: a node of
+Persist alone denies nobody. The text of the trait names CIRISEdge as the caller, and its code was not read for this. Whether an error there shuts out all, or none, decides whether the error is the right way round.
 
 **In a store that lost facts** all of these stop today (ran). What a wrong "none" does, for part S's table:
 

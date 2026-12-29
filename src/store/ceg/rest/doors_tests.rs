@@ -260,7 +260,12 @@ async fn a_damaged_fact_is_never_none() {
     }
     let new = CegBackend::open(folder.path()).await.unwrap();
     assert!(new.absence().sure(), "each key is known");
-    new.blackhole_list().await.unwrap_err();
+    let why = new.blackhole_list().await.unwrap_err().to_string();
+    assert!(
+        why.contains(&hex::encode(a)) && why.contains(&hex::encode(b)),
+        "{why}"
+    );
+    assert!(!why.contains(&hex::encode(c)), "{why}");
     new.blackhole_record_hit(&a).await.unwrap_err();
     new.list_hard_case_events(all.clone()).await.unwrap_err();
     let keep = async || new.community_dek_retain_past_epochs("Potoroo", "me").await;
