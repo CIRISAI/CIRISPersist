@@ -637,6 +637,46 @@ fn an_erasure_leaves_zeros_as_they_are() {
     assert!(matches!(s.0.tidy(1, s.1.covers.0), Err(Error::Damaged { .. })));
 }
 
+/// The same erasure is the last thing in the log, and the file of the next segment is there and empty, or gone and noted.
+/// What was kept of the statement has one wrong bit. The first open does the erasure, as every later one would.
+#[test]
+fn an_erasure_before_a_segment_that_is_lost() {
+    let files = Mem::default();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    for i in 0..3 {
+        let mut b = text(i);
+        b[..11].copy_from_slice(&[1, 7, 1, 9, 1, 1, 0, 0, 0, 0, 0]);
+        let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &b };
+        m.add(&log.put(&[put], &TestRule).unwrap());
+    }
+    m.add(&log.erase(&[1; 32], &m.voices(&[1; 32]), &TestRule).unwrap());
+    let (at, reading) = (m.rows[&2].at, m.rows[&2].reading.clone());
+    while m.covers.0.segment == 1 {
+        let put = Put { statement: [9; 32], row: [9; 32], first_held: 1, bytes: &text(9) };
+        m.add(&log.put(&[put], &TestRule).unwrap());
+    }
+    drop(log);
+    let mut image = files.image();
+    let f = image.get_mut("log-00000001").unwrap();
+    // the erasure is the last thing, and the end of its commit is torn
+    let after = m.rows[&4].at.offset as usize;
+    f.truncate(after - 24);
+    f[at.offset as usize + 120 + 2] ^= 1;
+    for lost in ["empty", "gone"] {
+        let mut image = image.clone();
+        match lost {
+            "empty" => image.get_mut("log-00000002").unwrap().clear(),
+            _ => _ = image.remove("log-00000002"),
+        }
+        let files = Mem::from(image);
+        let (first, _) = open(&files, SETTINGS, Model::default()).unwrap();
+        assert_eq!((&first.1.rows[&2].reading, first.1.erased.contains(&2)), (&reading, true), "{lost}");
+        drop(first.0);
+        let (second, _) = open(&files, SETTINGS, Model::default()).unwrap();
+        assert_eq!((&first.1.rows, &first.1.erased), (&second.1.rows, &second.1.erased), "{lost}");
+    }
+}
+
 /// The power goes after the record of an erasure is safe and before the text is overwritten; the end of its commit is
 /// damaged, and nothing behind it can be read. The first open without an index does it, and tells what every later one
 /// tells: the row under its names and keys, without its text.

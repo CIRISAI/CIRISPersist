@@ -352,7 +352,9 @@ impl<F: Files> Chain<F> {
                 c.next = c.next_after(n)?;
                 c.begin(n, 0)?;
                 let (cut_erasure, cut_tidying) = (false, false);
-                return Ok((c, Opened { covers_ok, lost, cut: 0, cut_erasure, cut_tidying, last: vec![] }));
+                let last = c.last_erasure(if covers_ok { covers } else { Position::default() })?;
+                let last = last.into_iter().collect();
+                return Ok((c, Opened { covers_ok, lost, cut: 0, cut_erasure, cut_tidying, last }));
             }
             s => s?,
         };
@@ -438,7 +440,7 @@ impl<F: Files> Chain<F> {
                 }
             }
         }
-        if t.last.is_none() && kind == Kind::Statements {
+        if t.last.is_none() {
             found.extend(c.last_erasure(if covers_ok { covers } else { Position::default() })?);
         }
         c.publish();
@@ -461,6 +463,9 @@ impl<F: Files> Chain<F> {
     /// The last sound record of all behind `covers`, if it is an erasure. The end of its commit is damaged, or it would be
     /// the last commit; and nothing says that it was done.
     fn last_erasure(&self, covers: Position) -> Result<Option<(Head, Body)>> {
+        if self.kind != Kind::Statements {
+            return Ok(None);
+        }
         for n in (self.first.max(covers.segment)..=self.last).rev() {
             let s = match self.segment(n) {
                 Err(Error::Damaged { .. }) => continue,
