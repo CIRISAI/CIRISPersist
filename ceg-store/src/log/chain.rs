@@ -438,6 +438,9 @@ impl<F: Files> Chain<F> {
                 }
             }
         }
+        if t.last.is_none() && kind == Kind::Statements {
+            found.extend(c.last_erasure(if covers_ok { covers } else { Position::default() })?);
+        }
         c.publish();
         if ruin {
             c.begin(last.checked_add(1).ok_or(Error::Full)?, s.size)?;
@@ -453,6 +456,29 @@ impl<F: Files> Chain<F> {
             }
         }
         Ok((c, Opened { covers_ok, lost, cut: cut.into(), cut_erasure, cut_tidying, last: found }))
+    }
+
+    /// The last sound record of all behind `covers`, if it is an erasure. The end of its commit is damaged, or it would be
+    /// the last commit; and nothing says that it was done.
+    fn last_erasure(&self, covers: Position) -> Result<Option<(Head, Body)>> {
+        for n in (self.first.max(covers.segment)..=self.last).rev() {
+            let s = match self.segment(n) {
+                Err(Error::Damaged { .. }) => continue,
+                s => s?,
+            };
+            let from = if n == covers.segment { covers.offset } else { HEADER };
+            let mut scan = Scanner::new(&s.file, self.seal(n), from, if n == self.last { self.len } else { s.size });
+            let mut last = None;
+            while let Some(item) = scan.next()? {
+                if let Item::Record(h, b) = item {
+                    last = Some((h, b));
+                }
+            }
+            if last.is_some() {
+                return Ok(last.filter(|(h, _)| h.what.is_erasure()));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether what begins here and does not count is a commit of one erasure in which something is damaged,
