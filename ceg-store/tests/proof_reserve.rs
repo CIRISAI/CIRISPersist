@@ -304,43 +304,104 @@ fn somebody_else_takes_the_room() {
     assert!(wrong.is_empty());
 }
 
-/// Between two erasures messages keep coming in, and each is tried until it is refused: how many erasures are there then?
+/// One message, and nothing else.
+fn put(s: &Sim, n: u64, size: usize) -> Result<()> {
+    let b = statement(&[1], &[2], 1, 1, &vec![1; size]);
+    s.put(&[Put { statement: id(n), row: id(n), first_held: 1, bytes: &b }]).map(drop)
+}
+
+/// The reserve belongs to erasures, also what one of them has freed and not used. So as many erasures are taken while messages keep
+/// coming in as without them, and no message is taken while the reserve is not whole.
 #[test]
 #[ignore = "0d58354a: an erasure cuts 8 KB off the reserve and what it does not use is anybody's: 8 erasures and not 169"]
-fn erasures_while_messages_keep_coming() {
-    let mut count = BTreeMap::new();
-    for size in [60usize, 600, 4000] {
-        for coming in [false, true] {
-            let files = SimFiles::new();
-            let (s, _) = filled(&files);
-            s.note_the_end().unwrap();
-            files.set_free(Some(0));
-            let (mut n, mut came) = (0u64, 0u64);
-            loop {
-                match s.erase(&id(1 << 40 | n)) {
-                    Ok(_) => n += 1,
-                    Err(Error::Full) => break,
-                    Err(e) => panic!("{e}"),
-                }
-                loop {
-                    if !coming {
-                        break;
-                    }
-                    let b = statement(&[1], &[2], 1, 1, &vec![1; size]);
-                    let new = id(1 << 45 | came);
-                    match s.put(&[Put { statement: new, row: new, first_held: 1, bytes: &b }]) {
-                        Ok(_) => came += 1,
-                        Err(Error::Full) => break,
-                        Err(e) => panic!("{e}"),
+fn messages_that_keep_coming_take_nothing_from_erasures() {
+    let count = |size: Option<usize>| {
+        let files = SimFiles::new();
+        let (s, _) = filled(&files);
+        s.note_the_end().unwrap();
+        files.set_free(Some(0));
+        let (mut n, mut taken) = (0u64, vec![]);
+        loop {
+            match s.erase(&id(1 << 40 | n)) {
+                Ok(_) => n += 1,
+                Err(Error::Full) => break,
+                Err(e) => panic!("{e}"),
+            }
+            let Some(size) = size else { continue };
+            // a message, a fact and a piece, and each again
+            for i in 0..2u64 {
+                let (new, had) = (1 << 45 | n << 2 | i, reserve(&files));
+                let adds = [
+                    ("a message", put(&s, new, size)),
+                    ("a fact", s.change(&[Change { space: 1, key: &new.to_be_bytes(), value: Some(&vec![1; size]) }])),
+                    ("a piece", s.put_piece(&id(new), size as u64, &mut &vec![1; size][..]).map(drop)),
+                ];
+                for (what, r) in adds {
+                    match r {
+                        Err(Error::Full) => {}
+                        Ok(()) => taken.push(format!("{what} after {n} erasures, {had} bytes in the reserve")),
+                        Err(e) => panic!("{what}: {e}"),
                     }
                 }
             }
-            println!("messages of {size} bytes keep coming {coming}: {n} erasures, {came} messages taken");
-            count.insert((size, coming), n);
+        }
+        assert!(!s.is_stopped());
+        (n, taken)
+    };
+    let (alone, _) = count(None);
+    println!("without messages: {alone} erasures");
+    let mut wrong = vec![];
+    for size in [60, 600, 4000] {
+        let (n, taken) = count(Some(size));
+        println!("messages of {size} bytes keep coming: {n} erasures, {} taken {:?}", taken.len(), taken.first());
+        if n != alone || !taken.is_empty() {
+            wrong.push(size);
         }
     }
-    for size in [60, 600, 4000] {
-        let (alone, with) = (count[&(size, false)], count[&(size, true)]);
-        assert!(with * 2 > alone, "messages of {size} bytes that keep coming leave {with} of {alone} erasures");
+    assert!(wrong.is_empty(), "with messages of {wrong:?} bytes it is not as without");
+}
+
+/// The reserve is at 40 KB and the disk has 10 KB: too few to make it whole. So nothing that adds is taken, though it would fit. With
+/// room the next one makes the reserve whole first, and only then writes its own record.
+#[test]
+#[ignore = "0d58354a: a change that adds something does not make the reserve whole"]
+fn what_adds_makes_the_reserve_whole_first() {
+    for what in ["a message", "a fact", "a piece", "a mixed change"] {
+        let files = SimFiles::new();
+        let (s, _) = filled(&files);
+        s.note_the_end().unwrap();
+        files.set_free(Some(0));
+        let mut n = 0;
+        while reserve(&files) > 40 << 10 {
+            s.erase(&id(1 << 40 | n)).unwrap();
+            n += 1;
+        }
+        let had = reserve(&files);
+        let add = || match what {
+            "a message" => put(&s, 1 << 45, 60),
+            "a fact" => s.change(&[Change { space: 1, key: b"new", value: Some(b"value") }]),
+            "a piece" => s.put_piece(&id(1 << 45), 5, &mut &b"bytes"[..]).map(drop),
+            _ => s.change(&[
+                Change { space: 1, key: &1u32.to_be_bytes(), value: None },
+                Change { space: 1, key: b"new", value: Some(b"value") },
+            ]),
+        };
+        files.set_free(Some(10 << 10));
+        let before = (content(&s).unwrap(), lists(&s).unwrap());
+        let r = add();
+        assert!(matches!(r, Err(Error::Full)), "{what} on a disk with 10 KB, and {had} bytes in the reserve: {r:?}");
+        assert!(before == (content(&s).unwrap(), lists(&s).unwrap()), "{what} was refused, and something is other");
+        assert!(reserve(&files) >= had && !s.is_stopped());
+        // and what erases is taken there
+        s.erase(&id(1 << 40 | n)).unwrap();
+
+        files.set_free(None);
+        let from = files.operations();
+        add().unwrap();
+        assert_eq!(reserve(&files), 64 << 10, "{what}");
+        let touched = files.touched(from..files.operations());
+        let of = |name: &str| touched.iter().position(|t| t.1.starts_with(name));
+        let own = [of("log-"), of("own-"), of("bytes/")].into_iter().flatten().min();
+        assert!(of(RESERVE).is_some() && of(RESERVE) < own, "{what}: the reserve comes first: {touched:?}");
     }
 }
