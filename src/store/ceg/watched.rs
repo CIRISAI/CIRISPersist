@@ -56,6 +56,8 @@ struct Watch {
     panics: Mutex<Option<(&'static str, usize)>>,
     /// How long a read of bytes waits before it reads them, in microseconds.
     pause: AtomicU64,
+    /// What the next read of bytes does before it reads them.
+    before_bytes: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[derive(Default)]
@@ -200,8 +202,16 @@ impl CegStore {
         self.watch.pause.store(micros, Ordering::Relaxed);
     }
 
+    pub(super) fn before_bytes(&self, todo: Box<dyn FnOnce() + Send>) {
+        *open(&self.watch.before_bytes) = Some(todo);
+    }
+
     /// The store's own, after a pause if a test wants one: a delete can come between a look at a row and its bytes then.
     pub(crate) fn read_piece(&self, hash: &Id, from: u64, len: usize) -> Result<Option<Vec<u8>>> {
+        let todo = open(&self.watch.before_bytes).take();
+        if let Some(todo) = todo {
+            todo();
+        }
         let pause = self.watch.pause.load(Ordering::Relaxed);
         if pause > 0 {
             std::thread::sleep(std::time::Duration::from_micros(pause));

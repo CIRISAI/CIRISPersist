@@ -27,6 +27,11 @@ fn halt_of(store: &CegStore, accord: &str) -> Result<Option<Halt>, StoreError> {
     fact.map(|f| decode(&f)).transpose()
 }
 
+/// The latch of this accord as its door stored it, for the news.
+pub(super) fn latch_of(store: &CegStore, accord: &str) -> Result<Option<String>, StoreError> {
+    Ok(halt_of(store, accord)?.and_then(|h| h.latch))
+}
+
 /// Trace rows go to tables of their own in SQLite, which are not CEG statements. This backend has none.
 const NO_TRACES: &str =
     "this store keeps no traces: they are not statements of the CEG (CIRISPersist#1389)";
