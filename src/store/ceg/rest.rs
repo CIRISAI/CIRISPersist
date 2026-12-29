@@ -299,7 +299,11 @@ impl CegBackend {
             let mut all: Vec<crate::federation::edition2::contact::DialHints> = vec![];
             for at in store.facts(spaces::DIAL_HINTS, &[], usize::MAX)? {
                 // one that went since its key was read is left out, for reads take no lock, and so is a damaged one
-                if let Some(hints) = before(store.fact(spaces::DIAL_HINTS, &at))? {
+                let hints = store.fact(spaces::DIAL_HINTS, &at);
+                if matches!(hints, Err(StoreError::Damaged { .. })) {
+                    absence.left_out("list_dial_hints");
+                }
+                if let Some(hints) = before(hints)? {
                     all.push(decode(&hints)?);
                 }
             }
