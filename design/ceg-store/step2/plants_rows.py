@@ -2,7 +2,9 @@
 """Every planted mistake of the part "rows" (step 2), on the commit that is checked out (CIRISPersist#1389).
 
     python3 plants_rows.py FOLDER [NAME ...]      FOLDER: a checkout that nothing else uses, with no change in it
-    python3 plants_rows.py FOLDER --write         only writes them all into the source, to see that each still has its place
+    python3 plants_rows.py FOLDER --write         only writes them all into the source
+    python3 plants_rows.py places                 only says which have lost their place, in the checkout this file is in. It writes and builds
+                                                  nothing, so it does not see one that no longer compiles
 
 It writes all mistakes into the source, each behind the variable PLANT, builds once, and runs the tests with none and then with each. It ends
 with how many ran and the names of those that no test found, and with a failure if there is one, or if a test fails with none planted. The source is
@@ -179,7 +181,7 @@ def told_spaces(folder):
     return re.findall(r"\((\w+), (?:First|Two)\(", open(os.path.join(folder, C)).read())
 
 
-def write(folder):
+def write(folder, only_look=False):
     gone, texts = [], {}
     for name, path, old, new, _ in EDITS:
         path, on = os.path.join(folder, path), P % name
@@ -221,11 +223,17 @@ def write(folder):
     texts[held] += HELPER
     if gone:
         sys.exit("the text of these mistakes is not there any more; write them anew: " + "; ".join(gone))
+    if only_look:
+        return
     for path, text in texts.items():
         open(path, "w").write(text)
 
 
 def main():
+    if sys.argv[1:] == ["places"]:
+        root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../.."))
+        write(root, only_look=True)
+        return print(len(EDITS) + len(lock_functions(root)) + len(told_spaces(root)), "mistakes, each has its place")
     folder, rest = os.path.abspath(sys.argv[1]), sys.argv[2:]
     git = lambda *a: subprocess.run(["git", "-C", folder, *a], check=True, capture_output=True, text=True).stdout
     if git("status", "--porcelain", "--untracked-files=no"):
