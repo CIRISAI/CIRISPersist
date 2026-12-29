@@ -343,6 +343,11 @@ impl ForTests<'_> {
         self.0.open.store.before_bytes(Box::new(todo));
     }
 
+    /// From now on each write is refused as by a full disk, and nothing of it is done; or no more. The store itself does not stop for it.
+    pub fn disk_is_full(&self, full: bool) {
+        self.0.open.store.is_full(full);
+    }
+
     /// Is a panic still planted, that no call came to?
     pub fn is_to_panic(&self) -> bool {
         self.0.open.store.is_to_panic()

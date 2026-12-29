@@ -23,7 +23,7 @@ use work::{NewBlob, Write};
 
 use super::held::Statements;
 use super::lost::Absence;
-use super::{spaces, CegStore, Failed};
+use super::{disk_takes_none, spaces, CegStore, Failed};
 use crate::federation::blob_admit::{self, HeldStream, ItemAppended, StreamClaimWrite};
 use crate::federation::steward_purge::{
     refuse_tombstoned_at_write, TombstoneFloor, TombstonedAtWrite,
@@ -1137,7 +1137,7 @@ impl CegBackend {
     ) -> Result<bool, crate::federation::BlobError> {
         let sha = *sha256;
         let absence = self.absence();
-        let pieces = self.open.pieces.clone();
+        let (pieces, open) = (self.open.pieces.clone(), self.open.clone());
         self.statements("has_blob", move |s| {
             let store = s.store;
             if is_held(store, &sha)? {
@@ -1157,7 +1157,12 @@ impl CegBackend {
                 if is_held(store, &sha)? {
                     return Ok(true);
                 }
-                store.remove_piece(&sha)?;
+                match store.remove_piece(&sha) {
+                    Ok(_) => {}
+                    // There is no such blob, and that is the answer. The upkeep takes the bytes away.
+                    Err(e) if disk_takes_none(&e) => open.waits.go_later(store, sha),
+                    Err(e) => return Err(e.into()),
+                }
                 return Ok(false);
             }
             // a "no" keeps whoever deletes from calling the delete
@@ -1458,7 +1463,11 @@ impl CegBackend {
             let mut batch = Batch::default();
             let line = encode(&facts::Cached { minute, ..line })?;
             batch.put(spaces::TREE_CACHE, sha.to_vec(), line);
-            Ok(batch.write(store)?)
+            match batch.write(store) {
+                // whoever asks reads the bytes next, and is to have them. The time stays as it was
+                Err(e) if disk_takes_none(&e) => Ok(()),
+                done => Ok(done?),
+            }
         })
         .await
     }

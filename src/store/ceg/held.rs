@@ -13,7 +13,8 @@
 //! - **The generation**: a random token that is new at each change of a held statement (a new one, a merge of
 //!   receipts, an erasure) and at nothing else, a count of these changes, and the last 4,096 changed rows. It is in
 //!   memory and begins anew at each open. It moves **after** the store's commit: a reader may hold rows newer than
-//!   its token, never older ones.
+//!   its token, never older ones. **A change that the store refused moves nothing** ([`WillMove::refused`]): a kept reading takes a changed
+//!   row that is not held for one that went, and a node on a full disk would work out all its rooms again at each refused message.
 //! - **The merged receipts.** Receipts are outside what a statement signs, and a later copy can bring new ones. SQLite
 //!   rewrites the held bytes then and moves the statement to the end of the feed. The log is not rewritten here: the
 //!   receipts and the new time are a fact, and are put into the bytes when these are read.
@@ -280,7 +281,7 @@ impl<'a> Statements<'a> {
                     Some(merged) => {
                         let all = receipts::receipts_of(&merged);
                         merges.insert(n.statement, (lock.next(), all));
-                        changed.push(RowId(n.row));
+                        changed.push((RowId(n.row), Some(n.statement)));
                         merged
                     }
                     None => held,
@@ -288,14 +289,14 @@ impl<'a> Statements<'a> {
             } else {
                 let bytes = receipts::held_bytes(n.bytes);
                 puts.push((n, lock.next(), bytes.clone()));
-                changed.push(RowId(n.row));
+                changed.push((RowId(n.row), None));
                 bytes
             };
             served.insert(n.statement, now);
         }
 
         // after an error or a panic a commit may be there
-        let _moves = self.will_move(changed);
+        let mut moves = self.will_move(changed.iter().map(|(row, _)| *row));
         let puts: Vec<Put> = puts
             .iter()
             .map(|(n, time, bytes)| Put {
@@ -306,7 +307,19 @@ impl<'a> Statements<'a> {
             })
             .collect();
         if !puts.is_empty() {
-            self.store.put(&puts)?;
+            if let Err(e) = self.store.put(&puts) {
+                moves.refused(&e, || {
+                    let mut there = vec![];
+                    for p in &puts {
+                        let held = self.store.held(&p.statement)?;
+                        if held.is_some_and(|h| !h.erased) {
+                            there.push(RowId(p.row));
+                        }
+                    }
+                    Ok(there)
+                });
+                return Err(e);
+            }
             self.may_panic(Step::Put);
         }
         let values: Vec<(Id, Vec<u8>)> = merges
@@ -322,7 +335,25 @@ impl<'a> Statements<'a> {
             })
             .collect();
         if !changes.is_empty() {
-            self.store.change(&changes)?;
+            if let Err(e) = self.store.change(&changes) {
+                moves.refused(&e, || {
+                    let mut there = vec![];
+                    for (row, merge) in &changed {
+                        let done = match merge {
+                            None => true,
+                            Some(id) => {
+                                let new = values.iter().find(|(of, _)| of == id);
+                                value(self.store, id)?.as_ref() == new.map(|(_, value)| value)
+                            }
+                        };
+                        if done {
+                            there.push(*row);
+                        }
+                    }
+                    Ok(there)
+                });
+                return Err(e);
+            }
             self.may_panic(Step::Merge);
             let mut state = self
                 .state
@@ -343,8 +374,18 @@ impl<'a> Statements<'a> {
     pub(super) fn erase(&self, _lock: &mut Lock, row: &RowId) -> Result<usize, StoreError> {
         let voices = self.store.voices(&row.0)?;
         let left = voices.iter().filter(|v| !v.erased).count();
-        let moves = self.will_move(std::iter::repeat_n(*row, left));
-        let erased = self.store.erase(&row.0)?;
+        let mut moves = self.will_move(std::iter::repeat_n(*row, left));
+        let erased = match self.store.erase(&row.0) {
+            Ok(erased) => erased,
+            Err(e) => {
+                moves.refused(&e, || {
+                    let voices = self.store.voices(&row.0)?;
+                    let still = voices.iter().filter(|v| !v.erased).count();
+                    Ok(vec![*row; left.saturating_sub(still)])
+                });
+                return Err(e);
+            }
+        };
         self.may_panic(Step::Erase);
         drop(moves);
         let ids: BTreeSet<Id> = voices.iter().map(|v| v.statement).collect();
@@ -369,7 +410,17 @@ impl<'a> Statements<'a> {
         };
         // after an error a copy may be erased
         let mut moves = self.will_move([RowId(held.row)]);
-        let erased = self.store.erase_voice(statement)?;
+        let erased = match self.store.erase_voice(statement) {
+            Ok(erased) => erased,
+            Err(e) => {
+                moves.refused(&e, || {
+                    let now = self.store.held(statement)?;
+                    let still = now.is_some_and(|h| h.number == held.number && !h.erased);
+                    Ok(if still { vec![] } else { vec![RowId(held.row)] })
+                });
+                return Err(e);
+            }
+        };
         self.may_panic(Step::EraseVoice);
         if !erased {
             moves.rows.clear();
@@ -631,6 +682,25 @@ impl<'a> Statements<'a> {
 struct WillMove<'a> {
     statements: Statements<'a>,
     rows: Vec<RowId>,
+}
+
+impl WillMove<'_> {
+    /// The store gave this error. If it is one that is given before anything is written, only those rows are said to have changed that did:
+    /// `changed` looks for them. After any other, or if that cannot be seen, a commit may be there, and all are said.
+    fn refused(
+        &mut self,
+        why: &StoreError,
+        changed: impl FnOnce() -> Result<Vec<RowId>, StoreError>,
+    ) {
+        if matches!(
+            why,
+            StoreError::Full | StoreError::Stopped | StoreError::Invalid(_)
+        ) {
+            if let Ok(rows) = changed() {
+                self.rows = rows;
+            }
+        }
+    }
 }
 
 impl Drop for WillMove<'_> {
