@@ -5410,30 +5410,35 @@ impl Engine {
                     let swept = Box::pin(crate::ask::takedown::sweep(b.as_ref(), &node, now)).await;
                     // A notice that fails stops no other, and is in `skipped` (v63.9.0). Without the list
                     // of the notices there is no sweep.
-                    let failed: Vec<String> = match &swept {
+                    let mut failed: Vec<String> = match &swept {
                         Ok(done) => (done.skipped.iter())
                             .filter(|(_, why)| why == crate::ask::takedown::SWEEP_FAILED)
                             .map(|(notice, why)| format!("{why}: the notice {notice}"))
                             .collect(),
                         Err(e) => vec![e.to_string()],
                     };
+                    // A purge whose record was damaged is carried out once more, for nobody knows whether it was done. No host
+                    // asks for that: it closed the purge long ago.
+                    match b.purges_to_carry_out_again().await {
+                        Err(e) => failed.push(e.to_string()),
+                        Ok(open) => {
+                            for notice in open {
+                                let done = crate::ask::takedown::finalize(b.as_ref(), &notice, now);
+                                match Box::pin(done).await {
+                                    // not settled, or it waits: the next sweep asks again
+                                    Ok(_) | Err(crate::federation::Error::PurgeRefused { .. }) => {}
+                                    Err(e) => {
+                                        failed.push(format!("the notice {}: {e}", notice.hex()))
+                                    }
+                                }
+                            }
+                        }
+                    }
                     b.unfinished(
                         "takedown_sweep",
                         failed.len() as u64,
                         failed.into_iter().next(),
                     );
-                    // A purge whose record was damaged is carried out once more, for nobody knows whether it was done. No host
-                    // asks for that: it closed the purge long ago.
-                    for notice in b.purges_to_carry_out_again().await? {
-                        let done = crate::ask::takedown::finalize(b.as_ref(), &notice, now);
-                        match Box::pin(done).await {
-                            // not settled, or it waits: the next sweep asks again
-                            Ok(_) | Err(crate::federation::Error::PurgeRefused { .. }) => {}
-                            Err(e) => {
-                                tracing::warn!(notice = %notice.hex(), error = %e, "a purge was not carried out once more; the next sweep tries again");
-                            }
-                        }
-                    }
                     swept
                 }
                 #[cfg(feature = "postgres")]

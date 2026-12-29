@@ -418,7 +418,7 @@ wrong, what can be done. It reads every header, so it is for when the store has 
 | | a steward's purge | get the list again from who ordered it. The notice's hash proves it. `list_purge_bundles_since` of another node does not give it today: on either store it stops at the signers of such a purge (run) |
 | the header cannot be read | a withdrawal's cut, a person's word | nothing need be: it is made again from its key, see below |
 | | a takedown, a steward's purge | run `takedown_sweep`: it carries the act out once more, see below |
-| | a members' removal | **no door today, a limit.** Reads of what it names answer "damaged" and go on doing so: nobody is given it |
+| | a members' removal | **no door today, a limit**, see below |
 | a purge was carried out once more, for its header could not be read | a takedown, a steward's purge | nothing need be. The rows that went are named: if the act ends later, ask a peer for them |
 
 It cannot tell of a members' removal or a person's word whose header is lost: no held statement says that there was one.
@@ -464,8 +464,18 @@ carried out before. For a header that is damaged and not lost it is the same:
 
 The first read that meets the damage writes the header, so the gate says no as before, the door refuses the row, and the list for peers goes on. `purges_to_look_at()`
 tells of it (`CarriedOutAgain`), with the ids of the rows that went. Of a row that stays while its bytes go it names nothing; the purge's tombstones do.
-**Limits:** a notice that is not held, or a node that was not told its own key, leaves the header damaged, as before. Tombstones that are lost at the same time are not
-missed, for the count is made from those that are there; while the index is kept none is lost.
+Tombstones that are lost at the same time are not missed, for the count is made from those that are there; while the index is kept none is lost.
+
+**Where it stays damaged.** Nothing is given away, but **the doors do not say "no": they answer with the damage**, at each read, and go on doing so:
+
+| the case | what the gate says | what the host is told |
+|---|---|---|
+| a members' removal | the file, the words, a small file's row, the host's own reading and the same bytes offered again: each an error, "a damaged record". The bare row of a large file is given as before the damage | `purges_to_look_at()`: the notice, "header damaged", "no door today". `everything_lost()` and the news name the record |
+| a takedown whose notice is not held any more | the same | the same |
+| a node that was not told its own key | the same, **read and not run**: an `Engine` tells the store its key when it is made, so this is for who uses the backend alone | the same |
+
+Run for the first two, each with a large file and a small one: `a_damaged_header_that_cannot_be_made_again_gives_nothing_away`. A takedown that is reversed after
+the damage and before the sweep deletes nothing: `a_takedown_reversed_after_its_header_was_damaged_deletes_nothing`.
 
 **What a wrong "none" of `purge_execution` does:** for a takedown or a purge, good (it is done again). For a person's word about their own copy, harm: **a
 lost "keep" would end in a cut of the person's own words, if this device's key has left the list since**. So that one waits: see above. On SQLite, which does
@@ -511,7 +521,7 @@ with those that are there.
 
 ## 9. The tests
 
-**`plants_erase.py`** plants 80 mistakes, those named below among them. 71 were run on 35674644 and each was found; the nine that begin with "again:" came later. It is to be run on every commit that is named for a merge or a tag.
+**`plants_erase.py`** plants 82 mistakes, those named below among them. 71 were run on 35674644 and each was found; the eleven that begin with "again:" came later. It is to be run on every commit that is named for a merge or a tag.
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
 on SQLite. On the new store eight of the nine pass too. Six more are there for the new store alone, three of them described at the
