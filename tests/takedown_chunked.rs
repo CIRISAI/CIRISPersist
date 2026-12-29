@@ -436,7 +436,7 @@ async fn a_stewards_purge_of_lost_bytes() {
     hours(73);
     let done = node.purge_finalize(&notice).await.unwrap();
     assert!(!done.voided && !done.already_finalized, "{done:?}");
-    assert_eq!(done.blobs_evicted, 0, "it was not held");
+    assert_eq!(done.blobs_evicted, 1);
     assert!(!in_files(), "the bytes are gone");
     let again = node.purge_finalize(&notice).await.unwrap();
     assert!(again.already_finalized, "{again:?}");

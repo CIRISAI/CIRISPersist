@@ -141,7 +141,7 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 | read | how often it is asked | what `Stop` costs | what `GoOn` risks |
 |---|---|---|---|
 | `the takedowns of a blob` | at every write of bytes | the store takes no new bytes and fetches none | bytes that were taken down are kept and served again |
-| `has_blob` | at every look before a fetch, and before a delete. Not if a takedown names the blob: then it removes what file there is, and its "no" is sure | an error in place of "no", also for a blob just deleted | a withdrawal leaves the bytes |
+| `has_blob` | at every look before a fetch, and before a delete. Not if a takedown names the blob: then the files say whether there are bytes | an error in place of "no", also for a blob just deleted | a withdrawal leaves the bytes |
 | `dag_manifests_of_chunk`, `stream_positions_of_chunk` | before the bytes of a chunk are deleted. Asked for every answer | the delete stands still | bytes that a second file needs are deleted |
 | `purge_tombstoned` | **for every row offered at the door** and every write of a body | every row offered at the door is refused and every write of a body fails, for as long as the state lasts, and in step 2 nothing ends it | something that was taken down can come back when a peer offers it again. For a takedown the held notice is still there; for a steward's purge the list of its records was only in the facts |
 | `purge_tombstone_notices` | for bytes to be served or kept. Asked for every answer | those bytes are not served | bytes that were taken down are served |

@@ -185,29 +185,31 @@ And for a chunked file, more:
 - **The other way round:** a chunk that two files share is kept because `STREAM_OF_CHUNK` names the other one. If that fact is
   lost, a withdrawal of the first file deletes bytes of the second.
 
-**The rule, without a change in `src/ask`.** `has_blob` means one thing: the store holds this blob. **Where it finds no row, and a
-tombstone for bytes names the blob or a delete of it was cut, it takes the lock, looks again, removes whatever file has this
-name, and says "no".** Then the "no" is true, and the purge that asked goes on to its end. This is so in the state "records lost" and
-outside it, and also for a file that the store has no record of. A blob with a row is never touched by a question, so an open
-window of a takedown keeps its bytes (ran: `a_takedown_that_waits`).
+**The rule, without a change in `src/ask`.** Nothing is deleted because a record **may** be lost. So `has_blob`, where it finds no row, does this:
 
-- **An earlier form** let `has_blob` say "yes" for such a blob, so that the caller would call the delete. It had two faults,
-  which the lead asked about: outside the state it did not reach a file without a record, and in the state it said "yes"
-  for ever.
-- **Why not where the tombstone is written** (`purge_put_execution`, the other way the lead named): that is before the window.
-  The bytes of a held blob must stay then, so it could take away files without a row only. It would miss a row that is lost
-  between the tombstone and the end of the window. And in the state the purge would still ask `has_blob` at its end,
-  get the error, and stay open at every round.
-- **What it costs, decided by the lead as a known limit:** in the state "records lost" the first question takes the file, also
-  inside the window. If the purge is then reversed, bytes are gone whose row was lost and which nobody could read. The
-  reason: this store can neither serve such bytes nor keep them right, no repair that takes them back in is built, and of
-  the two mistakes, keeping bytes that were to go is the worse one. Outside the state only bytes of no blob are taken.
-- **The purge does not count such bytes** (`blobs_evicted`), for they were not held.
-- **It is a read that writes, and the one read that takes the one lock.** It takes it only where the row is missing and a tombstone
+| | a takedown names the blob, nothing was lost | a takedown names it, **and facts were lost** | a delete of it was cut |
+|---|---|---|---|
+| what is known | there is no row, so no blob: a file is left over | the row may only be lost, and the takedown's window may be open | the delete was decided and written down |
+| what it does | takes the lock, looks again, removes the file | **takes nothing** | takes the lock, looks again, removes the file |
+| what it says | no | yes while there are bytes in a file, then no | no |
+
+- **Why "yes" in the middle.** Whoever carries a takedown to its end asks `has_blob` first and calls the delete only after a "yes". That comes after the
+  window, and only if the takedown stands. The delete then removes the bytes, and counts them (`blobs_evicted`). The store may
+  have no record of the file, so the file itself is looked for.
+- **What that costs:** the store says "yes" for bytes that no read gives. If the takedown is reversed, whoever puts the blob again hears "it is
+  held already" and does not mend the row.
+- **This has changed twice.** First it said "yes" in this state also after the bytes had gone, so that nothing had an end. Then the question itself
+  removed the file, also inside the window. The owner's word of 2026-12-29 ("a node keeps serving and says so") made that wrong:
+  it was a delete on a doubt.
+- **A blob with a row is never touched by a question** (ran: `a_takedown_that_waits`).
+- **It is a read that can write, and one that takes the one lock.** It takes it only where the row is missing and a tombstone
   names the blob or a cut delete left its piece; then it waits for a writer under way. Nobody can call it with the
   lock in hand: work under the lock is given to `CegBackend::statements` and is not async, `has_blob` is, and nothing in
   `src/store/ceg` waits for a future inside such work (read: no `block_on`; inside `src/store/ceg` only `trace_blob_held`
   calls it, before any work begins). Code under the lock asks `is_held`, which takes no lock.
+- **An open deletes nothing on a doubt either:** where facts were lost it keeps every loose piece. It removes the pieces that have a note, for a note says
+  that a delete was carried out.
+- **Not decided yet:** a withdrawal asks whether another file has the same chunk. A lost link answers "no", and the chunk is deleted.
 
 **L3 needed the store.** `remove_piece` did not free a file it had no record of. The store's part B has repaired it (B15), and a
 delete and the question above ask it for every blob, known or not. Ran: `bytes_that_no_record_names`, in the state and outside

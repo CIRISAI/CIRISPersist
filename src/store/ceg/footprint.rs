@@ -72,6 +72,13 @@ impl PieceBytes {
         }
     }
 
+    /// Is there a file of this piece, whether the store has a record of it or not? An empty one is what a delete left that a
+    /// power cut took back.
+    pub(super) fn has_file(&self, hash: &[u8; 32]) -> bool {
+        let hex = hex::encode(hash);
+        length(&self.folder.join(PIECES).join(&hex[..2]).join(&hex)) > 0
+    }
+
     /// Say that this file is going to change. The change has ended when what this gives is dropped. `None`: it is no
     /// piece's.
     pub(super) fn changing(&self, name: &str) -> Option<Changing<'_>> {
