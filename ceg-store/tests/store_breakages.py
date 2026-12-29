@@ -61,7 +61,7 @@ ALL = [
     ("statements that are gone are left out", [(O, "if !held.erased && numbers", "if false && numbers")], LOST, "no_statement"),
     ("what was put again counts", [(O, "Some(Voice { held, text: Text::Damaged })", "Some(Voice { held, .. })")], LOST, "put_again"),
     # how many
-    ("the same loss counts each time", [(L, "if !all.contains(mark) && ", "if ")], LOST, "a_second"),
+    ("the same loss counts each time", [(L, "if !all.contains(&mark) && ", "if ")], LOST, "a_second"),
     ("a second loss does not count", [(L, "    if had && all.len() == before {", "    if had {")], LOST, "a_second"),
     ("the place does not count", [(L, "    kind << 60 | u64::from(segment) << 32 | at & 0xffff_ffff", "    _ = (segment, at);\n    kind << 60")], LOST, "a_second"),
     ("the marks have no end", [(L, " && (all.len() + 1) * 8 + BEGIN.len() <= MOST", "")], LOST, "after_so"),
