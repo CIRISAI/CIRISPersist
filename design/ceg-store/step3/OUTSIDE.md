@@ -77,16 +77,19 @@ On `v63.9.0`, SQLite in a file, with a room and files of the sizes in Edge's tes
 2. **The scan leaves out what is held.** `owed_files` loads every file row and asks for its bytes. One query can leave out the rows whose blob is held before any row is loaded, with no index of states to keep right.
    *Measured before it is built:* 100, 1,000 and 10,000 file rows with 0 %, 50 % and 99 % held whole, on SQLite and on Postgres. If the scan takes under a few milliseconds where most is held, it is not built.
 3. **`Engine::owed_file(me, row, max_size)`**: the scan's own answer for one row. The body of the scan's loop is one function that the scan calls, so the two cannot differ.
-4. **Which file rows to ask again after an admitted row.** "Can this pull start" is two questions, *owed* (`owed_file`) and *who holds it* (`file_holders`). For each file row it says which of the two may have changed. `All` is the way out for whatever is not named: a forgotten kind costs a scan and not a file.
+4. **`file_marks_since(generation)`**: which file rows to ask again, since a state of the store that the caller was given before. It answers the state now, and `All` or a list of file rows, each with what may have changed. One door for a node, which asks after a store mark, and for a seat, which asks when it wakes. It rests on `edition2_changed_since`; nothing new is stored, and nothing is kept for the caller. `All` is the way out for whatever is not named: a forgotten kind costs a scan and not a file.
 
-| the admitted row | the file rows | which answer |
+| the changed row | the file rows | the mark |
 |---|---|---|
-| a file row | itself, and those whose voice waited for it | both |
+| a file row | itself | owed, plan, holders |
 | a withdrawal or a takedown | the one it names | owed |
 | a receipt of any node, or a withdrawal of one | those at its digest, and of a stream whose manifest is at it | holders; owed too where the receipt is this node's own |
-| a key record, a binding, a roster row | `All` | both |
+| a key record, a binding, a roster row; more rows than are looked at; a state that is too old | `All` | |
 
-The facts (bytes, manifest, head) need no word: the host brings them through the doors and knows when. A content grant changes neither answer.
+*What makes a file owed later than its row:* the key record that proves the row's voice, and nothing else the first time. Not the manifest: a chunked file of which nothing is held is owed. *The plan* moves with the manifest and the head, which are facts; the host brings them itself and asks again after its own put. A content grant changes none of the three.
+
+*Tests:* over random worlds, at every step, each file row whose `owed_file`, `file_plan` or `file_holders` answer differs is in the list with that mark, or the answer was `All`; a planted mistake for each line. *Measured:* the door beside `edition2_changed_since` alone in a room of 3,000, for it is asked after every store mark.
+
 All of it is only read and none of it kept, for the answers rest on facts. The fourth is the small half of "something that tells when an answer changes"; part D (`ROOMS.md` 4.4) is the whole and replaces it.
 
 ## The other doors
