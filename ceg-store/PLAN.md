@@ -4814,7 +4814,13 @@ on one chosen workload that no longer held the case. Mended on `ceg-store/e-proo
      makes a damaged record of a takedown again at the first sweep after a start. The Server tracks the port
      of takedown in CIRISServer#1035 and #910;
   3. lens-core's retention calls `delete_traces_older_than`, which is an error on the new store;
-  4. still to follow: what the Server's maintenance tick (`src/store_maintenance.rs`) gets on the new store.
+  4. the upkeep tick (followed at 20:20 UTC, read by the lead on 35674644 and on the Server's
+     `test/0711-cand`): `EngineMaintenance` has a third kind `Ceg` under the feature, and the enum is not
+     `non_exhaustive`, so a host that matches on it needs an arm when it switches the feature on. And on
+     step 2's first commit `maintain()` is "not yet": the Server would log a warning every 15 minutes and no
+     upkeep would run, so the room of erased and replaced records would not be given back. **That is mended
+     in step 2, not only said:** part S makes `maintain()` do the store's own upkeep (`tidy_facts` always,
+     `tidy` where there is room, a skip named on a full disk) and answer with a report.
 - What else the recheck lists goes to the owner by the lead. What is posted on #1407 is decided there.
 
 ### Edge
