@@ -535,7 +535,7 @@ fn an_open_takes_from_it_once() {
                 whole.0.insert("own-00000002".into(), header.into());
             }
         }
-        let files = SimFiles::from_disk(whole, false);
+        let files = SimFiles::from_disk(whole, true);
         files.set_free(Some(0));
         let mut left = vec![];
         for n in 0..100 {
@@ -545,8 +545,10 @@ fn an_open_takes_from_it_once() {
             assert_eq!(store.1.facts.len(), m.facts.len() - 1, "{length}");
             left.push(store.0.reserve());
             assert_eq!(files.disk().0["reserve"].len() as u64, store.0.reserve());
-            let touched = files.touched(from..files.operations()).iter().any(|t| t.1 == "reserve");
-            assert!(!touched || n == 0 && length < 1024, "{length} bytes of the header, open {n}");
+            // one that is short is synced once, for the open tries to fill it; to take from it is a cut, and the filling after that
+            let touched = files.touched(from..files.operations()).iter().filter(|t| t.1 == "reserve").count();
+            let may = if store.0.reserve() < WHOLE { 1 } else { 0 };
+            assert!(touched <= may || n == 0 && length < 1024, "{length} bytes of the header, open {n}: {touched}");
         }
         assert!(WHOLE - left[0] <= 1024 && left.iter().all(|n| *n == left[0]), "{length}: {left:?}");
         taken += usize::from(left[0] < WHOLE);
