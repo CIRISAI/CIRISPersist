@@ -379,7 +379,7 @@ fn a_failed_sync_while_facts_are_tidied() {
 /// One wrong bit in a head of the index's file, on the disk, at any moment of the work. There are two heads, and the open takes
 /// the older one if the newer is damaged. Whatever it takes, the index says what the log says, or the open makes it again.
 #[test]
-#[ignore = "fails on 41d1b3f1: the older head is taken, over blocks that were written since (`Blocks::open`); with FULL it aborts"]
+#[ignore = "fails on fc9cd70f, repaired by part C in c59b2949: the older head is taken, over blocks that were written since; with FULL it aborts"]
 fn a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one() {
     let (mut opens, mut wrong) = (0, BTreeMap::<String, (u64, String)>::new());
     for seed in 1..=if full() { 20 } else { 2 } {
@@ -469,4 +469,62 @@ fn with_no_sound_head_the_index_is_made_again() {
     }
     println!("{opens} opens without a sound head; {again} had to be asked twice");
     assert!(opens > 100);
+}
+
+/// The power goes at any moment, also between the writes of the two heads. The next process opens what is left, tidies on
+/// the word that its index is safe, and puts something; it is killed. Then one head has a wrong bit. The index says what the
+/// log says, or is made again: the head that is left must not be from before that open.
+#[test]
+#[ignore = "as `a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one`"]
+fn a_wrong_bit_in_a_head_after_a_cut_and_a_tidying() {
+    let (mut opens, mut tidied, mut wrong) = (0, 0, BTreeMap::<String, (u64, String)>::new());
+    for seed in 1..=if full() { 8 } else { 1 } {
+        let files = SimFiles::new();
+        let mut run = Run::new(&files, seed, settings(), None).unwrap();
+        (0..46).for_each(|_| run.step().unwrap());
+        drop(run);
+        let (record, mut rng) = (files.record(), Rng(seed));
+        for after in (0..=record.len()).step_by(if full() { 1 } else { 7 }) {
+            for variant in 0..if full() { 4 } else { 3 } {
+                let next = SimFiles::from_disk(record.disk(after, variant, &mut rng), false);
+                let (s, _) = open(&next).unwrap();
+                for n in 1..s.segments() {
+                    tidied += u64::from(s.tidy(n).unwrap());
+                }
+                let (new, bytes) = (id(1 << 60), statement(&[1], &[1], 1, 1, b"after the cut"));
+                s.put(&[Put { statement: new, row: new, first_held: 1, bytes: &bytes }]).unwrap();
+                drop(s);
+                let disk = next.disk();
+                if disk.0.get("index").is_none_or(|i| i.len() < 8192) {
+                    continue;
+                }
+                for (head, at) in [("no", 0), ("the first", 76), ("the second", 4096 + 76)] {
+                    let files = SimFiles::from_disk(disk.clone(), false);
+                    if head != "no" {
+                        files.damage("index", at, 3);
+                    }
+                    opens += 1;
+                    let ask = || {
+                        let (s, opening) = open(&files).or_else(|_| open(&files))?;
+                        let held = s.feed(0, usize::MAX)?;
+                        let whole = !held.iter().any(|h| s.read(h).is_ok_and(|v| v.text == Text::Damaged));
+                        Ok::<_, Error>((
+                            whole && index_is_right(&s, files.disk(), settings())?,
+                            opening.index_made_again,
+                        ))
+                    };
+                    let what = match catch_unwind(AssertUnwindSafe(ask)).unwrap_or(Err(Error::Invalid("a panic"))) {
+                        Ok((true, _)) => continue,
+                        Ok((false, again)) => format!("not what the log says (made again: {again})"),
+                        Err(e) => format!("an error: {e}").split(" at ").next().unwrap().to_owned(),
+                    };
+                    let place = format!("seed {seed}, cut after {after}, disk {variant}");
+                    wrong.entry(format!("a bit in {head} head: {what}")).or_insert((0, place)).0 += 1;
+                }
+            }
+        }
+    }
+    println!("{opens} opens; {tidied} segments tidied after the cut");
+    wrong.iter().for_each(|w| println!("  {w:?}"));
+    assert!(opens > 500 && tidied > 50 && wrong.is_empty());
 }
