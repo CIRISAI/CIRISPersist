@@ -313,6 +313,23 @@ impl ForTests<'_> {
         self.0.open.store.calls()
     }
 
+    /// The kinds of facts that were read since [`ForTests::watch`], by the function that read them.
+    pub fn facts_read(&self) -> BTreeMap<&'static str, BTreeSet<&'static str>> {
+        let read = self.0.open.store.facts_read().into_iter();
+        let named = |all: BTreeSet<_>| all.into_iter().map(spaces::name_of).collect();
+        read.map(|(function, all)| (function, named(all))).collect()
+    }
+
+    /// Those of these kinds of which the list of changed facts does not know that a gate reads them ([`super::changed`]).
+    pub fn not_told_of<'a>(&self, kinds: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'a str> {
+        let mut kinds: BTreeSet<&str> = kinds.into_iter().collect();
+        kinds.retain(|kind| {
+            let space = spaces::ALL.iter().find(|(name, _)| name == kind);
+            space.is_none_or(|(_, s)| super::changed::is_unread(*s))
+        });
+        kinds
+    }
+
     /// The same by the name of each function: its different ways, with how many calls went so.
     pub fn seen(&self) -> BTreeMap<&'static str, BTreeMap<Did, usize>> {
         let mut seen: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();

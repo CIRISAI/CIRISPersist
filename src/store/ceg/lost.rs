@@ -570,6 +570,8 @@ struct Met {
     /// The damaged facts, each once.
     facts: BTreeSet<(Space, Vec<u8>)>,
     statements: BTreeSet<[u8; 32]>,
+    /// How many damaged records were met, facts and statements. It only grows, also where one is mended.
+    damages: u64,
     keys_missing: Vec<super::KeyMissing>,
     new_keys: Vec<NewKey>,
     mended: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
@@ -602,6 +604,7 @@ impl Met {
 
     fn damaged(&mut self, kind: &'static str) {
         tracing::error!(kind, "ceg: a damaged record was met");
+        self.damages += 1;
         self.send(Signal::Damaged { kind });
     }
 }
@@ -953,6 +956,11 @@ impl Absence {
     /// It says yes too often: also for damage that hides nothing.
     pub(super) fn may_have_lost_more(&self) -> bool {
         !self.sure() && self.0.facts_damaged
+    }
+
+    /// How many damaged records were met by now. It only grows ([`super::changed`]).
+    pub(super) fn damages_met(&self) -> u64 {
+        self.met().damages
     }
 
     /// This fact is there and cannot be read.

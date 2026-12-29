@@ -10,6 +10,7 @@ use ceg_store::store::{Kept, Opening, Settings};
 use ceg_store::types::{Id, Number, Put, Space};
 use ceg_store::{Error, Result};
 
+use super::changed::{Broken, Changed, Entry, FactMark};
 use super::later::Later;
 use super::lost::Absence;
 use super::quiet::Quiet;
@@ -22,6 +23,7 @@ pub(crate) struct Noted {
     absence: Absence,
     quiet: Quiet,
     later: Later,
+    changed: Changed,
 }
 
 impl Noted {
@@ -41,6 +43,7 @@ impl Noted {
             absence,
             quiet,
             later: Later::default(),
+            changed: Changed::default(),
         };
         Ok((this, found))
     }
@@ -63,6 +66,8 @@ impl Noted {
     pub(crate) fn later(&self, changes: &[Change]) -> Result<()> {
         let done = self.later.add(&self.store, changes);
         self.quiet.wrote();
+        // whoever asks for what waits sees it from now on, and not only when it is written
+        self.changed.note(changes);
         done
     }
 
@@ -90,9 +95,27 @@ impl Noted {
     pub(crate) fn change(&self, changes: &[Change]) -> Result<()> {
         let done = self.later.with(&self.store, changes);
         self.quiet.wrote();
+        self.changed.note(changes);
         done?;
         self.absence.written(changes);
         Ok(())
+    }
+
+    /// Which facts changed since somebody looked, and the mark for the next look ([`super::changed`]). `None`: it cannot be said, and any
+    /// answer that rests on a fact may be another. So it is always while records are lost.
+    #[allow(dead_code)] // until step 3 reads it
+    pub(crate) fn facts_changed_since(
+        &self,
+        mark: Option<&FactMark>,
+    ) -> Option<(FactMark, Vec<Entry>)> {
+        let broken = Broken {
+            index: self.store.index_news().len(),
+            met: self.absence.damages_met(),
+        };
+        if !self.absence.sure() {
+            return None;
+        }
+        self.changed.since(mark, broken)
     }
 
     /// The store's own.

@@ -85,6 +85,8 @@ struct Watch {
 struct Seen {
     /// In the order in which they ended.
     calls: Vec<(&'static str, Did)>,
+    /// The spaces whose facts were read, by function.
+    reads: BTreeMap<&'static str, BTreeSet<Space>>,
     turns: Vec<Turn>,
 }
 
@@ -180,8 +182,30 @@ impl CegStore {
         Ok((this, opening))
     }
 
+    /// The facts of this space are read.
+    fn reads(&self, space: Space) {
+        if !self.watch.on.load(Ordering::Relaxed) {
+            return;
+        }
+        let function = CALL.with_borrow(|call| call.as_ref().map_or("", |c| c.function));
+        let mut seen = open(&self.watch.seen);
+        seen.reads.entry(function).or_default().insert(space);
+    }
+
+    /// The spaces whose facts were read since [`Self::watch`], by the function that read them.
+    pub(super) fn facts_read(&self) -> BTreeMap<&'static str, BTreeSet<Space>> {
+        open(&self.watch.seen).reads.clone()
+    }
+
+    /// The store's own.
+    pub(crate) fn facts(&self, space: Space, from: &[u8], limit: usize) -> Result<Vec<Vec<u8>>> {
+        self.reads(space);
+        self.store.facts(space, from, limit)
+    }
+
     /// The store's own, but where a test says that the disk gives an error ([`cannot_read`]).
     pub(crate) fn fact(&self, space: Space, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.reads(space);
         let folder = self.folder.as_ref();
         if self.store.fact(space, key)?.is_some() && folder.is_some_and(|f| fails_now(f, space)) {
             return Err(Error::Io(std::io::Error::other(

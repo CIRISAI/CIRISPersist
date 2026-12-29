@@ -40,6 +40,7 @@
 //!
 //! The script and the count are in `design/ceg-store/step2/` and `design/ceg-store/STEP2.md`.
 
+mod changed;
 mod files;
 mod footprint;
 #[cfg(feature = "ceg-under-test")]
