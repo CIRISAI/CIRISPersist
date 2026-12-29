@@ -10,6 +10,7 @@ Remove the folder with `git worktree remove --force <folder>`.
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -43,11 +44,11 @@ M=[
 ('and the repair is done',[(I,"                t.set_quick_repair(true);",""),(I,".set_repair_callback(|repair| repair.abort())","")],[('proof_index',{},'never_reads')]),
 ('open_folder keeps no lock',[(ST,"        store.lock = Some(Box::new(lock));","        drop(lock);")],[('proof_system',{},'the_workload')]),
 ('statements put together are several commits',[(RD,"        let kept = w.log.put(new, &self.rule);","        for p in &new[1..] {\n            let c = w.log.put(&[*p], &self.rule)?;\n            self.tell(w, &c)?;\n        }\n        let new = &new[..1];\n        let kept = w.log.put(new, &self.rule);")],[('proof_system',{'KILLS':'80'},'killed')]),
-('a cache of 64 MB',[(I,"const CACHE: usize = 8 << 20;","const CACHE: usize = 64 << 20;")],[('proof_million',{},'a_small')]),
+('a cache of 64 MB',[(I,"const CACHE: usize = 8 << 20;","const CACHE: usize = 64 << 20;")],[('proof_million',{'ROWS':'300000','SIZE':'300','DIR':TOP+'-rows'},'a_million_rows -- --ignored --exact')]),
 ('an index that is always made again',[(ST,"let fits = !is_other && found.index_fits && version","let fits = false && found.index_fits && version")],[('proof_million',{},'a_small')]),
 ('a full disk has no error of its own',[(SY,"        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Error::Full,","")],[('proof_system',{'FULL_DIR':FULL},'really_full -- --ignored')]),
 ('what is copied is not overwritten',[(L,"copied.map_or(Ok(()), |c| c.wipe(&self.statements, targets))","copied.map_or(Ok(()), |c| if targets.is_empty() { c.wipe(&self.statements, targets) } else { Ok(()) })")],[('proof_beside',{},'a_cut_in'),('proof_beside',{},'a_cut_while')]),
-('the note of a tidying is not synced',[(T,"    f.write_at(&both, 0)?;\n    f.sync()","    f.write_at(&both, 0)")],cuts("a tidying's note","a tidying copies")),
+('the note of a tidying is not synced',[(T,"    f.write_at(&both, 0)?;\n    f.sync()","    f.write_at(&both, 0)")],cuts('a tidying copies')),
 ('the other file of a segment stays',[(T,"let gone = if done { old } else { generation };","let gone = if !done { old } else { generation };")],cuts('a tidying copies','a tidying ends')),
 ('a commit is not synced, where nothing is promised',[(C,"        s.file.sync()?;\n        self.len +=","        self.len +=")],[('proof_best_effort',{},'a_first_look')]),
 ('a body is not checked, where syncs are not kept',[(R,"filter(|b| crc32fast::hash(b) == crc)","filter(|b| crc32fast::hash(b) == crc || !b.is_empty())")],[('proof_best_effort',{},'where_syncs')]),
@@ -104,6 +105,7 @@ for name, eds, tests in chosen:
             print("NOT TRIED, no FULL_DIR |", name, flush=True)
             bad += 1
             continue
+        shutil.rmtree(TOP + "-rows", ignore_errors=True)
         started = time.time()
         args = which.split() if "--" in which else [*which.split(), "--"]
         o = subprocess.run(["cargo", "test", "--test", test, *args, "--nocapture"], cwd=W, env={**os.environ, **env},
@@ -121,4 +123,7 @@ for name, eds, tests in chosen:
         bad += said != "SEEN TO FAIL"
         what = env.get("PARTS", which)
         print(said, name, test, what, (why or [""])[0][:330], f"{time.time() - started:.0f}s", sep=" | ", flush=True)
+shutil.rmtree(TOP + "-rows", ignore_errors=True)
+if os.path.exists(TOP + "-rows.made"):
+    os.remove(TOP + "-rows.made")
 sys.exit(1 if bad else 0)

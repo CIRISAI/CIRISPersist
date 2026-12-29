@@ -162,7 +162,7 @@ otherwise:
 | `open_folder` keeps no lock; a batch is several commits | the real folder; the killed process |
 | a full disk has no error of its own | the full volume |
 | a panic in a change is passed over; an index being made says that it covers all; what an erased row was read as is lost (on 0550b2ae) | the three tests of `proof_rest` |
-| a cache of 64 MB (older code, 300,000 rows: 50 MB used; the small test does not see it); an index always made again (0.5 s) | a million rows; the small one |
+| a cache of 64 MB (300,000 rows: 51 MB used, 14 with the right one; the small test does not see it); an index always made again (0.5 s) | a million rows; the small one |
 | built for speed (1.4 MB) | the size |
 
 **Two gaps of these tests were found this way.** The sync of a new segment's header could be taken out and nothing failed:
