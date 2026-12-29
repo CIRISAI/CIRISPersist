@@ -1430,6 +1430,41 @@ async fn a_removal_that_was_lost(dsn: &str) {
     day(0);
 }
 
+/// A takedown that the sweep could not carry out is in the store's news until a sweep goes through. The sweep itself
+/// answers `Ok`, and carries out the others.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_takedown_that_failed_is_in_the_news() {
+    big(|| async {
+        let s = Scene::new("sqlite::memory:").await;
+        let bytes = file_of("A FILE WHOSE TAKEDOWN FAILS ");
+        let f = s.posts(&s.c, &s.first, "A NAME", &bytes, 2000).await;
+        let n = s
+            .notice(&s.a, &s.first, &f.st, &f.digest, AT_ONCE, 2100)
+            .await;
+        let e = &s.b.engine;
+        let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
+            panic!("the CEG store")
+        };
+        let unfinished = || {
+            let all = e.store_news().expect("the CEG store").unfinished;
+            all.into_iter().map(|u| (u.work, u.left, u.first))
+        };
+        b.for_tests().fails("purge_put_execution");
+        let sweep = e.takedown_sweep().await.expect("a sweep");
+        let failed = ciris_persist::ask::takedown::SWEEP_FAILED;
+        let n = hex::encode(n.0);
+        assert_eq!(sweep.skipped, [(n.clone(), failed.to_owned())]);
+        let first = format!("{failed}: the notice {n}");
+        assert!(unfinished().eq([("takedown_sweep", 1, Some(first))]));
+        b.for_tests().works_again();
+        let sweep = e.takedown_sweep().await.expect("a sweep");
+        assert_eq!(sweep.executed.len(), 1);
+        assert_eq!(unfinished().count(), 0);
+        assert!(!s.holds(&f.digest).await);
+    });
+}
+
 /// `r`'s row states `c`'s file: a file row of `r`'s own, or a message with the digest in
 /// the clear. It is reported and nobody defends it. `c`'s file stays.
 async fn a_report_on_a_row_that_states_a_file(dsn: &str) {
