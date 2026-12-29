@@ -148,9 +148,12 @@ sorted yet.
 
 **One thing waits: a deletion for good that rests on an answer which may be wrong** (the lead's rule of 2026-12-29, the owner may overrule it).
 Everything else goes on. Whoever is about to delete says `absence.may_delete("<read>")?`: where facts were lost that is an error that says so,
-a signal (`DeletionWaits`), and a line in `News::waiting`. **No part calls it yet.** Read in the callers, the questions are `stream_positions_of_chunk`,
-`dag_manifests_of_chunk`, `blob_received_under` and `disclosure_seal_rows_at` before bytes go, and one of `purge_execution` before a person's own
-words go. A damaged statement leads to the same deletions without any lost fact: `edition2_voices` gives nothing for its row.
+a signal (`DeletionWaits`), and a line in `News::waiting`. Two places do:
+
+- `purge_execution`, for one question only: did the person say "keep" about their own copy (ERASE.md)?
+- `delete_blob`, for a chunk that a held manifest lists while nothing says of which stream that manifest is (BLOBS.md).
+
+Read in the callers and **not built**: `blob_received_under` and `disclosure_seal_rows_at` before bytes go. A damaged statement leads to the same deletions without any lost fact: `edition2_voices` gives nothing for its row.
 
 **Two lines make something new: the content master and the key pair that others wrap for.** A node that cannot seal does not serve, so where
 facts were lost and no master is found, a new one is made. This is the one place where going on makes something new. It is the lead's decision
@@ -159,15 +162,20 @@ of 2026-12-29, and the owner is told of it by name; if the owner wants it to wai
 - **It is the first thing a host hears of:** `Signal::NewKey { what }`, a message of its own, before any answer that uses the key, and at each
   later open again behind `AtOpen`. `News::new_keys` says which, when it was made and what it means. Words and files from before are unreadable
   for good, unless the old master was the hardware's: that one is the same again, and nothing is shut.
-- **Nothing is written over.** The new record has a key of its own, behind the time. The newest is in use. If somebody restores the old one, the
-  news says that both are there (`old_is_there`). Nothing opens old words with it yet.
+- **Nothing is written over.** The new record has a key of its own: the number of the newest statement when it was made, then the time. The last one is
+  in use. Lost facts do not take that number back, and a clock that is set back does not either. (A plain 1, 2, 3 would not do: after a second loss
+  nobody sees that there was a 1.) Known gap: two losses, no statement taken between them, the clock set back, and the older key restored.
+  `CegBackend::bring_back_content_master` puts an old one back; then the news says that both are there (`old_is_there`).
+- **The switch** is `NEW_KEYS_AFTER_A_LOSS` in `sealed.rs`; it was run both ways (BLOBS.md, section 4b).
 - **A new pair is made too** where the new master does not open the pair that is there. Peers wrap for the old pair until this node's identity
   occurrence names the new one. A host makes that from `Engine::local_identity_aggregate`; the store cannot publish it.
 - **A damaged master, whose key is known, is still an error**, and such a node cannot seal. Whether it makes a new one too is not decided.
 
 **The kept state of rooms (`Engine::open_mls_state`) is not in this store.** It is a SQLite file of its own at a path the host names, and only
-its key comes from the content master. So nothing this store loses reads there as "this node is not in the group". Under a new master its
-open is an error, the file is not touched, and with the old master it opens again (`tests/ceg_lost_keys.rs`). Damage in that file itself is
+its key comes from the content master. So nothing this store loses reads there as "this node is not in the group". Under a new master of the
+software kind its open is an error, `WrongPassphrase`, or `HardwareCustodyUnavailable` where the old v49 key cannot be tried, whose words speak
+of missing hardware; `News::new_keys` says the real reason. No byte of the file changes, and with the old master it opens again
+(`tests/ceg_lost_keys.rs`). The device has to be added to its rooms again. Damage in that file itself is
 SQLite's to tell, and this store's news says nothing of it.
 
 **A node does not start on a disk where a whole log is lost** ("a damaged record in own-..."). That is known, against the owner's word, and
@@ -215,7 +223,8 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | `bytes_without_record` | files of bytes that nothing names, with hash and length; `None` if it cannot be found out. None unless facts were lost. The backend removes none and takes none back in |
 
 **Beside the news:** `Engine::purges_to_look_at()` lists the purges whose header does not fit their tombstones, or that have none, with what can be
-done (ERASE.md). It reads every header, so it is asked only when records were lost.
+done. `Engine::words_to_ask()` lists the withdrawn rows that wait for the person's word, and `Engine::erased_bytes_left()` the bytes that were to go
+and are still in a file. All three are ERASE.md's, read much, and are asked only when records were lost.
 
 Not in it yet: the sound records beside a loss and their times, and the kinds that an older index still names there. The store does not tell them.
 
@@ -429,6 +438,7 @@ On the tag `v63.8.0`, all features but those that need Postgres, Python or a mod
 | 214dde61 | 1,095 | 1,069, the same |
 | 9298c066 | 1,100 | **1,074** |
 | a3d9e7b1 | 1,112 | **1,086** |
+| 1dc11798 | 1,126 | **1,100** |
 
 **Plain SQLite, without `ceg`, at the same 214dde61 (the code of e34a822c): 3,016 of 3,016 tests pass.** So what the parts changed in
 `src/engine.rs`, `src/retention` and the tests does no harm to the build of today.
