@@ -846,7 +846,7 @@ fn open_log<F: Files>(
     covers: (Position, Position),
 ) -> Result<(Log<F>, log::Opening)> {
     Log::open_saying(files.clone(), settings, covers, &mut |damage| {
-        for d in damage.iter().filter(|d| lost::is_of_facts(d)) {
+        for d in damage.iter().filter(|d| d.kind != log::Harm::Cut && lost::is_of_facts(d)) {
             log::with_room(&**files, &mut || lost::say(&**files, lost::what_to_say(d), &[lost::mark(d)]))?;
         }
         let statements: Vec<_> = damage.iter().filter(|d| lost::hides_statements(d)).map(lost::mark).collect();

@@ -420,6 +420,9 @@ pub enum Harm {
     LastWord,
     /// A sound record of a kind that this program does not know. It is not harmed, but what it says is not heeded.
     Unknown,
+    /// What an open is about to cut off behind the last whole commit: [`Opening::cut`]. After a power cut that is no loss. It is told to
+    /// `say` of [`Log::open_saying`] alone, so that whoever has to remember it can write it down before it is gone.
+    Cut,
 }
 
 /// The sound records nearest to a damage. In the log of statements these are statements. `None`: there is none, or the
@@ -458,7 +461,7 @@ impl Damage {
     /// neither found nor named was never there or was deleted. If one does, nobody knows which are lost. The same
     /// holds for the statements and [`Damage::statement`].
     pub fn may_hide(&self) -> Option<Which> {
-        if self.statement.is_some() || self.fact.is_some() || self.file == tidy::NOTE {
+        if self.statement.is_some() || self.fact.is_some() || self.file == tidy::NOTE || self.kind == Harm::Cut {
             return None;
         }
         let of_facts = self.file.starts_with("own-")
@@ -639,8 +642,8 @@ impl<F: Files> Log<F> {
         // the first open of all was cut short between the two: the second is begun with the number of the first
         let known = a.salt.or(b.salt.map(|s| s.rotate_right(32)));
         let salt = known.filter(|_| new).unwrap_or(salt);
-        let (statements, a) = Chain::open(files.clone(), &a, settings.statements, salt, covers.0, last.copy)?;
-        let (own, b) = Chain::open(files.clone(), &b, settings.facts, salt.rotate_left(32), covers.1, None)?;
+        let (statements, a) = Chain::open(files.clone(), &a, settings.statements, salt, covers.0, last.copy, say)?;
+        let (own, b) = Chain::open(files.clone(), &b, settings.facts, salt.rotate_left(32), covers.1, None, say)?;
         last.damage.extend(a.lost.into_iter().chain(b.lost));
         last.only_from(statements.first);
         let aside: Vec<_> = a.aside.into_iter().chain(b.aside).collect();
@@ -663,15 +666,21 @@ impl<F: Files> Log<F> {
             found: vec![],
             aside,
         };
-        let fits = log.settle(&mut last, &a.last)?;
+        let (fits, again) = log.settle(&mut last, &a.last, say)?;
         log.finish(&a.last)?;
         log.finish(&b.last)?;
+        // from here on that commit is not the last one any more
+        for (segment, generation) in again {
+            log.finish_again(segment, generation)?;
+        }
         if a.cut_erasure {
             log.say_erased_again()?;
         }
         if let (true, Some((segment, generation))) = (a.cut_tidying, last.copy) {
             log.say_tidied_again(segment, generation)?;
         }
+        // now that it is said once more
+        a.rest.map_or(Ok(()), |rest| log.statements.cut_rest(rest))?;
         log.found = last.damage;
         let used_reserve = log.look_at_reserve() < reserved;
         let index_is_older = log.statements.is_inside_a_tidied(covers.0)?;
@@ -690,8 +699,12 @@ impl<F: Files> Log<F> {
     /// overwritten it was confirmed: write it once more.
     fn say_erased_again(&mut self) -> Result<()> {
         let body = record::encode_targets(&[]);
-        for (number, row) in self.unsaid(self.statements.end(), true)?.take() {
-            let new = [New { what: What::EraseVoice { number, row }, body: &body, reserve: 0 }];
+        // all in one commit: it is written over the damaged one, and after a part of them nobody would look for the others
+        let voices = self.unsaid(self.statements.end(), true)?.take().into_iter();
+        let new: Vec<_> = voices
+            .map(|(number, row)| New { what: What::EraseVoice { number, row }, body: &body, reserve: 0 })
+            .collect();
+        if !new.is_empty() {
             let files = self.files.clone();
             reserve::with_room(&*files, &mut || self.statements.append(&new).map(drop))?;
         }
