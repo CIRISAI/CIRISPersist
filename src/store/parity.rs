@@ -375,14 +375,9 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // projection is a same-file helper (Delegates).
     ("from_attestation", Class::Gate),
     ("may_issue_grant_for", Class::Gate),
-    ("community_dek_put_member_grants", Class::Plumbing),
-    ("rebind_stranded_blob_epochs", Class::Plumbing),
-    ("key_grant_pending_put", Class::Plumbing),
     ("put_at_rest_grants", Class::Plumbing),
     ("stream_dek_put_grants", Class::Plumbing),
     ("project_pending_content_grants", Class::Delegates),
-    ("key_grant_pending_list", Class::Plumbing),
-    ("key_grant_pending_delete", Class::Plumbing),
     ("project_if_key_grant_row", Class::Plan),
     // Same-file helpers of those plans.
     ("consent_peers_planned", Class::Delegates),
@@ -996,24 +991,11 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // silently re-permitted sealing under a rotated-past epoch. The refusal is
     // what keeps a row-mapping failure from becoming a permission decision.
     ("parse_str", Class::Plumbing),
-    // v43.0.0 (BLOB_ENCRYPTION_AT_REST.md §11.4) — the community-DEK
-    // key-state door. PLUMBING, all three, and the reason is the same: the
-    // REFUSAL in `community_dek_set_key_state` is the conditional UPDATE
-    // itself (`… AND NOT EXISTS (bound objects)`), which is a statement, not
-    // a call. These reads run only AFTER that statement matched zero rows,
-    // to tell the caller WHICH of three causes applied; they decide nothing.
-    // `rollback` is the driver undoing the no-op transaction.
-    ("community_dek_key_state", Class::Plumbing),
-    ("community_dek_epoch_object_count", Class::Plumbing),
     ("rollback", Class::Plumbing),
     // v43.0.0 second pass — `check_scope` IS a refusal (I25: the floor refuses
     // a self-contradicting row) and both backends call it first, so it
     // contributes its name and the sequences must agree on it.
     ("check_scope", Class::Gate),
-    // `community_dek_current_epoch` in the key-state door only names WHICH
-    // cause a zero-row UPDATE had (the predicate itself is in the statement,
-    // I20); in the cascade it is the read the seal is keyed on.
-    ("community_dek_current_epoch", Class::Plumbing),
     // The eviction's `withdraws` goes through ONE shared helper in blobs.rs;
     // its gates are the put-gate's and identical on both backends because
     // there is one helper. Propagated (I18) rather than swallowed, so it now

@@ -1407,7 +1407,7 @@ impl BlobBody {
 ///
 /// Ties the [`put_scope_blob`](BlobStorage::put_scope_blob) admission
 /// path to the existing community-DEK surface
-/// ([`community_dek_current_epoch`](BlobStorage::community_dek_current_epoch)):
+/// (`community_dek_current_epoch`):
 /// the caller (CIRISEdge) resolves the `(community_key_id, epoch)` of the
 /// group DEK it used to seal the symbols and passes it here. Persist
 /// records only `epoch` (as the table's `group_dek_epoch`) — the
@@ -1430,7 +1430,7 @@ pub struct GroupDekRef {
     /// the symbol row (opaque-holder property, FSD §2.4).
     pub community_key_id: String,
     /// The DEK epoch (from
-    /// [`community_dek_current_epoch`](BlobStorage::community_dek_current_epoch)).
+    /// `community_dek_current_epoch`).
     /// Stored as `federation_scope_blobs.group_dek_epoch` so a read
     /// recovers the right epoch DEK. `0` = a community with no rotation
     /// row yet.
@@ -2166,123 +2166,6 @@ pub trait BlobStorage: Send + Sync {
         None
     }
 
-    /// #848 (§14, content axis) — every at-rest grant on `at_rest_sha256`
-    /// WITH its wrap, excluding persist's own
-    /// [`PERSIST_SELF_RECIPIENT`](crate::federation::at_rest_cascade::PERSIST_SELF_RECIPIENT)
-    /// self-retention row (a content-master wrap is useless to a peer and
-    /// must never leave the node), ordered by recipient. What the author's
-    /// content-axis `KeyGrant` emission carries.
-    fn list_at_rest_grants(
-        &self,
-        at_rest_sha256: &[u8; 32],
-    ) -> impl Future<Output = Result<Vec<GrantWrap>, BlobError>> + Send;
-
-    /// #848 §14 (V146, PR #850 review) — **is the epoch's `KeyGrant` set
-    /// DIRTY?** True when at least one member grant exists under
-    /// `(community, minter, epoch)` and the epoch's `key_grant_emitted_at`
-    /// is NULL or not later than the newest grant's `created_at`. A door that
-    /// died between its cascade and its emission leaves the axis dirty; the
-    /// next door — or the boot sweep — emits.
-    fn community_dek_key_grant_dirty(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<bool, BlobError>> + Send;
-
-    /// #848 §14 (V146) — the epoch's grant WATERMARK: the newest member
-    /// grant's `created_at` under `(community, minter, epoch)`, `None` when
-    /// there is none. Read BEFORE a set is built, so every grant the set
-    /// carries is at or before it and every grant it missed is after it.
-    fn community_dek_key_grant_watermark(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<Option<chrono::DateTime<chrono::Utc>>, BlobError>> + Send;
-
-    /// #848 §14 (V146) — stamp `key_grant_emitted_at` on the epoch's
-    /// self-retention row with the WATERMARK the emitted set was built at —
-    /// never the wall clock, so a grant that landed between the snapshot and
-    /// the mark keeps the axis dirty (PR #850 review, round three). Never
-    /// moves the stamp backwards.
-    fn community_dek_mark_key_grant_emitted(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-        watermark: chrono::DateTime<chrono::Utc>,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// #848 §14 (V146) — every dirty epoch `minter_key_id` minted, as
-    /// `(community_key_id, epoch)`; what the boot sweep emits.
-    fn community_dek_list_key_grant_dirty(
-        &self,
-        minter_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<(String, u64)>, BlobError>> + Send;
-
-    /// #848 §14 (V146) — content axis: is the blob's set dirty? True when at
-    /// least one non-self at-rest grant exists and the blob row's
-    /// `key_grant_emitted_at` is NULL or not later than the newest grant.
-    fn blob_key_grant_dirty(
-        &self,
-        at_rest_sha256: &[u8; 32],
-    ) -> impl Future<Output = Result<bool, BlobError>> + Send;
-
-    /// #848 §14 (V146) — the blob's grant watermark: the newest non-self
-    /// at-rest grant's `created_at`, `None` when there is none.
-    fn blob_key_grant_watermark(
-        &self,
-        at_rest_sha256: &[u8; 32],
-    ) -> impl Future<Output = Result<Option<chrono::DateTime<chrono::Utc>>, BlobError>> + Send;
-
-    /// #848 §14 (V146) — stamp the blob row's `key_grant_emitted_at` with the
-    /// watermark the emitted set was built at (see the epoch twin).
-    fn blob_mark_key_grant_emitted(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        watermark: chrono::DateTime<chrono::Utc>,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// #848 §14 (V146) — every dirty `invisible_encrypted` blob
-    /// `author_key_id` authored; what the boot sweep emits on the content
-    /// axis.
-    fn blob_list_key_grant_dirty(
-        &self,
-        author_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<[u8; 32]>, BlobError>> + Send;
-
-    /// #848 §13 (V146) — record a content-axis set admitted before its bytes
-    /// (`federation_key_grant_pending`): the adopt takes it by `(sha, scope)`.
-    /// Idempotent on the attestation id.
-    fn key_grant_pending_put(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        cohort_scope: &str,
-        attestation_id: &str,
-        signer_key_id: &str,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// #848 §13 (V146) — every pending row for `(sha, scope)` as
-    /// `(attestation_id, signer_key_id)`, oldest first. Read only: a row is
-    /// deleted by [`Self::key_grant_pending_delete`] after its projection
-    /// succeeds (or after a definitive non-author verdict), so a failed
-    /// projection leaves the work pending for the next adopt (PR #850
-    /// review, round three).
-    fn key_grant_pending_list(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        cohort_scope: &str,
-    ) -> impl Future<Output = Result<Vec<(String, String)>, BlobError>> + Send;
-
-    /// #848 §13 (V146) — retire one pending row. Idempotent.
-    fn key_grant_pending_delete(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        cohort_scope: &str,
-        attestation_id: &str,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
     /// v4.14.0 (CIRISPersist#152, CEG 0.18 §10.1.4) — record one at-rest
     /// grant row for the self/family DEK cascade. v62.0.3: restored, the
     /// local projection of a `key_grant:content:v1` row
@@ -2357,42 +2240,6 @@ pub trait BlobStorage: Send + Sync {
         &self,
         at_rest_sha256: &[u8; 32],
     ) -> impl Future<Output = Result<Vec<String>, BlobError>> + Send;
-
-    /// PR #850 review (round three) — restricted to blobs THIS node
-    /// self-retains (`__persist_self__` wrap present): a peer-authored blob
-    /// adopted here carries only recipient wraps, and the retroactive-ADD
-    /// walk can neither recover its DEK nor emit its author-signed set — the
-    /// author's node does that for the newcomer.
-    /// v6.1.0 (CIRISPersist#161 Ask 2/4, CEG §11.7.1 / §10.1.4) — the
-    /// **retroactive-ADD** enumeration: distinct `at_rest_sha256` of every
-    /// blob in `cohort_scope` that **any** of `recipient_key_ids` already
-    /// holds a grant on.
-    ///
-    /// This is the cohort-visibility set the membership-change re-key walk
-    /// joins a newcomer into: when a new occurrence/member is admitted, the
-    /// existing cohort members' grants name exactly the blobs the newcomer
-    /// should now reach. Filtered by `cohort_scope` (`self` | `family`) so a
-    /// self-add never leaks family content and vice-versa; the
-    /// `__persist_self__` self-retention row is never a discriminator (the
-    /// caller passes occurrence recipients, not the sentinel). Returns the
-    /// SHAs in stable ascending hex order. Empty `Vec` if `recipient_key_ids`
-    /// is empty or none hold any grant in scope.
-    ///
-    /// v53.1.2 (CIRISPersist#984 row 1, V177) — **and filtered by
-    /// `group_key_id`**: the blob row's `federation_blobs.group_key_id` must
-    /// equal the argument. The scope alone was not a boundary: a recipient
-    /// active in two families holds grants on both families' blobs, so a
-    /// member-add in one family handed the newcomer the other family's
-    /// blobs. A row whose group is NULL (sealed before V177, or adopted) is
-    /// EXCLUDED — an unknown family is not this family, and v53 carries no
-    /// cross-version promise for such rows; failing toward disclosure is
-    /// the defect this closes.
-    fn list_at_rest_blobs_for_recipients(
-        &self,
-        recipient_key_ids: &[String],
-        cohort_scope: &str,
-        group_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<[u8; 32]>, BlobError>> + Send;
 
     /// v4.14.0 (CIRISPersist#152) — load persist's software content
     /// master key, generating + persisting it once on first call.
@@ -2514,182 +2361,6 @@ pub trait BlobStorage: Send + Sync {
     //   method names are `community_dek_*`-prefixed to keep them distinct
     //   from the self/family `*_at_rest_grant` surface.
 
-    /// v9.0.0 G5 — the current sealing epoch for `community_key_id` from
-    /// `federation_community_dek_epoch` (0 if the community has no row
-    /// yet — a community that has never been rotated). The cascade seals
-    /// new emissions under this epoch's DEK.
-    ///
-    /// #848 (§11) — PER MINTER: the pointer is `(community_key_id,
-    /// minter_key_id)`. Only this node's own key ever has a row on this node
-    /// (a foreign minter's counter is its own to advance); callers pass the
-    /// node's derived key as the minter.
-    fn community_dek_current_epoch(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-    ) -> impl Future<Output = Result<u64, BlobError>> + Send;
-
-    /// v9.0.0 G5 (CC 4.4.3.2.2) — advance the community DEK epoch by one
-    /// (rotation-on-removal). Upserts `federation_community_dek_epoch`,
-    /// returning the NEW epoch. The next emission mints a fresh DEK for
-    /// this epoch wrapped only to the remaining members; a removed member
-    /// cannot derive it. Idempotency is the caller's (the membership-
-    /// revocation row is itself idempotent); a double-bump only wastes an
-    /// epoch number (a fresh DEK is minted lazily on next emission, so an
-    /// unused epoch costs nothing).
-    ///
-    /// #848 (§15) — bumps `minter_key_id`'s OWN counter: the revoker's
-    /// explicit rotation. Every other minter rotates its own counter before
-    /// its next seal after admitting the removal (`ensure_epoch_dek`).
-    fn community_dek_bump_epoch(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-    ) -> impl Future<Output = Result<u64, BlobError>> + Send;
-
-    /// v9.0.0 G5 — persist's content-master self-retention wrap of the
-    /// `(community_key_id, epoch)` shared DEK (the V070 OQ-4 discipline,
-    /// per-epoch). `wrapped_dek` is base64 of
-    /// `nonce(12) || aes256_gcm(content_master, dek)`. Idempotent on the
-    /// `(community_key_id, epoch)` PK (first-write-wins): the epoch DEK is
-    /// minted once.
-    ///
-    /// #848 (§16) — keyed `(community, minter, epoch)`; the row's `minted_at`
-    /// is stamped by the floor at insert (the instant §15 compares a removal
-    /// against). Only this node mints here, so `minter_key_id` is the node's
-    /// derived key on every production call.
-    fn community_dek_put_self_retention(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-        wrapped_dek: &str,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// v9.0.0 G5 — fetch persist's self-retention `wrapped_dek` for
-    /// `(community_key_id, epoch)`, or `None` if the epoch DEK has not
-    /// been minted yet (the cascade mints it on first emission in the
-    /// epoch).
-    ///
-    /// #848 — `(community, minter, epoch)`. `None` for an epoch a PEER
-    /// minted: this node holds no self-retention for it, only the wrap
-    /// addressed to its own occurrence (see
-    /// [`community_dek_member_grant_wrap`](Self::community_dek_member_grant_wrap)).
-    fn community_dek_get_self_retention(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<Option<String>, BlobError>> + Send;
-
-    /// #848 (§15) — when `(community, minter, epoch)` was minted on this
-    /// node, or `None` if it has no self-retention row here. `ensure_epoch_dek`
-    /// compares this against the roster fold's latest `removed_at`: a removal
-    /// newer than the mint rotates the minter's counter before the next seal.
-    fn community_dek_minted_at(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<Option<chrono::DateTime<chrono::Utc>>, BlobError>> + Send;
-
-    /// v9.0.0 G5 — record one per-member v2 wrap of the
-    /// `(community_key_id, epoch)` DEK (the cascade fan-out, written once
-    /// at epoch creation). `wrapped_dek` is the `KeyGrantWrapV2` JSON
-    /// envelope; `wrap_algorithm` MUST be
-    /// [`crate::federation::at_rest_cascade::WRAP_ALGORITHM_V2`] (the DB
-    /// CHECK rejects anything else — the substrate's v2-only guarantee).
-    /// Idempotent on `(community_key_id, epoch, member_key_id)`.
-    ///
-    /// #848 — keyed `(community, minter, epoch, member)`.
-    ///
-    /// v50.0.0 (CIRISPersist#916) — returns whether THIS call inserted the
-    /// row (`false`: it was already there), so a caller racing another
-    /// writer reports what it did rather than what it meant to do.
-    fn community_dek_put_member_grant(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-        member_key_id: &str,
-        wrap_algorithm: &str,
-        wrapped_dek: &str,
-    ) -> impl Future<Output = Result<bool, BlobError>> + Send;
-
-    /// #848 (§13, `Projection::KeyGrants`) — **write every wrap of an
-    /// admitted epoch-axis `KeyGrant` set, in ONE transaction, as a UNION**:
-    /// `ON CONFLICT DO NOTHING` per row, so a grant once admitted is never
-    /// removed or overwritten by a later set, and re-applying a set is a
-    /// no-op. Returns how many rows were inserted. No keyring is consulted:
-    /// every recipient's wrap is stored, and the read door finds the
-    /// viewer's row later (§13).
-    ///
-    /// Enforces nothing about the SIGNER — that is the admission door's
-    /// (`key_grant::admit_replicated_key_grant`); this is the floor it lands
-    /// on. The `wrap_algorithm` CHECK on the table is the v2-only guarantee.
-    fn community_dek_put_member_grants(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-        wraps: &[GrantWrap],
-    ) -> impl Future<Output = Result<usize, BlobError>> + Send;
-
-    /// v9.0.0 G5 — member occurrence key_ids already holding a grant on
-    /// `(community_key_id, epoch)`. The cascade uses this to skip members
-    /// already wrapped (idempotent re-key) and tests assert the
-    /// fail-secure exclusion shape against it.
-    ///
-    /// #848 — `(community, minter, epoch)`.
-    fn community_dek_member_grant_recipients(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<Vec<String>, BlobError>> + Send;
-
-    /// #848 (§14) — every member grant on `(community, minter, epoch)` WITH
-    /// its wrap, ordered by recipient: the full enumeration a `KeyGrant`
-    /// emission carries. The minter emits everything it holds, every time
-    /// (re-emission is idempotent on receivers, §13), so the set is read
-    /// from the floor rather than accumulated in memory.
-    fn community_dek_member_grants_for_epoch(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<Vec<GrantWrap>, BlobError>> + Send;
-
-    /// v9.0.0 G5 — does `member_key_id` hold a v2 grant on
-    /// `(community_key_id, epoch)`? The read-side authorization predicate
-    /// for [`crate::federation::community_dek::orchestrate::read_for_community_viewer`].
-    ///
-    /// #848 (§17) — `(community, minter, epoch, viewer)`.
-    fn community_dek_has_member_grant(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-        member_key_id: &str,
-    ) -> impl Future<Output = Result<bool, BlobError>> + Send;
-
-    /// v46.3.0 (CIRISPersist#884, `FSD/SELF_COLLECTIVE_TRANSFER.md` §3 R4) —
-    /// **who sealed these bytes.** The puller's source for a `self` /
-    /// `family` blob asks the MINTER, never `list_holders` (CC 5.2: no holder
-    /// claim exists at those scopes). One read for both key planes:
-    ///
-    /// - a `community_dek` blob → the epoch binding's minter (#876);
-    /// - a `self` / `family` blob → the `attesting_key_id` of the admitted
-    ///   `key_grant:content:v1` set naming `at_rest_sha256` — the node whose
-    ///   cascade sealed the bytes and signed their wraps;
-    /// - `None` when this node holds neither a binding nor a set for the sha.
-    ///
-    /// No new column and no new authority: it reads what the minter signed.
-    fn minter_of_blob(
-        &self,
-        at_rest_sha256: &[u8; 32],
-    ) -> impl Future<Output = Result<Option<String>, BlobError>> + Send;
-
     /// v46.0.0 (CIRISPersist#876, `FSD/EPOCH_MINTER.md` §2) — **the
     /// derivation input**: the minters of every admitted `key_grant` set
     /// that granted `viewer_key_id` a wrap at `(community, epoch)`, sorted
@@ -2707,48 +2378,6 @@ pub trait BlobStorage: Send + Sync {
         epoch: u64,
         viewer_key_id: &str,
     ) -> impl Future<Output = Result<Vec<String>, BlobError>> + Send;
-
-    /// v50.0.0 (CIRISPersist#916, `FSD/SECOND_DEVICE.md` §3) — **what a member
-    /// holds**: every `(minter_key_id, epoch)` of `community_key_id` on which
-    /// at least one of `member_key_ids` (the member's occurrences) holds a
-    /// grant, DISTINCT and ordered by `(minter_key_id, epoch)` — every minter's
-    /// epochs (#848). The input of the device re-wrap: a new device receives
-    /// exactly this set. An empty `member_key_ids` holds nothing.
-    fn community_dek_member_grant_epochs(
-        &self,
-        community_key_id: &str,
-        member_key_ids: &[String],
-    ) -> impl Future<Output = Result<Vec<(String, u64)>, BlobError>> + Send;
-
-    /// v46.0.0 (CIRISPersist#876, `FSD/EPOCH_MINTER.md` §3) — **the
-    /// repair.** Rebind every `federation_community_blob_epoch` row at
-    /// `(community_key_id, epoch)` whose recorded `minter_key_id` is
-    /// **stranded** — holds no DEK state and no member grants at that
-    /// community and epoch — AND whose author `minter_key_id` acts for
-    /// (CIRISPersist#1271), onto `minter_key_id`. Returns the number
-    /// of rows rebound.
-    ///
-    /// Called when a `key_grant` set is admitted: the bytes may arrive
-    /// before their key set (`BLOB_REPLICATION.md` §3), and every binding
-    /// written before v46 recorded the row's AUTHOR. Nobody re-sends bytes
-    /// to fix a key column. A row whose recorded minter DOES hold state is
-    /// never touched — the sweep repairs the stranded, it does not
-    /// re-point the bound (a WRONG bound row is healed on read, where AEAD
-    /// decides: [`rebind_blob_epoch_minter_cas`](Self::rebind_blob_epoch_minter_cas)).
-    ///
-    /// #1271 — a stranded row is rebound only onto a minter that IS the
-    /// row's author or acts for it
-    /// ([`rebind_stranded_for_authors`](super::epoch_minter::rebind_stranded_for_authors),
-    /// the one body every backend runs). In a room every member node mints
-    /// its own epoch, so the next set to land at `(community, epoch)` is not
-    /// evidence it sealed any particular row; a row with no recorded author
-    /// is left for the read-side heal.
-    fn rebind_stranded_blob_epochs(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<usize, BlobError>> + Send;
 
     /// CIRISPersist#1271 (`FSD/EPOCH_MINTER.md` §3) — **the
     /// stranded rows, with their authors**: every
@@ -2788,43 +2417,13 @@ pub trait BlobStorage: Send + Sync {
         new_minter_key_id: &str,
     ) -> impl Future<Output = Result<bool, BlobError>> + Send;
 
-    /// #848 (§13, §17) — the viewer's OWN wrap on `(community, minter,
-    /// epoch)`: `(wrap_algorithm, wrapped_dek)`, or `None`. This is what a
-    /// member's node opens a PEER-minted epoch with: it holds no
-    /// self-retention for that epoch, so the DEK is recovered from the wrap
-    /// addressed to the viewer occurrence, with the private KEM half this
-    /// node keeps for it ([`load_content_kem_private_halves`](Self::load_content_kem_private_halves)).
-    fn community_dek_member_grant_wrap(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-        member_key_id: &str,
-    ) -> impl Future<Output = Result<Option<(String, String)>, BlobError>> + Send;
-
-    /// v9.0.0 G5 — bind a sealed at-rest blob to the
-    /// `(community_key_id, epoch)` whose DEK sealed it, so a read recovers
-    /// the right epoch DEK. A blob is sealed under exactly one epoch
-    /// (current at emission); rotation never re-seals it (forward-only).
-    /// Idempotent on the `at_rest_sha256` PK.
-    ///
-    /// #848 — binds `(community, minter, epoch)`; the current-and-enabled
-    /// check (I17) is against the MINTER's own pointer and key state.
-    fn community_dek_bind_blob_epoch(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
     /// v9.0.0 G5 — the `(community_key_id, epoch)` a sealed blob belongs
     /// to, or `None` if the blob carries no community-DEK binding (a
     /// self/family or plaintext blob).
     ///
     /// #833 — the binding is a fact about the BYTES (which DEK sealed
     /// them), so this answers for an evicted binding too; use
-    /// [`community_dek_blob_binding`](Self::community_dek_blob_binding)
+    /// `community_dek_blob_binding`
     /// when the eviction stamp matters.
     ///
     /// #848 (§17) — returns `(community, minter, epoch)`: the blob's full key
@@ -2833,109 +2432,6 @@ pub trait BlobStorage: Send + Sync {
         &self,
         at_rest_sha256: &[u8; 32],
     ) -> impl Future<Output = Result<Option<(String, String, u64)>, BlobError>> + Send;
-
-    /// #833 (`BLOB_ENCRYPTION_AT_REST.md` §11.5, I31) — the full epoch
-    /// binding row for a sha, eviction stamp included, or `None` if the sha
-    /// was never bound (or its blob was deleted by the generic floor, which
-    /// removes the binding outright).
-    ///
-    /// The read door's answer for a ROW-LESS sha: a binding with
-    /// `evicted_at` set is "swept under this epoch's retention"; no binding
-    /// is "never ours". Told only after authorization.
-    fn community_dek_blob_binding(
-        &self,
-        at_rest_sha256: &[u8; 32],
-    ) -> impl Future<Output = Result<Option<BlobEpochBinding>, BlobError>> + Send;
-    /// v43.0.0 (`FSD/BLOB_ENCRYPTION_AT_REST.md` §10.5) — the lifecycle
-    /// state of one `(community, epoch)` DEK.
-    ///
-    /// Tink's keyset model, adopted as a pattern rather than as a
-    /// dependency (§10.4). Without per-key state, "stop sealing under this
-    /// epoch" and "destroy this epoch's key" are the same operation, and
-    /// only one of them is recoverable.
-    ///
-    /// #848 — `(community, minter, epoch)`; key state is PER MINTER
-    /// (`BLOB_ENCRYPTION_AT_REST.md` §10.5).
-    fn community_dek_key_state(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<Option<DekKeyState>, BlobError>> + Send;
-
-    /// v43.0.0 (§10.5) — write the state of one `(community, epoch)` DEK.
-    ///
-    /// **This is the raw setter and it enforces NOTHING.** The DESTROY
-    /// precondition — every object sealed under the epoch re-sealed or
-    /// evicted first — lives in
-    /// [`community_dek::orchestrate::set_key_state`](crate::federation::community_dek::orchestrate::set_key_state),
-    /// which is what callers should use. A `destroyed` written through here
-    /// over live content orphans that content rather than erasing it.
-    ///
-    /// #848 — `(community, minter, epoch)`; the CURRENT-epoch refusal is
-    /// against the minter's own pointer.
-    fn community_dek_set_key_state(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-        state: DekKeyState,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// v43.0.0 (§10.5, §10.9) — how many objects are still sealed under
-    /// `(community, epoch)` **on this node** — bindings whose `evicted_at`
-    /// is NULL. A binding the retention sweep kept as an eviction record
-    /// (#833) is not an object and does not block destroy.
-    ///
-    /// The DESTROY precondition, and the reason V138 adds
-    /// `federation_community_blob_epoch_by_community_epoch`: before that
-    /// index this was a full table scan, and **a precondition that is
-    /// expensive to check is one that gets skipped** — while the thing it
-    /// guards is unrecoverable.
-    ///
-    /// #848 — `(community, minter, epoch)`.
-    fn community_dek_epoch_object_count(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<u64, BlobError>> + Send;
-    /// v43.0.0 (§10.7) — every `(epoch, state)` this community has a DEK for,
-    /// ascending. The sweep's input.
-    ///
-    /// #848 — the epochs `minter_key_id` minted for the community on this
-    /// node (the sweep runs over this node's own counter).
-    fn community_dek_epochs(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<(u64, DekKeyState)>, BlobError>> + Send;
-
-    /// v43.0.0 (§10.7) — the community's past-epoch retention policy.
-    ///
-    /// `None` = retain indefinitely, which is the DEFAULT and today's
-    /// behaviour. `Some(n)` authorizes the sweep to delete local content
-    /// more than `n` epochs behind the current one.
-    ///
-    /// Opt-in on purpose: deletion is irreversible, so it happens only where
-    /// an operator has said how much history to keep.
-    ///
-    /// #848 — the policy rides the minter's pointer row `(community, minter)`.
-    fn community_dek_retain_past_epochs(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-    ) -> impl Future<Output = Result<Option<u64>, BlobError>> + Send;
-
-    /// v43.0.0 (§11.6) — every community this node holds a DEK epoch record
-    /// for: the union of the epoch key state and the minters' pointer rows.
-    /// v52.0.1 (CIRISPersist#967) — the key state is load-bearing: a room
-    /// that never rotated and has no retain policy has key rows but no
-    /// pointer row, and the #916 re-wrap walk enumerates through here. The
-    /// retention sweep is a no-op for a community with no policy.
-    fn community_dek_communities(
-        &self,
-    ) -> impl Future<Output = Result<Vec<String>, BlobError>> + Send;
 
     /// v43.0.0 (§10.7) — set the community's past-epoch retention policy.
     /// `None` restores retain-indefinitely.
@@ -2967,7 +2463,7 @@ pub trait BlobStorage: Send + Sync {
     /// HMAC-SHA3-256 output; `symbol_index` is `0..N` (N=20 default).
     /// `group_dek_ref` ties the symbol to the community DEK epoch it was
     /// sealed under (resolved from
-    /// [`community_dek_current_epoch`](BlobStorage::community_dek_current_epoch));
+    /// `community_dek_current_epoch`);
     /// only the epoch is persisted (opaque-holder property).
     ///
     /// Unlike [`put_blob_signing`](BlobStorage::put_blob_signing) there is

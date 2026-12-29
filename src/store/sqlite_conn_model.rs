@@ -646,27 +646,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("cancel_outbound", ConnClass::Write),
     ("claim_pending_outbound", ConnClass::Write),
     ("clear_active_halt", ConnClass::Write),
-    ("community_dek_bind_blob_epoch", ConnClass::Write),
-    ("community_dek_blob_binding", ConnClass::Read),
     ("community_dek_blob_epoch", ConnClass::Read),
-    ("community_dek_bump_epoch", ConnClass::Write),
-    ("community_dek_communities", ConnClass::Read),
-    ("community_dek_current_epoch", ConnClass::Read),
-    ("community_dek_epoch_object_count", ConnClass::Read),
-    ("community_dek_epochs", ConnClass::Read),
     ("community_dek_evict_epoch_objects", ConnClass::Write),
-    ("community_dek_get_self_retention", ConnClass::Read),
-    ("community_dek_has_member_grant", ConnClass::Read),
-    ("community_dek_key_state", ConnClass::Read),
-    ("community_dek_member_grant_recipients", ConnClass::Read),
-    ("community_dek_member_grant_wrap", ConnClass::Read),
-    ("community_dek_member_grants_for_epoch", ConnClass::Read),
-    ("community_dek_minted_at", ConnClass::Read),
-    ("community_dek_put_member_grant", ConnClass::Write),
-    ("community_dek_put_member_grants", ConnClass::Write),
-    ("community_dek_put_self_retention", ConnClass::Write),
-    ("community_dek_retain_past_epochs", ConnClass::Read),
-    ("community_dek_set_key_state", ConnClass::Write),
     ("community_dek_set_retain_past_epochs", ConnClass::Write),
     // v49.0.0 (#910) — the family twin.
     ("conn_handle", ConnClass::Door),
@@ -715,9 +696,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("latest_stream_sth", ConnClass::Read),
     ("list_aggregations_at_level", ConnClass::Read),
     ("list_announced_peers", ConnClass::Read),
-    ("list_at_rest_blobs_for_recipients", ConnClass::Read),
     ("list_at_rest_grant_recipients", ConnClass::Read),
-    ("list_at_rest_grants", ConnClass::Read),
     ("list_attestations", ConnClass::Read),
     // v47.2.0 (#853) — composers naming a target, by `references_attestation_id`.
     ("list_attestations_referencing", ConnClass::Read),
@@ -746,8 +725,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v46.0.0 (#876) — the derivation input is a plain SELECT on the reader
     // path; the repair is a single guarded UPDATE on the writer's.
     ("community_dek_minters_granting", ConnClass::Read),
-    // v50.0.0 (#916) — what a member holds: a plain SELECT on the reader path.
-    ("community_dek_member_grant_epochs", ConnClass::Read),
     // #1271 — `rebind_stranded_blob_epochs` no longer touches a
     // connection: it runs the shared author-checked repair
     // (`epoch_minter::rebind_stranded_for_authors`), which lists the
@@ -758,7 +735,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v46.3.0 (#884) — the content-axis half of `minter_of_blob` is one
     // SELECT on the reader path (the community half delegates to
     // `community_dek_blob_epoch`, itself Read).
-    ("minter_of_blob", ConnClass::Read),
     ("read_consent_revocation_candidates", ConnClass::Read),
     ("list_stored_delivery_receipts_for", ConnClass::Read),
     ("list_families_for_member", ConnClass::Read),
@@ -835,11 +811,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("replace_at_rest_grant", ConnClass::Write),
     ("stamp_at_rest_grant", ConnClass::Write),
     ("put_at_rest_grants", ConnClass::Write),
-    // #848 §13–§14 (V146, PR #850 review) — the emission ledger and the
-    // pending-content index.
-    ("community_dek_key_grant_dirty", ConnClass::Read),
-    ("community_dek_key_grant_watermark", ConnClass::Read),
-    ("community_dek_mark_key_grant_emitted", ConnClass::Write),
     // v53.0.0 (CIRISPersist#969) — the stream-epoch DEK (V168).
     ("stream_key_state", ConnClass::Read),
     ("stream_dek_list", ConnClass::Read),
@@ -851,14 +822,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("stream_dek_mark_key_grant_emitted", ConnClass::Write),
     ("stream_dek_list_key_grant_dirty", ConnClass::Read),
     ("stream_dek_list_for_recipients", ConnClass::Read),
-    ("community_dek_list_key_grant_dirty", ConnClass::Read),
-    ("blob_key_grant_dirty", ConnClass::Read),
-    ("blob_key_grant_watermark", ConnClass::Read),
-    ("blob_mark_key_grant_emitted", ConnClass::Write),
-    ("blob_list_key_grant_dirty", ConnClass::Read),
-    ("key_grant_pending_put", ConnClass::Write),
-    ("key_grant_pending_list", ConnClass::Read),
-    ("key_grant_pending_delete", ConnClass::Write),
     // v52.0.0 (#957) — the chunk floor's ONE body, batched: ONE write
     // transaction for a run of chunks. `put_blob_chunk_floor` is its batch of
     // one and touches no connection; `put_blob_chunk_with_scope`,

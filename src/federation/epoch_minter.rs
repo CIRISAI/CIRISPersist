@@ -118,7 +118,7 @@ where
 
 /// CIRISPersist#1271 (`FSD/EPOCH_MINTER.md` §3) — **the repair,
 /// author-checked.** The body of
-/// [`BlobStorage::rebind_stranded_blob_epochs`] on every backend: rebind a
+/// `BlobStorage::rebind_stranded_blob_epochs` on every backend: rebind a
 /// STRANDED binding at `(community_key_id, epoch)` onto `minter_key_id` only
 /// when that minter acts for THAT ROW's author ([`acts_for_author`]).
 ///
