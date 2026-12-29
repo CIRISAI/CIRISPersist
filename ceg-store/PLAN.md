@@ -2992,9 +2992,15 @@ it. It is for whoever brings Persist to Kernel 0.16; the page lists every ask of
 **The power cut in the last door groups, and in the open that finds a loss** (part "keys and fold",
 c55b9e81, run): 13 more doors, each cut on a store where all is well and on one that lost facts of
 its own, 1,908 disks, both stores coming to the same ends. And the open that finds the loss, cut
-behind each operation: 16,272 disks; no cut makes the store say later that nothing is lost. 37 of
-the 80 doors are cut now. **What stays half done for good, in code that every store shares** (run
-on the new store; on SQLite read, being run): a device is added and the power goes between the wrap
+behind each operation: 16,272 disks; no cut makes the store say later that nothing is lost.
+**Corrected by that part:** "37 of the 80 doors are cut" was wrong; 37 are test cases. By the
+compiler's list 80 functions of `Engine` reach more than one writing function and 24 of them were
+cut. Of the other 56, by reading: 7 have writes of their own and were not cut (`begin_blob` among
+them), 3 are sweeps never cut themselves, and the rest are the start by another name, one statement
+put through a door that was cut, or reads that can write on the way. The 7 and the 3 are being cut.
+**What stays half done for good, in code that every store shares** (run on the new store, and **run
+on SQLite at the tag too**, `tests/grant_row_cut.rs` on `ceg-store/s2-keys`; two comments in the
+source promise the opposite): a device is added and the power goes between the wrap
 of a note's key and the signed row of the grant: nothing signs that row any more, so the device gets
 the note from this node and other nodes do not hear of the grant. A device that was asked to leave
 holds its grants back in memory until its person answers; any start before the answer loses them.
@@ -3072,6 +3078,58 @@ stronger three times; the tenth showed a flush too many, taken out. **The price:
 place, the note for lost statements and the door for all losses still to come. Each part gives its
 estimate before it builds. With part D's work in, `Store::check` changed 0 of part G's 1,533 hurt
 disks; it was 38.
+
+### After the merge of part D's work: what is still open in the store (2026-12-29, 03:25 UTC)
+
+`step1` is at ebdfd613: part D's branch and part G's tool on it, checked by the lead (above).
+- **Open in it, found by part E with five workloads where its plain run asks one:** on 2 of 27,004
+  disks of a volume that keeps no syncs, a second open differs from the first: an erased row is
+  under its keys from the second open on (23 without any repair). The case: an erasure is the last
+  commit, its end torn, an empty file of the next segment behind it, what was kept damaged. Nothing
+  is lost; what is served changes. Part B mends it with its repair of the walk. Part E took back
+  its earlier "this needs no commit", and its short round asks five workloads from now on.
+- **Part B's repair of the walk, built, not merged** (832 bytes): a value that was written over had
+  something newer behind it, so the walk tells the index that what is older than both no longer
+  holds. On its way it found a worse case than part E's: with the commit between whole, today's
+  code names the first of three values of a key **and serves it**, on a volume that keeps no syncs
+  that lost its writing over and the end of the log.
+- **Naming a lost fact without an index: decided yes** (part B, about 3.6 KB by a trial): the walk
+  remembers each fact that was written over until something newer for its key comes; what is left at
+  the end has lost its last word and is told with its key. It closes the one loss nothing tells of
+  today. Limits: not after a tidying gave that segment up; a key deleted last whose deletion is lost
+  is told the same way.
+- **The lost log set aside, its own error, kind and neighbours, the number in the facts: built by
+  part B, not merged**: 8.3 KB with the walk's repair, where 3 to 5 were estimated; about 6 KB are
+  for setting aside, because the open finds out by itself what is whose when the note is lost.
+- **The index's two heads: the rule corrected by part E's count.** Of 121 bad opens 33 were a mix of
+  two states (all the panics), and 88 had nothing written to the index since: the older state was
+  whole and wrong all the same, because the log had gone on. So the rule is "the newest confirmed
+  state, or none". Part C's repair makes both heads the same state and so meets it; part E ran it
+  merged on its own tree: 75,504 opens, 80,000 disks with a flipped bit, 32,626 power cuts, nothing
+  wrong. Not tested yet: both heads damaged at once.
+- **The bytes:** 957,312 now. With part B's 8.3 KB and 3.6 KB about 79 KB are left, before part C's
+  heads, the index made again in place, the note for lost statements and the door for all losses.
+
+**From the backend, decided the same hour:**
+- The person's own copy waits as decided (part "erase", built). A limit: a second loss is not told
+  apart from the first; part D is asked for a lasting count of losses.
+- Words that are withdrawn are not deleted while a damaged row may still need the same bytes (part
+  "blobs"; decided yes); a takedown or a purge goes through. The bytes are named in the news.
+- **Run on both stores** (part "erase"): while a withdrawal's cut waits, nobody is given the words;
+  the bare row (an age claim was tried) is sent whole by `statement_for_peer` to its author and to a
+  stranger, and after the cut nobody gets it.
+- **The stack** (part "erase", debug builds): in one moderation test with the default stack of
+  2 MiB and 35 tests at once, the new store overflows in 17 of 26 runs and SQLite in none. The
+  overflow is in the signature check of a row that is read again, not in the store's code; forced
+  to forget, that test needs just under 2 MiB on SQLite and at most 128 KiB more on the new store.
+  The release build, which a host ships, is being measured with the repository's own test for it.
+
+**A question from the part "kernel" for whoever keeps the Constitution's text** (CC 2.1, CC 2.4.1.1):
+must a withdrawal, a receipt, a window row and an objection be placed where the row they name is?
+Every row states its placement at the door, but nothing found says that such a row is placed with
+the row it names, and the Kernel says a signer may keep a row and its withdrawal at `self`. If they
+must, the store needs no fact for them; if not, it keeps (row, room) taken from the row they name.
+The page's last part (1950e9d) sorts every family into three groups by this.
 
 ## The way to a tag
 
