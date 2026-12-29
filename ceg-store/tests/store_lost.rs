@@ -806,16 +806,39 @@ fn a_new_rule_does_not_take_the_lost_statements_along() {
     assert!(left < 37 && there(2, true) == left && there(1, true) == left);
 }
 
-/// A close leaves the word safe that says how far each log was confirmed: no power cut after it takes anything of that.
+/// A close, a flush and the smaller call each leave the word safe that says how far the logs were confirmed: no power cut after
+/// it takes anything of that. A change alone does not.
 #[test]
 fn a_close_says_how_far_the_logs_go() {
-    let files = SimFiles::new();
-    let (s, _) = open_as(&files, 1, settings()).unwrap();
-    s.change(&[change(b"key", Some(b"value"))]).unwrap();
-    s.close().unwrap();
-    let (record, now) = (files.record(), files.disk().0["confirmed"].clone());
-    for v in 0..12 {
-        assert!(record.disk(record.len(), v, &mut ceg_store::sim::Rng(v)).0.get("confirmed") == Some(&now), "disk {v}");
+    for how in ["close", "flush", "note_the_end", "nothing"] {
+        let files = SimFiles::new();
+        let (s, _) = open_as(&files, 1, settings()).unwrap();
+        s.change(&[change(b"key", Some(b"value"))]).unwrap();
+        let store = match how {
+            "close" => {
+                s.close().unwrap();
+                None
+            }
+            "flush" => {
+                s.flush().unwrap();
+                Some(s)
+            }
+            "note_the_end" => {
+                s.note_the_end().unwrap();
+                Some(s)
+            }
+            _ => Some(s),
+        };
+        let (record, now) = (files.record(), files.disk().0["confirmed"].clone());
+        let safe = (0..12).all(|v| {
+            let disk = record.disk(record.len(), v, &mut ceg_store::sim::Rng(v));
+            disk.0.get("confirmed") == Some(&now)
+        });
+        // three times the same word for each log
+        let all_say_it =
+            now.chunks(512).map(|w| &w[..32]).collect::<Vec<_>>().chunks(3).all(|w| w[0] == w[1] && w[1] == w[2]);
+        assert_eq!((safe, all_say_it), (how != "nothing", how != "nothing"), "{how}");
+        drop(store);
     }
 }
 
