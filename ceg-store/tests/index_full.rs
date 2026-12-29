@@ -4,8 +4,9 @@
 mod index_common;
 use ceg_store::{
     files::{Durability, File, Files},
-    index::{Commit, Index, MemoryIndex, RedbIndex, CACHE},
-    sim::{SimFile, SimFiles},
+    index::{least_room, Commit, Index, MemoryIndex, RedbIndex, CACHE},
+    sim::{Disk, SimFile, SimFiles},
+    types::{At, Entry, Position},
     Error, Result,
 };
 use index_common::*;
@@ -385,4 +386,33 @@ fn the_sums_have_room_when_their_blocks_do() {
     }
     println!("{refused} refused, {over} of them behind the first group");
     assert!(over > 50);
+}
+
+/// `least_room` is never more than the file takes, for the smallest rows there are, and not of another order.
+#[test]
+fn an_index_takes_at_least_so_much() {
+    for (rows, per) in [(0, 1), (1, 1), (100, 1), (1000, 1000), (3000, 1000), (10_000, 1000), (100_000, 1000)] {
+        let files = SimFiles::from_disk(Disk::default(), false);
+        let mut i = RedbIndex::open(files.clone()).unwrap();
+        let (mut n, mut rng) = (0, Rng(rows));
+        let mut id = || {
+            let mut id = [0; 32];
+            id.chunks_mut(8).for_each(|c| c.copy_from_slice(&rng.next().to_be_bytes()));
+            id
+        };
+        while n < rows {
+            let mut entry = || {
+                n += 1;
+                let at = At { segment: 1, offset: n as u32, len: 9 };
+                Entry { number: n, statement: id(), row: id(), first_held: 1, at, reading: Default::default() }
+            };
+            let entries = (0..per).map(|_| entry()).collect();
+            let covers = Position { segment: 1, offset: n as u32 };
+            i.add(&Commit { entries, covers, ..Commit::default() }).unwrap();
+        }
+        i.flush().unwrap();
+        let (takes, least) = (files.disk().0["index"].len() as u64, least_room(rows));
+        println!("{rows} rows, {per} in a commit: {takes} bytes, at least {least}");
+        assert!(least <= takes && takes < 5 * least, "{rows}: {takes}, {least}");
+    }
 }
