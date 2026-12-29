@@ -2392,26 +2392,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v21.2.0 (CIRISPersist#509 FLOOR) — a plain keyset cursor over
-    /// `local`-tier attestations, ascending `attestation_id`:
-    /// `crate::Engine::promote_consented_backlog`'s page source.
-    /// `after_attestation_id = None` starts from the beginning;
-    /// `Some(id)` resumes strictly after it (`attestation_id > after`,
-    /// lexical string ordering — a stable resumption point, not a
-    /// chronological one). Backends order + page: `ORDER BY
-    /// attestation_id ASC LIMIT limit`. Default `Unsupported`;
-    /// sqlite/postgres/memory override.
-    async fn list_local_tier_attestations(
-        &self,
-        after_attestation_id: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<Attestation>, Error> {
-        let _ = (after_attestation_id, limit);
-        Err(Error::Unsupported {
-            method: "list_local_tier_attestations",
-        })
-    }
-
     /// v39.0.0 — the consent sweep's **widening candidates**: federation-tier
     /// rows at an undiscoverable scope (`self` / `family`, CC 5.2) that no
     /// `supersedes` by their own attester references yet. Keyset cursor on
@@ -2448,7 +2428,7 @@ pub trait FederationDirectory: Send + Sync {
     ///
     /// Every other list method on this trait is tier-partitioned
     /// (`list_attestations_for` / `_by` / `_since` / `list_attestation_log` all
-    /// pin `tier = 'federation'`; [`Self::list_local_tier_attestations`] pins
+    /// pin `tier = 'federation'`; `Self::list_local_tier_attestations` pins
     /// `'local'`), which is right for every CONSUMER read — a local-tier row
     /// must never reach the serve wire. The v31 migration is not a consumer
     /// read: it must FOLD, and a fold over a partition is a fold that can
@@ -2456,7 +2436,7 @@ pub trait FederationDirectory: Send + Sync {
     /// is named for the one caller that may use it rather than being offered as
     /// a general `list_attestations`.
     ///
-    /// The keyset shape is [`Self::list_local_tier_attestations`]'s verbatim —
+    /// The keyset shape is `Self::list_local_tier_attestations`'s verbatim —
     /// a stable resumption point rather than a chronological one, so a run
     /// interrupted mid-corpus resumes without skipping or repeating. Default
     /// `Unsupported`; sqlite/postgres/memory override.
@@ -3003,27 +2983,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v61.3.0 (CIRISPersist#1252, V214) — this node's OPEN cosign receipts,
-    /// ordered `(received_at, quorum_key)`.
-    async fn list_open_cosign_receipts(&self) -> Result<Vec<cosign::CosignReceipt>, Error> {
-        Err(Error::Unsupported {
-            method: "list_open_cosign_receipts",
-        })
-    }
-
-    /// v61.3.0 (CIRISPersist#1252, V214) — the `cosign:signature:v1` rows this
-    /// node holds for `quorum_key`, as `(attestation_id, signer_key_id)`,
-    /// ordered by signer.
-    async fn list_cosign_signatures(
-        &self,
-        quorum_key: &str,
-    ) -> Result<Vec<(String, String)>, Error> {
-        let _ = quorum_key;
-        Err(Error::Unsupported {
-            method: "list_cosign_signatures",
-        })
-    }
-
     /// v61.3.0 (CIRISPersist#1252, V214) — every alias recorded for the act
     /// `quorum_key`, as `(alias_attestation_id, held_attestation_id)`, ordered
     /// by alias id: the ids a `withdraws` of that act may name on this node.
@@ -3067,19 +3026,6 @@ pub trait FederationDirectory: Send + Sync {
             method: "family_roster_signers",
         })
     }
-
-    /// v4.8.0 — all community-membership revocations for
-    /// `community_key_id`.
-    async fn list_community_membership_revocations_for(
-        &self,
-        community_key_id: &str,
-    ) -> Result<Vec<CommunityMembershipRevocation>, Error>;
-    /// v48.0.0 (CIRISPersist#860) — all community-membership widenings for
-    /// `community_key_id` (full history; the fold orders them).
-    async fn list_community_membership_widenings_for(
-        &self,
-        community_key_id: &str,
-    ) -> Result<Vec<CommunityMembershipWidening>, Error>;
 
     /// v21.0.0 (CIRISPersist#504 FLOOR, CIRISEdge advertise/serve bridge) —
     /// bulk-list the full [`SignedFamily`] wrappers (row + the V110 authority
@@ -4287,25 +4233,6 @@ pub trait FederationDirectory: Send + Sync {
         Err(Error::Unsupported {
             method: "record_hard_case",
         })
-    }
-
-    /// CIRISServer#356 — this backend's **live peer-write-quota gauge**, or
-    /// `None` when it holds no quota at all.
-    ///
-    /// The default is `None` and that is the honest answer for any
-    /// implementation that does not run the #583 admission path: a backend
-    /// which never charges a peer write has no tripwire to report, and
-    /// synthesising a zero here would be indistinguishable from a healthy
-    /// reading. Every consumer must render `None` as *unknown* — see
-    /// [`PeerQuotaObservation`](replication::admission::PeerQuotaObservation),
-    /// whose doc also explains why the numbers it carries are about a PROCESS
-    /// and not about a node.
-    ///
-    /// Not `async` in spirit — it takes a mutex, touches no I/O, and never
-    /// fails — but it lives on this trait because the quota is a private field
-    /// of each backend and this is the only seam a host can reach it through.
-    fn peer_quota_observation(&self) -> Option<replication::admission::PeerQuotaObservation> {
-        None
     }
 
     /// List recorded `hard_case:*` events (LensCore consumes by kind +

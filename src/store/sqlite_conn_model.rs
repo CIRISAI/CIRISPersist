@@ -721,8 +721,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_attestations_since", ConnClass::Read),
     ("list_canonical_withdrawals", ConnClass::Read),
     ("list_communities_for_member", ConnClass::Read),
-    ("list_community_membership_revocations_for", ConnClass::Read),
-    ("list_community_membership_widenings_for", ConnClass::Read),
     ("read_consent_peer_rows", ConnClass::Read),
     // v44.6.0 (#857, V147) — the consent_peer_set_for projection read; same class as its twin.
     // v45.0.0 (#871) — the rendition index read and the puller's budget
@@ -758,7 +756,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_keys_by_identity_type", ConnClass::Read),
     ("read_live_consent_grant_candidates", ConnClass::Read),
     ("list_llm_calls", ConnClass::Read),
-    ("list_local_tier_attestations", ConnClass::Read),
     ("list_outbound", ConnClass::Read),
     ("list_revocations", ConnClass::Read),
     (
@@ -939,10 +936,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v61 (CC 2.6.2) — the open-time pass's compare-and-delete + ledger row.
     ("set_aside_form_refused", ConnClass::Write),
     ("repair_withdraws_depth", ConnClass::Write),
-    // v61.3.0 (CIRISPersist#1252) — the V214 cosign ledgers, the group
-    // pointer read, and the I1739 test seam (a `#[cfg(test)]` method).
-    ("list_open_cosign_receipts", ConnClass::Read),
-    ("list_cosign_signatures", ConnClass::Read),
     ("cosign_alias", ConnClass::Read),
     ("list_cosign_aliases", ConnClass::Read),
     // v61 (the canonical's read storm) — ANALYZE once on a never-analyzed

@@ -129,8 +129,6 @@ label_set! {
         ListTargetedByDimensionPrefix => "list_targeted_by_dimension_prefix",
         /// `FederationDirectory::list_live_consent_grants_by`.
         ListLiveConsentGrantsBy => "list_live_consent_grants_by",
-        /// `FederationDirectory::list_local_tier_attestations`.
-        ListLocalTierAttestations => "list_local_tier_attestations",
         /// `FederationDirectory::list_widening_candidates`.
         ListWideningCandidates => "list_widening_candidates",
         /// `FederationDirectory::list_attestations_for_migration`.

@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 135 delegations, generated. Every one: fault first, then delegate.
+// 130 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -749,28 +749,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .list_communities_for_member(member_identity_key_id)
             .await
     }
-    async fn list_community_membership_revocations_for(
-        &self,
-        community_key_id: &str,
-    ) -> Result<Vec<CommunityMembershipRevocation>, Error> {
-        if let Some(e) = self.faulted("list_community_membership_revocations_for") {
-            return Err(e);
-        }
-        self.inner
-            .list_community_membership_revocations_for(community_key_id)
-            .await
-    }
-    async fn list_community_membership_widenings_for(
-        &self,
-        community_key_id: &str,
-    ) -> Result<Vec<CommunityMembershipWidening>, Error> {
-        if let Some(e) = self.faulted("list_community_membership_widenings_for") {
-            return Err(e);
-        }
-        self.inner
-            .list_community_membership_widenings_for(community_key_id)
-            .await
-    }
     async fn list_consent_peers(&self, node_key_id: &str) -> Result<Vec<String>, Error> {
         if let Some(e) = self.faulted("list_consent_peers") {
             return Err(e);
@@ -791,15 +769,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.list_cosign_aliases(quorum_key).await
-    }
-    async fn list_cosign_signatures(
-        &self,
-        quorum_key: &str,
-    ) -> Result<Vec<(String, String)>, Error> {
-        if let Some(e) = self.faulted("list_cosign_signatures") {
-            return Err(e);
-        }
-        self.inner.list_cosign_signatures(quorum_key).await
     }
     async fn list_dial_hints(&self) -> Result<Vec<edition2::contact::DialHints>, Error> {
         if let Some(e) = self.faulted("list_dial_hints") {
@@ -918,24 +887,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.list_live_consent_grants_by(node_key_id).await
-    }
-    async fn list_local_tier_attestations(
-        &self,
-        after_attestation_id: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<Attestation>, Error> {
-        if let Some(e) = self.faulted("list_local_tier_attestations") {
-            return Err(e);
-        }
-        self.inner
-            .list_local_tier_attestations(after_attestation_id, limit)
-            .await
-    }
-    async fn list_open_cosign_receipts(&self) -> Result<Vec<cosign::CosignReceipt>, Error> {
-        if let Some(e) = self.faulted("list_open_cosign_receipts") {
-            return Err(e);
-        }
-        self.inner.list_open_cosign_receipts().await
     }
     async fn list_open_edition2_roster_proposals(
         &self,

@@ -4332,45 +4332,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         Ok(rows)
     }
 
-    /// v21.2.0 (CIRISPersist#509 FLOOR) — the `promote_consented_backlog`
-    /// sweep's page source: a plain ascending-`attestation_id` keyset
-    /// cursor over `local`-tier rows.
-    async fn list_local_tier_attestations(
-        &self,
-        after_attestation_id: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        let after = after_attestation_id.map(str::to_owned);
-        let limit = i64::from(limit);
-        let (read, bytes) = self.read_measured(move |conn| -> Result<Vec<crate::federation::Attestation>, rusqlite::Error> {
-            let mut stmt = conn.prepare(
-                "SELECT attestation_id, attesting_key_id, attested_key_id, attestation_type, \
-                    weight, asserted_at, expires_at, attestation_envelope, \
-                    original_content_hash, scrub_signature_classical, scrub_signature_pqc, \
-                    scrub_key_id, scrub_timestamp, pqc_completed_at, persist_row_hash, \
-                    subject_key_ids, withdraws_admission_rule, cohort_scope, tier, promoted_at, additional_scrubs \
-                 FROM federation_attestations \
-                 WHERE tier = 'local' AND (?1 IS NULL OR attestation_id > ?1) \
-                 ORDER BY attestation_id ASC LIMIT ?2",
-            )?;
-            let rows =
-                stmt.query_map(rusqlite::params![after, limit], sqlite_row_to_attestation)?;
-            rows.collect()
-        }).await;
-        read.map_err(|e| {
-            crate::federation::Error::Backend(format!("list_local_tier_attestations: {e}"))
-        })
-        .inspect(|rows| {
-            crate::observe::record_read(
-                crate::observe::StoreBackend::Sqlite,
-                crate::observe::Door::ListLocalTierAttestations,
-                after_attestation_id.unwrap_or("*"),
-                rows,
-                bytes,
-            )
-        })
-    }
-
     /// v21.12.0 (CIRISPersist#530) — the repair sweep's page source: the
     /// stranded rows (`tier = 'federation'` with a suppressed
     /// `cohort_scope`). Structural twin of `list_local_tier_attestations`;
@@ -5175,44 +5136,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
 
     // ─── v61.3.0 (CIRISPersist#1252, V214) — the cosign hold's ledgers.
 
-    async fn list_open_cosign_receipts(
-        &self,
-    ) -> Result<Vec<crate::federation::cosign::CosignReceipt>, crate::federation::Error> {
-        let rows = self
-            .read(move |conn| -> Result<Vec<CosignRow>, rusqlite::Error> {
-                let mut stmt = conn.prepare(
-                    "SELECT quorum_key, group_kind, group_key_id, proposer_key_id, received_at, \
-                            settled_at, outcome \
-                       FROM federation_cosign_pending WHERE settled_at IS NULL \
-                      ORDER BY received_at, quorum_key",
-                )?;
-                let rows = stmt.query_map([], cosign_row)?;
-                rows.collect()
-            })
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("cosign receipts: {e}")))?;
-        rows.into_iter().map(CosignRow::into_receipt).collect()
-    }
-
-    async fn list_cosign_signatures(
-        &self,
-        quorum_key: &str,
-    ) -> Result<Vec<(String, String)>, crate::federation::Error> {
-        let qk = quorum_key.to_owned();
-        self.read(
-            move |conn| -> Result<Vec<(String, String)>, rusqlite::Error> {
-                let mut stmt = conn.prepare(
-                    "SELECT attestation_id, signer_key_id FROM federation_cosign_signatures \
-                  WHERE quorum_key = ?1 ORDER BY signer_key_id",
-                )?;
-                let rows = stmt.query_map(rusqlite::params![qk], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                rows.collect()
-            },
-        )
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("cosign signatures: {e}")))
-    }
-
     async fn list_cosign_aliases(
         &self,
         quorum_key: &str,
@@ -5272,54 +5195,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .map_err(|e| {
             crate::federation::Error::Backend(format!(
                 "list_identity_occurrence_revocations_for: {e}"
-            ))
-        })
-    }
-
-    async fn list_community_membership_revocations_for(
-        &self,
-        community_key_id: &str,
-    ) -> Result<Vec<crate::federation::CommunityMembershipRevocation>, crate::federation::Error>
-    {
-        let key = community_key_id.to_owned();
-        self.read(move |conn| -> Result<Vec<_>, rusqlite::Error> {
-            let mut stmt = conn.prepare(
-                "SELECT community_key_id, removed_identity_key_id, removed_at, effective_at, \
-                        reason, witness_set, persist_row_hash \
-                     FROM federation_community_membership_revocations \
-                     WHERE community_key_id = ?1 ORDER BY removed_identity_key_id ASC",
-            )?;
-            let rows = stmt.query_map([&key], sqlite_row_to_community_membership_revocation)?;
-            rows.collect()
-        })
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!(
-                "list_community_membership_revocations_for: {e}"
-            ))
-        })
-    }
-
-    async fn list_community_membership_widenings_for(
-        &self,
-        community_key_id: &str,
-    ) -> Result<Vec<crate::federation::CommunityMembershipWidening>, crate::federation::Error> {
-        let key = community_key_id.to_owned();
-        self.read(move |conn| -> Result<Vec<_>, rusqlite::Error> {
-            let mut stmt = conn.prepare(
-                "SELECT community_key_id, member_key_id, joined_at, effective_at, role, \
-                        persist_row_hash \
-                     FROM federation_community_membership_widenings \
-                     WHERE community_key_id = ?1 \
-                     ORDER BY member_key_id ASC, effective_at ASC",
-            )?;
-            let rows = stmt.query_map([&key], sqlite_row_to_community_membership_widening)?;
-            rows.collect()
-        })
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!(
-                "list_community_membership_widenings_for: {e}"
             ))
         })
     }
@@ -5595,15 +5470,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         // the plane, decided once (`plan_hard_case_row`); `hard_case_events`
         // is its projection, written in the same transaction.
         crate::federation::attestation_admit::record_hard_case_planned(self, event).await
-    }
-
-    /// CIRISServer#356 — this backend DOES charge peer writes
-    /// (`peer_write_quota.check_write` on the `put_attestation` path), so it
-    /// answers rather than taking the `None` default.
-    fn peer_quota_observation(
-        &self,
-    ) -> Option<crate::federation::replication::admission::PeerQuotaObservation> {
-        Some(self.peer_write_quota.observe())
     }
 
     async fn list_hard_case_events(
@@ -10468,50 +10334,6 @@ fn sqlite_factor_rollup_upsert_sql(source_filter: &str) -> String {
 /// spelling for every first-held instant (`attestation_admit::first_held_instant`).
 fn first_held_instant_text(t: chrono::DateTime<chrono::Utc>) -> String {
     t.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
-}
-
-/// One V214 receipt as stored.
-struct CosignRow {
-    quorum_key: String,
-    group_kind: String,
-    group_key_id: String,
-    proposer_key_id: String,
-    received_at: String,
-    settled_at: Option<String>,
-    outcome: Option<String>,
-}
-
-fn cosign_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CosignRow> {
-    Ok(CosignRow {
-        quorum_key: r.get(0)?,
-        group_kind: r.get(1)?,
-        group_key_id: r.get(2)?,
-        proposer_key_id: r.get(3)?,
-        received_at: r.get(4)?,
-        settled_at: r.get(5)?,
-        outcome: r.get(6)?,
-    })
-}
-
-impl CosignRow {
-    fn into_receipt(
-        self,
-    ) -> Result<crate::federation::cosign::CosignReceipt, crate::federation::Error> {
-        let instant = |s: &str| {
-            parse_sqlite_instant(s).ok_or_else(|| {
-                crate::federation::Error::Backend(format!("V214 instant {s:?} does not parse"))
-            })
-        };
-        Ok(crate::federation::cosign::CosignReceipt {
-            received_at: instant(&self.received_at)?,
-            settled_at: self.settled_at.as_deref().map(instant).transpose()?,
-            quorum_key: self.quorum_key,
-            group_kind: self.group_kind,
-            group_key_id: self.group_key_id,
-            proposer_key_id: self.proposer_key_id,
-            outcome: self.outcome,
-        })
-    }
 }
 
 /// One V199 row as stored.

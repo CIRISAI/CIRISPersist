@@ -98,7 +98,6 @@ pub const DOOR_VALUES: &[&str] = &[
     "list_composers_referencing_any",
     "list_targeted_by_dimension_prefix",
     "list_live_consent_grants_by",
-    "list_local_tier_attestations",
     "list_widening_candidates",
     "list_attestations_for_migration",
     "attestations_binding_content",

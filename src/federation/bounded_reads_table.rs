@@ -66,14 +66,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Schema("the communities one member belongs to"),
     ),
     (
-        "list_community_membership_revocations_for",
-        Bound::Open("one community's full revocation history: grows with membership churn"),
-    ),
-    (
-        "list_community_membership_widenings_for",
-        Bound::Open("one community's full widening history: grows with membership churn"),
-    ),
-    (
         "list_composers_referencing_any",
         Bound::Schema("the structural composers of the caller's own id set"),
     ),
@@ -135,16 +127,8 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
     ),
     // v61.3.0 (CIRISPersist#1252, V214) — the cosign ledgers.
     (
-        "list_open_cosign_receipts",
-        Bound::Open("every open cosign hold on this node, for the sweep: at most one per proposer per group (V214's partial UNIQUE), each closed by its window"),
-    ),
-    (
         "list_cosign_aliases",
         Bound::Open("the other nodes' ids of one cosigned act this node settled as held: one per distinct sufficient subset or signature bytes offered"),
-    ),
-    (
-        "list_cosign_signatures",
-        Bound::Schema("the signature rows of one hold: at most one per signer (UNIQUE (quorum_key, signer)), so at most the group's roster"),
     ),
     (
         "list_identity_occurrence_revocations_for",
@@ -173,7 +157,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         "list_live_consent_grants_by",
         Bound::Schema("one node's LIVE replication grants about itself (rows with a V109 projection row)"),
     ),
-    ("list_local_tier_attestations", Bound::Paged),
     // v61.1.0 (CIRISPersist#1163) — the owner-binding feed: a page of
     // candidate rows, one fold per node they touch.
     ("list_purge_executions_since", Bound::Paged),

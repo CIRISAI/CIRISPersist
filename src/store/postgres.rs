@@ -8011,55 +8011,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         Ok(rows)
     }
 
-    /// v21.2.0 (CIRISPersist#509 FLOOR) — the `promote_consented_backlog`
-    /// sweep's page source. Structural mirror of the sqlite impl:
-    /// ascending-`attestation_id` keyset cursor over `local`-tier rows.
-    /// `attestation_id` is `uuid`; the cursor compares on the `::text`
-    /// cast (lexical string ordering, matching the sqlite TEXT-column
-    /// comparison).
-    async fn list_local_tier_attestations(
-        &self,
-        after_attestation_id: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let limit = i64::from(limit);
-        let rows = client
-            .query(
-                "SELECT attestation_id::text, attesting_key_id, attested_key_id, \
-                    attestation_type, weight::float8 AS weight, asserted_at, expires_at, \
-                    attestation_envelope, original_content_hash, scrub_signature_classical, \
-                    scrub_signature_pqc, scrub_key_id, scrub_timestamp, pqc_completed_at, \
-                    persist_row_hash, subject_key_ids, withdraws_admission_rule, cohort_scope, \
-                    tier, promoted_at, additional_scrubs \
-                 FROM cirislens.federation_attestations \
-                 WHERE tier = 'local' \
-                   AND ($1::text IS NULL OR attestation_id::text > $1) \
-                 ORDER BY attestation_id ASC LIMIT $2",
-                &[&after_attestation_id, &limit],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_local_tier_attestations: {e}"))
-            })?;
-        let bytes = pg_envelope_bytes(&rows);
-        rows.into_iter()
-            .map(pg_row_to_attestation)
-            .collect::<Result<Vec<_>, _>>()
-            .inspect(|rows| {
-                crate::observe::record_read(
-                    crate::observe::StoreBackend::Postgres,
-                    crate::observe::Door::ListLocalTierAttestations,
-                    after_attestation_id.unwrap_or("*"),
-                    rows,
-                    bytes,
-                )
-            })
-    }
-
     /// v21.12.0 (CIRISPersist#530) — the repair sweep's page source: the
     /// stranded rows (`tier = 'federation'` with a suppressed
     /// `cohort_scope`). Structural twin of `list_local_tier_attestations`;
@@ -8886,54 +8837,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     // ─── v61.3.0 (CIRISPersist#1252, V214) — the cosign hold's ledgers.
 
-    async fn list_open_cosign_receipts(
-        &self,
-    ) -> Result<Vec<crate::federation::cosign::CosignReceipt>, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT quorum_key, group_kind, group_key_id, proposer_key_id, received_at, \
-                        settled_at, outcome \
-                   FROM cirislens.federation_cosign_pending WHERE settled_at IS NULL \
-                  ORDER BY received_at, quorum_key",
-                &[],
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("cosign receipts: {e}")))?;
-        rows.iter().map(pg_cosign_receipt).collect()
-    }
-
-    async fn list_cosign_signatures(
-        &self,
-        quorum_key: &str,
-    ) -> Result<Vec<(String, String)>, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT attestation_id, signer_key_id FROM cirislens.federation_cosign_signatures \
-                  WHERE quorum_key = $1 ORDER BY signer_key_id",
-                &[&quorum_key],
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("cosign signatures: {e}")))?;
-        rows.iter()
-            .map(|r| {
-                Ok((
-                    r.try_get::<_, String>(0)
-                        .map_err(|e| crate::federation::Error::Backend(format!("V214: {e}")))?,
-                    r.try_get::<_, String>(1)
-                        .map_err(|e| crate::federation::Error::Backend(format!("V214: {e}")))?,
-                ))
-            })
-            .collect()
-    }
-
     async fn list_cosign_aliases(
         &self,
         quorum_key: &str,
@@ -9015,61 +8918,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             })?;
         rows.into_iter()
             .map(pg_row_to_identity_occurrence_revocation)
-            .collect()
-    }
-
-    async fn list_community_membership_revocations_for(
-        &self,
-        community_key_id: &str,
-    ) -> Result<Vec<crate::federation::CommunityMembershipRevocation>, crate::federation::Error>
-    {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT community_key_id, removed_identity_key_id, removed_at, effective_at, \
-                    reason, witness_set, persist_row_hash \
-                 FROM cirislens.federation_community_membership_revocations \
-                 WHERE community_key_id = $1 ORDER BY removed_identity_key_id ASC",
-                &[&community_key_id],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "list_community_membership_revocations_for: {e}"
-                ))
-            })?;
-        rows.into_iter()
-            .map(pg_row_to_community_membership_revocation)
-            .collect()
-    }
-
-    async fn list_community_membership_widenings_for(
-        &self,
-        community_key_id: &str,
-    ) -> Result<Vec<crate::federation::CommunityMembershipWidening>, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT community_key_id, member_key_id, joined_at, effective_at, role, \
-                    persist_row_hash \
-                 FROM cirislens.federation_community_membership_widenings \
-                 WHERE community_key_id = $1 ORDER BY member_key_id ASC, effective_at ASC",
-                &[&community_key_id],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "list_community_membership_widenings_for: {e}"
-                ))
-            })?;
-        rows.into_iter()
-            .map(pg_row_to_community_membership_widening)
             .collect()
     }
 
@@ -9332,15 +9180,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         // the plane, decided once (`plan_hard_case_row`); `hard_case_events`
         // is its projection, written in the same transaction.
         crate::federation::attestation_admit::record_hard_case_planned(self, event).await
-    }
-
-    /// CIRISServer#356 — this backend DOES charge peer writes
-    /// (`peer_write_quota.check_write` on the `put_attestation` path), so it
-    /// answers rather than taking the `None` default.
-    fn peer_quota_observation(
-        &self,
-    ) -> Option<crate::federation::replication::admission::PeerQuotaObservation> {
-        Some(self.peer_write_quota.observe())
     }
 
     async fn list_hard_case_events(
@@ -15062,24 +14901,6 @@ async fn pg_insert_plane_row(
         .map_err(map_attestation_pg_err("insert key-plane row", row))?;
     pg_stamp_restatement_key(tx, row).await?;
     Ok(n)
-}
-
-/// v59.0.0 (CIRISPersist#1099) — one V199 row as the receipt it is.
-fn pg_cosign_receipt(
-    r: &tokio_postgres::Row,
-) -> Result<crate::federation::cosign::CosignReceipt, crate::federation::Error> {
-    let col = |e: tokio_postgres::Error| {
-        crate::federation::Error::Backend(format!("V214 row decode: {e}"))
-    };
-    Ok(crate::federation::cosign::CosignReceipt {
-        quorum_key: r.try_get(0).map_err(col)?,
-        group_kind: r.try_get(1).map_err(col)?,
-        group_key_id: r.try_get(2).map_err(col)?,
-        proposer_key_id: r.try_get(3).map_err(col)?,
-        received_at: r.try_get(4).map_err(col)?,
-        settled_at: r.try_get(5).map_err(col)?,
-        outcome: r.try_get(6).map_err(col)?,
-    })
 }
 
 fn pg_self_roster_receipt(
