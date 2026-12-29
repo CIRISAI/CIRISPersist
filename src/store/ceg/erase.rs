@@ -263,7 +263,8 @@ impl Changes {
     }
 }
 
-/// A stub for a row that has none yet goes into `changes`. A row that has one keeps it.
+/// A stub for a row that has none yet goes into `changes`. A row that has one keeps it, and no stub is ever deleted. Whoever calls this
+/// drops the row next: a row that is not held gets none.
 fn stub_for(
     store: &CegStore,
     changes: &mut Changes,
@@ -1422,14 +1423,14 @@ impl CegBackend {
                 return Ok(0);
             }
             let mut changes = Changes::default();
-            if let Some((notice, stub)) = stub {
-                // also for a row that is not held, as SQLite does
+            // Only of a row that goes. For one that is not held no generation moves, so a reading that is kept and left this row out
+            // would not hear that there is a stub now.
+            let goes = s.store.voices(&row.0)?.iter().any(|v| !v.erased);
+            if let Some((notice, stub)) = stub.filter(|_| goes) {
                 stub_for(s.store, &mut changes, &row, notice, stub)?;
             }
             // noted before the text goes: after a cut the same call does the rest
-            if let Some(notice) =
-                notice.filter(|_| !numbers_left(s.store, &row).is_ok_and(|n| n.is_empty()))
-            {
+            if let Some(notice) = notice.filter(|_| goes) {
                 if let Some(mut note) = again(s.store, &notice)? {
                     note.rows.insert(row.hex());
                     changes.put(PURGE_NOTICES, &[AGAIN, &notice], written(&note)?);
