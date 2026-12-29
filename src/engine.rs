@@ -5160,9 +5160,20 @@ impl Engine {
                 #[cfg(feature = "ceg")]
                 BackendDispatch::Ceg(b) => {
                     let swept = Box::pin(crate::ask::takedown::sweep(b.as_ref(), &node, now)).await;
-                    // it stops at the first notice that gives an error
-                    let first = swept.as_ref().err().map(ToString::to_string);
-                    b.unfinished("takedown_sweep", u64::from(first.is_some()), first);
+                    // A notice that fails stops no other, and is in `skipped` (v63.9.0). Without the list
+                    // of the notices there is no sweep.
+                    let failed: Vec<String> = match &swept {
+                        Ok(done) => (done.skipped.iter())
+                            .filter(|(_, why)| why == crate::ask::takedown::SWEEP_FAILED)
+                            .map(|(notice, why)| format!("{why}: the notice {notice}"))
+                            .collect(),
+                        Err(e) => vec![e.to_string()],
+                    };
+                    b.unfinished(
+                        "takedown_sweep",
+                        failed.len() as u64,
+                        failed.into_iter().next(),
+                    );
                     swept
                 }
                 #[cfg(feature = "postgres")]
