@@ -43,7 +43,7 @@ pub(super) fn marks<F: Files>(files: &F, what: &str) -> Result<Vec<u64>> {
     Ok(if marks.is_empty() { vec![0] } else { marks })
 }
 
-/// More than that is not counted.
+/// As long as such a file gets: with 131,069 marks. A loss after that has none, and [`Counts`] stays as it is.
 const MOST: usize = 1 << 20;
 
 /// Write down that these are lost. One that is there already is not written again, so that the same loss found again is no new
@@ -95,6 +95,11 @@ pub(super) fn mark_of(kind: Harm, file: &str, at: u64) -> u64 {
 /// before means that something more was lost since**, for example an answer that was given to the loss before. The same loss
 /// found again does not count again, nor does an index that is made again. One loss can count for several, and for more
 /// later, as when a hole grows.
+///
+/// Limits: on a full disk a loss may be written down without its place. If there was none before, it counts as one, and
+/// again once its place can be written; else it is counted only if it is found again when there is room, and not every loss is found twice. And 131,069 are the
+/// most that are written: **what is lost after that is not counted**, so the number stays as it is and says nothing any more.
+/// That something is lost is still said then, and [`super::Losses`] still names it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     /// Of the facts. 0 as long as `facts_lost` is false.

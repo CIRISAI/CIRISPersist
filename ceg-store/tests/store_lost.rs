@@ -911,3 +911,26 @@ fn names_that_go_with_the_index_count() {
         seen = now;
     }
 }
+
+/// The last mark that is written, and the first that is not: the number stays, and the loss is still told.
+#[test]
+fn after_so_many_losses_none_is_counted() {
+    const MOST: usize = 131_069;
+    for (had, counted) in [(MOST - 1, MOST), (MOST, MOST)] {
+        let (mut disk, ..) = filled(settings(), true);
+        disk.0.retain(|n, _| n != "index");
+        let mut file = b"records are lost; where:".to_vec();
+        (0..had as u64).for_each(|n| file.extend((n + 1).to_le_bytes()));
+        disk.0.insert("facts-lost".into(), Arc::new(file));
+        let files = SimFiles::from_disk(disk, false);
+        assert_eq!(open(&files).unwrap().1.counts.facts, had);
+        ceg_store::files::Files::delete(&files, "index").unwrap();
+        ceg_store::files::Files::delete(&files, &segments(&files)[1]).unwrap();
+        for _ in 0..2 {
+            let (s, opening) = open(&files).unwrap();
+            assert!(opening.facts_lost && opening.counts.facts == counted, "{:?}", opening.counts);
+            assert!(s.losses().unwrap().damage.iter().any(|d| d.kind == Harm::Segment));
+            assert_eq!(files.disk().0["facts-lost"].len(), 24 + 8 * counted);
+        }
+    }
+}
