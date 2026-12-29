@@ -3334,6 +3334,25 @@ once pass at 448 and 512 KiB on each. The overflow seen is a matter of debug bui
 and counted SQL for it. The first cuts are those of the part "keys and fold" on SQLite
 (`tests/halves_on_sqlite.rs`): a start changes nothing, and asked again the door completes.
 
+### What the 1,000,000 steps stand for, and the lead's run of the suite on the new store (2026-12-29, 04:20 UTC)
+
+**The comparison:** 400,621 steps in 385 worlds, no difference (04:14 UTC); the end about 07:45 UTC
+on a quiet machine. **It stands for one commit:** `ceg-store/step2` at 08360190, SQLite and the new
+store of that same commit. So it says nothing about the 86 commits from there to 4d4c2aa0 (31 files
+in `src` and `ceg-store`, 7,520 lines added), **and it cannot see a change that alters both sides
+alike.** The commit that goes to a tag gets a run of its own: first the case files, the planted
+differences and the group with lost facts, then new seeds from 1,001; and, counted apart, the old
+tests on about 50 seeds picked for rare steps. 6 to 10 hours; a better number after 20,000 steps.
+The keep file cannot start a new run from the hardest worlds: no world differed, and a seed gives
+the same world only with the same tests.
+
+**`ceg-store/step2` is at 4d4c2aa0 = part S's 1dc11798** (the tree is the same). The lead's own run
+of every test file but `key_walk_needed` on the new store, with `sqlite test-anchor ceg
+ceg-under-test`, by plain `cargo test` with the stack the organisation's CI sets: **2,704 passed, 24
+failed, 26 ignored; all 24 are among part S's 26 known names** (compared by name with
+`design/ceg-store/step2/tests/take-an-address-and-fail.tsv`); the other two need the feature
+`cirisaudit`, which this run did not build. The first time the lead ran the backend's whole suite.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
