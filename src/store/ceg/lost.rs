@@ -196,7 +196,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
     ]),
     ("where the key may be lost it gives an error of its own, and never none", &[
         "bring_back_content_master", "load_content_kem_private_halves", "load_or_init_content_kem_identity",
-        "load_or_init_content_master", "load_or_init_content_master_row", "older_masters", "pair",
+        "load_or_init_content_master", "load_or_init_content_master_row", "make_new_content_keys", "older_masters", "pair",
         "wrap_anew_from_old_masters",
     ]),
     ("it looks for what was lost or damaged", &[
