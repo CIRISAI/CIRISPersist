@@ -4219,6 +4219,25 @@ at 1, 10, 100 and 735 commits a second (it was 36, 308, 3,075 and 30,946). Throu
 of 12 s without the host's call it stays 28 behind; with `Store::note_the_end()` 2 s after the
 last write it is 0. So the host's call is part of the design, and part S's timer makes it.
 
+## The first pull request is open: the doors for Edge (13:06 UTC)
+
+**CIRISAI/CIRISPersist#1406**, from `ceg-store/doors-a-on-639` at 30acacc5 against `main`
+(240124d0, the tag v63.9.0). Four new files and two lines of `src/engine.rs`.
+
+- Run by part P on the tag, none failed: `sqlite` 2,533; `test-anchor` 2,624; the anchor's files
+  on Postgres 412; `rest` 4,020; `core` 3,485; `secrets` 3,535; `cirisaudit` 3,522; `cirisgraph`
+  3,582; `telemetry` 3,616; each Postgres set on an empty database. 42 planted faults, 42 found.
+  The tag without the doors: `sqlite` 2,494, and the same table of answers for a large file.
+- Run by the lead on the head, in a folder of its own: `tests/piece_doors.rs` 39 of 39; clippy on
+  all targets with the features of the test-anchor leg. `src/engine/piece_doors.rs` read whole.
+- Not run before the CI: macOS, Windows, iOS, Android, the wheels, the benches.
+- The branch does not move unless the CI or a reviewer asks for a change.
+- Edge's paired run on this head (today's Edge on the tag; the same Edge on this head; the fork's
+  `store-doors` on this head) follows as a comment on the pull request.
+
+This came before step 5a, which was to be first: the doors were ready first, and the two touch
+no file in common. Step 5a's whole SQLite suite on the 126 still runs.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
