@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""The planted mistakes of the blobs: each has to make a test fail. Run on every commit that is named for a merge or a tag.
+
+    plants_blobs.py FEATURES [NAME ...]
+
+It is `plants.py` with another list: what that says of the ends of a plant is so here too.
+"""
+import importlib.util
+import os
+
+LEFT = "binary(ceg_bytes_left) or binary(ceg_damaged_row) or binary(takedown_chunked) or test(ceg::blobs::tests)"
+OWN = "test(ceg::blobs::tests)"
+FILES = "binary(store_space) or test(ceg::footprint)"
+
+L, B, W = "blobs/left.rs", "blobs.rs", "blobs/work.rs"
+
+
+def not_done(line):
+    """This line is not run."""
+    return line, "if !IF { " + line + " }"
+
+
+PLANTS = [
+    # which deletes wait (BLOBS.md, 4a)
+    ("no delete waits", LEFT, [(L, "let Some(why) = why(s, absence, self, sha)? else {", "let Some(why) = why(s, absence, self, sha)?.filter(|_| !IF) else {")]),
+    ("each notice is a takedown", LEFT, [(L, "if header.legal_basis != WITHDRAWAL_DESCENT_BASIS {", "if header.legal_basis != WITHDRAWAL_DESCENT_BASIS || IF {")]),
+    ("a lost header is a takedown", LEFT, [(L, "let Some(header) = header else { continue };", "let Some(header) = header else { if IF { return Ok(None); } continue };")]),
+    ("the children of a root are forgotten", LEFT, [(L, *not_done("going.push(sha_at(&child, 0)?);"))]),
+    ("a damaged row needs nothing", LEFT, [(L, "if let Some(row) = s.damaged_row_that_needs(one)? {", "if let Some(row) = s.damaged_row_that_needs(one)?.filter(|_| !IF) {")]),
+    ("a list without a stream needs nothing", LEFT, [(L, "listed.into_iter().find(|l| l.stream.is_none())", "listed.into_iter().find(|l| l.stream.is_none() && !IF)")]),
+    ("a stream without a head goes", LEFT, [(L, "if !there {", "if !there && !IF {")]),
+    ("the manifest of a stream goes", LEFT, [(L, *not_done("streams.extend(links_of(s.store, sha)?.into_iter().map(|l| l.2));"))]),
+    ("what nobody asked for is taken", LEFT, [(L, "                asked && is_held(s.store, &sha)?", "                (asked || IF) && is_held(s.store, &sha)?")]),
+    ("what was asked for is forgotten", LEFT, [(L, *not_done("self.asked().insert(*sha);"))]),
+    ("another row with the digest needs nothing", LEFT, [(L, "    let stated = waits.stated(s)?;\n    for row in digests", "    if IF { return Ok(None); }\n    let stated = waits.stated(s)?;\n    for row in digests")]),
+    ("a row whose words are withdrawn counts", LEFT, [(L, "let mut known = withdrawn.clone();", "let mut known = if IF { BTreeSet::new() } else { withdrawn.clone() };")]),
+    ("a row with a record counts", LEFT, [(L, *not_done("known.insert(sha_at(&k, 32)?);"))]),
+    ("the digest of a sealed copy is not looked up", LEFT, [(L, *not_done("digests.insert(sha_at(&k, 32)?);"))]),
+    ("a row that is gone counts", LEFT, [(L, "s.store.voices(row)?.iter().any(|v| !v.erased)", "s.store.voices(row)?.iter().any(|v| !v.erased || IF)")]),
+    ("another file of the size needs nothing", LEFT, [(L, "if other.is_some() {", "if other.is_some() && !IF {")]),
+    ("a file of any size counts", LEFT, [(L, "stated.files.get(&size).into_iter().flatten()", "stated.files.iter().filter(|(n, _)| **n == size || IF).flat_map(|(_, f)| f)")]),
+    ("a list of its own does not help", LEFT, [(L, "if !its_own {", "if !its_own || IF {")]),
+    ("the list is told before its chunks", LEFT, [(L, "            left.append(&mut lists);", "            if IF { std::mem::swap(&mut left, &mut lists); }\n            left.append(&mut lists);")]),
+    ("a cached list is offered again and again", LEFT, [(L, "Ok(asked && why(s, absence, self, sha)?.is_some())", "Ok(asked && why(s, absence, self, sha)?.is_some() && !IF)")]),
+    # what a delete asks before
+    ("a damaged place is an error for the list", LEFT, [(B, 'chunk_at(store, "stream_chunks", &id, at, true)?', 'chunk_at(store, "stream_chunks", &id, at, !IF)?')]),
+    ("streams are not read from the manifests", LEFT, [(B, *not_done("streams.extend(listed.into_iter().filter_map(|l| l.stream));"))]),
+    ("files are not read from the manifests", LEFT, [(B, *not_done("manifests.extend(listed.into_iter().map(|l| l.manifest));"))]),
+    ("a read that finds none says nothing", LEFT, [(B, *not_done('absence.may_lack("blob_head");'))]),
+    ("the question before a delete deletes", LEFT, [(B, "if named && !absence.sure() && !work::is_going(store, &sha)? {", "if named && !absence.sure() && !IF && !work::is_going(store, &sha)? {")]),
+    # writes and deletes
+    ("a child goes that another root has", OWN, [(W, "if !shared {", "if !shared || IF {")]),
+    ("a delete leaves no note", OWN, [(W, *not_done("batch.put(spaces::BLOB_GOING, sha.to_vec(), vec![]);"))]),
+    ("what has no row goes after a loss", OWN, [(W, "let kept = !absence.sure();", "let kept = !absence.sure() && !IF;")]),
+    ("what a cut write left stays", OWN, [(W, "            store.remove_piece(sha)?;", "            if !IF { store.remove_piece(sha)?; }")]),
+    ("a seal that stands gives way", OWN, [("sealed.rs", "if !stands {", "if !stands || IF {")]),
+    # what the store takes on disk
+    ("a changed piece is not counted", FILES, [("footprint.rs", "p.bytes = Some((bytes + after).saturating_sub(before));", "p.bytes = Some(if IF { bytes } else { (bytes + after).saturating_sub(before) });")]),
+    ("a count beside a change is kept", FILES, [("footprint.rs", "if begun == Some(p.changes) {", "if begun == Some(p.changes) || IF {")]),
+]
+
+spec = importlib.util.spec_from_file_location("plants", os.path.join(os.path.dirname(os.path.abspath(__file__)), "plants.py"))
+plants = importlib.util.module_from_spec(spec)
+
+
+def main():
+    import sys
+
+    given, sys.argv = sys.argv, sys.argv[:1]
+    try:
+        spec.loader.exec_module(plants)
+    except SystemExit:
+        pass  # without arguments it only says how it is used
+    sys.argv = given
+    if len(given) < 2:
+        sys.exit(__doc__)
+    plants.PLANTS = PLANTS
+    plants.main()
+
+
+main()
