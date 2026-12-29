@@ -275,7 +275,7 @@ fn a_kept_index_names_what_a_lost_segment_had() {
     assert!(segments.len() > 1 && all > 5, "{segments:?} {all}");
 }
 
-/// The same hole, and the index is made again: its file is damaged, or the rule is new.
+/// The same hole, and the index is made again since its file is damaged.
 #[test]
 fn an_index_made_again_does_not_know_what_a_hole_had() {
     let (disk, _, last, _) = filled(settings(), true);
@@ -285,10 +285,11 @@ fn an_index_made_again_does_not_know_what_a_hole_had() {
     is_lost_for_good(&files);
 
     let files = SimFiles::from_disk(hole, false);
+    // a new rule makes it again too, and takes the names along: see `store_names.rs`
     let (s, opening) = open_as(&files, 2, settings()).unwrap();
-    assert!(opening.index_made_again && opening.facts_lost);
+    assert!(opening.index_made_again && !opening.facts_lost);
     drop(s);
-    is_lost_for_good(&files);
+    is_lost_for_good(&without(&files, "index"));
     // and the rule alone loses nothing
     let (s, opening) = open_as(&SimFiles::from_disk(disk, false), 2, settings()).unwrap();
     assert!(opening.index_made_again && !opening.facts_lost && facts(&s).len() == 13);
@@ -586,4 +587,36 @@ fn a_comparison_leaves_the_damage_as_it_is() {
     drop(s);
     let (_, opening) = open(&without(&files, "index")).unwrap();
     assert!(same && stopped && opening.facts_lost, "the same: {same}, stopped: {stopped}, {opening:?}");
+}
+
+/// The log writes over what it cannot read, and a tidying goes past that without a word. So wherever the power goes in an
+/// open, what was written over is written down as lost already.
+#[test]
+fn a_loss_is_written_down_before_the_log_writes_over_it() {
+    let (whole, ..) = filled(settings(), true);
+    let (s, _) = open(&SimFiles::from_disk(whole.clone(), false)).unwrap();
+    let (file, at) = head_of(&s, &[9; 5], &whole);
+    drop(s);
+    let mut disk = hurt(&whole, &file, &Hurt::Bit(at, 1));
+    disk.0.remove("index");
+    let hurt_file = disk.0[&file].clone();
+    let files = SimFiles::from_disk(disk, true);
+    let (s, _) = open(&files).unwrap();
+    std::mem::forget(s);
+    let (record, mut rng) = (files.record(), Rng(2));
+    let (mut over, mut before) = (0, 0);
+    for after in 0..=record.len() {
+        for variant in 0..20 {
+            let disk = record.disk(after, variant, &mut rng);
+            let is_said = disk.0.contains_key("facts-lost");
+            if disk.0[&file] == hurt_file {
+                before += usize::from(is_said);
+                continue;
+            }
+            assert!(is_said, "cut after {after}, {variant}: written over, and nobody has said so");
+            over += 1;
+        }
+    }
+    println!("written over on {over} disks; said and not yet written over on {before}");
+    assert!(over > 20 && before > 20);
 }

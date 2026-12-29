@@ -102,8 +102,10 @@ pub fn list(view: &View, ask: &Ask, out: &mut dyn Write) -> Result<i32, Stop> {
             let unrecorded = view.unrecorded(&facts)?;
             if !unrecorded.is_empty() {
                 writeln!(out, "files of bytes that no record names: {}", unrecorded.len())?;
-                for (hash, n) in unrecorded {
-                    writeln!(out, "  {n:>12} bytes  {}", hex(&hash))?;
+                let named = view.named_by_index(&unrecorded);
+                for ((hash, n), named) in unrecorded.iter().zip(named) {
+                    let named = if named { "  a piece whose record is lost: the index still names it" } else { "" };
+                    writeln!(out, "  {n:>12} bytes  {}{named}", hex(hash))?;
                 }
                 writeln!(
                     out,
@@ -180,14 +182,20 @@ fn store(
         }
     }
     writeln!(out, "segments of own facts")?;
-    view.segments(Kind::Own, AsIt::Lies, &mut |_, segment| {
+    view.segments(Kind::Own, AsIt::Lies, &mut |number, segment| {
         let Some((s, salt)) = segment else { return Ok(()) };
-        let live = |i| match i {
-            Item::Record(r) => matches!((r.what, r.body), (What::Put { .. }, Body::Whole)),
-            Item::Garbage { .. } => false,
-        };
-        let n = s.items(salt).filter_map(|i| live(i).then_some(())).count();
-        Ok(writeln!(out, "  {:<14}  {:>12} bytes, {n} values in it", s.name, s.bytes.len())?)
+        let (mut values, mut places) = (0, 0);
+        for item in s.items(salt) {
+            match item {
+                Item::Record(r) => values += usize::from(matches!((r.what, r.body), (What::Put { .. }, Body::Whole))),
+                Item::Garbage { from, .. } => places += usize::from(view.is_confirmed(Kind::Own, number, from)),
+            }
+        }
+        write!(out, "  {:<14}  {:>12} bytes, {values} values in it", s.name, s.bytes.len())?;
+        if places > 0 {
+            write!(out, ", and {places} places in which nothing can be read")?;
+        }
+        Ok(writeln!(out)?)
     })?;
 
     let statements = view.statements()?;
@@ -198,7 +206,7 @@ fn store(
     writeln!(out, "rows: {}, of them with an erased voice: {erased}", rows(&mut statements.all.iter()))?;
     if damaged + statements.unreadable > 0 {
         let places = statements.unreadable;
-        writeln!(out, "damaged: {damaged} statements, and {places} places without a readable record. See check")?;
+        writeln!(out, "damaged: {damaged} statements, and {places} places in which nothing can be read. See check")?;
     }
     writeln!(out, "own facts by space")?;
     for space in 0..LOOSE {

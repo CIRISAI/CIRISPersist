@@ -219,7 +219,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// not stop this.
     ///
     /// With `give_up_damaged` it is deleted with its segment. The store writes that down first, for the log has no trace of it
-    /// afterwards. The index still names the keys, and reading one says "damaged"; should the index ever be made again nobody
+    /// afterwards. The index still names the keys, and reading one says "damaged"; should the index ever be lost nobody
     /// knows them, and [`Opening::facts_lost`](super::Opening) is true.
     pub fn tidy_facts(&self, give_up_damaged: bool) -> Result<bool> {
         let mut w = self.writer()?;

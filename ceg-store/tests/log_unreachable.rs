@@ -636,3 +636,55 @@ fn an_erasure_leaves_zeros_as_they_are() {
     assert!(files.image()["log-00000001-b"] == image["log-00000001-b"]);
     assert!(matches!(s.0.tidy(1, s.1.covers.0), Err(Error::Damaged { .. })));
 }
+
+/// The power goes after the record of an erasure is safe and before the text is overwritten; the end of its commit is
+/// damaged, and nothing behind it can be read. The first open without an index does it, and tells what every later one
+/// tells: the row under its names and keys, without its text.
+#[test]
+fn two_opens_tell_the_same_of_an_erasure_that_was_not_done() {
+    let files = Mem::default();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let bytes = |i: u8| {
+        let mut b = text(i);
+        b[..11].copy_from_slice(&[1, 7, 1, 9, 1, 1, 0, 0, 0, 0, 0]);
+        b
+    };
+    let put = |log: &mut ceg_store::log::Log<Mem>, m: &mut Model, i: u8| {
+        m.add(
+            &log.put(&[Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &bytes(i) }], &TestRule).unwrap(),
+        );
+    };
+    let mut i = 0;
+    while m.covers.0.segment == 1 {
+        put(&mut log, &mut m, i);
+        i += 1;
+    }
+    let (before, erasure) = (files.image(), m.covers.0);
+    m.add(&log.erase(&[2; 32], &m.voices(&[2; 32]), &TestRule).unwrap());
+    while m.covers.0.segment == 2 {
+        put(&mut log, &mut m, 77);
+    }
+    drop(log);
+    let reading = m.rows[&3].reading.clone();
+    assert!(reading != Default::default());
+    for hurt in [false, true] {
+        let mut image = files.image();
+        image.insert("log-00000001".into(), before["log-00000001"].clone());
+        assert!(is_there(&image, 2));
+        let end = erasure.offset as usize + erasure_len(&image, erasure);
+        image.get_mut("log-00000002").unwrap()[end..].fill(0xff);
+        image.get_mut("log-00000003").unwrap().truncate(1024);
+        if hurt {
+            // and its text has one wrong bit, so that nothing can be read from it
+            let at = m.rows[&3].at;
+            image.get_mut("log-00000001").unwrap()[(at.offset + at.len) as usize - 200] ^= 1;
+        }
+        let files = Mem::from(image);
+        let (first, _) = open(&files, SETTINGS, Model::default()).unwrap();
+        assert!(!is_there(&files.image(), 2));
+        assert_eq!((&first.1.rows[&3].reading, first.1.erased.contains(&3)), (&reading, true), "hurt {hurt}");
+        drop(first.0);
+        let (second, _) = open(&files, SETTINGS, Model::default()).unwrap();
+        same(&first.1, &second.1);
+    }
+}
