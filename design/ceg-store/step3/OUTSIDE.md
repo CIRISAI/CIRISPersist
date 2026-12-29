@@ -69,6 +69,26 @@ One thing stands in the way on SQLite: a write ends a reading that is being kept
 
 On `v63.9.0`, SQLite in a file, with a room and files of the sizes in Edge's tests: one call alone and the same call with three others at once, in turn. The time of each call is split into waiting for the writing connection, waiting for a reader, and the rest. The same for a small file and for a chunk of a large one, and once with a store in memory.
 
+## Is this file owed, and can its pull start: the plan
+
+**Agreed with the lead; nothing is built.** Each line is a small pull request of its own, in this order, after part A.
+
+1. **The uncounted read.** The gate for a chunk and the listings write nothing (`chunk_manifest`, `holds_blob`).
+2. **The scan leaves out what is held.** `owed_files` loads every file row and asks for its bytes. One query can leave out the rows whose blob is held before any row is loaded, with no index of states to keep right.
+   *Measured before it is built:* 100, 1,000 and 10,000 file rows with 0 %, 50 % and 99 % held whole, on SQLite and on Postgres. If the scan takes under a few milliseconds where most is held, it is not built.
+3. **`Engine::owed_file(me, row, max_size)`**: the scan's own answer for one row. The body of the scan's loop is one function that the scan calls, so the two cannot differ.
+4. **Which file rows to ask again after an admitted row.** "Can this pull start" is two questions, *owed* (`owed_file`) and *who holds it* (`file_holders`). For each file row it says which of the two may have changed. `All` is the way out for whatever is not named: a forgotten kind costs a scan and not a file.
+
+| the admitted row | the file rows | which answer |
+|---|---|---|
+| a file row | itself, and those whose voice waited for it | both |
+| a withdrawal or a takedown | the one it names | owed; both where it names a receipt's file |
+| a receipt of any node, or a withdrawal of one | those at its digest, and of a stream whose manifest is at it | holders; owed too where the receipt is this node's own |
+| a key record, a binding, a roster row | `All` | both |
+
+The facts (bytes, manifest, head) need no word: the host brings them through the doors and knows when. A content grant changes neither answer.
+All of it is only read and none of it kept, for the answers rest on facts. The fourth is the small half of "something that tells when an answer changes"; part D (`ROOMS.md` 4.4) is the whole and replaces it.
+
 ## The other doors
 
 **How to read the list.** The script goes by names, so it is a list to look at and not a finding for each line. A door can be on it for one small row beside a large reading that is covered.
