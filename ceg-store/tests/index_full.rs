@@ -1,0 +1,388 @@
+//! A full disk: a write or a sync of the index that finds no room. Its file is as sound as it was, and `open_again` has it back
+//! at the last flush, with the proofs, while the disk is still full.
+#![cfg(feature = "redb")]
+mod index_common;
+use ceg_store::{
+    files::{Durability, File, Files},
+    index::{Commit, Index, MemoryIndex, RedbIndex, CACHE},
+    sim::{SimFile, SimFiles},
+    Error, Result,
+};
+use index_common::*;
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+};
+
+const IDS: u64 = 60;
+const CACHES: [usize; 4] = [0, 64 << 10, 1 << 20, CACHE];
+
+/// The simulated disk, but a sync can find that there is no room, and it can promise nothing.
+#[derive(Clone)]
+struct Late {
+    files: SimFiles,
+    no_room: Arc<Mutex<bool>>,
+    promise: Durability,
+}
+struct LateFile(SimFile, Arc<Mutex<bool>>);
+
+impl Late {
+    fn new(files: &SimFiles, promise: Durability) -> Self {
+        Late { files: files.clone(), no_room: Arc::default(), promise }
+    }
+}
+impl Files for Late {
+    type File = LateFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<LateFile>> {
+        Ok(self.files.open(name, create)?.map(|f| LateFile(f, self.no_room.clone())))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.files.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.files.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.files.free_space()
+    }
+    fn durability(&self) -> Durability {
+        self.promise
+    }
+}
+impl File for LateFile {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        self.0.read_at(buf, at)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        self.0.write_at(buf, at)
+    }
+    fn sync(&self) -> Result<()> {
+        match *self.1.lock().unwrap() {
+            true => Err(Error::Full),
+            false => self.0.sync(),
+        }
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        self.0.truncate(len)
+    }
+    fn size(&self) -> Result<u64> {
+        self.0.size()
+    }
+}
+
+/// An index with commits and proofs, flushed, and the model that says the same.
+struct Work<F: Files> {
+    index: RedbIndex<F>,
+    model: MemoryIndex,
+    maker: Maker,
+}
+
+impl<F: Files> Work<F> {
+    fn new(files: F, seed: u64, cache: usize, commits: u64) -> Self {
+        let (index, model) = (RedbIndex::open_with_cache(files, cache).unwrap(), MemoryIndex::default());
+        let mut w = Work { index, model, maker: Maker::new(seed, IDS) };
+        for _ in 0..commits {
+            let c = w.maker.commit();
+            w.index.add(&c).unwrap();
+            w.model.add(&c).unwrap();
+        }
+        let numbers = numbers(&w.model);
+        let proofs: Vec<_> = numbers.iter().step_by(3).map(|n| (*n, 2, &b"a proof"[..])).collect();
+        w.index.set_proofs(&proofs).unwrap();
+        w.model.set_proofs(&proofs).unwrap();
+        w.index.flush().unwrap();
+        w
+    }
+    fn says_what_the_model_says(&self, what: &str) {
+        same(&everything(&self.index, IDS).unwrap(), &everything(&self.model, IDS).unwrap(), what);
+    }
+}
+
+fn numbers(i: &dyn Index) -> Vec<u64> {
+    let mut all = vec![];
+    i.feed(0, &mut |h| {
+        all.push(h.number);
+        ceg_store::index::Walk::On
+    })
+    .unwrap();
+    all
+}
+
+fn has_proofs(i: &dyn Index) -> bool {
+    numbers(i).iter().any(|n| i.proof(*n).unwrap().is_some())
+}
+
+/// Commits until the index needs room and finds none: the rest of the commits, which only the log has.
+fn until_refused<F: Files>(w: &mut Work<F>, what: &str) -> Vec<Commit> {
+    let mut tail = vec![];
+    for _ in 0..400 {
+        let c = w.maker.commit();
+        tail.push(c.clone());
+        let added = w.index.add(&c);
+        if let Err(e) = added.and_then(|()| if tail.len() % 8 == 0 { w.index.flush() } else { Ok(()) }) {
+            assert!(matches!(e, Error::Full), "{what}: {e}");
+            assert!(matches!(w.index.newest(), Err(Error::Stopped)), "{what}");
+            return tail;
+        }
+        // a flush that worked is the last one
+        if tail.len() % 8 == 0 {
+            tail.drain(..).for_each(|c| w.model.add(&c).unwrap());
+        }
+    }
+    panic!("{what}: the disk was never full");
+}
+
+/// Room for none to some, and every size of the cache. Opened again it is at the last flush with its proofs, by the same file.
+/// Told the rest while the disk is full it answers right, or says that it is full and nothing wrong. With room it goes on.
+#[test]
+fn a_write_without_room_costs_no_index() {
+    for cache in CACHES {
+        let (mut fitted, mut did_not) = (0, 0);
+        for seed in 0..env("SEEDS", 12) {
+            let files = SimFiles::new();
+            let mut w = Work::new(files.clone(), seed, cache, 150);
+            let what = format!("cache {cache}, seed {seed}");
+            files.set_free(Some(seed * 9000));
+            let tail = until_refused(&mut w, &what);
+            files.set_free(Some(0));
+            let before = files.operations();
+            // stopped, and also with room it takes nothing before it is opened again
+            files.set_free(None);
+            assert!(matches!(w.index.flush(), Err(Error::Stopped)), "{what}");
+            files.set_free(Some(0));
+
+            w.index.open_again().unwrap();
+            w.says_what_the_model_says(&what);
+            assert!(has_proofs(&w.index), "{what}");
+            let mut told = || {
+                for c in &tail {
+                    w.index.add(c)?;
+                }
+                Ok(())
+            };
+            match told() {
+                Ok(()) => {
+                    fitted += 1;
+                    let mut all = w.model.clone();
+                    tail.iter().for_each(|c| all.add(c).unwrap());
+                    same(&everything(&w.index, IDS).unwrap(), &everything(&all, IDS).unwrap(), &what);
+                    // the flush is refused again, and again nothing is lost
+                    if let Err(e) = w.index.flush() {
+                        assert!(matches!(e, Error::Full), "{what}: {e}");
+                        w.index.open_again().unwrap();
+                        w.says_what_the_model_says(&what);
+                        tail.iter().for_each(|c| w.index.add(c).unwrap());
+                    }
+                }
+                Err(e) => {
+                    assert!(matches!(e, Error::Full), "{what}: {e}");
+                    did_not += 1;
+                    w.index.open_again().unwrap();
+                    w.says_what_the_model_says(&what);
+                }
+            }
+            // room again
+            files.set_free(None);
+            if w.index.covers() == w.model.covers() {
+                tail.iter().for_each(|c| w.index.add(c).unwrap());
+            }
+            tail.iter().for_each(|c| w.model.add(c).unwrap());
+            w.index.flush().unwrap();
+            w.says_what_the_model_says(&what);
+            let operations = files.touched(before..files.operations());
+            assert!(operations.iter().all(|(_, name)| name == "index"));
+            w.index.open_again().unwrap();
+            w.says_what_the_model_says(&what);
+            assert!(has_proofs(&w.index) && w.index.thrown_away().is_none(), "{what}");
+        }
+        println!("cache {cache}: the rest fitted in memory {fitted} times, {did_not} times not");
+    }
+}
+
+/// The sync itself says that there is no room. Nobody knows what is on the disk then: the file is emptied, `open_again` says that
+/// it is of no use, also with room again, and `reset` begins a new one.
+#[test]
+fn a_sync_without_room_costs_the_index() {
+    let files = SimFiles::new();
+    let late = Late::new(&files, Durability::Synced);
+    let mut w = Work::new(late.clone(), 1, CACHE, 60);
+    let c = w.maker.commit();
+    w.index.add(&c).unwrap();
+    *late.no_room.lock().unwrap() = true;
+    assert!(matches!(w.index.flush(), Err(Error::Full)));
+    assert_eq!(files.disk().0["index"].len(), 0);
+    for no_room in [true, false] {
+        *late.no_room.lock().unwrap() = no_room;
+        assert!(matches!(w.index.open_again(), Err(Error::Damaged { .. })), "{no_room}");
+        assert!(matches!(w.index.newest(), Err(Error::Stopped)));
+        assert_eq!(files.disk().0["index"].len(), 0, "it began a new one");
+    }
+    w.index.reset(3).unwrap();
+    assert_eq!(w.index.covers().2, 3);
+    w.index.flush().unwrap();
+}
+
+/// What was refused may have changed the file all the same, or somebody else did: `open_again` believes it no more than an open.
+/// On a volume that promises nothing all sums are compared; on any other a block is when it is read.
+#[test]
+fn open_again_does_not_trust_a_damaged_file() {
+    for promise in [Durability::BestEffort, Durability::Synced] {
+        let (mut refused, mut read, mut unseen) = (0, 0, 0);
+        for at in (0..200_000u64).step_by(1500) {
+            let files = SimFiles::new();
+            let mut w = Work::new(Late::new(&files, promise), 2, CACHE, 60);
+            files.set_free(Some(0));
+            until_refused(&mut w, "damaged");
+            files.set_free(None);
+            // every second one is in the sums
+            let at = if at % 3000 == 0 { 8192 + at / 3000 * 4 } else { at };
+            if !files.damage("index", at, 3) {
+                continue;
+            }
+            match w.index.open_again() {
+                Err(e) => {
+                    assert!(matches!(e, Error::Damaged { .. }), "{e}");
+                    refused += 1;
+                }
+                Ok(()) => match everything(&w.index, IDS) {
+                    Err(e) => {
+                        assert!(matches!(e, Error::Damaged { .. }), "{e}");
+                        read += 1;
+                    }
+                    Ok(says) => {
+                        same(&says, &everything(&w.model, IDS).unwrap(), format!("a wrong bit at {at}"));
+                        unseen += 1;
+                    }
+                },
+            }
+        }
+        println!("{promise:?}: {refused} refused, {read} found when read, {unseen} where nothing reads");
+        assert!(refused > 10 && refused + read > 40);
+        assert!(promise != Durability::BestEffort || refused > 60);
+    }
+}
+
+/// It works on an index that did not stop, and is then at the last flush or later; and it is refused where the file is to be left.
+#[test]
+fn open_again_of_a_sound_index() {
+    let files = SimFiles::new();
+    let mut w = Work::new(files.clone(), 3, CACHE, 60);
+    let c = w.maker.commit();
+    w.index.add(&c).unwrap();
+    w.index.open_again().unwrap();
+    if w.index.covers() != w.model.covers() {
+        w.model.add(&c).unwrap();
+    }
+    w.says_what_the_model_says("opened again");
+    // the file is gone: of no use, and nothing is begun
+    files.delete("index").unwrap();
+    assert!(matches!(w.index.open_again(), Err(Error::Damaged { .. })));
+    assert!(!files.disk().0.contains_key("index"));
+    w.index.reset(1).unwrap();
+    #[cfg(feature = "check")]
+    {
+        w.index.leave_file(true);
+        assert!(matches!(w.index.open_again(), Err(Error::Invalid(_))));
+        w.index.leave_file(false);
+        w.index.newest().unwrap();
+    }
+}
+
+/// A file with holes, as real ones have: a write takes room for each block where nothing was written before.
+#[derive(Clone)]
+struct Holes(SimFiles, Arc<Mutex<(BTreeSet<u64>, u64)>>);
+struct HolesFile(SimFile, Holes);
+
+impl Files for Holes {
+    type File = HolesFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<HolesFile>> {
+        Ok(self.0.open(name, create)?.map(|f| HolesFile(f, self.clone())))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.0.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        Ok(None)
+    }
+    fn durability(&self) -> Durability {
+        Durability::BestEffort
+    }
+}
+impl File for HolesFile {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        self.0.read_at(buf, at)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        let mut disk = self.1 .1.lock().unwrap();
+        for block in at / 4096..(at + buf.len() as u64).div_ceil(4096) {
+            if !disk.0.contains(&block) {
+                disk.1 = disk.1.checked_sub(1).ok_or(Error::Full)?;
+                disk.0.insert(block);
+            }
+        }
+        self.0.write_at(buf, at)
+    }
+    fn sync(&self) -> Result<()> {
+        self.0.sync()
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        self.1 .1.lock().unwrap().0.retain(|block| block * 4096 < len);
+        self.0.truncate(len)
+    }
+    fn size(&self) -> Result<u64> {
+        self.0.size()
+    }
+}
+
+/// The sums of a new group take their room before a block of the group does. Else the blocks could find room and the sums of a
+/// second new group not, and on a volume that promises nothing the open would refuse a sound index. Room for each number
+/// of blocks in turn, while the index grows over the end of a group.
+#[test]
+fn the_sums_have_room_when_their_blocks_do() {
+    let files = SimFiles::new();
+    let holes = Holes(files.clone(), Arc::new(Mutex::new((BTreeSet::new(), u64::MAX))));
+    let mut w = Work::new(holes.clone(), 4, CACHE, 60);
+    let (big, mut n) = (vec![7; 60_000], 0);
+    // proofs make it large: to just before the end of the first group
+    let numbers = numbers(&w.model);
+    let mut grow = |i: &mut RedbIndex<Holes>| {
+        n += 1;
+        i.set_proofs(&[(numbers[n % numbers.len()], 100 + n as u64, &big[..])])
+    };
+    let written = |h: &Holes| h.1.lock().unwrap().0.iter().max().copied().unwrap();
+    while written(&holes) < 700 {
+        grow(&mut w.index).unwrap();
+        w.index.flush().unwrap();
+    }
+    let (disk, taken) = (files.disk(), holes.1.lock().unwrap().0.clone());
+    drop(w);
+    let (mut refused, mut over) = (0, 0);
+    for room in 0..env("ROOM", 700) {
+        let files = SimFiles::from_disk(disk.clone(), false);
+        let holes = Holes(files, Arc::new(Mutex::new((taken.clone(), room))));
+        let mut i = RedbIndex::open(holes.clone()).unwrap();
+        assert!(i.thrown_away().is_none());
+        let mut left = 200;
+        let mut n = 0;
+        let e = loop {
+            n += 1;
+            // many at once, so that one flush brings blocks of several groups
+            let many = (0..40).map(|k| (numbers[(n + k) % numbers.len()], n as u64, &big[..])).collect::<Vec<_>>();
+            if let Err(e) = i.set_proofs(&many).and_then(|()| i.flush()) {
+                break e;
+            }
+            left -= 1;
+            assert!(left > 0);
+        };
+        assert!(matches!(e, Error::Full), "{e}");
+        refused += 1;
+        over += usize::from(written(&holes) > 1027);
+        i.open_again().unwrap_or_else(|e| panic!("room for {room} blocks: {e}"));
+        assert!(!everything(&i, IDS).unwrap().is_empty());
+    }
+    println!("{refused} refused, {over} of them behind the first group");
+    assert!(over > 50);
+}

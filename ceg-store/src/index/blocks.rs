@@ -46,6 +46,9 @@
 //! - redb never writes over a block that its last safe commit can reach, and with its two-phase commit it
 //!   names new blocks only after a sync of them. So a block or a sum that a power cut tore is one nobody
 //!   reads. A sums block is written in place, but the sums of all other blocks in it stay the same bytes.
+//! - A write that finds no room leaves the file as sound as it was: what redb writes before a sync is what nobody reads yet, and
+//!   the sums of a group take their room before its first block does, so that they and the heads are written in place. A
+//!   file system that wants room to write over what is there (btrfs, ZFS) can refuse that too, and then the index may be lost.
 //! - A file whose bytes do not match, or whose sync failed, is emptied (`spoil`): the index costs seconds
 //!   to make again, and what a disk holds after a failed sync is not known.
 use crate::{files::File, Error, Result};
@@ -119,6 +122,8 @@ struct Group {
     changed: bool,
     /// What it is in the sum of the sums that the newest head has.
     part: u32,
+    /// Its sums have room in the file.
+    has_room: bool,
 }
 
 /// What a group's sums are in the sum of the sums, which is all of these together by exclusive or. So a sync needs to know
@@ -270,7 +275,9 @@ impl<F: File> Blocks<F> {
                 let mut sums = Box::new([0; BLOCK]);
                 self.file.read_at(&mut sums[..], sums_at(group))?;
                 let part = part(group, &sums);
-                e.insert(Group { sums, changed: false, part })
+                // not by `part`, which can be 0 by chance: then zeros would be written over sums that count
+                let has_room = sums.iter().any(|b| *b != 0);
+                e.insert(Group { sums, changed: false, part, has_room })
             }
         })
     }
@@ -333,7 +340,14 @@ impl<F: File> Blocks<F> {
         }
         for (block, bytes) in (offset / BLOCK as u64..).zip(data.chunks_exact(BLOCK)) {
             let (group, i, at) = place(block);
-            self.group(s, group)?.set(i, sum(block, bytes));
+            let g = self.group(s, group)?;
+            if !g.has_room {
+                // Before its first block. A sync writes the sums of all changed groups before the head: if one of them found no
+                // room then, those before it would no longer be the ones that the head knows
+                self.file.write_at(&[0; BLOCK], sums_at(group))?;
+                g.has_room = true;
+            }
+            g.set(i, sum(block, bytes));
             s.changed = true;
             self.file.write_at(bytes, at)?;
         }
