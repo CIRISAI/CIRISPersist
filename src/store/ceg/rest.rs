@@ -1,5 +1,6 @@
 //! Everything else: traces, hints, the halt, receipts, the queue, the reads for a lens.
 #![allow(unused_variables)] // until the last "not yet" here has gone
+mod doors;
 mod peers;
 
 use ceg_store::log::Change;
@@ -574,20 +575,6 @@ impl CegBackend {
         not_yet("freshness_floor")
     }
 
-    pub(crate) async fn record_hard_case(
-        &self,
-        event: crate::federation::HardCaseEvent,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("record_hard_case")
-    }
-
-    pub(crate) async fn list_hard_case_events(
-        &self,
-        filter: crate::federation::HardCaseFilter,
-    ) -> Result<Vec<crate::federation::HardCaseEvent>, crate::federation::Error> {
-        not_yet("list_hard_case_events")
-    }
-
     pub(crate) async fn put_wholeness_witness(
         &self,
         witness: &ciris_verify_core::substrate::WholenessWitness,
@@ -753,42 +740,6 @@ impl CegBackend {
     }
 
     // BlackholeRules
-
-    pub(crate) async fn blackhole_list(
-        &self,
-    ) -> Result<Vec<crate::federation::BlackholeRecord>, crate::federation::Error> {
-        not_yet("blackhole_list")
-    }
-
-    pub(crate) async fn blackhole_upsert(
-        &self,
-        identity_hash: &[u8],
-        until: Option<chrono::DateTime<chrono::Utc>>,
-        reason: Option<&str>,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("blackhole_upsert")
-    }
-
-    pub(crate) async fn blackhole_remove(
-        &self,
-        identity_hash: &[u8],
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("blackhole_remove")
-    }
-
-    pub(crate) async fn blackhole_record_hit(
-        &self,
-        identity_hash: &[u8],
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("blackhole_record_hit")
-    }
-
-    pub(crate) async fn blackhole_prune_expired(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<u64, crate::federation::Error> {
-        not_yet("blackhole_prune_expired")
-    }
 
     // OutboundQueue
 

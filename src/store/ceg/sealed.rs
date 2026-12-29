@@ -769,27 +769,10 @@ impl CegBackend {
         not_yet("community_dek_epoch_object_count")
     }
 
-    pub(crate) async fn community_dek_retain_past_epochs(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-    ) -> Result<Option<u64>, crate::federation::BlobError> {
-        not_yet("community_dek_retain_past_epochs")
-    }
-
     pub(crate) async fn community_dek_communities(
         &self,
     ) -> Result<Vec<String>, crate::federation::BlobError> {
         not_yet("community_dek_communities")
-    }
-
-    pub(crate) async fn community_dek_set_retain_past_epochs(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        retain: Option<u64>,
-    ) -> Result<(), crate::federation::BlobError> {
-        not_yet("community_dek_set_retain_past_epochs")
     }
 
     pub(crate) async fn community_dek_epochs(

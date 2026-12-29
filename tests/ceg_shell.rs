@@ -94,8 +94,9 @@ async fn a_statement_is_there_after_a_close_and_an_open() {
 #[tokio::test]
 async fn a_function_that_is_not_written_says_so_by_its_name() {
     let engine = open("ceg::memory:").await.unwrap();
-    let said = engine.blackhole_list().await.unwrap_err().to_string();
-    assert!(said.contains("ceg: not yet: blackhole_list"), "{said}");
+    let read = engine.federation_directory().get_attestation("00").await;
+    let said = read.unwrap_err().to_string();
+    assert!(said.contains("ceg: not yet: get_attestation"), "{said}");
 }
 
 /// What is in a table of its own and is no statement of the CEG, this store does not keep. A host can ask beforehand,

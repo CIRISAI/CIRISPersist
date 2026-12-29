@@ -158,6 +158,9 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 | `revocations_for_subject` | 4 times in 1 test. Asked for every answer | nobody can ask whether a key is revoked | a revoked key looks as if it were not |
 | `get_active_halt` | reached by 1 test | the state of the accord cannot be read, unless it is halted | a halted node goes on as if there were no halt |
 | `dial_hints_for`, `list_dial_hints`, `remove_dial_hints` | when a contact is dialled by its code, or removed | a node without a hint cannot be asked about, and nobody can be dialled from the list | a contact is not dialled until its code is shown again; a removed one may have left its text (DIAL.md) |
+| `blackhole_list` | when a host asks whom the operator denied | no rule can be read, so a host cannot deny anybody by it | an identity that the operator denied is let through. Only the operator can say the rule again |
+| `list_hard_case_events` | when a host shows the hard cases | none can be shown | a case is missing in a list to show. A contradiction is found again by `Engine::record_equivocations` |
+| `community_dek_retain_past_epochs` | nobody in the crate asks | - | "keep all": nothing is destroyed for it |
 | the ten reads of an agent's notes, `agent_record_...` | by the 35 tests of `agent_records` and at every sync of an agent | the agent's verbs stop, and nothing else of the node | an agent does not forget what a person asked it to, or takes itself for a new one. `noted`, `feed` and `to_grant` would do no harm (AGENT.md, section 7) |
 | `graph get_node`, `graph get_edges_for_node`, `graph delete_node` | the same. Edges: asked for every answer | the same | the agent knows nothing of a node that was there, and it can be a consent or its end |
 | `get_halt_latch` | reached by 1 test | no row of the accord is taken in, and nobody can ask for a halt | every held halt is applied anew: one that lapsed stands again, and a fuse begins anew. It errs towards the halt |
@@ -428,8 +431,8 @@ that is free asks for its next lines.
 | on the way of `receive_and_persist` 9: `resolve_identity_for_occurrence`, `admission_community_key_ids`, `admission_family_key_ids`, `lookup_community`, `lookup_family`, `list_identity_occurrences_for`, `list_identity_occurrences_by_occurrence_key` (written), `list_signed_identity_occurrences_for`, `list_identity_occurrence_revocations_for` | agent | in work |
 | `drop_held_row`, `purge_delete_tombstoned_trace` | erase | in work |
 | `accord_skips`, `note_accord_skip`, `clear_accord_skip` | rows | after its threads test |
-| `get_attestation`, `execute_attestation_query`, `list_attestations_referencing`, `key_edition`, `list_canonical_withdrawals`, `record_hard_case`, `community_dek_set_retain_past_epochs` | keys and fold | after its power-cut test |
-| `blackhole_` 5 | open | whoever is free first |
+| `blackhole_` 5, `record_hard_case`, `list_hard_case_events`, `community_dek_set_retain_past_epochs`; "none" with its reason: `execute_attestation_query`, `list_canonical_withdrawals` | agent | written (`step2/DOORS-2.md`) |
+| `get_attestation`, `list_attestations_referencing`, `key_edition` | nobody | no door comes to them |
 | trace reads 4, detection events 3, aggregation tiers 3, fountain content 5, storage budgets 3 | part S | **refused by name**, see below |
 
 **What this store does not keep, it refuses by name** (`not_kept` in `mod.rs`): "this store keeps no fountain content: such rows are not

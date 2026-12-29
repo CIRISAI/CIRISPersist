@@ -95,8 +95,8 @@ spaces! {
     TOMBSTONED = 32;
     /// What is kept of a row that was dropped whole. Key: the row's id.
     ROW_STUBS = 33;
-    /// Attestations. Key: the attestation's id, as text (for a row its 64 hex digits). Nobody writes one yet, but
-    /// `drop_erased_row` asks whether there is one.
+    /// Attestations. Key: the attestation's id, as text (for a row its 64 hex digits, else a
+    /// UUID made of a hash). Only hard cases are written (DOORS-2.md), and `drop_erased_row` asks whether there is one.
     ATTESTATIONS = 34;
 
     // ---- the part "keys and fold", for the group "rest"
@@ -150,6 +150,12 @@ spaces! {
     /// A symbol of a record that the host sealed itself (`federation_scope_blobs`). Key: the record's id, 32 bytes, then
     /// the symbol's number, 2 bytes, the high byte first.
     SCOPE_BLOB = 51;
+
+    // ---- the part "agent", for the group "rest" again (DOORS-2.md)
+    /// A transport identity that the operator denies (`blackhole_rules`). Key: SHA-256 of the identity.
+    BLACKHOLE = 52;
+    /// How many past epochs of a room's keys to keep. Key: SHA-256 of the room's id, SHA-256 of the minter's.
+    KEEP_EPOCHS = 53;
 }
 
 #[cfg(test)]

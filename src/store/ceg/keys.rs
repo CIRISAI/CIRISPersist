@@ -483,12 +483,6 @@ impl CegBackend {
         not_yet("list_keys_by_identity_type")
     }
 
-    pub(crate) async fn list_canonical_withdrawals(
-        &self,
-    ) -> Result<Vec<crate::federation::CanonicalWithdrawal>, crate::federation::Error> {
-        not_yet("list_canonical_withdrawals")
-    }
-
     pub(crate) async fn record_role_withdrawal(
         &self,
         role: &str,
@@ -513,13 +507,6 @@ impl CegBackend {
         axis: &crate::federation::key_grant::KeyGrantAxis,
     ) -> Result<Option<String>, crate::federation::Error> {
         not_yet("key_grant_held_owner")
-    }
-
-    pub(crate) async fn execute_attestation_query(
-        &self,
-        q: &crate::federation::attestation_query::AttestationQuery,
-    ) -> Result<crate::federation::attestation_query::QueryRows, crate::federation::Error> {
-        not_yet("execute_attestation_query")
     }
 
     pub(crate) async fn list_attestations_referencing(
@@ -1007,13 +994,6 @@ impl CegBackend {
 
     // AttestationStore
 
-    pub(crate) async fn attesting_identity_type(
-        &self,
-        key_id: &str,
-    ) -> Result<Option<String>, crate::federation::Error> {
-        not_yet("attesting_identity_type")
-    }
-
     pub(crate) async fn composer_replay_held(
         &self,
         attestation_id: &str,
@@ -1035,13 +1015,6 @@ impl CegBackend {
         planned: crate::federation::attestation_admit::PlannedLocalAttestation,
     ) -> Result<(), crate::federation::Error> {
         not_yet("store_planned_local_attestation")
-    }
-
-    pub(crate) async fn store_planned_hard_case(
-        &self,
-        planned: crate::federation::attestation_admit::PlannedHardCase,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("store_planned_hard_case")
     }
 
     pub(crate) async fn trace_agent_id_hash(
