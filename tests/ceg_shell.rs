@@ -98,6 +98,64 @@ async fn a_function_that_is_not_written_says_so_by_its_name() {
     assert!(said.contains("ceg: not yet: blackhole_list"), "{said}");
 }
 
+/// What is in a table of its own and is no statement of the CEG, this store does not keep. A host can ask beforehand,
+/// reading or writing it is an error that says so, and what only removes it has removed nothing.
+#[tokio::test]
+async fn what_this_store_does_not_keep_it_refuses_by_name() {
+    let engine = open("ceg::memory:").await.unwrap();
+    let keeps = engine.keeps_tables();
+    assert!(!keeps.trace_rows && !keeps.detection_events && !keeps.fountain_content);
+    let from = chrono::DateTime::UNIX_EPOCH;
+    let window = ciris_persist::read::TimeWindow {
+        since: from,
+        until: from + chrono::Duration::days(1),
+    };
+    let everything = ciris_persist::scope::CallerScope::Unauthenticated;
+    fn said<T, E: std::fmt::Display>(answer: Result<T, E>) -> String {
+        answer.err().map_or("no error".into(), |e| e.to_string())
+    }
+    for (what, said) in [
+        (
+            "trace rows",
+            said(engine.trace_agents(window, everything).await),
+        ),
+        ("aggregation tiers", said(engine.get_aggregation("a").await)),
+        (
+            "aggregation tiers",
+            said(engine.list_aggregations_at_level(1, 9).await),
+        ),
+        (
+            "fountain content",
+            said(engine.get_fountain_content("a", "b").await),
+        ),
+        (
+            "fountain content",
+            said(engine.list_held_fountain_content("a").await),
+        ),
+        (
+            "storage budgets",
+            said(engine.get_installed_storage_budget("a").await),
+        ),
+        (
+            "table of detection events",
+            said(engine.get_detection_events(Default::default()).await),
+        ),
+        (
+            "table of detection events",
+            said(engine.get_edge_detection_events(Default::default()).await),
+        ),
+    ] {
+        assert!(
+            said.contains(&format!("this store keeps no {what}")),
+            "{said}"
+        );
+    }
+    let gone = engine.evict_fountain_content_hard_delete("a", "b").await;
+    assert_eq!(gone.unwrap(), 0);
+    let erased = engine.delete_traces_for_agent_id_hash("a").await.unwrap();
+    assert_eq!((erased.trace_events, erased.trace_llm_calls), (0, 0));
+}
+
 /// Edge's doors for a file's bytes in steps (`src/engine/piece_doors.rs`) reach this backend too: on an empty store
 /// each gives the answer it gives on SQLite, or names the function that is not written yet.
 #[tokio::test]

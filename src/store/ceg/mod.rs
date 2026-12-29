@@ -24,7 +24,9 @@
 //! | `shared.rs` | one open store for a folder in this process |
 //! | `lost.rs` | the state "records lost": when "there is none" cannot be believed |
 //! | `cuts.rs` | tests: the power goes at every operation on the files |
+//! | `on_sim.rs` | tests: a store, and an engine, on the simulated disk |
 //! | `for_tests.rs` | what a test may do below every door (feature `ceg-under-test`) |
+//! | `watched.rs` | the store as tests see it: which function writes what, with the lock or without (the same feature) |
 //! | `agent_records.rs` | the notes about an agent's records, which have no place here yet |
 //! | `graph.rs` | the agent's graph (feature `cirisgraph`), which has no place here yet |
 //! | `audit.rs` | the audit service (feature `cirisaudit`) |
@@ -46,9 +48,15 @@ mod rule;
 mod settings;
 mod shared;
 mod spaces;
+/// The lock under threads. A test may have such a name only in a folder, and the types it needs are this crate's own.
+#[cfg(all(test, feature = "ceg-under-test", feature = "sqlite"))]
+#[path = "threads/tests.rs"]
+mod threads;
 mod traits;
 #[cfg(feature = "ceg-under-test")]
 pub(crate) mod under_test;
+#[cfg(feature = "ceg-under-test")]
+pub mod watched;
 
 mod agent_records;
 #[cfg(feature = "cirisaudit")]
@@ -61,6 +69,8 @@ mod fold;
 #[cfg(feature = "cirisgraph")]
 mod graph;
 mod keys;
+#[cfg(any(test, feature = "ceg-under-test"))]
+pub mod on_sim;
 mod rest;
 mod rows;
 mod sealed;
@@ -75,6 +85,10 @@ use files::{HostFiles, TemporaryFolder};
 use rule::CegRule;
 
 /// The store as this crate uses it.
+#[cfg(feature = "ceg-under-test")]
+pub(crate) use watched::CegStore;
+/// The store as this crate uses it.
+#[cfg(not(feature = "ceg-under-test"))]
 pub(crate) type CegStore = ceg_store::store::Store<HostFiles, RedbIndex<HostFiles>, CegRule>;
 
 /// Persist's backend on the CEG store. Open it with an address of [`crate::Engine`]: `ceg://<folder>` or
@@ -186,6 +200,10 @@ impl CegBackend {
     /// The folder cannot be used, another process has it open, or its log is damaged beyond reading.
     pub async fn open(folder: impl Into<PathBuf>) -> Result<Self, crate::store::Error> {
         let folder = folder.into();
+        #[cfg(any(test, feature = "ceg-under-test"))]
+        if let Some(opened) = Self::open_named(&folder) {
+            return opened;
+        }
         crate::host::rt::dispatch_blocking(move || {
             Self::open_now(&folder, Durability::Synced, None)
         })
@@ -226,16 +244,6 @@ impl CegBackend {
         Ok(Self {
             open: shared::store_of(path, open)
                 .map_err(|e| said::<crate::store::Error>("open", &e))?,
-            settings: settings::Settings::default(),
-        })
-    }
-
-    /// Open the store on a simulated disk, for the tests that cut its power (`cuts.rs`).
-    #[cfg(test)]
-    fn open_on(disk: &ceg_store::sim::SimFiles) -> Result<Self, ceg_store::Error> {
-        let files = || HostFiles::Sim(disk.clone());
-        Ok(Self {
-            open: Arc::new(OpenStore::on(files(), files())?),
             settings: settings::Settings::default(),
         })
     }
@@ -293,7 +301,11 @@ impl CegBackend {
         #[cfg(feature = "ceg-under-test")]
         self.for_tests().may_run(function)?;
         let open = Arc::clone(&self.open);
+        #[cfg(feature = "ceg-under-test")]
+        let number = watched::numbered();
         crate::host::rt::dispatch_blocking(move || {
+            #[cfg(feature = "ceg-under-test")]
+            let _works = open.store.works(function, number);
             work(&open.store).map_err(|failed| failed.said(function))
         })
         .await
@@ -310,7 +322,11 @@ impl CegBackend {
         #[cfg(feature = "ceg-under-test")]
         self.for_tests().may_run(function)?;
         let open = Arc::clone(&self.open);
+        #[cfg(feature = "ceg-under-test")]
+        let number = watched::numbered();
         crate::host::rt::dispatch_blocking(move || {
+            #[cfg(feature = "ceg-under-test")]
+            let _works = open.store.works(function, number);
             let statements = held::Statements {
                 store: &open.store,
                 state: &open.held,
@@ -408,6 +424,16 @@ fn said<E: BackendError>(function: &str, e: &ceg_store::Error) -> E {
 pub(crate) fn not_yet<T, E: BackendError>(function: &'static str) -> Result<T, E> {
     note(function);
     Err(E::backend(format!("ceg: not yet: {function}")))
+}
+
+/// The answer of a function over a table that this store does not have and will not get: its rows are no statements of the
+/// CEG, and step 5 of CIRISPersist#1389 takes the tables out. It is an error that a host can read and not "none", which
+/// would say that somebody looked. `Engine::keeps_tables` says it beforehand. What only removes such rows answers 0,
+/// which is true. It is not noted: nobody will write it.
+pub(crate) fn not_kept<T, E: BackendError>(function: &str, what: &str) -> Result<T, E> {
+    Err(E::backend(format!(
+        "ceg: {function}: this store keeps no {what}: such rows are not statements of the CEG (CIRISPersist#1389)"
+    )))
 }
 
 /// Add a line to the file that `CIRIS_CEG_NOT_YET` names, if it names one: the function, the process, the test it

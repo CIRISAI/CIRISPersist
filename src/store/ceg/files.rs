@@ -8,14 +8,14 @@ use ceg_store::Result;
 use super::footprint::PieceBytes;
 
 /// The system's files in a folder. With [`Durability::BestEffort`] nothing is synced: that is for a store that is
-/// to leave nothing behind. In a test of this crate also a disk that loses its power (`cuts.rs`).
+/// to leave nothing behind. For tests also a disk that loses its power (`on_sim.rs`).
 pub(crate) enum HostFiles {
     System {
         files: SystemFiles,
         durability: Durability,
         pieces: Arc<PieceBytes>,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "ceg-under-test"))]
     Sim(ceg_store::sim::SimFiles),
 }
 
@@ -27,7 +27,7 @@ pub(crate) enum HostFile {
         /// Of a piece's file, its name and who counts it.
         piece: Option<(String, Arc<PieceBytes>)>,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "ceg-under-test"))]
     Sim(ceg_store::sim::SimFile),
 }
 
@@ -44,7 +44,7 @@ impl HostFiles {
     pub(super) fn pieces(&self) -> Option<Arc<PieceBytes>> {
         match self {
             Self::System { pieces, .. } => Some(pieces.clone()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "ceg-under-test"))]
             Self::Sim(_) => None,
         }
     }
@@ -53,7 +53,7 @@ impl HostFiles {
     pub(super) fn lock(&self) -> Result<Option<ceg_store::lock::Lock>> {
         match self {
             Self::System { files, .. } => files.lock().map(Some),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "ceg-under-test"))]
             Self::Sim(_) => Ok(None),
         }
     }
@@ -75,7 +75,7 @@ impl Files for HostFiles {
                     .starts_with("bytes/")
                     .then(|| (name.to_owned(), pieces.clone())),
             })),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "ceg-under-test"))]
             Self::Sim(files) => Ok(files.open(name, create)?.map(HostFile::Sim)),
         }
     }
@@ -86,7 +86,7 @@ impl Files for HostFiles {
                 let _changing = pieces.changing(name);
                 files.delete(name)
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "ceg-under-test"))]
             Self::Sim(files) => files.delete(name),
         }
     }
@@ -94,7 +94,7 @@ impl Files for HostFiles {
     fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
         match self {
             Self::System { files, .. } => files.names(folder),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "ceg-under-test"))]
             Self::Sim(files) => files.names(folder),
         }
     }
@@ -102,7 +102,7 @@ impl Files for HostFiles {
     fn free_space(&self) -> Result<Option<u64>> {
         match self {
             Self::System { files, .. } => files.free_space(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "ceg-under-test"))]
             Self::Sim(files) => files.free_space(),
         }
     }
@@ -116,7 +116,7 @@ impl Files for HostFiles {
                 Durability::Synced => files.durability(),
                 Durability::BestEffort => Durability::BestEffort,
             },
-            #[cfg(test)]
+            #[cfg(any(test, feature = "ceg-under-test"))]
             Self::Sim(files) => files.durability(),
         }
     }
@@ -126,7 +126,7 @@ impl File for HostFile {
     fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
         match self {
             Self::System { file, .. } => file.read_at(buf, at),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "ceg-under-test"))]
             Self::Sim(file) => file.read_at(buf, at),
         }
     }
@@ -137,7 +137,7 @@ impl File for HostFile {
                 let _changing = piece.as_ref().and_then(|(n, p)| p.changing(n));
                 file.write_at(buf, at)
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "ceg-under-test"))]
             Self::Sim(file) => file.write_at(buf, at),
         }
     }
@@ -150,7 +150,7 @@ impl File for HostFile {
                 Durability::Synced => file.sync(),
                 Durability::BestEffort => Ok(()),
             },
-            #[cfg(test)]
+            #[cfg(any(test, feature = "ceg-under-test"))]
             Self::Sim(file) => file.sync(),
         }
     }
@@ -161,7 +161,7 @@ impl File for HostFile {
                 let _changing = piece.as_ref().and_then(|(n, p)| p.changing(n));
                 file.truncate(len)
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "ceg-under-test"))]
             Self::Sim(file) => file.truncate(len),
         }
     }
@@ -169,7 +169,7 @@ impl File for HostFile {
     fn size(&self) -> Result<u64> {
         match self {
             Self::System { file, .. } => file.size(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "ceg-under-test"))]
             Self::Sim(file) => file.size(),
         }
     }
