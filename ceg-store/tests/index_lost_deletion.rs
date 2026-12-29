@@ -134,3 +134,81 @@ fn two_faults_bring_it_back_and_the_store_says_that_facts_are_lost() {
     log(&mut disk)[from..to].fill(0);
     assert_eq!(asked(disk), (Said::Old, true));
 }
+
+/// Where the records of a segment begin, and where the last one ends.
+fn borders(file: &[u8]) -> Vec<usize> {
+    let mut at = vec![1024];
+    while let Some(&[0xCE, _, _, _, a, b, c, d]) = file.get(at[at.len() - 1]..at[at.len() - 1] + 8) {
+        at.push(at[at.len() - 1] + u32::from_le_bytes([a, b, c, d]) as usize);
+    }
+    at
+}
+
+/// A tidying writes the old value again at the end, and only then is it deleted. The power goes at each operation of both, a
+/// store opens, and then any one record is lost, and the index too. Also with the first segment there again, which the
+/// tidying has removed: a delete is not promised to be safe.
+#[test]
+fn nor_after_a_tidying_has_moved_it() {
+    // deleted when the segment it was in is still there, and when it is gone
+    [false, true].map(moved_then_deleted);
+}
+
+fn moved_then_deleted(removed: bool) {
+    let files = SimFiles::new();
+    change(&files, KEY, Some(OLD));
+    let first = files.disk().0[LOG].clone();
+    // until its segment is behind
+    (0..40u8).for_each(|n| change(&files, &[n % 4], Some(&[n; 200])));
+    let files = SimFiles::from_disk(files.disk(), true);
+    let begun = files.operations();
+    let s = open(&files).unwrap().0;
+    // the first moves it, and the next ones remove the segment that it was in
+    let mut last_with_it = String::new();
+    while last_with_it.is_empty() || removed && files.disk().0.contains_key(LOG) {
+        s.tidy_facts(false).unwrap();
+        let disk = files.disk();
+        let with_it = disk.0.iter().rfind(|(n, b)| n.starts_with("own-0") && b.windows(OLD.len()).any(|w| w == OLD));
+        last_with_it = with_it.unwrap().0.clone();
+    }
+    assert_ne!(last_with_it, LOG, "it was not moved, so this test shows nothing");
+    assert_eq!(files.disk().0.contains_key(LOG), !removed);
+    assert_eq!(s.fact(1, KEY).unwrap().as_deref(), Some(OLD));
+    s.change(&[Change { space: 1, key: KEY, value: None }]).unwrap();
+    s.change(&[Change { space: 1, key: b"another", value: Some(b"behind it") }]).unwrap();
+    drop(s);
+
+    let record = files.record();
+    let (mut disks, mut lost, mut damaged) = (0, 0, 0);
+    // the first of the two has six times the disks
+    for after in (begun as usize..=record.len()).step_by(if removed { 1 } else { 3 }) {
+        for variant in 0..3 {
+            let files = SimFiles::from_disk(record.disk(after, variant, &mut Rng(variant)), false);
+            let is_deleted = open(&files).unwrap().0.fact(1, KEY).unwrap().is_none();
+            if !is_deleted {
+                continue;
+            }
+            for back in [false, true] {
+                let mut disk = files.disk();
+                if back {
+                    disk.0.entry(LOG.into()).or_insert_with(|| first.clone());
+                }
+                let segments: Vec<_> = disk.0.keys().filter(|n| n.starts_with("own-0")).cloned().collect();
+                for name in segments {
+                    for record in borders(&disk.0[&name]).windows(2) {
+                        let mut hurt = disk.clone();
+                        Arc::make_mut(hurt.0.get_mut(&name).unwrap())[record[0]..record[1]].fill(0);
+                        let (said, facts_lost) = asked(hurt);
+                        let what =
+                            format!("cut after {after}, variant {variant}, {name} at {}, back: {back}", record[0]);
+                        assert_ne!(said, Said::Old, "{what}");
+                        disks += 1;
+                        lost += u32::from(facts_lost);
+                        damaged += u32::from(said == Said::Damaged);
+                    }
+                }
+            }
+        }
+    }
+    println!("{disks} disks, {lost} say that facts are lost, {damaged} that this one is damaged");
+    assert!(disks > 100 && lost > 100);
+}
