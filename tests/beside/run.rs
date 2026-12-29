@@ -232,6 +232,7 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
             };
             return (stats, Err(Box::new((f, given))));
         }
+        let all = pair.read_all || (n + 1).is_multiple_of(s.all_every);
         let mut reads = seen.touched(&mut rng, &step.op, touch.as_ref());
         for _ in 0..s.handful {
             reads.extend(seen.any_of_store(&mut rng));
@@ -239,7 +240,7 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
         if rng.chance(50) {
             reads.extend(seen.any_above(&mut rng));
         }
-        if (n + 1).is_multiple_of(s.all_every) {
+        if all {
             reads.extend(seen.everything());
         }
         leave_out(s, &mut reads, &mut stats);
@@ -257,7 +258,7 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
             stats.fired = pair.fired();
             return (stats, Ok(None));
         }
-        if (n + 1).is_multiple_of(s.all_every) {
+        if all {
             pair.all_was_read(&mut stats);
         }
     }

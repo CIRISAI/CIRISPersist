@@ -5,6 +5,7 @@ use super::rules::{compare, Places, Verdict, ENDED, PLACE_TWICE, PROOF_WAITED};
 use super::run::{Setup, Stats};
 use super::side::{in_memory, receive, send};
 use super::world::{Op, Step};
+use ciris_persist::federation::edition2::names::RowId;
 use serde_json::{json, Value as Json};
 use std::collections::BTreeSet;
 use std::net::{TcpListener, TcpStream};
@@ -184,8 +185,10 @@ pub struct Pair {
     pub ended: bool,
     /// A kill came at once.
     at_once: bool,
-    /// Such a kill lost a proof on side B, and nothing was read in full since.
-    lost_a_proof: bool,
+    /// The proofs side B lost at such a kill; nothing was read in full since.
+    lost: Vec<RowId>,
+    /// The last kill lost a proof, and all is to be read at once.
+    pub read_all: bool,
 }
 
 impl Pair {
@@ -199,7 +202,8 @@ impl Pair {
             places: Places::default(),
             ended: false,
             at_once: false,
-            lost_a_proof: false,
+            lost: Vec::new(),
+            read_all: false,
         };
         for h in [&mut p.a, &mut p.b] {
             h.open(now_ms, s.genesis(), p.tell_keys.as_ref(), &Json::Null);
@@ -244,42 +248,56 @@ impl Pair {
         if !self.at_once || !rests {
             return false;
         }
-        self.a_proof_is_missing(stats)
+        !self.missing(stats).is_empty()
     }
 
-    /// Has side A the proof of a statement that side B has not?
-    fn a_proof_is_missing(&mut self, stats: &mut Stats) -> bool {
+    /// The statements whose proof side A has and side B has not.
+    fn missing(&mut self, stats: &mut Stats) -> Vec<RowId> {
         let q = super::reads::read("voice_proofs", &[], &[], &[]);
         let m = json!({ "ask": [q.to_json()], "now_ms": self.now_ms });
         let ((_, a), (_, b)) = self.both(&m, 1, stats).pop().expect("one answer");
         let (Ans::Ids(a), Ans::Ids(b)) = (a, b) else {
-            return false;
+            return Vec::new();
         };
-        a.iter().any(|p| !b.contains(p))
+        a.into_iter().filter(|p| !b.contains(p)).collect()
     }
 
-    /// Every read was asked and equal: count whether side B has a proof again that
-    /// a kill at once had lost.
+    fn at_a_kill(what: &str, stats: &mut Stats) {
+        let kind = ("(a kill at once)", what.to_owned());
+        *stats.by_kind.entry(kind).or_default() += 1;
+    }
+
+    /// Every read was asked and equal: does side B have the proofs again that a
+    /// kill at once had lost? A proof side A has dropped since does not count.
     pub fn all_was_read(&mut self, stats: &mut Stats) {
-        if std::mem::take(&mut self.lost_a_proof) {
-            let now = if self.a_proof_is_missing(stats) {
-                "a proof is still missing after all was read"
-            } else {
-                "the proof was made again, all reads equal"
-            };
-            let kind = ("(a kill at once)", now.to_owned());
-            *stats.by_kind.entry(kind).or_default() += 1;
+        self.read_all = false;
+        let lost = std::mem::take(&mut self.lost);
+        if !lost.is_empty() {
+            let still = self.missing(stats);
+            Self::at_a_kill(
+                if lost.iter().any(|p| still.contains(p)) {
+                    "a lost proof is still missing after all was read"
+                } else {
+                    "the lost proofs are there again, all reads equal"
+                },
+                stats,
+            );
         }
     }
 
     /// Give the step to both.
     pub fn act(&mut self, s: &Step, stats: &mut Stats) -> (Ans, Ans, bool) {
         self.now_ms = s.now_ms;
+        // What side B lacked before a kill at once: the kill did not lose that.
+        let mut before = Vec::new();
         if s.op == Op::Kill {
             // Three of four kills come when the store was left alone for a while;
             // one comes at once: see `PROOF_WAITED`.
             if s.n.is_multiple_of(4) {
                 self.at_once = true;
+                if !in_memory(&self.b.url) {
+                    before = self.missing(stats);
+                }
             } else {
                 self.quiet();
             }
@@ -299,14 +317,20 @@ impl Pair {
             }
         }
         if s.op == Op::Kill && s.n.is_multiple_of(4) && !in_memory(&self.b.url) {
-            self.lost_a_proof = self.a_proof_is_missing(stats);
-            let missing = if self.lost_a_proof {
-                "a proof was missing on side B"
+            if !self.lost.is_empty() {
+                Self::at_a_kill("the next one came before all was read", stats);
+            }
+            self.lost = self.missing(stats);
+            self.lost.retain(|p| !before.contains(p));
+            let lost = !self.lost.is_empty();
+            // Half of them read all now; the others go on with the next steps.
+            self.read_all = lost && s.n.is_multiple_of(8);
+            let what = if lost {
+                "side B lost a proof"
             } else {
-                "no proof was missing"
+                "no proof was lost"
             };
-            let kind = ("(a kill at once)", missing.to_owned());
-            *stats.by_kind.entry(kind).or_default() += 1;
+            Self::at_a_kill(what, stats);
         }
         let m = json!({ "step": s.to_json(), "now_ms": s.now_ms });
         let ((ta, a), (tb, b)) = self.both(&m, 1, stats).pop().expect("one answer");
@@ -396,11 +420,7 @@ impl Pair {
 
     /// The person's word about their own copies, said on both sides.
     #[cfg(feature = "ceg")]
-    pub fn say_the_word(
-        &mut self,
-        rows: &[ciris_persist::federation::edition2::names::RowId],
-        keep: bool,
-    ) -> (Ans, Ans) {
+    pub fn say_the_word(&mut self, rows: &[RowId], keep: bool) -> (Ans, Ans) {
         let rows: Vec<String> = rows.iter().map(|r| r.hex()).collect();
         let m = json!({ "word_for": rows, "keep": keep, "now_ms": self.now_ms });
         self.a.tell(&m);
