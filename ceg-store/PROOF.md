@@ -137,8 +137,16 @@ On 5a73ea60 it was 1,002,824 bytes, 2,824 over. What could be cut was tried in a
 programs give 1,152,040 bytes for the store (1,444,560 with it, 292,520 without), against 1,012,256 (measured by the lead on 3d9a8b14, Linux,
 with `CARGO_PROFILE_SMALL_PANIC=unwind`): 103,464 bytes over the megabyte. The hosts that are known unwind (Persist's wheel and the Server's
 library say `panic = "unwind"` in their release profiles), and the store needs that to catch a panic of redb on a damaged index. So the
-megabyte holds for a program that aborts on a panic, and such a program is ended by that panic. What the store adds to the Server's library
-is measured in step 5, as the issue asks.
+megabyte holds for a program that aborts on a panic. Nothing can catch a panic there, so such a program compares the sum of all the index's sums
+at every open, on every volume, and refuses a file that is a mix of two times before redb reads it. The price: 4 KB read for
+every 4 MB of the index at each open, and 321 of 13,548 cuts in the middle of a flush cost a sound index, which is made again.
+Run once, by hand: the disk on which redb panics in `what_a_volume_that_lies_costs`, opened as a folder by a small program built with
+`panic = "abort"`. Without the comparison it ended at each of two starts; with it, it opened the same folder, said that the index was damaged,
+and made it again. No test repeats that, for tests are built to unwind; `index_no_syncs::a_mix_of_two_times_is_seen` holds what the
+comparison does. What the store adds to the Server's library is measured in step 5, as the issue asks.
+
+Where unwinding costs, by symbols (part C, on eed3b4e3): redb 93 KB of code, the log 12 KB, the store and the rest of the crate
+3 KB, `src/index/` 0.4 KB, with 18 KB less in the standard library; and the tables for it, `.gcc_except_table` 45 KB and `.eh_frame` 14 KB.
 
 ## Each check was seen to fail
 
@@ -332,9 +340,10 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
   or 9 and had a damaged head, none gave a wrong index or a panic (`tests/index_no_syncs.rs`, the index alone).
   Some 1 to 2 in 100 of them still gave `Damaged` in a later read. **That is no rate of a sound disk**: it takes a volume that keeps few
   syncs AND a damaged head together. It is an error and not a wrong answer, and the store then makes the index again. Without the
-  comparison, which is what a lying drive has: one panic of redb in closing on 823,899 such disks, and in a run before one
+  comparison, which is what a lying drive has in a program that unwinds: one panic of redb in closing on 823,899 such disks, and in a run before one
   wrong index on 16,806; that disk is kept as a test. One panic in the open or in closing is caught
-  (`tests/index_heads.rs`); a second one during the first, or a program built with `panic = "abort"`, ends the process. Over
+  (`tests/index_heads.rs`); a second one during the first ends the process. A program built with
+  `panic = "abort"` compares always (box 6), but for a panic that comes for another reason. Over
   bytes forged under right sums two at once came about once in 750 closes; no disk that keeps syncs has made such bytes in any run.
 
 - **A real power cut.** All cuts are simulated. The simulator does not model a drive that lies about a sync or a
