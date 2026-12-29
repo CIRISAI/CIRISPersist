@@ -139,6 +139,8 @@ pub enum Op {
     Dial(String),
     /// `remove_dial_hints`, for a node.
     Undial(String),
+    /// Another small record of the node's own, as JSON: see `small::own`.
+    Own(String),
     /// `Engine::put_scope_blob`: a symbol of a record: its number, the epoch of
     /// its key, and its bytes.
     Symbol(RowId, u64, u64, Vec<u8>),
@@ -184,6 +186,7 @@ impl Op {
             Op::Forget(..) => "Forget",
             Op::Dial(_) => "Dial",
             Op::Undial(_) => "Undial",
+            Op::Own(_) => "Own",
             Op::Symbol(..) => "Symbol",
             Op::Mark => "Mark",
             Op::Reopen => "Reopen",
@@ -295,6 +298,7 @@ impl Step {
             Op::Forget(n, s) => json!({ "forget": n, "scope": s }),
             Op::Dial(h) => json!({ "dial": h }),
             Op::Undial(n) => json!({ "undial": n }),
+            Op::Own(o) => json!({ "own": o }),
             Op::Symbol(r, i, e, b) => {
                 json!({ "symbol": r.hex(), "index": i, "epoch": e, "bytes": hex::encode(b) })
             }
@@ -355,6 +359,8 @@ impl Step {
             Op::Dial(h)
         } else if let Some(n) = words("undial") {
             Op::Undial(n)
+        } else if let Some(o) = words("own") {
+            Op::Own(o)
         } else if let Some(r) = row("symbol") {
             let n = |k: &str| o[k].as_u64();
             Op::Symbol(r, n("index")?, n("epoch")?, bytes("bytes")?)
@@ -515,6 +521,9 @@ pub struct World {
     ended: BTreeMap<RowId, Vec<[u8; 32]>>,
     /// The files whose bytes are not in their row, newest last.
     big: Vec<BigFile>,
+    /// Clear files in chunks that were posted: by whom, the room, the bytes and
+    /// the size of a chunk.
+    posted: Vec<(usize, String, Vec<u8>, usize)>,
     root: Root,
     /// The versions of the graph's nodes, as this book knows them.
     graph: BTreeMap<(&'static str, u64), i32>,
@@ -628,6 +637,7 @@ impl World {
             refusals: 0,
             ended: BTreeMap::new(),
             big: Vec::new(),
+            posted: Vec::new(),
             root: Root::default(),
             graph: BTreeMap::new(),
             bundle: begins_with_genesis(seed).then(|| genesis().object_id),
@@ -654,6 +664,17 @@ impl World {
     }
 
     /// The next step.
+    /// `much` in one of ten worlds of grants, where each member hands its key on
+    /// to every device of its own; else `other`.
+    fn hands_on(&self, other: u64, much: u64) -> u64 {
+        let on = lean_of(self.seed) == Lean::Grants && self.seed / 10 % 10 == 1;
+        if on {
+            much
+        } else {
+            other
+        }
+    }
+
     /// The key of a device of the person who wrote the most in the first `steps`
     /// steps of the world of `seed`; also one that was taken off the list.
     pub fn a_device(seed: u64, steps: u64) -> Option<String> {
@@ -1129,7 +1150,9 @@ impl World {
                 Lean::Root => return self.make_of_root(false),
                 Lean::Accord => return self.make_of_root(true),
                 // A key is handed on to a device, so there have to be some.
-                Lean::Grants if self.rng.chance(20) => return self.make_device(),
+                Lean::Grants if self.rng.chance(self.hands_on(20, 45)) => {
+                    return self.make_device()
+                }
                 Lean::Grants if self.rng.chance(50) => return self.make_key_grants(),
                 Lean::Grants => return self.make_mls(),
                 Lean::Files if self.rng.chance(40) => return self.make_file(),

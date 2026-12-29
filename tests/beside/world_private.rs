@@ -324,54 +324,55 @@ impl World {
         // A member hands it on to a further key of its own.
         for (m, grant) in given {
             let a = &self.actors[m];
-            let Some(dev) = a.devices.last().copied() else {
-                continue;
-            };
-            if self.rng.chance(40) {
+            let most = usize::try_from(self.hands_on(1, 100)).expect("small");
+            let devices: Vec<usize> = a.devices.iter().rev().take(most).copied().collect();
+            if self.rng.chance(self.hands_on(40, 5)) {
                 continue;
             }
-            let own = self.actors[m].pen.clone();
-            let key = self.actors[dev].pen.iss.clone();
-            let list = self.actors[m].list_head;
-            let voice = self.voice_head(r, m);
-            let secret = self.rng.bytes(60);
-            let d = forward_grant(
-                &own,
-                &[],
-                &GrantTo {
-                    voice: &own.iss,
-                    key: &key,
-                    roster: &[list],
-                },
-                &grant,
-                &GrantAxis::Epoch {
-                    community: &group,
-                    minter: &pen.iss,
-                    epoch,
-                },
-                &match &voice {
-                    Some(voice) => GrantAt::PrivateRoom {
-                        kind,
-                        id: &group,
-                        head: ref32(&head),
-                        further_heads: &further,
-                        voice,
+            for dev in devices {
+                let own = self.actors[m].pen.clone();
+                let key = self.actors[dev].pen.iss.clone();
+                let list = self.actors[m].list_head;
+                let voice = self.voice_head(r, m);
+                let secret = self.rng.bytes(60);
+                let d = forward_grant(
+                    &own,
+                    &[],
+                    &GrantTo {
+                        voice: &own.iss,
+                        key: &key,
+                        roster: &[list],
                     },
-                    None => GrantAt::Room {
-                        kind,
-                        id: &group,
-                        head: ref32(&head),
-                        further_heads: &further,
+                    &grant,
+                    &GrantAxis::Epoch {
+                        community: &group,
+                        minter: &pen.iss,
+                        epoch,
                     },
-                },
-                WRAP_ALGORITHMS[usize::from(voice.is_some())],
-                &secret,
-                at,
-            );
-            let Ok(d) = d else { continue };
-            let st = self.sign(m, &d);
-            self.row(&st, "key_grant", Kind::Other, m, Some(r));
-            self.push("a key is handed on to a further key", &st);
+                    &match &voice {
+                        Some(voice) => GrantAt::PrivateRoom {
+                            kind,
+                            id: &group,
+                            head: ref32(&head),
+                            further_heads: &further,
+                            voice,
+                        },
+                        None => GrantAt::Room {
+                            kind,
+                            id: &group,
+                            head: ref32(&head),
+                            further_heads: &further,
+                        },
+                    },
+                    WRAP_ALGORITHMS[usize::from(voice.is_some())],
+                    &secret,
+                    at,
+                );
+                let Ok(d) = d else { continue };
+                let st = self.sign(m, &d);
+                self.row(&st, "key_grant", Kind::Other, m, Some(r));
+                self.push("a key is handed on to a further key", &st);
+            }
         }
     }
 

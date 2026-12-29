@@ -5,12 +5,15 @@
 use super::reads::{text, Ans, Read};
 use super::side::Side;
 use super::world::Op;
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use ciris_persist::ask::seats;
 use ciris_persist::federation::edition2::contact::DialHints;
 use ciris_persist::federation::edition2::fixture_genesis::FAMILY_KEY_ID;
 use ciris_persist::federation::edition2::index_reads::RowSelector;
 use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::self_at_login::TransportDestination;
 use ciris_persist::federation::{GroupDekRef, HardCaseFilter};
+use serde_json::Value as Json;
 
 /// A step of these; `None` when `op` is another one.
 pub async fn act(side: &Side, op: &Op) -> Option<Ans> {
@@ -21,6 +24,7 @@ pub async fn act(side: &Side, op: &Op) -> Option<Ans> {
             text(e.record_dial_hints(h).await)
         }
         Op::Undial(node) => text(side.dir().remove_dial_hints(node).await),
+        Op::Own(o) => own(side, &serde_json::from_str(o).expect("JSON")).await,
         Op::Symbol(record, index, epoch, bytes) => {
             let room = GroupDekRef::new("a room".into(), *epoch);
             let index = u16::try_from(*index).expect("small");
@@ -32,8 +36,55 @@ pub async fn act(side: &Side, op: &Op) -> Option<Ans> {
     })
 }
 
+/// The other small records: a peer that announces itself, a route, a node that is
+/// shut out or let in, and the look for contradictions, which notes what it finds.
+async fn own(side: &Side, o: &Json) -> Ans {
+    let (e, d) = (side.engine(), side.dir());
+    let words = |k: &str| o[k].as_str().expect("words");
+    let when = |v: &Json| v.as_i64().and_then(chrono::DateTime::from_timestamp_millis);
+    let hash = |v: &Json| v.as_u64().map(|n| [u8::try_from(n).expect("small"); 16]);
+    if let Some(who) = o["announce"].as_u64() {
+        // One in ten comes with another key than before.
+        let key = if o["key"] == Json::Bool(true) {
+            who
+        } else {
+            who + 100
+        };
+        let key = B64.encode([u8::try_from(key).expect("small"); 32]);
+        let (id, kind) = (format!("peer-{who}"), Some(words("kind")));
+        let at = when(&o["at"]).expect("an instant");
+        return text(d.record_announced_peer(&id, &key, None, kind, at).await);
+    }
+    if o["route"].is_string() {
+        let route: TransportDestination = serde_json::from_value(serde_json::json!({
+            "occurrence_key_id": words("route"),
+            "transport_kind": words("by"),
+            "destination": words("to"),
+            "asserted_at": when(&o["at"]).expect("an instant")
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        }))
+        .expect("a route");
+        return text(d.put_transport_destination(&route).await);
+    }
+    if o["no_route"].is_string() {
+        let (node, by, to) = (words("no_route"), words("by"), words("to"));
+        return text(d.remove_transport_destination(node, by, to).await);
+    }
+    if let Some(hash) = hash(&o["shut_out"]) {
+        let why = (o["why"] == Json::Bool(true)).then_some("a word");
+        return text(e.blackhole_upsert(&hash, when(&o["until"]), why).await);
+    }
+    if let Some(hash) = hash(&o["let_in"]) {
+        return text(e.blackhole_remove(&hash).await);
+    }
+    if let Some(hash) = hash(&o["knock"]) {
+        return text(e.blackhole_record_hit(&hash).await);
+    }
+    text(e.record_equivocations().await)
+}
+
 /// `r`: a row, a digest or a record; `k`: a key, a room or a stream.
-pub const NAMES: [&str; 20] = [
+pub const NAMES: [&str; 23] = [
     "dial_hints_for",
     "dial_hints",
     "symbol",
@@ -54,17 +105,19 @@ pub const NAMES: [&str; 20] = [
     "settled_proposals",
     "hard_cases",
     "canonical_withdrawals",
+    "shut_out",
+    "routes",
+    "routes_to",
 ];
 
-/// These never hold anything in a world of this test: no trace, no peer that
-/// announces itself, no row carried over from an older version. That both sides
-/// say "none" is all that is compared, and a planted difference cannot show.
-pub const ALWAYS_EMPTY: [&str; 6] = [
+/// These never hold anything in a world of this test. A trace's blob would need a
+/// trace; the edges, a store carried over from an older version; the last two
+/// have no door any more that writes what they read. That both sides say "none"
+/// is all that is compared, and a planted difference cannot show.
+pub const ALWAYS_EMPTY: [&str; 4] = [
     "trace_id_of_blob",
     "root_edges",
-    "announced_peers",
     "settled_proposals",
-    "hard_cases",
     "canonical_withdrawals",
 ];
 
@@ -114,6 +167,9 @@ pub async fn ask(side: &Side, q: &Read) -> Ans {
         "announced_peers" => text(d.list_announced_peers().await),
         "settled_proposals" => text(d.list_settled_edition2_roster_proposals(&q.k[0]).await),
         "hard_cases" => text(d.list_hard_case_events(HardCaseFilter::default()).await),
+        "shut_out" => text(e.blackhole_list().await),
+        "routes" => text(d.list_all_transport_destinations_unfolded().await),
+        "routes_to" => text(d.list_transport_destinations_for_unfolded(&q.k[0]).await),
         "canonical_withdrawals" => text(d.list_canonical_withdrawals().await),
         other => panic!("no read is called {other}"),
     }

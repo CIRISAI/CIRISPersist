@@ -24,7 +24,7 @@ use std::path::Path;
 
 /// The store's own functions behind the reads that ask the store alone: the
 /// news has to name this one when its answer may be wrong.
-const FUNCTIONS: [(&str, &str); 36] = [
+const FUNCTIONS: [(&str, &str); 41] = [
     ("public_key", "lookup_public_key"),
     ("tombstoned", "purge_tombstoned"),
     ("tombstone_notices", "purge_tombstone_notices"),
@@ -61,6 +61,11 @@ const FUNCTIONS: [(&str, &str); 36] = [
     ("manifests_of_chunk", "dag_manifests_of_chunk"),
     ("streams_naming", "dag_streams_naming"),
     ("root_edges", "root_edges_carried"),
+    ("shut_out", "blackhole_list"),
+    ("announced_peers", "list_announced_peers"),
+    ("routes", "list_all_transport_destinations_unfolded"),
+    ("routes_to", "list_transport_destinations_for_unfolded"),
+    ("hard_cases", "list_hard_case_events"),
 ];
 
 /// What an answer says when it tells the loss itself.

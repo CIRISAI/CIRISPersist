@@ -93,13 +93,29 @@ impl World {
             }
             r = self.a_room();
         }
-        let by = self.a_member(r);
-        let (hand, pen) = self.hand(by);
+        let mut by = self.a_member(r);
+        // The same content posted a second time, by the same person in another
+        // room, under a new stream.
+        let twice = if self.rng.chance(12) {
+            self.a_second_post()
+        } else {
+            None
+        };
+        if let Some((again, who, ..)) = &twice {
+            (r, by) = (*again, *who);
+        }
+        let (hand, pen) = if twice.is_some() {
+            (by, self.actors[by].pen.clone())
+        } else {
+            self.hand(by)
+        };
         let more = usize::try_from(1 + self.rng.below(1_500)).expect("small");
         let least = usize::try_from(FILE_BYTES_IN_ROW_MAX).expect("small");
-        let chunked = self.rng.chance(60);
+        let chunked = twice.is_some() || self.rng.chance(60);
         // Some files have the bytes of an earlier one.
-        let bytes = if self.rng.chance(20) {
+        let bytes = if let Some((_, _, bytes, _)) = &twice {
+            bytes.clone()
+        } else if self.rng.chance(20) {
             vec![b'y'; least + 1 + more % 3]
         } else if chunked && self.rng.chance(40) {
             // The same chunk at more than one position.
@@ -129,10 +145,13 @@ impl World {
             self.keep_in_mind(row, vec![id], vec![m]);
             return;
         }
-        let each = *self.rng.of(&[4_096, 6_000, 16_384]);
+        let each = match &twice {
+            Some((.., each)) => *each,
+            None => *self.rng.of(&[4_096, 6_000, 16_384]),
+        };
         let stream = match self.streams().last() {
             // Two files that name one stream.
-            Some(s) if self.rng.chance(6) => s.clone(),
+            Some(s) if twice.is_none() && self.rng.chance(6) => s.clone(),
             _ => format!("file-{}", hex::encode(self.rng.array())),
         };
         // The same key for the same bytes, so two such files share their chunks.
@@ -146,6 +165,10 @@ impl World {
         self.rows[i].sha = Some(plan.manifest_sha256);
         let row = self.rows[i].id;
         // Sometimes somebody else seals the stream.
+        if sealed.is_none() && hand == by {
+            let group = self.rooms[r].group.clone();
+            self.posted.push((by, group, bytes.clone(), each));
+        }
         let sealer = if self.rng.chance(6) {
             *self.rng.of(&self.persons)
         } else {
@@ -153,7 +176,11 @@ impl World {
         };
         let head = self.head(sealer, &stream, &plan.leaves());
         let mut steps = vec![step(
-            "a chunked file's manifest",
+            if twice.is_some() {
+                "a chunked file's manifest, the same content posted twice"
+            } else {
+                "a chunked file's manifest"
+            },
             Op::Manifest(row, self.perhaps_spoilt(&plan.manifest), head),
         )];
         let mut chunks: Vec<(u64, &Vec<u8>)> = (0..).zip(&plan.chunks).collect();
@@ -181,6 +208,26 @@ impl World {
         self.receipts(i, &blobs, true);
         let ids = blobs.iter().map(|(id, _)| *id).collect();
         self.keep_in_mind(row, ids, steps);
+    }
+
+    /// A clear file in chunks that was posted before, and another clear room its
+    /// author is in: the room, the author, the bytes, the size of a chunk.
+    fn a_second_post(&mut self) -> Option<(usize, usize, Vec<u8>, usize)> {
+        let mut of: Vec<(usize, usize)> = Vec::new();
+        for (p, (by, group, ..)) in self.posted.iter().enumerate() {
+            for (r, room) in self.rooms.iter().enumerate() {
+                let clear = !room.private && room.kind == GroupKind::Community;
+                if clear && room.group != *group && room.members.contains(by) {
+                    of.push((r, p));
+                }
+            }
+        }
+        if of.is_empty() {
+            return None;
+        }
+        let (r, p) = *self.rng.of(&of);
+        let (by, _, bytes, each) = self.posted[p].clone();
+        Some((r, by, bytes, each))
     }
 
     fn keep_in_mind(&mut self, row: RowId, addresses: Vec<[u8; 32]>, steps: Vec<Made>) {

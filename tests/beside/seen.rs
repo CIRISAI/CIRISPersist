@@ -208,6 +208,12 @@ impl Seen {
                 self.dialled.add(h["node"].as_str().expect("a node").into());
             }
             Op::Undial(n) => self.dialled.add(n.clone()),
+            Op::Own(o) => {
+                let o: Json = serde_json::from_str(o).expect("JSON");
+                if let Some(n) = o["route"].as_str() {
+                    self.dialled.add(n.to_owned());
+                }
+            }
             Op::Symbol(record, index, ..) => self.symbols.add((*record, *index)),
             _ => {}
         }
@@ -437,6 +443,11 @@ impl Seen {
                 out.push(read("dial_hints", &[], &[], &[]));
                 let last = self.dialled.all.iter().rev().take(4);
                 out.extend(last.map(|n| read("dial_hints_for", &[], &[n], &[])));
+            }
+            Op::Own(_) => {
+                for name in ["announced_peers", "shut_out", "routes", "hard_cases"] {
+                    out.push(read(name, &[], &[], &[]));
+                }
             }
             Op::Symbol(record, index, ..) => {
                 out.push(read("symbol", &[*record], &[], &[*index]));
@@ -1096,6 +1107,7 @@ impl Seen {
         }
         for n in &self.dialled.all {
             out.push(read("dial_hints_for", &[], &[n], &[]));
+            out.push(read("routes_to", &[], &[n], &[]));
         }
         for (record, index) in &self.symbols.all {
             out.push(read("symbol", &[*record], &[], &[*index]));
@@ -1116,6 +1128,8 @@ impl Seen {
             "hard_cases",
             "canonical_withdrawals",
             "store_space",
+            "shut_out",
+            "routes",
         ] {
             out.push(read(name, &[], &[], &[]));
         }

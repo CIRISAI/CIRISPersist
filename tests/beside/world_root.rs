@@ -319,7 +319,8 @@ impl World {
     pub(super) fn of_small(&mut self) -> (String, Op) {
         let who = self.rng.usize(self.actors.len());
         let node = self.actors[who].pen.iss.clone();
-        match self.rng.below(10) {
+        match self.rng.below(16) {
+            10..=15 => self.of_own(&node),
             0..=3 => {
                 // Sometimes too short to be one, and sometimes too many.
                 let len = if self.rng.chance(10) { 63 } else { 64 };
@@ -355,6 +356,43 @@ impl World {
                 )
             }
         }
+    }
+
+    /// A peer that announces itself, a route to a node, a node that is shut out or
+    /// let in, and the look for contradictions.
+    fn of_own(&mut self, node: &str) -> (String, Op) {
+        let who = self.rng.below(6) as u8;
+        let at = self.now_ms;
+        let (what, own) = match self.rng.below(12) {
+            0..=2 => (
+                "a peer announces itself",
+                json!({ "announce": who, "kind": self.rng.of(&["node", "user"]),
+                        "key": self.rng.chance(90), "at": at }),
+            ),
+            3..=5 => (
+                "a route to a node",
+                json!({ "route": node, "by": self.rng.of(&["https", "reticulum"]),
+                        "to": format!("place-{}", self.rng.below(5)),
+                        "at": at - 1_000 * i64::try_from(self.rng.below(3)).expect("small") }),
+            ),
+            6 => (
+                "a route to a node is taken away",
+                json!({ "no_route": node, "by": self.rng.of(&["https", "reticulum"]),
+                        "to": format!("place-{}", self.rng.below(5)) }),
+            ),
+            7 | 8 => (
+                "a node is shut out",
+                json!({ "shut_out": who, "until": self.rng.chance(50).then_some(at + 3_600_000),
+                        "why": self.rng.chance(50) }),
+            ),
+            9 => ("a node is let in again", json!({ "let_in": who })),
+            10 => ("a shut out node knocks", json!({ "knock": who })),
+            _ => (
+                "the look for contradictions",
+                json!({ "contradictions": true }),
+            ),
+        };
+        (what.into(), Op::Own(own.to_string()))
     }
 
     /// A step on the agent's graph. This device is no agent, so it is the graph
