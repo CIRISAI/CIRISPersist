@@ -145,6 +145,8 @@ pub async fn ask(side: &Side, q: &Read) -> Ans {
     let row = || &q.r[0];
     let k = |i: usize| &q.k[i];
     let n = |i: usize| q.n[i];
+    // Who serves or takes the bytes: the key named, or the stores' own node.
+    let by = |i: usize| q.k.get(i).cloned().unwrap_or_else(node_ref);
     let link = |peer: &str| LinkFacts {
         attributed: Some(peer.to_owned()),
         key_matches_row: true,
@@ -195,18 +197,20 @@ pub async fn ask(side: &Side, q: &Read) -> Ans {
         "chunk_positions" => text(on_store!(side, b => b.stream_positions_of_chunk(sha()).await)),
         "may_offer_blob" => {
             let held = e.has_blobs(&[*sha()]).await.is_ok_and(|h| h == [true]);
-            text(blobs::may_offer_blob(d, &me, k(0), sha(), &link(k(0)), held).await)
+            text(blobs::may_offer_blob(d, &by(1), k(0), sha(), &link(k(0)), held).await)
         }
-        "may_receive_blob" => text(blobs::may_receive_blob(d, &me, k(0), sha(), &link(k(0))).await),
+        "may_receive_blob" => {
+            text(blobs::may_receive_blob(d, &by(1), k(0), sha(), &link(k(0))).await)
+        }
         "may_offer_file_blob" => {
             let held = e.has_blobs(&[*sha()]).await.is_ok_and(|h| h == [true]);
             text(
-                e.may_offer_file_blob(&me, k(0), k(1), sha(), &link(k(0)), held)
+                e.may_offer_file_blob(&by(2), k(0), k(1), sha(), &link(k(0)), held)
                     .await,
             )
         }
         "may_receive_file_blob" => text(
-            e.may_receive_file_blob(&me, k(0), k(1), sha(), &link(k(0)))
+            e.may_receive_file_blob(&by(2), k(0), k(1), sha(), &link(k(0)))
                 .await,
         ),
         "file_manifest" => text(e.file_manifest(row()).await.map(|m| {

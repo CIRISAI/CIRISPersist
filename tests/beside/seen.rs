@@ -144,6 +144,8 @@ pub struct Seen {
     /// Files whose bytes are apart: `(row, an address of its bytes)`.
     files: Once<(RowId, RowId)>,
     streams: Once<String>,
+    /// Who signed a receipt of custody.
+    custodians: Once<String>,
     /// Key grants: the row, to whom, and `(room, minter, epoch)`.
     grants: Once<(RowId, String, Option<Mint>)>,
     /// MLS rows: `(room, family, row)`.
@@ -247,6 +249,9 @@ impl Seen {
             self.occurrences.add(a.row_id);
         }
         self.statements.add(a.statement_id);
+        if a.family.starts_with("custody") {
+            self.custodians.add(a.iss.clone());
+        }
         for d in digests(&a.payload) {
             self.digests.add(RowId(d));
         }
@@ -695,16 +700,23 @@ impl Seen {
     fn any_gate(&self, rng: &mut Rng) -> Option<Read> {
         let (row, sha) = *self.files.some(rng)?;
         let peer = self.keys.some(rng)?.clone();
+        // Half of the time as somebody who said that they hold a file: without
+        // such a receipt nothing is offered.
+        let holder = self.custodians.some(rng).filter(|_| rng.chance(50));
+        let with = |mut q: Read| {
+            q.k.extend(holder.cloned());
+            q
+        };
         Some(match rng.below(7) {
-            0 => read("may_offer_blob", &[sha], &[&peer], &[]),
-            1 => read("may_receive_blob", &[sha], &[&peer], &[]),
+            0 => with(read("may_offer_blob", &[sha], &[&peer], &[])),
+            1 => with(read("may_receive_blob", &[sha], &[&peer], &[])),
             2 => {
                 let s = self.streams.some(rng)?;
-                read("may_offer_file_blob", &[sha], &[&peer, s], &[])
+                with(read("may_offer_file_blob", &[sha], &[&peer, s], &[]))
             }
             3 => {
                 let s = self.streams.some(rng)?;
-                read("may_receive_file_blob", &[sha], &[&peer, s], &[])
+                with(read("may_receive_file_blob", &[sha], &[&peer, s], &[]))
             }
             4 => read("may_serve", &[row, sha], &[&peer], &[]),
             5 => read("file_received_by", &[row], &[], &[]),
@@ -922,6 +934,22 @@ impl Seen {
     #[cfg(feature = "ceg")]
     pub fn rows(&self) -> impl Iterator<Item = &RowId> {
         self.rows.all.iter()
+    }
+
+    /// The files: a row, and an address of its bytes.
+    #[cfg(feature = "ceg")]
+    pub fn files(&self) -> impl Iterator<Item = &(RowId, RowId)> {
+        self.files.all.iter()
+    }
+
+    #[cfg(feature = "ceg")]
+    pub fn custodians(&self) -> impl Iterator<Item = &String> {
+        self.custodians.all.iter()
+    }
+
+    #[cfg(feature = "ceg")]
+    pub fn streams(&self) -> impl Iterator<Item = &String> {
+        self.streams.all.iter()
     }
 
     /// Every read about everything seen so far.

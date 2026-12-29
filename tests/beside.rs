@@ -605,6 +605,18 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
                         silent
                             .extend(given.map(|t| format!("seed {seed}: WAITS AND IS GIVEN {t}")));
                     }
+                    println!(
+                        "  bytes that SQLite deleted and side B has: {:?}; {} questions at the gates, {} \
+                         offered to somebody (of bytes both have, asked and offered: {:?}); it says {:?}",
+                        o.kept.addresses,
+                        o.kept.asked,
+                        o.kept.given.len(),
+                        o.kept.control,
+                        o.kept.said
+                    );
+                    println!("  the control says {:?}", o.kept.control_said);
+                    let given = o.kept.given.iter().take(3);
+                    silent.extend(given.map(|t| format!("seed {seed}: BYTES OFFERED {t}")));
                     let w = o.word;
                     println!(
                         "  the word {} for {} rows: {} reads, {} say that a record is damaged, {} unequal",

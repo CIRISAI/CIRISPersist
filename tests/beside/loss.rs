@@ -466,6 +466,87 @@ fn after_the_word(pair: &mut Pair, seen: &Seen, keep: bool) -> Word {
     }
 }
 
+/// Bytes that SQLite has deleted and side B still has: does a gate offer them to
+/// anybody?
+#[derive(Default)]
+pub struct Kept {
+    pub addresses: Vec<String>,
+    pub asked: u64,
+    /// By gate: what side B said, and how often.
+    pub said: BTreeMap<(&'static str, String), u64>,
+    /// The questions that side B answered with "yes".
+    pub given: Vec<String>,
+    /// The same questions for bytes that both hold, and how often SQLite says
+    /// yes.
+    pub control: (u64, u64),
+    pub control_said: BTreeMap<(&'static str, String), u64>,
+}
+
+/// The questions of the three gates about one address, for every key.
+fn at_the_gates(seen: &Seen, sha: RowId, rows: &[RowId]) -> Vec<Read> {
+    let mut all = Vec::new();
+    for key in seen.keys() {
+        // Whoever signed a receipt may offer; the last twelve of them.
+        let by: Vec<&String> = seen.custodians().collect();
+        for me in by.iter().rev().take(12) {
+            all.push(read("may_offer_blob", &[sha], &[key, me], &[]));
+            for s in seen.streams() {
+                all.push(read("may_offer_file_blob", &[sha], &[key, s, me], &[]));
+            }
+        }
+        all.extend(
+            rows.iter()
+                .map(|r| read("may_serve", &[*r, sha], &[key], &[])),
+        );
+    }
+    all
+}
+
+fn offers(a: &Ans) -> bool {
+    matches!(a, Ans::Text(s) if s.starts_with("Ok(Go") || s.starts_with("Ok(Yes"))
+}
+
+fn ask_for_kept_bytes(pair: &mut Pair, seen: &Seen) -> Kept {
+    let mut k = Kept::default();
+    let (mut kept, mut both) = (BTreeMap::<RowId, Vec<RowId>>::new(), BTreeMap::new());
+    for (row, sha) in seen.files() {
+        let (a, b, _) = pair.ask_with_news(&read("blob_head", &[*sha], &[], &[]));
+        match (a.says(), b.says()) {
+            (false, true) => kept.entry(*sha).or_default().push(*row),
+            (true, true) => both.entry(*sha).or_insert_with(Vec::new).push(*row),
+            _ => {}
+        }
+    }
+    // The control: do these gates ever say yes in this world?
+    if !kept.is_empty() {
+        for (sha, rows) in both.into_iter().take(6) {
+            for q in at_the_gates(seen, sha, &rows) {
+                let (a, _, _) = pair.ask_with_news(&q);
+                k.control.0 += 1;
+                k.control.1 += u64::from(offers(&a));
+                if let Ans::Text(said) = &a {
+                    let short: String = said.chars().take(60).collect();
+                    *k.control_said.entry((q.name, short)).or_default() += 1;
+                }
+            }
+        }
+    }
+    for (sha, rows) in kept {
+        k.addresses.push(sha.hex());
+        for q in at_the_gates(seen, sha, &rows) {
+            let (a, b, _) = pair.ask_with_news(&q);
+            k.asked += 1;
+            let Ans::Text(said) = &b else { continue };
+            let short: String = said.chars().take(60).collect();
+            *k.said.entry((q.name, short)).or_default() += 1;
+            if offers(&b) {
+                k.given.push(format!("{} A {a:?} B {b:?}", q.to_json()));
+            }
+        }
+    }
+    k
+}
+
 /// Ask everything and sort the answers that are not SQLite's by how they were
 /// told.
 fn ask_everything(pair: &mut Pair, seen: &Seen) -> Answered {
@@ -561,6 +642,7 @@ pub struct Outcome {
     /// Before side B's first sweep, where no cut has gone through since the loss,
     /// and after it.
     pub gate: [Gate; 2],
+    pub kept: Kept,
     pub word: Word,
 }
 
@@ -641,6 +723,7 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
     // A device has a person in the worlds of `keys_of_this_device`; half of
     // those keep.
     let keep = seed % 8 == 2;
+    let kept = ask_for_kept_bytes(pair, seen);
     let word = after_the_word(pair, seen, keep);
     Ok(Outcome {
         words_before: (a, b, c, asked),
@@ -648,6 +731,7 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
         waiting,
         answered,
         gate,
+        kept,
         word,
     })
 }
