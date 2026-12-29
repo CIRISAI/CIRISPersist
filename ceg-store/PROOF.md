@@ -378,13 +378,19 @@ flush in the middle of an index being made, a new rule over erased rows (all `pr
   fails by the fault below.
 - **Where syncs are not kept** any commit may be lost, so no loss proves a fault. But what is wholly on the disk has to be shown, and
   no whole commit may be cut off: asked with a reader of the log of the test's own (`raw_records`), 113,240 statements on
-  5,359 disks, all shown.
+  5,359 disks, all shown. The same reader asks that no fact is served with a value that is not its last. **It is, on ebdfd613**, on
+  16 of 27,004 disks of five workloads: an old value whose overwriting the disk lost, the last record lost with the end of the
+  log, and a record between that says that the value is old. `CUTS=10000` takes five workloads; a plain run takes the first alone, and
+  a number of this page that names no more was made with that one.
 - **The names of lost facts on their way to a new index** (`proof_names`): the power goes in the open that takes them along and again in the
   next one, and every lost fact reads "damaged" or the open says that facts are lost; no sound fact is touched. But
   `Store::check` takes any wrong line of an index for a lost fact, once the store has lost one (`check_tells_a_wrong_index_from_a_lost_fact`,
   ignored; ebdfd613).
 - **An old value of a fact does not come back** when the record that deleted or replaced it is lost with the index: 8,064 disks with
   a cut at any moment before, 54,746 such records destroyed, none came back; and 496 hurts to records of deletions alone.
+
+**No sound head of the index at all** (`proof_faults::with_no_sound_head_the_index_is_made_again`): both damaged, both zeros or noise, or
+all of the file: 11,685 opens on ebdfd613, the index made again each time at the first open, told, and right.
 
 ## Open: a wrong bit in a head of the index's file
 

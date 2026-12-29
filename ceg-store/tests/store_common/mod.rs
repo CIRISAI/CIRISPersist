@@ -1059,3 +1059,32 @@ pub fn nothing_on_the_disk_is_passed_over<F: Files, I: ceg_store::index::Index>(
     }
     Ok(asked)
 }
+
+/// No fact is served with a value that is not its last: `disk` is as the open has left it. What came last for a key is
+/// the last record of it with a sound head, also if its value was overwritten or is damaged, for then something newer was
+/// written. How many facts were asked for.
+pub fn no_older_value_is_served<F: Files, I: ceg_store::index::Index>(
+    store: &Store<F, I, ByBytes>,
+    disk: &Disk,
+) -> std::result::Result<u64, String> {
+    let mut last = BTreeMap::new();
+    // the names of the files are in the order of the log
+    for (name, bytes) in disk.0.iter().filter(|f| f.0.starts_with("own-0")) {
+        for r in raw_records(name, bytes).into_iter().filter(|r| matches!(r.kind, 2 | 3)) {
+            let two = |at: usize| u16::from_le_bytes([r.fields[at], r.fields[at + 1]]);
+            let key = r.fields[16..16 + usize::from(two(2))].to_vec();
+            let value = r.body.filter(|_| r.kind == 2);
+            last.insert((two(0), key), (value, format!("{name} at {}", r.from)));
+        }
+    }
+    let mut asked = 0;
+    for ((space, key), (value, place)) in last.iter().filter(|f| SPACES.contains(&f.0 .0)) {
+        asked += 1;
+        if let Ok(Some(is)) = store.fact(*space, key) {
+            if Some(&is) != value.as_ref() {
+                return Err(format!("an older value of a fact is served, its last record is in {place}"));
+            }
+        }
+    }
+    Ok(asked)
+}

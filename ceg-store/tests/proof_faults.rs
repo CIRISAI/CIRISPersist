@@ -427,3 +427,46 @@ fn a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one() {
     wrong.iter().for_each(|w| println!("  {w:?}"));
     assert!(opens > 500 && wrong.is_empty());
 }
+
+/// Both heads of the index's file are damaged, or the file is of nothing but zeros or noise. The index is made again, at the
+/// open or at the one after it, and the open says so; what the store shows is what the log has.
+#[test]
+fn with_no_sound_head_the_index_is_made_again() {
+    let (mut opens, mut again, mut rng) = (0, 0, Rng(7));
+    for seed in 1..=if full() { 10 } else { 2 } {
+        let files = SimFiles::new();
+        let mut run = Run::new(&files, seed, settings(), None).unwrap();
+        (0..46).for_each(|_| run.step().unwrap());
+        drop(run);
+        let record = files.record();
+        for after in (0..=record.len()).step_by(if full() { 5 } else { 25 }) {
+            let mut disk = record.disk(after, 1, &mut rng);
+            if disk.0.get("index").is_none_or(|i| i.len() < 8192) {
+                continue;
+            }
+            for how in ["a bit in both", "zeros over both", "noise over both", "all zeros", "all noise"] {
+                let index = std::sync::Arc::make_mut(disk.0.get_mut("index").unwrap());
+                match how {
+                    "a bit in both" => [76, 4096 + 76].into_iter().for_each(|at| index[at] ^= 8),
+                    "zeros over both" => index[..8192].fill(0),
+                    "noise over both" => index[..8192].iter_mut().for_each(|b| *b = rng.next() as u8),
+                    "all zeros" => index.fill(0),
+                    _ => index.iter_mut().for_each(|b| *b = rng.next() as u8),
+                }
+                let files = SimFiles::from_disk(disk.clone(), false);
+                let place = format!("seed {seed}, after {after}, {how}");
+                let opened = open(&files).or_else(|e| {
+                    assert!(matches!(&e, Error::Damaged { file, .. } if file == "index"), "{place}: {e}");
+                    again += 1;
+                    open(&files)
+                });
+                let (s, opening) = opened.unwrap_or_else(|e| panic!("{place}: {e}"));
+                opens += 1;
+                assert!(opening.index_made_again || s.feed(0, 1).unwrap().is_empty(), "{place}: {opening:?}");
+                assert!(index_is_right(&s, files.disk(), settings()).unwrap(), "{place}");
+            }
+        }
+    }
+    println!("{opens} opens without a sound head; {again} had to be asked twice");
+    assert!(opens > 100);
+}

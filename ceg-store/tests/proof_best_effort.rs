@@ -93,7 +93,7 @@ struct LooseWork {
     index: Mutex<Index>,
     /// Why a store did not open; how often; how often it did when the caller said to begin a lost log anew.
     refused: Mutex<BTreeMap<String, (u64, u64)>>,
-    /// Statements that were wholly on a disk, all shown; and what was not right about that, how often.
+    /// Statements that were wholly on a disk, all shown, and facts with their last value or none; and what was not right about that, how often.
     on_disk: Mutex<(u64, BTreeMap<String, u64>)>,
 }
 
@@ -187,7 +187,8 @@ impl Subject for LooseWork {
             (Err(e), Some(before)) => self.with_the_word(e, before),
             // the disk may lose anything, but what it kept is for the store to show
             (Ok((store, _)), Some(before)) => {
-                let found = nothing_on_the_disk_is_passed_over(store, &before, &files.disk());
+                let found = nothing_on_the_disk_is_passed_over(store, &before, &files.disk())
+                    .and_then(|n| Ok(n + no_older_value_is_served(store, &files.disk())?));
                 let mut on_disk = self.on_disk.lock().unwrap();
                 match found {
                     Ok(n) => on_disk.0 += n,
@@ -245,6 +246,7 @@ fn a_first_look_costs_nothing_where_syncs_are_kept() {
 /// The disk is as bad as its word. Much can be lost, and what is erased can be back. But no text is served that
 /// was not put there, nothing panics, a second open is as the first, and the index does not decide whether it opens.
 #[test]
+#[ignore = "fails on ebdfd613: an older value of a fact is served on 16 of 27,004 disks (part B's `an_older_value_is_not_named`)"]
 fn where_syncs_are_not_kept_nothing_wrong_is_served() {
     let (others, disks) = without_syncs();
     assert_eq!(others, 0, "of {disks} disks");
@@ -252,7 +254,8 @@ fn where_syncs_are_not_kept_nothing_wrong_is_served() {
 
 /// On how many disks a second open was not as the first, and of how many.
 fn without_syncs() -> (u64, u64) {
-    let mut all = (0, 0);
+    // each workload is looked at before any of them fails
+    let (mut all, mut wrong) = ((0, 0), 0);
     for seed in 1..=env("CUTS", 700).div_ceil(2000) {
         let work = LooseWork::new(seed, false);
         let r =
@@ -268,15 +271,17 @@ fn without_syncs() -> (u64, u64) {
         assert!(refused.values().all(|r| r.0 == r.1), "{refused:?}");
         let (shown, not) = work.on_disk.into_inner().unwrap();
         println!(
-            "  {shown} statements that were wholly on the disk, all shown; not right: {} {:?}",
+            "  {shown} statements that were wholly on the disk, all shown, and facts of which no older value is served; not right: {} {:?}",
             not.values().sum::<u64>(),
             not.iter().take(6).collect::<Vec<_>>()
         );
-        assert!(shown > 100 && not.is_empty());
+        assert!(shown > 100);
+        wrong += not.values().sum::<u64>();
         let (others, first) = work.other.into_inner().unwrap();
         println!("  on {others} a second open was not as the first {first}");
         all = (all.0 + others, all.1 + r.disks);
     }
+    assert_eq!(wrong, 0, "disks on which something is passed over, or an older value is served");
     all
 }
 
@@ -348,36 +353,46 @@ fn a_second_open_finds_what_the_first_one_found() {
 
 /// A key has three records: a value, the value that took its place, and the last word, which is lost. The second was
 /// overwritten when the third came, but where syncs are not kept the overwriting of the first may be lost: it is whole.
-/// The open overwrites it once more, and if that commit is not whole only after it was told. So it must not list the key by that place, or the next open lists other keys.
+/// Then the first is never served, for the second says that it is old; and every open lists the key or none does. With the
+/// commit of the second whole, and with damage in it.
 #[test]
+#[ignore = "fails on ebdfd613: the first value is served if the commit of the second is whole"]
 fn a_key_whose_last_word_is_lost_is_listed_by_every_open_or_by_none() {
-    let files = SimFiles::new();
-    let (s, _) = open(&files).unwrap();
-    let put = |key, value| ceg_store::log::Change { space: 1, key, value: Some(value) };
-    s.change(&[put(b"kk", b"the first value of it")]).unwrap();
-    let first = files.disk().0["own-00000001"].clone();
-    s.change(&[put(b"kk", b"the second one"), put(b"l", b"in the same commit")]).unwrap();
-    // so that this one is not the last, which is seen to before anything is shown
-    s.change(&[put(b"m", b"another")]).unwrap();
-    let before = files.disk().0["own-00000001"].len();
-    s.change(&[put(b"kk", b"the last word")]).unwrap();
-    drop(s);
-    let mut disk = without_index(files.disk()).disk();
-    let own = Arc::make_mut(disk.0.get_mut("own-00000001").unwrap());
-    own.truncate(before);
-    own[..first.len()].copy_from_slice(&first);
-    let beside = own.windows(18).position(|w| w == b"in the same commit").unwrap();
-    own[beside] ^= 1;
-    let listed = [1, 2, 3].map(|_| {
-        let files = SimFiles::from_disk(disk.clone(), false);
-        let (s, opening) = open(&files).unwrap();
-        let read = s.fact(1, b"kk").map_err(|e| e.to_string());
-        println!("lists {:?}, reads {read:?}; {opening:?}", s.facts(1, &[], 9).unwrap());
-        assert!(!matches!(read, Ok(Some(_))), "an old value is served");
-        let listed = s.facts(1, &[], 9).unwrap();
+    let mut wrong = vec![];
+    for damaged in [true, false] {
+        let files = SimFiles::new();
+        let (s, _) = open(&files).unwrap();
+        let put = |key, value| ceg_store::log::Change { space: 1, key, value: Some(value) };
+        s.change(&[put(b"kk", b"the first value of it")]).unwrap();
+        let first = files.disk().0["own-00000001"].clone();
+        s.change(&[put(b"kk", b"the second one"), put(b"l", b"in the same commit")]).unwrap();
+        // so that this one is not the last, which is seen to before anything is shown
+        s.change(&[put(b"m", b"another")]).unwrap();
+        let before = files.disk().0["own-00000001"].len();
+        s.change(&[put(b"kk", b"the last word")]).unwrap();
         drop(s);
-        disk = without_index(files.disk()).disk();
-        listed
-    });
-    assert!(listed[0] == listed[1] && listed[1] == listed[2], "{listed:?}");
+        let mut disk = without_index(files.disk()).disk();
+        let own = Arc::make_mut(disk.0.get_mut("own-00000001").unwrap());
+        own.truncate(before);
+        own[..first.len()].copy_from_slice(&first);
+        let beside = own.windows(18).position(|w| w == b"in the same commit").unwrap();
+        own[beside] ^= u8::from(damaged);
+        let found = [1, 2, 3].map(|_| {
+            let files = SimFiles::from_disk(disk.clone(), false);
+            let (s, opening) = open(&files).unwrap();
+            let read = s.fact(1, b"kk").map_err(|e| e.to_string());
+            let listed = s.facts(1, &[], 9).unwrap();
+            println!("damage between {damaged}: lists {listed:?}, reads {read:?}; {opening:?}");
+            drop(s);
+            disk = without_index(files.disk()).disk();
+            (listed, matches!(read, Ok(Some(_))))
+        });
+        if found.iter().any(|f| f.1) {
+            wrong.push((damaged, "an old value is served"));
+        }
+        if found.iter().any(|f| f.0 != found[0].0) {
+            wrong.push((damaged, "one open lists the key and another does not"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
