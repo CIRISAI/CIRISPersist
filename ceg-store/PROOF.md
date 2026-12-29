@@ -702,18 +702,25 @@ could not be finished without it.** The second is the note that `tidy_facts` wri
 `a_power_cut_while_a_tidying_uses_it`: 648 disks, each opens on the disk that is still full, and the next tidying finishes the work). The third is a segment that a
 power cut left half begun.
 
-**Found by that test, and repaired: a store that did not open on a full disk.** (1) The power went between the two copies of the note of the first
-segment, and the open had no room to write the second again. Now the copy that makes the file longer comes first. (2) The power went while the header of a
-new segment was on its way: 3 disks of 6,660, looked for with a mixed workload cut at every step. Now the open takes room from the reserve. `every_cut_opens_on_a_full_disk`:
-13,320 disks in a plain run, 14,600 and 13,736 with `SHIFT` 1 and 2, all open. A store that is not made yet needs room, and that is asked of the log alone here, not of the index.
+**Found by that test, and repaired: a store that did not open on a full disk.** The power went between the two copies of a note, or while the header of a new segment was on
+its way, or a file was lost or damaged besides: then the open has something to write again, and had no room. Now the copy of a note that makes the file longer comes first, and
+each single step of the open that needs room gets it from the reserve and is tried again by itself.
+
+**And told in full.** In between (1b6cf9e1) the whole open began over instead, and part C saw by reading that the second round no longer finds what the first had cut off or mended: of 39 such
+opens 21 told less or other than with room (40 bytes cut off, and 0 said). Now, each compared field by field with an open of the same disk that has room, with the index, without, and
+with `SHIFT` 1 and 2 besides:
+- `every_cut_opens_on_a_full_disk`, a mixed workload cut at each step, and damaged besides: 78,764, 85,538 and 81,398 disks; 6,129 opens took from the reserve, 6,089 of them had something to tell; 0 differ.
+- `a_lost_file_and_a_full_disk`, each file of the log lost, empty or short: 65,877, 66,294 and 57,486 disks; 0 differ. It found a ninth step that needs room, a segment behind a damaged end.
+- One open cuts the reserve once at the most, by 8 KB, and gives back what it did not need: 1,748 bytes were gone for good at the most. The next open takes nothing. `Opening::used_reserve` says that an open took some (not where a look at the log before the open did it: `log::salts`).
+
+This asks the log. Of the store with its index part E asks it (`proof_full::after_every_cut_it_opens_on_a_full_disk`): it opens, or says `NoRoomForIndex`, or it is new and has nothing in it.
+A store that is not made yet needs room.
 
 **What it does not do.**
 - It does not hold the room between the cut and the record. Another program can take it just then, or the index. Whoever writes a piece that was begun before asks
   first (`a_piece_that_was_begun_takes_nothing_from_erasures`: 384 erasures with and without). What is left of that limit: a write to a begun piece that was let through before an
   erasure cut the reserve can take its own bytes of the freed room, once for each writer at that moment; the erasure is not refused for it while there is reserve left
   (part E forced it: 12 of 12 overtaken so, 777 bytes each, every erasure taken). **What a host has to know:** after `Full` a begun piece goes on only once the reserve is whole, which `note_the_end`, a flush or any change that adds sees to.
-- **The store does not say which use made the reserve short**, an erasure, a tidying or an open: `trouble().reserve_missing` says how many bytes are missing. An open takes
-  from it once at most, and only if it cannot be finished without (`log_reserve::an_open_takes_from_it_once`: 17 cases opened 100 times each, 15 took).
 - **Erasing gives no room back.** It writes over old bytes and adds a record. Room comes back from `remove_piece`, from `tidy_facts` where whole old segments are
   needed no more, and from `tidy`, which first writes what is needed of a segment anew (up to 64 MB) and is refused on a full disk. `tidy_facts` works
   without a free byte: the note it needs is written with room from the reserve, which has it back in the same call. So on a disk that stays full the reserve makes some 150 to 400 erasures possible; it does not make room.

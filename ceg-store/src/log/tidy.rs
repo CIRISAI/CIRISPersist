@@ -2,6 +2,7 @@
 use super::{
     chain::{self, Chain, Found, Header, Kind, New, HEADER},
     record::{self, Body, Bytes, Head, Seal, Target, What, FIXED},
+    reserve::with_room,
     scan::{Hole, Item, Scanner},
     shared::{name, Shared},
     Current, Damage, Harm, Log,
@@ -476,7 +477,9 @@ impl<F: Files> Log<F> {
         }
         if last.mend {
             match last.copy {
-                Some((segment, generation)) => write_note(&*self.files, segment, generation)?,
+                Some((segment, generation)) => {
+                    with_room(&*self.files, &mut || write_note(&*self.files, segment, generation))?
+                }
                 None => chain::remove(&*self.files, NOTE)?,
             }
         }
@@ -599,7 +602,10 @@ impl<F: Files> Log<F> {
         };
         if is_new {
             let what = What::TidyDone { segment, generation };
-            self.statements.append(&[New { what, body: &[], reserve: 0 }])?;
+            let files = self.files.clone();
+            with_room(&*files, &mut || {
+                self.statements.append(&[New { what: what.clone(), body: &[], reserve: 0 }]).map(drop)
+            })?;
         }
         Ok(())
     }

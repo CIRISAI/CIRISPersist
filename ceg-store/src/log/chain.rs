@@ -2,6 +2,7 @@
 //! device's own facts.
 use super::{
     record::{self, Body, Bytes, Head, Seal, What, ALIGN, END, FIXED, MARK_AT},
+    reserve::with_room,
     scan::{self, Hole, Item, Scanner},
     shared::{find, name, Ends, Segment, Shared},
 };
@@ -397,7 +398,7 @@ impl<F: Files> Chain<F> {
         // the notes that are lost are written again: this one here, and that of the newest segment below
         let mut lost = place.lost_notes(covers);
         if place.mend {
-            write_first(&*files, kind, place.anew, place.lowest, first)?;
+            with_room(&*files, &mut || write_first(&*files, kind, place.anew, place.lowest, first))?;
         }
         let covers_nothing = covers == Position::default();
         // Behind a lost log the salt is another one, also if the same is given again: else what is in its files could be
@@ -436,9 +437,9 @@ impl<F: Files> Chain<F> {
                 aside.extend(left_of(&*c.files, kind, first..n)?);
                 (c.first, c.last) = (n, last);
                 c.set_first(n);
-                write_first(&*c.files, kind, true, c.lowest.unwrap_or(first), n)?;
+                with_room(&*c.files, &mut || write_first(&*c.files, kind, true, c.lowest.unwrap_or(first), n))?;
             }
-            c.begin(n, if n > 1 { BEGUN_ANEW } else { 0 })?;
+            c.begin_at_open(n, if n > 1 { BEGUN_ANEW } else { 0 })?;
             // So a log that has no such word has lost it. In all three places: a word of the lost log says nothing of this one.
             c.vouch_safely()?;
             let opened = Opened {
@@ -458,7 +459,7 @@ impl<F: Files> Chain<F> {
             Err(Error::Damaged { .. }) => {
                 let n = last.checked_add(1).ok_or(Error::Full)?;
                 c.next = c.next_after(n)?;
-                c.begin(n, 0)?;
+                c.begin_at_open(n, 0)?;
                 let (cut_erasure, cut_tidying) = (false, false);
                 let last = c.last_erasure(if covers_ok { covers } else { Position::default() })?;
                 let last = last.into_iter().collect();
@@ -540,7 +541,8 @@ impl<F: Files> Chain<F> {
                 b.resize(b.len().max(head.len()), 0);
                 b[..head.len()].copy_from_slice(&head);
             }
-            s.file.write_at(&b, r.start.into())?;
+            // a header of which only a part is there gets longer
+            with_room(&*c.files, &mut || s.file.write_at(&b, r.start.into()))?;
         }
         if cut > 0 || again.is_some() {
             s.file.sync()?;
@@ -548,7 +550,7 @@ impl<F: Files> Chain<F> {
         // A cut may have come before the note was written, or a process was killed while it was. The second copy is
         // written once the first is safe, so where both say it one is.
         if place.newest != Some(last) || !place.both {
-            c.note(last)?;
+            with_room(&*c.files, &mut || c.note(last))?;
         }
         // A segment may have been begun for the second commit of a tidying: then the last one is in the
         // segment before.
@@ -578,7 +580,7 @@ impl<F: Files> Chain<F> {
         c.publish();
         if ruin || sure > all {
             // the next segment says where this one ended, so every open finds what it has lost
-            c.begin(last.checked_add(1).ok_or(Error::Full)?, sure.max(s.size))?;
+            c.begin_at_open(last.checked_add(1).ok_or(Error::Full)?, sure.max(s.size))?;
         }
         // also of what only the index knew: whoever opens this without it finds the same
         if (0..SURE_PLACES).all(|i| place.sure.contains(&(i, c.salt, c.end()))) {
@@ -736,6 +738,11 @@ impl<F: Files> Chain<F> {
             }
         }
         Ok(None)
+    }
+
+    fn begin_at_open(&mut self, n: u32, previous_end: u32) -> Result<()> {
+        let shared = self.shared.clone();
+        with_room(&*shared.files, &mut || self.begin(n, previous_end))
     }
 
     /// Begin a segment: its header, by itself, so that a segment with more than a header had a whole one.
@@ -1316,7 +1323,7 @@ fn read_first<F: Files>(files: &F, kind: Kind, hint: u32, newest: Option<u32>, n
         // A process that ended may have written the note and not synced it, or its sync failed. A sync alone does not
         // bring to the disk what a failed one has left. So it is written again, before anything goes on its word.
         if !std::mem::replace(&mut safe, true) {
-            write_first(files, kind, aside, lowest, first)?;
+            with_room(files, &mut || write_first(files, kind, aside, lowest, first))?;
         }
         remove(files, &name)
     })?;

@@ -277,6 +277,7 @@ use chain::{Chain, Found, Kind, New, Place};
 pub use pieces::PieceWriter;
 pub use reader::Reader;
 use record::{Body, Head, Target, What};
+pub(crate) use reserve::with_room;
 pub use reserve::RESERVE_WHOLE;
 use reserve::{Mark, Use};
 use std::{
@@ -472,6 +473,8 @@ pub struct Opening {
     /// Bytes cut off after the last whole commit, of which nothing says that they were confirmed: what a power cut
     /// leaves. Anything else that is damaged there stays, and the walk tells of it.
     pub cut: u64,
+    /// There was no room to finish the open, and it took some from the reserve. [`Log::reserve`] says how much is left.
+    pub used_reserve: bool,
 }
 
 /// One statement as the log has it.
@@ -573,7 +576,7 @@ impl<F: Files> Log<F> {
 
     /// The same, and before this writes over anything that says that something was lost, `say` is told of it: notes that
     /// say nothing any more and are written again, and a log that is begun anew. Only if there is
-    /// something to tell, and again if the open had to begin over for want of room. After that nobody may find it again: if the power goes, the next open sees nothing wrong.
+    /// something to tell. After that nobody may find it again: if the power goes, the next open sees nothing wrong.
     /// So whoever has to remember a loss writes it down there. If `say` gives an error so does this, and then
     /// nothing was written over.
     ///
@@ -584,22 +587,7 @@ impl<F: Files> Log<F> {
         covers: (Position, Position),
         say: &mut dyn FnMut(&[Damage]) -> Result<()>,
     ) -> Result<(Self, Opening)> {
-        loop {
-            match Log::open_now(files.clone(), settings, covers, say) {
-                // A power cut can leave a segment half begun. On a full disk there is no room to finish that but in the reserve. What
-                // this open has done is no more than one that was cut short.
-                Err(Error::Full) if reserve::give_room_to_open(&*files)? => {}
-                opened => return opened,
-            }
-        }
-    }
-
-    fn open_now(
-        files: Arc<F>,
-        settings: Settings,
-        covers: (Position, Position),
-        say: &mut dyn FnMut(&[Damage]) -> Result<()>,
-    ) -> Result<(Self, Opening)> {
+        let reserved = reserve::length(&*files)?;
         refuse_newer(&*files)?;
         let salt = settings.salt.unwrap_or_else(draw_salt);
         let newest = chain::read_newest(&*files, Kind::Statements)?.0.unwrap_or(0);
@@ -677,9 +665,17 @@ impl<F: Files> Log<F> {
             log.say_tidied_again(segment, generation)?;
         }
         log.found = last.damage;
-        log.look_at_reserve();
+        let used_reserve = log.look_at_reserve() < reserved;
         let index_is_older = log.statements.is_inside_a_tidied(covers.0)?;
-        Ok((log, Opening { index_fits: fits && a.covers_ok && b.covers_ok, index_is_older, cut: a.cut + b.cut }))
+        Ok((
+            log,
+            Opening {
+                index_fits: fits && a.covers_ok && b.covers_ok,
+                index_is_older,
+                cut: a.cut + b.cut,
+                used_reserve,
+            },
+        ))
     }
 
     /// The record of an erasure that was the last commit is damaged and cut off. If its statements are
@@ -687,7 +683,9 @@ impl<F: Files> Log<F> {
     fn say_erased_again(&mut self) -> Result<()> {
         let body = record::encode_targets(&[]);
         for (number, row) in self.unsaid(self.statements.end(), true)?.take() {
-            self.statements.append(&[New { what: What::EraseVoice { number, row }, body: &body, reserve: 0 }])?;
+            let new = [New { what: What::EraseVoice { number, row }, body: &body, reserve: 0 }];
+            let files = self.files.clone();
+            reserve::with_room(&*files, &mut || self.statements.append(&new).map(drop))?;
         }
         Ok(())
     }

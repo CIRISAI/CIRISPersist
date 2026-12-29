@@ -1,12 +1,13 @@
 //! The file `reserve`: erasing on a disk without a free byte.
 mod log_common;
 use ceg_store::{
-    log::{Change, Log, PIECES, RESERVE_WHOLE},
-    sim::{Fault as SimFault, SimFiles},
+    log::{Change, Damage, Log, Settings, PIECES, RESERVE_WHOLE},
+    sim::{Disk, Fault as SimFault, SimFiles},
     types::Put,
     Error,
 };
 use log_common::*;
+use std::collections::BTreeMap;
 
 const WHOLE: u64 = RESERVE_WHOLE;
 
@@ -470,11 +471,97 @@ fn a_power_cut_while_a_tidying_uses_it() {
     assert!(disks > 500 && lengths.len() > 1);
 }
 
+type Told = (bool, bool, u64, Vec<Damage>, Vec<Vec<Damage>>, (ceg_store::types::Position, ceg_store::types::Position));
+
+/// What an open with so many bytes free says, before and after; whether it took from the reserve; and how many bytes are missing there
+/// after it. If it took, the next open on the same disk takes nothing.
+fn opened(disk: &Disk, free: Option<u64>, settings: Settings, m: &Model) -> Result<(Told, bool, u64), Error> {
+    let files = SimFiles::from_disk(disk.clone(), true);
+    files.set_free(free);
+    let mut said = vec![];
+    let (log, o) = Log::open_saying(std::sync::Arc::new(files.clone()), settings, m.covers, &mut |d| {
+        said.push(d.to_vec());
+        Ok(())
+    })?;
+    let touched = files.touched(0..files.operations()).iter().filter(|t| t.1 == "reserve").count();
+    // one cut with its sync, and one filling with its sync
+    assert!(touched <= if o.used_reserve { 4 } else { 2 }, "{touched} operations on the reserve");
+    let from = if o.index_fits { m.covers } else { Default::default() };
+    let damage = log.walk(from, &TestRule, &mut |_| Ok(()))?;
+    let told = (o.index_fits, o.index_is_older, o.cut, damage, said, log.covers());
+    let missing = WHOLE - log.reserve();
+    if o.used_reserve {
+        drop(log);
+        let (log, again) = Log::open(std::sync::Arc::new(files), settings, told.5)?;
+        assert!(!again.used_reserve && WHOLE - log.reserve() <= missing);
+    }
+    Ok((told, o.used_reserve, missing))
+}
+
+/// One file of the log is lost, or empty, or only its beginning is there, and there is not a free byte. The open does the same as with
+/// room, and tells the same: also where it has to write a note again, begin a segment behind a lost one, or begin a lost log anew.
+#[test]
+fn a_lost_file_and_a_full_disk() {
+    let (mut disks, mut most, mut took, mut other) = (0, 0, BTreeMap::<String, usize>::new(), vec![]);
+    for seed in 0..6 {
+        let files = SimFiles::new();
+        let mut w = Work::new(files.clone(), SETTINGS, seed);
+        while w.marks.len() < 70 {
+            w.step().unwrap();
+        }
+        let record = files.record();
+        for mark in w.marks.iter().skip(4) {
+            let disk = record.disk(mark.op, 0, &mut ceg_store::sim::Rng(1));
+            let ours = |n: &&String| !n.starts_with("bytes") && *n != "reserve";
+            for name in disk.0.keys().filter(ours) {
+                for length in
+                    [None, Some(0), Some(20), Some(300), Some(1024), Some(disk.0[name].len().saturating_sub(9))]
+                {
+                    let mut hurt = disk.clone();
+                    match length {
+                        None => _ = hurt.0.remove(name),
+                        Some(n) if n < disk.0[name].len() => {
+                            std::sync::Arc::make_mut(hurt.0.get_mut(name).unwrap()).truncate(n);
+                        }
+                        _ => continue,
+                    }
+                    for (m, word) in [(&mark.model, false), (&Model::default(), false), (&Model::default(), true)] {
+                        let settings = Settings { begin_lost_anew: word, ..SETTINGS };
+                        let what = format!(
+                            "seed {seed}, after {}, {name} {length:?}, index {:?}, {word}",
+                            mark.what, m.covers
+                        );
+                        disks += 1;
+                        let [full, room] =
+                            [Some(0), None].map(|free| opened(&hurt, free, settings, m).map_err(|e| e.to_string()));
+                        if let Ok((_, true, missing)) = full {
+                            most = most.max(missing);
+                            *took.entry(name.trim_end_matches(char::is_numeric).to_owned()).or_default() += 1;
+                        }
+                        if full.as_ref().map(|f| &f.0) != room.as_ref().map(|r| &r.0) {
+                            other.push(format!("{what}:\n   full {full:?}\n   room {room:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{disks} disks; what was lost where an open took from the reserve: {took:?}");
+    println!(
+        "{} are not as with room; an open took {most} bytes for good at the most, and never cut the reserve twice",
+        other.len()
+    );
+    other.iter().take(4).for_each(|o| println!("{}", &o[..o.len().min(900)]));
+    assert!(other.is_empty() && disks > 10_000 && took.len() > 4 && (1..5000).contains(&most), "{most}");
+}
+
 /// A mixed workload is cut at each step, and then there is not a free byte: **the log opens all the same**, with its index and
-/// without, wherever the power went, and says of nothing that it is damaged. Only a store that is not made yet needs room.
+/// without, wherever the power went. **It tells of the same as an open with room:** the same damage, as much cut off, the same said before
+/// anything is written over. So also where the disk is damaged besides, in one log, and the other needs the room.
 #[test]
 fn every_cut_opens_on_a_full_disk() {
-    let (mut disks, mut refused) = (0, std::collections::BTreeMap::new());
+    let (mut disks, mut took, mut both) = (0, 0, 0);
+    let (mut refused, mut other) = (BTreeMap::new(), vec![]);
     for seed in 0..6 {
         let files = SimFiles::new();
         let mut w = Work::new(files.clone(), SETTINGS, seed);
@@ -487,29 +574,83 @@ fn every_cut_opens_on_a_full_disk() {
             let mark = w.marks.iter().rev().find(|m| m.op <= cut).unwrap();
             for variant in 0..4 {
                 let disk = record.disk(cut, variant, &mut ceg_store::sim::Rng(cut as u64 * 31 + variant));
-                for (index, m) in [("the index", mark.model.clone()), ("none", Model::default())] {
-                    let files = SimFiles::from_disk(disk.clone(), false);
-                    files.set_free(Some(0));
-                    disks += 1;
-                    let opened =
-                        Log::open(std::sync::Arc::new(files.clone()), SETTINGS, m.covers).and_then(|(log, o)| {
-                            let from = if o.index_fits { m.covers } else { Default::default() };
-                            log.walk(from, &TestRule, &mut |_| Ok(()))
-                        });
-                    let what = format!("seed {seed}, cut after {cut} of {}, disk {variant}, {index}", record.len());
-                    match opened {
-                        Ok(damage) => assert_eq!(damage, [], "{what}"),
-                        Err(e) => {
-                            let names: Vec<_> = disk.0.iter().map(|f| format!("{}={}", f.0, f.1.len())).collect();
-                            refused.entry(e.to_string()).or_insert((0, format!("{what}: {}", names.join(" ")))).0 += 1;
+                let last = |log: &str| disk.0.keys().rfind(|n| n.starts_with(log)).unwrap().clone();
+                let mut all = vec![("whole", disk.clone())];
+                for (what, name) in [
+                    ("a rest behind the statements", last("log-0")),
+                    ("a rest behind the facts", last("own-0")),
+                    ("a note's copy", "newest-log".into()),
+                    ("a note", "newest-own".into()),
+                    ("the note of the first", "own-first".into()),
+                    ("the last statement", last("log-0")),
+                ] {
+                    let mut hurt = disk.clone();
+                    let Some(f) = hurt.0.get_mut(&name) else { continue };
+                    let f = std::sync::Arc::make_mut(f);
+                    match what {
+                        "a rest behind the statements" | "a rest behind the facts" if f.len() > 1024 => {
+                            f.extend([7; 40])
+                        }
+                        "a note's copy" if f.len() > 20 => f[3] ^= 1,
+                        "a note" | "the note of the first" if f.len() > 515 => [3, 515].iter().for_each(|i| f[*i] ^= 1),
+                        "the last statement" if f.len() > 1200 => {
+                            let at = f.len() - 100;
+                            f[at] ^= 1
+                        }
+                        _ => continue,
+                    }
+                    all.push((what, hurt));
+                }
+                // one log has something to mend and to tell, and the other a segment that is only half begun
+                for (what, rest, half) in [
+                    ("a rest, and facts half begun", "log-0", "own-"),
+                    ("a rest, and statements half begun", "own-0", "log-"),
+                ] {
+                    let mut hurt = disk.clone();
+                    let name = last(rest);
+                    let newest = last(half);
+                    let f = std::sync::Arc::make_mut(hurt.0.get_mut(&name).unwrap());
+                    // it is noted, and its header arrived in part; nothing is in it yet
+                    if f.len() <= 1024 || disk.0[&newest].len() != 1024 {
+                        continue;
+                    }
+                    f.extend([7; 40]);
+                    std::sync::Arc::make_mut(hurt.0.get_mut(&newest).unwrap()).truncate(300 + 100 * variant as usize);
+                    all.push((what, hurt));
+                }
+                for (hurt, disk) in all {
+                    for (index, m) in [("the index", mark.model.clone()), ("no index", Model::default())] {
+                        let look = |free| opened(&disk, free, SETTINGS, &m);
+                        let what = format!(
+                            "seed {seed}, cut after {cut} of {}, disk {variant}, {hurt}, {index}",
+                            record.len()
+                        );
+                        disks += 1;
+                        match (look(Some(0)), look(None)) {
+                            (Ok((full, used, _)), Ok((room, not, _))) => {
+                                assert!(!not, "{what}: there was room");
+                                took += usize::from(used);
+                                both += usize::from(used && (room.2 > 0 || !room.3.is_empty() || !room.4.is_empty()));
+                                assert!(hurt != "whole" || room.3.is_empty(), "{what}: {:?}", room.3);
+                                if full != room {
+                                    other.push(format!("{what}:\n   full {full:?}\n   room {room:?}"));
+                                }
+                            }
+                            (Err(e), Ok(_)) => refused.entry(e.to_string()).or_insert((0, what)).0 += 1,
+                            (full, room) => {
+                                assert_eq!(format!("{:?}", full.err()), format!("{:?}", room.err()), "{what}")
+                            }
                         }
                     }
                 }
             }
         }
     }
-    println!("{disks} disks");
-    assert!(refused.is_empty() && disks > 5000, "{refused:#?}");
+    println!("{disks} disks; {took} opens took from the reserve, {both} of them with something to tell");
+    println!("{} tell of something else than with room; do not open {refused:?}", other.len());
+    other.iter().take(3).for_each(|o| println!("{o}"));
+    assert!(refused.is_empty() && other.is_empty() && disks > 50_000);
+    assert!(took > 100 && both > 20, "{took} {both}");
 }
 
 /// The header of a new segment is half on the disk, and there is not a free byte. The first open takes what it needs from the reserve and

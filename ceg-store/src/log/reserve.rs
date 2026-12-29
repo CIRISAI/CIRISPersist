@@ -12,7 +12,7 @@
 //!
 //! **The rule: it is spent only on what takes text away or gives room back in the same call, and on an open that could not be finished
 //! without it.** The second is the note that says that whole segments of facts go: it is written with room from the reserve, and what goes gives
-//! more back. The third is a segment that a power cut left half begun: a store that does not open can erase nothing.
+//! more back. The third is a segment or a note that a power cut left half begun: a store that does not open can erase nothing.
 //!
 //! **What is in it says nothing**, and so does its length: nothing is read from it, and any state of it that a power cut leaves
 //! is right. Its bytes are not zeros and not alike, for some file systems keep no blocks for such.
@@ -43,15 +43,16 @@ impl<F: Files> Log<F> {
         self.reserve
     }
 
-    /// See how much is there, and fill it.
-    pub(super) fn look_at_reserve(&mut self) {
+    /// See how much is there, and fill it. How much it was.
+    pub(super) fn look_at_reserve(&mut self) -> u64 {
         self.measure_reserve();
+        let had = self.reserve;
         self.fill_reserve();
+        had
     }
 
     fn measure_reserve(&mut self) {
-        let there = self.files.open(RESERVE, false).and_then(|f| f.map_or(Ok(0), |f| f.size()));
-        self.set_reserve(there.map_or(0, |n| n.min(RESERVE_WHOLE)));
+        self.set_reserve(length(&*self.files).unwrap_or(0));
     }
 
     /// Fill it as far as there is room. False: it is not whole. What went wrong with that is nobody's error.
@@ -80,6 +81,16 @@ impl<F: Files> Log<F> {
             self.set_reserve(had);
         }
         self.reserve >= RESERVE_WHOLE
+    }
+
+    /// One more step of the store's own open, once the log is open: with room from the reserve if there is no other. It has back what
+    /// the step did not need. For a step before that, as in `say`, there is [`with_room`].
+    pub(crate) fn finish_open_with(&mut self, step: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+        let files = self.files.clone();
+        let done = with_room(&*files, step);
+        self.measure_reserve();
+        self.fill_reserve();
+        done
     }
 
     fn set_reserve(&mut self, n: u64) {
@@ -137,15 +148,25 @@ impl<F: Files> Log<F> {
     }
 }
 
-/// Give up a part of it before there is a log. False: there is nothing left.
-pub(super) fn give_room_to_open<F: Files>(files: &F) -> Result<bool> {
-    let Some(f) = files.open(RESERVE, false)? else { return Ok(false) };
-    let had = f.size()?;
-    if had > 0 {
-        f.truncate(had.saturating_sub(STEP))?;
-        f.sync()?;
+/// How long it is, but no more than it should be.
+pub(super) fn length<F: Files>(files: &F) -> Result<u64> {
+    Ok(files.open(RESERVE, false)?.map_or(Ok(0), |f| f.size())?.min(RESERVE_WHOLE))
+}
+
+/// One step of an open that may need room: a power cut can leave a segment or a note half begun. On a full disk there is no room to
+/// finish that but in the reserve. Only the step is done again and not the open: what that has found and mended before is told once.
+pub(crate) fn with_room<F: Files>(files: &F, step: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+    loop {
+        match step() {
+            Err(Error::Full) => {}
+            done => return done,
+        }
+        let had = length(files)?;
+        match files.open(RESERVE, false)? {
+            Some(f) if had > 0 => f.truncate(had.saturating_sub(STEP)).and_then(|()| f.sync())?,
+            _ => return Err(Error::Full),
+        }
     }
-    Ok(had > 0)
 }
 
 /// Which log this is, for those who write pieces; and whether its reserve is not whole, for they do not ask the log.
