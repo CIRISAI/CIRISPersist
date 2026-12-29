@@ -10,11 +10,13 @@ use ciris_persist::federation::edition2::fixture_genesis::{
 };
 use ciris_persist::federation::edition2::genesis::add_test_attestation_root;
 use ciris_persist::federation::edition2::halt::{
-    halt_in_force, put_accord_row, HaltInForce, FAMILY_CONSTITUTIONAL, FAMILY_LIFECYCLE,
+    checkpoint_fuse, halt_in_force, put_accord_row, HaltInForce, FAMILY_CONSTITUTIONAL,
+    FAMILY_LIFECYCLE,
 };
 use ciris_persist::federation::edition2::ingest::{put_statement, INGEST_TIER};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::signing::LocalSigner;
+use ciris_persist::store::ceg::for_tests::disk_gives_an_error;
 use ciris_persist::store::ceg::{CegBackend, Errs, Signal, UNREADABLE_HALTS};
 use ciris_persist::{BackendDispatch, Engine};
 use ciris_verify_core::cde::{self, Value};
@@ -555,4 +557,144 @@ async fn the_newer_copy_answers() {
         let latch = d.get_halt_latch(FAMILY_KEY_ID).await.unwrap().unwrap();
         assert!(noted(&latch, &first) && noted(&latch, &second));
     }
+}
+
+/// The news of the disk's errors for the record: how many accords, each with a signal.
+fn not_read(e: &Engine) -> usize {
+    let news = e.store_news().unwrap().halt_records_not_read;
+    assert!(news
+        .iter()
+        .all(|r| r.accord == FAMILY_KEY_ID && r.times > 0));
+    let mut signals = e.store_signals().unwrap();
+    let accord: [u8; 32] = sha2::Sha256::digest(FAMILY_KEY_ID).into();
+    let sent = std::iter::from_fn(|| signals.try_recv().ok())
+        .filter(|s| *s == Signal::HaltRecordNotRead { accord })
+        .count();
+    assert_eq!(sent, news.len());
+    sent
+}
+
+/// **The disk gives an error for both copies, and then it does not any more.** In between a halt stands, what comes is kept, and nothing is
+/// written of the record. After it the halts are as they were, with their time, and nobody has to end anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_an_error_of_the_disk_that_passes() {
+    for door in DOORS {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("node");
+        let (e, first) = halted(&path).await;
+        let d = e.federation_directory();
+        let record = || async {
+            let t = ceg(&e).for_tests();
+            let [one, two] = copies();
+            let copies = [t.fact("HALTS", &one).await, t.fact("HALTS", &two).await];
+            copies.map(|c| c.unwrap().unwrap())
+        };
+        let before = record().await;
+        disk_gives_an_error(&path, "HALTS", true);
+        assert!(stands_for_the_record(&asked(&e).await.unwrap()));
+        assert_eq!((not_read(&e), told(&e)), (1, None));
+        assert!(!e.store_news().unwrap().is_well());
+        // it answers the same, and it writes nothing
+        let h = checkpoint_fuse(d.as_ref(), FAMILY_KEY_ID).await.unwrap();
+        assert!(stands_for_the_record(&h));
+        let second = halt(1, 2);
+        let got = comes(&e, door, &second).await;
+        assert_eq!(got, (Ok(()), true, Ok(true), false), "{door:?}");
+        // a host's own word is not taken as if it were written, nor what it ends
+        let own = d.set_active_halt(FAMILY_KEY_ID, "a host's", None).await;
+        own.expect_err("the record cannot be read");
+        let end = d.clear_active_halt(FAMILY_KEY_ID, UNREADABLE_HALTS).await;
+        end.expect_err("nor ended");
+        disk_gives_an_error(&path, "HALTS", false);
+        assert_eq!(record().await, before, "nothing is written because of it");
+
+        let h = asked(&e).await.unwrap();
+        assert_eq!(standing(&h), sorted([first, row(&second)]), "{door:?}");
+        let h = h.unwrap();
+        assert_eq!(h.standing[0], first, "it latched first, and is not anew");
+        assert!(h.halt_row.is_some() && h.remaining_ms.is_some());
+        assert_eq!((not_read(&e), told(&e)), (1, None), "it is told once");
+        drop((d, e));
+        let e = open(&path).await;
+        let h = asked(&e).await.unwrap();
+        assert_eq!(standing(&h), sorted([first, row(&second)]));
+        assert_eq!((not_read(&e), told(&e)), (0, None));
+    }
+}
+
+/// The error passes between a door's question and its write. The door had no latch, so its own would lack what is in the record: it is not
+/// written, whichever name comes with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_an_error_of_the_disk_that_passes_in_between() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("node");
+    let (e, first) = halted(&path).await;
+    let d = e.federation_directory();
+    let latch = d.get_halt_latch(FAMILY_KEY_ID).await.unwrap();
+    let write = |name: String| {
+        let d = d.clone();
+        async move { d.set_active_halt(FAMILY_KEY_ID, &name, Some("{}")).await }
+    };
+    for name in [UNREADABLE_HALTS.to_owned(), first.hex()] {
+        disk_gives_an_error(&path, "HALTS", true);
+        assert_eq!(d.get_halt_latch(FAMILY_KEY_ID).await.unwrap(), None);
+        disk_gives_an_error(&path, "HALTS", false);
+        assert_eq!(write(name.clone()).await.is_ok(), name == UNREADABLE_HALTS);
+        let now = d.get_halt_latch(FAMILY_KEY_ID).await.unwrap();
+        assert_eq!(now, latch, "{name}");
+        assert_eq!(standing(&asked(&e).await.unwrap()), [first]);
+    }
+    // who has asked again can write
+    write(first.hex()).await.expect("written");
+    let now = d.get_halt_latch(FAMILY_KEY_ID).await.unwrap();
+    assert_eq!(now.as_deref(), Some("{}"));
+}
+
+/// The error is still there at the next open: then it counts as damage that stays, the record is written anew with the name, and the host
+/// ends it. If it passes before anything is written, the record is as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_an_error_of_the_disk_that_stays() {
+    for passes in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("node");
+        let (e, first) = halted(&path).await;
+        disk_gives_an_error(&path, "HALTS", true);
+        assert!(stands_for_the_record(&asked(&e).await.unwrap()));
+        assert_eq!(told(&e), None);
+        drop(e);
+        let e = open(&path).await;
+        if passes {
+            disk_gives_an_error(&path, "HALTS", false);
+        }
+        let second = halt(1, 2);
+        // this test's disk gives the error for what is written anew, too, so the note is seen only behind it
+        let got = comes(&e, Door::Statement, &second).await;
+        assert_eq!(got, (Ok(()), true, Ok(true), passes));
+        disk_gives_an_error(&path, "HALTS", false);
+        let d = e.federation_directory();
+        let latch = d.get_halt_latch(FAMILY_KEY_ID).await.unwrap();
+        assert!(noted(&latch.expect("written"), &row(&second)));
+        let h = asked(&e).await.unwrap();
+        assert_eq!(stands_for_the_record(&h), !passes);
+        assert_eq!(told(&e), (!passes).then_some(true));
+        if !passes {
+            the_host_ends_it(&e).await;
+        }
+        let h = asked(&e).await.unwrap();
+        assert_eq!(standing(&h), sorted([first, row(&second)]));
+    }
+}
+
+/// The disk gives an error for the records of what was judged: a halt is taken in all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_an_error_of_the_disk_for_what_was_judged() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("node");
+    let (e, first) = halted(&path).await;
+    disk_gives_an_error(&path, "FOLD", true);
+    let second = halt(1, 2);
+    assert_eq!(comes(&e, Door::Statement, &second).await, kept());
+    disk_gives_an_error(&path, "FOLD", false);
+    let h = asked(&e).await.unwrap();
+    assert_eq!(standing(&h), sorted([first, row(&second)]));
 }

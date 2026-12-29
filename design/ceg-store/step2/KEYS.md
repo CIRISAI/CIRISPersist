@@ -451,12 +451,17 @@ So "none" is the wrong answer to damage. What is done, all in `src/store/ceg/hal
    Before the host does it, it should look at `halts_not_applied` and `damaged_statements`: a halt of which only the record told is named there, if its statement is held.
 4. **The news**: `News::halt_records_damaged` has the accord, the name, what was in the record that no statement says, when it was met, and whether the record is written anew;
    `Signal::HaltRecordDamaged` goes with it. In every open, until the host ends it.
-5. **A fold record of a row of the accord's families** (the invocations and the lifecycle) that is damaged answers "none", counted by the name of its read. An error for one of them stopped
+5. **An error of the disk may pass, so it writes nothing down.** If the disk gives an error for the copies, and not a wrong text, a halt stands under the same name for that one question. It is counted,
+   and told once for each accord (`News::halt_records_not_read`, `Signal::HaltRecordNotRead`). A halt that comes in meanwhile is kept, and is applied at the first question behind the error. The door's own
+   write of the record does nothing then, and says so to nobody: with an error there 63.9.0 would refuse the halt. A host that sets or ends a halt itself gets the error. `checkpoint_fuse` answers that a halt
+   stands, counts nothing and writes nothing. When the error has passed, the halts are as they were, with their time. If the latch was asked for during the error and is written after it, the write is refused, for it would lack what is in the record.
+   **An error that was there at the open, and still is when somebody asks, counts as damage that stays** (2).
+6. **A fold record of a row of the accord's families** (the invocations and the lifecycle) that is damaged answers "none", counted by the name of its read. An error for one of them stopped
    every later halt of the accord. For every other family it is an error, as before.
 
 The price: a node whose accord once had a halt, also one that ended long ago, stops when both copies are damaged, until its host says otherwise. A node that never held one has no record.
 
-**The limits.** The copies lie side by side in one commit, so one bad sector can take both; then point 2 counts. To keep them apart, two commits do not help: the second lies right behind the first.
+**The limits.** Two tasks that ask for the latch at one time, one during an error and one behind it, are not told apart: the first can then write its poorer latch on 63.8.0 (63.9.0 reads the record again before it writes and takes over what is there; read). The copies lie side by side in one commit, so one bad sector can take both; then point 2 counts. To keep them apart, two commits do not help: the second lies right behind the first.
 It would take 4 KB or more of filling between them at each write, and there is a write every ten seconds while a fuse runs. Two commits would also bring a second sync for each, and a cut between
 them would leave two versions. So it is one commit. And a record that is gone without a trace cannot say that it was there: the answer is "none", counted where the store knows that it lost facts.
 
@@ -465,7 +470,8 @@ that knows it lost facts (run, on 63.8.0 and on 63.9.0): the halt is kept, stand
 kinds of records (watched on 63.9.0): `HALTS`, `FOLD`, and `PURGE_NOTICES` where facts were lost. Damaged *statements* were not tried there: without a readable bundle there is no holder.
 
 **Eight mistakes were planted on 63.9.0, each caught:** the error passed on; "none" for a damaged record; one copy written; the host not told; what was written since thrown away with the name; any name
-ends it; the fold record's error passed on; the older copy answers.
+ends it; the fold record's error passed on; the older copy answers. **Six more on 63.8.0, for the disk's errors, each caught:** an error writes the name down; one that is there at the open is not taken for damage; the door's write gives the error; the name is
+written over a record that can be read again; a latch that was made without the record is written; the host is not told.
 
 ### The halt and the revocations, exactly (for the owner)
 

@@ -8,14 +8,20 @@ use ceg_store::Error as StoreError;
 use serde::{Deserialize, Serialize};
 
 use super::fold::{before, decode, encode};
-use super::halt_record::{self, Halt, UNREADABLE_HALTS};
+use super::halt_record::{self, Found, Halt, How, UNREADABLE_HALTS};
 use super::keys::{hash, instant, text};
 use super::{not_kept, not_yet, spaces, CegBackend, CegStore};
 use crate::federation::types::ActiveHalt;
 
 /// The latch of this accord as its door stored it, for the news.
 pub(super) fn latch_of(store: &CegStore, accord: &str) -> Result<Option<String>, StoreError> {
-    Ok(halt_record::read(store, accord)?.and_then(|found| found.halt.latch))
+    let Some(found) = halt_record::read(store, accord)? else {
+        return Ok(None);
+    };
+    match found.how {
+        How::NotRead(e) => Err(StoreError::Io(e)),
+        _ => Ok(found.halt.latch),
+    }
 }
 
 /// Trace rows go to tables of their own in SQLite, which are not CEG statements. This backend has none.
@@ -369,11 +375,39 @@ impl CegBackend {
         let (absence, at_open) = (self.absence(), self.open.newest_at_open);
         self.statements("set_active_halt", move |s| {
             let _lock = s.lock();
+            let old = halt_record::read(s.store, &accord)?;
+            // over a record that is damaged, or beside one that still says so
+            let of_a_damaged_one = halt == UNREADABLE_HALTS;
+            // The caller asked for the latch, and an error of the disk stood in the way. What they write now lacks what is in the record.
+            let without = absence.take_latch_was_answered_without(&accord);
+            match old.as_ref().map(|old| (&old.how, &old.halt.halt)) {
+                // A door comes on its way, for it keeps a halt, and what it keeps is applied at the next question. Nothing is written.
+                Some((How::NotRead(e), _)) if of_a_damaged_one => {
+                    absence.halt_record_not_read(&accord, e);
+                    return Ok(());
+                }
+                Some((How::NotRead(e), _)) => {
+                    absence.halt_record_not_read(&accord, e);
+                    let e = std::io::Error::new(e.kind(), e.to_string());
+                    return Err(StoreError::Io(e).into());
+                }
+                // the error has passed since the caller asked
+                Some((How::Whole, name)) if of_a_damaged_one && name != UNREADABLE_HALTS => {
+                    return Ok(());
+                }
+                None if of_a_damaged_one => return Ok(()),
+                Some((How::Whole, _)) if without => {
+                    return Err(crate::federation::Error::Backend(
+                        "ceg: set_active_halt: the record could not be read when it was asked for, \
+                         and it can be now: ask again"
+                            .into(),
+                    )
+                    .into());
+                }
+                _ => {}
+            }
             let had = s.halts_of_the_latch(&accord)?;
             // the same halt again keeps the time of its receipt
-            let old = halt_record::read(s.store, &accord)?;
-            // over a record that could not be read, or beside one that still says so
-            let of_a_damaged_one = halt == UNREADABLE_HALTS;
             let old = old.map(|old| old.halt).filter(|old| old.halt == halt);
             let now = Halt {
                 set_at: old.map_or_else(|| text(crate::host::clock::now()), |old| old.set_at),
@@ -416,10 +450,12 @@ impl CegBackend {
         let (accord, absence) = (family_key_id.to_owned(), self.absence());
         self.store("get_active_halt", move |store| {
             let found = halt_record::read(store, &accord)?;
-            match &found {
+            match found.as_ref().map(|found| (&found.how, &found.halt)) {
                 None => absence.may_lack("get_active_halt"),
-                Some(found) if found.halt.halt == UNREADABLE_HALTS => {
-                    absence.halt_record_damaged(&accord, !found.damaged);
+                Some((How::NotRead(e), _)) => absence.halt_record_not_read(&accord, e),
+                Some((How::Damaged, _)) => absence.halt_record_damaged(&accord, false),
+                Some((How::Whole, halt)) if halt.halt == UNREADABLE_HALTS => {
+                    absence.halt_record_damaged(&accord, true);
                 }
                 Some(_) => {}
             }
@@ -446,6 +482,13 @@ impl CegBackend {
             let _lock = s.lock();
             // a resumption of another halt clears nothing
             let found = halt_record::read(s.store, &accord)?;
+            if let Some(Found {
+                how: How::NotRead(e),
+                ..
+            }) = found
+            {
+                return Err(StoreError::Io(e).into());
+            }
             let Some(old) = found.map(|f| f.halt).filter(|h| h.halt == halt) else {
                 return Ok(());
             };
@@ -1389,13 +1432,19 @@ impl CegBackend {
         let (accord, absence) = (family_key_id.to_owned(), self.absence());
         self.store("get_halt_latch", move |store| {
             let found = halt_record::read(store, &accord)?;
-            match &found {
+            let how = found.as_ref().map(|found| &found.how);
+            absence.latch_was_answered_without(&accord, matches!(how, Some(How::NotRead(_))));
+            match how {
                 None => absence.may_lack("get_halt_latch"),
-                Some(found) if found.damaged => {
+                Some(How::Whole) => {}
+                Some(How::Damaged) => {
                     absence.left_out("get_halt_latch");
                     absence.halt_record_damaged(&accord, false);
                 }
-                Some(_) => {}
+                Some(How::NotRead(e)) => {
+                    absence.left_out("get_halt_latch");
+                    absence.halt_record_not_read(&accord, e);
+                }
             }
             Ok(found.and_then(|found| found.halt.latch))
         })

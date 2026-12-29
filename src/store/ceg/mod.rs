@@ -93,8 +93,8 @@ pub use erase::{PurgeRemedy, PurgeToLookAt, PurgeTrouble, WordToAsk, WORD_MAY_BE
 use files::{HostFiles, TemporaryFolder};
 pub use halt_record::UNREADABLE_HALTS;
 pub use lost::{
-    Again, Answers, DamagedKind, Errs, HaltInForceAnew, HaltRecordDamaged, Mended, NewKey, Place,
-    Remedy, Signal, Unfinished, Waiting,
+    Again, Answers, DamagedKind, Errs, HaltInForceAnew, HaltRecordDamaged, HaltRecordNotRead,
+    Mended, NewKey, Place, Remedy, Signal, Unfinished, Waiting,
 };
 pub use own_keys::{HowMissing, KeyEvidence, KeyMissing, KEY_REMEDY};
 use rule::CegRule;
@@ -131,6 +131,9 @@ pub struct News {
     /// **The accords of which this node could not read what it had written down of their halts.** For each a halt stands that only the
     /// host can end ([`HaltRecordDamaged`]).
     pub halt_records_damaged: Vec<HaltRecordDamaged>,
+    /// The accords for which the disk gave an error in this open when this node looked for what it had written down of their halts. For each such
+    /// question a halt stood ([`HaltRecordNotRead`]).
+    pub halt_records_not_read: Vec<HaltRecordNotRead>,
     /// This store has lost facts of its own, for good, and nobody knows which. So it does not know any more what it does
     /// not hold.
     pub records_lost: bool,
@@ -172,6 +175,7 @@ impl News {
         self.opened_without_root.is_none()
             && self.halts_in_force_anew.is_empty()
             && self.halt_records_damaged.is_empty()
+            && self.halt_records_not_read.is_empty()
             && !self.records_lost
             && self.damage_at_open.is_empty()
             && self.damaged.is_empty()
@@ -255,6 +259,7 @@ impl OpenStore {
         }
         blobs::at_open(&store, store.absence())?;
         erase::at_open(&store)?;
+        halt_record::at_open(&store)?;
         let held = held::HeldState::open(&store)?;
         let newest_at_open = store.newest()?.map_or(0, |held| held.number);
         Ok(Self {

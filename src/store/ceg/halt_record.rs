@@ -4,7 +4,11 @@
 //! can end that is in force (`design/ceg-store/step2/KEYS.md`, "The record of the halts"). So it is kept twice, in one
 //! commit, and where neither copy can be read the answer is that a halt stands.
 //!
+//! An error of the disk may pass, so by itself it writes nothing down ([`How::NotRead`]).
+//!
 //! The copies lie side by side in the log. One wrong bit takes one of them; one bad sector can take both.
+use std::collections::BTreeMap;
+
 use ceg_store::log::Change;
 use ceg_store::Error as StoreError;
 use serde::{Deserialize, Serialize};
@@ -31,12 +35,23 @@ pub(super) struct Halt {
     pub written: i64,
 }
 
-/// The record, and whether it is one that was read.
-#[derive(Debug, PartialEq)]
+/// The record, and how it was found.
+#[derive(Debug)]
 pub(super) struct Found {
     pub halt: Halt,
-    /// Neither copy could be read, and this is [`in_place_of_a_damaged_one`].
-    pub damaged: bool,
+    pub how: How,
+}
+
+#[derive(Debug)]
+pub(super) enum How {
+    /// A copy was read.
+    Whole,
+    /// No copy can be read, and that stays so: a checksum is wrong, or the disk's error was there at the open already. The halt is
+    /// [`in_place_of_a_damaged_one`], and the next write puts it over the record.
+    Damaged,
+    /// **The disk gave an error for a copy, and no other can be read. It may pass.** The halt is the same for this one question, and nothing is
+    /// written on the strength of it.
+    NotRead(std::io::Error),
 }
 
 /// **What a record of which no copy can be read answers.** This function alone decides it: `Some`, that a halt stands. With `None`
@@ -63,7 +78,7 @@ fn keys(accord: &str) -> [Vec<u8>; 2] {
 /// Both copies are read each time. So a damaged one is counted while the other is still whole ([`super::noted`]); and where an index
 /// that was made again has found an older version of one, for the head of the newest could not be read, the newer copy answers.
 pub(super) fn read(store: &CegStore, accord: &str) -> Result<Option<Found>, StoreError> {
-    let (mut damaged, mut newest) = (false, None::<Halt>);
+    let (mut damaged, mut not_read, mut newest) = (false, None, None::<Halt>);
     for key in keys(accord) {
         let copy = store.fact(spaces::HALTS, &key);
         let copy = copy.and_then(|f| f.map(|f| decode::<Halt>(&f)).transpose());
@@ -76,19 +91,47 @@ pub(super) fn read(store: &CegStore, accord: &str) -> Result<Option<Found>, Stor
             // a store from before the second copy has none
             Ok(None) => {}
             // not `?`: a halt has to arrive, whatever the disk says of this record
-            Err(e @ (StoreError::Damaged { .. } | StoreError::Io(_) | StoreError::Invalid(_))) => {
-                tracing::error!(error = %e, "ceg: a copy of the record of an accord's halts cannot be read");
+            Err(e @ (StoreError::Damaged { .. } | StoreError::Invalid(_))) => {
+                tracing::error!(error = %e, "ceg: a copy of the record of an accord's halts is damaged");
                 damaged = true;
+            }
+            Err(StoreError::Io(e)) => {
+                tracing::error!(error = %e, "ceg: a copy of the record of an accord's halts cannot be read");
+                not_read = Some(e);
             }
             Err(e) => return Err(e),
         }
     }
     if let Some(halt) = newest {
-        let damaged = false;
-        return Ok(Some(Found { halt, damaged }));
+        let how = How::Whole;
+        return Ok(Some(Found { halt, how }));
     }
-    let halt = damaged.then(|| in_place_of_a_damaged_one(accord));
-    Ok(halt.flatten().map(|halt| Found { halt, damaged }))
+    let how = match not_read {
+        Some(e) if !store.absence().halts_not_read_at_open(&hash(accord)) => How::NotRead(e),
+        None if !damaged => return Ok(None),
+        _ => How::Damaged,
+    };
+    Ok(in_place_of_a_damaged_one(accord).map(|halt| Found { halt, how }))
+}
+
+/// At an open: for which accords the disk gives an error for the record, and no copy is whole. If it still does when it is asked, that is
+/// taken for damage that stays.
+pub(super) fn at_open(store: &CegStore) -> Result<(), StoreError> {
+    let mut accords: BTreeMap<Vec<u8>, (bool, bool)> = BTreeMap::new();
+    for key in store.facts(spaces::HALTS, &[], usize::MAX)? {
+        let copy = store.fact(spaces::HALTS, &key);
+        let (whole, not_read) = accords
+            .entry(key[..key.len().min(32)].to_vec())
+            .or_default();
+        *whole |= copy.is_ok();
+        *not_read |= matches!(copy, Err(StoreError::Io(_)));
+    }
+    for (accord, (whole, not_read)) in accords {
+        if let (false, true, Ok(accord)) = (whole, not_read, accord.try_into()) {
+            store.absence().halts_are_not_read_at_open(accord);
+        }
+    }
+    Ok(())
 }
 
 /// Write both copies in one commit, over whatever is there.

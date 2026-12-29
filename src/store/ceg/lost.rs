@@ -246,6 +246,11 @@ pub enum Signal {
         /// SHA-256 of the accord's id.
         accord: [u8; 32],
     },
+    /// **The disk gave an error for the record of an accord's halts.** A halt stands while it does ([`HaltRecordNotRead`]).
+    HaltRecordNotRead {
+        /// SHA-256 of the accord's id.
+        accord: [u8; 32],
+    },
     /// A deletion for good waits, because it rests on an answer that may be wrong ([`Waiting`]). The first of this read.
     DeletionWaits {
         /// The read it rests on.
@@ -316,6 +321,23 @@ pub struct HaltRecordDamaged {
     pub met: DateTime<Utc>,
     /// The record is written anew, and the halt is kept in it.
     pub written_anew: bool,
+}
+
+/// **The disk gave an error, and not a wrong text, when this node looked for the record of an accord's halts.** That may pass. Each question
+/// that met it was answered with a halt that stands, named as in [`HaltRecordDamaged`], and nothing was written down for it: when the
+/// record can be read again, the halts are as they were. An error that is still there at the next open counts as damage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HaltRecordNotRead {
+    /// The accord.
+    pub accord: String,
+    /// The first error.
+    pub error: String,
+    /// How many looks met one.
+    pub times: u64,
+    /// The first.
+    pub first: DateTime<Utc>,
+    /// The last.
+    pub last: DateTime<Utc>,
 }
 
 /// What [`HaltRecordDamaged::lost`] says.
@@ -462,6 +484,11 @@ struct Met {
     without_root: Option<super::WithoutRoot>,
     halts: Vec<HaltInForceAnew>,
     halt_records: Vec<HaltRecordDamaged>,
+    halts_not_read: Vec<HaltRecordNotRead>,
+    /// SHA-256 of the accords whose record could not be read at the open.
+    halts_not_read_at_open: BTreeSet<[u8; 32]>,
+    /// The accords whose last question for the latch was answered without the record.
+    halts_answered_without: BTreeSet<String>,
     sent: Vec<Signal>,
     hosts: Vec<UnboundedSender<Signal>>,
 }
@@ -687,6 +714,49 @@ impl Absence {
         met.send(Signal::HaltRecordDamaged { accord });
     }
 
+    /// The disk gave an error for the record of this accord's halts.
+    pub(super) fn halt_record_not_read(&self, accord: &str, error: &std::io::Error) {
+        let now = crate::host::clock::now();
+        let mut met = self.met();
+        if let Some(known) = met.halts_not_read.iter_mut().find(|r| r.accord == accord) {
+            (known.times, known.last) = (known.times + 1, now);
+            return;
+        }
+        tracing::error!(accord, %error, "ceg: the record of an accord's halts cannot be read; a halt stands while that lasts");
+        met.halts_not_read.push(HaltRecordNotRead {
+            accord: accord.to_owned(),
+            error: error.to_string(),
+            times: 1,
+            first: now,
+            last: now,
+        });
+        let accord = super::keys::hash(accord);
+        met.send(Signal::HaltRecordNotRead { accord });
+    }
+
+    /// Who asked for the latch got none, though there may be one: what they write next would lack it. `false`: they got what there is.
+    pub(super) fn latch_was_answered_without(&self, accord: &str, without: bool) {
+        let asked = &mut self.met().halts_answered_without;
+        if without {
+            asked.insert(accord.to_owned());
+        } else {
+            asked.remove(accord);
+        }
+    }
+
+    /// Whether that is so, and then no more: the error that follows says it.
+    pub(super) fn take_latch_was_answered_without(&self, accord: &str) -> bool {
+        self.met().halts_answered_without.remove(accord)
+    }
+
+    pub(super) fn halts_are_not_read_at_open(&self, accord: [u8; 32]) {
+        self.met().halts_not_read_at_open.insert(accord);
+    }
+
+    pub(super) fn halts_not_read_at_open(&self, accord: &[u8; 32]) -> bool {
+        self.met().halts_not_read_at_open.contains(accord)
+    }
+
     /// The host has ended that halt, or none stood for this accord.
     pub(super) fn halt_record_is_answered(&self, accord: &str) {
         self.met().halt_records.retain(|r| r.accord != accord);
@@ -784,6 +854,7 @@ impl Absence {
             opened_without_root: met.without_root.clone(),
             halts_in_force_anew: met.halts.clone(),
             halt_records_damaged: met.halt_records.clone(),
+            halt_records_not_read: met.halts_not_read.clone(),
             records_lost: self.0.lost,
             records_lost_since: self.0.since,
             keys_missing: met.keys_missing.clone(),
