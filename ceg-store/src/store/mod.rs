@@ -70,6 +70,10 @@
 //! shows it. A stopped store still answers reads of what was confirmed. Where the step that failed may be the
 //! reason that something cannot be read, it says `Error::Stopped` and not that the thing is damaged.
 //!
+//! **A full disk refuses a change with `Error::Full` and does not stop the store:** nothing of that change is kept, and with
+//! room again the same store takes it. The few places where it stops all the same are named in the log's own words
+//! (`log/mod.rs`, "A full disk does not stop the log").
+//!
 //! **An error of the index does not stop the store**, nor does a panic of its engine: the index is only a cache, and the call
 //! that met it makes it again from the log and is then answered (`again.rs`). Everybody else waits meanwhile, as long as
 //! reading the whole log takes: 0.2 s for 20,000 statements of 600 bytes, 2.2 s for 200,000, 13 s for 1,000,000
@@ -510,11 +514,11 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     }
 
     /// Remove the files of pieces that were not finished, or whose removal was not. On a full disk there may
-    /// be no room to say so in the log: the store is open then, but stopped, and answers reads.
+    /// be no room to say so in the log: the store is open all the same, and the next open tries again.
     fn remove_loose(&self, loose: &[Id]) -> Result<usize> {
         for hash in loose {
             match self.changing(|w| self.remove_file(w, hash)) {
-                Err(Error::Full) if self.is_stopped() => return Ok(0),
+                Err(Error::Full) => return Ok(0),
                 done => done?,
             }
         }

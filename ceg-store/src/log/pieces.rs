@@ -203,6 +203,7 @@ impl<F: Files> Log<F> {
         let removed = chain::remove(&*self.files, &name(hash));
         self.or_stop(removed)?;
         let done = self.change_any(&[Change { space: LOOSE, key: hash, value: None }], &|_, _| Ok(loose));
+        // also if there was no room: the log has a commit then of which the index was not told
         self.or_stop(done)
     }
 
@@ -273,6 +274,11 @@ impl<F: Files> Log<F> {
         let loose = loose_at(&begun);
         let now = |space, key: &[u8]| if space == LOOSE && key == hash { Ok(loose) } else { current(space, key) };
         let done = self.finish_piece(&mut w, &now);
+        if matches!(done, Err(Error::Full)) && !self.stopped {
+            drop(w);
+            self.take_back(hash, &begun)?;
+            return Err(Error::Full);
+        }
         // the file is there and only the last commit can say so
         let done = self.or_stop(done)?;
         Ok(Commit { facts: begun.facts.into_iter().chain(done.facts).collect(), ..done })
@@ -361,7 +367,7 @@ impl<F: Files> Log<F> {
             };
         }
         let loose = Change { space: LOOSE, key: hash, value: Some(&[]) };
-        let begun = match self.change_or_make_room(&[gone(PIECES), loose], current, true) {
+        let begun = match self.change_any(&[gone(PIECES), loose], current) {
             Err(Error::Full) if !self.is_stopped() => {
                 self.free(hash)?;
                 return self.change_any(&[gone(PIECES)], current);
@@ -371,6 +377,10 @@ impl<F: Files> Log<F> {
         let loose = loose_at(&begun);
         self.free(hash)?;
         let done = self.change_any(&[gone(LOOSE)], &|_, _| Ok(loose));
+        if matches!(done, Err(Error::Full)) && !self.stopped {
+            // The piece is gone. Its name is left in `LOOSE`, and the next open removes that, or whoever begins this piece again.
+            return Ok(begun);
+        }
         let done = self.or_stop(done)?;
         Ok(Commit { facts: begun.facts.into_iter().chain(done.facts).collect(), ..done })
     }

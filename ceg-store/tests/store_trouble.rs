@@ -339,8 +339,19 @@ fn it_stops_after_an_error() {
                 continue;
             };
             assert!(matches!((fault, failed), (Fault::Full, Error::Full) | (_, Error::Io(_))));
-            assert!(s.is_stopped());
             files.heal();
+            if fault == Fault::Full {
+                // nothing is left of what did not fit, and there is room now: the same store takes it
+                assert!(!s.is_stopped());
+                s.put(&[put(n, 1, &b)]).unwrap();
+                assert_eq!(s.feed(0, 999).unwrap().len(), n as usize);
+                s.close().unwrap();
+                let (s, opening) = open(&files).unwrap();
+                assert!(opening.damage.is_empty() && s.feed(0, 999).unwrap().len() == n as usize);
+                seen += 1;
+                continue;
+            }
+            assert!(s.is_stopped());
             let before = files.operations();
             assert!(matches!(s.put(&[put(99, 1, &b)]), Err(Error::Stopped)));
             assert!(matches!(s.erase(&id(1)), Err(Error::Stopped)));
