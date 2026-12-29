@@ -1,8 +1,8 @@
 //! Tidying: getting back the room of what is overwritten.
 use super::{
     chain::{self, Chain, Found, Header, Kind, New, HEADER},
-    record::{self, Body, Bytes, Head, Seal, Target, What},
-    scan::{Item, Scanner},
+    record::{self, Body, Bytes, Head, Seal, Target, What, FIXED},
+    scan::{Hole, Item, Scanner},
     shared::{name, Shared},
     Current, Damage, Log,
 };
@@ -251,9 +251,15 @@ fn part<F: Files>(chain: &Shared<F>, segment: u32, at: &mut Cursor, most: usize)
         let damaged = |at: u32| Error::Damaged { file: s.name.clone(), at: at.into() };
         let (h, body) = match item {
             Item::Record(h, body) => (h, body),
-            // a record without a sound head that was erased
-            Item::Garbage { zero: true, to, .. } => {
+            // the log keeps saying that something was here, with the head alone
+            Item::Garbage { hole: Hole::Blank, from, to } => {
+                let blank = record::encode_blank(seal, at.to, FIXED as u32).ok_or_else(|| damaged(from))?;
+                b.extend(&blank);
+                at.to = at.to.checked_add(blank.len() as u32).ok_or_else(|| damaged(from))?;
                 at.from = to;
+                if at.records == 0 {
+                    at.start = at.to;
+                }
                 continue;
             }
             Item::Garbage { from, .. } => return Err(damaged(from)),
@@ -601,8 +607,8 @@ impl<F: Files> Log<F> {
         while let Some(item) = scan.next()? {
             match item {
                 Item::Record(h, _) if by.erases(&h.what) => found.push(h.at),
-                // overwritten already, and maybe for this row
-                Item::Garbage { zero: true, .. } => gone = true,
+                // nothing is left there, and it may have been this one
+                Item::Garbage { hole: Hole::Blank | Hole::Zeros, .. } => gone = true,
                 Item::Garbage { from, to, .. } => {
                     found.push(At { segment, offset: from, len: to.saturating_sub(from) });
                 }
@@ -868,7 +874,8 @@ impl<F: Files> Log<F> {
         let mut live = vec![];
         while let Some(item) = scan.next()? {
             let bad = match item {
-                Item::Garbage { zero: true, .. } => continue,
+                // of a value that was to go, or of a fact that nobody knew any more when this was written over it
+                Item::Garbage { hole: Hole::Blank, .. } => continue,
                 Item::Garbage { from, .. } => from,
                 Item::Record(h, body) => {
                     if matches!(h.what, What::Other(_)) {

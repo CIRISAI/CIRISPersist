@@ -2,7 +2,7 @@
 use super::{
     chain::{Chain, Kind, HEADER},
     record::{self, Body, Head, Mark, What},
-    scan::Item,
+    scan::{Hole, Item},
     Damage, Log,
 };
 use crate::{
@@ -24,7 +24,7 @@ impl<F: Files> Log<F> {
     /// "damaged", an erasure of its row reaches what is left of its text, and the caller takes it anew when
     /// somebody sends it again. A damaged fact is told of too, so that reading it says "damaged" and not
     /// "there is none". Where not even the head is sound nobody can say what was there. No index has its place, so no
-    /// erasure would ever reach it: zeros are written over it before this returns.
+    /// erasure would ever reach it: it is written over before this returns.
     pub fn walk(
         &self,
         from: (Position, Position),
@@ -109,9 +109,9 @@ impl<F: Files> Log<F> {
                 };
                 let (h, body) = match item {
                     Item::Record(h, body) => (h, body),
-                    Item::Garbage { from, to, zero } => {
+                    Item::Garbage { from, to, hole } => {
                         note(from, to, None);
-                        if !zero {
+                        if hole != Hole::Blank {
                             holes.push((from, to));
                         }
                         (end, damage) = (to, true);
@@ -194,15 +194,14 @@ impl<F: Files> Log<F> {
                             c.moved.extend(self.places(segment)?);
                         }
                     }
-                    What::Other(_) => note(at.offset, to, None),
+                    What::Blank | What::Other(_) => note(at.offset, to, None),
                     What::End { .. } => {
                         tell(std::mem::take(&mut c), Position { segment: n, offset: to })?;
                         some = false;
                     }
                 }
             }
-            holes.append(&mut scan.left);
-            chain.fill(&s, &holes)?;
+            chain.fill(&s, &holes, &scan.left)?;
             // It is told all the same, so it has to be done: a commit that is not whole may be the last one, and a cut
             // may have come before that.
             undone.append(&mut asked);
@@ -249,7 +248,7 @@ impl<F: Files> Log<F> {
                     Item::Garbage { .. } => {}
                 }
             }
-            self.statements.fill(&s, &scan.left)?;
+            self.statements.fill(&s, &[], &scan.left)?;
         }
         Ok(unsaid)
     }
