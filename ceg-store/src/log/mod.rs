@@ -53,6 +53,7 @@
 //! | 5 erase one voice | number u64, row id | the same, for that one |
 //! | 6 a segment was tidied | segment u32, its new generation u32 | |
 //! | 7 end of a commit | where the commit begins u32, how many records u32, next number u64 | |
+//! | 8 nothing can be read here | | zeros |
 //!
 //! A record that was tidied after its body was overwritten has a body of 0 bytes with the checksum
 //! 0xffffffff, which no such body has. Only its mark says what it is.
@@ -167,11 +168,24 @@
 //!
 //! # What no erasure would reach
 //!
-//! An erasure overwrites the places that the index has. So what no index can have is in no file: a walk writes zeros
-//! over bytes that are no record (it tells of them, each time), and over what a cut left of a text behind a mark that
+//! An erasure overwrites the places that the index has. So what no index can have is in no file: a walk writes over
+//! bytes that are no record (it tells of them, each time), and over what a cut left of a text behind a mark that
 //! says "overwritten"; and it does once more what a commit asked for that is shown and is not whole. A text behind a
 //! head with one wrong bit is gone with that. Two things are left alone: a sound record of a kind that this program
 //! does not know, for a newer one wrote it, and a file whose own header says that it is of another log.
+//!
+//! What is written there is a record of kind 8, and so is what an erasure writes where the head cannot be read. It says
+//! that the log did this. **Zeros without it are damage** like anything else, for the log did not write them: a
+//! tidying stops there. It goes past a kind 8, and of one among the statements it keeps the head, so that an index
+//! made from the log later is told that something is missing there. Of one among the facts nothing stays.
+//! For among the facts it is written in two cases only: where a value was to go, and by a walk, which tells whoever
+//! makes an index that facts are lost. A program that does not know kind 8 yet tells of it as damage and leaves it.
+//!
+//! What a commit asks for beside itself is done once more if nothing says that it was done. An erasure only if
+//! nothing sound is behind it: else it was done, and its places may be those of a file from before a tidying. And it is
+//! done by the open, before a walk tells of its row, so that two opens tell the same. What is kept of an erased
+//! statement is read where the statement is: if that is damaged, every open says so, and the row is under none of its
+//! names and keys, though the record of the erasure may still have them.
 //!
 //! # What erasing leaves
 //!
@@ -435,7 +449,7 @@ impl<F: Files> Log<F> {
     /// overwritten it was confirmed: write it once more.
     fn say_erased_again(&mut self) -> Result<()> {
         let body = record::encode_targets(&[]);
-        for (number, row) in self.unsaid(self.statements.end())?.take() {
+        for (number, row) in self.unsaid(self.statements.end(), true)?.take() {
             self.statements.append(&[New { what: What::EraseVoice { number, row }, body: &body, reserve: 0 }])?;
         }
         Ok(())
@@ -634,7 +648,8 @@ impl<F: Files> Log<F> {
             if last.get(&(c.space, c.key)) != Some(&i) {
                 continue;
             }
-            let was = current(c.space, c.key)?;
+            // a place of no length: the fact is known, and its record is lost
+            let was = current(c.space, c.key)?.filter(|at| at.len > 0);
             if let Some(at) = was {
                 if matches!(self.own.look(at, &|w| is_fact(w, c.space, c.key))?, Found::Other) {
                     return Err(Error::Invalid("a fact that is not where the index says"));

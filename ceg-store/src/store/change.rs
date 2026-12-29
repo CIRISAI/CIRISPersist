@@ -165,7 +165,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     ///
     /// The store goes on meanwhile, in reading and in changing: it is held only at the beginning (where the
     /// index may have to be flushed) and at the end. A segment with damage in it is left as it is
-    /// (`Error::Damaged`). After an error that did not stop the store nothing has changed.
+    /// (`Error::Damaged`: tell an operator). What the log wrote over because nobody could read it stays
+    /// in the new file as a mark, so that every open that makes the index again tells of it. After an error that did not stop the store nothing has changed.
     pub fn tidy(&self, segment: u32) -> Result<bool> {
         let _one = self.tidying.lock().unwrap_or_else(PoisonError::into_inner);
         let mut t = {
@@ -212,12 +213,14 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// This is also what removes the keys of facts that were deleted from the log: a key goes with the segment it
     /// is in, once everything before and in it is needed no more. The index's file may have it still.
     ///
-    /// A damaged record stops this with `Error::Damaged`, for it may have been a fact that is needed. With
-    /// `give_up_damaged` it is deleted with its segment. The index still names its key, and reading it says "damaged";
-    /// should the index ever be made again nobody knows the key, and [`Opening::facts_lost`](super::Opening) is true.
+    /// What cannot be read stops this with `Error::Damaged`, for it may have been a fact that is needed: a damaged record, a
+    /// segment that is gone, zeros that the log did not write. **That means: stop and tell an operator.** No code goes on to
+    /// `give_up_damaged` by itself. What the log wrote over itself, for a fact that was damaged and written anew, does
+    /// not stop this.
     ///
-    /// The same holds for a segment that is gone: with `true` a host gives up the last trace in the log that its facts
-    /// were ever there, and gets back that the log can be tidied behind it. The store writes that down first.
+    /// With `give_up_damaged` it is deleted with its segment. The store writes that down first, for the log has no trace of it
+    /// afterwards. The index still names the keys, and reading one says "damaged"; should the index ever be lost nobody
+    /// knows them, and [`Opening::facts_lost`](super::Opening) is true.
     pub fn tidy_facts(&self, give_up_damaged: bool) -> Result<bool> {
         let mut w = self.writer()?;
         // what is needed no more goes only as far as the index is safe without it

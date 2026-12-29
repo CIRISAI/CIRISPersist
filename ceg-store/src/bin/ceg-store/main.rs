@@ -74,6 +74,10 @@ ceg-store: look into a store, without changing it
   ceg-store export STORE [--from N] [--to N]               the statements in order of arrival, a line of JSON each
 
 STORE is the store's folder. Ids and keys are in hex; the key of a fact may be text:abc as well.
+No command changes STORE, also if it is damaged: what an open would mend is mended in memory only.
+A file under bytes/ that no record names may be the only copy of a piece. If the list says that the index still names
+it: keep the file, and keep the index. Only its record is lost, and that can be made again from a whole file. Without
+that mark nobody knows whether it is a piece, was half written, or was to go: do not remove it before that is settled.
 A store that another process holds is refused: stop that process first.
 A log of a newer program is refused too, and by this tool earlier than by the store: whichever segment says it.
 

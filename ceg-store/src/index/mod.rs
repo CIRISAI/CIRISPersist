@@ -210,8 +210,35 @@ pub trait Index: Send {
     /// made again from the log has no `Line::ByRow` for a statement that was erased.
     #[cfg(feature = "check")]
     fn lines(&self, table: Table, f: &mut dyn FnMut(Line) -> Walk) -> Result<()>;
+    /// While `leave` is true the index changes nothing in its file: not to make room in its cache, and not when it
+    /// finds the file damaged. It answers as ever, and stops at the damage as ever; the file is then emptied by whoever
+    /// opens it next and reads the damage. A `flush` meanwhile is `Error::Invalid`. Whoever sets it keeps every
+    /// change out.
+    ///
+    /// After `leave_file(false)` the index is as if it had never been set: what could not be written meanwhile was kept in
+    /// memory, and the next `flush` makes all of it safe. That is so while the index answers. After an error, or a
+    /// panic of the engine, leave it set until the index is closed, for closing it writes too.
+    #[cfg(feature = "check")]
+    fn leave_file(&self, leave: bool) {
+        let _ = leave;
+    }
     /// Table 8, space, key → place in the log: this device's own facts.
     fn fact(&self, space: Space, key: &[u8]) -> Result<Option<crate::types::At>>;
     /// Table 8 again: the keys of a space from `from` on, in order.
     fn facts(&self, space: Space, from: &[u8], f: &mut dyn FnMut(&[u8], crate::types::At) -> Walk) -> Result<()>;
+    /// Table 8 again: every fact of every space, in order of space and key. It reads all of the table. It says nothing
+    /// of what the log has behind [`Index::covers`], and a fact that was deleted is not in it.
+    fn all_facts(&self, f: &mut dyn FnMut(Space, &[u8], crate::types::At) -> Walk) -> Result<()> {
+        let mut walk = Walk::On;
+        for space in 0..=Space::MAX {
+            self.facts(space, &[], &mut |key, at| {
+                walk = f(space, key, at);
+                walk
+            })?;
+            if walk == Walk::Stop {
+                break;
+            }
+        }
+        Ok(())
+    }
 }

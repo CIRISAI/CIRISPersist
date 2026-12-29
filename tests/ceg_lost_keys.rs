@@ -243,19 +243,26 @@ async fn the_state_of_rooms_is_refused_and_not_empty() {
         assert!(opened.is_ok(), "the hardware's key is the same again");
         return;
     }
-    // the second says that a store of v49 may be meant and that no hardware is there to try it. The news says what it is
-    use ciris_persist::encrypted_kv::KVError::{HardwareCustodyUnavailable, WrongPassphrase};
+    use ciris_persist::encrypted_kv::KVError::{
+        ContentMasterMadeAnew, HardwareCustodyUnavailable, WrongPassphrase,
+    };
     let why = opened.err().expect("refused");
+    // the second of what is below says that no hardware is there to try the key of a v49 store, which misleads
+    let ContentMasterMadeAnew { source, made, .. } = &why else {
+        panic!("it says why: {why}")
+    };
     assert!(
-        matches!(why, WrongPassphrase | HardwareCustodyUnavailable(_)),
+        matches!(**source, WrongPassphrase | HardwareCustodyUnavailable(_)),
         "{why}"
     );
+    assert!(std::error::Error::source(&why).is_some());
     assert!(
         std::fs::read(&rooms).expect("the file") == whole,
         "nothing is written"
     );
     let new = engine.store_news().unwrap().new_keys;
     assert_eq!((new.len(), new[0].what), (1, MASTER), "the news says why");
+    assert_eq!(new[0].made, *made);
     // with the old master in use again it is all there
     let t = ceg.for_tests();
     for key in t.fact_keys("CONTENT_MASTER").await.unwrap() {

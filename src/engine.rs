@@ -1467,6 +1467,35 @@ impl Engine {
         }
     }
 
+    /// **The held statements whose text is damaged**, first those whose loss lets something through: a halt, a revocation, a
+    /// takedown. Ask when [`Self::store_news`] says that statements are damaged. Empty for SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn damaged_statements(
+        &self,
+    ) -> Result<Vec<crate::store::ceg::DamagedStatement>, crate::store::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.damaged_statements().await,
+            _ => Ok(vec![]),
+        }
+    }
+
+    /// **The signed halts that this node holds and does not apply.** Ask when records were lost. Empty for SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn halts_not_applied(
+        &self,
+    ) -> Result<Vec<crate::store::ceg::HaltNotApplied>, crate::store::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.halts_not_applied().await,
+            _ => Ok(vec![]),
+        }
+    }
+
     /// **The withdrawn rows that wait for the person's word**, because records were lost and the word to keep an own copy may be
     /// among them. [`Self::own_copy_answer`] ends it. [`Self::own_copies_waiting`] is an error as a whole while one waits.
     /// Empty for SQLite and Postgres.
@@ -2144,7 +2173,7 @@ impl Engine {
         // TPM + filesystem I/O off the async workers — through sqlite's
         // dispatcher (`encrypted-kv` implies `sqlite`), so it runs inline
         // rather than panicking when no tokio runtime is current (#158).
-        crate::host::rt::dispatch_blocking(move || {
+        let opened = crate::host::rt::dispatch_blocking(move || {
             XChaChaKvStore::open_mls_state_from_row(
                 path,
                 &row.key_kind,
@@ -2153,7 +2182,12 @@ impl Engine {
                 hardware,
             )
         })
-        .await
+        .await;
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            return opened.map_err(|e| b.why_not_opened(e));
+        }
+        opened
     }
 
     /// v3.4.0 (CIRISPersist#123) — delete one blob row by SHA from

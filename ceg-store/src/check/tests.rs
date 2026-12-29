@@ -444,3 +444,31 @@ fn an_index_that_breaks_off() {
         assert_eq!(answer.parts.len(), 1, "only the numbers: {:?}", answer.parts);
     }
 }
+
+/// `Lying` has only the trait's own `all_facts`, which asks for each space. It must say what the model says in one walk.
+#[test]
+fn all_facts_by_asking_for_every_space() {
+    let mut index = MemoryIndex::default();
+    let spaces = [0, 1, 1, 256, Space::MAX, Space::MAX];
+    let put = |(n, space): (u32, Space)| Fact::Put(space, vec![9 - n as u8], At { segment: 1, offset: n, len: 1 });
+    index.add(&Commit { facts: (0..).zip(spaces).map(put).collect(), ..Commit::default() }).unwrap();
+    let asked = |index: &dyn Index, limit: usize| {
+        let mut all = vec![];
+        index
+            .all_facts(&mut |space, key, at| {
+                all.push((space, key.to_vec(), at));
+                if all.len() < limit {
+                    Walk::On
+                } else {
+                    Walk::Stop
+                }
+            })
+            .unwrap();
+        all
+    };
+    let all: Vec<_> = (1..=7).map(|limit| asked(&index, limit)).collect();
+    assert_eq!(all[6].len(), 6);
+    assert!(all[6].is_sorted());
+    let lying = Lying(index, Lie::None);
+    (1..=7).zip(&all).for_each(|(limit, of_it)| assert_eq!(&asked(&lying, limit), of_it));
+}

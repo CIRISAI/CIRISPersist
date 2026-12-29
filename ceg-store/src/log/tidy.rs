@@ -1,8 +1,8 @@
 //! Tidying: getting back the room of what is overwritten.
 use super::{
     chain::{self, Chain, Found, Header, Kind, New, HEADER},
-    record::{self, Body, Bytes, Head, Seal, Target, What},
-    scan::{Item, Scanner},
+    record::{self, Body, Bytes, Head, Seal, Target, What, FIXED},
+    scan::{Hole, Item, Scanner},
     shared::{name, Shared},
     Current, Damage, Log,
 };
@@ -251,9 +251,15 @@ fn part<F: Files>(chain: &Shared<F>, segment: u32, at: &mut Cursor, most: usize)
         let damaged = |at: u32| Error::Damaged { file: s.name.clone(), at: at.into() };
         let (h, body) = match item {
             Item::Record(h, body) => (h, body),
-            // a record without a sound head that was erased
-            Item::Garbage { zero: true, to, .. } => {
+            // the log keeps saying that something was here, with the head alone
+            Item::Garbage { hole: Hole::Blank, from, to } => {
+                let blank = record::encode_blank(seal, at.to, FIXED as u32).ok_or_else(|| damaged(from))?;
+                b.extend(&blank);
+                at.to = at.to.checked_add(blank.len() as u32).ok_or_else(|| damaged(from))?;
                 at.from = to;
+                if at.records == 0 {
+                    at.start = at.to;
+                }
                 continue;
             }
             Item::Garbage { from, .. } => return Err(damaged(from)),
@@ -601,8 +607,8 @@ impl<F: Files> Log<F> {
         while let Some(item) = scan.next()? {
             match item {
                 Item::Record(h, _) if by.erases(&h.what) => found.push(h.at),
-                // overwritten already, and maybe for this row
-                Item::Garbage { zero: true, .. } => gone = true,
+                // nothing is left there, and it may have been this one
+                Item::Garbage { hole: Hole::Blank | Hole::Zeros, .. } => gone = true,
                 Item::Garbage { from, to, .. } => {
                     found.push(At { segment, offset: from, len: to.saturating_sub(from) });
                 }
@@ -633,7 +639,9 @@ impl<F: Files> Log<F> {
     /// The commit says what moved. `None`: there is nothing to gain.
     ///
     /// This is [`Log::begin_tidy`], all steps and [`Log::finish_tidy`] in one call, for whoever has the log for
-    /// himself. A segment with damage in it is left as it is (`Error::Damaged`).
+    /// himself. A segment with damage in it is left as it is (`Error::Damaged`): stop, and tell an operator. That holds for
+    /// zeros too, which the log did not write. Once an index was made from the log and told of the damage, [`Log::walk`]
+    /// has written over it, and the segment can be tidied; it goes on saying that something is missing there.
     pub fn tidy(&mut self, segment: u32, safe: Position) -> Result<Option<Commit>> {
         let mut t = self.begin_tidy(segment, safe)?;
         let done = loop {
@@ -810,7 +818,8 @@ impl<F: Files> Log<F> {
     /// Each step writes a segment's facts again also if all are needed, so ask [`Log::usage_facts`] first,
     /// and go on until enough is gained.
     ///
-    /// A damaged record stops this with `Error::Damaged`, for it may have been a fact that is needed. With
+    /// A damaged record stops this with `Error::Damaged`, for it may have been a fact that is needed. That means stop, and
+    /// tell an operator: no program goes on with `give_up_damaged` by itself. With
     /// `give_up_damaged` it is deleted with its segment.
     ///
     /// A segment that is gone is damage too. With `give_up_damaged` it is given up like the rest, and from then on the
@@ -868,7 +877,8 @@ impl<F: Files> Log<F> {
         let mut live = vec![];
         while let Some(item) = scan.next()? {
             let bad = match item {
-                Item::Garbage { zero: true, .. } => continue,
+                // of a value that was to go, or of a fact that nobody knew any more when this was written over it
+                Item::Garbage { hole: Hole::Blank, .. } => continue,
                 Item::Garbage { from, .. } => from,
                 Item::Record(h, body) => {
                     if matches!(h.what, What::Other(_)) {
