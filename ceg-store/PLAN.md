@@ -3352,6 +3352,10 @@ ceg-under-test`, by plain `cargo test` with the stack the organisation's CI sets
 failed, 26 ignored; all 24 are among part S's 26 known names** (compared by name with
 `design/ceg-store/step2/tests/take-an-address-and-fail.tsv`); the other two need the feature
 `cirisaudit`, which this run did not build. The first time the lead ran the backend's whole suite.
+Also on it, by the lead: `cargo check --features sqlite`; clippy over all targets with `-D warnings`
+in three sets of features (with `ceg ceg-under-test`, with `ceg`, without `ceg`); `shell.py check`
+(482 functions wanted, 0 new, 0 twice). Named to Edge at 04:20 UTC. The comparison builds the next
+named commit, not this one, since nine reads still answer in silence on it.
 
 ## The way to a tag
 
