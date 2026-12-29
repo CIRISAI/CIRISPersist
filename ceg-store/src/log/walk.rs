@@ -99,7 +99,8 @@ impl<F: Files> Log<F> {
                 damaged.push(Damage::of(file, at, 0));
             }
         }
-        // what the commits ask for that are not whole
+        // The old values of facts in commits that are not whole. An erasure is not done here: the open has done the last
+        // one, before anybody was told of its row, and those before it were done when they were written.
         let mut undone = vec![];
         for n in from.segment..=chain.last {
             let s = match chain.segment(n) {
@@ -165,19 +166,10 @@ impl<F: Files> Log<F> {
                 if let Some(unsaid) = &mut unsaid {
                     unsaid.note(&h, &body);
                 }
-                // Whatever is behind an erasure was written after that was done. Its places may be those of a file from before
-                // a tidying: to do it once more would write over what is there now.
-                for of in [&mut asked, &mut undone] {
-                    of.retain(|(e, _): &(Head, Body)| {
-                        let its_end = matches!(h.what, What::End { start, .. } if start == e.at.offset);
-                        !e.what.is_erasure() || its_end && e.at.segment == n
-                    });
-                }
                 whole &= body != Body::Damaged;
                 match h.what {
                     What::End { .. } if std::mem::replace(&mut whole, true) => asked.clear(),
                     What::End { .. } => undone.append(&mut asked),
-                    What::Erase { .. } | What::EraseVoice { .. } => asked.push((h.clone(), body.clone())),
                     What::Put { old: Some(_), .. } | What::Delete { old: Some(_), .. } => {
                         asked.push((h.clone(), Body::Damaged));
                     }
