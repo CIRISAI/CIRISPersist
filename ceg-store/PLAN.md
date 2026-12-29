@@ -2716,6 +2716,34 @@ Not cut yet: eight groups of doors that can make more than one kind of write.
 - **The 9-hour proof run moves:** it waits for the changes above that alter what an open and a running
   store do. Until then part E runs about an hour on each commit that is named.
 
+### Wrong answers given in silence after a loss: three found, and why a count at the store is the place (2026-12-29, 01:50 UTC)
+
+Part "beside" wrote the group of worlds the lead had asked for: at the end of a world the new store's
+side is killed, up to three places in its log of facts are spoilt, the index is removed, and it is
+opened again; then every read is asked once on both sides. An unequal answer counts as told only if
+the store's news moved with it or the answer names the loss. On `step2` at 3338e4e5, under the old
+rule (a read stops), about 1,000 unequal answers in four worlds were told. **Three were not:**
+1. **A failed read is shown as "concluded".** `row_state` in `src/federation/edition2/verdict.rs`
+   turns an error of its second look into "waits on nothing", and a key record that SQLite holds as
+   waiting for a key is answered as concluded (4 of 279 rows in one world). **This is in the tag too,
+   for any failed read, on SQLite as well.** The code is read; that the error there is this state is
+   inferred, not traced.
+2. `Engine::list_waiting` answers the empty list where SQLite has two rows. The same look; not traced.
+3. **A row that SQLite has dropped is still served** (a self claim), and nothing says so. Probably the
+   withdrawal sweep at the open, which fails on the store that lost facts, logs, and asks again later.
+   Not traced. Part "erase" had read that a withdrawal holds after a loss, since it is a held
+   statement; the two settle it by a test.
+What it means: **code above the store swallows a read's error today**, so a signal raised by whoever
+gets the error would not be enough. Under the owner's rule the read answers from what is left and the
+count rises in the store's own read, before anything above can turn the answer into something else.
+Part "beside" traces the three, runs the group first on the commit with the new rule, and lists every
+place in the crate where an error of a read is turned into an answer; that list is for the owner and
+for step 3.
+
+**Part E's commit is merged** (dd07cddd): no test of the proof is ignored for a known fault any more.
+Its aimed test (one wrong bit in four parts of every record, and its sector as zeros and as noise)
+found 4 losses in 7,653 hurts before part B's repair and **0 in 11,729 after it**.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
