@@ -360,7 +360,9 @@ that reading run in a scope (`for_the_devices_own_reading`), and in it the backe
 chunks `file_manifest`, `file_head`, `file_chunk` and `read_file` (`file_holdings`, `file_plan` and `file_chunks` do not ask the question). Only that mark is left out: a takedown or a purge hides the row
 there as ever. Every other read has the mark, also one that nobody thought of. These doors ask nobody who may have the row, before 63.9.0 as after it:
 a host that sends on what they give asks the gate first, and the gate says no. `a_file_that_waits_is_offered_to_nobody` shows it for a file of one blob and one in chunks: the device has the bytes,
-and the gate, the offer and the serving refuse the peer that was offered them before the withdrawal. **The cleaner form is for step 3**, when `src/ask` is open: the gate (`may_receive_read` in
+and the gate, the offer and the serving refuse the peer that was offered them before the withdrawal. **Not told apart:** a host that calls
+`ask::disclosures::payload_opened` itself and not through the engine does not see the words of a waiting row, and neither does the reading of an MLS vouch
+(`held_disclosures` in `src/ask/mls.rs`). **The cleaner form is for step 3**, when `src/ask` is open: the gate (`may_receive_read` in
 `src/ask/audience.rs`, where it asks `withheld_row`) asks the backend a question of its own, `is_withheld_for_a_word`, and the mark in
 `purge_tombstone_notices` goes.
 
@@ -482,7 +484,7 @@ with those that are there.
 
 ## 9. The tests
 
-**`plants_erase.py`** plants 70 mistakes, those named below among them, and each was found (on 1091c8e9, five of them with the tests of the commit after
+**`plants_erase.py`** plants 71 mistakes, those named below among them, and each was found (on 1091c8e9, six of them with the tests of the commits after
 it). It is to be run on every commit that is named for a merge or a tag.
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass

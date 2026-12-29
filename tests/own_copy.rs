@@ -1106,6 +1106,23 @@ async fn a_row_that_waits_is_read_on_its_own_device() {
                 (doors, file)
             }
         };
+        // to whom of the author, a device and a stranger the words go
+        let sent = |sc: &Scene| {
+            use ciris_persist::ask::disclosures::Fetched;
+            let node = sc.n.engine.clone();
+            let peers = [&sc.a, &sc.d, &sc.o].map(|p| p.pen.iss.clone());
+            async move {
+                let mut sent = Vec::new();
+                for (n, peer) in peers.iter().enumerate() {
+                    let words = node.fetch_disclosures(peer, &row).await.expect("asked");
+                    if matches!(words, Fetched::Disclosed(set) if !set.disclosures.is_empty()) {
+                        sent.push(n);
+                    }
+                }
+                sent
+            }
+        };
+        assert!(size.is_some() || sent(&sc).await.contains(&0), "a control");
         let put = sc.n.engine.put_edition2_statement(&w, None).await;
         put.expect("the withdrawal is held");
         // what the device reads of a withdrawn row whose cut waits, with nothing lost
@@ -1120,6 +1137,7 @@ async fn a_row_that_waits_is_read_on_its_own_device() {
         let told = sc.n.engine.set_local_device_keys(keys_of(&sc, &[K::D]));
         told.await.expect("the sweep");
         assert_eq!(to_ask(&sc.n.engine).await, [row]);
+        assert_eq!(sent(&sc).await, [0; 0], "{size:?}");
         let after = read(&sc).await;
         for (door, (now, then)) in after.0.iter().zip(&before.0).enumerate() {
             assert!(now == then, "{size:?}, door {door}: {now:.200}");
@@ -1210,6 +1228,8 @@ async fn a_file_that_waits_is_offered_to_nobody() {
             let peers = [&sc.a, &sc.o].map(|p| p.pen.iss.clone());
             async move {
                 let dir = node.federation_directory();
+                let held = dir.edition2_voices(&row).await.expect("read").remove(0);
+                let id = decode_statement(&held).expect("decode").statement_id;
                 let mut gives = Vec::new();
                 for (n, peer) in peers.iter().enumerate() {
                     if matches!(
@@ -1217,6 +1237,11 @@ async fn a_file_that_waits_is_offered_to_nobody() {
                         Ok(MayReceive::Yes)
                     ) {
                         gives.push(format!("the gate, to {n}"));
+                    }
+                    let whole_row = node.statement_for_peer(peer, &row).await.expect("asked");
+                    let by_id = node.statement_for_peer_by_statement(peer, &id).await;
+                    if whole_row.is_some() || matches!(by_id, Ok(Some(_))) {
+                        gives.push(format!("the row, to {n}"));
                     }
                     let link = LinkFacts {
                         attributed: Some(peer.clone()),
@@ -1251,7 +1276,7 @@ async fn a_file_that_waits_is_offered_to_nobody() {
             }
         };
         let before = asked(&sc, all.clone()).await;
-        for door in ["the gate, to 0", "the offer, to 0"] {
+        for door in ["the gate, to 0", "the offer, to 0", "the row, to 0"] {
             assert!(before.iter().any(|g| g == door), "{size:?}: {before:?}");
         }
         let put = sc.n.engine.put_edition2_statement(&w, None).await;
