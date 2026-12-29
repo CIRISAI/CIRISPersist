@@ -19,6 +19,7 @@ use std::io::{Seek, SeekFrom, Write};
 use agent_places::*;
 use ciris_persist::engine::BackendDispatch;
 use ciris_persist::federation::edition2::emit::family_of_statement;
+use ciris_persist::federation::BlobStorage;
 use ciris_persist::graph::{GraphScope, GraphService};
 use ciris_persist::store::ceg::CegBackend;
 use ciris_persist::Engine;
@@ -392,9 +393,6 @@ async fn what_is_mended_is_named_no_more() {
 }
 
 /// Without the key of this device's content nothing of the agent reads as "none", and nothing is written.
-///
-/// **What is after the host ordered new keys, and must not stay so:** the graph's nodes are kept under a hash with the old key in
-/// it. No call finds them, forgetting one says that there was none, and their words are in the store in clear.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_the_content_master_the_agent_waits_for_the_host() {
     let home = tempfile::tempdir().unwrap();
@@ -437,23 +435,9 @@ async fn without_the_content_master_the_agent_waits_for_the_host() {
         assert!(said.contains("the content master is missing"), "{said}");
     }
     assert_eq!(facts().await, before, "nothing is written");
-
-    store.make_new_content_keys().await.expect("ordered");
-    assert_eq!(failed(&two, true).await, 0);
-    assert_eq!(says(&two, "user/1").await, None);
-    let forgot = two.agent_graph_forget_node("user/1", here).await;
-    assert!(!forgot.expect("an answer"), "there was none, it says");
-    let mut there = false;
-    for key in store.for_tests().fact_keys("GRAPH_NODES").await.unwrap() {
-        let value = store.for_tests().fact("GRAPH_NODES", &key).await.unwrap();
-        there |= String::from_utf8_lossy(&value.unwrap()).contains("Quagga");
-    }
-    assert!(there, "its words are there");
 }
 
-/// As it is to be once `make_new_content_keys` calls `rename_all` of the graph and of the agent's records: the nodes are found, they can
-/// be changed and forgotten, and a word that was forgotten is in no fact.
-#[ignore = "make_new_content_keys does not call rename_all yet"]
+/// The host orders new keys: the nodes are found, they can be changed and forgotten, and a word that was forgotten is in no fact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn after_new_content_keys_the_agent_has_its_graph() {
     let home = tempfile::tempdir().unwrap();
@@ -490,4 +474,38 @@ async fn after_new_content_keys_the_agent_has_its_graph() {
             assert!(!String::from_utf8_lossy(&value).contains("Quagga"));
         }
     }
+}
+
+/// The host orders new keys, and then the old master is found and brought back. The versions are opened again by a sync, also the
+/// forgetting whose record's name nobody knew meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_the_old_master_back_the_versions_are_open() {
+    let home = tempfile::tempdir().unwrap();
+    let t = scene(home.path()).await;
+    assert!(forget(t.two(), "user/1").await);
+    let copy = ceg(t.two())
+        .load_or_init_content_master_row()
+        .await
+        .unwrap();
+    damage(t.two(), "CONTENT_MASTER", None).await;
+    drop(t);
+    let at = format!("sqlite:///{}", home.path().join("two").display());
+    let two = erase_scene::typed_person(0x17, &at, "agent").await.engine;
+    let store = ceg(&two);
+    assert_eq!(counted(&two, "agent_record_versions"), 0);
+    store.make_new_content_keys().await.expect("ordered");
+    assert_eq!(counted(&two, "agent_record_versions"), 1, "a forgetting");
+    use ciris_persist::ask::agent_records::Standing;
+    let standing = async |id| versions(&two, id).await.standing;
+    let sealed = async || two.agent_graph_sync(true).await.unwrap().sealed;
+    assert!(sealed().await > 0);
+    assert_eq!(standing("user/1").await, Standing::Unknown);
+    assert_eq!(standing("user/2").await, Standing::Unknown);
+
+    assert!(!store.bring_back_content_master(&copy).await.unwrap());
+    assert_eq!(sealed().await, 0);
+    assert_eq!(standing("user/1").await, Standing::Forgotten);
+    assert_eq!(standing("user/2").await, Standing::Counts);
+    assert_eq!(says(&two, "user/1").await, None);
+    assert_eq!(says(&two, "user/2").await, Some(json!({"n": 1})));
 }

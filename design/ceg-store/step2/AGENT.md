@@ -392,13 +392,8 @@ Not run: the end of the key that wrote the forgetting, where the row stays and m
 A node, an edge and a record are found here by a hash with the content master in it (section 5; the record's name key is made so in `src/ask`, on both stores).
 
 - **While the master is missing** every read and every verb of the agent is an error that says so, and nothing is written (ran). None reads it as "none".
-- **After `make_new_content_keys` the old nodes are not found any more, and they are still there** (ran). `get_node` says none. `agent_graph_forget_node` says that there was none, and the node's words stay in the store in clear. A sync says
-  `failed: 0` and shows nothing again, for the versions' own keys were sealed under the old master.
-- **SQLite does not have this** (ran, `a_new_content_master_hides_no_node`): ids stand in clear there, a new master hides no node, and what is forgotten goes.
-- With the old master brought back, and no new one ordered, all is found again (read: the hash is the same).
-
-**Written, and called by nobody yet:** `rename_all` in `graph.rs` and in `agent_records.rs`. `make_new_content_keys` is to call both, under its lock, **before** it writes the new master's record; part S puts the call in. Tried with
-that call in place (`after_new_content_keys_the_agent_has_its_graph`, ignored until then).
+- **When the host orders new keys, every name is made anew** (`rename_all` in `graph.rs` and in `agent_records.rs`, called by `make_new_content_keys` under its lock, before the new master is kept). Without that no node was found, forgetting
+  one said that there was none, and its words stayed in clear (ran, before it was written). SQLite never had this: ids stand in clear there (ran, `a_new_content_master_hides_no_node`).
 
 - **No old key is needed**: nodes and edges have their scope and id in the value, and a note has the agent and the record's name.
 - **A cut in the middle harms nothing.** The names are made from the values, whatever name a fact has. The master is still missing then, so the host orders again, and all is renamed again (ran). So it need not be one change: 256 nodes or
@@ -406,4 +401,7 @@ that call in place (`after_new_content_keys_the_agent_has_its_graph`, ignored un
 - **A forgetting does not say its record's name.** It is renamed with the versions that do. If none is left, which is the usual case after a forgetting, its note goes. The row is opened again by a sync, once another place of the agent has given its
   key for the new pair; until then `AgentSync::sealed` counts it, and a version that had not heard of it counts. `rename_all` says how many (`nameless`).
 - The versions' own keys were sealed under the old master. So the node is shown as it was, its versions wait for their keys, and the agent can put it and forget it (ran).
+- **What `agent_graph_sync(true)` finds after new keys, and the old master is not back:** the records and what is shown of them. It opens no version, neither its own nor another place's, until their keys are given for the new pair.
+  **With the old master back** beside the new one it opens all again, the forgettings without a name too (ran, `with_the_old_master_back_the_versions_are_open`).
+- **How long:** 100,000 nodes of 300 bytes and 10,000 edges in 14.5 seconds, in a build without optimisation, on this machine. The files grew from 97 to 171 MB until a tidying. Writers wait for that time, readers do not.
 - A damaged node or edge keeps its old name: no call finds it, and the news names it. A damaged note is tried again by each full sync.

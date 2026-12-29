@@ -465,6 +465,8 @@ impl CegBackend {
         };
         let pair = Pair::new(&master, now)?;
         let absence = self.absence();
+        // the names of the graph and of the agents' records have the master in them
+        let names = Zeroizing::new(*master);
         self.statements(NAME, move |s| {
             let (store, _alone) = (s.store, s.lock());
             let is_missing = matches!(master_of(store, &absence)?, Found::Missing(_));
@@ -484,6 +486,20 @@ impl CegBackend {
                     read::<Pair>(store, spaces::CONTENT_KEM, &place)?,
                     Found::Here(_)
                 );
+            }
+            // Before the new master is kept: where this is cut the old one is still missing, and the next order makes all names again.
+            if is_missing {
+                #[cfg(feature = "cirisgraph")]
+                super::graph::rename_all(store, &names)?;
+                let done = super::agent_records::rename_all(store, &names)?;
+                if done.nameless > 0 {
+                    // what it means and what mends it is in the table
+                    absence.left_out("agent_record_versions");
+                    tracing::warn!(
+                        forgettings = done.nameless,
+                        "ceg: whose record's name nobody knows here under the new key"
+                    );
+                }
             }
             // In one write: a cut leaves both or none, and never a master whose pair is still to be made.
             let place = new_place(store, now)?;

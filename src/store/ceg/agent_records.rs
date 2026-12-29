@@ -247,7 +247,6 @@ fn keep<T: Serialize>(store: &CegStore, space: Space, at: Vec<u8>, value: &T) ->
 }
 
 /// The name of a record under `master`, as `ask::agent_records::name_key` makes it.
-#[allow(dead_code)] // until `make_new_content_keys` calls it
 fn name_under(master: &[u8; 32], agent: &str, name: &str) -> NameKey {
     let of = |m: &[u8]| {
         Sha256::new()
@@ -259,7 +258,6 @@ fn name_under(master: &[u8; 32], agent: &str, name: &str) -> NameKey {
 }
 
 /// What [`rename_all`] did.
-#[allow(dead_code)] // until `make_new_content_keys` calls it
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Renamed {
     /// The records that have their new name.
@@ -274,7 +272,6 @@ pub(super) struct Renamed {
 /// is one change, so its forgettings, which do not say the name themselves, stay with the versions that do.
 ///
 /// A damaged note keeps its old name, and a full sync tries its row again.
-#[allow(dead_code)] // until `make_new_content_keys` calls it
 pub(super) fn rename_all(store: &CegStore, master: &[u8; 32]) -> Kept<Renamed> {
     let mut records: BTreeMap<Vec<u8>, Vec<(Sha, Noted)>> = BTreeMap::new();
     for at in under(store, spaces::AGENT_NOTES, &[])? {
