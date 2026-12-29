@@ -19,7 +19,7 @@ beside it, for an operation with little to lose has few.
 | 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, for a log without damage, and but for proofs, which are in the index alone. Where a statement is damaged a kept index still lists it under its keys, and one made again cannot (from part D) | `proof_index` | short: clean |
 | 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms | `proof_million` | below |
-| 6. Under 1 MB in a binary built for size | in a program that aborts on a panic: yes under 1,048,576 (1 MiB), which is what the test asks, by 36 KB; no longer under 1,000,000, by 12 KB. In one that unwinds, as the known hosts do: no, 103 KB over 1 MiB | `proof_size`, which also fails when `with.rs` does not call a function of the store | 1,012,256 bytes, and 1,152,040 with unwinding, on 3d9a8b14 (measured by the lead); see Box 6 |
+| 6. Under 1 MB in a binary built for size | in a program that aborts on a panic: yes under 1,048,576 (1 MiB), which is what the test asks, by 36 KB; no longer under 1,000,000, by 12 KB. In one that unwinds, as the known hosts do: no, 103 KB over 1 MiB | `proof_size`, which also fails when `with.rs` does not call a function of the store | 1,012,256 bytes, and 1,152,040 with unwinding, both on 3d9a8b14 (measured by the lead); 1,012,128 without unwinding on 7fd41462; see Box 6 |
 
 ### Box 1: each kind by itself
 
@@ -123,7 +123,7 @@ same.
 
 Three stripped programs built with `--profile small`: one that calls every function of the store, one that does
 nothing (the difference is 886,496 bytes, 865 KB), and one that uses files, maps and locks of the standard library as any
-host does (837,952 bytes, 818 KB).
+host does (837,952 bytes, 818 KB). Those are the numbers of an early commit; the newest are in the table of the six boxes.
 
 On 5a73ea60 it was 1,002,824 bytes, 2,824 over. What could be cut was tried in a copy there:
 
@@ -134,8 +134,8 @@ On 5a73ea60 it was 1,002,824 bytes, 2,824 over. What could be cut was tried in a
 | `-C force-unwind-tables=no` | **nothing**, though 129 KB of `.eh_frame` are there | |
 
 **`--profile small` ends the process on a panic** (`panic = "abort"`), as a binary built for size does. Built to unwind, the same three
-programs give 1,152,040 bytes for the store (1,444,560 with it, 292,520 without), against 1,012,256 (measured by the lead on 3d9a8b14, Linux,
-with `CARGO_PROFILE_SMALL_PANIC=unwind`): 103,464 bytes over the megabyte. The hosts that are known unwind (Persist's wheel and the Server's
+programs give 1,152,040 bytes for the store (1,444,560 with it, 292,520 without), against 1,012,256 (measured by the lead on 3d9a8b14, Linux, before the comparison
+that is spoken of below, with `CARGO_PROFILE_SMALL_PANIC=unwind`): 103,464 bytes over the megabyte. The hosts that are known unwind (Persist's wheel and the Server's
 library say `panic = "unwind"` in their release profiles), and the store needs that to catch a panic of redb on a damaged index. So the
 megabyte holds for a program that aborts on a panic. Nothing can catch a panic there, so such a program compares the sum of all the index's sums
 at every open, on every volume, and refuses a file that is a mix of two times before redb reads it. The price: 4 KB read for
@@ -272,7 +272,7 @@ of 7,653 single bits: an old erasure was done again on a tidied segment. The tab
 
 Two more faults of c1e4f9e5. An erased row can be shown with its keys only from the second open on, on disks that keep no syncs: 117
 of 5,359 there. On 8df4f1db the first of five workloads had none and the other four had 23 of about 21,700 disks; with e5f96ff4 2 are left. By hand, with
-syncs kept: `an_erased_row_has_its_keys_at_the_first_open_and_the_second` (ignored until all its cases are right). And, repaired:
+syncs kept: `an_erased_row_has_its_keys_at_the_first_open_and_the_second`. And, repaired:
 
 - `Store::check` wrote, on 44 of the 600 disks with a flipped bit of `proof_faults`. Each look compares the log's files before and
   after now.
@@ -433,7 +433,7 @@ Repaired in d44c7a14: a file `confirmed` says how far each log is confirmed, in 
 ## A proof is checked for what it can no longer see
 
 A test that found a fault once can go blind while it stays green, for the work it looks at changes. So `proof_breakages.py` breaks
-the store on purpose in 56 ways, and each has to be seen to fail again on the code that a full run is made on. Three tests had gone blind:
+the store on purpose in 65 ways, and each has to be seen to fail again on the code that a full run is made on. Three tests had gone blind:
 
 - `proof_best_effort` made two disks for each operation once its workload had grown: the one that lost all and the one that lost
   nothing. A body that is not checked was not seen any more. Now at least four, and 5,359 disks where there were 2,148.
@@ -489,8 +489,8 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   before a tidying: `Store::read` gives `Error::IndexBroken`, for 5 of 12 in the test, until the index is made again. Nothing is lost.
 - **redb panics once in a plain run of `what_a_volume_that_lies_costs`**, on Linux, macOS and Windows alike: `btree_base.rs:1926`, "slice index
   starts at 60 but ends at 3", when it opens a file that is a mix of two times. The store catches it (`RedbIndex::existing`), throws the index
-  away and makes it again; the test counts 0 panics that came through. The other calls of the index are caught in `store/again.rs`. In a program
-  built with `panic = "abort"` it ends the process. The "untold 1" of the same run is another disk's: one of the mixes above.
+  away and makes it again; the test counts 0 panics that came through. The other calls of the index are caught in `store/again.rs`. A program
+  built with `panic = "abort"` cannot catch it, and does not come to it: it refuses that file at the open (box 6). The "untold 1" of the same run is another disk's: one of the mixes above.
 - **An open that finds the facts' first segment and both notes gone tries 65,536 names of files, more than once**, before it says that the log is lost: 281 ms on
   a real folder here, where a sound one takes 2.3. This is why `proof_best_effort` takes three times as long as on 8df4f1db: with the same test,
   four disks for each operation and not two, and on every disk that lost all this search. The same old test, two disks for each operation, the programs run in
@@ -579,7 +579,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 56 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 65 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);
