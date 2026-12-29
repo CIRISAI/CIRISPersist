@@ -3875,7 +3875,7 @@ function that is an error on every backend do not stop a move.
   home that runs an agent until those tables have another home. This is told to the owner.
 - One process for a store: the lead goes on with it, as the lock has it. The owner has the
   question and can say otherwise.
-- **Corrected at 07:40 UTC:** a second process does open a home's store today. The Server's
+- **Corrected at 07:35 UTC:** a second process does open a home's store today. The Server's
   command line does it for `config set` and `config get` (`open_engine_for_cli`,
   `src/compose.rs:3463` at `next/0.7.10`; read by the lead), beside a running node, and
   `src/graph_config.rs` counts on that. With the new store such a command would get "another
