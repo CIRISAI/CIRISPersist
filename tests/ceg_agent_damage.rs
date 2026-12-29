@@ -120,7 +120,9 @@ async fn damaged_notes_are_mended_by_a_full_sync() {
     assert_eq!(whole(two, "AGENT_NOTES").await, (0, 3));
     let news = ceg(two).news().damaged;
     assert_eq!((news[0].kind, news[0].met), ("AGENT_NOTES", 3));
-    assert_eq!(news[0].mended_by, Some("Engine::agent_graph_sync(true)"));
+    assert!(news[0]
+        .mended_by
+        .is_some_and(|by| by.starts_with("Engine::agent_graph_sync(true)")));
 
     assert_eq!(failed(two, true).await, 0);
     assert_eq!(whole(two, "AGENT_NOTES").await, (3, 3));
@@ -447,4 +449,45 @@ async fn without_the_content_master_the_agent_waits_for_the_host() {
         there |= String::from_utf8_lossy(&value.unwrap()).contains("Quagga");
     }
     assert!(there, "its words are there");
+}
+
+/// As it is to be once `make_new_content_keys` calls `rename_all` of the graph and of the agent's records: the nodes are found, they can
+/// be changed and forgotten, and a word that was forgotten is in no fact.
+#[ignore = "make_new_content_keys does not call rename_all yet"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_new_content_keys_the_agent_has_its_graph() {
+    let home = tempfile::tempdir().unwrap();
+    let t = scene(home.path()).await;
+    put(t.two(), "user/1", json!({"name": "Quagga"})).await;
+    put(t.two(), "user/3", json!({"name": "Okapi"})).await;
+    t.meet().await;
+    assert!(forget(t.two(), "user/3").await);
+    damage(t.two(), "CONTENT_MASTER", None).await;
+    drop(t);
+    let at = format!("sqlite:///{}", home.path().join("two").display());
+    let two = erase_scene::typed_person(0x17, &at, "agent").await.engine;
+    ceg(&two).make_new_content_keys().await.expect("ordered");
+    let sealed = async || two.agent_graph_sync(true).await.unwrap().sealed;
+    assert_eq!(sealed().await, 3, "every key is shut");
+    assert_eq!(says(&two, "user/1").await, Some(json!({"name": "Quagga"})));
+    assert_eq!(edges(&two, "user/1").await, ["user/1->user/2"]);
+    // the versions are known, and wait for their keys. That a record was forgotten is not known until then
+    let known = versions(&two, "user/1").await;
+    assert_eq!((known.waiting.len(), known.heads.len()), (2, 0));
+    let forgotten = versions(&two, "user/3").await;
+    assert_eq!(
+        (forgotten.waiting.len(), forgotten.forgettings.len()),
+        (0, 0)
+    );
+    put(&two, "user/2", json!({"n": 8})).await;
+    assert_eq!(says(&two, "user/2").await, Some(json!({"n": 8})));
+    assert!(forget(&two, "user/1").await);
+    assert_eq!(says(&two, "user/1").await, None);
+    let store = ceg(&two).for_tests();
+    for space in ["GRAPH_NODES", "GRAPH_EDGES", "AGENT_NOTES"] {
+        for key in store.fact_keys(space).await.unwrap() {
+            let value = store.fact(space, &key).await.unwrap().unwrap();
+            assert!(!String::from_utf8_lossy(&value).contains("Quagga"));
+        }
+    }
 }

@@ -9,6 +9,8 @@
 //!
 //! `shell.py` does not write this trait, because it has a constant beside its functions. A new function is added here by
 //! hand.
+use std::collections::BTreeMap;
+
 use ceg_store::types::Space;
 use ceg_store::Error as StoreError;
 use ciris_verify_core::cde::{self, Value};
@@ -242,6 +244,91 @@ fn keep<T: Serialize>(store: &CegStore, space: Space, at: Vec<u8>, value: &T) ->
     let mut batch = Batch::default();
     batch.put(space, at, value);
     batch.write(store)
+}
+
+/// The name of a record under `master`, as `ask::agent_records::name_key` makes it.
+#[allow(dead_code)] // until `make_new_content_keys` calls it
+fn name_under(master: &[u8; 32], agent: &str, name: &str) -> NameKey {
+    let of = |m: &[u8]| {
+        Sha256::new()
+            .chain_update(master)
+            .chain_update(m)
+            .finalize()
+    };
+    of(&of(&crate::ask::agent_records::name_digest(agent, name))).into()
+}
+
+/// What [`rename_all`] did.
+#[allow(dead_code)] // until `make_new_content_keys` calls it
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Renamed {
+    /// The records that have their new name.
+    pub records: usize,
+    /// The forgettings whose record's name nobody knows here any more. Their notes went: a sync opens the rows again, as soon as
+    /// another place of the agent has given their keys. Until then a version that had not heard of one counts.
+    pub nameless: usize,
+}
+
+/// **Every record of an agent gets the name it has under `master`**, with what is shown of it and whether another agent forgot it.
+/// As [`super::graph::rename_all`]: before the new master is kept, under the caller's lock, and again if it was cut. Each record
+/// is one change, so its forgettings, which do not say the name themselves, stay with the versions that do.
+///
+/// A damaged note keeps its old name, and a full sync tries its row again.
+#[allow(dead_code)] // until `make_new_content_keys` calls it
+pub(super) fn rename_all(store: &CegStore, master: &[u8; 32]) -> Kept<Renamed> {
+    let mut records: BTreeMap<Vec<u8>, Vec<(Sha, Noted)>> = BTreeMap::new();
+    for at in under(store, spaces::AGENT_NOTES, &[])? {
+        let row = sha_at(&at, 0)?;
+        if let Some(n) = before(get::<Noted>(store, spaces::AGENT_NOTES, &at))? {
+            let of = key(&[&hash(&n.agent), &sha(&n.name_key)?]);
+            records.entry(of).or_default().push((row, n));
+        }
+    }
+    let mut done = Renamed::default();
+    for (old, notes) in records {
+        let mut batch = Batch::default();
+        let named = notes
+            .iter()
+            .find_map(|(_, n)| Some((&n.agent, n.name.as_ref()?)));
+        let Some((agent, name)) = named else {
+            for (row, _) in &notes {
+                forget(store, &mut batch, row)?;
+            }
+            batch.write(store)?;
+            done.nameless += notes.len();
+            continue;
+        };
+        let new = name_under(master, agent, name);
+        let at = view_key(agent, &new);
+        if at == old {
+            continue;
+        }
+        for (row, mut n) in notes {
+            batch.delete(spaces::AGENT_NOTES_NAMED, n.named_key(&row)?);
+            n.name_key = hex::encode(new);
+            n.put(&mut batch, &row)?;
+        }
+        let beside = is_there(store, spaces::AGENT_BESIDE, &old)?;
+        let view = match store.fact(spaces::AGENT_VIEWS, &old) {
+            // what the key beside it says is not lost with the value
+            Err(StoreError::Damaged { .. }) if beside => Some(encode(&Shown {
+                rows: String::new(),
+                graph_version: View::FORGOTTEN_BESIDE,
+            })?),
+            view => before(view)?,
+        };
+        if let Some(view) = view {
+            batch.delete(spaces::AGENT_VIEWS, old.clone());
+            batch.put(spaces::AGENT_VIEWS, at.clone(), view);
+        }
+        if beside {
+            batch.delete(spaces::AGENT_BESIDE, old);
+            batch.put(spaces::AGENT_BESIDE, at, vec![]);
+        }
+        batch.write(store)?;
+        done.records += 1;
+    }
+    Ok(done)
 }
 
 fn view_key(agent: &str, name: &NameKey) -> Vec<u8> {
