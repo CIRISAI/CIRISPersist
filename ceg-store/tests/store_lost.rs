@@ -4,10 +4,10 @@
 #![cfg(feature = "redb")]
 mod store_common;
 use ceg_store::{
-    log::{Change, Which},
+    log::{Change, Damage, Harm, Which, PIECES},
     sim::{Disk, Rng, SimFiles},
     store::{Opening, Settings, Text},
-    types::Put,
+    types::{Id, Put},
     Error, Result,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -70,7 +70,40 @@ fn look(files: &SimFiles, truth: &Truth) -> Result<(Opening, Vec<Vec<u8>>, usize
             Err(e) => panic!("{e}"),
         }
     }
+    all_losses(&s, files, &opening);
     Ok((opening, missing, damaged))
+}
+
+/// The door for all losses names what reads "damaged", all of it and nothing else, tells of all damage that the open told
+/// of, but for what was mended, and writes nothing.
+fn all_losses(s: &Sim, files: &SimFiles, opening: &Opening) {
+    let before = files.disk();
+    let found = s.losses().unwrap();
+    assert!(before == files.disk(), "it writes");
+    assert!(!found.no_index && s.index_news().is_empty());
+    assert_eq!((found.facts_lost, found.statements_lost), (opening.facts_lost, opening.statements_lost));
+    for d in &opening.damage {
+        let mended = matches!(d.kind, Harm::Note | Harm::BegunAnew);
+        // with an index the open has not read what stands next to it
+        let is_it = |f: &&Damage| (f.kind, &f.file, f.at, f.len, &f.fact) == (d.kind, &d.file, d.at, d.len, &d.fact);
+        assert!(mended || found.damage.iter().any(|f| is_it(&f)), "{d:?} is not in {:?}", found.damage);
+    }
+    let is_damaged = |id: &Id| s.statement(id).unwrap().unwrap().text == Text::Damaged;
+    let mut statements: Vec<Id> = s.feed(0, usize::MAX).unwrap().iter().map(|h| h.statement).collect();
+    statements.retain(is_damaged);
+    let mut named: Vec<Id> = found.statements.iter().map(|h| h.statement).collect();
+    statements.sort();
+    named.sort();
+    assert_eq!(statements, named, "{found:?}");
+    let mut facts: Vec<_> = s.facts(1, &[], usize::MAX).unwrap().into_iter().map(|k| (1, k)).collect();
+    facts.retain(|(_, k)| matches!(s.fact(1, k), Err(Error::Damaged { .. })));
+    let mut pieces = s.pieces(&[0; 32], usize::MAX).unwrap();
+    pieces.retain(|k| matches!(s.piece_len(k), Err(Error::Damaged { .. })));
+    facts.extend(pieces.into_iter().map(|k| (PIECES, k.to_vec())));
+    let mut named = found.facts.clone();
+    facts.sort();
+    named.sort();
+    assert_eq!(facts, named, "{found:?}");
 }
 
 #[derive(Clone, Debug)]
@@ -489,9 +522,9 @@ fn a_note_lost_with_what_it_named() {
         disk.0.retain(|n, _| n != note && n != segment && n != "index");
         let files = SimFiles::from_disk(disk, false);
         for n in 0..3 {
-            let (opening, missing, _) = look(&files, &truth).unwrap();
+            let (opening, missing, damaged) = look(&files, &truth).unwrap();
             assert!(
-                opening.facts_lost && (note == "own-first" || !missing.is_empty()),
+                opening.facts_lost && (note == "own-first" || missing.len() + damaged > 0),
                 "{note}, open {n}: {opening:?}"
             );
         }
@@ -647,6 +680,7 @@ fn no_statement_is_missing_without_a_word() {
                 None => missing.push(n),
             }
         }
+        all_losses(&s, files, &opening);
         let said = files.disk().0.contains_key("statements-lost");
         assert!(said == opening.statements_lost && !opening.facts_lost, "{opening:?}");
         s.close().unwrap();
@@ -736,4 +770,73 @@ fn a_close_says_how_far_the_logs_go() {
     for v in 0..12 {
         assert!(record.disk(record.len(), v, &mut ceg_store::sim::Rng(v)).0.get("confirmed") == Some(&now), "disk {v}");
     }
+}
+
+/// The last word on a fact is lost, and the index with it. An older value in the log says so, and from then on the fact is in
+/// the lists and reads "damaged", at every open: it does not look as if it had never been there. A new value or a
+/// deletion makes it good. Of a piece it is not known whether it was finished: its file stays.
+#[test]
+fn a_fact_that_was_lost_with_the_index_keeps_its_name() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    (0..6).for_each(|n| s.change(&[change(&[n], Some(&[1; 400]))]).unwrap());
+    let mut w = s.begin_piece(&id(3), 5).unwrap();
+    w.write(b"piece").unwrap();
+    let old = segments(&files);
+    (6..20).for_each(|n| s.change(&[change(&[n], Some(&[1; 400]))]).unwrap());
+    let from = segments(&files);
+    (0..6).for_each(|n| s.change(&[change(&[n], Some(&[2; 400]))]).unwrap());
+    let _ = s.finish_piece(&mut w);
+    drop(w);
+    drop(s);
+    let mut disk = files.disk();
+    let lost: Vec<String> = segments(&files).into_iter().filter(|n| !from.contains(n)).collect();
+    assert!(old.len() < from.len() && !lost.is_empty(), "{old:?} {from:?} {lost:?}");
+    disk.0.retain(|n, _| n != "index" && !lost.contains(n));
+    let bytes = disk.0.keys().filter(|n| n.starts_with("bytes/")).count();
+    let files = SimFiles::from_disk(disk, false);
+    let look = |rule| {
+        let (s, opening) = open_as(&files, rule, settings()).unwrap();
+        assert!(opening.facts_lost, "{opening:?}");
+        assert_eq!(files.disk().0.keys().filter(|n| n.starts_with("bytes/")).count(), bytes, "a file is gone");
+        (facts(&s).iter().filter(|(_, v)| v.is_none()).count(), s)
+    };
+    let (named, _) = look(1);
+    assert!(named > 2, "{named}");
+    // with the index that was made, for a new rule, and with none again
+    assert_eq!((look(1).0, look(2).0), (named, named));
+    ceg_store::files::Files::delete(&files, "index").unwrap();
+    let (again, s) = look(1);
+    assert_eq!(again, named);
+    let keys: Vec<Vec<u8>> = facts(&s).into_iter().filter(|(_, v)| v.is_none()).map(|(k, _)| k).collect();
+    s.change(&[change(&keys[0], Some(b"new")), change(&keys[1], None)]).unwrap();
+    s.close().unwrap();
+    ceg_store::files::Files::delete(&files, "index").unwrap();
+    let (left, s) = look(1);
+    assert_eq!(left, named - 2);
+    assert!(s.fact(1, &keys[0]).unwrap().unwrap() == b"new" && s.fact(1, &keys[1]).unwrap().is_none());
+    assert!(s.check().unwrap().found_nothing());
+}
+
+fn segments(files: &SimFiles) -> Vec<String> {
+    files.disk().0.keys().filter(|n| n.starts_with("own-0")).cloned().collect()
+}
+
+/// A statement that is damaged or gone is a loss until it is put again, and one that was erased since is none.
+#[test]
+fn what_was_put_again_or_erased_is_no_loss() {
+    let mut disk = statements(true);
+    disk.0.remove("log-00000002");
+    let files = SimFiles::from_disk(disk, false);
+    let (s, opening) = open(&files).unwrap();
+    all_losses(&s, &files, &opening);
+    let lost = |s: &Sim| s.losses().unwrap().statements.iter().map(|h| h.statement).collect::<Vec<_>>();
+    let before = lost(&s);
+    assert!(before.len() > 3);
+    let n = (0..40).find(|n| id(100 + n) == before[0]).unwrap();
+    s.put(&[numbered(n)]).unwrap();
+    assert_eq!(lost(&s), before[1..]);
+    s.erase(&id(n + 1)).unwrap();
+    assert_eq!(lost(&s), before[2..]);
+    assert!(!s.losses().unwrap().damage.is_empty(), "the place is still damaged");
 }
