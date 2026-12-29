@@ -379,6 +379,10 @@ flush in the middle of an index being made, a new rule over erased rows (all `pr
 - **Where syncs are not kept** any commit may be lost, so no loss proves a fault. But what is wholly on the disk has to be shown, and
   no whole commit may be cut off: asked with a reader of the log of the test's own (`raw_records`), 113,240 statements on
   5,359 disks, all shown.
+- **The names of lost facts on their way to a new index** (`proof_names`): the power goes in the open that takes them along and again in the
+  next one, and every lost fact reads "damaged" or the open says that facts are lost; no sound fact is touched. But
+  `Store::check` takes any wrong line of an index for a lost fact, once the store has lost one (`check_tells_a_wrong_index_from_a_lost_fact`,
+  ignored; ebdfd613).
 - **An old value of a fact does not come back** when the record that deleted or replaced it is lost with the index: 8,064 disks with
   a cut at any moment before, 54,746 such records destroyed, none came back; and 496 hurts to records of deletions alone.
 
@@ -421,7 +425,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 49 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 51 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);
