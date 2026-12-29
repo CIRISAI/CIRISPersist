@@ -20,6 +20,7 @@ use ciris_persist::federation::erasable::{self, BlindDraft};
 use ciris_persist::store::ceg::{CegBackend, WhyLeft};
 use ciris_persist::BackendDispatch;
 use ciris_verify_core::cde::{self, Value};
+use sha2::{Digest as _, Sha256};
 use world::{person, put, sign, Person};
 
 fn t(x: &str) -> Value {
@@ -524,6 +525,123 @@ async fn withdrawn_file(lost: bool) {
     assert_eq!(b.engine.bytes_left().await.expect("list"), []);
 }
 
+/// `a` posts a public file twice, each time as a stream of its own, and withdraws the first. In v63.8.0 only the first stream
+/// has the list of chunks, so nothing but the second row says that there is a second file. Where facts were lost that is all that
+/// can be known, and the bytes wait for whoever judges.
+async fn a_file_posted_twice(case: &str) {
+    use ciris_persist::ask::chunks::plan_file;
+    use ciris_persist::ask::produce::{file_row, FileAddress, FileBody};
+    use ciris_persist::store::ceg::for_tests;
+    let folder = tempfile::tempdir().expect("folder");
+    let dsn = format!("ceg://{}", folder.path().join("store").display());
+    let (a, mut b) = (person(&dsn_of_none()).await, person(&dsn).await);
+    for p in [&a, &b] {
+        put(&b.engine, &p.record, "a key record").await;
+    }
+    let of_a = room(&b, &a, &b).await;
+    let bytes = |first: u8| {
+        let mut bytes: Vec<u8> = (0..45_000_u32).flat_map(u32::to_le_bytes).collect();
+        // in each chunk
+        bytes.iter_mut().step_by(1_000).for_each(|b| *b = first);
+        bytes
+    };
+    let second = match case {
+        // only its row is held
+        "another size" => bytes(1)[1..].to_vec(),
+        "another file of the size" => bytes(2),
+        _ => bytes(1),
+    };
+    let holds = async |bytes: Vec<u8>, at: u64, its_bytes: bool| {
+        let sid = format!("file-{}", hex::encode(world::fresh()));
+        let plan = plan_file(&sid, &bytes, 50_000, None).expect("plan");
+        let many = plan.chunks.len() as u64;
+        let head = a.engine.sign_stream_sth(&sid, &plan.leaves(), many).await;
+        let public = FileBody::Public {
+            format: "application/octet-stream",
+            name: "big.bin",
+            codec: None,
+        };
+        let address = FileAddress::Stream(&sid);
+        let row = file_row(&a.pen, address, plan.size, None, &public, &of_a.facts(at));
+        let row = sign(&a, &row.expect("file row").draft).await;
+        put(&b.engine, &row, "a file").await;
+        let mut blobs = vec![plan.manifest_sha256];
+        blobs.extend(
+            plan.chunks
+                .iter()
+                .map(|c| <[u8; 32]>::from(Sha256::digest(c))),
+        );
+        if !its_bytes {
+            return (row, blobs);
+        }
+        let (its, head) = (id(&row), head.expect("head"));
+        let kept = b.engine.put_file_manifest(&its, &plan.manifest, &head);
+        kept.await.expect("manifest");
+        for (n, c) in plan.chunks.iter().enumerate() {
+            let put = b.engine.put_file_chunk(&id(&row), n as u64, c).await;
+            put.expect("chunk");
+        }
+        (row, blobs)
+    };
+    let (row, blobs) = holds(bytes(1), 2000, true).await;
+    let (other, its) = holds(second, 2100, case != "another size").await;
+    b.engine = person(&dsn_of_none()).await.engine;
+    if case != "no loss said" {
+        for_tests::say_facts_were_lost(&folder.path().join("store")).expect("said");
+    }
+    b.engine = person(&dsn).await.engine;
+    let keys = b.engine.set_local_device_keys(Default::default()).await;
+    keys.expect("device keys");
+
+    let target = Retraction {
+        target_statement: &row,
+        head: &of_a.head,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2200,
+    };
+    let w = content_withdraw(&a.pen, &target).expect("withdrawal");
+    put(&b.engine, &sign(&a, &w).await, "the withdrawal").await;
+    let held = async |blobs: &[[u8; 32]]| {
+        let held = b.engine.has_blobs(blobs).await.expect("held");
+        held.into_iter().filter(|h| *h).count()
+    };
+    let left = b.engine.bytes_left().await.expect("list");
+    let waiting = b.engine.store_news().expect("news").waiting;
+    let waits: Vec<_> = waiting.iter().map(|w| w.read).collect();
+    if !case.starts_with("the same") {
+        assert_eq!((left, waits), (vec![], vec![]), "{case}");
+        assert_eq!(held(&blobs).await, 0, "{case}");
+        if case == "another file of the size" {
+            assert_eq!(held(&its).await, its.len(), "{case}");
+        }
+        return;
+    }
+    assert_eq!(left.len(), blobs.len(), "the chunks and their list");
+    let row = id(&other).0;
+    for one in &left {
+        assert_eq!(one.why, WhyLeft::AnotherFileMayHaveThem { row });
+    }
+    let name = "bytes of a file left: another file of the same size may have them";
+    assert_eq!(waits, [name]);
+    assert_eq!(held(&blobs).await, blobs.len());
+    assert_eq!(
+        left.last().map(|l| l.sha256),
+        Some(blobs[0]),
+        "the list last"
+    );
+    if case == "the same, and its list goes first" {
+        let gone = b.engine.delete_bytes_left(&blobs[0]).await;
+        assert!(gone.expect("delete"));
+        b.engine.withdrawal_sweep().await.expect("sweep");
+    } else {
+        for one in &left {
+            let gone = b.engine.delete_bytes_left(&one.sha256).await;
+            assert!(gone.expect("delete"));
+        }
+    }
+    assert_eq!(held(&blobs).await, 0);
+}
+
 fn dsn_of_none() -> String {
     "sqlite::memory:".to_owned()
 }
@@ -620,4 +738,29 @@ fn where_nobody_knows_and_the_row_is_offered_again_they_are_its() {
     big(withdrawn_words_and_a_lost_record(
         "nobody knows, offered again",
     ));
+}
+
+#[test]
+fn where_facts_were_lost_a_second_row_of_the_same_file_keeps_its_bytes() {
+    big(a_file_posted_twice("the same"));
+}
+
+#[test]
+fn where_no_loss_is_said_a_second_row_of_the_same_file_keeps_nothing() {
+    big(a_file_posted_twice("no loss said"));
+}
+
+#[test]
+fn a_file_of_another_size_keeps_nothing() {
+    big(a_file_posted_twice("another size"));
+}
+
+#[test]
+fn a_file_that_has_a_list_of_its_own_keeps_nothing() {
+    big(a_file_posted_twice("another file of the size"));
+}
+
+#[test]
+fn where_the_list_of_a_file_is_judged_first_the_sweep_takes_the_rest() {
+    big(a_file_posted_twice("the same, and its list goes first"));
 }

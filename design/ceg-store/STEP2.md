@@ -235,7 +235,7 @@ and a host that is slow or gone holds nothing up. Whoever takes a receiver late 
 | `Unfinished { work }` | a work over the whole store did not come to its end; the news says how much is left |
 | `IndexBroke` | the index broke while the node ran |
 | `AtOpen { records_lost }` | this open found damage, or facts are lost, now or since an earlier open |
-| `OpenedWithoutRoot` | the engine's start put no genesis over damaged statements |
+| `OpenedWithoutRoot` | the engine's start put no genesis, for statements are damaged or their log was lost. At every start, until a root is in force |
 | `DeletionWaits { read }` | a deletion for good was held up, the first that rests on this read |
 | `KeyMissing { what }` | the content master or the pair is missing, and what needs it waits for the host |
 | `NewKey { what }` | the host ordered a new key for a missing one, now or before this open |
@@ -251,9 +251,10 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | what | about it |
 |---|---|
 | `records_lost`, `records_lost_since` | the state, and when the store first wrote it down (the time of its file, which a copy may change) |
+| `statements_lost` | signed statements were lost, and nobody can name them. It stays, like `records_lost` |
 | `logs_lost` | the logs that were lost whole, with the files that are set aside |
 | `index`, `index_broke_at_open` | what the index met while the node ran, and why this open made it again |
-| `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read (KEYS.md, section 11) |
+| `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read or was in a lost log; since when (KEYS.md, section 11). It is written down, so it is said at every start until one finds a root in force |
 | `keys_missing` | which key, and how: not found, there and not readable (with file and place), or under another master |
 | `new_keys` | the keys the host ordered for missing ones; see above |
 | `answers` | every line of the table above, with what mends it, the count and the time of the first |
@@ -265,6 +266,11 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | `mended` | what the store mended by itself since the open |
 | `served_without_merged_receipts` | **the one exception from "damaged is never none"**: the statement is whole and signed, so it is served with the receipts it came with, at its first place (or, if the damage is met while the store is open, at the place the merge gave it, until the next open. ROWS.md, section 13). An error for its key would fail every page of the feed for ever |
 | `bytes_without_record` | files of bytes that nothing names, with hash and length; `None` if it cannot be found out. None unless facts were lost. The backend removes none and takes none back in |
+
+**`Engine::everything_lost()`** is for whoever has to judge, once the news tells of damage. The news has what the open read and what was met since; this
+looks at the whole log and the whole index and has every damaged statement and record by name, also those that nobody has met, and says
+whether more is lost that has no name. A lost record often has one now: the log knows how far it was confirmed, so it cuts nothing off that it had
+confirmed, and the index names what is damaged there. It takes about 0.6 s with 1,000,000 statements, and changes wait meanwhile.
 
 **Beside the news:** `Engine::purges_to_look_at()` lists the purges whose header does not fit their tombstones, or that have none, with what can be
 done. `Engine::words_to_ask()` lists the withdrawn rows that wait for the person's word, and `Engine::bytes_left()` the bytes that were to go
@@ -483,6 +489,7 @@ On the tag `v63.8.0`, all features but those that need Postgres, Python or a mod
 | 9298c066 | 1,100 | **1,074** |
 | a3d9e7b1 | 1,112 | **1,086** |
 | 1dc11798 | 1,126 | **1,100** |
+| e02aff66 | 1,169 | **1,143**; two more ran out of time under a second load, and pass alone |
 
 **Plain SQLite, without `ceg`, at the same 214dde61 (the code of e34a822c): 3,016 of 3,016 tests pass.** So what the parts changed in
 `src/engine.rs`, `src/retention` and the tests does no harm to the build of today.
@@ -919,6 +926,41 @@ a caller cannot miss it. Many of them are among the 177 that step 5 takes out.
 
 The part "blobs" at bce0a2c7 (the slot of a blob, the symbols that a host seals) came in as one commit and not as a merge: sentences
 of `BLOBS.md` were taken out before it, on the lead's word.
+
+## A store that is left alone is flushed
+
+What a call has confirmed is safe without it. But the store's own word of how far its logs go is up to 32 commits behind (part B's bound), and it
+has no clock. So the backend calls `Store::flush` when nothing was written for 2 seconds (`QUIET` in `quiet.rs`), and at every orderly stop. The first
+write after a rest starts a thread, which ends with the flush, so a node at rest has none. While a node writes without a pause no flush comes from here. If
+it fails, `News::unfinished` says so until one goes through.
+
+**What one costs.** 4 syncs, counted with `strace` on a store with one fact. The bytes, by `how_much_a_flush_writes` (`blobs/tests.rs`, by hand):
+
+| statements since the last flush | their own put | the flush, 100 held | the flush, 17,000 held (index 17 MB) |
+|---|---|---|---|
+| 1 | 3 KB | 73 KB | 113 KB |
+| 5 | 18 KB | 85 to 93 KB | 177 to 185 KB |
+| 30 | 112 KB | 101 to 105 KB | 469 to 477 KB |
+| 60 | 224 KB | 121 KB | 781 KB |
+
+1 to 5 ms each on this cloud machine, whose syncs are fast; not measured on a phone. The worst is a node that takes in one statement every two or three
+seconds, for each is a burst of its own: with 17,000 held some 4 GB a day would go to the disk, by calculation. Asked of the store: a call
+that brings up its own word alone, without the index.
+
+Not on a store that leaves nothing behind, nor on the simulated disk of the power-cut tests, whose operations are counted.
+
+## What is checked before a commit is named
+
+- The whole suite in a build folder that nothing else uses, with nothing else building or running beside it. Two worktrees with one folder replace each
+  other's test programs without a word, and a second load makes slow tests run out of time. Both happened.
+- The names of the tests that fail, compared with `step2/tests/take-an-address-and-fail.tsv`.
+- Clippy with `-D warnings` on the library and all tests in three sets: with `ceg ceg-under-test`, with `ceg`, without.
+- All tests built with a set that has Postgres (`postgres scrub sqlite test-anchor encrypted-kv secrets ceg ceg-under-test`). It was left out until 84ee84bf,
+  and a test file did not build there. Nothing is run with Postgres, for lack of a server.
+- `shell.py check`, and the lists made again.
+- **All planted mistakes again, on the commit that is named.** That one was seen to fail once says nothing of later code: a plant of the log's own tests is
+  not found any more since the log writes more words. The shell's are in `step2/plants.py`, with one build for all, some 20 minutes. Each part
+  runs its own on that commit, and the report names each that is not found. A plant whose place has moved counts as not run.
 
 ## The commands
 

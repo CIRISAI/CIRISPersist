@@ -12,7 +12,7 @@
 //!
 //! ```text
 //! head A [4096] · head B [4096] · then groups of: sums [4096] · 1024 blocks of redb's file, [4096] each
-//! head: magic [8] · sequence u64 · length of redb's file u64 · crc32 u32 · zeros u32 · redb's own head [480]
+//! head: magic [8] · sequence u64 · length of redb's file u64 · crc32 u32 · sum of the sums u32 · redb's own head [480]
 //! sums: a crc32 for each block of the group, made over the block's number and its bytes; 0: never written
 //! ```
 //!
@@ -34,9 +34,15 @@
 //!   or a panic during another panic, ends the process and nobody can catch it.** Closing an index that is broken where
 //!   nobody has read did that about once in 750 times, over bytes that a test had forged; no disk that keeps syncs has
 //!   made such bytes in any run.
-//!   What the store adds: where [`crate::files::Durability`] promises nothing it uses an index only if the last close
-//!   wrote down, in the file `closed`, that it ended just where the log ends now, and else makes it again. That is a
-//!   help and no proof, for such a disk may have kept that word and lost blocks from before it.
+//!   So the head has a sum of all the sums, and where [`crate::files::Durability`] promises nothing an open reads them all, 4 KB
+//!   for 4 MB of the index, and compares: a mix of two times does not pass, but for a chance of one in 4 billion. Nor
+//!   does the file that a cut in the middle of a flush leaves, and the index is made again: 0.2 s for 20,000 rows,
+//!   2.2 s for 200,000 and 13.1 s for 1,000,000 rows of 600 bytes, as part D measured. The store makes it again there
+//!   anyway, unless the last close wrote down, in the file `closed`, that it ended just where the log ends now. That
+//!   word alone is no proof, for such a disk may have kept it and lost blocks from before it.
+//!   Where syncs are kept nobody compares, so that a cut there costs no index. After one the sum may be wrong for good
+//!   there, which no one sees unless the volume changes its word: then the index is made again once.
+//!   **What stays: a drive that lies and still says `Synced`.**
 //! - redb never writes over a block that its last safe commit can reach, and with its two-phase commit it
 //!   names new blocks only after a sync of them. So a block or a sum that a power cut tore is one nobody
 //!   reads. A sums block is written in place, but the sums of all other blocks in it stay the same bytes.
@@ -111,6 +117,25 @@ impl Leave {
 struct Group {
     sums: Box<[u8; BLOCK]>,
     changed: bool,
+    /// What it is in the sum of the sums that the newest head has.
+    part: u32,
+}
+
+/// What a group's sums are in the sum of the sums, which is all of these together by exclusive or. So a sync needs to know
+/// only the groups that it changes. One that was never written is nothing.
+fn part(group: u64, sums: &[u8; BLOCK]) -> u32 {
+    if sums.iter().all(|b| *b == 0) {
+        return 0;
+    }
+    let mut h = crc32fast::Hasher::new();
+    h.update(&group.to_le_bytes());
+    h.update(sums);
+    h.finalize()
+}
+
+/// How many groups a file of redb's of this length has.
+fn groups_of(len: u64) -> u64 {
+    (len / BLOCK as u64).saturating_sub(1).div_ceil(GROUP)
 }
 
 impl Group {
@@ -134,6 +159,8 @@ struct State {
     spoiled: bool,
     /// redb's commit in the newest safe head.
     commit: u8,
+    /// The sum of the sums, as far as it is synced or about to be.
+    all: u32,
 }
 
 /// redb's storage over one file of the file layer.
@@ -154,7 +181,8 @@ impl<F: File> fmt::Debug for Blocks<F> {
 
 impl<F: File> Blocks<F> {
     /// Take the newest whole head. An empty file is a new one; a file with no whole head is damaged.
-    pub(super) fn open(file: F, name: &'static str, leave: Leave) -> Result<Self> {
+    /// `distrust`: the volume does not promise to keep a sync. Then all sums must be those of the head, see above.
+    pub(super) fn open(file: F, name: &'static str, leave: Leave, distrust: bool) -> Result<Self> {
         let mut state = State {
             len: 0,
             sequence: 0,
@@ -163,6 +191,7 @@ impl<F: File> Blocks<F> {
             changed: false,
             spoiled: false,
             commit: 0,
+            all: 0,
         };
         if file.size()? > 0 {
             // a process may have died between a head's write and its sync
@@ -174,12 +203,24 @@ impl<F: File> Blocks<F> {
                 if b[..8] == MAGIC[..] && head_sum(b) == le(&b[24..28]) as u32 && sequence > state.sequence {
                     state.sequence = sequence;
                     state.len = le(&b[16..24]);
+                    state.all = le(&b[28..32]) as u32;
                     state.head.copy_from_slice(&b[OURS..]);
                     (newest, state.commit) = (slot, state.head[COMMIT]);
                 }
             }
             if state.sequence == 0 {
                 return Err(Error::Damaged { file: name.into(), at: 0 });
+            }
+            if distrust {
+                let mut all = 0;
+                for group in 0..groups_of(state.len) {
+                    let mut sums = [0; BLOCK];
+                    file.read_at(&mut sums, sums_at(group))?;
+                    all ^= part(group, &sums);
+                }
+                if all != state.all {
+                    return Err(Error::Damaged { file: name.into(), at: sums_at(0) });
+                }
             }
             if heads[0] != heads[1] {
                 file.write_at(&heads[newest], ((1 - newest) * BLOCK) as u64)?;
@@ -228,7 +269,8 @@ impl<F: File> Blocks<F> {
             Entry::Vacant(e) => {
                 let mut sums = Box::new([0; BLOCK]);
                 self.file.read_at(&mut sums[..], sums_at(group))?;
-                e.insert(Group { sums, changed: false })
+                let part = part(group, &sums);
+                e.insert(Group { sums, changed: false, part })
             }
         })
     }
@@ -305,6 +347,10 @@ impl<F: File> Blocks<F> {
             return Err(Error::Invalid("the index's engine set a length that is not whole blocks"));
         }
         if len < s.len {
+            // those that go are no longer in the sum of the sums
+            for group in groups_of(len)..groups_of(s.len) {
+                s.all ^= std::mem::take(&mut self.group(s, group)?.part);
+            }
             let end = match len / BLOCK as u64 {
                 0 | 1 => sums_at(0),
                 blocks => place(blocks - 1).2 + BLOCK as u64,
@@ -331,12 +377,15 @@ impl<F: File> Blocks<F> {
         for (group, g) in s.groups.iter_mut().filter(|(_, g)| g.changed) {
             self.file.write_at(&g.sums[..], sums_at(*group))?;
             g.changed = false;
+            let now = part(*group, &g.sums);
+            s.all ^= std::mem::replace(&mut g.part, now) ^ now;
         }
         s.sequence += 1;
         let mut b = [0; HEAD];
         b[..8].copy_from_slice(&MAGIC);
         b[8..16].copy_from_slice(&s.sequence.to_le_bytes());
         b[16..24].copy_from_slice(&s.len.to_le_bytes());
+        b[28..32].copy_from_slice(&s.all.to_le_bytes());
         b[OURS..].copy_from_slice(&s.head);
         let c = head_sum(&b);
         b[24..28].copy_from_slice(&c.to_le_bytes());
@@ -412,7 +461,7 @@ mod tests {
     fn an_open_makes_both_heads_the_same() {
         let files = SimFiles::new();
         let open = |files: &SimFiles| {
-            Blocks::open(files.open("index", true).unwrap().unwrap(), "index", Leave::default()).unwrap()
+            Blocks::open(files.open("index", true).unwrap().unwrap(), "index", Leave::default(), false).unwrap()
         };
         let blocks = open(&files);
         blocks.set_len(4 * BLOCK as u64).unwrap();

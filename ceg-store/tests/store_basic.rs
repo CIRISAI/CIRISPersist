@@ -369,8 +369,9 @@ fn the_index_is_flushed_seldom() {
     let mut more = 0;
     for i in 0..200 {
         let before = files.operations();
+        // a commit is a write, a sync and the word of how far the log is confirmed
         s.put(&[put(i, i, &b)]).unwrap();
-        more += usize::from(files.operations() - before > 2);
+        more += usize::from(files.operations() - before > 3);
     }
     // four flushes, and the index's file grows now and then
     assert!(if cfg!(feature = "redb") { (4..=10).contains(&more) } else { more == 0 }, "{more}");

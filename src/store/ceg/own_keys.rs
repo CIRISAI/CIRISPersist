@@ -770,7 +770,12 @@ impl CegBackend {
     /// The store's, or no master is in use.
     pub async fn wrap_anew_from_old_masters(&self) -> Result<u64, BlobError> {
         const NAME: &str = "wrap_anew_from_old_masters";
-        const PART: usize = 512;
+        // a test of power cuts wants more than one page of a few
+        const PART: usize = if cfg!(feature = "ceg-under-test") {
+            16
+        } else {
+            512
+        };
         let now = Zeroizing::new(self.load_or_init_content_master().await?);
         let mut keys = vec![];
         for row in self.older_masters().await? {
@@ -1015,6 +1020,42 @@ mod tests {
         drop(ceg);
         crate::store::ceg::lost::say(folder).unwrap();
         CegBackend::open(folder).await.unwrap()
+    }
+
+    /// An order for new keys was cut when it had renamed the graph and before its write. The old master comes back, and the graph is
+    /// found by the names it has under that one.
+    #[cfg(feature = "cirisgraph")]
+    #[tokio::test]
+    async fn the_graph_is_found_when_the_old_master_is_back() {
+        use crate::graph::{GraphNode, GraphScope, GraphService as _};
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let row = ceg.load_or_init_content_master_row().await.unwrap();
+        let node = GraphNode {
+            node_id: "a".into(),
+            scope: GraphScope::Local,
+            node_type: "note".into(),
+            attributes: serde_json::json!({"n": 1}),
+            version: 1,
+            updated_by: "me".into(),
+            updated_at: Utc::now(),
+            created_at: Utc::now(),
+            signature: None,
+            signing_key_id: None,
+            signature_verified: false,
+        };
+        ceg.upsert_node(node, 0, false).await.unwrap();
+        let ceg = lose_the_master(ceg, folder.path()).await;
+        let absence = ceg.absence();
+        let cut = ceg.statements("test", move |s| {
+            let _alone = s.lock();
+            Ok(names_under(s.store, &absence, &[9; 32])?)
+        });
+        let cut: Result<(), crate::store::Error> = cut.await;
+        cut.unwrap();
+        assert!(ceg.bring_back_content_master(&row).await.unwrap());
+        let found = ceg.get_node("a", GraphScope::Local).await.unwrap();
+        assert!(found.is_some());
     }
 
     /// More wrapped keys than one page. What an old master wrapped is wrapped anew when it is back, and what others may open, and

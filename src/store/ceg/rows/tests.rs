@@ -917,6 +917,93 @@ async fn what_is_over_a_row_is_the_same_from_below_and_from_above() {
     }
 }
 
+/// A row whose text is damaged is over nothing, and no way leads through it: the same from the few rows of the asked
+/// family down, from the seeds up, and with no family asked. Put again, it is as before.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread")]
+async fn no_way_leads_through_a_damaged_row() {
+    let ceg = CegBackend::open_in_memory().await.expect("open");
+    let chat = |n: u64, named: &[(&str, RowId)]| {
+        decoded(&row(1, "chat:general", "S", n, vec![refs(named)]))
+    };
+    let seed = decoded(&row(1, "chat:general", "S", 1, vec![]));
+    let mid = decoded(&row(
+        1,
+        "key:record",
+        "S",
+        2,
+        vec![refs(&[("target", seed.row_id)])],
+    ));
+    // over the seed: by the row to be damaged alone, by it and by itself, and over the first of these
+    let through = chat(3, &[("prev", mid.row_id)]);
+    let both_ways = chat(4, &[("prev", mid.row_id), ("target", seed.row_id)]);
+    let further = chat(5, &[("prev", through.row_id)]);
+    for r in [&seed, &mid, &through, &both_ways, &further] {
+        assert!(ceg.put_edition2_statement(r).await.expect("put"));
+    }
+    let asked = |of: Vec<RowId>, families: Option<&str>| {
+        let selector = match families {
+            Some(f) => RowSelector::OverIn(of, vec![f.to_owned()]),
+            None => RowSelector::Over(of),
+        };
+        let ceg = &ceg;
+        async move {
+            let rows = ceg.edition2_rows_where(&selector).await.expect("read");
+            rows.into_iter().collect::<BTreeSet<_>>()
+        }
+    };
+    let ids = |rows: &[&AdmittedRow]| rows.iter().map(|r| r.row_id).collect::<BTreeSet<_>>();
+    let all = ids(&[&seed, &through, &both_ways, &further]);
+    let all_and_mid = ids(&[&seed, &mid, &through, &both_ways, &further]);
+    let of = || vec![seed.row_id];
+    let damage = async |r: &AdmittedRow| {
+        let done = ceg.for_tests().damage_statement(&r.statement_id).await;
+        done.expect("damaged");
+    };
+
+    for many in [false, true] {
+        if many {
+            // more of the family than a read from them down takes, over nothing asked about
+            for n in 0..FEW as u64 {
+                let one = chat(1_000 + n, &[("prev", RowId([3; 32]))]);
+                assert!(ceg.put_edition2_statement(&one).await.expect("put"));
+            }
+        }
+        assert_eq!(asked(of(), Some("chat:general")).await, all, "many: {many}");
+        assert_eq!(asked(of(), None).await, all_and_mid, "many: {many}");
+        damage(&mid).await;
+        let left = ids(&[&seed, &both_ways]);
+        assert_eq!(
+            asked(of(), Some("chat:general")).await,
+            left,
+            "many: {many}"
+        );
+        assert_eq!(asked(of(), None).await, left, "many: {many}");
+        // asked about itself it is no answer, and what names it is
+        let it = || vec![mid.row_id];
+        assert!(asked(it(), Some("key:record")).await.is_empty());
+        let above = ids(&[&through, &both_ways, &further]);
+        assert_eq!(
+            asked(it(), Some("chat:general")).await,
+            above,
+            "many: {many}"
+        );
+        assert_eq!(asked(it(), None).await, above, "many: {many}");
+        assert!(ceg.put_edition2_statement(&mid).await.expect("mended"));
+        assert_eq!(asked(of(), Some("chat:general")).await, all, "many: {many}");
+        assert_eq!(asked(of(), None).await, all_and_mid, "many: {many}");
+    }
+
+    // a damaged seed of the asked family is no answer itself either way
+    let ends = ids(&[&through, &both_ways, &further]);
+    damage(&seed).await;
+    assert_eq!(asked(of(), Some("chat:general")).await, ends);
+    assert_eq!(
+        asked(of(), None).await,
+        ids(&[&mid, &through, &both_ways, &further])
+    );
+}
+
 /// SQLite knows no damage. Here a damaged statement is missing where its bytes are asked for, and is held again once
 /// it is put again.
 #[tokio::test(flavor = "multi_thread")]
