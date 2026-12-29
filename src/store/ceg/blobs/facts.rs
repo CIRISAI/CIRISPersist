@@ -211,6 +211,14 @@ pub(in crate::store::ceg) fn get<T: DeserializeOwned>(
     store.fact(space, key)?.map(|v| decode(&v)).transpose()
 }
 
+/// For a list where a missing entry only holds something back: a damaged one is passed over. It was counted when it was met.
+pub(in crate::store::ceg) fn or_passed_over<T>(read: Result<Option<T>>) -> Result<Option<T>> {
+    match read {
+        Err(Error::Damaged { .. }) => Ok(None),
+        read => read,
+    }
+}
+
 /// Is there a fact of this key? Its value is not read, so a damaged one is there too.
 pub(in crate::store::ceg) fn is_there(store: &CegStore, space: Space, key: &[u8]) -> Result<bool> {
     Ok(store

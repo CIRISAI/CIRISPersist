@@ -512,21 +512,21 @@ async fn a_withdrawal_beside_the_same_file() {
     assert_eq!(sc.held().await, [false; 4]);
 }
 
-/// The new store alone: the same, and facts of the second file are lost before the first is withdrawn. Its links and the places of
-/// its chunks are gone, and the stream's own list still names the manifest: all stays. The places alone are gone, and the links
-/// name the stream: all stays. **Nothing names the second stream any more: the bytes go**, and the second file is broken. The
-/// answers it went by are counted in `news()`.
+/// The new store alone: the same, and facts of the second file are lost before the first is withdrawn. As long as the places of its
+/// chunks, its links or the stream's own list name the second stream, all stays. **Where none of them does the bytes go**, and the
+/// second file is broken. The answers it went by are counted in `news()`.
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test]
 async fn a_withdrawal_beside_the_same_file_whose_facts_are_lost() {
     use ciris_persist::store::ceg::{for_tests, CegBackend};
     use sha2::{Digest as _, Sha256};
     let _alone = SERIAL.lock().await;
-    // the last two spoil records in the files, and with a record go others of its commit
+    // all but the first spoil records in the files
     const LINKS: u8 = 1;
     const PLACES: u8 = 2;
-    const ALL: u8 = 3;
-    for lost in [LINKS, PLACES, ALL] {
+    const SPOILT: u8 = 3;
+    const ALL: u8 = 4;
+    for lost in [LINKS, PLACES, SPOILT, ALL] {
         let folder = tempfile::tempdir().unwrap();
         let node = person(0x61, &dsn(&folder)).await.engine;
         let sc = scene(folder, node, false).await;
@@ -565,8 +565,11 @@ async fn a_withdrawal_beside_the_same_file_whose_facts_are_lost() {
         if lost != LINKS {
             keys.extend(blobs[1..].iter().map(|c| [&c[..], &second].concat()));
         }
-        if lost == ALL {
+        if lost >= SPOILT {
             keys.push([&blobs[0][..], &second].concat());
+        }
+        if lost == ALL {
+            keys.push([&second[..], &blobs[0]].concat());
         }
         for key in keys {
             assert!(for_tests::lose_fact(&store, &key).unwrap() > 0);
@@ -595,14 +598,16 @@ async fn a_withdrawal_beside_the_same_file_whose_facts_are_lost() {
 }
 
 /// The new store alone: two files have a chunk in common, and the facts that say so for the second one are lost. The first
-/// is withdrawn. As long as the second one's manifest is held, the chunk stays; where that is lost too, it goes.
+/// is withdrawn. As long as the second one's manifest is held, the chunk stays, also where nothing says any more of which
+/// stream that manifest is; where it is lost too, the chunk goes.
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test]
 async fn a_withdrawal_beside_a_file_whose_links_are_lost() {
     use ciris_persist::store::ceg::{for_tests, CegBackend};
     use sha2::{Digest as _, Sha256};
     let _alone = SERIAL.lock().await;
-    for its_manifest_too in [false, true] {
+    for lost in ["the place", "every link", "its manifest too"] {
+        let its_manifest_too = lost == "its manifest too";
         let folder = tempfile::tempdir().unwrap();
         let node = person(0x61, &dsn(&folder)).await.engine;
         let sc = scene(folder, node, false).await;
@@ -624,6 +629,20 @@ async fn a_withdrawal_beside_a_file_whose_links_are_lost() {
         drop(node);
 
         let store = folder.path().join("node.db.ceg");
+        if lost == "every link" {
+            let below = CegBackend::open(&store).await.unwrap();
+            let of = Sha256::digest(&stream);
+            let mut links = vec![("DAG_OF_STREAM", [&of[..], &plan.manifest_sha256].concat())];
+            links.extend((0..2u64).map(|seq| {
+                let link = [&plan.manifest_sha256[..], &of, &seq.to_be_bytes()].concat();
+                ("DAG_CHUNK", link)
+            }));
+            for (space, key) in links {
+                let there = below.for_tests().fact(space, &key).await.unwrap();
+                assert!(there.is_some(), "{space}");
+                below.for_tests().delete_fact(space, &key).await.unwrap();
+            }
+        }
         let place = [&shared[..], &Sha256::digest(&stream)].concat();
         assert!(for_tests::lose_fact(&store, &place).unwrap() > 0);
         if its_manifest_too {
@@ -637,12 +656,27 @@ async fn a_withdrawal_beside_a_file_whose_links_are_lost() {
         node.set_local_device_keys(Default::default())
             .await
             .unwrap();
+        let unsure = || {
+            let news = node.store_news().unwrap();
+            let given: u64 = news.answers.iter().map(|a| a.given).sum();
+            let waits: Vec<_> = news.waiting.iter().map(|w| (w.read, w.times)).collect();
+            (given, waits)
+        };
+        let before = unsure();
         node.put_edition2_statement(&withdrawal, None)
             .await
             .unwrap();
+        let after = unsure();
+        assert!(after.0 > before.0, "the withdrawal was told as unsure");
+        // only here the delete itself has to wait: the other links say the file to whoever asks before it
+        let waits = match lost {
+            "every link" => vec![("a chunk left that a held file may still need", 1)],
+            _ => vec![],
+        };
+        assert_eq!((before.1, after.1), (vec![], waits), "{lost}");
         // the rest of the first file is gone either way
         let held = node.has_blobs(&blobs[1..]).await.unwrap();
-        assert_eq!(held, [!its_manifest_too, false, false]);
+        assert_eq!(held, [!its_manifest_too, false, false], "{lost}");
         let mark = plan.chunks[0][9_000..9_040].to_vec();
         let there = !found_on_disk(folder.path(), &[mark]).is_empty();
         assert_eq!(there, !its_manifest_too);
