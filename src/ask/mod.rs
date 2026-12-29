@@ -106,6 +106,7 @@ pub mod scoring;
 pub mod seats;
 pub mod steward;
 pub mod takedown;
+pub(crate) mod touches;
 pub mod verdict_log;
 pub mod voice_gate;
 pub(crate) mod wait_error;

@@ -6,46 +6,39 @@
 //! owner of each of their nodes, who sits in each room. A device that came back after some
 //! days spent minutes on nothing else.
 //!
-//! A reading finds its rows in two ways ([`Reads`] notes which it used):
-//!
-//! - by a selector that gives rows of the seat families only ([`super::is_seat_family`]);
-//! - by id: a row it was asked for, or one that a row it has names, held or not.
-//!
-//! So a changed row leaves every reading as it was where the row
-//!
-//! 1. is still held and is of no seat family, and
-//! 2. lies in the past of no held row of a seat family. Without this one, a message that
-//!    came late could join such a row to its room, and nobody would have asked for either;
-//!
-//! and leaves one reading as it was where that reading did not ask for it by id. A change
-//! that fails 1 or 2 ends every kept reading ([`KeptSets::changed`]), the others only the
-//! readings that asked for the row. A reading that used any other selector is good for the
-//! state of the store it was made at. One that met a statement nothing proves yet, or asked
-//! whether a row was erased, is not kept: both can change beside the rows.
+//! While a reading is made, everything it asks the store for is noted
+//! ([`crate::ask::touches::Reads`]), and a change ends the readings that asked for something
+//! it can answer ([`crate::ask::touches::Change::touches`]); every other one is given out as it
+//! was. Where a change cannot be told of (a row erased, very many rows at once), every kept
+//! reading ends. A reading that asked in a way the notes do not cover is good for the state of
+//! the store it was made at. One that met a statement nothing proves yet, or asked whether a
+//! row was erased, is not kept: both can change beside the rows.
 //!
 //! Nothing here decides anything. In a test build with `CIRIS_PERSIST_CHECK_KEPT_SETS` set,
 //! every kept reading that is given out is made again and compared.
 
 use super::{AskError, GroupId32, Presented, Seed};
-use crate::ask::rows::{self, Asked, Reads};
+use crate::ask::rows::{self, Asked};
+use crate::ask::touches::{Change, Reads};
 use crate::federation::edition2::names::RowId;
 use crate::federation::edition2::store::Generation;
 use crate::federation::FederationDirectory;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The most one shelf holds, in presented rows. A room of a few people is some fifty. Each
-/// reading counts one more, for one that found nothing is held as well, and so do the ids
-/// it asked for ([`IDS_TO_A_ROW`]).
+/// reading counts one more, for one that found nothing is held as well, and so does what it
+/// asked for ([`ASKED_TO_A_ROW`]).
 const ROWS_MAX: usize = 8_192;
 
-/// So many ids take the room of one presented row.
-const IDS_TO_A_ROW: usize = 32;
+/// So many notes of what was asked take the room of one presented row.
+const ASKED_TO_A_ROW: usize = 32;
 
-/// The most changed rows remembered for the readings still being made.
-const CHANGES_MAX: usize = 4_096;
+/// The most the changes remembered for the readings still being made hold together
+/// ([`Change::len`]).
+const CHANGES_MAX: usize = 32_768;
 
 /// What a shelf holds.
 pub(super) trait Keep: Clone + Debug + Send + Sync {
@@ -102,11 +95,12 @@ impl KeptSets {
         Some(self.clone())
     }
 
-    /// The rows `rows` changed, and the store's count of changes is `at` now. `ends_all`:
-    /// one of them may change any reading (1 and 2 above).
-    pub(crate) fn changed(&self, at: u64, rows: &[RowId], ends_all: bool) {
-        self.sets.changed(at, rows, ends_all);
-        self.rooms.changed(at, rows, ends_all);
+    /// The store's count of changes is `at` now, by `change`; `None`: it cannot be told which
+    /// readings that touches.
+    pub(crate) fn changed(&self, at: u64, change: Option<Change>) {
+        let change = change.map(Arc::new);
+        self.sets.changed(at, change.as_ref());
+        self.rooms.changed(at, change.as_ref());
     }
 
     /// Nothing is kept, so a change has nothing to spare.
@@ -119,8 +113,8 @@ impl KeptSets {
 #[derive(Debug)]
 struct One<V> {
     value: V,
-    /// The rows it asked for by id.
-    ids: Arc<BTreeSet<RowId>>,
+    /// What it asked for.
+    reads: Arc<Reads>,
     /// The one state of the store it is good for, where it is good for one only.
     only_at: Option<u64>,
     /// The state it was made at. It says nothing of an earlier one.
@@ -139,9 +133,11 @@ struct Held<K, V> {
     rows: usize,
     /// A reading begun before this count of changes is not taken in any more.
     floor: u64,
-    /// The rows changed since that did not end everything, each with the count it last
-    /// changed at: a reading begun before may have seen the row as it was.
-    changed: BTreeMap<RowId, u64>,
+    /// The changes since, each with the count it was learned at, the last learned last: a
+    /// reading begun before one may have seen the rows as they were.
+    changes: VecDeque<(u64, Arc<Change>)>,
+    /// What those hold.
+    noted: usize,
 }
 
 impl<K, V> Default for Held<K, V> {
@@ -152,7 +148,8 @@ impl<K, V> Default for Held<K, V> {
             tick: 0,
             rows: 0,
             floor: 0,
-            changed: BTreeMap::new(),
+            changes: VecDeque::new(),
+            noted: 0,
         }
     }
 }
@@ -182,7 +179,7 @@ impl<K: Eq + Hash, V: Keep> Shelf<K, V> {
     }
 
     /// The reading of `key` that is good at `at`, with what it had read.
-    fn get(&self, key: &K, at: u64) -> Option<(V, Reads)> {
+    fn get(&self, key: &K, at: u64) -> Option<(V, Arc<Reads>)> {
         let mut h = self.held();
         let h = &mut *h;
         let (key, _) = h.ones.get_key_value(key)?;
@@ -195,19 +192,18 @@ impl<K: Eq + Hash, V: Keep> Shelf<K, V> {
         h.order.remove(&o.used);
         o.used = h.tick;
         h.order.insert(h.tick, key);
-        let reads = Reads::kept(&o.ids, o.only_at.is_some());
-        Some((o.value.clone(), reads))
+        Some((o.value.clone(), o.reads.clone()))
     }
 
     /// Keep `value`, read over the store as it was at `at` or later.
     fn put(&self, key: K, value: V, reads: Reads, at: u64) {
-        let weight = 1 + value.rows() + reads.ids.len() / IDS_TO_A_ROW;
+        let weight = 1 + value.rows() + reads.len() / ASKED_TO_A_ROW;
         if reads.unsettled || weight > ROWS_MAX / 4 {
             return;
         }
         let mut h = self.held();
-        let moved = |id: &RowId| h.changed.get(id).is_some_and(|c| *c > at);
-        if at < h.floor || reads.ids.iter().any(moved) {
+        let missed = |(learned, c): &(u64, Arc<Change>)| *learned > at && c.touches(&reads);
+        if at < h.floor || h.changes.iter().any(missed) {
             return;
         }
         h.take(&key);
@@ -219,8 +215,8 @@ impl<K: Eq + Hash, V: Keep> Shelf<K, V> {
             key,
             One {
                 value,
-                ids: Arc::new(reads.ids),
                 only_at: reads.wide.then_some(at),
+                reads: Arc::new(reads),
                 made_at: at,
                 weight,
                 used,
@@ -235,27 +231,25 @@ impl<K: Eq + Hash, V: Keep> Shelf<K, V> {
         }
     }
 
-    fn changed(&self, at: u64, rows: &[RowId], ends_all: bool) {
+    fn changed(&self, at: u64, change: Option<&Arc<Change>>) {
         let mut h = self.held();
-        let floor = h.floor.max(at);
-        if ends_all {
+        let Some(change) = change else {
             *h = Held {
-                floor,
+                floor: h.floor.max(at),
                 ..Held::default()
             };
             return;
-        }
-        for r in rows {
-            let last = h.changed.entry(*r).or_default();
-            *last = (*last).max(at);
-        }
-        if h.changed.len() > CHANGES_MAX {
-            h.changed.clear();
-            h.floor = floor;
-        }
-        let over = |o: &One<V>| {
-            o.only_at.is_some_and(|only| only < at) || rows.iter().any(|r| o.ids.contains(r))
         };
+        h.noted += change.len();
+        h.changes.push_back((at, change.clone()));
+        while h.noted > CHANGES_MAX {
+            let Some((learned, oldest)) = h.changes.pop_front() else {
+                break;
+            };
+            h.noted -= oldest.len();
+            h.floor = h.floor.max(learned);
+        }
+        let over = |o: &One<V>| o.only_at.is_some_and(|only| only < at) || change.touches(&o.reads);
         let gone: Vec<Arc<K>> = h
             .ones
             .iter()
@@ -337,22 +331,32 @@ mod tests {
     }
 
     fn reads(ids: &[u8]) -> Reads {
-        let ids: BTreeSet<RowId> = ids.iter().map(|n| id(*n)).collect();
-        Reads::kept(&ids, false)
+        Reads {
+            ids: ids.iter().map(|n| id(*n)).collect(),
+            ..Reads::default()
+        }
     }
 
-    /// A reading is given out until a row it asked for changes, or one that ends them all.
+    /// The change of these rows.
+    fn of(ids: &[u8]) -> Option<Arc<Change>> {
+        Some(Arc::new(Change {
+            ids: ids.iter().map(|n| id(*n)).collect(),
+            ..Change::default()
+        }))
+    }
+
+    /// A reading is given out until a row it asked for changes, or one nothing can be told of.
     #[test]
     fn a_reading_is_kept_until_a_row_it_asked_for_changes() {
         let s: Shelf<u8, RowId> = Shelf::default();
         s.put(1, id(0xa), reads(&[1, 2]), 5);
         s.put(2, id(0xb), reads(&[3]), 5);
-        s.changed(6, &[id(9)], false);
+        s.changed(6, of(&[9]).as_ref());
         assert_eq!(s.get(&1, 6).map(|x| x.0), Some(id(0xa)));
-        s.changed(7, &[id(2)], false);
+        s.changed(7, of(&[2]).as_ref());
         assert!(s.get(&1, 7).is_none(), "it asked for 2");
         assert_eq!(s.get(&2, 7).map(|x| x.0), Some(id(0xb)));
-        s.changed(8, &[id(9)], true);
+        s.changed(8, None);
         assert!(s.get(&2, 8).is_none(), "a change that ends them all");
         assert_eq!(s.held().rows, 0);
     }
@@ -362,23 +366,35 @@ mod tests {
     #[test]
     fn a_reading_begun_before_a_change_is_not_taken_in_after_it() {
         let s: Shelf<u8, RowId> = Shelf::default();
-        s.changed(6, &[id(2)], false);
+        s.changed(6, of(&[2]).as_ref());
         s.put(1, id(0xa), reads(&[1, 2]), 5);
         assert!(s.get(&1, 6).is_none(), "2 changed since it began");
         s.put(1, id(0xa), reads(&[1]), 5);
         assert!(s.get(&1, 6).is_some(), "2 is none of its rows");
         s.put(2, id(0xb), reads(&[2]), 6);
         assert!(s.get(&2, 6).is_some(), "it began at the change");
-        s.changed(7, &[id(9)], true);
+        s.changed(7, None);
         s.put(3, id(0xc), reads(&[1]), 6);
         assert!(s.get(&3, 7).is_none(), "everything ended since it began");
         s.put(3, id(0xc), reads(&[1]), 7);
         assert!(s.get(&3, 7).is_some());
         // A late word of an earlier change does not lower the count.
-        s.changed(9, &[id(1)], false);
-        s.changed(8, &[id(1)], false);
+        s.changed(9, of(&[1]).as_ref());
+        s.changed(8, of(&[1]).as_ref());
         s.put(4, id(0xd), reads(&[1]), 8);
         assert!(s.get(&4, 9).is_none());
+        // Changes forgotten: a reading begun before the last of those is not taken in.
+        let many: Change = Change {
+            behind: (0..=CHANGES_MAX)
+                .map(|n| RowId(std::array::from_fn(|i| (n >> (8 * (i % 4))) as u8)))
+                .collect(),
+            ..Change::default()
+        };
+        s.changed(12, Some(&Arc::new(many)));
+        s.put(5, id(0xe), reads(&[7]), 11);
+        assert!(s.get(&5, 12).is_none());
+        s.put(5, id(0xe), reads(&[7]), 12);
+        assert!(s.get(&5, 12).is_some());
     }
 
     /// One that used another selector is good for one state; one that met an unproven
@@ -386,10 +402,18 @@ mod tests {
     #[test]
     fn what_a_reading_used_says_how_long_it_is_kept() {
         let s: Shelf<u8, RowId> = Shelf::default();
-        s.put(1, id(0xa), Reads::kept(&BTreeSet::new(), true), 5);
+        s.put(
+            1,
+            id(0xa),
+            Reads {
+                wide: true,
+                ..Reads::default()
+            },
+            5,
+        );
         assert!(s.get(&1, 5).is_some_and(|(_, r)| r.wide));
         assert!(s.get(&1, 6).is_none(), "another state");
-        s.changed(6, &[id(9)], false);
+        s.changed(6, of(&[9]).as_ref());
         assert!(s.get(&1, 5).is_none(), "and let go with the next change");
         let unsettled = Reads {
             unsettled: true,
