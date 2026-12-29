@@ -14,7 +14,7 @@ use super::{
 #[cfg(feature = "check")]
 use super::{Line, Table};
 use crate::{
-    files::Files,
+    files::{self, Files},
     types::{At, Entry, Held, Id, Key, Number, Position, Space},
     Error, Result,
 };
@@ -241,20 +241,28 @@ impl<F: Files> RedbIndex<F> {
         })
     }
 
-    fn database(file: F::File, cache: usize, leave: &Leave) -> Done<Database> {
-        let blocks = Blocks::open(file, FILE, leave.clone()).map_err(Fault)?;
+    fn database(files: &F, file: F::File, cache: usize, leave: &Leave) -> Done<Database> {
+        // Compare all the sums before redb is given anything: see `Blocks::open`. In a program that a panic ends this is done on
+        // every volume, for there nothing catches redb's panic on a mix of two times, and as the file stays as it is the
+        // program would end at every start. The price: 4 KB read at each open for every 4 MB of the index, and of 13,548 cuts in
+        // the middle of a flush 321 cost a sound index, which is made again from the log (13.1 s for 1,000,000 rows of
+        // 600 bytes). It does not help against a panic for another reason, nor against a mix that comes about while the
+        // store runs.
+        let distrust = files.durability() != files::Durability::Synced || cfg!(panic = "abort");
+        let blocks = Blocks::open(file, FILE, leave.clone(), distrust).map_err(Fault)?;
         let mut builder = Builder::new();
         // redb's repair reads the whole file several times. Every commit here is one that needs none
         builder.set_cache_size(cache).set_repair_callback(|repair| repair.abort());
         Ok(builder.create_with_backend(blocks)?)
     }
 
-    /// A panic of redb is an error here like any other, though none is known: it is given only what it wrote. Where a
-    /// panic ends the process nothing catches it.
+    /// A panic of redb is an error here like any other. One is known, on a file that is a mix of two times, as a drive leaves
+    /// it that says `Synced` and lies: `what_a_volume_that_lies_costs` in `tests/proof_few_syncs.rs`. Where a panic ends the
+    /// process nothing catches it.
     fn existing(files: &F, cache: usize, leave: &Leave) -> Result<Option<(Database, Meta)>> {
         let Some(file) = files.open(FILE, false)? else { return Ok(None) };
         let read = || -> Done<_> {
-            let db = Self::database(file, cache, leave)?;
+            let db = Self::database(files, file, cache, leave)?;
             let table = db.begin_read()?.open_table(META)?;
             let log = table.get(LOG)?.map_or(0, |b| be(b.value()));
             let meta = table.get(&[][..])?.map(|b| Meta { log, ..Meta::from(b.value()) });
@@ -271,7 +279,7 @@ impl<F: Files> RedbIndex<F> {
         let file = files.open(FILE, true)?.ok_or(Error::Invalid("a file that was created is not there"))?;
         let meta = Meta { rule_version, ..Meta::default() };
         let make = || -> Done<_> {
-            let db = Self::database(file, cache, leave)?;
+            let db = Self::database(files, file, cache, leave)?;
             let mut t = db.begin_write()?;
             t.set_quick_repair(true);
             t.open_table(ROWS)?;

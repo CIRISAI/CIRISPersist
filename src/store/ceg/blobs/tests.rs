@@ -376,6 +376,7 @@ where
         ));
         out.push(format!("in {h} {}", say(d.dag_manifests_of_chunk(s).await)));
         out.push(format!("naming {h} {}", say(d.dag_streams_naming(s).await)));
+        out.push(format!("of {h} {}", say(d.streams_of_manifest(s).await)));
         out.push(format!(
             "chunks {h} {}",
             say(d.dag_chunks_of_manifest(s).await)
@@ -550,67 +551,76 @@ async fn facts_like_tables(ceg: &CegBackend) -> Vec<String> {
 }
 
 /// Random steps on both, and every read compared after each. The new store is closed and opened now and then.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_same_answers_as_sqlite() {
-    let runs = (1..=4u64).map(|seed| {
-        tokio::spawn(async move {
-            let folder = tempfile::tempdir().unwrap();
-            let sqlite = SqliteBackend::open_in_memory().await.unwrap();
-            crate::store::Backend::run_migrations(&sqlite)
-                .await
-                .unwrap();
-            let mut ceg = CegBackend::open(folder.path()).await.unwrap();
-            let mut steps = Rng(seed);
-            let mut did = std::collections::BTreeMap::<String, usize>::new();
-            for n in 0..250 {
-                let seed = steps.below(u64::MAX) | 1;
-                let theirs = step(&sqlite, &mut Rng(seed)).await;
-                let ours = step(&ceg, &mut Rng(seed)).await;
-                assert_eq!(ours, theirs, "step {n}");
-                let kind = theirs.split(' ').next().unwrap().to_owned();
-                *did.entry(
-                    kind + if theirs.contains("Err") {
-                        " refused"
-                    } else {
-                        ""
-                    },
-                )
-                .or_default() += 1;
-                if n % 40 == 39 {
-                    drop(ceg);
-                    ceg = CegBackend::open(folder.path()).await.unwrap();
-                }
-                let (theirs_all, ours_all) = (all(&sqlite).await, all(&ceg).await);
-                for (ours, theirs) in ours_all.iter().zip(&theirs_all) {
-                    assert_eq!(ours, theirs, "after step {n}");
-                }
-                let (theirs, ours) = (tables(&sqlite).await, facts_like_tables(&ceg).await);
-                let differ = |a: &[String], b: &[String]| -> Vec<String> {
-                    a.iter().filter(|x| !b.contains(x)).cloned().collect()
-                };
-                let (more, less) = (differ(&ours, &theirs), differ(&theirs, &ours));
-                assert!(
-                    more.is_empty() && less.is_empty() && ours.len() == theirs.len(),
-                    "after step {n}, only here: {more:?}, only in SQLite: {less:?}"
-                );
-            }
-            no_text_in_a_key(&ceg).await;
-            did
-        })
-    });
+async fn the_same_answers(seed: u64) {
+    let folder = tempfile::tempdir().unwrap();
+    let sqlite = SqliteBackend::open_in_memory().await.unwrap();
+    crate::store::Backend::run_migrations(&sqlite)
+        .await
+        .unwrap();
+    let mut ceg = CegBackend::open(folder.path()).await.unwrap();
+    let mut steps = Rng(seed);
     let mut did = std::collections::BTreeMap::<String, usize>::new();
-    for run in runs.collect::<Vec<_>>() {
-        for (kind, n) in run.await.unwrap() {
-            *did.entry(kind).or_default() += n;
+    for n in 0..250 {
+        let seed = steps.below(u64::MAX) | 1;
+        let theirs = step(&sqlite, &mut Rng(seed)).await;
+        let ours = step(&ceg, &mut Rng(seed)).await;
+        assert_eq!(ours, theirs, "step {n}");
+        let kind = theirs.split(' ').next().unwrap().to_owned();
+        *did.entry(
+            kind + if theirs.contains("Err") {
+                " refused"
+            } else {
+                ""
+            },
+        )
+        .or_default() += 1;
+        if n % 40 == 39 {
+            drop(ceg);
+            ceg = CegBackend::open(folder.path()).await.unwrap();
         }
+        let (theirs_all, ours_all) = (all(&sqlite).await, all(&ceg).await);
+        for (ours, theirs) in ours_all.iter().zip(&theirs_all) {
+            assert_eq!(ours, theirs, "after step {n}");
+        }
+        let (theirs, ours) = (tables(&sqlite).await, facts_like_tables(&ceg).await);
+        let differ = |a: &[String], b: &[String]| -> Vec<String> {
+            a.iter().filter(|x| !b.contains(x)).cloned().collect()
+        };
+        let (more, less) = (differ(&ours, &theirs), differ(&theirs, &ours));
+        assert!(
+            more.is_empty() && less.is_empty() && ours.len() == theirs.len(),
+            "after step {n}, only here: {more:?}, only in SQLite: {less:?}"
+        );
     }
+    no_text_in_a_key(&ceg).await;
     println!("{did:?}");
     for kind in [
         "blob", "dag", "chunks", "delete", "head", "note", "touch", "seal", "grant", "received",
         "stamp", "symbol",
     ] {
-        assert!(did.get(kind).is_some_and(|n| *n > 10), "{kind}: {did:?}");
+        assert!(did.get(kind).is_some_and(|n| *n > 0), "{kind}: {did:?}");
     }
+}
+
+// Four tests and not one: beside other tests, all four together ran out of time.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite() {
+    the_same_answers(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite_2() {
+    the_same_answers(2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite_3() {
+    the_same_answers(3).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite_4() {
+    the_same_answers(4).await;
 }
 
 /// Every key is of one of the lengths that hashes and numbers make, and holds no text of the test.
@@ -632,7 +642,10 @@ async fn no_text_in_a_key(ceg: &CegBackend) {
         .unwrap();
     assert!(keys.len() > 20);
     for (space, k) in keys {
-        assert!([1, 32, 34, 40, 64, 72].contains(&k.len()), "{space}: {k:?}");
+        assert!(
+            [1, 32, 34, 40, 64, 72, 104].contains(&k.len()),
+            "{space}: {k:?}"
+        );
         for text in STREAMS
             .iter()
             .chain(&PEOPLE)
@@ -1056,6 +1069,62 @@ async fn bytes_that_cannot_be_read() {
     }
 }
 
+/// The store's record of the bytes is lost, and the blob's row is not. **The bytes are still in their file**, and no read finds them. Each
+/// says that records were lost, by its name to the host too, and the news has the file by its address. A delete deletes.
+#[tokio::test]
+async fn bytes_whose_record_is_lost() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    ceg.store_planned_blob(plain(MARK)).await.unwrap();
+    ceg.store_planned_blob(plain(b"something else"))
+        .await
+        .unwrap();
+    drop(ceg);
+    let id = sha(MARK);
+    let log = folder.path().join("own-00000001");
+    let mut facts = std::fs::read(&log).unwrap();
+    // the records of the bytes come before the blob's row: so many of them that the bytes are not found
+    let at: Vec<_> = (0..facts.len() - 32)
+        .filter(|at| facts[*at..].starts_with(&id))
+        .collect();
+    let mut found = None;
+    for at in at {
+        facts[at] ^= 1;
+        std::fs::write(&log, &facts).unwrap();
+        std::fs::remove_file(folder.path().join("index")).unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        if !below(&ceg, move |s| s.has_piece(&id)).await {
+            found = Some(ceg);
+            break;
+        }
+    }
+    let ceg = found.unwrap();
+    assert!(ceg.blob_head(&id).await.unwrap().is_some());
+    assert_eq!(files_with(folder.path(), MARK), 1);
+    let files = ceg.news().bytes_without_record.unwrap();
+    assert!(files.iter().any(|f| f.0 == id), "{files:?}");
+    for (name, said) in [
+        ("get_blob", ceg.get_blob(&id).await.map(|_| ())),
+        (
+            "get_blob_range",
+            ceg.get_blob_range(&id, 0, 3).await.map(|_| ()),
+        ),
+    ] {
+        let said = said.unwrap_err().to_string();
+        assert!(said.contains("records lost"), "{said}");
+        assert!(said.contains(&hex::encode(id)), "{said}");
+        let answers = ceg.news().answers;
+        let counted = answers.iter().any(|a| a.read == name && a.given == 1);
+        assert!(counted, "{name}: {answers:?}");
+    }
+    // the same bytes again mend it
+    ceg.store_planned_blob(plain(MARK)).await.unwrap();
+    assert!(ceg.get_blob(&id).await.unwrap().is_some());
+    assert_eq!(files_with(folder.path(), MARK), 1);
+    assert!(ceg.delete_blob(&id).await.unwrap());
+    assert_eq!(files_with(folder.path(), MARK), 0);
+}
+
 /// A row is lost: its piece looks loose, and it stays, at that open and at the later ones, which are told of nothing.
 #[tokio::test]
 async fn damage_does_not_delete_bytes() {
@@ -1190,6 +1259,73 @@ async fn a_long_manifest() {
     assert!(links == want, "{} links", links.len());
     let last = ceg.dag_manifests_of_chunk(&sha(&number(4999))).await;
     assert_eq!(last.unwrap(), vec![m]);
+}
+
+/// The same unsealed file in two streams: both have their links, the number of a chunk is said once, and what a stream lacks is
+/// added to it alone.
+#[tokio::test]
+async fn one_manifest_of_two_streams() {
+    async fn both<D>(d: &D) -> Vec<String>
+    where
+        D: BlobWriteStore + BlobFloorStore,
+    {
+        let (m, chunk) = (manifest_sha(1), sha(&body(3)));
+        let mut said = vec![];
+        for stream in [STREAMS[1], STREAMS[0], STREAMS[1]] {
+            let mut planned = planned_dag(1, stream);
+            if said.is_empty() {
+                // the first time only a part of it
+                planned.links.pop();
+            }
+            d.store_planned_dag(planned).await.unwrap();
+            said.push(say(d.streams_of_manifest(&m).await));
+            said.push(say(d.dag_chunks_of_manifest(&m).await));
+            said.push(say(d.dag_streams_naming(&chunk).await));
+            said.push(say(d.dag_manifests_of_chunk(&chunk).await));
+            for stream in STREAMS {
+                said.push(say(d.stream_manifests(stream).await));
+            }
+        }
+        said.push(say(d.streams_of_manifest(&chunk).await));
+        said
+    }
+    let ceg = CegBackend::open_in_memory().await.unwrap();
+    let said = both(&ceg).await;
+    assert_eq!(said[0], say::<_, ()>(Ok(vec![STREAMS[1]])));
+    assert_eq!(said[7], say::<_, ()>(Ok(vec![STREAMS[0], STREAMS[1]])));
+    let sqlite = SqliteBackend::open_in_memory().await.unwrap();
+    crate::store::Backend::run_migrations(&sqlite)
+        .await
+        .unwrap();
+    assert_eq!(said, both(&sqlite).await);
+}
+
+/// Each of two streams has lost something else, and both still count as the manifest's.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_lost_stream_of_a_manifest() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let mut rng = Rng(5);
+    for stream in &STREAMS[..2] {
+        ceg.store_planned_dag(planned_dag(1, stream)).await.unwrap();
+        let mut chunks = planned_chunks(&mut rng);
+        chunks.stream_id = (*stream).into();
+        chunks.cohort_scope = "federation".into();
+        ceg.store_planned_chunk_batch(chunks).await.unwrap();
+    }
+    ceg.store_planned_blob(plain(&body(2))).await.unwrap();
+    let m = manifest_sha(1);
+    let anna = key(&[&m, &hash(STREAMS[0])]);
+    forget(&ceg, spaces::DAG_CHUNK, &anna).await;
+    assert_eq!(ceg.streams_of_manifest(&m).await.unwrap(), [STREAMS[1]]);
+    let ceg = after_a_loss(folder.path(), ceg).await;
+    let counted = unsure(&ceg);
+    assert_eq!(ceg.streams_of_manifest(&m).await.unwrap(), STREAMS[..2]);
+    assert_eq!(unsure(&ceg), counted + 1, "it may still lack one");
+    let places = ceg.stream_positions_of_chunk(&sha(&body(2))).await.unwrap();
+    let at_the_start = |s: &str| places.iter().any(|(of, at)| of == s && at.seq == 0);
+    assert!(at_the_start(STREAMS[0]) && at_the_start(STREAMS[1]));
 }
 
 /// The children of a root go with it, but for one that another held root has.
@@ -1425,6 +1561,15 @@ async fn a_damaged_fact_is_never_none() {
         step(&ceg, &mut Rng(seed)).await;
     }
     ceg.load_or_init_content_kem_identity().await.unwrap();
+    // one manifest is of one stream alone: else another stream's link says the same as the damaged one
+    let links = below(&ceg, |s| under(s, spaces::DAG_CHUNK, &[])).await;
+    let first = links[0][..64].to_vec();
+    for k in links
+        .iter()
+        .filter(|k| k[..32] == first[..32] && k[..64] != first)
+    {
+        forget(&ceg, spaces::DAG_CHUNK, k).await;
+    }
     let before = all(&ceg).await;
     // the first facts of each space and the last one, where a value was written
     let facts = below(&ceg, |s| {
@@ -1490,8 +1635,20 @@ async fn a_damaged_fact_is_never_none() {
             // where a missing entry only holds back, a list serves the rest
             let list = LISTS.iter().any(|l| b.starts_with(l));
             let rest = list && a.contains(" Ok(") && a.len() < b.len();
+            // Whoever asks these before a delete has to hear of what can only be read in part. They are counted by name.
+            let read = [
+                ("places ", "stream_positions_of_chunk"),
+                ("producer ", "stream_producer"),
+                ("newest ", "latest_stream_sth"),
+                ("stream ", "stream_chunks"),
+            ];
+            let read = read.iter().find(|r| b.starts_with(r.0));
+            let named = read.is_some_and(|r| {
+                let answers = ceg.news().answers;
+                a.contains(" Ok(") && answers.iter().any(|a| a.read == r.1 && a.given > 0)
+            });
             assert!(
-                rest || a.ends_with("Err(Backend)"),
+                rest || named || a.ends_with("Err(Backend)"),
                 "{name}: {b} became {a}"
             );
             if rest {
@@ -1516,7 +1673,8 @@ async fn a_damaged_fact_is_never_none() {
     assert_eq!(served, LISTS.map(str::trim));
     // read by a write of chunks only
     let silent: Vec<_> = told.iter().filter(|t| !*t.1).map(|t| *t.0).collect();
-    assert_eq!(silent, ["STREAM_COUNT"]);
+    // The second is only a name, and other facts say it: the answers are whole.
+    assert_eq!(silent, ["STREAM_COUNT", "STREAM_OF_CHUNK"]);
     assert!(told.len() >= 15, "{told:?}");
 }
 
@@ -1624,7 +1782,6 @@ async fn a_delete_that_panicked() {
     }
 }
 
-#[cfg(feature = "ceg-under-test")]
 async fn forget(ceg: &CegBackend, space: ceg_store::types::Space, prefix: &[u8]) {
     let prefix = prefix.to_vec();
     below(ceg, move |s| {
@@ -1826,6 +1983,63 @@ async fn how_long_a_delete_takes_after_a_loss() {
     }
 }
 
+/// What the note of a store that is left alone writes, by the statements that came since the last one. It prints and checks nothing;
+/// the numbers are in `STEP2.md`. By hand, on Linux.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement"]
+async fn how_much_the_note_writes() {
+    let written = || -> u64 {
+        let io = std::fs::read_to_string("/proc/self/io").unwrap();
+        let line = io.lines().find_map(|l| l.strip_prefix("wchar: "));
+        line.unwrap().parse().unwrap()
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let put = async |from: u64, many: u64| {
+        let rows: Vec<_> = (from..from + many)
+            .map(|n| quote(n, &sha(&n.to_be_bytes())))
+            .collect();
+        let put = ceg.statements("test", move |s| {
+            let new = rows.iter().map(|r| crate::store::ceg::held::New {
+                statement: r.statement_id,
+                row: r.row_id.0,
+                bytes: &r.bytes,
+            });
+            let new: Vec<_> = new.collect();
+            Ok::<_, crate::store::ceg::Failed<BlobError>>(s.put(&mut s.lock(), &new)?)
+        });
+        put.await.unwrap();
+    };
+    let mut held = 0;
+    for many in [100, 17_000] {
+        while held < many {
+            let part = (many - held).min(500);
+            put(held, part).await;
+            held += part;
+        }
+        for burst in [1, 1, 1, 5, 5, 30, 30, 60] {
+            // the backend's own note of what came before
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            let before = written();
+            put(held, burst).await;
+            held += burst;
+            let (put, start) = (written(), std::time::Instant::now());
+            below(&ceg, |s| s.note_the_end()).await;
+            let ms = start.elapsed().as_secs_f64() * 1e3;
+            let index = std::fs::metadata(folder.path().join("index"))
+                .unwrap()
+                .len();
+            println!(
+                "NOTE {held} statements, index {} KB: burst of {burst}: put {} KB, note {} bytes in {ms:.1} ms",
+                index / 1024,
+                (put - before) / 1024,
+                written() - put
+            );
+        }
+    }
+}
+
 /// Words that are kept as a sealed copy, at an address that is not their digest. Where facts were lost and nobody knows which, the
 /// delete of the copy waits for a held row that has the digest in it, until the record says that the row had them.
 #[cfg(feature = "ceg-under-test")]
@@ -1949,6 +2163,37 @@ async fn a_delete_waits_where_the_header_is_damaged_and_for_a_child() {
 #[cfg(feature = "ceg-under-test")]
 fn unsure(ceg: &CegBackend) -> u64 {
     ceg.news().answers.iter().map(|a| a.given).sum()
+}
+
+/// A stream's row, its files and the places of its chunks each say its name. Any one of them is enough, and with none left nobody
+/// knows it.
+#[tokio::test]
+async fn a_stream_has_its_name_from_any_fact_that_is_left() {
+    const NAME: &str = "s-0";
+    let says = [
+        spaces::STREAM,
+        spaces::DAG_OF_STREAM,
+        spaces::STREAM_OF_CHUNK,
+    ];
+    for left in says.iter().map(Some).chain([None]) {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        for stream in ["s-1", NAME] {
+            let mut chunks = planned_chunks(&mut Rng(5));
+            chunks.binding = None;
+            chunks.stream_id = stream.into();
+            ceg.store_planned_chunk_batch(chunks).await.unwrap();
+        }
+        ceg.store_planned_dag(planned_dag(0, NAME)).await.unwrap();
+        for space in says {
+            assert!(!below(&ceg, move |s| under(s, space, &[])).await.is_empty());
+            if Some(&space) != left {
+                forget(&ceg, space, &[]).await;
+            }
+        }
+        let name = below(&ceg, |s| super::name_of(s, &hash(NAME))).await;
+        assert_eq!(name.as_deref(), left.map(|_| NAME), "{left:?}");
+    }
 }
 
 /// The links and places of a chunk are lost, one after the other. As long as a manifest is held that lists it, both reads

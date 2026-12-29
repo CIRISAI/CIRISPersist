@@ -1836,25 +1836,13 @@ async fn a_general_binding_for_everyone(dsn: &str, dsn_b: &str) {
 /// The general binding of a member's node ends (the person revokes it). What
 /// the room answers is printed; the room's own binding is another axis.
 async fn the_general_binding_ends(dsn: &str, dsn_b: &str) {
-    use ciris_persist::ask::produce::{revoke_owner_binding, GrantPlacement, KeyRevocation};
+    use ciris_persist::ask::produce::claim_withdraw;
     let w = pair(dsn, dsn_b).await;
     seed(&w).await;
     let p = post(&w).await;
     look(&w, &p, &w.nb, "the member's node with its general binding").await;
-    let general = RowId::of_statement(&w.background[w.background.len() - 6]).expect("row id");
-    let rv = revoke_owner_binding(
-        &w.pb.pen,
-        &KeyRevocation {
-            revoked_key: &w.nb.pen.iss,
-            revoked_after_ms: None,
-            placement: GrantPlacement::SelfScope,
-            cites: &[],
-            trusted_through: &[],
-            asserted_at_ms: 5_000,
-        },
-        &general.0,
-    )
-    .expect("revocation draft");
+    let general = &w.background[w.background.len() - 6];
+    let rv = claim_withdraw(&w.pb.pen, general, None, 5_000).expect("withdrawal draft");
     let st = w.pb.engine.sign_draft(&rv).await.expect("the person signs");
     keep_everywhere(&w, "the end of the general binding", &[st]).await;
     let (row, go) = look(

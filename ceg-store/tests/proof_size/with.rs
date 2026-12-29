@@ -50,8 +50,9 @@ fn all(folder: &str) -> Result<usize> {
         n += (s.read(&held)?.text == Text::Damaged) as usize;
     }
     s.index_try_again();
-    n += s.index_news().len();
+    n += s.index_news().len() + s.losses()?.damage.len();
     s.remove_aside(ceg_store::log::Which::Facts)?;
+    s.note_the_end()?;
     s.flush()?;
     s.close()?;
     // the index alone, as a host with files of its own opens it for `Store::open`

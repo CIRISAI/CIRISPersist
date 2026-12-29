@@ -1080,22 +1080,34 @@ fn an_erasure_that_searches_meets_zeros() {
 #[test]
 fn an_erased_row_has_its_keys_at_the_first_open_and_the_second() {
     let mut wrong = vec![];
-    let put = |s: &Sim, n: u64| {
-        let bytes = statement(&[1, 2], &[3], 1, 1, &[n as u8; 200]);
+    let put = |s: &Sim, n: u64, size: usize| {
+        let bytes = statement(&[1, 2], &[3], 1, 1, &vec![n as u8; size]);
         s.put(&[Put { statement: id(n), row: id(100 + n), first_held: 1, bytes: &bytes }]).unwrap();
     };
-    for (kept, other) in [(false, false), (true, false), (false, true), (true, true)] {
+    let hurts = [(false, false), (true, false), (false, true), (true, true)];
+    // what follows the erasure is behind it in the same segment, or in the next one, or was to be in that and is not there
+    for ((size, cut, torn), (kept, other)) in [(200, false, 0), (5500, false, 0), (5500, true, 0), (5500, true, 24)]
+        .into_iter()
+        .flat_map(|a| hurts.map(|h| (a, h)))
+    {
         let files = SimFiles::new();
         let (s, _) = open(&files).unwrap();
-        (1..=3).for_each(|n| put(&s, n));
+        (1..=3).for_each(|n| put(&s, n, 200));
         let [erased, last] = [101, 103].map(|n| s.voices(&id(n)).unwrap()[0].at);
         let (erased, end) = (erased.offset as usize, (last.offset + last.len) as usize);
         s.erase(&id(101)).unwrap();
         // what the last commit asks for is done before anything is shown
-        put(&s, 4);
+        put(&s, 4, size);
+        assert_eq!(s.segments(), if size == 200 { 1 } else { 2 });
         s.close().unwrap();
         let mut disk = without_index(files.disk()).disk();
+        if cut {
+            // the power went when the segment had its name and nothing else
+            Arc::make_mut(disk.0.get_mut("log-00000002").unwrap()).clear();
+        }
         let file = Arc::make_mut(disk.0.get_mut("log-00000001").unwrap());
+        // and the end of the erasure's commit may not be there whole
+        file.truncate(file.len() - torn);
         let head = u32::from_le_bytes(file[erased + 8..erased + 12].try_into().unwrap()) as usize;
         file[erased + head + 2] ^= u8::from(kept);
         file[end + 5] ^= u8::from(other);
@@ -1107,9 +1119,11 @@ fn an_erased_row_has_its_keys_at_the_first_open_and_the_second() {
             disk = without_index(files.disk()).disk();
             under
         });
-        println!("what was kept is hurt: {kept}, an end is hurt: {other}: {under:?}");
+        println!(
+            "then {size} bytes, not there: {cut}, and {torn} before it; what was kept is hurt: {kept}, an end is hurt: {other}: {under:?}"
+        );
         if under[0] != under[1] || under[1] != under[2] {
-            wrong.push((kept, other));
+            wrong.push((size, cut, torn, kept, other));
         }
     }
     assert!(wrong.is_empty(), "one open shows its keys and another does not: {wrong:?}");
@@ -1121,7 +1135,11 @@ fn an_erased_row_has_its_keys_at_the_first_open_and_the_second() {
 #[test]
 fn a_hurt_takes_nothing_but_what_it_is_in() {
     let (mut hurts, mut kinds, mut wrong) = (0, BTreeMap::<u8, u64>::new(), BTreeMap::<String, (u64, String)>::new());
-    for seed in 0..env("SEEDS", 3) {
+    let (mut unknown, mut still_gone) = (0u64, 0u64);
+    // The fault of an old erasure done again needs places that meet, which few workloads have: 16 is one. Whoever changes the
+    // work below has to look for another (`Z4` in proof_breakages.py must be seen to fail).
+    let many = env("SEEDS", 0);
+    for seed in if many > 0 { (0..many).collect() } else { vec![0, 1, 16] } {
         let (files, mut rng) = (SimFiles::new(), Rng(seed));
         let (s, _) = open(&files).unwrap();
         let (mut truth, mut deleted) = (Truth::default(), std::collections::BTreeSet::<Vec<u8>>::new());
@@ -1169,6 +1187,14 @@ fn a_hurt_takes_nothing_but_what_it_is_in() {
         let last = |prefix: &str| whole.0.keys().rfind(|n| n.starts_with(prefix)).unwrap().clone();
         for (name, content) in whole.0.iter().filter(|f| f.0.starts_with("log-0") || f.0.starts_with("own-0")) {
             let all = borders(content);
+            // each word in an own segment that a fact is deleted, and of which key
+            let deletions: Vec<(usize, usize, Vec<u8>)> = match name.starts_with("own-0") {
+                true => raw_records(name, content).into_iter().filter(|r| r.kind == 3).collect::<Vec<_>>(),
+                false => vec![],
+            }
+            .into_iter()
+            .map(|r| (r.from, r.to, r.fields[16..16 + usize::from(r.fields[2])].to_vec()))
+            .collect();
             // the last commit, of a statement or a fact and its end, may be taken for one that was never confirmed
             let ends = if [last("log-"), last("own-0")].contains(name) { all.len() - 3 } else { all.len() - 1 };
             for r in 0..ends {
@@ -1227,9 +1253,16 @@ fn a_hurt_takes_nothing_but_what_it_is_in() {
                                     (Some(Text::Whole(_)), _) => say("another statement has another text, or is back"),
                                 }
                             }
+                            // the hurt took the word that this very fact was deleted, and no index knows it: it may have been a value
+                            let no_word = |key: &[u8]| {
+                                let is_it =
+                                    |r: &&(usize, usize, Vec<u8>)| r.2 == key && r.0 < hit.end && r.1 > hit.start;
+                                index == "gone" && deletions.iter().any(|r| is_it(&r))
+                            };
                             for key in &deleted {
                                 match s.fact(1, key) {
-                                    Ok(None) => {}
+                                    Ok(None) => still_gone += u64::from(no_word(key)),
+                                    Err(Error::Damaged { .. }) if no_word(key) => unknown += 1,
                                     Ok(Some(_)) => say("a fact that was deleted is back"),
                                     Err(_) => say("a fact that was deleted is damaged"),
                                 }
@@ -1260,6 +1293,7 @@ fn a_hurt_takes_nothing_but_what_it_is_in() {
         }
     }
     println!("{hurts} hurts, by kind of record {kinds:?}");
+    println!("  the word that a fact is deleted was hit: {unknown} times it reads damaged then, {still_gone} times not there");
     wrong.iter().for_each(|(what, (n, first))| println!("{n} times: {what}; first: {first}"));
     // statement, fact, its deletion, erasure, the word of a tidying, end
     assert!([1, 2, 3, 4, 6, 7].iter().all(|k| kinds.contains_key(k)), "{kinds:?}");

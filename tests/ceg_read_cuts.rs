@@ -65,12 +65,26 @@ async fn the_history_of_the_accord() {
             "in force".into()
         })
     });
+    // the door that keeps a halt writes it down (since 63.9.0), and a cut before that leaves this
+    let not_written: Door = Box::new(|e| {
+        Box::pin(async move {
+            let ciris_persist::BackendDispatch::Ceg(ceg) = e.backend() else {
+                panic!("not the CEG store");
+            };
+            let below = ceg.for_tests();
+            // both copies of the record
+            for copy in below.fact_keys("HALTS").await.expect("keys") {
+                below.delete_fact("HALTS", &copy).await.expect("deleted");
+            }
+            String::new()
+        })
+    });
     for (how, files) in both().await {
         cut(
             &format!("the history{how}"),
             &files,
             &rooted,
-            &[&held_only(std::slice::from_ref(&halt))],
+            &[&held_only(std::slice::from_ref(&halt)), &not_written],
             &read,
             &[],
         )
@@ -342,7 +356,7 @@ async fn a_read_makes_no_content_key() {
     .is(&[], &[]);
 }
 
-/// The old master comes back behind an ordered one: what it wrapped is wrapped anew, a page of 512 keys at a time. Here are two pages.
+/// The old master comes back behind an ordered one: what it wrapped is wrapped anew, a page of 512 keys at a time, and of 16 under test. Here are two pages.
 /// A cut leaves some for the next call, and that does the rest.
 #[tokio::test]
 async fn old_keys_are_wrapped_anew() {
@@ -363,9 +377,9 @@ async fn old_keys_are_wrapped_anew() {
             let value = tests.fact("BLOB_GRANT", &key).await.expect("a look");
             let value = value.expect("it is there");
             // the same key at other places, before it and behind
-            for n in 0..600u16 {
+            for n in 0..24u16 {
                 let mut at = key.clone();
-                at[..2].copy_from_slice(&(n * 109).to_be_bytes());
+                at[..2].copy_from_slice(&(n * 2700).to_be_bytes());
                 tests
                     .put_fact("BLOB_GRANT", &at, &value)
                     .await

@@ -6,7 +6,7 @@ use ceg_store::{
     files::SystemFiles,
     index::{Commit, Fact, Index, RedbIndex},
     log::{self, Change, Log},
-    store::{Opening, Settings, Store, Unrecorded},
+    store::{Broke, Opening, Settings, Store, Unrecorded},
     types::{At, Id, Position, Put, Reading, Rule, Space},
     Error,
 };
@@ -580,6 +580,50 @@ fn an_index_that_is_wrong() {
     assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
 }
 
+/// An index of another store, whose position fits by chance. The store takes nothing from it and says why, and so does the
+/// tool.
+#[test]
+fn an_index_of_another_store() {
+    let made = |salt: u64, text: &[u8]| {
+        let folder = Folder::new();
+        let store = open_salted(&folder, false, salt).0;
+        put(&store, 101, 1, text);
+        fact(&store, 3, b"a", Some(b"value"));
+        close(&folder, store)
+    };
+    let (ours, other) = (made(7, b"a text"), made(9, b"others"));
+    let mut files = ours.files();
+    files.insert("index".into(), other.read("index"));
+    let mixed = Folder::of(&files);
+    let export = ours.run("export", &[]).out;
+    let broke = open_saying(&Folder::of(&files), false).1.index_broke;
+    assert_eq!(broke, Some(Broke::OtherLog));
+    let check = mixed.run("check", &[]);
+    let told = "DAMAGED index: it was made from the log of another store, or of logs that were lost since\nNOT SOUND: 1 faults\n";
+    assert!(check.code == 1 && check.out.ends_with(told), "{check:?}");
+    assert!(check.out.contains("note: the index was made from the log of another store, or of logs"), "{check:?}");
+    assert!(!check.out.contains("Keep it: ") && !check.out.contains("  in full: "), "{check:?}");
+    assert_eq!(mixed.run("export", &[]).out, export);
+    // where one of the two logs was begun anew an index from before is known by the other
+    for lost in ["log-00000001", "own-00000001"] {
+        files = ours.files();
+        files.get_mut(lost).unwrap().fill(0);
+        let folder = Folder::of(&files);
+        let store = open_salted(&folder, true, 11).0;
+        files = close(&folder, store).files();
+        files.insert("index".into(), ours.read("index"));
+        let check = Folder::of(&files).run("check", &[]);
+        assert!(!check.out.contains("another store"), "{lost}: {check:?}");
+    }
+    files = ours.files();
+    files.get_mut("own-00000001").unwrap().fill(0);
+    // and where no header can be read nobody can tell
+    files.get_mut("log-00000001").unwrap().fill(0);
+    files.insert("index".into(), other.read("index"));
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(!check.out.contains("another store"), "{check:?}");
+}
+
 /// The files of a closed store without those of which `gone` says so, with its index and without. A store refuses
 /// them.
 fn without(gone: impl Fn(&str) -> bool) -> Vec<Folder> {
@@ -663,7 +707,7 @@ fn the_statements_are_lost() {
         }
         let list = folder.run("list", &[]);
         says_lost(&list, &lost);
-        assert!(list.out.contains("  log-00000001    lost\n") && list.out.contains("\nstatements: 0\n"), "{list:?}");
+        assert!(list.out.contains("    lost\n") && list.out.contains("\nstatements: 0\n"), "{list:?}");
         let show = folder.run("show", &["--fact", "3", "text:a", "--print-the-secret-value"]);
         says_lost(&show, &lost);
         assert!(show.out.contains("a private key"), "{show:?}");
@@ -821,7 +865,15 @@ fn a_note_that_is_one_behind() {
         note.resize(512, 0);
         note.extend(first);
         files.insert("newest-log".into(), note);
-        files.get_mut("log-00000004").unwrap().truncate(1024 + more);
+        // nothing was confirmed in the new one
+        let segment = files.get_mut("log-00000004").unwrap();
+        segment.truncate(1024 + more);
+        let mut word = [&b"cegsures"[..], &0u32.to_le_bytes(), &4u32.to_le_bytes(), &1024u32.to_le_bytes()].concat();
+        word.extend(&segment[24..32]);
+        word.extend(crc32fast::hash(&word).to_le_bytes());
+        for place in files.get_mut("confirmed").unwrap()[..1536].chunks_mut(512) {
+            place[..word.len()].copy_from_slice(&word);
+        }
         files.remove("index");
         Folder::of(&files).run("check", &[])
     };
@@ -846,6 +898,8 @@ fn segments_behind_the_end_of_the_log() {
     assert!(last > 12, "{last}");
     files.remove("newest-log").unwrap();
     files.remove("index").unwrap();
+    // that log's words of how far it was confirmed
+    files.get_mut("confirmed").unwrap()[..1536].fill(0);
     (2..last).for_each(|n| _ = files.remove(&format!("log-{n:08}")).unwrap());
     let name = format!("log-{last:08}");
     // what a power cut leaves of a segment that was never finished, and files that are none
@@ -1610,6 +1664,24 @@ fn a_place_that_was_written_over_inside_a_commit() {
     only_that(&folder, "log-00000001-b", at, 40);
 }
 
+/// No file was left of a log that was lost. It was begun anew, and that is no damage any more, but it is said.
+#[test]
+fn a_log_that_was_lost_with_all_its_files() {
+    let mut files = closed().files();
+    files.retain(|name, _| !name.starts_with("log-") && name != "newest-log");
+    let folder = Folder::of(&files);
+    let (store, _) = open_saying(&folder, true);
+    let folder = close(&folder, store);
+    let note = "note: the log of statements was lost and begun anew, and no file was left of the lost one.";
+    let check = folder.run("check", &[]);
+    assert!(check.code == 0 && check.out.contains(note), "{check:?}");
+    assert!(check.out.ends_with("what was checked is sound. But a log was lost before, see above\n"), "{check:?}");
+    let (store, _) = open_saying(&folder, false);
+    store.remove_aside(ceg_store::log::Which::Statements).unwrap();
+    let check = close(&folder, store).run("check", &[]);
+    assert!(check.code == 0 && !check.out.contains(note), "{check:?}");
+}
+
 /// Put a right checksum on the head of a record of statements. The salt of these stores is 7.
 fn seal(b: &mut [u8], segment: u32, at: usize) {
     let head = u32::from_le_bytes(b[at + 8..at + 12].try_into().unwrap()) as usize;
@@ -1736,4 +1808,55 @@ fn set_aside_with_another_salt() {
     files.insert("log-00000003".into(), closed().read("log-00000003"));
     let show = shown(&files);
     assert!(show.code == 0 && show.out.contains("\n  statement 4, first held 1700000000104, "), "{show:?}");
+}
+
+/// The words of how far the logs are confirmed are all that is left. They say that there was a store, and that it is lost.
+#[test]
+fn only_the_words_are_left() {
+    let mut files = closed().files();
+    files.retain(|name, _| name == "confirmed" || name == "lock");
+    let folder = Folder::of(&files);
+    let opened = Store::open_folder(&Folder::of(&files).0, Rules, Settings::default()).map(drop);
+    assert!(matches!(opened, Err(Error::Lost { .. })), "{opened:?}");
+    let check = folder.run("check", &[]);
+    assert!(check.code == 1 && check.out.contains("the log of statements is lost whole"), "{check:?}");
+    assert!(check.out.contains("the log of own facts is lost whole"), "{check:?}");
+    // with nothing in it there is no store
+    files.insert("confirmed".into(), vec![]);
+    has_no_store(&Folder::of(&files), "empty");
+}
+
+fn has_no_store(folder: &Folder, what: &str) {
+    for (command, words) in
+        [("check", &[][..]), ("list", &[]), ("list", &["--pieces"]), ("show", &["1"]), ("export", &[])]
+    {
+        let said = folder.run(command, words);
+        let none = said.err == "ceg-store: not possible: there is no store in this folder\n";
+        assert!(said.code == 2 && said.out.is_empty() && none, "{what}, {command}: {said:?}");
+    }
+}
+
+/// What the wipe of the mover leaves of a store is none: the lock, empty folders, and what others put there. Nor is it one
+/// again if a power cut brings the deleted files back, for they are empty then.
+#[test]
+fn a_wiped_folder_has_no_store() {
+    // one with nearly every kind of file, and one that lost both logs, with their files set aside
+    let mut files = closed().files();
+    files.iter_mut().filter(|(name, _)| name.contains("-0")).for_each(|(_, b)| b.fill(0));
+    let lost = Folder::of(&files);
+    let store = open_saying(&lost, true).0;
+    let lost = close(&lost, store);
+    assert!(lost.run("list", &[]).out.contains("set aside: "));
+    for (what, folder) in [("whole", closed()), ("lost", lost)] {
+        let before = folder.files();
+        folder.write("a note", b"by hand");
+        assert!(folder.run("check", &[]).code < 2);
+        let wiped = ceg_store::files::mover::wipe_folder(&folder.0).unwrap();
+        assert!(wiped.files + 1 >= before.len(), "{what}: {wiped:?}");
+        let left: Vec<_> = folder.files().into_keys().collect();
+        assert_eq!(left, ["a note", "lock"], "{what}");
+        has_no_store(&folder, what);
+        before.keys().filter(|name| *name != "lock").for_each(|name| folder.write(name, b""));
+        has_no_store(&folder, &format!("{what}, and its files are back"));
+    }
 }

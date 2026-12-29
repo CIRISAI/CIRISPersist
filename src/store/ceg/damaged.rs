@@ -14,7 +14,7 @@ use super::rule::Keys;
 use super::{spaces, CegBackend, Failed};
 use crate::ask::rows::decode_statement;
 use crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP;
-use crate::federation::edition2::halt::{HaltLatch, DEFAULT_HALT_FUSE_SECS, FAMILY_CONSTITUTIONAL};
+use crate::federation::edition2::halt::{HaltNotes, FAMILY_CONSTITUTIONAL};
 use crate::federation::edition2::names::RowId;
 use crate::federation::edition2::store::FILE_FAMILY;
 
@@ -34,6 +34,24 @@ const LETS_THROUGH: &[(&str, &str)] = &[
     ("objection:{state}", "an objection"),
     ("consent:state:{stance}", "a consent ended, among others"),
 ];
+
+/// The halts in a latch of a release before 63.9.0: from 63.8.0 on each that there was, and before that the one that stood.
+#[derive(Default, serde::Deserialize)]
+struct LatchBefore {
+    halt: Option<HaltBefore>,
+    #[serde(default)]
+    halts: Vec<KeptBefore>,
+}
+
+#[derive(serde::Deserialize)]
+struct KeptBefore {
+    halt: HaltBefore,
+}
+
+#[derive(serde::Deserialize)]
+struct HaltBefore {
+    halt_row: Id,
+}
 
 /// A held statement that cannot be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,14 +80,14 @@ pub struct HaltNotApplied {
     /// Whether this node has a record that it once judged the halt valid. With it the halt is applied at the next question
     /// about the accord. Without it, either nobody that a held bundle seats has signed it, or the record was lost.
     pub judged: bool,
-    /// What applies it.
+    /// What applies it, or why nothing does.
     pub applied_by: &'static str,
 }
 
 /// What applies a held halt whose signer has no seat in the bundle in force any more. Whether it is to be applied is not
 /// this store's to say.
-const APPLIED_BY: &str = "the crate's halt::put_invocation, with the halt's statement and the roster of the held bundle \
-                          that seats its signer (HaltRoster::from_placement); no door of the engine does this";
+const APPLIED_BY: &str = "no door does: its signer holds no seat in force, and the record that it latched here is lost. \
+                          It counts again once a bundle in force seats the signer";
 
 impl CegBackend {
     /// The damaged statements that were met since the open or found by it, but for those that were mended or erased since.
@@ -126,7 +144,8 @@ impl CegBackend {
 }
 
 impl Statements<'_> {
-    fn damaged(&self, known: &[Id]) -> Result<Vec<DamagedStatement>, StoreError> {
+    /// What the index still knows of these statements, those of them that are damaged.
+    pub(super) fn damaged(&self, known: &[Id]) -> Result<Vec<DamagedStatement>, StoreError> {
         let mut left = BTreeMap::new();
         for id in known {
             let Some(voice) = self.store.statement(id)? else {
@@ -197,18 +216,18 @@ impl Statements<'_> {
     }
 
     /// The halts that the latch of this accord has a record of, whatever became of them. None where there is no latch, or one
-    /// that cannot be read.
+    /// that cannot be read. It may be of a release before 63.9.0: then it is written anew at the next question, and its halts are not new.
     pub(super) fn halts_of_the_latch(&self, accord: &str) -> Result<BTreeSet<Id>, StoreError> {
-        let latch = match super::rest::latch_of(self.store, accord) {
-            Err(StoreError::Damaged { .. }) => None,
-            latch => latch?,
+        let latch = super::rest::latch_of(self.store, accord)?;
+        let Some(json) = latch else {
+            return Ok(BTreeSet::new());
         };
-        let latch = latch.and_then(|json| serde_json::from_str::<HaltLatch>(&json).ok());
-        let records = latch
-            .as_ref()
-            .map(|l| l.records(DEFAULT_HALT_FUSE_SECS.into()));
-        let records = records.into_iter().flatten();
-        Ok(records.map(|r| r.halt.halt_row).collect())
+        if let Ok(notes) = serde_json::from_str::<HaltNotes>(&json) {
+            return Ok(notes.latched.into_iter().map(|l| l.halt.0 .0).collect());
+        }
+        let before = serde_json::from_str::<LatchBefore>(&json).unwrap_or_default();
+        let halts = before.halts.into_iter().map(|kept| kept.halt);
+        Ok(halts.chain(before.halt).map(|h| h.halt_row).collect())
     }
 
     /// Can a voice of this row be read?

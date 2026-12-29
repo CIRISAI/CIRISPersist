@@ -6,8 +6,11 @@ use ceg_store::log::Change;
 use ceg_store::Error as StoreError;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
+use super::held::Statements;
 use super::{not_yet, spaces, CegBackend, CegStore};
+use crate::ask::rows::decode_statement;
 use crate::federation::edition2::fold::{FoldState, HeldReason, MAX_HELD_PAGE};
+use crate::federation::edition2::halt::{FAMILY_LIFECYCLE, INVOCATION_FAMILIES};
 use crate::federation::edition2::names::RowId;
 
 /// What the fold said of a row, as it is kept: SQLite's line in `ceg_fold_state` and its lines in `ceg_fold_reads`.
@@ -69,6 +72,24 @@ fn state_of(store: &CegStore, row: &RowId) -> Result<Option<FoldState>, StoreErr
 
 /// The rows with a fold record in this slot that are held, or concluded, in order of their ids. It walks over all
 /// records, and they are few: only genesis bundles and the accord's rows have one (`KEYS.md`, section 2).
+/// The same. `None`: there is a record, it cannot be read, and the row is one **of an accord's own families**, so the answer is that there
+/// is none. A question about an accord reads the records of all its halts, and with an error for one of them no later halt would be
+/// taken in. For a row of any other family it is an error.
+fn state_or_damaged(s: &Statements, row: &RowId) -> Result<Option<Option<FoldState>>, StoreError> {
+    match state_of(s.store, row) {
+        Err(e @ (StoreError::Damaged { .. } | StoreError::Io(_))) => {
+            let statement = s.voice(row)?.and_then(|b| decode_statement(&b).ok());
+            let family = statement.map(|st| st.family).unwrap_or_default();
+            if family == FAMILY_LIFECYCLE || INVOCATION_FAMILIES.contains(&&family[..]) {
+                Ok(None)
+            } else {
+                Err(e)
+            }
+        }
+        state => state.map(Some),
+    }
+}
+
 fn in_slot(store: &CegStore, slot: &str, held: bool) -> Result<Vec<RowId>, StoreError> {
     let (mut rows, mut from) = (vec![], vec![]);
     loop {
@@ -116,7 +137,6 @@ pub(super) fn forget(row: &RowId) -> Change<'_> {
 /// | a key, a revocation | its place in the order of serving, or among those with one instant | the caller gives all else |
 /// | the last place in that order | whether the clock went back since | no function reads the order yet |
 /// | to which subject a revocation's id belongs | that the id was held | no door gives an id a second subject |
-/// | a halt | when it was received | a report. The caller gives the latch, and it has read the old one first: a damaged latch stops it there |
 /// | an answer to a removal request | when it was first given | nobody reads that time |
 pub(super) fn before<T>(found: Result<Option<T>, StoreError>) -> Result<Option<T>, StoreError> {
     match found {
@@ -188,8 +208,14 @@ impl CegBackend {
     ) -> Result<Option<crate::federation::edition2::fold::HeldReason>, crate::federation::Error>
     {
         let (row, absence) = (*row_id, self.absence());
-        self.store("fold_held", move |store| {
-            let state = state_of(store, &row)?;
+        self.statements("fold_held", move |s| {
+            let state = match state_or_damaged(&s, &row)? {
+                Some(state) => state,
+                None => {
+                    absence.left_out("fold_held");
+                    return Ok(None);
+                }
+            };
             if state.is_none() {
                 absence.may_lack("fold_held");
             }
@@ -243,8 +269,14 @@ impl CegBackend {
     ) -> Result<Option<crate::federation::edition2::fold::FoldState>, crate::federation::Error>
     {
         let (row, absence) = (*row_id, self.absence());
-        self.store("fold_state", move |store| {
-            let state = state_of(store, &row)?;
+        self.statements("fold_state", move |s| {
+            let state = match state_or_damaged(&s, &row)? {
+                Some(state) => state,
+                None => {
+                    absence.left_out("fold_state");
+                    return Ok(None);
+                }
+            };
             if state.is_none() {
                 absence.may_lack("fold_state");
             }

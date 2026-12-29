@@ -793,7 +793,7 @@ async fn a_waiting_withdrawal_is_carried_out_at_the_next_start() {
         // the node goes down, and starts again
         sc.n = person(204, "sqlite::memory:").await;
         #[cfg(feature = "ceg-under-test")]
-        lose_facts(&_home.path().join("other.db.ceg"));
+        lose_facts(&_home.path().join("other.db.ceg"), &row);
         sc.n = person(204, &dsn).await;
         assert!(who_gets(&sc, &row, MARK).await.is_empty(), "after a start");
         #[cfg(feature = "ceg-under-test")]
@@ -1047,6 +1047,69 @@ async fn waits_and_is_withheld(what: Whole, keys: &'static [K], answer: Answer) 
     }
 }
 
+/// **The very open that finds the loss, before it has written anything of it**: asked through the engine's doors, a row whose word may
+/// be lost is given to nobody and is not cut, and the host is told. The same after a kill at that point, and through the sweep
+/// that the keys start.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_waits_already_in_the_open_that_finds_the_loss() {
+    for what in [Whole::Age, Whole::Place, Whole::File] {
+        let (home, dsn, _scan) = disk("other.db");
+        let mut sc = scene(200, &dsn).await;
+        let (row, st, w) = put_whole(&sc, what).await;
+        let put = sc.n.engine.put_edition2_statement(&w, None).await;
+        put.expect("the withdrawal is held");
+        assert!(to_ask(&sc.n.engine).await.is_empty(), "nothing is lost");
+        sc.n = person(204, "sqlite::memory:").await;
+        let ceg = home.path().join("other.db.ceg");
+        ciris_persist::store::ceg::for_tests::say_facts_were_lost(&ceg).expect("said");
+
+        let killed = home.path().join("killed.db");
+        let after_a_kill = format!("sqlite:///{}", killed.display());
+        for (kill, dsn) in [(false, &dsn), (true, &after_a_kill)] {
+            let at = format!("{what:?}, after a kill: {kill}");
+            sc.n = person(204, dsn).await;
+            let e = &sc.n.engine;
+            let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
+                panic!("the CEG store")
+            };
+            let noted = async || {
+                let note = b.for_tests().fact("PURGE_NOTICES", b"lost").await;
+                note.expect("read").is_some()
+            };
+            assert!(!noted().await, "{at}: nothing of the loss is on the disk");
+            let first = given(&sc, &row, &st).await;
+            assert!(first.is_empty(), "{at}: {first:?}");
+            assert_eq!(to_ask(e).await, [row], "{at}");
+            let dir = e.federation_directory();
+            let held = async || dir.edition2_voices(&row).await.expect("read").len();
+            assert_eq!(held().await, 1, "{at}");
+            let lost = e
+                .everything_lost()
+                .await
+                .expect("read")
+                .expect("the CEG store");
+            assert!(lost.records_lost && e.store_news().expect("news").records_lost);
+            assert!(!noted().await, "{at}: and still nothing is");
+            if !kill {
+                // the power goes here: the files as they are now, with the node still up
+                let to = killed.with_file_name("killed.db.ceg");
+                std::fs::create_dir(&to).expect("folder");
+                for file in std::fs::read_dir(&ceg).expect("the store") {
+                    let file = file.expect("entry").path();
+                    std::fs::copy(&file, to.join(file.file_name().unwrap())).expect("copy");
+                }
+            }
+            // the first sweep of this open asks for the word, and waits
+            let told = e.set_local_device_keys(keys_of(&sc, &[K::D])).await;
+            assert!(told.expect("the sweep").failed > 0, "{at}");
+            assert_eq!(held().await, 1, "{at}: not cut");
+            let swept = given(&sc, &row, &st).await;
+            assert!(swept.is_empty(), "{at}: {swept:?}");
+        }
+    }
+}
+
 /// While a row waits, nobody is given it, and **its own person reads it on this device**: they are to say whether it stays.
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1081,14 +1144,53 @@ async fn a_row_that_waits_is_read_on_its_own_device() {
                     Some(Size::Chunks) => node.file_chunk(&row, 0).await.ok().flatten(),
                     _ => None,
                 };
-                (format!("{opened:?}"), file)
+                // each door by which the device reads a file in chunks; by the wrong key the last says that it did not open
+                let mut doors = vec![format!("{opened:?}")];
+                if matches!(size, Some(Size::Chunks)) {
+                    doors.extend([
+                        format!(
+                            "{:?}",
+                            node.file_manifest(&row).await.expect("read").unwrap()
+                        ),
+                        format!("{:?}", node.file_head(&row).await.expect("read").unwrap()),
+                        format!(
+                            "{:?}",
+                            node.file_holdings(&row).await.expect("read").unwrap()
+                        ),
+                        format!("{:?}", node.file_plan(&row).await.expect("read").unwrap()),
+                        format!(
+                            "{:?}",
+                            node.file_chunks(&row, 0, 9).await.expect("read").unwrap()
+                        ),
+                        format!("{:?}", node.read_file(&row, &[]).await),
+                    ]);
+                    assert_ne!(doors[6], "Ok(None)");
+                }
+                (doors, file)
             }
         };
+        // to whom of the author, a device and a stranger the words go
+        let sent = |sc: &Scene| {
+            use ciris_persist::ask::disclosures::Fetched;
+            let node = sc.n.engine.clone();
+            let peers = [&sc.a, &sc.d, &sc.o].map(|p| p.pen.iss.clone());
+            async move {
+                let mut sent = Vec::new();
+                for (n, peer) in peers.iter().enumerate() {
+                    let words = node.fetch_disclosures(peer, &row).await.expect("asked");
+                    if matches!(words, Fetched::Disclosed(set) if !set.disclosures.is_empty()) {
+                        sent.push(n);
+                    }
+                }
+                sent
+            }
+        };
+        assert!(size.is_some() || sent(&sc).await.contains(&0), "a control");
         let put = sc.n.engine.put_edition2_statement(&w, None).await;
         put.expect("the withdrawal is held");
         // what the device reads of a withdrawn row whose cut waits, with nothing lost
         let before = read(&sc).await;
-        assert!(size.is_some() || before.0.contains(MARK));
+        assert!(size.is_some() || before.0[0].contains(MARK));
         let has_a_file = matches!(size, Some(Size::OneBlob | Size::Chunks));
         assert_eq!(before.1.is_some(), has_a_file, "{size:?}");
         sc.n = person(204, "sqlite::memory:").await;
@@ -1098,8 +1200,168 @@ async fn a_row_that_waits_is_read_on_its_own_device() {
         let told = sc.n.engine.set_local_device_keys(keys_of(&sc, &[K::D]));
         told.await.expect("the sweep");
         assert_eq!(to_ask(&sc.n.engine).await, [row]);
-        assert!(read(&sc).await == before, "{size:?}");
+        assert_eq!(sent(&sc).await, [0; 0], "{size:?}");
+        let after = read(&sc).await;
+        for (door, (now, then)) in after.0.iter().zip(&before.0).enumerate() {
+            assert!(now == then, "{size:?}, door {door}: {now:.200}");
+        }
+        assert!(after.1 == before.1, "{size:?}: the bytes");
     }
+}
+
+/// The doors by which the device reads its own file are not a way out: while a withdrawn file waits for its person's word, the
+/// device has its bytes and each door that a host asks before it gives them to a peer refuses. Before the withdrawal the same
+/// peer was given them.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_that_waits_is_offered_to_nobody() {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    use ciris_persist::ask::blobs::{may_offer_blob, may_serve, MayServe};
+    use ciris_persist::federation::custody_ack::CustodyState;
+    use ciris_persist::present::k5::copy::{LinkFacts, Want};
+    use ciris_persist::present::k5::planes::LinkShaping;
+    use sha2::Digest as _;
+    for (nonce, size) in [(170, Size::OneBlob), (171, Size::Chunks)] {
+        let (home, dsn, _scan) = disk("other.db");
+        let mut sc = scene(200, &dsn).await;
+        let (row, w) = put_file(&sc, size, "NOT-FOR-A-PEER", nonce).await;
+        let sid = stream_id(&sc.a.pen.iss, &[nonce; 32]);
+        // each blob of the file, as the device reads them
+        let blobs = |node: ciris_persist::Engine| async move {
+            let mut blobs = Vec::new();
+            match size {
+                Size::Chunks => {
+                    let list = node.file_manifest(&row).await.expect("read");
+                    blobs.push(list.expect("the device has the list").sha256);
+                    for n in 0..6 {
+                        let chunk = node.file_chunk(&row, n).await.expect("read");
+                        let chunk = chunk.expect("the device has the chunk");
+                        blobs.push(sha2::Sha256::digest(chunk).into());
+                    }
+                }
+                _ => {
+                    let bytes = b"NOT-FOR-A-PEER ".iter().copied().cycle();
+                    let bytes: Vec<u8> = bytes.take(200 * 1024).collect();
+                    let sha = sha2::Sha256::digest(&bytes).into();
+                    let read = node.file_bytes(&sha).await.expect("read");
+                    assert!(read.is_some_and(|b| b == bytes), "the device has it");
+                    blobs.push(sha);
+                }
+            }
+            blobs
+        };
+        let all = blobs(sc.n.engine.clone()).await;
+        let whole = match size {
+            Size::Chunks => plan_size(&sc.n.engine, &row).await,
+            _ => 200 * 1024,
+        };
+        // the node says that it has them, as the offer asks for
+        let its_key = sc.n.engine.put_edition2_statement(&sc.n.record, None).await;
+        its_key.expect("the node's key is held");
+        for blob in &all {
+            let (here, voice) = (CustodyState::Here, RoomVoice::Public);
+            let node = &sc.n;
+            let said = match size {
+                Size::Chunks => {
+                    let r = node
+                        .engine
+                        .own_file_blob_receipt(&node.pen, &row, blob, here, voice, 2_600);
+                    r.await.expect("a receipt")
+                }
+                _ => {
+                    let held = node.engine.federation_directory();
+                    let file = held.edition2_voices(&row).await.expect("read").remove(0);
+                    let receipt = ciris_persist::ask::produce::Receipt {
+                        file_statement: &file,
+                        state: here,
+                        voice,
+                        asserted_at_ms: 2_600,
+                    };
+                    ciris_persist::ask::produce::custody_ack(&node.pen, &receipt)
+                        .expect("a receipt")
+                }
+            };
+            let said = node.engine.sign_draft(&said).await.expect("signed");
+            let put = node.engine.put_edition2_statement(&said, None).await;
+            put.expect("the receipt is held");
+        }
+        // what the doors say of each blob, to the author's first key and to another person
+        let asked = |sc: &Scene, all: Vec<[u8; 32]>| {
+            let (node, me, sid) = (sc.n.engine.clone(), sc.n.pen.iss.clone(), sid.clone());
+            let peers = [&sc.a, &sc.o].map(|p| p.pen.iss.clone());
+            async move {
+                let dir = node.federation_directory();
+                let held = dir.edition2_voices(&row).await.expect("read").remove(0);
+                let id = decode_statement(&held).expect("decode").statement_id;
+                let mut gives = Vec::new();
+                for (n, peer) in peers.iter().enumerate() {
+                    if matches!(
+                        may_receive(dir.as_ref(), &row, peer).await,
+                        Ok(MayReceive::Yes)
+                    ) {
+                        gives.push(format!("the gate, to {n}"));
+                    }
+                    let whole_row = node.statement_for_peer(peer, &row).await.expect("asked");
+                    let by_id = node.statement_for_peer_by_statement(peer, &id).await;
+                    if whole_row.is_some() || matches!(by_id, Ok(Some(_))) {
+                        gives.push(format!("the row, to {n}"));
+                    }
+                    let link = LinkFacts {
+                        attributed: Some(peer.clone()),
+                        key_matches_row: true,
+                        announced: false,
+                        shaping: LinkShaping::None,
+                        wants: Want::Bytes,
+                        whole_size: whole,
+                    };
+                    for blob in &all {
+                        let said = match size {
+                            Size::Chunks => node
+                                .may_offer_file_blob(&me, peer, &sid, blob, &link, true)
+                                .await
+                                .expect("asked")
+                                .word(),
+                            _ => may_offer_blob(dir.as_ref(), &me, peer, blob, &link, true)
+                                .await
+                                .expect("asked")
+                                .word(),
+                        };
+                        if said == "go" {
+                            gives.push(format!("the offer, to {n}"));
+                        }
+                        let served = may_serve(dir.as_ref(), peer, &row, blob).await;
+                        if matches!(served, Ok(MayServe::Yes)) {
+                            gives.push(format!("the serving, to {n}"));
+                        }
+                    }
+                }
+                gives
+            }
+        };
+        let before = asked(&sc, all.clone()).await;
+        for door in ["the gate, to 0", "the offer, to 0", "the row, to 0"] {
+            assert!(before.iter().any(|g| g == door), "{size:?}: {before:?}");
+        }
+        let put = sc.n.engine.put_edition2_statement(&w, None).await;
+        put.expect("the withdrawal is held");
+        sc.n = person(204, "sqlite::memory:").await;
+        let ceg = home.path().join("other.db.ceg");
+        ciris_persist::store::ceg::for_tests::say_facts_were_lost(&ceg).expect("said");
+        sc.n = person(204, &dsn).await;
+        let told = sc.n.engine.set_local_device_keys(keys_of(&sc, &[K::D]));
+        told.await.expect("the sweep");
+        assert_eq!(to_ask(&sc.n.engine).await, [row]);
+        assert_eq!(blobs(sc.n.engine.clone()).await, all, "the device has all");
+        let gives = asked(&sc, all).await;
+        assert!(gives.is_empty(), "{size:?}: {gives:?}");
+    }
+}
+
+/// How large the file is as it is stored.
+#[cfg(feature = "ceg-under-test")]
+async fn plan_size(node: &ciris_persist::Engine, row: &RowId) -> u64 {
+    let list = node.file_manifest(row).await.expect("read").expect("held");
+    list.manifest.total_size
 }
 
 /// After a loss a withdrawal by somebody else takes no row from anybody.
@@ -1185,13 +1447,99 @@ async fn a_word_that_cannot_be_read_still_counts() {
     }
 }
 
-/// Most of the log of facts is spoilt, and the index is gone.
+/// One byte of each value that holds this text goes bad. How many did?
 #[cfg(feature = "ceg-under-test")]
-fn lose_facts(folder: &std::path::Path) {
+fn spoil(folder: &std::path::Path, text: &[u8]) -> usize {
+    let mut hurt = 0;
+    for entry in std::fs::read_dir(folder).expect("the store") {
+        let path = entry.expect("entry").path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.starts_with("own-0") {
+            continue;
+        }
+        let mut bytes = std::fs::read(&path).expect("read");
+        let places = bytes.windows(text.len()).enumerate();
+        let places: Vec<usize> = places
+            .filter(|(_, w)| *w == text)
+            .map(|(at, _)| at)
+            .collect();
+        for at in &places {
+            bytes[*at] ^= 1;
+        }
+        std::fs::write(&path, bytes).expect("write");
+        hurt += places.len();
+    }
+    hurt
+}
+
+/// The header of a withdrawal's cut goes bad, and records are lost as well. All that it says is in its key and in the withdrawal, so
+/// it stops nobody: a row that went whole is given to nobody, as before the damage. Of a row whose words alone went, the
+/// statement stays and waits for a word if this device is its person's; "delete" ends that, and makes the header anew.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_whose_header_cannot_be_read_comes_to_an_end() {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    for whole in [true, false] {
+        let (home, dsn, _scan) = disk("other.db");
+        let mut sc = scene(200, &dsn).await;
+        let (row, w) = match whole {
+            true => {
+                let (row, _, w) = put_whole(&sc, Whole::Place).await;
+                (row, w)
+            }
+            false => put_row(&sc, "CUT-ONCE", 150).await,
+        };
+        let put = sc.n.engine.put_edition2_statement(&w, None).await;
+        put.expect("the withdrawal is held");
+        // the device is not told as the author's, so the cut goes on
+        let stranger = keys_of(&sc, &[K::O]);
+        let swept = sc.n.engine.set_local_device_keys(stranger).await;
+        assert_eq!(swept.expect("the sweep").failed, 0);
+        sc.n = person(204, "sqlite::memory:").await;
+        let ceg = home.path().join("other.db.ceg");
+        assert_eq!(spoil(&ceg, b"withdrawal_descent"), 1, "the cut's header");
+        ciris_persist::store::ceg::for_tests::say_facts_were_lost(&ceg).expect("said");
+        sc.n = person(204, &dsn).await;
+        let own = keys_of(&sc, &[K::D]);
+        let told = sc.n.engine.set_local_device_keys(own).await;
+        told.expect("the sweep");
+        let waits = vec![row; usize::from(!whole)];
+        assert_eq!(to_ask(&sc.n.engine).await, waits);
+
+        for word in [false, true] {
+            if word {
+                let said = sc.n.engine.own_copy_answer(&[row], Answer::Delete).await;
+                assert_eq!(said.expect("the answer").answered, 1);
+                assert!(to_ask(&sc.n.engine).await.is_empty());
+            }
+            let dir = sc.n.engine.federation_directory();
+            for peer in [&sc.a, &sc.d, &sc.o].map(|p| &p.pen.iss) {
+                let said = may_receive(dir.as_ref(), &row, peer).await;
+                assert!(said.is_ok(), "{whole} {word}: {said:?}");
+                if whole {
+                    assert!(matches!(said, Ok(MayReceive::No)), "{word}: {said:?}");
+                }
+            }
+        }
+        // what went whole is not cut again, so there the header stays damaged, and nothing need be done
+        let look = sc.n.engine.purges_to_look_at().await.expect("the list");
+        let look: Vec<_> = look.iter().map(|p| (p.trouble, p.remedy)).collect();
+        use ciris_persist::store::ceg::{PurgeRemedy, PurgeTrouble};
+        let still = (PurgeTrouble::HeaderDamaged, PurgeRemedy::TheWithdrawalHolds);
+        assert_eq!(look, vec![still; usize::from(whole)]);
+    }
+}
+
+/// Most of the log of facts is spoilt, up to the last fact with this row in its key, and the index is gone.
+#[cfg(feature = "ceg-under-test")]
+fn lose_facts(folder: &std::path::Path, but: &RowId) {
     let file = folder.join("own-00000001");
     let mut bytes = std::fs::read(&file).expect("the facts");
     let used = bytes.iter().rposition(|b| *b != 0).expect("some");
-    bytes[used / 50..used * 98 / 100].fill(0);
+    let last = bytes.windows(32).rposition(|w| w == but.0);
+    // the head of its record goes before the key
+    let end = last.map_or(used * 98 / 100, |at| at - 100);
+    bytes[used / 50..end].fill(0);
     std::fs::write(&file, bytes).expect("write");
     std::fs::remove_file(folder.join("index")).expect("the index");
 }

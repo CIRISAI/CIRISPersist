@@ -400,6 +400,9 @@ fn twice_and_then_no_more() {
         assert!(matches!(s.flush(), Err(Error::IndexBroken)) && !s.is_stopped());
         assert_eq!(when.calls.load(Ordering::SeqCst), calls, "it tries on");
         assert!(matches!(s.read(&held).unwrap().text, Text::Whole(b) if b == BYTES));
+        // nor does the door for losses, but it has nobody to ask for names
+        let losses = s.losses().unwrap();
+        assert!(losses.no_index && losses.damage.is_empty() && losses.facts.is_empty(), "{losses:?}");
         assert!(s.segments() == 1 && s.usage(1).unwrap().live > 0 && s.usage_facts().is_ok());
 
         // the host says so, but it is not good yet
@@ -493,15 +496,19 @@ fn what_only_the_index_knew_is_told_of() {
     let (s, _) = open(&files).unwrap();
     for n in 0..60u8 {
         s.change(&[Change { space: 1, key: &[n % 30], value: Some(&[n; 200]) }]).unwrap();
+        s.put(&[put(n.into(), &[n; 200])]).unwrap();
     }
     s.close().unwrap();
     let mut disk = files.disk();
     let own: Vec<_> = disk.0.keys().filter(|n| n.starts_with("own-0")).cloned().collect();
     disk.0.remove(&own[own.len() - 2]);
+    assert!(disk.0.remove("log-00000002").is_some());
     let files = SimFiles::from_disk(disk, false);
     let when = When::new(u64::MAX, false);
     let (s, opening) = Breaking(files.clone(), when.clone()).open_store(1, settings()).unwrap();
-    assert!(!opening.facts_lost);
+    assert!(!opening.facts_lost && !opening.statements_lost);
+    let is_there = |s: &OnIt| (0..60).filter(|n| s.statement(&id(100 + n)).unwrap().is_some()).count();
+    assert_eq!(is_there(&s), 60);
     let damaged = |s: &OnIt| (0..30).filter(|n| matches!(s.fact(1, &[*n]), Err(Error::Damaged { .. }))).count();
     let named = damaged(&s);
     assert!(named > 3);
@@ -512,10 +519,12 @@ fn what_only_the_index_knew_is_told_of() {
     files.fail_at(files.operations(), Fault::Full);
     assert!(matches!(s.fact(1, &[1]), Err(Error::Full)));
     files.heal();
-    assert_eq!((damaged(&s), s.facts(1, &[], 99).unwrap().len()), (0, 30 - named));
+    // but each of them has an older value in the log, which says that it is lost
+    assert_eq!((damaged(&s), s.facts(1, &[], 99).unwrap().len()), (named, 30));
     let news = s.index_news();
-    assert!(news.len() == 2 && news.iter().all(|n| n.facts_lost), "{news:?}");
+    assert!(news.len() == 2 && news.iter().all(|n| n.facts_lost && n.statements_lost), "{news:?}");
     assert!(news[0].made_again == Some(false) && news[1].made_again == Some(true), "{news:?}");
+    assert!((30..60).contains(&is_there(&s)));
     w.write(b"def").unwrap();
     s.finish_piece(&mut w).unwrap();
     s.flush().unwrap();
@@ -531,7 +540,8 @@ fn what_only_the_index_knew_is_told_of() {
         s.flush().unwrap();
     }
     s.close().unwrap();
-    assert!(open(&files).unwrap().1.facts_lost);
+    let (_, opening) = open(&files).unwrap();
+    assert!(opening.facts_lost && opening.statements_lost);
 }
 
 /// A statement that is there twice, and the index breaks between the erasures of its two copies: something was erased.
@@ -675,6 +685,10 @@ fn how_long_it_takes() {
     let took = begun.elapsed();
     println!("{rows} rows: the read that met it took {took:?}; {:?}", s.index_news());
     assert_eq!(s.index_news().len(), 1);
+    let begun = std::time::Instant::now();
+    let losses = s.losses().unwrap();
+    println!("the door for all losses: {:?}", begun.elapsed());
+    assert!(losses.damage.is_empty() && losses.statements.is_empty());
     drop(s);
     std::fs::remove_dir_all(&folder).unwrap();
 }

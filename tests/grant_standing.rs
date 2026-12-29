@@ -23,6 +23,8 @@
 //! On sqlite, and on postgres when `CIRIS_PERSIST_TEST_PG_URL` is set.
 #![cfg(all(feature = "test-anchor", any(feature = "sqlite", feature = "postgres")))]
 
+#[path = "common/big_stack.rs"]
+mod big_stack;
 #[path = "common/fresh_pg.rs"]
 mod fresh_pg;
 
@@ -1470,14 +1472,19 @@ async fn run(dsn: impl Fn() -> String) {
 }
 
 #[cfg(feature = "sqlite")]
-#[tokio::test(flavor = "multi_thread")]
-async fn sqlite_an_acceptance_outside_the_rule_is_admitted_and_concludes_nothing() {
-    run(|| "sqlite::memory:".to_owned()).await;
+#[test]
+fn sqlite_an_acceptance_outside_the_rule_is_admitted_and_concludes_nothing() {
+    big_stack::big(|| run(|| "sqlite::memory:".to_owned()));
 }
 
 #[cfg(feature = "postgres")]
-#[tokio::test(flavor = "multi_thread")]
-async fn postgres_an_acceptance_outside_the_rule_is_admitted_and_concludes_nothing() {
+#[test]
+fn postgres_an_acceptance_outside_the_rule_is_admitted_and_concludes_nothing() {
+    big_stack::big(outside_the_rule_on_postgres);
+}
+
+#[cfg(feature = "postgres")]
+async fn outside_the_rule_on_postgres() {
     let Some((first, base, name)) = fresh_pg::fresh_pg().await else {
         eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;

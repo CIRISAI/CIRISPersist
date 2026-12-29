@@ -528,6 +528,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("held_blob_is_a_disclosure", ConnClass::Read),
     ("first_row_stating", ConnClass::Read),
     ("stream_producer", ConnClass::Read),
+    // v63.9.0 (V320) — the streams one manifest is of.
+    ("streams_of_manifest", ConnClass::Read),
     // v63.4.0 (V317) — the statements proven a voice of their issuer.
     ("voice_proofs", ConnClass::Read),
     ("note_voice_proofs", ConnClass::Write),

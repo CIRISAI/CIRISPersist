@@ -5,17 +5,18 @@
 //! rest. What is noted is noted for the thread that works, since a function's work is done by one thread from its
 //! beginning to its end ([`super::CegBackend::store`]).
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::ops::Deref;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ceg_store::index::RedbIndex;
 use ceg_store::log::Change;
 use ceg_store::store::{Kept, Opening, Settings};
-use ceg_store::types::{Id, Number, Put};
-use ceg_store::Result;
+use ceg_store::types::{Id, Number, Put, Space};
+use ceg_store::{Error, Result};
 
 use super::{CegRule, HostFiles};
 
@@ -25,6 +26,26 @@ type Inner = super::noted::Noted;
 pub(crate) struct CegStore {
     store: Inner,
     watch: Watch,
+    folder: Option<PathBuf>,
+}
+
+/// The kinds of facts for which the disk gives an error, by the store's folder: how many errors are left.
+static CANNOT_READ: Mutex<BTreeMap<(PathBuf, Space), usize>> = Mutex::new(BTreeMap::new());
+
+pub(super) fn cannot_read(folder: &Path, space: Space, times: usize) {
+    let it = (folder.to_owned(), space);
+    open(&CANNOT_READ).insert(it, times);
+}
+
+/// Whether this read is to fail. It takes one of the errors.
+fn fails_now(folder: &Path, space: Space) -> bool {
+    let mut errors = open(&CANNOT_READ);
+    let Some(left) = errors.get_mut(&(folder.to_owned(), space)) else {
+        return false;
+    };
+    let fails = *left > 0;
+    *left = left.saturating_sub(1);
+    fails
 }
 
 /// What one call of a function did.
@@ -149,8 +170,25 @@ impl CegStore {
         folder: Option<&std::path::Path>,
     ) -> Result<(Self, Opening)> {
         let (store, opening) = Inner::open(files, index, rule, settings, folder)?;
+        let folder = folder.map(std::path::Path::to_owned);
         let watch = Watch::default();
-        Ok((Self { store, watch }, opening))
+        let this = Self {
+            store,
+            watch,
+            folder,
+        };
+        Ok((this, opening))
+    }
+
+    /// The store's own, but where a test says that the disk gives an error ([`cannot_read`]).
+    pub(crate) fn fact(&self, space: Space, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        let folder = self.folder.as_ref();
+        if self.store.fact(space, key)?.is_some() && folder.is_some_and(|f| fails_now(f, space)) {
+            return Err(Error::Io(std::io::Error::other(
+                "a test's: the disk gives an error",
+            )));
+        }
+        self.store.fact(space, key)
     }
 
     /// This thread works for this function now.

@@ -11,10 +11,9 @@ use ciris_persist::federation::edition2::fixture_genesis::{
     bundle_v2, install_ceremony_v2, mock_attestation_root_der, recover_v2, FAMILY_KEY_ID,
     HOLDER_SEEDS,
 };
-use ciris_persist::federation::edition2::genesis::{add_test_attestation_root, genesis_in_force};
+use ciris_persist::federation::edition2::genesis::add_test_attestation_root;
 use ciris_persist::federation::edition2::halt::{
-    checkpoint_fuse, halt_in_force, put_accord_row, put_invocation, HaltRoster,
-    FAMILY_CONSTITUTIONAL,
+    checkpoint_fuse, halt_in_force, put_accord_row, put_invocation, FAMILY_CONSTITUTIONAL,
 };
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::FederationDirectory;
@@ -119,7 +118,10 @@ async fn a_node_that_lost_its_facts_is_still_halted() {
         let tests = ceg.for_tests();
         if lost.starts_with("the latch") {
             assert!(tests.fact("HALTS", &latch).await.unwrap().is_some());
-            tests.delete_fact("HALTS", &latch).await.unwrap();
+            // both copies
+            for copy in tests.fact_keys("HALTS").await.unwrap() {
+                tests.delete_fact("HALTS", &copy).await.unwrap();
+            }
         }
         if lost == "the latch and the record" {
             assert!(tests.fact("FOLD", &row.0).await.unwrap().is_some());
@@ -164,7 +166,15 @@ async fn a_halt_by_a_key_that_has_no_seat_any_more_is_lost_with_the_records() {
         }
         let ceg = CegBackend::open(&path).await.expect("open");
         if lost == "the latch" {
-            ceg.for_tests().delete_fact("HALTS", &latch).await.unwrap();
+            assert!(ceg
+                .for_tests()
+                .fact("HALTS", &latch)
+                .await
+                .unwrap()
+                .is_some());
+            for copy in ceg.for_tests().fact_keys("HALTS").await.unwrap() {
+                ceg.for_tests().delete_fact("HALTS", &copy).await.unwrap();
+            }
         }
         assert_eq!(stands(&ceg, row).await, lost != "records", "{lost}");
         // the statement is held all the same, for who looks
@@ -188,21 +198,11 @@ async fn a_halt_by_a_key_that_has_no_seat_any_more_is_lost_with_the_records() {
         let again = put_accord_row(&ceg, &statement).await;
         println!("AGAIN {again:?}");
         assert!(again.is_err() && !stands(&ceg, row).await);
-        // the door that is named applies it, for good
-        let state = genesis_in_force(&ceg).await.unwrap();
-        let mut applied = 0;
-        for bundle in &state.valid {
-            let roster = HaltRoster::from_placement(bundle);
-            let put = put_invocation(&ceg, &statement, Some(&roster)).await;
-            applied += usize::from(put.is_ok());
-        }
-        assert_eq!(applied, 1, "one bundle seats the signer");
-        assert!(stands(&ceg, row).await);
-        assert_eq!(ceg.halts_not_applied().await.unwrap(), []);
+        // and no other door applies it: since 63.9.0 the crate's own takes no roster either
+        assert!(put_invocation(&ceg, &statement).await.is_err());
         checkpoint_fuse(&ceg, FAMILY_KEY_ID).await.unwrap();
-        drop(ceg);
-        let ceg = CegBackend::open(&path).await.expect("open");
-        assert!(stands(&ceg, row).await, "also after an open");
+        assert!(!stands(&ceg, row).await);
+        assert_eq!(ceg.halts_not_applied().await.unwrap().len(), 1);
     }
 }
 

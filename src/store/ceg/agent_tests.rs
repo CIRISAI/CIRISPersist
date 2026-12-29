@@ -970,6 +970,66 @@ async fn under_another_master_the_records_are_found() {
     rename(&new, [4; 32]).await;
     assert_eq!(keys_in(&new, &[spaces::AGENT_NOTES]).await, 3);
     assert_eq!(new.news().damaged[0].kind, "AGENT_NOTES");
+    // a damaged view that says nothing of another agent does not stop it, and nothing is shown
+    drop(new);
+    damage(folder.path(), "88001");
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    assert_eq!(rename(&new, [5; 32]).await.1.records, 1);
+    let is = new.agent_record_versions(a, &at([5; 32], 0)).await;
+    assert_eq!(is.unwrap().len(), 2);
+    let is = new.agent_record_view(a, &at([5; 32], 0)).await;
+    assert_eq!(is.unwrap(), None);
+}
+
+/// A damaged edge goes with its node, and leaves no key at either end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_damaged_edge_goes_with_its_node() {
+    let folder = tempfile::tempdir().unwrap();
+    let here = GraphScope::Local;
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    let put = new.upsert_node(node("user/1", here, 1, 1, ""), 0, false);
+    put.await.unwrap();
+    for (id, with, text) in [("tie", "user/1", "Numbat"), ("other", "user/3", "Wombat")] {
+        let mut e = edge(id, (with, "user/2"), here, 1);
+        e.attributes = json!(text);
+        new.upsert_edge(e, false).await.unwrap();
+    }
+    drop(new);
+    damage(folder.path(), "Numbat");
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    assert!(new.delete_node("user/1", here, true).await.unwrap());
+    assert_eq!(keys_in(&new, &[spaces::GRAPH_EDGES]).await, 1);
+    assert_eq!(keys_in(&new, &[spaces::GRAPH_EDGES_AT]).await, 2);
+    assert!(files_with(folder.path(), b"umbat").is_empty());
+}
+
+/// While the names are half made no door that finds by a name answers, each asked alone. What is found by its row is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn while_the_names_are_half_made_no_name_is_told() {
+    let folder = tempfile::tempdir().unwrap();
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    let (a, key) = ("agent/a", id(7));
+    assert_eq!(new.agent_record_versions(a, &key).await.unwrap(), []);
+    let half = new.statements::<_, crate::graph::Error, _>("a test", |s| {
+        let _alone = s.lock();
+        s.store.change(&[ceg_store::log::Change {
+            space: spaces::NAMES_UNDER_WAY,
+            key: &[0],
+            value: Some(&[]),
+        }])?;
+        Ok(())
+    });
+    half.await.unwrap();
+    let said = [
+        new.agent_record_versions(a, &key).await.err(),
+        new.agent_record_view(a, &key).await.err(),
+        new.agent_records_forgotten_beside(a).await.err(),
+    ];
+    for (n, e) in said.into_iter().enumerate() {
+        let why = e.unwrap_or_else(|| panic!("door {n} answers")).to_string();
+        assert!(why.contains("Engine::make_new_content_keys"), "{why}");
+    }
+    assert_eq!(new.agent_records_noted(a).await.unwrap(), []);
 }
 
 /// How long the renaming takes, and how much is written. Run by hand: `--run-ignored only`.

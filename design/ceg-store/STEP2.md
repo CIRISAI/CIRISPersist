@@ -209,9 +209,9 @@ tell, and this store's news says nothing of it.
 
 **A node starts also where a whole log is lost** (`begin_lost_anew` is on). The store sets the files of that log aside in its folder and begins it anew.
 `Signal::LogLost` and `News::logs_lost` say which log, which files, and what it means: with the statements every erasure is forgotten, so an erased
-statement that comes in again is taken as new; and the files set aside may hold text that no erasure reaches. They stay until the host has looked and
-calls `Engine::remove_files_set_aside(log)`. **Known:** where no file of the log is left, none is set aside, and only the open that begins it anew says
-so (`a_node_starts_though_a_whole_log_is_lost` in `tests/ceg_shell.rs`).
+statement that comes in again is taken as new; and the files set aside may hold text that no erasure reaches. Every open tells of the loss
+until the host calls `Engine::remove_files_set_aside(log)`, which says that it is judged and removes the files; also where no file of the log was left
+(`a_node_starts_though_a_whole_log_is_lost` in `tests/ceg_shell.rs`).
 
 **The index breaks while the node runs** (`News::index`, `Signal::IndexBroke`): the store makes it again from the log, and other calls wait meanwhile, some 13 seconds
 with 1,000,000 rows (part D's number). If that fails twice, whatever needs the index is an error, "the index is broken", and never "not there"; the rest
@@ -233,9 +233,10 @@ and a host that is slow or gone holds nothing up. Whoever takes a receiver late 
 |---|---|
 | `LogLost { log }` | a whole log was lost and is begun anew |
 | `Unfinished { work }` | a work over the whole store did not come to its end; the news says how much is left |
+| `StoppedForWrites` | the store takes no writes any more until the node is started anew; reads go on |
 | `IndexBroke` | the index broke while the node ran |
 | `AtOpen { records_lost }` | this open found damage, or facts are lost, now or since an earlier open |
-| `OpenedWithoutRoot` | the engine's start put no genesis over damaged statements |
+| `OpenedWithoutRoot` | the engine's start put no genesis, for statements are damaged or their log was lost. At every start, until a root is in force |
 | `DeletionWaits { read }` | a deletion for good was held up, the first that rests on this read |
 | `KeyMissing { what }` | the content master or the pair is missing, and what needs it waits for the host |
 | `NewKey { what }` | the host ordered a new key for a missing one, now or before this open |
@@ -251,20 +252,28 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | what | about it |
 |---|---|
 | `records_lost`, `records_lost_since` | the state, and when the store first wrote it down (the time of its file, which a copy may change) |
+| `statements_lost` | signed statements were lost, and nobody can name them. It stays, like `records_lost` |
+| `losses` | how many losses without a name the store has counted, of records and of statements. More than seen before: something more was lost since |
 | `logs_lost` | the logs that were lost whole, with the files that are set aside |
-| `index`, `index_broke_at_open` | what the index met while the node ran, and why this open made it again |
-| `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read (KEYS.md, section 11) |
+| `stopped_for_writes` | an error of the disk left the store not knowing what the disk holds: since when, and what it said. Also in `Engine::everything_lost()` |
+| `index`, `index_broken_since`, `index_broke_at_open` | what the index met while the node ran; since when it is broken or being made; and why this open made it again |
+| `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read or was in a lost log; since when (KEYS.md, section 11). It is written down, so it is said at every start until one finds a root in force |
 | `keys_missing` | which key, and how: not found, there and not readable (with file and place), or under another master |
 | `new_keys` | the keys the host ordered for missing ones; see above |
 | `answers` | every line of the table above, with what mends it, the count and the time of the first |
 | `damage_at_open` | the store's own word for the kind of damage, file, place, length, the statement or the fact if a head still says which, and what stands sound next to it as far as the open read. An open tells only of the part it reads; when the index is made again it reads all |
 | `damaged` | the damaged records met since the open, by kind and with their keys, and what mends them. A damaged statement counts as missing until a peer offers it again |
-| `unfinished` | works over the whole store that did not go through the last time they ran, with how many things they could not do and the first error: `withdrawal_sweep`, `takedown_sweep` (it stops at the first error), `drop_held_row, at the open`. In the state "records lost" their reads go on and are counted like all others |
+| `unfinished` | works over the whole store that did not go through the last time they ran, with how many things they could not do and the first error: `withdrawal_sweep`, `takedown_sweep` (a notice that fails stops no other; which it is stands there, and why is in the log), `drop_held_row, at the open`. In the state "records lost" their reads go on and are counted like all others |
 | `halts_in_force_anew` | the held halts that a question put in force again after their record was lost, and since when their time counts (KEYS.md) |
 | `waiting` | the deletions that were held up, by the read they rest on |
 | `mended` | what the store mended by itself since the open |
 | `served_without_merged_receipts` | **the one exception from "damaged is never none"**: the statement is whole and signed, so it is served with the receipts it came with, at its first place (or, if the damage is met while the store is open, at the place the merge gave it, until the next open. ROWS.md, section 13). An error for its key would fail every page of the feed for ever |
 | `bytes_without_record` | files of bytes that nothing names, with hash and length; `None` if it cannot be found out. None unless facts were lost. The backend removes none and takes none back in |
+
+**`Engine::everything_lost()`** is for whoever has to judge, once the news tells of damage. The news has what the open read and what was met since; this
+looks at the whole log and the whole index and has every damaged statement and record by name, also those that nobody has met, and says
+whether more is lost that has no name. A lost record often has one now: the log knows how far it was confirmed, so it cuts nothing off that it had
+confirmed, and the index names what is damaged there. It takes about 0.6 s with 1,000,000 statements, and changes wait meanwhile.
 
 **Beside the news:** `Engine::purges_to_look_at()` lists the purges whose header does not fit their tombstones, or that have none, with what can be
 done. `Engine::words_to_ask()` lists the withdrawn rows that wait for the person's word, and `Engine::bytes_left()` the bytes that were to go
@@ -483,6 +492,10 @@ On the tag `v63.8.0`, all features but those that need Postgres, Python or a mod
 | 9298c066 | 1,100 | **1,074** |
 | a3d9e7b1 | 1,112 | **1,086** |
 | 1dc11798 | 1,126 | **1,100** |
+| e02aff66 | 1,169 | **1,143**; two more ran out of time under a second load, and pass alone |
+| 2a638b15 | 1,176 | **1,150** |
+| 39b1f7e7, the first on v63.9.0 | 1,244 | **1,214**; three tests of 63.8.0's rule for a second row of the same file and one of a waiting row failed too, and are mended since |
+| **35674644, the first commit on the tag** | 1,251, `key_walk_needed` among them for the first time | **1,225** |
 
 **Plain SQLite, without `ceg`, at the same 214dde61 (the code of e34a822c): 3,016 of 3,016 tests pass.** So what the parts changed in
 `src/engine.rs`, `src/retention` and the tests does no harm to the build of today.
@@ -526,20 +539,27 @@ statements of the CEG". `Engine::keeps_tables()` says it beforehand, and no such
 
 - **What writes or reads such rows is an error.** "None" would be true, but a caller takes it for "looked, and there is none": a scoring
   (`src/ask/scoring.rs`) would count no people for an agent whose traces it was sent, and a publisher would think that its content has faded.
-- **What only removes them answers 0**, which is true, and an erasure must not fail for want of rows: `evict_fountain_content_to_tier`,
-  `evict_fountain_content_hard_delete`, `delete_traces_older_than`, and `delete_traces_for_agent_id_hash`, whose door has dropped the
-  traces' bodies before it asks. The signed trace rows stay, on SQLite too.
+- **"0 deleted" is an answer too**, and says "all is cleared". So `delete_traces_older_than` is an error: a host that frees its disk by age asks it until
+  fewer than a batch are gone. So are `archive_audit_range` and `lookup_audit_archive`; until the second commit on v63.9.0 they gave an empty archive.
+- **Who says something else has a reason, by name, in `src/store/ceg/not_kept.rs`.** A test finds each function of the backend that answers without
+  asking the store, and is red if it neither refuses nor is in that table. Among them: the parts of an erasure answer 0
+  (`delete_traces_for_agent_id_hash`, `purge_delete_tombstoned_trace`), for it must not end for want of rows, and so does what removes fountain content,
+  which nobody can write.
 
 **The tables that step 5 takes out.** This backend keeps neither trace rows (`trace_events`, `trace_llm_calls`) nor the audit's
 entries. A trace that comes in a batch is a statement: the statement and its bytes are kept, and the answer is "taken", with 0 rows
-inserted. This node's own trace, `keep_trace_local`, has no statement and is refused by name before anything is done.
+inserted. **On this store such a trace has no row, and nothing removes it by age.** `ask::scoring::trace_holding` counts the statements,
+`ask::blobs` looks whether one names some bytes, `present` reads its owner. `Engine::delete_traces_for_agent_id_hash` takes the bytes of all traces of an agent
+away; the signed statement stays, on SQLite too. `ask::scoring::people_count`
+asks for the trace rows first, and is an error here. `storage_summary()` gives the real length of all files of the store and 0 rows for each table.
+This node's own trace, `keep_trace_local`, has no statement and is refused by name before anything is done.
 `record_entry` is an error, "this store keeps no audit". A host can ask with `Engine::keeps_tables()` (KEYS.md, section 5d).
 
 **What a test does not reach a host can.** Edge's own suite on 4ff2008d met `put_dial_hints`, which no test here had asked for. So
 the functions that are left are sorted by who can reach them, in `step2/NOT-YET-DOORS.md` (`callers.py`, from the compiler's
 own list of calls): (a) nothing calls it, (b) no door reaches it, (c) a `pub` function of `Engine`, `ask`, `present` or `edition2` does.
 
-That does not say that the backend is done. 301 of the 482 functions still answer "not yet", by name in `step2/NOT-YET.md`
+That does not say that the backend is done. 298 of the 483 functions still answer "not yet", by name in `step2/NOT-YET.md`
 (`shell.py not-yet`); no test that takes an address reaches them. Edge's own suite may.
 
 `count.py now NOTES LOG` makes the number and the list of missing functions. The sorting is by the error each test gives.
@@ -919,6 +939,74 @@ a caller cannot miss it. Many of them are among the 177 that step 5 takes out.
 
 The part "blobs" at bce0a2c7 (the slot of a blob, the symbols that a host seals) came in as one commit and not as a merge: sentences
 of `BLOBS.md` were taken out before it, on the lead's word.
+
+## A store that is left alone notes how far it goes
+
+What a call has confirmed is safe without it. But the store's own word of how far its logs go is up to 32 commits behind, and it has no clock. So the
+backend calls `Store::note_the_end` when nothing was written for 2 seconds (`QUIET` in `quiet.rs`); at an orderly stop it flushes, which does that too. The
+first write after a rest starts a thread, which ends with the note, so a node at rest has none. While a node writes without a pause none comes from here. If
+it fails, `News::unfinished` says so until one goes through.
+
+**What one costs:** two syncs, and 96 bytes where one of the two logs was written to, by `how_much_the_note_writes` (`blobs/tests.rs`, by hand): the same
+after a burst of 1, 5, 30 or 60 statements, with 100 held and with 17,000 (an index of 17 MB). 0.3 to 1.3 ms on this cloud machine, whose syncs are fast;
+not measured on a phone. Before the store had this call it was a flush of the index too: 73 KB for one statement with 100 held, 781 KB for 60 with
+17,000 held.
+
+Not on a store that leaves nothing behind, nor on the simulated disk of the power-cut tests, whose operations are counted.
+
+**What can wait is written then too** (`later.rs`). Some changes of facts may be lost in a crash, for they can be made again, and are not worth a
+sync: `store.later(..)`. They wait in memory and go with the next change of facts, whoever makes it, in the same commit; or before this note, or at
+the end; or by themselves when 4,096 wait. **That last one is the only case in which a read waits for a sync**: the one that proves the 4,096th statement since the
+last change of facts writes them all, in 4 commits. No read of the store sees them meanwhile: ask `store.waiting(space)` first and the store after it. For one key the
+last word counts. The first who use it are the proofs of statements: a proof kept in the index alone was made again with another outcome when only the index was
+lost.
+
+## The upkeep that a host's clock asks for
+
+`EngineMaintenance::Ceg(..).maintain()` gives the room of erased statements and of replaced facts back to the disk (`upkeep.rs`). **Nothing else does.** A
+host that matches on `EngineMaintenance` needs an arm for `Ceg` once it switches the feature on.
+
+- **When:** where a quarter or more is dead, as SQLite's `maintain` does; of the facts at least 4 MB too, one segment, for each step writes needed facts again.
+- **Bound:** a call looks at 4 segments of statements (64 MB each) and the next goes on behind them; where nothing was erased since the last round it looks
+  at none. 1,000,000 statements of 3 KB are some 50 segments: 13 calls, three and a quarter hours at one each 15 minutes. Changes take turns with it: one look or one step
+  is the longest that a change waits, and then it is let in.
+- **How long a put waits**, measured with 1,000,000 rows of 3 KB and 100,000 facts of 200 bytes, one of three rows erased in the first 200,000, one put each
+  millisecond (`upkeep.rs`, `how_long_a_put_waits` and `.._on_sqlite`, by hand; release build, virtual disk of a cloud machine, files in the system's memory, one run):
+
+  | beside | took | longest wait of a put |
+  |---|---|---|
+  | nothing | | 0.23 s (the next longest 0.05 s) |
+  | the first `maintain()`, with tidying of facts | 2.5 s | **0.29 s** |
+  | the second and third, statements alone | 1.4 s, 0.6 s | 0.12 s, 0.08 s |
+  | reading one segment of statements (`usage`) | 0.06 s | 0.06 s |
+  | reading all facts (`usage_facts`) | 0.08 s | 0.07 s; it grows with the facts |
+  | one step of tidying facts (`tidy_facts`) | 0.27 s | 0.26 s: all of the step |
+  | SQLite's `maintain()` with its VACUUM, as many rows, one of three deleted | 30.2 s | **30.2 s: all of it** |
+
+  Not measured: how long a read waits, files that have to come from the disk first, a phone.
+- **The last segment of statements is never tidied.** So a store with less than 64 MB of statements does not get smaller, whatever is erased, and up to one segment
+  of dead room can stay for good. Up to a quarter of each other segment can stay too.
+- **A full disk is no error:** `skipped_reason` is SQLite's `free_space_low`, with the bytes needed and free. **Damage** stops the tidying of its segment only;
+  `News::unfinished` and `Signal::Unfinished` name it.
+- **Expired rows:** a key that ended 180 days ago goes from the read model, as on SQLite, and its signed record stays. Telemetry, incidents and the
+  secrets' access log are not kept here, and are not in the report.
+- `vacuum_substrate()` does the same for all segments at once. `prune_audit_chain` and the retention policies are "not yet": nothing in this crate calls them; the 0.7.11 candidate of the Server does not either (the lead's look).
+- **Seen:** 2,000 rows of 1 KB with 1,500 erased and 300 facts replaced ten times, with small segments: 4.18 MB before and 1.93 MB after, in 4 calls. Power cuts in a
+  tidying are step 1's proofs (`store_cuts::a_power_cut_loses_nothing`, with both kinds of tidying, and `proof_beside::a_cut_in_an_erasure_beside_a_tidying`), and are not
+  written again here.
+
+## What is checked before a commit is named
+
+- The whole suite in a build folder that nothing else uses, with nothing else building or running beside it. Two worktrees with one folder replace each
+  other's test programs without a word, and a second load makes slow tests run out of time. Both happened.
+- The names of the tests that fail, compared with `step2/tests/take-an-address-and-fail.tsv`.
+- Clippy with `-D warnings` on the library and all tests in three sets: with `ceg ceg-under-test`, with `ceg`, without.
+- All tests built with a set that has Postgres (`postgres scrub sqlite test-anchor encrypted-kv secrets ceg ceg-under-test`). It was left out until 84ee84bf,
+  and a test file did not build there. Nothing is run with Postgres, for lack of a server.
+- `shell.py check`, and the lists made again.
+- **All planted mistakes again, on the commit that is named.** That one was seen to fail once says nothing of later code: a plant of the log's own tests is
+  not found any more since the log writes more words. The shell's are in `step2/plants.py`, with one build for all, some 20 minutes. Each part
+  runs its own on that commit, each script in a build folder of its own that it removes, and the report names each that is not found. A plant whose place has moved counts as not run.
 
 ## The commands
 

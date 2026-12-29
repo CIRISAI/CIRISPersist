@@ -308,7 +308,7 @@ fn a_wrong_bit_while_opening() {
 /// confirmed when it is opened again. An error in the index does not stop it: see `store_again.rs`.
 #[test]
 fn it_stops_after_an_error() {
-    let (mut seen, mut in_index) = (0, 0);
+    let (mut seen, mut in_index, mut in_word) = (0, 0, 0);
     for fault in [Fault::Full, Fault::ShortWrite, Fault::Sync] {
         for at in 0..30 {
             let files = SimFiles::new();
@@ -318,9 +318,20 @@ fn it_stops_after_an_error() {
             files.fail_at(files.operations() + at, fault);
             let mut n = 2;
             let mut failed = None;
-            while failed.is_none() && s.index_news().is_empty() {
+            while failed.is_none() && s.index_news().is_empty() && n < 99 {
                 n += 1;
                 failed = s.put(&[put(n, 1, &b)]).err();
+            }
+            if n == 99 {
+                // It was in the word of how far the log is confirmed. The commit was safe already, and the next one writes
+                // that word anew: nothing is wrong, and nothing is lost.
+                assert!(fault == Fault::ShortWrite && !s.is_stopped());
+                files.heal();
+                s.close().unwrap();
+                let (s, opening) = open(&files).unwrap();
+                assert!(opening.damage.is_empty() && s.feed(0, 999).unwrap().len() == 99);
+                in_word += 1;
+                continue;
             }
             let Some(failed) = failed else {
                 assert!(!s.is_stopped());
@@ -353,7 +364,10 @@ fn it_stops_after_an_error() {
             seen += 1;
         }
     }
-    assert!(seen + in_index == 90 && seen > 20 && in_index > 60, "{seen}, {in_index} in the index");
+    assert!(
+        seen + in_index + in_word == 90 && seen > 20 && in_index > 40 && in_word > 0,
+        "{seen}, {in_index}, {in_word}"
+    );
 }
 
 /// A piece that fills the disk gives its room back, and the store goes on.
@@ -468,6 +482,112 @@ fn an_index_of_another_log() {
     assert_eq!(lists(&s).unwrap(), lists(&again).unwrap());
 }
 
+/// The index of a store with more in it, copied into one with less, or the other way: it is told, and nothing is taken from
+/// it, neither names nor how far the log goes, also where this log has lost facts. Then the names are lost, for the right
+/// index is gone.
+#[cfg(feature = "redb")]
+#[test]
+fn an_index_that_was_copied_in() {
+    use ceg_store::store::Broke;
+    let made = |salt: u64, n: u64, hurt: bool| {
+        let files = SimFiles::new();
+        let mut settings = settings();
+        settings.log.salt = Some(salt);
+        let (s, _) = Store::open(Arc::new(files.clone()), || engine(&files), ByBytes(1), settings).unwrap();
+        for i in 0..n {
+            s.put(&[put(i, i, &statement(&[2], &[4], 1, 1, &[salt as u8; 200]))]).unwrap();
+            s.change(&[Change { space: 1, key: &[salt as u8, i as u8], value: Some(&[1; 200]) }]).unwrap();
+        }
+        s.close().unwrap();
+        let mut disk = files.disk();
+        if hurt {
+            let own: Vec<_> = disk.0.keys().filter(|n| n.starts_with("own-0")).cloned().collect();
+            disk.0.remove(&own[1]);
+        }
+        disk
+    };
+    for (n, other) in [(30, 100), (100, 30), (60, 60), (100, 0)] {
+        for hurt in [false, true] {
+            let what = format!("{n} and {other}, hurt: {hurt}");
+            let mut disk = made(1, n, hurt);
+            let right = open(&SimFiles::from_disk(disk.clone(), false)).unwrap();
+            assert_eq!((right.1.index_broke, right.1.facts_lost), (None, false), "{what}");
+            disk.0.remove("index");
+            let without = open(&SimFiles::from_disk(disk.clone(), false)).unwrap();
+            disk.0.insert("index".into(), made(2, other, false).0["index"].clone());
+            let files = SimFiles::from_disk(disk, false);
+            let (s, opening) = open(&files).unwrap();
+            assert_eq!(opening.index_broke, Some(Broke::OtherLog), "{what}");
+            assert_eq!((opening.index_made_again, opening.facts_lost), (true, hurt), "{what}: {:?}", opening.damage);
+            assert_eq!(opening.damage, without.1.damage, "{what}");
+            assert_eq!(lists(&s).unwrap(), lists(&without.0).unwrap(), "{what}");
+            for i in 0..other {
+                assert!(matches!(s.fact(1, &[2, i as u8]), Ok(None)), "{what}: a name of the other store");
+            }
+            s.close().unwrap();
+            let (_, opening) = open(&files).unwrap();
+            assert_eq!((opening.index_made_again, opening.index_broke), (false, None), "{what}: the second open");
+        }
+    }
+}
+
+/// Logs that are lost whole and begun anew have other salts. While one of the two still says the old one, or nothing says any,
+/// the index is this store's and gives the names of the lost facts.
+#[cfg(feature = "redb")]
+#[test]
+fn an_index_whose_logs_are_lost() {
+    use ceg_store::store::Broke;
+    let opened = |files: &SimFiles, salt: u64| {
+        let mut settings = settings();
+        (settings.log.salt, settings.log.begin_lost_anew) = (Some(salt), true);
+        Store::open(Arc::new(files.clone()), || engine(files), ByBytes(1), settings).unwrap()
+    };
+    let without = |files: &SimFiles, log: &str| {
+        let mut disk = files.disk();
+        disk.0.retain(|name, _| !name.starts_with(log));
+        SimFiles::from_disk(disk, false)
+    };
+    let begun = || {
+        let files = SimFiles::new();
+        let (s, _) = opened(&files, 1);
+        (0..9).for_each(|n| _ = s.put(&[put(n, n, &statement(&[2], &[4], 1, 1, b"text"))]).unwrap());
+        (0..9).for_each(|n| s.change(&[Change { space: 1, key: &[n], value: Some(b"v") }]).unwrap());
+        s.close().unwrap();
+        files
+    };
+    let named = |s: &Sim| (0..9).filter(|n| matches!(s.fact(1, &[*n]), Err(Error::Damaged { .. }))).count();
+
+    // both at once
+    let files = without(&without(&begun(), "log-0"), "own-0");
+    let (s, opening) = opened(&files, 2);
+    assert_eq!((named(&s), opening.index_broke, opening.facts_lost), (9, None, true));
+    s.close().unwrap();
+    let (s, opening) = opened(&files, 3);
+    assert_eq!((named(&s), opening.index_broke, opening.index_made_again), (9, None, false));
+
+    // the statements, later the facts
+    let files = without(&begun(), "log-0");
+    let (s, opening) = opened(&files, 2);
+    assert_eq!((s.facts(1, b"", 99).unwrap().len(), opening.index_broke, opening.facts_lost), (9, None, false));
+    assert!(opening.statements_lost);
+    s.close().unwrap();
+    let files = without(&files, "own-0");
+    let (s, opening) = opened(&files, 3);
+    assert_eq!((named(&s), opening.index_broke, opening.facts_lost), (9, None, true));
+    assert!(opening.statements_lost, "of the open before: no file of that log is left to say so");
+
+    // the facts, later the statements: the limit that the docs name
+    drop(s);
+    let files = without(&begun(), "own-0");
+    let (s, opening) = opened(&files, 2);
+    assert!(!opening.statements_lost);
+    assert_eq!((named(&s), opening.index_broke, opening.facts_lost), (9, None, true));
+    s.close().unwrap();
+    let files = without(&files, "log-0");
+    let (s, opening) = opened(&files, 3);
+    assert_eq!((named(&s), opening.index_broke, opening.facts_lost), (0, Some(Broke::OtherLog), true));
+}
+
 /// An open says why the index that was there was of no use, and nothing if there is nothing to say.
 #[cfg(feature = "redb")]
 #[test]
@@ -573,6 +693,18 @@ mod no_sync {
         Store::open(Arc::new(files.clone()), index, ByBytes(1), settings())
     }
 
+    /// A first open that was cut short may leave the note of the statements' first segment alone. That is still a new store.
+    #[test]
+    fn where_syncs_are_not_kept_the_first_note_alone_says_nothing() {
+        let files = SimFiles::new();
+        drop(open_best(&files).unwrap());
+        let mut disk = files.disk();
+        disk.0.retain(|name, _| name == "newest-log");
+        assert_eq!(disk.0.len(), 1);
+        let (_, opening) = open_best(&SimFiles::from_disk(disk, false)).unwrap();
+        assert!(!opening.statements_lost && !opening.facts_lost, "{opening:?}");
+    }
+
     #[test]
     fn where_syncs_are_not_kept_only_a_closed_index_is_believed() {
         let files = SimFiles::new();
@@ -584,6 +716,20 @@ mod no_sync {
         s.close().unwrap();
         let closed = files.disk();
         let made = |files: &SimFiles| open_best(files).unwrap().1.index_made_again;
+        // a log that was begun anew is told of at every open, and that costs no index
+        let mut lost = closed.clone();
+        lost.0.retain(|name, _| !name.starts_with("own-"));
+        let lost = SimFiles::from_disk(lost, false);
+        let (anew, index) = (Loose(lost.clone()), Loose(lost.clone()));
+        let mut word = settings();
+        word.log.begin_lost_anew = true;
+        let index = || ceg_store::index::RedbIndex::open(index);
+        Store::open(Arc::new(anew), index, ByBytes(1), word).unwrap().0.close().unwrap();
+        for _ in 0..2 {
+            let (s, opening) = open_best(&lost).unwrap();
+            assert!(!opening.damage.is_empty() && !opening.index_made_again, "{opening:?}");
+            s.close().unwrap();
+        }
         assert!(!made(&copy(&files)));
         // opened and not closed
         let (s, opening) = open_best(&files).unwrap();
@@ -647,6 +793,55 @@ mod no_sync {
         let (s, found) = open_best(&files).unwrap();
         assert_eq!(found, Default::default());
         assert!(all_there(&s, &all));
+    }
+
+    /// Only the word of the close says how far the log went, and the first of the two opens has it. What is cut off is gone.
+    #[test]
+    fn a_lost_end_is_told_of_for_good() {
+        let files = SimFiles::new();
+        let b = statement(&[2], &[4], 1, 1, b"text");
+        let (s, _) = open_best(&files).unwrap();
+        (0..4).for_each(|n| _ = s.put(&[put(n, n, &b)]).unwrap());
+        s.close().unwrap();
+        let old_word = files.disk().0["confirmed"].clone();
+        let (s, _) = open_best(&files).unwrap();
+        s.put(&[put(4, 4, &b)]).unwrap();
+        s.close().unwrap();
+        let at = open_best(&copy(&files)).unwrap().0.newest().unwrap().unwrap().at;
+        let mut disk = files.disk();
+        Arc::make_mut(disk.0.get_mut("log-00000001").unwrap()).truncate(at.offset as usize);
+        // the log's own word of how far it is confirmed is an older one that came back, and that far it is all there
+        disk.0.insert("confirmed".into(), old_word);
+        let files = SimFiles::from_disk(disk, false);
+        for close in [false, true, false] {
+            let (s, opening) = open_best(&files).unwrap();
+            assert!(opening.statements_lost && s.feed(0, 9).unwrap().len() == 4, "{opening:?}");
+            if close {
+                s.close().unwrap();
+            }
+        }
+    }
+
+    /// Of a store that was used only the word of its close is left: it is not opened as a new one, and the word stays.
+    #[test]
+    fn the_word_of_a_close_is_all_that_is_left() {
+        let files = SimFiles::new();
+        let close = |put_one: bool| {
+            let (s, _) = open_best(&files).unwrap();
+            if put_one {
+                s.put(&[put(1, 1, &statement(&[2], &[4], 1, 1, b"text"))]).unwrap();
+            }
+            s.close().unwrap();
+            let mut disk = files.disk();
+            disk.0.retain(|n, _| n == "closed");
+            assert_eq!(disk.0.len(), 1);
+            SimFiles::from_disk(disk, false)
+        };
+        assert!(open_best(&close(false)).unwrap().1.damage.is_empty(), "there was nothing in it");
+        let left = close(true);
+        for _ in 0..2 {
+            assert!(matches!(open_best(&left).map(drop), Err(Error::Lost { .. })));
+        }
     }
 
     /// The gap that is left, for the lead: the same with the word still there. The log then keeps the old file,

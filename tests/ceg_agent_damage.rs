@@ -298,10 +298,8 @@ async fn a_damaged_node_can_be_shown_again() {
 /// graph alone, and then it stays away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_damaged_note_after_a_change_of_owner() {
-    use agent_scene::{hold, id_of, owns, sign};
-    use ciris_persist::ask::produce::{
-        revoke_owner_binding, BindingScope, GrantPlacement, KeyRevocation,
-    };
+    use agent_scene::{hold, owns, sign};
+    use ciris_persist::ask::produce::{claim_withdraw, BindingScope};
     for hurt in [false, true] {
         let home = tempfile::tempdir().unwrap();
         let t = scene(home.path()).await;
@@ -309,16 +307,8 @@ async fn a_damaged_note_after_a_change_of_owner() {
         if hurt {
             damage(one, "AGENT_NOTES", None).await;
         }
-        let ends = KeyRevocation {
-            revoked_key: &w.a.pen.iss,
-            revoked_after_ms: None,
-            placement: GrantPlacement::SelfScope,
-            cites: &[],
-            trusted_through: &[],
-            asserted_at_ms: scene_clock::now_ms(),
-        };
-        let binding = id_of(&w.agent_bound().await[0]);
-        let end = revoke_owner_binding(&w.p.pen, &ends, &binding.0).unwrap();
+        let binding = &w.agent_bound().await[0];
+        let end = claim_withdraw(&w.p.pen, binding, None, scene_clock::now_ms()).unwrap();
         hold(one, &[sign(&w.p, &end).await]).await;
         let bound = owns(&w.q, &w.a, BindingScope::SelfScope, scene_clock::now_ms()).await;
         hold(one, &bound).await;
@@ -508,4 +498,63 @@ async fn with_the_old_master_back_the_versions_are_open() {
     assert_eq!(standing("user/2").await, Standing::Counts);
     assert_eq!(says(&two, "user/1").await, None);
     assert_eq!(says(&two, "user/2").await, Some(json!({"n": 1})));
+}
+
+/// An open that finds the names half made tells the host, by a signal and in the news. No read by a name is "none" while that stands,
+/// and none is counted. After the host's call it is gone, at the next open too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_tells_of_names_that_are_half_made() {
+    use ciris_persist::store::ceg::Signal;
+    const NAMES: &str = "the names under a content key";
+    let home = tempfile::tempdir().unwrap();
+    let t = scene(home.path()).await;
+    let copy = ceg(t.two())
+        .load_or_init_content_master_row()
+        .await
+        .unwrap();
+    drop(t);
+    let at = format!("sqlite:///{}", home.path().join("two").display());
+    let open = || async { erase_scene::typed_person(0x17, &at, "agent").await.engine };
+    let half = |e: &Engine| -> Vec<&'static str> {
+        ceg(e).news().unfinished.iter().map(|u| u.work).collect()
+    };
+    let here = GraphScope::Local;
+    for orders in [false, true] {
+        let two = open().await;
+        assert!(half(&two).is_empty(), "{:?}", half(&two));
+        // as a cut leaves it, with the old master there again
+        let tests = ceg(&two).for_tests();
+        tests.put_fact("NAMES_UNDER_WAY", &[0], &[]).await.unwrap();
+        drop(two);
+        let two = open().await;
+        assert_eq!(half(&two), [NAMES]);
+        let mut signals = two.store_signals().expect("this backend has signals");
+        let said = std::iter::from_fn(|| signals.try_recv().ok());
+        let it = Signal::Unfinished { work: NAMES };
+        assert_eq!(said.filter(|s| *s == it).count(), 1);
+        for _ in 0..2 {
+            ceg(&two)
+                .get_node("user/1", here)
+                .await
+                .expect_err("half made");
+            let read = two.agent_record_read(&of_node("user/1")).await;
+            read.expect_err("half made");
+            two.agent_graph_sync(true).await.expect_err("half made");
+        }
+        assert_eq!(counted(&two, "graph get_node"), 0);
+        if orders {
+            let made = two.make_new_content_keys().await.expect("the names");
+            assert!(made.is_empty(), "no key was missing: {made:?}");
+        } else {
+            assert!(two.bring_back_content_master(&copy).await.unwrap());
+        }
+        assert!(half(&two).is_empty());
+        assert_eq!(failed(&two, true).await, 0);
+        assert_eq!(says(&two, "user/1").await, Some(json!({"n": 1})));
+        assert_eq!(edges(&two, "user/1").await.len(), 1);
+    }
+    let two = open().await;
+    assert!(half(&two).is_empty());
+    let again = two.make_new_content_keys().await;
+    again.expect_err("no key is missing");
 }

@@ -723,7 +723,7 @@ async fn bad_row(w: &RosterWorld, dsn: &str, kind: Bad) -> Option<Vec<u8>> {
                 &KeyRevocation {
                     revoked_key: &w.b.pen.iss,
                     revoked_after_ms: None,
-                    placement: GrantPlacement::SelfScope,
+                    placement: GrantPlacement::Federation,
                     cites: &[],
                     trusted_through: &[],
                     asserted_at_ms: later_ms(),
@@ -745,7 +745,7 @@ async fn bad_row(w: &RosterWorld, dsn: &str, kind: Bad) -> Option<Vec<u8>> {
                 &KeyRevocation {
                     revoked_key: &w.a.pen.iss,
                     revoked_after_ms: None,
-                    placement: GrantPlacement::SelfScope,
+                    placement: GrantPlacement::Federation,
                     cites: &[],
                     trusted_through: &[],
                     asserted_at_ms: later_ms(),

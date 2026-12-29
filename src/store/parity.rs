@@ -255,6 +255,7 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("read_stream_chunk_hashes", Class::Plumbing),
     ("stream_manifests", Class::Plumbing),
     ("stream_producer", Class::Plumbing),
+    ("streams_of_manifest", Class::Plumbing),
     ("store_stream_sth", Class::Plumbing),
     // v61 (CIRISPersist#934, S4a) — the operator peer add, the known-hash sighting, the purge record write and the trust revocation.
     ("add_peer_record_planned", Class::Plan),

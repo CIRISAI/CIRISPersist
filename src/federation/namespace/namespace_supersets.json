@@ -15741,7 +15741,7 @@
     "decimal_id": "4.2.1.1",
     "claim_id": "CLM-halt-one-row",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/edition2/halt.rs#roster_in_force",
+    "path#symbol": "src/federation/edition2/halt.rs#judge_invocation",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "v62-c4-rc20"
    },
@@ -15945,6 +15945,69 @@
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "v63.4.0-reserved-ids",
     "witness": "tests/root_edge_gate.rs `an_edge_that_names_no_head_is_admitted_and_attaches_no_root` (sqlite, postgres): the door keeps an acceptance edge that names no head and the node's reader attaches no root by it; a later edge that names the anchored head attaches it"
+   },
+   {
+    "decimal_id": "3.1.3.3",
+    "claim_id": "CLM-row-own-content",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/ask/blobs.rs#own_content",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v63.9.0",
+    "witness": "tests/own_content.rs (sqlite, postgres): a row that states the digest of another row's words, name or stream gives nobody those bytes, and its withdrawal cuts none of them; each case beside its control, the author's own row"
+   },
+   {
+    "decimal_id": "4.4.3.22",
+    "claim_id": "CLM-room-key-closed-by-reach",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/ask/key_grants.rs#reach_of",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v63.9.0",
+    "witness": "tests/removal_closes_the_room.rs (sqlite, postgres), for a person's devices and for a voice's room keys: a mint is closed once a key it went to may not have the room's key now, however that key went off its list, and stays open where everybody who has it may"
+   },
+   {
+    "decimal_id": "2.4.1.1",
+    "claim_id": "CLM-foreign-revocation-no-standing",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/ask/route_read.rs#key_lane_set",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v63.9.0",
+    "witness": "tests/owner_binding_stranger.rs `f_a_strangers_revocation_changes_no_reading` (sqlite, postgres): a held `key:revocation` of a key by somebody else changes no reading of that key, its person or its owner"
+   },
+   {
+    "decimal_id": "5.3.3.8",
+    "claim_id": "CLM-stream-head-own-producer",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/ask/chunks.rs#manifest_of",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v63.9.0",
+    "witness": "tests/own_content.rs `a_stream_sealed_by_another_is_no_ones_else_sqlite` and `_postgres`: a file row that names a stream somebody else sealed has no manifest and shows nobody that file"
+   },
+   {
+    "decimal_id": "4.5.3",
+    "claim_id": "CLM-takedown-chat-binding",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/ask/seats.rs#takedown_of",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v63.9.0",
+    "witness": "tests/takedown_rooms.rs `a_takedown_takes_a_messages_words_sqlite` and `_postgres`: a notice that names a chat message and the digest of its words takes the words down for every reader, and they are gone from the store when it is finalized"
+   },
+   {
+    "decimal_id": "3.3.6",
+    "claim_id": "CLM-agent-added-keys",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/ask/agent_keys.rs#keys_of_agent",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v63.9.0",
+    "witness": "tests/agent_occurrences.rs `a_key_the_owner_added_speaks_as_the_agent` and `nobody_else_adds_a_key`: a key speaks as an agent once the agent's owner added it and the key stated the same row, and by nobody else's row"
+   },
+   {
+    "decimal_id": "3.3.6",
+    "claim_id": "CLM-agent-keeps-at-self",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/ask/agent_records.rs#of_another_owner",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v63.9.0",
+    "witness": "tests/agent_records.rs `the_owners_device_reads_what_the_agent_keeps` and `another_owner_gets_nothing_the_agent_kept` (sqlite, postgres): what an agent keeps at `self` is read by its owner's devices, and by nothing of a later owner"
    }
   ],
   "CIRISServer": [

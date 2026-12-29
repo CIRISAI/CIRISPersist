@@ -120,7 +120,7 @@ All give row ids, ascending, each once (`tests/scan_index.rs`, ran). Signed obje
 | `first_held_us` | the first put, never changed | `first_held_us`, `first_held_each` (the lease, the halt, moderation, "held before its key ended") | `Put::first_held`, in **microseconds** |
 | `admitted_us`, the place in the feed | the first put, equal to `first_held_us`; again when receipts merge | the feed and its cursor, nothing else | equal to `first_held`, but for merged statements: a fact |
 | the receipts merged later | a put of a held statement that brings a new receipt | every read of bytes | a fact |
-| voice proofs and their rules | `note_voice_proofs` | `voice_proofs`, once after a start | the index's proofs |
+| voice proofs and their rules | `note_voice_proofs` | `voice_proofs`, once after a start | facts, `VOICE_PROOF` (at first the index's proofs) |
 | edges carried over an upgrade | migration `V315`, nobody else | `root_edges_carried` | a fact, written by the mover of step 4. Empty in a new store |
 | the generation and the last 4,096 changes | triggers | section 4 | memory |
 | why a row is held | the fold | `fold_held`; `Engine::edition2_held_reason` and `voice_status` only ask that | the part "fold" |
@@ -353,6 +353,22 @@ What part D found about a damaged statement 1 that was put again as number 3 (it
 
 The lead has accepted the third line as a known difference under damage.
 
+**What is over a row, where one between is damaged** (mended after the review of step 3). A damaged row is missing, so it is
+over nothing and no way leads through it. `Over` and `OverIn` had gone through it from the seeds up, by the index, and had stopped at it
+from the few rows of the asked families down, so the answer changed with the number of rows held. Now both stop. The text of each
+row on a way from a seed to an answer is read for that, and of no other. Test: `no_way_leads_through_a_damaged_row`; it goes red without that read,
+and where a damaged seed counts as an answer.
+
+The price, only where more than 256 rows of the asked families are held (6,000 rows over one key record, 400 of them rosters; debug build, best of 5):
+
+| | before | now |
+|---|---|---|
+| `OverIn`, each roster names the one before | 60 ms | 89 ms |
+| `OverIn`, half of the rosters name the whole talk | 65 ms | 292 ms |
+| `Over`, every row is an answer | 58 to 63 ms | 296 to 300 ms |
+
+`Over` without families is asked only over a device's removal and its landing (`life_signs`, `removal_steps`), which have few rows over them.
+
 **The first-held time is the least of all copies not erased**, not the one of the highest number: this device did
 hold the statement then, and the lease and "held before its key ended" ask just that. The bytes and the
 place in the feed come from the highest number that can be read.
@@ -424,7 +440,23 @@ second, or after a cut until the call comes again. It changes no answer: each of
 it only when the row itself is not held (`src/ask/rows.rs:2668`, `seats.rs:705` and `998`, `withdrawals.rs:196`,
 `src/engine.rs:3284` and `9813`).
 
-**`note_voice_proofs`.** No fact: the proofs are in the index and may be lost.
+**`note_voice_proofs`: a proof is a fact.** At first the proofs were in the index alone, "for they can be made again". But what a statement
+is proven to be rests on what was held when it was proven, so a proof made anew need not come out the same, and "beside" found an answer that changed when only the
+index was lost. SQLite keeps the proofs in a table, so here they are facts.
+
+- **One fact for each proven statement**, in the space `VOICE_PROOF`. Key: the 8 bytes of the rules' number, then the statement's id. No value. About 96 bytes in the
+  log (read off the log's format, not measured). Not by the statement's number in the log: a log that is begun anew gives the number to another statement.
+- **No sync more.** A new proof waits in memory for the next commit of facts, for two quiet seconds, or for the close.
+- **THE LIMIT THAT STAYS: a proof made in the last 2 seconds before the process is killed is made again at the next start. SQLite loses it only when
+  the power goes.** It is seldom seen, for nearly every proof
+  comes out the same. The lead has accepted it: else the first read of each new row would wait for the disk.
+- Under other rules nothing is proven, as in SQLite. Once a statement is proven under them, its old proof goes.
+- **An erasure takes the proof along**, in the same way, without a sync. If a cut leaves one behind, it is of no statement; it goes at once when that statement
+  comes again, before it is kept. So nothing is walked at an open.
+- **An index that is lost** is made again with the proofs in it, for they are in the log of facts. If the facts are lost, that is in the news as for any other, and every
+  statement is proven anew and noted. A store written before this has no such facts: the same.
+- Tests: `tests/ceg_proofs.rs` (red before), `a_statement_that_comes_again_is_not_proven_by_an_old_proof`, `a_proof_left_behind_goes_when_its_statement_comes`,
+  and `proofs_are_kept_by_their_rules_and_go_with_the_statement`, compared with SQLite.
 
 These are two transactions already today, so nothing new: the attestation, then the statement (`typed.rs:801`);
 the hold of a short bundle, then its voices (`genesis.rs`, "Every row and every voice"); a statement and its fold
@@ -720,11 +752,16 @@ names, as Persist does. A read is never an error, a blob is never half there, an
 - **After a panic the lock goes on.** What the second call says is then either what a whole call says or what a second one says: a drop
   says 0 and not 2, a delete says "was not held", a batch of chunks says that the place is taken. The caller of the first call was told nothing.
 
+**All of them again, on any commit:** `python3 design/ceg-store/step2/plants_rows.py FOLDER` writes 92 mistakes into a checkout, builds once and runs the tests
+with each: 56 of the reads, the rule, a genesis and the threads, and a write without the lock for each of the 36 functions, `drop_held_row` among
+them. It takes some 20 minutes on four cores. On `c38d7e5b` none was missed (that commit is taken back since). A mistake whose text is gone stops it, by name. Not in it: the
+comparison with a deceived count (chance), the stub of a row not held (`tests/ceg_erase.rs`, by hand), and `tests/ceg_damaged_row.rs` and `tests/halt_lost.rs`.
+
 **Mistakes planted, each alone:**
 
 | the mistake | found by |
 |---|---|
-| a write takes no lock (each of the 35 functions there were; `drop_held_row` came later and was not tried) | 34 by the count of the locks; `store_planned_blob` already by a read that finds a row without bytes |
+| a write takes no lock (each of the 35 functions there were) | 34 by the count of the locks; `store_planned_blob` already by a read that finds a row without bytes |
 | the same, but the count is deceived, so that only the comparison with SQLite can tell | 34 of 35, four of them not in every run, for it is chance who meets whom. Not `removal_ack_put`: it keeps the first time, and nothing reads that time |
 | the lock let go and taken again between the look and the change | two locks in one call |
 | a read of voices takes the lock | the count |
@@ -791,8 +828,7 @@ store, twice and apart from each other; the test is `tests/halt_history.rs` of "
 it was judged. It writes the latch, the fuse begins at that read, and the halt stands after a start. So a halt that was held and never judged is applied by the
 first question. The two cases with "the node goes on" are not applied by it, on either store.
 
-**Which door applies such a halt** (run). Not the usual one: `put_accord_row` judges it under the bundle in force and refuses it again.
-`halt::put_invocation` with the roster of the held bundle that seats the signer does, and the halt stands also after a checkpoint and an open. Neither
-`Engine` nor Python has a door for that: a host needs the crate's own functions.
+**Which door applies such a halt** (run). None, since 63.9.0: `put_accord_row` and `halt::put_invocation` judge it under the bundles in force and refuse it, and the crate's
+door takes no roster any more. Up to 63.8.0 `halt::put_invocation` with the roster of the held bundle that seats the signer did.
 
 A halt that was set by the Python door `set_active_halt` (`ffi/pyo3.rs:5241`) has no statement at all, so it is gone with its latch (read).

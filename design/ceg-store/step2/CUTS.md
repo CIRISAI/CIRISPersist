@@ -101,7 +101,8 @@ a delete that left its bytes was not seen. It searches first now.
 
 ## The planted mistakes
 
-Each alone, in a copy. "Third" is a third state.
+Each alone, in a copy. "Third" is a third state. **Planted once by hand, on the sources of 474dd19f or a commit shortly before it, and not run again**, but for "a halt cleared and set": that one is
+in `plants_keys.py` and runs on every commit that is named.
 
 | the mistake | found |
 |---|---|
@@ -210,7 +211,7 @@ by the open of the first and kept by the second, on purpose, and the door asked 
 | a canonical seat is added | 1 | 0 | | |
 | a file list is kept | 4 | 3, and 4 with records lost | all | |
 | a file list is taken from the cache | 3 | 2 | 1 | 1, see 8 |
-| the same with records lost (KNOWN, told to "blobs") | 2 | 1 | | 1: nothing goes, for the list waits for its own row; the node says "none" and then "here", at every pass, and a cut leaves "none" |
+| the same with records lost | 3 | 2 | 1 | 1, see 8. Up to the mend of "blobs" (a019ba25) nothing went here: the list waited for its own row |
 | a device's own content keys | 2 | 1 | 1 | |
 | the members remove a reported row | 1 | 0 | | |
 | that removal is closed | 2 | 1 | 1 | |
@@ -289,7 +290,7 @@ says its keys at each start, and that runs the sweep. So a cut in these two is e
 the door draws a new key and stores the words again, and they are read (run, from every state). The first ones stay. **A withdrawal of the row leaves them too** (run on SQLite, where all of this is the
 same). What stays is sealed and its key is nowhere, so it tells nobody anything; it takes room for good. For the owner: the seal before the bytes, or in one write with them.
 
-Planted, each caught: words that are sealed again get no seal; the note of a row is made only by who puts the bytes; the first delete after a start does nothing; the first wrap after a start is not written.
+Planted once by hand (for c55b9e81), not run again, each caught: words that are sealed again get no seal; the note of a row is made only by who puts the bytes; the first delete after a start does nothing; the first wrap after a start is not written.
 
 ### The open that finds the loss
 
@@ -297,7 +298,7 @@ A bit is wrong in the log of the device's own facts, and the index is gone. 27 p
 end and is cut off. That open is cut behind each of its operations, 16,272 disks. **No cut makes the store say later that nothing is lost, and it serves the same as without
 a cut.** With both content keys lost a device makes a new pair, and a cut makes no second.
 
-Planted here, each caught: the loss written down after the index is made again; never written down; the new content key not found again; a tombstone in a change of its own behind its header, with a
+Planted here once by hand (for 96392089), not run again, each caught: the loss written down after the index is made again; never written down; the new content key not found again; a tombstone in a change of its own behind its header, with a
 door that stops at the header.
 
 ### Doors that were not cut
@@ -328,13 +329,15 @@ some way. The cases above are 24, 13 and 12, but these are cases and not functio
 
 - **`accord_history`** (`tests/halt_history.rs`, run on SQLite and on the new store, by the part "rows" too). It is the first question about the accord after a start:
 
+  **Since 63.9.0** the door that keeps a halt writes it down too, and so does each start, which puts its bundle. So in the lines below it is the start that does it, and the read finds it done.
+
   | what is lost | the node | the time |
   |---|---|---|
   | nothing | halted | runs on |
   | the latch, or the latch and the record that the halt was judged; the signer has a seat in the bundle in force | **halted again by this read**, also after a start | begins anew at the read |
   | the halt is held and was never judged | the same | the same |
   | the latch alone; the signer has no seat any more | the same, by the record | the same |
-  | the latch and the record; the signer has no seat | **goes on**, also after a start. The halt is listed as not in force. Only `halt::put_invocation` with the older bundle's roster brings it back | |
+  | the latch and the record; the signer has no seat | **goes on**, also after a start. The halt is listed as not in force. No door brings it back since 63.9.0; before, `halt::put_invocation` with the older bundle's roster did | |
   | the latch, and the statement is damaged | **goes on**, also after a start. The halt is not listed. On SQLite, if the statement has lost its form and not only its signature, the whole history is an error | |
 
   **The host is told on the new store**: `News::halts_in_force_anew` has the halt's row, the accord, whether this node had judged the halt before, and since when its time counts; `Signal::HaltInForceAnew` goes

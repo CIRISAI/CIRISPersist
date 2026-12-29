@@ -68,6 +68,11 @@ fn look(s: &Sim, truth: &Truth, lost: &[Vec<u8>], what: &str) -> Vec<Vec<u8>> {
         }
     }
     assert!(listed.iter().all(|k| truth.contains_key(k)), "{what}: a name that is none: {listed:?}");
+    let mut damaged = listed;
+    damaged.retain(|k| s.fact(1, k).is_err());
+    let mut named: Vec<_> = s.losses().unwrap().facts.into_iter().filter(|f| f.0 == 1).map(|f| f.1).collect();
+    named.sort();
+    assert_eq!(damaged, named, "{what}: what the door for losses names");
     not_there
 }
 
@@ -157,7 +162,11 @@ fn an_index_that_does_not_fit_gives_its_names() {
         let files = SimFiles::from_disk(disk, false);
         for n in 0..3 {
             let (s, opening) = open_as(&files, 1, anew()).unwrap();
-            assert!(opening.facts_lost, "{how}: {opening:?}");
+            // the log has noted where its end was, and the index has all up to there: these are all the names
+            let of_one = |n: usize| (&opening.damage[n].file, opening.damage[n].at, opening.damage[n].kind);
+            let twice = (1..opening.damage.len()).find(|n| (0..*n).any(|o| of_one(o) == of_one(*n)));
+            assert_eq!(twice, None, "{how}: told twice: {opening:?}");
+            assert_eq!(opening.facts_lost, how != "the last one shorter", "{how}: {opening:?}");
             assert_eq!(look(&s, &truth, &lost, how).len(), 0, "{how}, open {n}");
             // the piece's record as well: it is held, and damaged or right
             assert!(s.has_piece(&id(7)).unwrap(), "{how}");

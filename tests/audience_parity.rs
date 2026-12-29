@@ -29,6 +29,8 @@
 #![cfg(all(feature = "sqlite", feature = "test-anchor"))]
 #![allow(unexpected_cfgs)]
 
+#[path = "common/big_stack.rs"]
+mod big_stack;
 #[cfg(feature = "postgres")]
 #[path = "common/fresh_pg.rs"]
 mod fresh_pg;
@@ -601,8 +603,12 @@ fn write(out: &BTreeMap<String, Rounds>) {
     std::fs::write(path, serde_json::to_string_pretty(&v).expect("json")).expect("write");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_audience_and_the_seat_answer_as_the_scan_does() {
+#[test]
+fn the_audience_and_the_seat_answer_as_the_scan_does() {
+    big_stack::big(both_databases);
+}
+
+async fn both_databases() {
     let mut out: BTreeMap<String, Rounds> = BTreeMap::new();
     out.insert(
         "sqlite".to_owned(),

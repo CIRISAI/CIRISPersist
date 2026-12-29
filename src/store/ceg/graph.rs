@@ -186,7 +186,12 @@ fn forget_edge(store: &CegStore, batch: &mut Batch, keyed: &Keyed, edge: &Sha) -
 ///
 /// One that is damaged keeps its old name. No call finds it any more, and the news names it.
 pub(super) fn rename_all(store: &CegStore, master: &[u8; 32]) -> Kept<usize> {
-    const AT_ONCE: usize = 256;
+    // few in tests, so that there is more to cut
+    const AT_ONCE: usize = if cfg!(feature = "ceg-under-test") {
+        4
+    } else {
+        256
+    };
     let (keyed, mut renamed) = (Keyed(*master), 0);
     for some in under(store, spaces::GRAPH_NODES, &[])?.chunks(AT_ONCE) {
         let (mut batch, before_it) = (Batch::default(), renamed);
@@ -283,7 +288,12 @@ impl CegBackend {
     async fn keyed(&self) -> Result<Keyed, Error> {
         let master = self.load_or_init_content_master().await;
         let failed = |e| Error::Backend(format!("ceg: the key of the graph's names: {e}"));
-        Ok(Keyed(master.map_err(failed)?))
+        let keyed = Keyed(master.map_err(failed)?);
+        self.store("the names of the graph", |store| {
+            Ok(super::own_keys::all_named(store)?.map_err(Error::Backend)?)
+        })
+        .await?;
+        Ok(keyed)
     }
 }
 

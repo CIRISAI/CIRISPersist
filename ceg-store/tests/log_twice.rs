@@ -114,7 +114,7 @@ fn has(told: &[Damage], d: &Damage) -> bool {
 
 /// These are mended by the open that tells of them: the next one has nothing to tell.
 fn is_mended(d: &Damage) -> bool {
-    d.file == "tidying" || d.file == "own-first"
+    ["tidying", "own-first", "confirmed"].contains(&&*d.file)
 }
 
 /// What is not there any more, and that nothing on the disk says, is told once, by the open that sees it: a chain
@@ -142,6 +142,10 @@ fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Op
             noted(f) > u32::from(durability == Durability::BestEffort) && !image.iter().any(|f| begun(&f))
         }
         n if n.starts_with("log-") || n.starts_with("own-0") => f.len() > 1024,
+        // the word of a log that is just begun says nothing either
+        "confirmed" => {
+            f.chunks(512).any(|w| w.starts_with(b"cegsures") && w.len() >= 32 && w[12..20] != [1, 0, 0, 0, 0, 4, 0, 0])
+        }
         n => !n.starts_with("bytes") && !f.is_empty(),
     });
     let bare_why = bare.is_none().then(|| why(look(&Disk1(Mem::from(image.clone()), durability), Model::default())));

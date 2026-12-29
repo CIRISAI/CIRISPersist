@@ -9,14 +9,17 @@
 //! is not an m-of-n act: the pre-commitment is the safeguard.
 //!
 //! - I2874: the recovery bundle is placed through the import door
-//!   (`put_genesis_bundle`), and the halt roster in force is the recovery
-//!   bundle's, with the holder still seated (by identity-ref) on a new key.
+//!   (`put_genesis_bundle`), it is the head, and the holder is still seated
+//!   (by identity-ref) on a new key.
 //! - I2875: a constitutional halt signed by the holder's OLD key, offered
-//!   after the recovery, is not admitted: the roster no longer places that
-//!   key, so it WAITS by name (`federation_attester_key_unknown`, the
-//!   reader's unplaced-key reading, CC 4.2.1.1), and no halt latches. The
-//!   same holder's halt under its new key latches (the control). An old-key
-//!   halt that latched here would be a hole, not a reading.
+//!   after the recovery, is not admitted: the bundle in force no longer
+//!   seats that key, so it WAITS by name (`federation_attester_key_unknown`,
+//!   CC 4.2.1.1), and no halt latches. The same holder's halt under its new
+//!   key latches (the control). An old-key halt that latched here would be a
+//!   hole, not a reading.
+//! - I3957 (v63.9.0; C601, CC 2.6.1.11): the same of an ordinary bundle that
+//!   moves a holder's key: under the new key the holder stops the agents and
+//!   counts for a confirmation, one voice; under the old one neither.
 
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::sign_row_statement;
@@ -24,7 +27,8 @@ use ciris_verify_core::edition2::sign_row_statement;
 use super::fixture_genesis::{
     bundle_v2, install_ceremony_v2, install_v2, recover_v2, DAY_MS, FAMILY_KEY_ID, HOLDER_SEEDS,
 };
-use super::halt::{put_invocation, roster_in_force, FAMILY_CONSTITUTIONAL};
+use super::genesis::genesis_in_force;
+use super::halt::{put_invocation, FAMILY_CONSTITUTIONAL};
 use super::halt_fixture::map;
 use crate::federation::{Error, FederationDirectory};
 
@@ -70,17 +74,14 @@ pub(crate) async fn body(d: &dyn FederationDirectory) {
         .await
         .expect("I2874: the recovery bundle is placed");
     let new_key = r.holder_key(0);
-    let roster = roster_in_force(d, FAMILY_KEY_ID)
-        .await
-        .unwrap()
-        .expect("I2874: a halt roster is in force");
+    let state = genesis_in_force(d).await.unwrap();
     assert_eq!(
-        roster.bundle(),
-        &r.object_id,
-        "I2874: the halt roster in force is the recovery bundle's"
+        state.head.as_ref().map(|p| p.object_id),
+        Some(r.object_id),
+        "I2874: the recovery bundle is in force"
     );
     assert!(
-        roster.holders().any(|h| h == holder),
+        state.is_holder(&holder),
         "I2874: the holder keeps its seat (its identity-ref) across the recovery"
     );
     assert_ne!(
@@ -92,7 +93,7 @@ pub(crate) async fn body(d: &dyn FederationDirectory) {
     // I2875 — the old key's halt, offered after the recovery.
     let at = r.asserted_at_ms + 1_000;
     let stale = halt(&old_key, &holder, "f0-old-key-halt", 0x61, at);
-    match put_invocation(d, &stale, Some(&roster)).await {
+    match put_invocation(d, &stale).await {
         Ok(out) => panic!(
             "I2875: HOLE — a halt under the recovered holder's OLD key was admitted \
              (latched: {}); report it, never bless it",
@@ -101,7 +102,7 @@ pub(crate) async fn body(d: &dyn FederationDirectory) {
         Err(e) => assert_eq!(
             e.kind(),
             "federation_attester_key_unknown",
-            "I2875: the old key waits by name (the roster does not place it): {e:?}"
+            "I2875: the old key waits by name (no bundle in force seats it): {e:?}"
         ),
     }
     assert!(
@@ -110,7 +111,7 @@ pub(crate) async fn body(d: &dyn FederationDirectory) {
     );
     // The control: the same holder under its new key.
     let fresh = halt(&new_key, &holder, "f0-new-key-halt", 0x62, at);
-    let out = put_invocation(d, &fresh, Some(&roster))
+    let out = put_invocation(d, &fresh)
         .await
         .expect("I2875: the recovered holder's halt under its new key is admitted");
     assert!(out.new && out.latched, "I2875: latched under the new key");

@@ -8,9 +8,7 @@
 //! is shown NOT to count.
 #![cfg(any(feature = "sqlite", feature = "postgres"))]
 
-use ciris_persist::ask::root::{
-    in_force, in_force_with_halts, reader_for, to_genesis_in_force, Halts, ReaderAcks, RootError,
-};
+use ciris_persist::ask::root::{in_force, reader_for, to_genesis_in_force, ReaderAcks, RootError};
 use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::federation::edition2::genesis::Anchor;
 use ciris_persist::federation::edition2::names::RowId;
@@ -85,9 +83,6 @@ async fn the_real_genesis_is_in_force() {
     assert_eq!(r.seats[0].binding, Some(rid(SEAT_ROUTE_ROW)));
     assert!(r.lineage.is_some() && r.family_key_id.is_some());
     assert!(r.held_not_counted.is_empty() && r.lacks.is_empty());
-    assert_eq!(r.halts, Halts::NotRead);
-    let h = in_force_with_halts(d.as_ref(), None, None).await.unwrap();
-    assert_eq!(h.halts, Halts::Held(Vec::new()), "no halt row is held");
 }
 
 /// ORACLE: the old read on the same engine, field by field.

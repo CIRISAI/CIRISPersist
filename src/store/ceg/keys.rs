@@ -246,6 +246,52 @@ fn subject_of_id(store: &CegStore, id: &[u8; 32]) -> Result<Option<[u8; 32]>, St
     Ok(fact.and_then(|f| f.try_into().ok()))
 }
 
+/// Delete the lines of the keys that ended before this instant, and only those: their records are statements. How many. One that is
+/// damaged stays, for nobody knows when it ended.
+pub(super) fn delete_expired(
+    s: &super::held::Statements,
+    end: DateTime<Utc>,
+) -> Result<usize, StoreError> {
+    let expired = |key: &[u8]| -> Result<bool, StoreError> {
+        let Some(fact) = before(s.store.fact(spaces::KEYS, key))? else {
+            return Ok(false);
+        };
+        let until = decode::<Key>(&fact)?.valid_until;
+        Ok(until.is_some_and(|u| instant(&u) < end))
+    };
+    let (mut gone, mut from) = (0, vec![]);
+    loop {
+        let page = s.store.facts(spaces::KEYS, &from, 256)?;
+        let Some(last) = page.last() else {
+            return Ok(gone);
+        };
+        from = just_after(last);
+        let mut old = vec![];
+        for key in page.into_iter().filter(|k| k != LAST_PLACE) {
+            if expired(&key)? {
+                old.push(key);
+            }
+        }
+        if old.is_empty() {
+            continue;
+        }
+        let _alone = s.lock();
+        let mut changes = vec![];
+        for key in &old {
+            // it can have been written anew meanwhile
+            if expired(key)? {
+                changes.push(Change {
+                    space: spaces::KEYS,
+                    key,
+                    value: None,
+                });
+            }
+        }
+        s.store.change(&changes)?;
+        gone += changes.len();
+    }
+}
+
 /// What one call writes: keys and revocations by the hash of their id.
 #[derive(Default)]
 struct Written {

@@ -3,7 +3,7 @@ use super::{read::During, Store, Text, Writer};
 use crate::{
     files::Files,
     index::{Commit, Index},
-    log::Change,
+    log::{Change, Harm},
     types::{At, Id, Number, Put, Rule, Space},
     Error, Result,
 };
@@ -240,8 +240,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         }
         let safe = w.flushed.1;
         let mut tidied = w.log.tidy_facts(safe, &|space, key| self.at(space, key), false);
-        if give_up_damaged && matches!(tidied, Err(Error::Damaged { .. })) && !w.log.is_stopped() {
-            super::lost::say(&*self.files, super::lost::INDEXED)?;
+        if let (true, Err(Error::Damaged { file, at }), false) = (give_up_damaged, &tidied, w.log.is_stopped()) {
+            let mark = super::lost::mark_of(Harm::Hole, file, *at);
+            super::lost::say(&*self.files, super::lost::INDEXED, &[mark])?;
             tidied = w.log.tidy_facts(safe, &|space, key| self.at(space, key), true);
         }
         let Some(commit) = self.done(w, tidied)? else { return Ok(false) };

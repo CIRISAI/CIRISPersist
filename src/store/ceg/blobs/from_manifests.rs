@@ -6,7 +6,7 @@
 //! chunk.
 //!
 //! What cannot be read here is passed over: the answer may still lack a file, and is counted as such.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ceg_store::{Error, Result};
 
@@ -18,8 +18,8 @@ use crate::store::ceg::{spaces, CegStore};
 /// A manifest that is held and lists the chunk.
 pub(super) struct Lists {
     pub manifest: Sha,
-    /// The stream it is of, if anything still says so.
-    pub stream: Option<String>,
+    /// The streams it is of, as far as anything still says so.
+    pub streams: BTreeSet<String>,
     /// Where the chunk is in it.
     pub places: Vec<(u64, ChunkRef)>,
 }
@@ -59,49 +59,68 @@ pub(super) fn that_list(store: &CegStore, chunk: &Sha) -> Result<Vec<Lists>> {
         if places.is_empty() {
             continue;
         }
-        let stream = match manifest.stream_id {
-            Some(stream) => Some(stream),
-            None => match stream_of(store, &sha)? {
-                Some(stream) => Some(stream),
-                None => {
-                    let streams = match &mut streams {
-                        Some(streams) => streams,
-                        none => none.insert(streams_of_manifests(store)?),
-                    };
-                    streams.get(&sha).cloned()
-                }
-            },
+        let of = match manifest.stream_id {
+            Some(stream) => [stream].into(),
+            // one that is not sealed can be of several, and each may have lost something else
+            None => {
+                let mut of = by_links(store, &sha)?;
+                let streams = match &mut streams {
+                    Some(streams) => streams,
+                    none => none.insert(streams_of_manifests(store)?),
+                };
+                of.extend(streams.get(&sha).into_iter().flatten().cloned());
+                of
+            }
         };
         found.push(Lists {
             manifest: sha,
-            stream,
+            streams: of,
             places,
         });
     }
     Ok(found)
 }
 
-/// By any link of it that is left: each names the stream.
-fn stream_of(store: &CegStore, manifest: &Sha) -> Result<Option<String>> {
+/// The streams of a manifest, by all that is left: its links, its own words, the streams' lists.
+pub(super) fn streams_that_are_left(store: &CegStore, sha: &Sha) -> Result<BTreeSet<String>> {
+    let mut streams = by_links(store, sha)?;
+    if let Some(len) = left(row_of(store, sha))?
+        .filter(|r| r.kind == "chunk_dag")
+        .and_then(|r| r.piece)
+        .and_then(|n| usize::try_from(n).ok())
+    {
+        let bytes = left(store.read_piece(sha, 0, len))?;
+        let manifest = bytes.and_then(|b| ChunkManifest::from_manifest_bytes(&b).ok());
+        streams.extend(manifest.and_then(|m| m.stream_id));
+    }
+    streams.extend(streams_of_manifests(store)?.remove(sha).unwrap_or_default());
+    Ok(streams)
+}
+
+/// By the links of it that are left: each names its stream.
+pub(super) fn by_links(store: &CegStore, manifest: &Sha) -> Result<BTreeSet<String>> {
+    let mut streams = BTreeSet::new();
     for k in under(store, spaces::DAG_CHUNK, manifest)? {
         if let Some(link) = left(store.fact(spaces::DAG_CHUNK, &k))? {
             if let Some((_, stream)) = left(link_of(link).map(Some))? {
-                return Ok(Some(stream));
+                streams.insert(stream);
             }
         }
     }
-    Ok(None)
+    Ok(streams)
 }
 
 /// By the streams that are left, and the manifests that each says it has.
-fn streams_of_manifests(store: &CegStore) -> Result<BTreeMap<Sha, String>> {
-    let mut of = BTreeMap::new();
+fn streams_of_manifests(store: &CegStore) -> Result<BTreeMap<Sha, BTreeSet<String>>> {
+    let mut of: BTreeMap<Sha, BTreeSet<String>> = BTreeMap::new();
     for k in under(store, spaces::STREAM, &[])? {
         let Some(stream) = left(get::<Stream>(store, spaces::STREAM, &k))? else {
             continue;
         };
         for m in under(store, spaces::DAG_OF_STREAM, &k)? {
-            of.insert(sha_at(&m, 32)?, stream.stream.clone());
+            of.entry(sha_at(&m, 32)?)
+                .or_default()
+                .insert(stream.stream.clone());
         }
     }
     Ok(of)

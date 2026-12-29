@@ -115,7 +115,7 @@ impl Place for Folder {
 /// Rows, and what they may name.
 pub const IDS: u64 = 16;
 pub const FAMILIES: [u16; 4] = [0, 1, 256, 65535];
-const SPACES: [Space; 3] = [0, 1, 255];
+pub const SPACES: [Space; 3] = [0, 1, 255];
 
 pub fn env(name: &str, or: u64) -> u64 {
     std::env::var(name).map_or(or, |v| v.parse().unwrap())
@@ -827,6 +827,9 @@ pub fn without_index(mut disk: Disk) -> SimFiles {
     SimFiles::from_disk(disk, false)
 }
 
+/// How often [`same_again`] let a later open be silent about the words of how far a log is confirmed.
+pub static WORDS_TOLD_ONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 type Opened<F, I> = Result<(Store<F, I, ByBytes>, Opening)>;
 
 /// An open is the same the second time: it shows the same, cuts nothing off, and with the index gone it tells of the
@@ -848,7 +851,7 @@ pub fn same_again<F: Files, I: ceg_store::index::Index>(
         }
         unrecorded_is_right(&store, &files.disk(), &opening)?;
         match (content(&store)?, lists(&store)?) == shown {
-            true => Ok(opening.damage),
+            true => Ok(opening),
             false => Err(Error::Invalid("a second open finds other things")),
         }
     };
@@ -857,10 +860,24 @@ pub fn same_again<F: Files, I: ceg_store::index::Index>(
         return Ok(());
     }
     let second = without_index(disk);
-    let damage = look(&second)?;
+    let first = look(&second)?;
     let third = look(&without_index(second.disk()))?;
-    // the note of a tidying is mended, and that is told once
-    match damage.iter().all(|d| third.contains(d) || d.file == "tidying") {
+    let told_once = |d: &log::Damage| match (&*d.file, d.may_hide()) {
+        // it is mended
+        ("tidying", _) => true,
+        // The words of how far a log is confirmed: they are written again, and that something of this log may be lost is
+        // written down for good.
+        ("confirmed", which) => {
+            let still = match which {
+                Some(log::Which::Statements) => first.statements_lost && third.statements_lost,
+                _ => first.facts_lost && third.facts_lost,
+            };
+            WORDS_TOLD_ONCE.fetch_add(still.into(), std::sync::atomic::Ordering::Relaxed);
+            still
+        }
+        _ => false,
+    };
+    match first.damage.iter().all(|d| third.damage.contains(d) || told_once(d)) {
         true => Ok(()),
         false => Err(Error::Invalid("a later open does not tell of damage that is still there")),
     }
@@ -1030,6 +1047,10 @@ pub fn nothing_on_the_disk_is_passed_over<F: Files, I: ceg_store::index::Index>(
     // the files of a lost log are before the number that this note says
     let begins =
         after.0.get("log-first").and_then(|b| b.get(12..16)).map_or(1, |b| u32::from_le_bytes(b.try_into().unwrap()));
+    // nobody has said here that a lost log may be begun anew, so no open may leave files out by itself
+    if begins > 1 && before.0.get("log-first") != after.0.get("log-first") {
+        return Err(format!("the open takes the log before segment {begins} for lost, and nobody allowed it"));
+    }
     let of_the_log = |n: &String| number(n).filter(|n| *n >= begins);
     let logs: Vec<_> = before.0.iter().filter_map(|(n, b)| Some((n, of_the_log(n)?, raw_records(n, b)))).collect();
     // an erasure, wherever it is, may have reached any statement of its row
@@ -1069,6 +1090,35 @@ pub fn nothing_on_the_disk_is_passed_over<F: Files, I: ceg_store::index::Index>(
                     "the statement at {} of {name} (segment {n}) is whole and not shown: {is:?}",
                     r.from
                 ));
+            }
+        }
+    }
+    Ok(asked)
+}
+
+/// No fact is served with a value that is not its last: `disk` is as the open has left it. What came last for a key is
+/// the last record of it with a sound head, also if its value was overwritten or is damaged, for then something newer was
+/// written. How many facts were asked for.
+pub fn no_older_value_is_served<F: Files, I: ceg_store::index::Index>(
+    store: &Store<F, I, ByBytes>,
+    disk: &Disk,
+) -> std::result::Result<u64, String> {
+    let mut last = BTreeMap::new();
+    // the names of the files are in the order of the log
+    for (name, bytes) in disk.0.iter().filter(|f| f.0.starts_with("own-0")) {
+        for r in raw_records(name, bytes).into_iter().filter(|r| matches!(r.kind, 2 | 3)) {
+            let two = |at: usize| u16::from_le_bytes([r.fields[at], r.fields[at + 1]]);
+            let key = r.fields[16..16 + usize::from(two(2))].to_vec();
+            let value = r.body.filter(|_| r.kind == 2);
+            last.insert((two(0), key), (value, format!("{name} at {}", r.from)));
+        }
+    }
+    let mut asked = 0;
+    for ((space, key), (value, place)) in last.iter().filter(|f| SPACES.contains(&f.0 .0)) {
+        asked += 1;
+        if let Ok(Some(is)) = store.fact(*space, key) {
+            if Some(&is) != value.as_ref() {
+                return Err(format!("an older value of a fact is served, its last record is in {place}"));
             }
         }
     }
