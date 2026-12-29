@@ -43,9 +43,9 @@ pub fn take_disk(name: &str) {
 impl CegBackend {
     /// Open the store on a simulated disk.
     pub(super) fn open_on(disk: &SimFiles) -> Result<Self, ceg_store::Error> {
-        let files = || HostFiles::Sim(disk.clone());
+        let files = || Ok(HostFiles::Sim(disk.clone()));
         Ok(Self {
-            open: Arc::new(OpenStore::on(files(), files(), None)?),
+            open: Arc::new(OpenStore::on(files, None)?),
             settings: settings::Settings::default(),
         })
     }

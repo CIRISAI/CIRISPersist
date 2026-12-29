@@ -21,7 +21,7 @@ D = "src/store/ceg/"
 H, W, U, X = D + "held.rs", D + "rows.rs", D + "rule.rs", D + "erase.rs"
 WORK, FOLD, REST = D + "blobs/work.rs", D + "fold.rs", D + "rest.rs"
 C, N, L = D + "changed.rs", D + "noted.rs", D + "lost.rs"
-P = 'crate::store::ceg::held::planted("%s")'
+P = 'std::env::var("PLANT").is_ok_and(|p| p == "%s")'
 
 HELPER = '''
 pub(crate) fn planted(name: &str) -> bool {
@@ -30,6 +30,11 @@ pub(crate) fn planted(name: &str) -> bool {
 '''
 
 ROWS, THREADS, CHANGED = "store::ceg::rows", "store::ceg::threads", "store::ceg::changed"
+RULE, LOOK = "store::ceg::rule", "store::ceg::look"
+E = "src/federation/edition2/"
+O = D + "look.rs"
+# what came later than the rest, and the file that is there since
+SINCE = {CHANGED: C, RULE: D + "rule/tests.rs", LOOK: O}
 # name, file, the text, what stands there instead (%s: "is it planted"), the tests that are to find it
 EDITS = [
     # the generation and the receipts
@@ -129,6 +134,23 @@ EDITS = [
     ("a read takes the lock", W, 'self.statements("edition2_voices", move |s| {',
      'self.statements("edition2_voices", move |s| { let _l = (%s).then(|| s.lock());', THREADS),
     ("the lock taken twice", REST, None, None, THREADS),  # see twice()
+    # the rule and its two hashes, the proofs of other rules, and the look at an open
+    ("the address of a file is read otherwise", E + "store.rs", "(Some(d), None) => digest(Some(d)),", "(Some(d), None) => digest(Some(d)).filter(|_| !%s),", RULE),
+    ("one name is left out", E + "names.rs", "Some((2, d)) => { out.push(Name {",
+     'Some((2, d)) => { if role == "cites" && %s { return Ok(()); } out.push(Name {', RULE),
+    ("the decoder takes what it refused", E + "liveness.rs", "let payload = cde::decode(parts[2].as_bytes()?).ok()?; Some((protected, payload))",
+     "let payload = match cde::decode(parts[2].as_bytes()?) { Err(cde::CdeError::DecimalNotNormal) if %s => Value::Map(vec![(Value::Text("
+     '"asserted_at".into()), Value::Uint(1))]), other => other.ok()? }; Some((protected, payload))', RULE),
+    ("the rules of the proofs are in the version", U, "let version = number_of(&[REVISION, READINGS]);",
+     "let version = if %s { number_of(&[REVISION, READINGS, crate::ask::voice_gate::PROOF_RULES]) } else { number_of(&[REVISION, READINGS]) };", RULE),
+    ("a kept proof outlives a change of the rules", H, "let of_these = rules.to_be_bytes();",
+     "let of_these = if %s { vec![] } else { rules.to_be_bytes().to_vec() };", ROWS),
+    ("a missing key is passed over", O, "if decided.contains(&false)", "if decided.contains(&false) && !%s", LOOK),
+    ("a missing place in order of row is passed over", O, "Some(first.first() == Some(&held.row))", "Some(first.first() == Some(&held.row) || %s)", LOOK),
+    ("the look takes the same each time", O, "let mut chance = Chance(chance);", "let mut chance = Chance(if %s { 0 } else { chance });", LOOK),
+    ("the newest are not looked at", O, "found.truncate(NEWEST);", "found.truncate(if %s { 0 } else { NEWEST });", LOOK),
+    ("an index made again gets the wrong number", U, "self.doubted.swap(false, std::sync::atomic::Ordering::Relaxed)",
+     "(if %s { self.doubted.load(std::sync::atomic::Ordering::Relaxed) } else { self.doubted.swap(false, std::sync::atomic::Ordering::Relaxed) })", LOOK),
     # the list of the changed facts
     ("a change of facts is not told", N, "self.changed.note(changes); done?;", "if !%s { self.changed.note(changes); } done?;", CHANGED),
     ("a change that waits is not told", N, "self.changed.note(changes); done }", "if !%s { self.changed.note(changes); } done }", CHANGED),
@@ -177,8 +199,8 @@ def lock_functions(folder):
 
 
 def edits(folder):
-    """Those of EDITS that are of this commit: the list of changed facts came later than the rest."""
-    return [e for e in EDITS if e[4] != CHANGED or os.path.exists(os.path.join(folder, C))]
+    """Those of EDITS that are of this commit."""
+    return [e for e in EDITS if os.path.exists(os.path.join(folder, SINCE.get(e[4], H)))]
 
 
 def told_spaces(folder):
