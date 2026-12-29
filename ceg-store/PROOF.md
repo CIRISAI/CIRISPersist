@@ -568,6 +568,35 @@ f127b14d, which passed on all three, no kill cut a commit off: 273 on the arm64 
 the Intel one, 37 and 110 on Windows. On Windows and arm64 it was never seen, and only the simulator shows that case. The
 test says "NOT SEEN" when it saw none.
 
+## The index on a full disk (2026-12-29, part C)
+
+Shown on the simulated disk (`index_full`, `index_rule`), not on a real volume. The store's part of it is part D's.
+
+- **A write of the index that finds no room costs nothing.** With 0 bytes free `open_again` has the same file back at its last flush, all answers
+  and the proofs right; with room it takes the rest and is flushed, the same object, nothing deleted. Four sizes of the cache, 12 disks each. Before
+  that the store deleted the sound index with its proofs. With 1,000,000 rows (1.1 GB) opening again took 1 to 700 ms, and making it again takes 13 s.
+- **A new version of the rule** with 0 bytes free: the new index takes the room that the old one gives back, on 8 of 8 stores of 3 to 10,000 rows.
+- A sound index is no longer refused when the sums of a second new group of 4 MB find no room (1 of 700 amounts of room; only where all sums are compared at an open).
+
+What it does **not** do:
+
+1. **Where the sync itself finds no room the index is lost.** Nobody knows then what the disk has. The file is emptied, `open_again` says `Damaged`, and it has to be
+   made again, with new proofs.
+2. **What was added since the last flush does not always fit.** Until there is room it has to fit in the cache and in the free places of the file. With a cache of 1 MB and
+   8 MB it did in 24 of 24 tries on small indexes, with 0 and 64 KB in none of 24. With 1,000,000 rows and no free place in the file 8 MB took 53 commits of one
+   row and not one commit of 100. Then the index says `Full` and is stopped: an error, never "not held". So that reads are answered all the time on a full disk is no promise
+   for a large store or for large commits.
+3. **A new index that needs more room than the old one gave back is not made, and the store does not start.** The old one is gone by then, so the next start
+   needs all of the room. The same where there is no index. The log is as it was, and with room the store opens. `index::least_room` is a true lower bound of what it needs:
+   60,000 bytes and 200 for each statement; usual rows took 1,140 bytes each, so the length of the old file says more.
+4. **btrfs and ZFS** want room even to write over what is there. Not tried; the index may be lost there as in 1.
+
+To be done next, a design and not built, for 2 and 3: from the first write that the file refuses `Blocks` keeps every write in memory, up to a bound that the host
+sets, and reads what it has there first. `flush` says `Full` until all of it is written out, so nobody takes it for safe. With room it writes the blocks, then the sums, a sync,
+then the head. A power cut in the writing out can leave a mix: the sums find it and the index is made again. Then a store without an index starts on a full disk,
+what was added always fits up to the bound, and redb sees no failed write, so it need not be opened again. It costs memory, as much as the index is large (64 MB are some 56,000 usual rows),
+which is over the 16 MB of box 5 for that time; and where there was no index it is made anew at every start until there is room.
+
 ## To run it again
 
 ```text

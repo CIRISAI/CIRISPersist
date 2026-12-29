@@ -27,7 +27,7 @@ BUILT = TOP + "-target"
 os.environ["CARGO_TARGET_DIR"] = BUILT
 atexit.register(shutil.rmtree, BUILT, ignore_errors=True)
 A, M, C, P, L, O, R = (f"src/store/{n}.rs" for n in ("again", "mod", "change", "pieces", "lost", "losses", "read"))
-AGAIN, LOST, NAMES, TROUBLE = "store_again", "store_lost", "store_names", "store_trouble"
+AGAIN, LOST, NAMES, TROUBLE, FULL = "store_again", "store_lost", "store_names", "store_trouble", "store_full"
 # (name, [(file, text, what it becomes)], the test, which of its tests)
 ALL = [
     # an index that is made again while the store runs
@@ -79,6 +79,17 @@ ALL = [
     ("a missed word is not told", [(O, "found.words_missed = w.log.words_missed();", "")], LOST, "a_word"),
     ("names that go with the index do not count", [(M, "            news.lost.append(&mut lost::marks(files, lost::INDEXED)?);\n", "")], LOST, "names_that_go"),
     ("what a tidying gives up has no place", [(C, "super::lost::INDEXED, &[mark])?;", "super::lost::INDEXED, &[mark & 0])?;")], LOST, "names_that_go"),
+    # a full disk
+    ("a full disk deletes the index", [(A, "state.why == Some(Broke::Full) && !state.unmade", "false && !state.unmade")], FULL, ""),
+    ("where the rest does not fit it is made again", [(A, "                    Err(Error::Full) => {\n                        self.broken().waits = true;\n                        return Err(Error::Full);\n                    }\n", "")], FULL, "where_the"),
+    ("an index that was opened again is not told the rest", [(A, "caught(|| follow(&w.log, index, &self.rule, (a, b), u32::MAX))?;", "_ = (a, b);")], FULL, ""),
+    ("what needs a flush goes on for ever", [(A, "Ok(()) if std::mem::replace(full, true) => return Err(Error::Full),", "Ok(()) if std::mem::replace(full, true) && false => return Err(Error::Full),")], FULL, "where_the"),
+    ("the flush is tried again at once", [(A, "        w.since = 0;\n        let mut state", "        let mut state")], FULL, ""),
+    ("a full disk uses up the tries", [(A, "(Some(Broke::Full), true, state.times - 1);", "(Some(Broke::Full), true, state.times);")], FULL, "an_index"),
+    ("it is made again and again while the disk is full", [(A, "if state.waits && room.is_some()", "if false && room.is_some()")], FULL, "an_index"),
+    ("an index that is half made is opened", [(A, "                state.unmade = true;\n", "")], FULL, "an_index"),
+    ("a store that stopped does not say why", [(A, "let why = e.map_or(Broke::Stopped, why);", "let why = e.map_or(Broke::Stopped, |_| Broke::Stopped);")], FULL, "why_it"),
+    ("an open says too little room", [(M, "had.unwrap_or(0).max(least_room(next))", "had.unwrap_or(0).max(least_room(next) / 9)"), (M, "at_least: had.max(least_room(rows))", "at_least: had.max(least_room(rows) / 9)")], FULL, "an_open"),
 ]
 
 only = sys.argv[2:]

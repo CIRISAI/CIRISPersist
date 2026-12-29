@@ -194,10 +194,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             }
         });
         match read {
-            Err(Error::IndexBroken) => {
+            Err(e @ (Error::IndexBroken | Error::Full)) => {
                 let _kept_out = self.no_changes();
                 match self.voice(During::Nothing, *held)?.ok_or(Error::Stopped)? {
-                    Voice { text: Text::Damaged, .. } => Err(Error::IndexBroken),
+                    Voice { text: Text::Damaged, .. } => Err(e),
                     voice => Ok(voice),
                 }
             }

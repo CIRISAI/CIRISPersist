@@ -155,6 +155,13 @@ fn rising(mut last: Number, entries: &[Entry]) -> Result<()> {
     Ok(())
 }
 
+/// So many bytes at least the file of an index of so many statements takes: for telling somebody how much room is missing where
+/// one cannot be made. It is a lower bound, for statements that name nothing and are under no key. Usual ones took up to six
+/// times as much, so if there was an index before, its length says more.
+pub fn least_room(statements: u64) -> u64 {
+    statements.saturating_mul(200).saturating_add(60_000)
+}
+
 /// What an engine has to do to be the index.
 pub trait Index: Send {
     /// The log positions it covers (statements, own facts) and the rule's version it was made under.

@@ -130,7 +130,7 @@ fn a_disk(record: &Record, seed: u64, n: u64, damaged: bool) -> Option<Disk> {
 #[test]
 fn a_mix_of_two_times_is_seen() {
     let (record, states) = work(6, 7);
-    let disk = a_disk(&record, 6, 449, true).unwrap();
+    let disk = a_disk(&record, 6, 453, true).unwrap();
     // on a volume that keeps syncs nobody compares, and it is as it was: this is still that disk
     assert_eq!(look(disk.clone(), &states, false), "WRONG");
     assert_eq!(look(disk, &states, true), "begun anew");
