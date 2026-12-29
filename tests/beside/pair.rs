@@ -1,5 +1,6 @@
 //! The two sides from the test's end: a process for each, and a line to it.
 
+use super::full::SmallDisk;
 use super::reads::{Ans, Read};
 use super::rules::{compare, Places, Verdict, ENDED, PLACE_TWICE, PROOF_WAITED};
 use super::run::{Setup, Stats};
@@ -110,6 +111,8 @@ impl Drop for Proc {
 struct Half {
     proc: Proc,
     url: String,
+    /// Goes before the folder does.
+    disk: Option<SmallDisk>,
     /// Held so that the folder goes when the side does.
     _folder: Option<tempfile::TempDir>,
     plant: Option<String>,
@@ -124,6 +127,7 @@ impl Half {
         Half {
             proc: Proc::start(),
             url,
+            disk: None,
             _folder: folder,
             plant,
             fired: 0,
@@ -208,10 +212,35 @@ impl Pair {
             read_all: false,
         };
         for h in [&mut p.a, &mut p.b] {
+            if s.full.is_some() {
+                let folder = h._folder.as_ref().expect("a store in a folder");
+                h.disk = Some(SmallDisk::at(folder.path()));
+            }
             h.open(now_ms, s.genesis(), p.tell_keys.as_ref(), &Json::Null);
             assert!(!h.gone, "{} does not open", h.url);
         }
         p
+    }
+
+    /// Both disks are full from now on, or have room again.
+    pub fn disks_are_full(&mut self, full: bool) {
+        for h in [&self.a, &self.b] {
+            h.disk.as_ref().expect("a small disk").is_full(full);
+        }
+    }
+
+    /// Give the step to one side alone, or to both.
+    pub fn act_on(&mut self, s: &Step, on: [bool; 2]) -> [Option<Ans>; 2] {
+        self.now_ms = self.now_ms.max(s.now_ms);
+        let m = json!({ "step": s.to_json(), "now_ms": s.now_ms });
+        let [mut a, mut b] = [None, None];
+        for (h, on, out) in [(&mut self.a, on[0], &mut a), (&mut self.b, on[1], &mut b)] {
+            if on {
+                h.tell(&m);
+                *out = Some(h.hear(1).remove(0).1);
+            }
+        }
+        [a, b]
     }
 
     /// How often the plant changed an answer.

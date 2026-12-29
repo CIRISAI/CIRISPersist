@@ -176,6 +176,15 @@ second time and the row goes; SQLite keeps the row, withheld. Nobody is given it
 `TakenDownAgain`. An answer that is SQLite's without such a row (a list, or one that names it) is counted as `WithoutThatRow`.
 Side B carries it out at a takedown sweep, so two of them run at the end: one at once, one 60 days later, when the windows are over.
 
+## A full disk
+
+`the_disk_is_full_for_a_while` (it needs the right to mount): one world of each kind, `BESIDE_WORLDS=10`. Each side's folder is a
+small disk of its own. In the middle of the world both are full for 30 steps (`BESIDE_FULL`). SQLite's log file is emptied first, or
+SQLite would go on for a while in it. It prints how often both sides took a step, only one, or neither. What a side refused it is
+given again when there is room, in the order and at the time of the world; the rest of the world has to be equal. Side B must not
+refuse for want of room then. Not tried: a start, a kill and the reads while the disk is full.
+With SQLite on both sides ten worlds are equal: that proves the way the test does it, and nothing about the new store.
+
 ## The planted differences
 
 Each sits in a wrapper around side B (`planted.rs`), which hands on every function of the trait that SQLite

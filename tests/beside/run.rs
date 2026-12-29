@@ -35,6 +35,9 @@ pub struct Setup {
     /// Nothing cuts what a withdrawal took: no cut, no sweep, no open, and no
     /// withdrawal through the engine's door.
     pub nothing_cut: bool,
+    /// The disks of both sides are full from this step on, for so many steps
+    /// ([`super::full`]).
+    pub full: Option<(u64, u64)>,
 }
 
 /// In one world of four this device is one of a person's own, so what that
@@ -161,6 +164,7 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
         stats.left_out.insert("step:genesis".into(), 1);
     }
     let tell = std::env::var("BESIDE_TELL").is_ok_and(|t| t == "steps");
+    let mut full = super::full::Stretch::default();
     let since = Instant::now();
     let kills: u64 = std::env::var("BESIDE_KILLS").map_or(0, |k| k.parse().expect("a number"));
     for n in 0..s.steps {
@@ -206,6 +210,20 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
         let kind = step.what.trim_start_matches("late: ").to_owned();
         stats.spent("making the world", t);
 
+        if let Some((from, long)) = s.full {
+            if n == from {
+                pair.disks_are_full(true);
+            }
+            if (from..from + long).contains(&n) {
+                full.give(&mut pair, &step);
+                stats.steps += 1;
+                if n + 1 == from + long {
+                    pair.disks_are_full(false);
+                    full.after(&mut pair);
+                }
+                continue;
+            }
+        }
         let (a, b, differ) = pair.act(&step, &mut stats);
         stats.steps += 1;
         if tell {
@@ -405,6 +423,7 @@ impl Case {
             // The steps of a case name their doors.
             by_the_engine: false,
             nothing_cut: false,
+            full: None,
         };
         let mut stats = Stats::default();
         let mut pair = Pair::open(&setup, T0);

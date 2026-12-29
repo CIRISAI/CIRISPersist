@@ -34,6 +34,8 @@
 #[path = "beside/bytes.rs"]
 mod bytes;
 #[cfg(feature = "ceg")]
+#[path = "beside/full.rs"]
+mod full;
 #[path = "beside/loss.rs"]
 mod loss;
 #[path = "beside/pair.rs"]
@@ -108,6 +110,7 @@ fn setup() -> Setup {
         keys: run::keys_of_this_device(number("BESIDE_SEED", 1)),
         by_the_engine: false,
         nothing_cut: false,
+        full: None,
     }
 }
 
@@ -119,6 +122,38 @@ fn deep(body: impl FnOnce() + Send + 'static) {
         .expect("a thread")
         .join()
         .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+/// Both disks are full for a stretch in the middle: what a side refused then it
+/// takes when there is room again, and the rest of the world is equal. One world
+/// of each kind ([`world`] leans by the last digit of the seed).
+#[test]
+#[ignore = "it mounts a small disk for each side, which needs the right to"]
+fn the_disk_is_full_for_a_while() {
+    deep(|| {
+        let first = number("BESIDE_SEED", 1);
+        let steps = number("BESIDE_WORLD", 600);
+        let seeds: Vec<u64> = (first..first + number("BESIDE_WORLDS", 10)).collect();
+        let found = std::sync::Mutex::new(Vec::new());
+        many(&seeds, |&seed| {
+            let s = Setup {
+                seed,
+                steps,
+                b: address("BESIDE_B", "ceg://{}/store"),
+                keys: run::keys_of_this_device(seed),
+                full: Some((steps / 2, number("BESIDE_FULL", 30))),
+                ..setup()
+            };
+            let (stats, end) = run::run(&s);
+            println!("seed {seed}: {} steps, {} reads", stats.steps, stats.reads);
+            if let Err(e) = end {
+                let mut found = found.lock().expect("no panic");
+                found.push(report(&s, &e.0, &e.1));
+            }
+        });
+        let found = found.into_inner().expect("no panic");
+        assert!(found.is_empty(), "{}", found.join("\n\n"));
+    });
 }
 
 /// One store: started by [`pair`], and told what to do over the line it calls.
