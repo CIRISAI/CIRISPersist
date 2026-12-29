@@ -3707,6 +3707,39 @@ backends.
 **The measure of the size holds on two machines** (part C at b6b34a43, the same bytes): the store
 is 987,688 bytes; 60,888 are left.
 
+### A halt has to arrive; what each question answers for a large file under a takedown (2026-12-29, 06:40 UTC)
+
+**A rule for step 2: damage to the record of halts must never make a node refuse a halt.**
+63.9.0 settles the halts of an accord before it keeps a halt, a row about one, or a bundle
+(`src/ask/admit.rs`: `settle_halts` stands before the put; read by the lead on 82beaad3; in 63.8.0
+the put came first). That reads the record of the halts. With the new store's fact for it
+unreadable, the read is an error, the statement door refuses, and nothing mends it, since every
+write reads first (run by hand by "on 63.9"). "Keys and fold" owns that space and builds, in the
+backend and without a change in `src/ask`: the halt is kept, the record is written anew, and the
+loss is told in the news with its data. Before it builds it says what the record holds that the
+held statements do not, and to which side each loss leans; the safe side is "the halt stands".
+
+**What Persist's questions answer for a part of a large file under a takedown** (run by part P on
+82beaad3, pinned as the test `answers_for_a_large_file`): from the moment the notice is held,
+`may_offer_file_blob` answers `wait_row`, and `no_file_row` once the bytes are destroyed. The
+audience's `may_receive` answers yes for the row, `blob_range` gives what is held, `may_serve` is
+`Undecided` for every chunked row at all times, and `may_offer_blob` by a chunk's digest alone
+answers `no_file_row` at all times. So a caller that serves parts has to ask `may_offer_file_blob`.
+Asked of Edge: which of the two its path asks.
+**The doors:** the refusal for a file that is taken down is a reason, `NotKept::TakenDown`, final,
+from `begin_blob` and from `finish`, and not an error: Edge takes every error for "the store cannot
+answer now" and asks again. `row_withdrawn` from the write of a small file is mapped to the reason
+`Withdrawn` for the same cause. Part P's first whole run, before this change: 2,525 passed, 18
+skipped, feature `sqlite`.
+
+**"On 63.9", after its first report:** one mistake of its own merge, mended with a test (63.9.0's
+sweep of takedowns answers Ok and lists a failure as skipped; the news must read that list); three
+lines of the table of reads on a store with lost records are with their owners to look at; both
+suites run again with `CIRIS_PERSIST_CHECK_KEPT_SETS=1`, which the CI sets and its first runs did
+not. **"Keys and fold":** 43 of its 80 functions are cut; the new keys in one write were cut again
+and hold; an eviction on a store that lost facts freed nothing and wrote two statements at every
+pass (brought in by ce9293e8, with "blobs" to mend, and part S's last commit waits for it).
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
