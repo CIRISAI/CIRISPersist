@@ -79,21 +79,28 @@ fn wiped(files: usize, safe: bool) -> Wiped {
     Wiped { files, safe, not_written_over: 0, others: vec![] }
 }
 
-/// A store that lost both its logs and began them anew: the files of the lost ones are set aside, with texts in them, and the notes about it are there.
-fn with_lost_files() -> Disk {
+/// A store that lost these logs (`log-`, `own-`) and began them anew: the files of the lost ones are set aside, with texts in them, and the notes
+/// about it are there.
+fn with_lost_files(lost: &[&str]) -> Disk {
+    let files = SimFiles::from_disk(damaged(lost), false);
+    fill(files.clone(), files.clone());
+    let disk = files.disk();
+    let texts = with_text(&disk);
+    assert!(lost.iter().all(|l| texts.iter().any(|n| n.starts_with(l))), "{texts:?}");
+    assert!(disk.0.contains_key("facts-lost"), "{:?}", disk.0.keys());
+    disk
+}
+
+/// The first bytes of each file of these logs are gone, and the index is as it was.
+fn damaged(lost: &[&str]) -> Disk {
     let files = SimFiles::from_disk(filled(), false);
     let logs: Vec<_> =
-        files.disk().0.into_keys().filter(|n| n.starts_with("log-0") || n.starts_with("own-0")).collect();
+        files.disk().0.into_keys().filter(|n| lost.iter().any(|l| n.starts_with(&format!("{l}0")))).collect();
+    assert!(logs.len() >= lost.len());
     for name in &logs {
         files.open(name, false).unwrap().unwrap().write_at(&[0; 1024], 0).unwrap();
     }
-    fill(files.clone(), files.clone());
-    files.open("confirmed", true).unwrap().unwrap().write_at(&[1; 3072], 0).unwrap();
-    let disk = files.disk();
-    let texts = with_text(&disk);
-    assert!(logs.len() > 3 && logs.iter().filter(|n| texts.contains(n)).count() > 3, "{logs:?} {texts:?}");
-    assert!(disk.0.contains_key("facts-lost"), "{:?}", disk.0.keys());
-    disk
+    files.disk()
 }
 
 #[test]
@@ -103,7 +110,7 @@ fn a_cut_anywhere_and_a_second_call_leave_nothing() {
 
 #[test]
 fn nor_of_a_store_that_lost_files() {
-    cuts(with_lost_files());
+    cuts(with_lost_files(&["log-", "own-"]));
 }
 
 fn cuts(disk: Disk) {
@@ -409,7 +416,7 @@ fn work<F: Files>(files: &SimFiles, layer: impl Fn(SimFiles) -> F) {
 }
 
 /// **Every file that this work makes is in the list**, also one that is there only for a moment. It fails for whoever adds a file and not its name: then
-/// a wipe would leave it. Not made here: `facts-moving` (a damaged fact given up while its log is tidied) and `statements-lost`, which part D's work brings.
+/// a wipe would leave it.
 #[test]
 fn no_file_of_a_store_is_forgotten() {
     let mut names = std::collections::BTreeSet::new();
@@ -417,7 +424,7 @@ fn no_file_of_a_store_is_forgotten() {
         names.extend(files.touched(0..files.operations()).into_iter().map(|(_, n)| n));
         names.extend(files.disk().0.into_keys());
     };
-    for start in [Disk::default(), with_lost_files()] {
+    for start in [Disk::default(), damaged(&["log-"]), damaged(&["own-"]), damaged(&["log-", "own-"])] {
         let files = SimFiles::from_disk(start, true);
         work(&files, |files| files);
         look(files);
@@ -426,7 +433,9 @@ fn no_file_of_a_store_is_forgotten() {
     let files = SimFiles::new();
     work(&files, |files| Poor(files, true));
     look(files);
-    for name in ["tidying", "closed", "index", "facts-lost", "log-00000001-b"] {
+    for name in
+        ["confirmed", "tidying", "closed", "index", "facts-lost", "facts-moving", "statements-lost", "log-00000001-b"]
+    {
         assert!(names.contains(name), "the work never makes {name}: {names:?}");
     }
     let forgotten: Vec<_> =
