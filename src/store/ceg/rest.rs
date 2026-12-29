@@ -376,8 +376,10 @@ impl CegBackend {
                 "set_active_halt: CHECK constraint failed: the latch is no JSON".into(),
             ));
         }
+        let (absence, at_open) = (self.absence(), self.open.newest_at_open);
         self.statements("set_active_halt", move |s| {
             let _lock = s.lock();
+            let had = s.halts_of_the_latch(&accord)?;
             // the same halt again keeps the time of its receipt
             let old = before(halt_of(s.store, &accord))?.filter(|old| old.halt == halt);
             let now = Halt {
@@ -386,11 +388,28 @@ impl CegBackend {
                 halt,
                 latch,
             };
-            Ok(s.store.change(&[Change {
+            s.store.change(&[Change {
                 space: spaces::HALTS,
                 key: &hash(&now.accord),
                 value: Some(&encode(&now)?),
-            }])?)
+            }])?;
+            // It is told of what is new in the latch and was held before this open. A halt that comes in now is no news here.
+            for row in s.halts_of_the_latch(&now.accord)?.difference(&had) {
+                let voices = s.store.voices(row)?;
+                if voices.iter().any(|v| !v.erased && v.number <= at_open) {
+                    absence.halt_in_force_anew(super::HaltInForceAnew {
+                        accord: now.accord.clone(),
+                        row: *row,
+                        // one that cannot be read is there
+                        judged_before: match s.store.fact(spaces::FOLD, row) {
+                            Err(StoreError::Damaged { .. }) => true,
+                            fact => fact?.is_some(),
+                        },
+                        since: crate::host::clock::now(),
+                    });
+                }
+            }
+            Ok(())
         })
         .await
     }

@@ -210,6 +210,11 @@ pub enum Signal {
     },
     /// This node opened without a root, and it may have had one ([`super::News::opened_without_root`]).
     OpenedWithoutRoot,
+    /// **A halt that was held at the open was put in force now, and its time counts from now** ([`HaltInForceAnew`]).
+    HaltInForceAnew {
+        /// The halt's row.
+        row: [u8; 32],
+    },
     /// A deletion for good waits, because it rests on an answer that may be wrong ([`Waiting`]). The first of this read.
     DeletionWaits {
         /// The read it rests on.
@@ -238,6 +243,22 @@ pub enum Signal {
         /// The kind of fact (a name in `spaces.rs`), or `statement`.
         kind: &'static str,
     },
+}
+
+/// **A halt that this store held already when it was opened, and that the accord's latch had no record of.** A question about the
+/// accord, also one that only reads, found it and put it in force. The halt runs from then on for its whole time, so longer than it
+/// would have if the latch had been there: what had run before is not counted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HaltInForceAnew {
+    /// The accord it halts.
+    pub accord: String,
+    /// The halt's row.
+    pub row: [u8; 32],
+    /// This node has a record that it judged the halt before: then the latch was lost. Else a cut came before the latch was
+    /// written, or that record was lost too, or a bundle that seats the signer came only now.
+    pub judged_before: bool,
+    /// When it was put in force. Its time counts from here.
+    pub since: DateTime<Utc>,
 }
 
 /// The answers of a read that may have been wrong.
@@ -378,6 +399,7 @@ struct Met {
     unfinished: BTreeMap<&'static str, (u64, Option<String>)>,
     waiting: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
     without_root: Option<super::WithoutRoot>,
+    halts: Vec<HaltInForceAnew>,
     sent: Vec<Signal>,
     hosts: Vec<UnboundedSender<Signal>>,
 }
@@ -536,6 +558,18 @@ impl Absence {
         )))
     }
 
+    /// A held halt was put in force, and that is written down.
+    pub(super) fn halt_in_force_anew(&self, halt: HaltInForceAnew) {
+        tracing::error!(
+            ?halt,
+            "ceg: a held halt was put in force, and its time counts from now"
+        );
+        let mut met = self.met();
+        let row = halt.row;
+        met.halts.push(halt);
+        met.send(Signal::HaltInForceAnew { row });
+    }
+
     /// The engine's start put no genesis.
     pub(super) fn without_root(&self, why: super::WithoutRoot) {
         let mut met = self.met();
@@ -631,6 +665,7 @@ impl Absence {
         };
         super::News {
             opened_without_root: met.without_root.clone(),
+            halts_in_force_anew: met.halts.clone(),
             records_lost: self.0.lost,
             records_lost_since: self.0.since,
             new_keys: met.new_keys.clone(),

@@ -324,6 +324,10 @@ some way. The cases above are 24, 13 and 12, but these are cases and not functio
   | the latch and the record; the signer has no seat | **goes on**, also after a start. The halt is listed as not in force. Only `halt::put_invocation` with the older bundle's roster brings it back | |
   | the latch, and the statement is damaged | **goes on**, also after a start. The halt is not listed. On SQLite, if the statement has lost its form and not only its signature, the whole history is an error | |
 
+  **The host is told on the new store**: `News::halts_in_force_anew` has the halt's row, the accord, whether this node had judged the halt before, and since when its time counts; `Signal::HaltInForceAnew` goes
+  out with it. It is told of a halt that was held at the open and that the latch had no record of, once, by the open in which it happened. A halt that comes in is no such news. In the last two lines
+  nothing is put in force; there `halts_not_applied` names the halt, or `damaged_statements` names the statement and says that it stopped a halt.
+
   Cut behind each operation there is one write, whole or not there, and the read asked again says "in force" from every state.
 - **`fetch_disclosures`, `statement_for_peer`, `statement_for_peer_by_statement`**: hidden words that came before the record which proves who wrote them wait in memory. Where the proof has come and nobody looked again,
   the read stores the words and notes their row, two writes. **After any start they are forgotten**: the read says then that there are no words, and it is ended only by the row coming again. From the state between the
