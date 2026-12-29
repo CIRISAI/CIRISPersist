@@ -600,7 +600,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// The log, to change it. `Error::Stopped` after an earlier error, or if a thread panicked in a change.
     fn writer(&self) -> Result<RwLockWriteGuard<'_, Writer<F>>> {
         let w = self.log.write().map_err(|broken| {
-            self.stop(Broke::Panicked, broken.into_inner().log.next_number());
+            self.stop(Some(&Error::IndexBroken), &broken.into_inner().log);
             Error::Stopped
         })?;
         match self.is_stopped() {
@@ -616,8 +616,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// What the log did. If it stopped, so does the store.
     fn done<T>(&self, w: &Writer<F>, done: Result<T>) -> Result<T> {
-        if let (true, Err(e)) = (w.log.is_stopped(), &done) {
-            self.stop(again::why(e), w.log.next_number());
+        if w.log.is_stopped() {
+            self.stop(done.as_ref().err(), &w.log);
         }
         done
     }
@@ -629,7 +629,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     fn tell(&self, w: &mut Writer<F>, commit: &Commit) -> Result<()> {
         match self.add(commit).and_then(|()| self.count(w)) {
             Err(Error::IndexBroken) => {
-                _ = self.make_again(w);
+                _ = self.make_again(w, &mut false);
                 Ok(())
             }
             done => done,
