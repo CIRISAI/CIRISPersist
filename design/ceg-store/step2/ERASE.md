@@ -521,7 +521,7 @@ with those that are there.
 
 ## 9. The tests
 
-**`plants_erase.py`** plants 82 mistakes, those named below among them. 71 were run on 35674644 and each was found; the eleven that begin with "again:" came later. It is to be run on every commit that is named for a merge or a tag.
+**`plants_erase.py`** plants 83 mistakes, those named below among them. 71 were run on 35674644 and each was found; the eleven that begin with "again:" and "a sound header is refused" came later. It is to be run on every commit that is named for a merge or a tag.
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
 on SQLite. On the new store eight of the nine pass too. Six more are there for the new store alone, three of them described at the
