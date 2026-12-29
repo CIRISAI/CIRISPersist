@@ -13,8 +13,10 @@ use super::rules::{compare, Verdict};
 use super::run::Stats;
 use super::seen::Seen;
 use super::world::{Op, Step};
+use ciris_persist::federation::edition2::emit::family_of_statement;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::receipts::statement_id_of;
+use ciris_persist::federation::erasable::split;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -90,6 +92,11 @@ pub struct Gate {
     /// itself did before the kill: the withdrawal is held, and nobody has carried
     /// it out. No effect of the loss.
     pub as_before: u64,
+    /// The families of those rows, and how many rows of each.
+    pub families: BTreeMap<String, BTreeSet<RowId>>,
+    /// The words of a withdrawn row are handed to somebody by side B, and SQLite
+    /// hands them to nobody.
+    pub words: Vec<String>,
     /// SQLite says no, and said no before the kill, and side B says yes:
     /// something withdrawn is given away because facts were lost.
     pub given_away: Vec<String>,
@@ -98,7 +105,30 @@ pub struct Gate {
     pub handed_out: u64,
 }
 
+/// What the two sides said of the withdrawn rows before the kill.
+#[derive(Default)]
+struct Was {
+    /// SQLite's gate said yes to these.
+    yes: BTreeSet<(RowId, String)>,
+    family: BTreeMap<RowId, String>,
+    /// How often each side handed the words of such a row to somebody, and how
+    /// often both did for a row that is not withdrawn.
+    words: (u64, u64, u64),
+}
+
+/// Is this answer of `statement_for_peer` a statement with its words?
+fn with_words(a: &Ans) -> bool {
+    let Ans::Text(s) = a else { return false };
+    let hex = s
+        .strip_prefix("Ok(Some(\"")
+        .and_then(|s| s.strip_suffix("\"))"));
+    let bytes = hex.and_then(|h| hex::decode(h).ok());
+    bytes.is_some_and(|b| split(&b).is_some_and(|(_, words)| !words.is_empty()))
+}
+
 pub struct Outcome {
+    /// [`Was::words`].
+    pub words_before: (u64, u64, u64),
     pub told: Told,
     /// Before side B's first sweep, where no cut has gone through since the loss,
     /// and after it.
@@ -114,21 +144,39 @@ pub struct Outcome {
 /// Lose facts on side B and ask everything. An error if the store does not open.
 pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, String> {
     let mut rng = Rng::new(seed);
-    let mut yes = BTreeSet::new();
+    let mut was = Was::default();
     for row in seen.withdrawn() {
+        if let (Ans::Bytes(v), _, _) = pair.ask_with_news(&read("voices", &[row], &[], &[])) {
+            let family = v.first().and_then(|v| family_of_statement(v));
+            was.family.extend(family.map(|(f, _)| (row, f.to_string())));
+        }
         for key in seen.keys() {
             let (a, _, _) = pair.ask_with_news(&read("may_receive", &[row], &[key], &[]));
             if a == Ans::Text("Ok(Yes)".into()) {
-                yes.insert((row, key.clone()));
+                was.yes.insert((row, key.clone()));
             }
+            let q = read("statement_for_peer", &[row], &[key], &[]);
+            let (a, b, _) = pair.ask_with_news(&q);
+            was.words.0 += u64::from(with_words(&a));
+            was.words.1 += u64::from(with_words(&b));
         }
     }
     pair.kill_and(|url| spoil(url, &mut rng))?;
-    let before = ask_the_gate(pair, seen, &yes);
+    // The same of rows that nobody withdrew: there words have to be seen.
+    let withdrawn = seen.withdrawn();
+    let others = seen.rows().filter(|r| !withdrawn.contains(r)).take(60);
+    for (row, key) in others.flat_map(|r| seen.keys().take(6).map(move |k| (r, k))) {
+        let q = read("statement_for_peer", &[*row], &[key], &[]);
+        let (a, b, _) = pair.ask_with_news(&q);
+        was.words.2 += u64::from(with_words(&a) && with_words(&b));
+    }
+    let words_before = was.words;
+    let before = ask_the_gate(pair, seen, &was);
     pair.tell_keys_to_b();
     let mut out = Outcome {
         told: Told::new(),
-        gate: [before, ask_the_gate(pair, seen, &yes)],
+        gate: [before, ask_the_gate(pair, seen, &was)],
+        words_before,
         after_sweep: BTreeMap::new(),
         rows_after_sweep: BTreeSet::new(),
         silent: Vec::new(),
@@ -186,8 +234,8 @@ fn sweep(pair: &mut Pair) -> (Ans, Ans) {
 /// its cut. SQLite, which lost nothing, says for whom a row is: a withdrawal that
 /// does not count takes nothing away there either.
 ///
-/// `yes`: what SQLite said yes to before the kill.
-fn ask_the_gate(pair: &mut Pair, seen: &Seen, yes: &BTreeSet<(RowId, String)>) -> Gate {
+/// `was`: what SQLite said before the kill.
+fn ask_the_gate(pair: &mut Pair, seen: &Seen, was: &Was) -> Gate {
     let mut g = Gate::default();
     let says = |a: &Ans, what: &str| matches!(a, Ans::Text(s) if s == what);
     for row in seen.withdrawn() {
@@ -198,7 +246,11 @@ fn ask_the_gate(pair: &mut Pair, seen: &Seen, yes: &BTreeSet<(RowId, String)>) -
             match (says(&a, "Ok(Yes)"), says(&b, "Ok(Yes)")) {
                 (true, true) => g.both_yes += 1,
                 (true, false) => g.held_back += 1,
-                (false, true) if yes.contains(&(row, key.clone())) => g.as_before += 1,
+                (false, true) if was.yes.contains(&(row, key.clone())) => {
+                    g.as_before += 1;
+                    let family = was.family.get(&row).cloned().unwrap_or_default();
+                    g.families.entry(family).or_default().insert(row);
+                }
                 (false, true) => g
                     .given_away
                     .push(format!("{} to {key}: A {a:?}", row.hex())),
@@ -208,6 +260,9 @@ fn ask_the_gate(pair: &mut Pair, seen: &Seen, yes: &BTreeSet<(RowId, String)>) -
             let q = read("statement_for_peer", &[row], &[key], &[]);
             let (a, b, _) = pair.ask_with_news(&q);
             g.handed_out += u64::from(!a.says() && b.says());
+            if with_words(&b) && !with_words(&a) {
+                g.words.push(format!("{} to {key}", row.hex()));
+            }
         }
     }
     g

@@ -564,10 +564,18 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
                             g.given_away.len(),
                             g.handed_out
                         );
+                        println!("  families as before: {:?}", g.families);
+                        println!("  words of withdrawn rows given: {}", g.words.len());
+                        let words = g.words.iter().take(3);
+                        silent.extend(words.map(|t| format!("seed {seed}: WORDS GIVEN {t}")));
                         let gave = g.given_away.iter().take(3);
                         gave.clone().for_each(|t| println!("  GIVEN AWAY {t}"));
                         silent.extend(gave.map(|t| format!("seed {seed}: GIVEN AWAY {t}")));
                     }
+                    println!(
+                        "  words given before the kill (withdrawn rows: A, B; others): {:?}",
+                        o.words_before
+                    );
                     println!(
                         "  after one more sweep: unequal {:?}; rows {:?}",
                         o.after_sweep, o.rows_after_sweep
