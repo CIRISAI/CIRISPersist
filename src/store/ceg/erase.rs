@@ -425,6 +425,8 @@ pub(super) struct Words {
     noted: Option<LostAfter>,
     /// What a lost word can have been about by that: the withdrawals that were held then. Made at the first question.
     before_the_loss: OnceLock<Withdrawn>,
+    /// The headers that cannot be read were looked for since the open ([`CegBackend::purges_to_carry_out_again`]).
+    looked: std::sync::atomic::AtomicBool,
     /// The rows for which the rule asked since the open and heard that the word may be lost.
     asked: Mutex<BTreeSet<Id>>,
 }
@@ -1124,12 +1126,32 @@ impl CegBackend {
     }
 
     /// The purges whose header was made again and that are not carried out to their end since. The takedown sweep does it.
+    ///
+    /// The first call of an open also looks for headers that cannot be read, for nobody may have asked for them yet: the sweep
+    /// reads those of takedowns and stewards' purges, and none of a members' removal. After that each is made again by the
+    /// read that meets it.
     pub(crate) async fn purges_to_carry_out_again(
         &self,
     ) -> Result<Vec<RowId>, crate::federation::Error> {
-        self.store("purges_to_carry_out_again", |store| {
-            let mut open = Vec::new();
-            for key in store.facts(PURGE_NOTICES, AGAIN, usize::MAX)? {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (open, node) = (std::sync::Arc::clone(&self.open), self.node_key_id());
+        self.statements("purges_to_carry_out_again", move |s| {
+            let _lock = s.lock();
+            if !open.words.looked.load(Relaxed) {
+                for key in s.store.facts(PURGE_NOTICES, &[], usize::MAX)? {
+                    let Ok(notice) = Id::try_from(&key[..]) else {
+                        continue;
+                    };
+                    match header_to_stay(&s, node.as_deref(), &notice) {
+                        // nothing makes it again, and `purges_to_look_at` tells of it
+                        Err(Failed::Store(StoreError::Damaged { .. })) => {}
+                        done => _ = done?,
+                    }
+                }
+                open.words.looked.store(true, Relaxed);
+            }
+            let mut left = Vec::new();
+            for key in s.store.facts(PURGE_NOTICES, AGAIN, usize::MAX)? {
                 let Some(notice) = key.strip_prefix(AGAIN) else {
                     break;
                 };
@@ -1137,13 +1159,13 @@ impl CegBackend {
                     continue;
                 };
                 // one that is damaged once more is asked for as well: asking makes it again
-                let header = before(store.fact(PURGE_NOTICES, &notice))?;
+                let header = before(s.store.fact(PURGE_NOTICES, &notice))?;
                 let header = header.and_then(|b| serde_json::from_slice::<PurgeExecution>(&b).ok());
                 if header.is_none_or(|h| h.finalized_at.is_none()) {
-                    open.push(RowId(notice));
+                    left.push(RowId(notice));
                 }
             }
-            Ok(open)
+            Ok(left)
         })
         .await
     }
