@@ -224,9 +224,12 @@ enum What {
     File(u64),
 }
 
+/// What was signed, by whose it is and which.
+type Signed = HashMap<(u64, What), Vec<u8>>;
+
 /// The statement, with these receipts. Each is signed once.
 fn statement(of: u64, what: What, receipts: &[u64]) -> AdmittedRow {
-    static MADE: Mutex<Option<HashMap<(u64, What), Vec<u8>>>> = Mutex::new(None);
+    static MADE: Mutex<Option<Signed>> = Mutex::new(None);
     let mut made = MADE.lock().unwrap();
     let made = made.get_or_insert_default();
     if !made.contains_key(&(of, what)) {
@@ -270,7 +273,7 @@ fn statement(of: u64, what: What, receipts: &[u64]) -> AdmittedRow {
 }
 
 /// The row of `Talk(_, n)`: all its voices are of one row.
-fn talk_row(made: &mut HashMap<(u64, What), Vec<u8>>, of: u64, n: u64) -> RowId {
+fn talk_row(made: &mut Signed, of: u64, n: u64) -> RowId {
     let me = "urn:ietf:params:oauth:ckt:sha-256:me";
     let bytes = made.entry((of, What::Talk(0, n))).or_insert_with(|| {
         let key =
@@ -564,12 +567,13 @@ async fn write<D: All>(d: &D, op: Op) -> String {
         34 => say(d.put_edition2_object(&object(of, b % 4)).await),
         35 => {
             // rows, an object, and one voice of it that goes
-            let mut genesis = GenesisWrite::default();
-            genesis.rows = [a, b]
-                .map(|n| statement(of, What::Talk(c % 2, n), &[c]))
-                .into();
-            genesis.objects = vec![object(of, b % 4)];
-            genesis.drop_voices = vec![object(of, a % 4).statement_id];
+            let row = |n| statement(of, What::Talk(c % 2, n), &[c]);
+            let genesis = GenesisWrite {
+                rows: vec![row(a), row(b)],
+                objects: vec![object(of, b % 4)],
+                drop_voices: vec![object(of, a % 4).statement_id],
+                ..GenesisWrite::default()
+            };
             say(d.put_edition2_genesis(&genesis).await)
         }
         31 => match c {
@@ -786,7 +790,7 @@ async fn feed<D: All>(d: &D) -> Vec<String> {
     loop {
         let page = d.edition2_statements_since(from.as_ref(), 7).await.unwrap();
         let Some(last) = page.last() else { break ids };
-        from = Some(last.cursor.clone());
+        from = Some(last.cursor);
         ids.extend(
             page.iter()
                 .map(|s| hex::encode(&s.cursor.statement_id[..6])),
@@ -1181,7 +1185,7 @@ async fn as_in_one_order(seed: u64, kinds: &[u64], things: u64, each: u64) -> Wa
                 let said = runtime.block_on(write(&*ceg, op));
                 written.lock().unwrap().push((call, op, said));
                 count.fetch_add(1, Ordering::Relaxed);
-                if (n + 1) % steps == 0 {
+                if (n + 1).is_multiple_of(steps) {
                     if rest.wait().is_leader() {
                         watched::number(None);
                         let all = runtime.block_on(read_all(&*ceg, of(n)));
@@ -1287,7 +1291,7 @@ async fn as_in_one_order(seed: u64, kinds: &[u64], things: u64, each: u64) -> Wa
         }
         assert_eq!(said, &theirs, "write {n} in the order: {op:?}");
         let done = n as u64 + 1;
-        if done % (steps * WRITERS) == 0 {
+        if done.is_multiple_of(steps * WRITERS) {
             let n = done / (steps * WRITERS) - 1;
             let ours = &rested[n as usize];
             same(

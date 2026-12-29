@@ -1020,6 +1020,7 @@ async fn a_damaged_statement_is_missing_until_it_is_put_again() {
 /// Where facts were lost and nobody knows which, no list of rows is given: one that is missing would let bytes go out, or
 /// be deleted. Out of that state the answer is the list, or that there is none.
 #[cfg(feature = "ceg-under-test")]
+#[cfg(feature = "ceg-under-test")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_blobs_rows_are_not_said_where_facts_were_lost() {
     for index_is_kept in [false, true] {
@@ -1027,6 +1028,7 @@ async fn a_blobs_rows_are_not_said_where_facts_were_lost() {
     }
 }
 
+#[cfg(feature = "ceg-under-test")]
 async fn a_blobs_rows_with_lost_facts(index_is_kept: bool) {
     let folder = tempfile::tempdir().expect("folder");
     let (one, two, none) = ([0xA1; 32], [0xB2; 32], [0xC3; 32]);
