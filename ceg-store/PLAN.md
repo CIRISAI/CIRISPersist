@@ -5127,6 +5127,34 @@ itself), 115 plants all found.
   run of all 16 is repeated. With finding 1 the tree moves by a few lines: suite and plants run on the new
   tree, and the pull request opens on that, stacked on #1407's branch.
 
+## Decided: the two newest states for each store, after part A (22:10 UTC)
+
+- **Edge's own check** (its main 85f71a0a on v63.9.0, 4 cores, two runs each): the same live test with 1, 2
+  and 4 rooms in one process (3, 6, 12 memory stores), 3 MB in chunks until a device is whole: 3.5 to 4.0 s,
+  7.4 to 9.4 s, 14.1 to 20.6 s. Processor time of the process for each room: 8.8 s, 14.8 s, 21.4 s. The same
+  work costs 2.4 times the processor with four rooms in the process. Its CI runs four tests at once (48
+  stores in one process), and there no chunked file has become whole on any commit.
+- **Decided by that number:** Persist keeps the two newest states for each store and not for the process, as
+  a small pull request of its own after part A. Before the build, step 3's run with the two limits raised
+  must bring the cost for a room back near that of one room: that shows the cause. Then the design to the
+  lead before any code: a store known by its identity; a bound on stores; a bound on memory (the limit went
+  from 8 to 2 in v62.6.1, #1330, because each state is a copy of what was read of a whole store); one store
+  keeps exactly what it keeps today.
+- **What a node pays is the one-room number:** one node has one store. Every file time from Edge's live tests
+  before this was from four rooms in one process.
+- **Edge's repeats** came from a second file in its test room that no node holds (the store answered "no
+  holders" 94 times and Edge searched all the same). Edge now takes an empty list as the answer: 3 MB in
+  chunks 25.2 s to 17.4 s in the four-room setting; searches in a chunked run 81 to 10.
+- **Step 2, "rows":** way (a) with its three guards is built on be6fe0db (on part S's 856eaab6). With a
+  million statements and another `PROOF_RULES` the open takes 2.2 s where it took 90 s. With the real
+  Verify's decoder put back, both hashes turn red. Not well yet: the look at an open took 13 to 120 ms on a
+  busy machine (limit 5 ms). Three tests fail on part S's 856eaab6 alone (`ceg_last_cuts` twice,
+  `ceg_read_cuts` once): part S's before the second commit. What reads everything at an Engine's start:
+  SQLite's `PRAGMA optimize` at every open; the new store's `unreadable_bundles` on a node without a root
+  in force.
+- **Part G on 96bbbc86:** 81 planted, 81 found, plain and with `SHIFT=1`; the whole suite 581 passed, 0
+  failed, 29 ignored.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
