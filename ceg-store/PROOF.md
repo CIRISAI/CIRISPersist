@@ -767,7 +767,19 @@ On the simulated disk, `store_full`, but for the last line.
 - **Not opened on a full disk:** a store whose index was never flushed, or has to be made and finds no room (`NoRoomForIndex`); one with a loss to write down and nothing left of the reserve
   (in the test the next open found room, for a closed index cuts its file); and one where the last word on a fact is lost and what the log has more does not fit the index's cache.
   The last two say `Full`, and with room they open with their index and tell all (`what_does_not_open_loses_nothing`).
-- After such an open the number of losses can be too low (1 where an open with room says 2). That something is lost, and what the open found, is told all the same.
+- **An open that gives an error takes no evidence along**, for want of room or for any other reason. What it found is written down in `not-told`, and the next open that succeeds
+  tells it as one that succeeds at once: the damage, the bytes cut off, why the index was of no use, and the numbers of losses (`what_a_refused_open_found_is_told`: 1,071 refused opens, 682 of
+  them had found something; opened again after one, after three, and after the power went). The same if it is killed: `an_open_that_is_killed_takes_no_evidence_along`,
+  2,442 opens cut at each of their operations and 3,631 with a sync that fails at each. Part E asked it first and found that 754 of 1,626 told less.
+  What is not covered, each counted there:
+  - the bytes cut, if the open ends inside the log's own part (187 times), and why the index was of no use, if it ends inside the index's (336);
+  - a damage in it has not its neighbours, if no segment has it any more;
+  - if there is no room for the note either, also not in the reserve: then what is new in it is not told. So it is with a store of which not even the first open was finished;
+  - where `own-first` is lost and the index has to be made: the refused open has given up the old index, which alone could say that no fact was lost with that.
+    `facts_lost` is true then, to the careful side (11 of some 49,800 in part E's long run);
+  - **a fault of the log, open**: the power goes after a torn end was cut off and before `confirmed` is written again. If the torn end was all that said that what
+    is before it was confirmed, and that is damaged, the next open cuts it off without a word (10 times).
+- **One lost note counts once.** Each step of an open that saw it had counted it anew, up to three times; and a name that the log says itself counted as lost when the index was gone twice.
 - A disk that says "full" only at a sync stops the store.
 
 ## A full disk: what the log does, and the reserve (2026-12-29)

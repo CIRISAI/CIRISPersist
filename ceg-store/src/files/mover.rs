@@ -44,7 +44,7 @@ pub fn is_the_stores(name: &str) -> bool {
             | "closed"
             | "index"
             | COPY
-    ) || matches!(name, "statements-lost" | "facts-lost" | "facts-indexed" | "facts-moving")
+    ) || matches!(name, "statements-lost" | "facts-lost" | "facts-indexed" | "facts-moving" | "not-told")
 }
 
 fn is_hex(name: &str, len: usize) -> bool {

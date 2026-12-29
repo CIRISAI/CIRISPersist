@@ -568,8 +568,8 @@ fn on_a_full_disk() {
     }
 }
 
-/// A loss was written down before, and now there is a new one on a full disk: the number may miss it, but the open tells of it
-/// and it is in the list of all losses, now and when there is room again.
+/// A loss was written down before, and now there is a new one on a full disk: the number has it, with room from what is kept for
+/// erasures. With nothing left of that it may miss it, but the open tells of it and it is in the list of all losses, now and when there is room again.
 #[test]
 fn a_new_loss_on_a_full_disk_is_told_all_the_same() {
     let (mut disk, _, last) = filled(settings(), true);
@@ -585,8 +585,12 @@ fn a_new_loss_on_a_full_disk_is_told_all_the_same() {
     before.extend(77u64.to_le_bytes());
     disk.0.insert("facts-lost".into(), Arc::new(before));
     let is_new = |d: &Damage| d.file == last && d.kind == Harm::Hole;
-    for (free, counted) in [(Some(0), 1), (Some(7), 1), (None, 2)] {
-        let files = SimFiles::from_disk(disk.clone(), false);
+    for (free, reserve, counted) in [(Some(0), true, 2), (Some(0), false, 1), (Some(7), false, 1), (None, true, 2)] {
+        let mut disk = disk.clone();
+        if !reserve {
+            disk.0.remove("reserve").unwrap();
+        }
+        let files = SimFiles::from_disk(disk, false);
         files.set_free(free);
         let (s, opening) = open(&files).unwrap();
         let what = format!("{free:?} free: {opening:?}");
