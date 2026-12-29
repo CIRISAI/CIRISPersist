@@ -524,3 +524,36 @@ fn all_say_it(files: &SimFiles, what: &str) {
         }
     }
 }
+
+/// The statements' word alone says that there was a log, also if nothing says so of the facts.
+#[test]
+fn the_word_of_the_statements_alone() {
+    let mut words = made().0.image()["confirmed"].clone();
+    words[1536..].fill(0);
+    let files = Mem::from(Image::from([("confirmed".to_owned(), words)]));
+    let e = open(&files, SETTINGS, Model::default()).map(drop);
+    assert!(matches!(e, Err(Error::Lost { log: Which::Statements })), "{e:?}");
+}
+
+/// The words are those of another store that has just begun. They say nothing of this one, so what is damaged at its end is
+/// told of and not cut off.
+#[test]
+fn the_words_of_another_store() {
+    let other = Mem::default();
+    drop(open(&other, Settings { salt: Some(0x77), ..SETTINGS }, Model::default()).unwrap());
+    let (files, all) = made();
+    for name in ["log-00000001", "own-00000001"] {
+        let mut image = files.image();
+        image.insert("confirmed".into(), other.image()["confirmed"].clone());
+        let f = image.get_mut(name).unwrap();
+        let end = f.len();
+        f[end - 150..].iter_mut().for_each(|b| *b ^= 0x5a);
+        let files = Mem::from(image);
+        for time in 0..2 {
+            let what = format!("{name}, open {time}");
+            let (s, damage) = open(&files, SETTINGS, Model::default()).unwrap();
+            assert!(damage.iter().any(|d| d.file == name), "{what}: {damage:?}");
+            nothing_is_lost_in_silence(&all, &s, &damage, &what);
+        }
+    }
+}

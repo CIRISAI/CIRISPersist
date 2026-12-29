@@ -242,6 +242,8 @@ mod tests {
                 assert!(after >= now + 100, "the readers do not come back");
             });
             assert_eq!((*lock.read(), lock.coming.load(Ordering::Relaxed)), (1, 0));
+            // the next writer is passed as often again; a reader that looked too late counts for it
+            assert!(lock.passed.load(Ordering::Relaxed) <= readers, "it is counted on");
         }
     }
 
