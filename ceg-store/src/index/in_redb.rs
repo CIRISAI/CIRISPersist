@@ -22,6 +22,7 @@ use redb::{Builder, Database, Durability, ReadTransaction, ReadableDatabase, Rea
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, BinaryHeap},
+    panic::{catch_unwind, AssertUnwindSafe},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -232,6 +233,8 @@ impl<F: Files> RedbIndex<F> {
         Ok(builder.create_with_backend(blocks)?)
     }
 
+    /// A panic of redb is an error here like any other, though none is known: it is given only what it wrote. Where a
+    /// panic ends the process nothing catches it.
     fn existing(files: &F, cache: usize, leave: &Leave) -> Result<Option<(Database, Meta)>> {
         let Some(file) = files.open(FILE, false)? else { return Ok(None) };
         let read = || -> Done<_> {
@@ -239,7 +242,7 @@ impl<F: Files> RedbIndex<F> {
             let meta = db.begin_read()?.open_table(META)?.get(&[][..])?.map(|b| Meta::from(b.value()));
             Ok(meta.map(|meta| (db, meta)))
         };
-        read().map_err(|e| e.0)
+        catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(|_| Err(Fault(damaged()))).map_err(|e| e.0)
     }
 
     /// Throw away what is there and make an empty index.

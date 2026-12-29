@@ -161,3 +161,54 @@ fn nor_when_the_last_process_left_two_different_heads() {
     assert!(wrong.is_empty(), "{} wrong: {:#?}", wrong.len(), &wrong[..wrong.len().min(12)]);
     assert!(differ > 5 && opens > 500);
 }
+
+/// Bytes that are not redb's, under sums that are right: no disk makes that, so redb is given it here by hand. It may
+/// panic on it. That does not come out of an open, which begins a new index. Only of the open: an index that opened is
+/// forgotten here and not closed, for with such bytes redb can panic in closing too, and twice, which ends the process.
+/// Nothing can catch that, so what counts is that redb is never given them.
+#[test]
+fn a_panic_of_the_engine_does_not_come_out_of_an_open() {
+    let files = SimFiles::new();
+    let (mut index, mut m) = (RedbIndex::open(files.clone()).unwrap(), Maker::new(4, IDS));
+    (0..30).for_each(|_| index.add(&m.commit()).unwrap());
+    index.flush().unwrap();
+    drop(index);
+    let disk = files.disk();
+    let sound = RedbIndex::open(SimFiles::from_disk(disk.clone(), false)).unwrap().covers();
+    let open_and_forget = |disk| {
+        let index = RedbIndex::open(SimFiles::from_disk(disk, false))?;
+        let covers = index.covers();
+        std::mem::forget(index);
+        Ok::<_, ceg_store::Error>(covers)
+    };
+    let panics = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let (count, before) = (panics.clone(), std::panic::take_hook());
+    std::panic::set_hook(Box::new(move |_| _ = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+    let (mut rng, mut anew, mut out) = (Rng(1), 0, 0);
+    for _ in 0..env("FORGED", 400) {
+        let mut disk = disk.clone();
+        let b = Arc::make_mut(disk.0.get_mut("index").unwrap());
+        // one of redb's blocks has some bytes of another, or of nothing
+        let blocks = (b.len() / 4096 - 3) as u64;
+        let (from, to) = (rng.below(blocks) as usize, rng.below(blocks) as usize);
+        let len = [8, 64, 4096][rng.below(3) as usize];
+        match rng.below(2) {
+            0 => b.copy_within((from + 3) * 4096..(from + 3) * 4096 + len, (to + 3) * 4096),
+            _ => b[(to + 3) * 4096..][..len].fill(rng.next() as u8),
+        }
+        // its sum is over its number and its bytes, and in the first group for all of a small file
+        let mut crc = crc32fast::Hasher::new();
+        crc.update(&(to as u64 + 1).to_le_bytes());
+        crc.update(&b[(to + 3) * 4096..][..4096]);
+        b[2 * 4096 + to * 4..][..4].copy_from_slice(&crc.finalize().to_le_bytes());
+        match catch_unwind(|| open_and_forget(disk)) {
+            Err(_) => out += 1,
+            Ok(covers) => anew += u32::from(covers.unwrap() != sound),
+        }
+    }
+    std::panic::set_hook(before);
+    let panics = panics.load(std::sync::atomic::Ordering::SeqCst);
+    println!("{panics} panics in redb, {out} of them came out, {anew} indexes begun anew");
+    assert_eq!(out, 0);
+    assert!(panics > 0 && anew > 0, "redb did not panic, so this test shows nothing");
+}
