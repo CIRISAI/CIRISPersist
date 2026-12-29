@@ -56,6 +56,8 @@ mod secrets;
 mod seen;
 #[path = "beside/side.rs"]
 mod side;
+#[path = "beside/small.rs"]
+mod small;
 #[path = "beside/totals.rs"]
 mod totals;
 #[path = "beside/world.rs"]
@@ -103,6 +105,7 @@ fn setup() -> Setup {
         handful: number("BESIDE_HANDFUL", 5),
         all_every: number("BESIDE_ALL_EVERY", 2_500),
         leave: LeaveOut::parse(&leave).unwrap_or_else(|e| panic!("BESIDE_LEAVE_OUT: {e}")),
+        keys: run::keys_of_this_device(number("BESIDE_SEED", 1)),
     }
 }
 
@@ -268,6 +271,7 @@ fn hunt(plant: &str, seed: u64, steps: u64) -> (Stats, Option<Found>) {
         plant: Some(Plant::parse(plant).expect("a plant")),
         seed,
         steps,
+        keys: run::keys_of_this_device(seed),
         ..setup()
     };
     let (stats, end) = run(&s);
@@ -449,8 +453,8 @@ fn a_token_never_comes_twice() {
             let base = setup().b;
             let (one, two) = (base.fresh(), base.fresh());
             let mut stores = [
-                side::Side::open(&one.0, None, false, true).await,
-                side::Side::open(&two.0, None, false, true).await,
+                side::Side::open(&one.0, None, false, Some(BTreeSet::new())).await,
+                side::Side::open(&two.0, None, false, Some(BTreeSet::new())).await,
             ];
             let mut all = BTreeSet::new();
             let mut last = [None, None];
@@ -489,7 +493,7 @@ fn the_list_of_changes_reaches_as_far() {
             let mut reach = Vec::new();
             for base in [&s.a, &s.b] {
                 let at = base.fresh();
-                let store = side::Side::open(&at.0, None, false, true).await;
+                let store = side::Side::open(&at.0, None, false, Some(BTreeSet::new())).await;
                 let d = store.dir();
                 let mut all = Vec::new();
                 for n in 0..PUTS {
@@ -536,12 +540,15 @@ fn the_list_of_changes_reaches_as_far() {
 fn no_answer_is_wrong_in_silence_after_a_loss() {
     deep(|| {
         let first = number("BESIDE_SEED", 1);
-        let (mut told, mut silent) = (loss::Told::new(), Vec::new());
+        let mut all = [loss::Answered::default(), loss::Answered::default()];
+        let mut silent = Vec::new();
+        let (mut waited, mut rows_answered) = ([0, 0], 0);
         for seed in first..first + number("BESIDE_WORLDS", 4) {
             let s = Setup {
                 seed,
                 steps: number("BESIDE_WORLD", 400),
                 b: address("BESIDE_B", "ceg://{}/store"),
+                keys: run::keys_of_this_device(seed),
                 ..setup()
             };
             let (_, end) = run::run_then(&s, |pair, seen| loss::lose_and_ask(pair, seen, seed));
@@ -572,29 +579,66 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
                         gave.clone().for_each(|t| println!("  GIVEN AWAY {t}"));
                         silent.extend(gave.map(|t| format!("seed {seed}: GIVEN AWAY {t}")));
                     }
+                    let (a, b, both, asked) = o.words_before;
                     println!(
-                        "  words given before the kill (withdrawn rows: A, B; others): {:?}",
-                        o.words_before
+                        "  words given before the kill, of withdrawn rows: A {a}, B {b}; the control, \
+                         rows nobody withdrew, after it: {both} of {asked}"
                     );
-                    println!(
-                        "  after one more sweep: unequal {:?}; rows {:?}",
-                        o.after_sweep, o.rows_after_sweep
-                    );
-                    println!("seed {seed}: {} unequal and not told", o.silent.len());
-                    o.silent.iter().for_each(|t| println!("  NOT TOLD {t}"));
-                    silent.extend(o.silent.iter().map(|t| format!("seed {seed}: {t}")));
-                    for (name, n) in o.told {
-                        let e = told.entry(name).or_default();
-                        *e = (e.0 + n.0, e.1 + n.1, e.2 + n.2, e.3 + n.3);
+                    for ((w, n), when) in o.waiting.iter().zip(&mut waited).zip(["before", "after"])
+                    {
+                        println!(
+                            "  rows that wait, {when} the keys are told: {:?}; {} asked; SQLite's gate \
+                             gives {}, its door by row {}; side B {}",
+                            w.rows,
+                            w.asked,
+                            w.sqlite.0,
+                            w.sqlite.1,
+                            w.given.len()
+                        );
+                        *n += w.rows.values().sum::<u64>();
+                        let given = w.given.iter().take(3);
+                        silent
+                            .extend(given.map(|t| format!("seed {seed}: WAITS AND IS GIVEN {t}")));
                     }
+                    let (rows, reads, unequal, keep) = o.word;
+                    println!(
+                        "  the word {} for {rows} rows: {reads} reads, {} unequal",
+                        if keep { "keep" } else { "delete" },
+                        unequal.len()
+                    );
+                    rows_answered += rows;
+                    silent.extend(
+                        unequal
+                            .iter()
+                            .take(3)
+                            .map(|t| format!("seed {seed}: AFTER THE WORD {t}")),
+                    );
+                    for ((one, sum), when) in
+                        o.answered.into_iter().zip(&mut all).zip(["open", "sweep"])
+                    {
+                        for t in &one.first {
+                            println!("  after the {when}: {t}");
+                            if t.starts_with("Silent") {
+                                silent.push(format!("seed {seed}, after the {when}: {t}"));
+                            }
+                        }
+                        sum.add(one);
+                    }
+                    println!(
+                        "seed {seed}: done, {} things to look at so far",
+                        silent.len()
+                    );
                 }
             }
         }
-        println!("| read | asked | SQLite's answer | another, told | another, NOT told |");
-        println!("|---|---|---|---|---|");
-        for (name, (n, same, said, not)) in told {
-            println!("| {name} | {n} | {same} | {said} | {not} |");
+        for (sum, when) in all.iter().zip(["open", "sweep"]) {
+            println!("after the {when}:");
+            sum.print();
         }
+        println!(
+            "rows that waited: {} before the keys were told, {} after; {rows_answered} were answered",
+            waited[0], waited[1]
+        );
         assert!(silent.is_empty(), "{}", silent.join("\n\n"));
     });
 }
@@ -643,6 +687,7 @@ fn the_long_run() {
         .map(|i| Setup {
             seed: first + i,
             steps: if i % 100 == 1 { world * 7 } else { world },
+            keys: run::keys_of_this_device(first + i),
             ..setup()
         })
         .collect();

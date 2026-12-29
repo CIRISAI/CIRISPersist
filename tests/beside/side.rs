@@ -11,16 +11,19 @@ use super::planted::{Kind, Plant, Planted};
 use super::reads::{ask, Ans, Read};
 use super::roots;
 use super::rules::TOKEN_TWICE;
+use super::small;
 use super::world::{genesis as genesis_of_the_world, Door, Op, Step, NODE_SEED};
 use ciris_keyring::{Ed25519SoftwareSigner, MlDsa65SoftwareSigner};
 use ciris_persist::ask::admit::admit;
 use ciris_persist::ask::concluded::SeatsConcluded;
+use ciris_persist::ask::own_copy::Answer;
 use ciris_persist::ask::rows::{decode_statement, forget_kept_for_tests};
 use ciris_persist::ask::takedown::origin::LOCAL;
 use ciris_persist::engine::BackendDispatch;
 use ciris_persist::federation::edition2::fixture_genesis::install_ceremony_v2;
 use ciris_persist::federation::edition2::genesis::set_test_reader_anchor;
 use ciris_persist::federation::edition2::ingest::{put_statement, INGEST_TIER};
+use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::store::{Generation, StatementCursor};
 use ciris_persist::federation::FederationDirectory;
 use ciris_persist::host::{Clock, HostSeams};
@@ -135,8 +138,9 @@ pub struct Side {
     /// How often the store was closed and opened (a store in memory counts too,
     /// so that both sides have the same number).
     pub opens: u64,
-    /// Say to each new engine that this device holds no key of its own.
-    tell_keys: bool,
+    /// Say to each new engine which keys this device holds of its own (in most
+    /// worlds none). `None`: say nothing.
+    tell_keys: Option<BTreeSet<String>>,
     tokens: Mutex<Tokens>,
 }
 
@@ -171,15 +175,20 @@ fn node_signer() -> Arc<LocalSigner> {
     ))
 }
 
-async fn tell_no_keys(engine: &Engine) {
+async fn tell_keys(engine: &Engine, keys: BTreeSet<String>) {
     engine
-        .set_local_device_keys(BTreeSet::new())
+        .set_local_device_keys(keys)
         .await
         .unwrap_or_else(|e| panic!("device keys: {e}"));
 }
 
 impl Side {
-    pub async fn open(url: &str, plant: Option<Plant>, genesis: bool, tell_keys: bool) -> Side {
+    pub async fn open(
+        url: &str,
+        plant: Option<Plant>,
+        genesis: bool,
+        tell_keys: Option<BTreeSet<String>>,
+    ) -> Side {
         let mut s = Side {
             url: url.to_owned(),
             signer: node_signer(),
@@ -222,12 +231,12 @@ impl Side {
         };
         #[cfg(feature = "ceg-under-test")]
         super::loss::go_on(&engine);
-        // Told that this device holds no key of its own: a withdrawal waits
+        // Told which keys of its own this device holds: a withdrawal waits
         // for good on a node that was never told.
         // (It runs the withdrawal sweep: a run that leaves the sweep out leaves
         // this out.)
-        if self.tell_keys {
-            tell_no_keys(&engine).await;
+        if let Some(keys) = self.tell_keys.clone() {
+            tell_keys(&engine, keys).await;
         }
         let raw = engine.federation_directory();
         self.dir = Some(match &self.plant {
@@ -281,16 +290,10 @@ impl Side {
         held.is_ok_and(|v| !v.is_empty()) && !matches!(cut, Ok(Some(_)))
     }
 
-    /// What the store tells its host of itself, as text; nothing for SQLite.
+    /// What the store tells its host of itself; nothing for SQLite.
     #[cfg(feature = "ceg")]
-    fn news(&self) -> String {
-        let news = self.engine().store_news();
-        news.map(|n| format!("{n:?}")).unwrap_or_default()
-    }
-
-    #[cfg(not(feature = "ceg"))]
-    fn news(&self) -> String {
-        String::new()
+    fn news(&self) -> super::loss::Told {
+        super::loss::Told::of(self.engine())
     }
 
     /// What outlives the process of a side: it is the test's, not the store's.
@@ -328,7 +331,10 @@ impl Side {
     /// Do the step here; the answer as a value.
     pub async fn act(&mut self, s: &Step) -> Ans {
         let of_bytes = match bytes::act(self, &s.op).await {
-            None => roots::act(self, &s.op).await,
+            None => match roots::act(self, &s.op).await {
+                None => small::act(self, &s.op).await,
+                some => some,
+            },
             some => some,
         };
         if let Some(a) = of_bytes {
@@ -465,7 +471,7 @@ pub async fn serve(line: &mut TcpStream) {
                 .as_str()
                 .map(|p| Plant::parse(p).expect("a plant"));
             let genesis = v["genesis"].as_bool().expect("said");
-            let tell_keys = v["tell_keys"].as_bool().expect("said");
+            let tell_keys = keys_in(&v["tell_keys"]);
             let mut s = Side::open(url, plant, genesis, tell_keys).await;
             s.remember(&v["memory"]);
             side = Some(s);
@@ -473,8 +479,18 @@ pub async fn serve(line: &mut TcpStream) {
             let side = side.as_mut().expect("the store is open");
             if v["memory_please"].as_bool() == Some(true) {
                 Ans::Text(side.memory().to_string()).put(Duration::ZERO, &mut out);
-            } else if v["device_keys"].as_bool() == Some(true) {
-                tell_no_keys(side.engine()).await;
+            } else if let Some(keys) = keys_in(&v["device_keys"]) {
+                tell_keys(side.engine(), keys).await;
+            } else if let Some(what) = v["itself"].as_str() {
+                itself(side, what).await.put(Duration::ZERO, &mut out);
+            } else if let Some(rows) = v["word_for"].as_array() {
+                let rows: Vec<RowId> = rows.iter().filter_map(row_in).collect();
+                let word = match v["keep"].as_bool() {
+                    Some(true) => Answer::Keep,
+                    _ => Answer::Delete,
+                };
+                let done = side.engine().own_copy_answer(&rows, word).await;
+                Ans::Text(format!("{done:?}")).put(Duration::ZERO, &mut out);
             } else if v["opened"].as_bool() == Some(true) {
                 side.opens += 1;
                 side.tokens.get_mut().expect("no panic").last = None;
@@ -486,13 +502,12 @@ pub async fn serve(line: &mut TcpStream) {
                 for q in v["ask"].as_array().expect("reads") {
                     let q = Read::from_json(q).expect("a read");
                     let news = v["news"].as_bool() == Some(true);
-                    let before = if news {
+                    if news {
                         // What is kept in memory was asked by an earlier read.
                         forget_kept_for_tests();
-                        side.news()
-                    } else {
-                        String::new()
-                    };
+                    }
+                    #[cfg(feature = "ceg")]
+                    let before = news.then(|| side.news());
                     let t = Instant::now();
                     let mut a = ask(side, &q, now_ms).await;
                     if side.plant.as_ref().is_some_and(|p| p.spoils(&q, &a)) {
@@ -504,14 +519,10 @@ pub async fn serve(line: &mut TcpStream) {
                         a = Ans::Text("Ok(Yes)".into());
                     }
                     a.put(t.elapsed(), &mut out);
-                    if news {
-                        let after = side.news();
-                        let moved = if after == before {
-                            String::new()
-                        } else {
-                            after
-                        };
-                        Ans::Text(moved).put(Duration::ZERO, &mut out);
+                    #[cfg(feature = "ceg")]
+                    if let Some(before) = before {
+                        let heard = before.to(&side.news()).text();
+                        Ans::Text(heard).put(Duration::ZERO, &mut out);
                     }
                 }
             }
@@ -521,6 +532,31 @@ pub async fn serve(line: &mut TcpStream) {
         all.extend_from_slice(&out);
         send(line, &all).expect("the test listens");
     }
+}
+
+/// Keys in a message; `None` where it has none.
+fn keys_in(v: &Json) -> Option<BTreeSet<String>> {
+    let keys = v.as_array()?.iter();
+    Some(
+        keys.map(|k| k.as_str().expect("a key").to_owned())
+            .collect(),
+    )
+}
+
+fn row_in(v: &Json) -> Option<RowId> {
+    let mut b = [0u8; 32];
+    hex::decode_to_slice(v.as_str()?, &mut b).ok()?;
+    Some(RowId(b))
+}
+
+#[cfg(feature = "ceg")]
+async fn itself(side: &Side, what: &str) -> Ans {
+    super::loss::about_itself(side.engine(), what).await
+}
+
+#[cfg(not(feature = "ceg"))]
+async fn itself(_: &Side, _: &str) -> Ans {
+    Ans::Text(String::new())
 }
 
 /// One message: its length, then its bytes.

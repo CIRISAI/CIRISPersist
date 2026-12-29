@@ -6,6 +6,7 @@ use super::run::{Setup, Stats};
 use super::side::{in_memory, receive, send};
 use super::world::{Op, Step};
 use serde_json::{json, Value as Json};
+use std::collections::BTreeSet;
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -151,7 +152,13 @@ impl Half {
             .collect()
     }
 
-    fn open(&mut self, now_ms: i64, genesis: bool, tell_keys: bool, memory: &Json) {
+    fn open(
+        &mut self,
+        now_ms: i64,
+        genesis: bool,
+        tell_keys: Option<&BTreeSet<String>>,
+        memory: &Json,
+    ) {
         let m = json!({
             "open": self.url,
             "plant": self.plant,
@@ -171,7 +178,7 @@ pub struct Pair {
     b: Half,
     now_ms: i64,
     genesis: bool,
-    tell_keys: bool,
+    tell_keys: Option<BTreeSet<String>>,
     places: Places,
     /// The allowed difference after which nothing more is compared.
     pub ended: bool,
@@ -184,12 +191,12 @@ impl Pair {
             b: Half::new(&s.b, s.plant.as_ref().map(super::planted::Plant::name)),
             now_ms,
             genesis: s.genesis(),
-            tell_keys: !s.leave.has("step", "WithdrawalSweep"),
+            tell_keys: (!s.leave.has("step", "WithdrawalSweep")).then(|| s.keys.clone()),
             places: Places::default(),
             ended: false,
         };
         for h in [&mut p.a, &mut p.b] {
-            h.open(now_ms, s.genesis(), p.tell_keys, &Json::Null);
+            h.open(now_ms, s.genesis(), p.tell_keys.as_ref(), &Json::Null);
             assert!(!h.gone, "{} does not open", h.url);
         }
         p
@@ -230,7 +237,7 @@ impl Pair {
                 };
                 h.proc.kill();
                 h.proc = Proc::start();
-                h.open(s.now_ms, self.genesis, self.tell_keys, &memory);
+                h.open(s.now_ms, self.genesis, self.tell_keys.as_ref(), &memory);
             }
         }
         let m = json!({ "step": s.to_json(), "now_ms": s.now_ms });
@@ -274,7 +281,8 @@ impl Pair {
             }
             h.proc = Proc::start();
             // Side B is not told its device keys yet, for that runs the sweep.
-            h.open(self.now_ms, self.genesis, self.tell_keys && !is_b, &memory);
+            let keys = self.tell_keys.as_ref().filter(|_| !is_b);
+            h.open(self.now_ms, self.genesis, keys, &memory);
             if h.gone {
                 return Err(format!("{} does not open", h.url));
             }
@@ -292,20 +300,44 @@ impl Pair {
     #[cfg(feature = "ceg")]
     pub fn tell_keys_to_b(&mut self) {
         self.b
-            .tell(&json!({ "device_keys": true, "now_ms": self.now_ms }));
+            .tell(&json!({ "device_keys": self.tell_keys, "now_ms": self.now_ms }));
         self.b.hear(0);
     }
 
-    /// Ask both `q`; the answers, and whether B's news of its store moved with
-    /// it.
+    /// Ask both `q`; the answers, and what B's news of its store said with it.
     #[cfg(feature = "ceg")]
-    pub fn ask_with_news(&mut self, q: &Read) -> (Ans, Ans, bool) {
+    pub fn ask_with_news(&mut self, q: &Read) -> (Ans, Ans, super::loss::Heard) {
         let m = json!({ "ask": [q.to_json()], "news": true, "now_ms": self.now_ms });
         self.a.tell(&m);
         self.b.tell(&m);
         let (a, b) = (self.a.hear(2), self.b.hear(2));
-        let moved = b[1].1 != Ans::Text(String::new());
-        (a[0].1.clone(), b[0].1.clone(), moved)
+        let Ans::Text(heard) = &b[1].1 else {
+            panic!("the news are text")
+        };
+        let heard = super::loss::Heard::from_text(heard);
+        (a[0].1.clone(), b[0].1.clone(), heard)
+    }
+
+    /// Ask side B about itself: see [`super::loss::about_itself`].
+    #[cfg(feature = "ceg")]
+    pub fn ask_b_itself(&mut self, what: &str) -> Ans {
+        self.b
+            .tell(&json!({ "itself": what, "now_ms": self.now_ms }));
+        self.b.hear(1).remove(0).1
+    }
+
+    /// The person's word about their own copies, said on both sides.
+    #[cfg(feature = "ceg")]
+    pub fn say_the_word(
+        &mut self,
+        rows: &[ciris_persist::federation::edition2::names::RowId],
+        keep: bool,
+    ) -> (Ans, Ans) {
+        let rows: Vec<String> = rows.iter().map(|r| r.hex()).collect();
+        let m = json!({ "word_for": rows, "keep": keep, "now_ms": self.now_ms });
+        self.a.tell(&m);
+        self.b.tell(&m);
+        (self.a.hear(1).remove(0).1, self.b.hear(1).remove(0).1)
     }
 
     /// Ask both every read; the first one they answer differently.

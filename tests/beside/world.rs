@@ -135,6 +135,13 @@ pub enum Op {
     Edge(String),
     /// `Engine::agent_graph_forget_node`: the node and its scope.
     Forget(String, String),
+    /// `Engine::record_dial_hints`: how to dial a node, as JSON.
+    Dial(String),
+    /// `remove_dial_hints`, for a node.
+    Undial(String),
+    /// `Engine::put_scope_blob`: a symbol of a record: its number, the epoch of
+    /// its key, and its bytes.
+    Symbol(RowId, u64, u64, Vec<u8>),
     /// Keep the generation and the place in the feed, for later reads.
     Mark,
     /// Close the store and open it again (a store in memory stays, and gets a
@@ -175,6 +182,9 @@ impl Op {
             Op::Node(..) => "Node",
             Op::Edge(_) => "Edge",
             Op::Forget(..) => "Forget",
+            Op::Dial(_) => "Dial",
+            Op::Undial(_) => "Undial",
+            Op::Symbol(..) => "Symbol",
             Op::Mark => "Mark",
             Op::Reopen => "Reopen",
             Op::Kill => "Kill",
@@ -283,6 +293,11 @@ impl Step {
             Op::Node(n, v) => json!({ "node": n, "version": v }),
             Op::Edge(e) => json!({ "edge": e }),
             Op::Forget(n, s) => json!({ "forget": n, "scope": s }),
+            Op::Dial(h) => json!({ "dial": h }),
+            Op::Undial(n) => json!({ "undial": n }),
+            Op::Symbol(r, i, e, b) => {
+                json!({ "symbol": r.hex(), "index": i, "epoch": e, "bytes": hex::encode(b) })
+            }
         };
         json!({ "n": self.n, "now_ms": self.now_ms, "what": self.what, "op": op })
     }
@@ -336,6 +351,13 @@ impl Step {
             Op::Edge(e)
         } else if let Some(n) = words("forget") {
             Op::Forget(n, words("scope")?)
+        } else if let Some(h) = words("dial") {
+            Op::Dial(h)
+        } else if let Some(n) = words("undial") {
+            Op::Undial(n)
+        } else if let Some(r) = row("symbol") {
+            let n = |k: &str| o[k].as_u64();
+            Op::Symbol(r, n("index")?, n("epoch")?, bytes("bytes")?)
         } else if let Some(r) = row("receive") {
             let parts = o["parts"].as_array()?.iter();
             Op::Receive {
@@ -503,6 +525,38 @@ pub fn begins_with_genesis(seed: u64) -> bool {
     seed.is_multiple_of(2)
 }
 
+/// What a world has more of than others. Four worlds of ten have nothing more of
+/// anything; each of the six has one thing in about four of ten makings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lean {
+    Nothing,
+    /// Builds and file trees, on the genesis.
+    Root,
+    /// The accord, on the genesis.
+    Accord,
+    /// Key grants, forwarded ones too, and MLS.
+    Grants,
+    /// The agent's graph.
+    Graph,
+    /// Files, whole and in chunks.
+    Files,
+    /// The node's small records: how to dial, and symbols.
+    Small,
+}
+
+pub fn lean_of(seed: u64) -> Lean {
+    match seed % 10 {
+        // The two that need the genesis have an even seed.
+        4 => Lean::Root,
+        8 => Lean::Accord,
+        3 => Lean::Grants,
+        5 => Lean::Graph,
+        7 => Lean::Files,
+        9 => Lean::Small,
+        _ => Lean::Nothing,
+    }
+}
+
 /// The test's genesis: Persist's own fixture, with made keys, at an instant of
 /// the world (the fixture's standard one reads the wall clock).
 pub fn genesis() -> TestCeremonyV2 {
@@ -600,6 +654,24 @@ impl World {
     }
 
     /// The next step.
+    /// The key of a device of the person who wrote the most in the first `steps`
+    /// steps of the world of `seed`; also one that was taken off the list.
+    pub fn a_device(seed: u64, steps: u64) -> Option<String> {
+        let mut w = World::new(seed);
+        for _ in 0..steps {
+            w.next();
+        }
+        let rows = w.others.iter().flat_map(|l| &l.rows).chain(&w.rows);
+        let mut wrote: BTreeMap<usize, u64> = BTreeMap::new();
+        for r in rows {
+            *wrote.entry(r.author).or_default() += 1;
+        }
+        let devices = w.actors.iter().filter(|a| !a.node);
+        let of = |a: &Actor| a.of.map(|p| wrote.get(&p).copied().unwrap_or(0));
+        let most = devices.filter(|a| a.of.is_some()).max_by_key(|a| of(a));
+        most.map(|a| a.pen.iss.clone())
+    }
+
     pub fn next(&mut self) -> Step {
         self.tick();
         let (what, op) = self.pick();
@@ -641,6 +713,13 @@ impl World {
         if self.n == 8 {
             return ("mark".into(), Op::Mark);
         }
+        let lean = lean_of(self.seed);
+        if cfg!(feature = "cirisgraph") && lean == Lean::Graph && self.rng.chance(40) {
+            return self.of_graph();
+        }
+        if !self.persons.is_empty() && lean == Lean::Small && self.rng.chance(30) {
+            return self.of_small();
+        }
         match self.rng.below(1000) {
             0..=39 if !self.given.is_empty() => return self.again(),
             40..=99 if !self.persons.is_empty() => return self.refused(),
@@ -663,8 +742,12 @@ impl World {
             }
             117..=126 => return ("mark".into(), Op::Mark),
             128..=145 if cfg!(feature = "cirisgraph") => return self.of_graph(),
+            146..=152 if !self.persons.is_empty() => return self.of_small(),
             127 if self.rng.chance(30) => return ("close and open".into(), Op::Reopen),
             127 if self.rng.chance(40) => return ("kill and open".into(), Op::Kill),
+            // A new process: it is what shows what is on the disk.
+            153 => return ("kill and open".into(), Op::Kill),
+            154 => return ("close and open".into(), Op::Reopen),
             _ => {}
         }
         loop {
@@ -1041,6 +1124,19 @@ impl World {
                 self.make_room()
             };
         }
+        if self.rng.chance(40) {
+            match lean_of(self.seed) {
+                Lean::Root => return self.make_of_root(false),
+                Lean::Accord => return self.make_of_root(true),
+                // A key is handed on to a device, so there have to be some.
+                Lean::Grants if self.rng.chance(20) => return self.make_device(),
+                Lean::Grants if self.rng.chance(50) => return self.make_key_grants(),
+                Lean::Grants => return self.make_mls(),
+                Lean::Files if self.rng.chance(40) => return self.make_file(),
+                Lean::Files => return self.make_big_file(),
+                Lean::Graph | Lean::Small | Lean::Nothing => {}
+            }
+        }
         match self.rng.below(100) {
             0..=2 => self.make_person(),
             3 if self.rng.chance(50) => self.make_room_device(),
@@ -1059,11 +1155,11 @@ impl World {
             56..=59 => self.make_big_file(),
             60..=63 => self.make_edit(),
             64..=74 => self.make_withdrawal(),
-            75 | 76 if self.bundle.is_some() && self.rng.chance(50) => self.make_of_root(),
+            75 | 76 if self.bundle.is_some() && self.rng.chance(50) => self.make_of_root(false),
             75 | 76 => self.make_own_claim(),
             77..=79 => self.make_grant(),
             80 | 81 => self.make_consent(),
-            82 | 83 if self.bundle.is_some() => self.make_of_root(),
+            82 | 83 if self.bundle.is_some() => self.make_of_root(false),
             82 | 83 => self.make_own_claim(),
             84..=86 => self.make_duty(),
             87..=89 if self.bundle.is_some() && self.rng.chance(50) => self.make_purge(),

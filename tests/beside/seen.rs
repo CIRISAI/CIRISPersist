@@ -9,6 +9,7 @@ use ciris_persist::federation::edition2::door::AdmittedRow;
 use ciris_persist::federation::edition2::index_reads::ATTACHED_ROLE;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::store::{address_of, placement_of};
+use ciris_persist::federation::erasable::digests;
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::{identity_ref, IDENTITY_REF_PREFIX};
 use serde_json::Value as Json;
@@ -138,6 +139,8 @@ pub struct Seen {
     recipients: Once<String>,
     notices: Once<RowId>,
     shas: Once<RowId>,
+    /// The digests of words that a row states.
+    digests: Once<RowId>,
     /// Files whose bytes are apart: `(row, an address of its bytes)`.
     files: Once<(RowId, RowId)>,
     streams: Once<String>,
@@ -155,6 +158,9 @@ pub struct Seen {
     accord: bool,
     /// Nodes of the graph and their scopes.
     nodes: Once<(String, String)>,
+    /// Nodes that somebody said how to dial, and symbols: record and number.
+    dialled: Once<String>,
+    symbols: Once<(RowId, u64)>,
     marks: Vec<u64>,
 }
 
@@ -197,6 +203,12 @@ impl Seen {
                 self.nodes.add(node(&e, "target_node_id"));
             }
             Op::Accord(_) => self.accord = true,
+            Op::Dial(h) => {
+                let h: Json = serde_json::from_str(h).expect("a dial hint");
+                self.dialled.add(h["node"].as_str().expect("a node").into());
+            }
+            Op::Undial(n) => self.dialled.add(n.clone()),
+            Op::Symbol(record, index, ..) => self.symbols.add((*record, *index)),
             _ => {}
         }
         let Some(t) = t else { return };
@@ -229,6 +241,9 @@ impl Seen {
             self.occurrences.add(a.row_id);
         }
         self.statements.add(a.statement_id);
+        for d in digests(&a.payload) {
+            self.digests.add(RowId(d));
+        }
         self.families.add(a.family.clone());
         t.keys.iter().for_each(|k| self.keys.add(k.clone()));
         t.groups.iter().for_each(|k| self.groups.add(k.clone()));
@@ -404,9 +419,28 @@ impl Seen {
                 out.extend(bytes.map(|f| read("blob_len", &[f.1], &[], &[])));
             }
             Op::Accord(_) | Op::Reopen | Op::Kill if self.accord => {
-                for name in ["halt_in_force", "halt_latch", "accord_history"] {
+                for name in [
+                    "halt_in_force",
+                    "halt_latch",
+                    "accord_history",
+                    "active_halt",
+                ] {
                     out.push(read(name, &[], &[], &[]));
                 }
+                out.push(read("held_rows", &[], &[], &[1000]));
+                for r in self.rows.all.iter().rev().take(3) {
+                    out.push(read("fold_state", &[*r], &[], &[]));
+                    out.push(read("fold_held", &[*r], &[], &[]));
+                }
+            }
+            Op::Dial(_) | Op::Undial(_) => {
+                out.push(read("dial_hints", &[], &[], &[]));
+                let last = self.dialled.all.iter().rev().take(4);
+                out.extend(last.map(|n| read("dial_hints_for", &[], &[n], &[])));
+            }
+            Op::Symbol(record, index, ..) => {
+                out.push(read("symbol", &[*record], &[], &[*index]));
+                out.push(read("symbol", &[*record], &[], &[index + 1]));
             }
             Op::Node(..) | Op::Edge(_) | Op::Forget(..) => {
                 for (id, scope) in self.nodes.all.iter().rev().take(6) {
@@ -418,9 +452,57 @@ impl Seen {
         }
     }
 
+    /// One of the store's own questions in [`super::small`].
+    fn any_small(&self, rng: &mut Rng) -> Option<Read> {
+        let alone = |name| Some(read(name, &[], &[], &[]));
+        match rng.below(16) {
+            0 => return Some(read("dial_hints_for", &[], &[self.dialled.some(rng)?], &[])),
+            1 => {
+                let (record, index) = self.symbols.some(rng)?;
+                return Some(read("symbol", &[*record], &[], &[*index]));
+            }
+            2 => return alone("store_space"),
+            3 => return alone("dial_hints"),
+            4 => {
+                return alone(rng.of(&[
+                    "active_halt",
+                    "announced_peers",
+                    "hard_cases",
+                    "canonical_withdrawals",
+                ]))
+            }
+            5 => return Some(read("settled_proposals", &[], &[self.keys.some(rng)?], &[])),
+            6 => return Some(read("stream_named", &[], &[self.streams.some(rng)?], &[])),
+            7 | 8 => return Some(read("room_roster", &[], &[self.groups.some(rng)?], &[])),
+            9 => {
+                let some: Vec<RowId> = self.rows.all.iter().rev().take(20).copied().collect();
+                return Some(read("root_edges", &some, &[], &[]));
+            }
+            10 | 11 => {
+                let name = *rng.of(&["fold_state", "fold_held"]);
+                return Some(read(name, &[*self.rows.some(rng)?], &[], &[]));
+            }
+            _ => {}
+        }
+        if rng.chance(40) {
+            let name = *rng.of(&["first_row_stating", "seal_of", "seal_rows_of"]);
+            return Some(read(name, &[*self.digests.some(rng)?], &[], &[]));
+        }
+        let name = *rng.of(&[
+            "first_row_stating",
+            "trace_id_of_blob",
+            "manifests_of_chunk",
+            "streams_naming",
+        ]);
+        Some(read(name, &[*self.shas.some(rng)?], &[], &[]))
+    }
+
     /// One read of builds, trees, the accord or the graph.
     fn any_of_root(&self, rng: &mut Rng) -> Option<Read> {
         let version = VERSIONS[rng.usize(VERSIONS.len())];
+        if rng.chance(50) {
+            return self.any_small(rng);
+        }
         Some(match rng.below(8) {
             0 => read("build_standing", &[*self.builds.some(rng)?], &[], &[]),
             1 => read("tree_standing", &[*self.trees.some(rng)?], &[], &[]),
@@ -990,6 +1072,52 @@ impl Seen {
             for name in ["halt_in_force", "halt_latch", "accord_history"] {
                 out.push(read(name, &[], &[], &[]));
             }
+        }
+        for s in &self.shas.all {
+            for name in [
+                "first_row_stating",
+                "trace_id_of_blob",
+                "manifests_of_chunk",
+                "streams_naming",
+            ] {
+                out.push(of(name, s));
+            }
+        }
+        for d in &self.digests.all {
+            for name in ["first_row_stating", "seal_of", "seal_rows_of"] {
+                out.push(of(name, d));
+            }
+        }
+        for s in &self.streams.all {
+            out.push(read("stream_named", &[], &[s], &[]));
+        }
+        for g in &self.groups.all {
+            out.push(read("room_roster", &[], &[g], &[]));
+        }
+        for n in &self.dialled.all {
+            out.push(read("dial_hints_for", &[], &[n], &[]));
+        }
+        for (record, index) in &self.symbols.all {
+            out.push(read("symbol", &[*record], &[], &[*index]));
+        }
+        for ids in self.rows.all.chunks(100) {
+            out.push(read("root_edges", ids, &[], &[]));
+        }
+        if self.accord {
+            for r in &self.rows.all {
+                out.push(of("fold_state", r));
+                out.push(of("fold_held", r));
+            }
+        }
+        for name in [
+            "active_halt",
+            "dial_hints",
+            "announced_peers",
+            "hard_cases",
+            "canonical_withdrawals",
+            "store_space",
+        ] {
+            out.push(read(name, &[], &[], &[]));
         }
         for (id, scope) in &self.nodes.all {
             out.push(read("graph_node", &[], &[id, scope], &[]));

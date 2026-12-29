@@ -12,6 +12,7 @@ use super::bytes;
 use super::reads::{Ans, Read};
 use super::roots;
 use super::secrets;
+use super::small;
 use super::world::Op;
 use ciris_persist::federation::edition2::door::AdmittedRow;
 use ciris_persist::federation::edition2::index_reads::{RowHead, RowSelector};
@@ -144,7 +145,11 @@ impl Plant {
             "still-token" => Kind::StillToken,
             "begins-anew" => Kind::BeginsAnew,
             "old-token" => Kind::OldToken,
-            "answer" if secrets::NAMES.contains(&of) || roots::NAMES.contains(&of) => {
+            "answer"
+                if secrets::NAMES.contains(&of)
+                    || roots::NAMES.contains(&of)
+                    || small::NAMES.contains(&of) =>
+            {
                 Kind::Answer(of.to_owned())
             }
             "answer" => Kind::Answer(known(&bytes::NAMES)?),
@@ -202,8 +207,14 @@ impl Plant {
         }
         out.extend(BRING.iter().map(|k| format!("lose:{k}")));
         let graph = |q: &&&str| cfg!(feature = "cirisgraph") || !q.starts_with("graph");
-        let reads = [&bytes::NAMES[..], &secrets::NAMES, &roots::NAMES];
+        let reads = [
+            &bytes::NAMES[..],
+            &secrets::NAMES,
+            &roots::NAMES,
+            &small::NAMES,
+        ];
         let reads = reads.into_iter().flatten().filter(graph);
+        let reads = reads.filter(|q| !small::ALWAYS_EMPTY.contains(q));
         out.extend(reads.map(|q| format!("answer:{q}")));
         out
     }

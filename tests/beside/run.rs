@@ -28,6 +28,15 @@ pub struct Setup {
     pub all_every: u64,
     /// What a store cannot do yet.
     pub leave: LeaveOut,
+    /// The keys this device says it holds. In most worlds none.
+    pub keys: BTreeSet<String>,
+}
+
+/// In one world of four this device is one of a person's own, so what that
+/// person withdraws stays here.
+pub fn keys_of_this_device(seed: u64) -> BTreeSet<String> {
+    let own = (seed % 4 == 2).then(|| World::a_device(seed, 200));
+    own.flatten().into_iter().collect()
 }
 
 impl Setup {
@@ -259,6 +268,8 @@ fn so_far(stats: &Stats, since: Instant) {
 pub struct Case {
     pub genesis: bool,
     pub plant: Option<String>,
+    /// [`Setup::keys`].
+    pub keys: BTreeSet<String>,
     pub steps: Vec<Step>,
     /// `None`: a step's own answer differs.
     pub read: Option<Read>,
@@ -273,6 +284,7 @@ impl Case {
             "genesis": self.genesis,
             "plant": self.plant,
             "every": self.every,
+            "keys": self.keys,
             "read": self.read.as_ref().map(Read::to_json),
             "steps": self.steps.iter().map(Step::to_json).collect::<Vec<_>>(),
         })
@@ -283,6 +295,12 @@ impl Case {
             genesis: v["genesis"].as_bool()?,
             plant: v["plant"].as_str().map(str::to_owned),
             every: v["every"].as_bool()?,
+            keys: v["keys"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|k| Some(k.as_str()?.to_owned()))
+                .collect(),
             read: match &v["read"] {
                 Json::Null => None,
                 r => Some(Read::from_json(r)?),
@@ -311,6 +329,7 @@ impl Case {
             handful: 0,
             all_every: 1,
             leave: leave.clone(),
+            keys: self.keys.clone(),
         };
         let mut stats = Stats::default();
         let mut pair = Pair::open(&setup, T0);
@@ -435,6 +454,7 @@ pub fn shorten(s: &Setup, f: &Found, given: &[Step], budget: Duration) -> Option
     let case = |steps: Vec<Step>, every: bool| Case {
         genesis: s.genesis(),
         plant: s.plant.as_ref().map(Plant::name),
+        keys: s.keys.clone(),
         steps,
         read: read.clone(),
         every,

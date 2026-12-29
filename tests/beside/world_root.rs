@@ -19,7 +19,7 @@ use ciris_persist::federation::edition2::names::RowId;
 use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::accord_halt::{InvokeKind, LifecycleKind};
 use ciris_verify_core::edition2::build_manifest::{encode, BinaryManifest, FunctionLeaf};
-use serde_json::json;
+use serde_json::{json, Value as Json};
 use sha2::{Digest as _, Sha256};
 
 /// The project all pipelines build.
@@ -99,8 +99,12 @@ fn build_blob(version: &str, target: &str, parts: &[u8]) -> Vec<u8> {
 }
 
 impl World {
-    pub(super) fn make_of_root(&mut self) {
+    /// `accord`: of the accord alone.
+    pub(super) fn make_of_root(&mut self, accord: bool) {
         let Some(bundle) = self.bundle else { return };
+        if accord {
+            return self.make_invocation(&bundle);
+        }
         match self.rng.below(10) {
             _ if self.root.pipelines.is_empty() => self.make_pipeline(&bundle),
             0 => self.make_pipeline(&bundle),
@@ -309,6 +313,48 @@ impl World {
         }
         let what = format!("the accord is invoked: {kind:?}");
         self.ready.push_back(step(&what, Op::Accord(st)));
+    }
+
+    /// How to dial a node, one that is known or not; or a symbol of a record.
+    pub(super) fn of_small(&mut self) -> (String, Op) {
+        let who = self.rng.usize(self.actors.len());
+        let node = self.actors[who].pen.iss.clone();
+        match self.rng.below(10) {
+            0..=3 => {
+                // Sometimes too short to be one, and sometimes too many.
+                let len = if self.rng.chance(10) { 63 } else { 64 };
+                let hints: Vec<Json> = (0..self.rng.below(5))
+                    .map(|_| {
+                        let body = self.rng.usize(40);
+                        json!({ "tag": self.rng.below(12), "body": self.rng.bytes(body) })
+                    })
+                    .collect();
+                let other = self.actors[self.rng.usize(self.actors.len())]
+                    .pen
+                    .iss
+                    .clone();
+                let hint = json!({
+                    "node": node,
+                    "transport_identity": self.rng.bytes(len),
+                    "hints": hints,
+                    "identity": self.rng.chance(50).then_some(other),
+                    "kind": self.rng.of(&[Json::Null, json!("user"), json!("node")]),
+                    "recorded_at_ms": self.now_ms,
+                });
+                ("how to dial a node".into(), Op::Dial(hint.to_string()))
+            }
+            4 | 5 => ("forget how to dial a node".into(), Op::Undial(node)),
+            _ => {
+                let record = super::super::small::record(self.rng.below(12) as u8);
+                let (index, epoch) = (self.rng.below(5), self.rng.below(4));
+                let len = self.rng.usize(60);
+                let bytes = self.rng.bytes(len);
+                (
+                    "a symbol of a record".into(),
+                    Op::Symbol(record, index, epoch, bytes),
+                )
+            }
+        }
     }
 
     /// A step on the agent's graph. This device is no agent, so it is the graph

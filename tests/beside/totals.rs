@@ -130,13 +130,14 @@ fn settings(s: &Setup) -> String {
     let leave: Vec<&str> = s.leave.names().map(String::as_str).collect();
     let plant = s.plant.as_ref().map(super::planted::Plant::name);
     format!(
-        "A {} B {} steps {} handful {} all_every {} plant {plant:?} leave {}",
+        "A {} B {} steps {} handful {} all_every {} plant {plant:?} leave {} keys {:?}",
         s.a.0,
         s.b.0,
         s.steps,
         s.handful,
         s.all_every,
-        leave.join(",")
+        leave.join(","),
+        s.keys,
     )
 }
 

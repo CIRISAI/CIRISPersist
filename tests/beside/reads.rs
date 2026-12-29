@@ -9,6 +9,7 @@ use super::bytes;
 use super::roots;
 use super::secrets;
 use super::side::Side;
+use super::small;
 use ciris_persist::ask::concluded::SeatsConcluded;
 use ciris_persist::ask::seats::{self, Reader};
 use ciris_persist::ask::{admit, audience, claims, in_force, person, rows, takedown, withdrawals};
@@ -270,7 +271,13 @@ impl Read {
 
 /// A read's name, if there is one of that name.
 pub fn known(name: &str) -> Option<&'static str> {
-    let all = [&NAMES[..], &bytes::NAMES, &secrets::NAMES, &roots::NAMES];
+    let all = [
+        &NAMES[..],
+        &bytes::NAMES,
+        &secrets::NAMES,
+        &roots::NAMES,
+        &small::NAMES,
+    ];
     all.into_iter().flatten().copied().find(|n| *n == name)
 }
 
@@ -445,6 +452,9 @@ pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
     }
     if secrets::NAMES.contains(&q.name) {
         return secrets::ask(side, q).await;
+    }
+    if small::NAMES.contains(&q.name) {
+        return small::ask(side, q).await;
     }
     if roots::NAMES.contains(&q.name) {
         return roots::ask(side, q, now_ms).await;
