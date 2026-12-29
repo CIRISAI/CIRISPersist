@@ -388,7 +388,8 @@ async fn old_keys_are_wrapped_anew() {
             String::new()
         })
     });
-    // what a host sees at a start behind a cut: whether the old one is there, and whether the old words are read
+    // what a host sees at a start behind a cut: whether the old one is there, whether the old words are read, and whether it is told
+    // that keys are left to wrap
     let seen = Rc::new(RefCell::new(vec![]));
     let look: Door = {
         let seen = seen.clone();
@@ -402,7 +403,10 @@ async fn old_keys_are_wrapped_anew() {
                     .find(|k| k.what == "the content master");
                 let there = master.expect("it was ordered").old_is_there;
                 let read = e.row_payload_opened(&id).await.is_ok();
-                seen.borrow_mut().push((there, read));
+                let mut left = news.unfinished.iter();
+                let left =
+                    left.any(|u| u.work == "Engine::wrap_anew_from_old_masters" && u.left > 0);
+                seen.borrow_mut().push((there, read, left));
                 String::new()
             })
         })
@@ -422,12 +426,15 @@ async fn old_keys_are_wrapped_anew() {
             "bring_back_content_master",
             "wrap_anew_from_old_masters",
             "wrap_anew_from_old_masters",
+            // the note that none is left
+            "wrap_anew_from_old_masters",
         ],
         &[],
     );
-    // behind the first write the news says that the old one is there, and NOT that its words are still shut
+    // behind the first write the news says that the old one is there, and that keys are left to wrap, until none is
     let seen = seen.take();
-    assert_eq!(seen[..2], [(false, false), (true, false)]);
+    assert_eq!(seen[..2], [(false, false, false), (true, false, true)]);
     // which page the words' key is on is drawn
-    assert_eq!((seen.len(), seen[2].0, seen[3]), (4, true, (true, true)));
+    assert_eq!((seen.len(), seen[2].0, seen[2].2), (5, true, true));
+    assert_eq!(seen[3..], [(true, true, false); 2]);
 }
