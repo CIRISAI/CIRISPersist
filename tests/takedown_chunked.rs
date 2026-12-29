@@ -512,16 +512,21 @@ async fn a_withdrawal_beside_the_same_file() {
     assert_eq!(sc.held().await, [false; 4]);
 }
 
-/// The new store alone: the same, and facts of the second file are lost before the first is withdrawn. First the places of its
-/// chunks, then its links too: the stream's own list still names the manifest, and all stays. Where that is lost as well
-/// nothing says any more that the manifest has a second stream, and the bytes go: `news()` counts the answers they went by.
+/// The new store alone: the same, and facts of the second file are lost before the first is withdrawn. Its links and the places of
+/// its chunks are gone, and the stream's own list still names the manifest: all stays. The places alone are gone, and the links
+/// name the stream: all stays. **Nothing names the second stream any more: the bytes go**, and the second file is broken. The
+/// answers it went by are counted in `news()`.
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test]
 async fn a_withdrawal_beside_the_same_file_whose_facts_are_lost() {
     use ciris_persist::store::ceg::{for_tests, CegBackend};
     use sha2::{Digest as _, Sha256};
     let _alone = SERIAL.lock().await;
-    for lost in 1..=3 {
+    // the last two spoil records in the files, and with a record go others of its commit
+    const LINKS: u8 = 1;
+    const PLACES: u8 = 2;
+    const ALL: u8 = 3;
+    for lost in [LINKS, PLACES, ALL] {
         let folder = tempfile::tempdir().unwrap();
         let node = person(0x61, &dsn(&folder)).await.engine;
         let sc = scene(folder, node, false).await;
@@ -540,13 +545,28 @@ async fn a_withdrawal_beside_the_same_file_whose_facts_are_lost() {
 
         let store = folder.path().join("node.db.ceg");
         let second = Sha256::digest(&stream);
-        let mut keys: Vec<Vec<u8>> = vec![];
-        keys.extend(blobs[1..].iter().map(|c| [&c[..], &second].concat()));
-        if lost > 1 {
-            keys.push([&blobs[0][..], &second].concat());
+        if lost == LINKS {
+            // these and no others
+            let open = CegBackend::open(&store).await.unwrap();
+            let below = open.for_tests();
+            for space in ["STREAM_OF_CHUNK", "DAG_CHUNK", "DAG_OF_CHUNK"] {
+                let keys = below.fact_keys(space).await.unwrap();
+                let of_second = |k: &Vec<u8>| k.windows(32).any(|w| w == &second[..]);
+                let keys: Vec<_> = keys.into_iter().filter(of_second).collect();
+                assert_eq!(keys.len(), 3, "{space}");
+                for key in keys {
+                    below.delete_fact(space, &key).await.unwrap();
+                }
+            }
+            drop(open);
+            for_tests::say_facts_were_lost(&store).unwrap();
         }
-        if lost > 2 {
-            keys.push([&second[..], &blobs[0]].concat());
+        let mut keys: Vec<Vec<u8>> = vec![];
+        if lost != LINKS {
+            keys.extend(blobs[1..].iter().map(|c| [&c[..], &second].concat()));
+        }
+        if lost == ALL {
+            keys.push([&blobs[0][..], &second].concat());
         }
         for key in keys {
             assert!(for_tests::lose_fact(&store, &key).unwrap() > 0);
@@ -563,11 +583,11 @@ async fn a_withdrawal_beside_the_same_file_whose_facts_are_lost() {
             .await
             .unwrap();
         let held = node.has_blobs(&blobs).await.unwrap();
-        assert_eq!(held, [lost < 3; 4], "{lost}");
+        assert_eq!(held, [lost != ALL; 4], "{lost}");
         for read in ["stream_positions_of_chunk", "streams_of_manifest"] {
             assert!(below.for_tests().may_have_lacked(read) > 0, "{read}");
         }
-        if lost < 3 {
+        if lost != ALL {
             let read = node.read_file(&row, &[]).await.unwrap();
             assert!(read.is_some_and(|b| b == bytes), "{lost}");
         }
