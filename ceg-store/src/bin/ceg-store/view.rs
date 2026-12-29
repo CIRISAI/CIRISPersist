@@ -282,10 +282,9 @@ impl View {
         if matches!(index, Found::There(_)) && (trouble.is_some() || !opening.index_fits) {
             index = Found::OfAnotherLog;
         }
-        let changes = look.changes()?;
         let unlocked = lock.is_none();
+        let mut changes = look.changes()?;
         // every open that follows no close notes how far the logs go: that mends nothing
-        let mut changes = changes;
         changes.retain(|(name, change)| name != "confirmed" || !matches!(change, Change::Written { .. }));
         let mut view = View { look, index, covers, log, changes, trouble, lost: vec![], unlocked, _lock: lock };
         if refused {
