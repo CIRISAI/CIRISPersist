@@ -830,7 +830,7 @@ async fn scenario(nodes: NodeMaker) {
         );
         let no_header = "NoHeader, RunTheTakedownSweep, community_standards";
         lose_a_purge::trouble_is(&node2, &big_id, no_header).await;
-        let missing = "TombstonesMissing { said: 1, held: 0 }, NoDoorToday, community_standards";
+        let missing = "TombstonesMissing { said: 2, held: 0 }, NoDoorToday, community_standards";
         lose_a_purge::trouble_is(&node2, &small_id, missing).await;
         assert_eq!(
             sweep().await,
