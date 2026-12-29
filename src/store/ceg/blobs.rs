@@ -435,7 +435,26 @@ impl CegBackend {
         tag: [u8; 16],
         group_dek_ref: crate::federation::GroupDekRef,
     ) -> Result<(), crate::federation::BlobError> {
-        not_yet("put_scope_blob")
+        let epoch = i64::try_from(group_dek_ref.epoch).map_err(|_| {
+            BlobError::InvalidArgument(
+                "group_dek_epoch exceeds i64 — federation_scope_blobs.group_dek_epoch is INTEGER"
+                    .into(),
+            )
+        })?;
+        let came = crate::host::clock::now().timestamp_millis();
+        self.statements("put_scope_blob", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            let at = facts::symbol_key(&record_id, symbol_index);
+            // the first one stays
+            if is_there(store, spaces::SCOPE_BLOB, &at)? {
+                return Ok(());
+            }
+            let value = facts::symbol_value(&nonce, &tag, epoch, came, &ciphertext);
+            let mut batch = facts::Batch::default();
+            batch.put(spaces::SCOPE_BLOB, at, value);
+            Ok(batch.write(store)?)
+        })
+        .await
     }
 
     pub(crate) async fn get_scope_blob(
@@ -443,7 +462,14 @@ impl CegBackend {
         record_id: [u8; 32],
         symbol_index: u16,
     ) -> Result<Option<crate::federation::ScopeBlobSymbol>, crate::federation::BlobError> {
-        not_yet("get_scope_blob")
+        self.store("get_scope_blob", move |store| {
+            let at = facts::symbol_key(&record_id, symbol_index);
+            let held = store.fact(spaces::SCOPE_BLOB, &at)?;
+            Ok(held
+                .map(|v| facts::symbol_of(symbol_index, &v))
+                .transpose()?)
+        })
+        .await
     }
 
     pub(crate) async fn list_scope_blob_symbols(

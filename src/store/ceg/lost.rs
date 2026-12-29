@@ -42,6 +42,7 @@ const READS: &[(&str, InState)] = &[
     ("dag_manifests_of_chunk", Stop),
     ("fold_held", Stop),
     ("fold_held_page", Stop),
+    ("fold_slot_held", Stop),
     ("fold_state", Stop),
     ("get_active_halt", Stop),
     ("graph delete_node", Stop),
