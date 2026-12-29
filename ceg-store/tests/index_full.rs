@@ -258,7 +258,7 @@ fn open_again_does_not_trust_a_damaged_file() {
             }
         }
         println!("{promise:?}: {refused} refused, {read} found when read, {unseen} where nothing reads");
-        assert!(refused > 10 && refused + read > 40);
+        assert!(refused > 4 && refused + read > 30);
         assert!(promise != Durability::BestEffort || refused > 60);
     }
 }

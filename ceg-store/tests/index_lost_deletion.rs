@@ -5,7 +5,7 @@
 mod store_common;
 use ceg_store::{
     log::Change,
-    sim::{Disk, Rng, SimFiles},
+    sim::{Disk, SimFiles},
 };
 use std::sync::Arc;
 use store_common::*;
@@ -103,7 +103,7 @@ fn nor_after_a_power_cut_and_an_open() {
     let mut finished = 0;
     for after in 0..=record.len() {
         for variant in 0..4 {
-            let files = SimFiles::from_disk(record.disk(after, variant, &mut Rng(variant)), false);
+            let files = SimFiles::from_disk(record.disk(after, variant, &mut seeded(variant)), false);
             let was_there = files.disk().0[LOG].windows(OLD.len()).any(|w| w == OLD);
             if open(&files).unwrap().0.fact(1, KEY).unwrap().is_some() {
                 // the deletion was never confirmed, and is not there
@@ -183,7 +183,7 @@ fn moved_then_deleted(removed: bool) {
     // the first of the two has six times the disks
     for after in (begun as usize..=record.len()).step_by(if removed { 1 } else { 3 }) {
         for variant in 0..3 {
-            let files = SimFiles::from_disk(record.disk(after, variant, &mut Rng(variant)), false);
+            let files = SimFiles::from_disk(record.disk(after, variant, &mut seeded(variant)), false);
             let is_deleted = open(&files).unwrap().0.fact(1, KEY).unwrap().is_none();
             if !is_deleted {
                 continue;
@@ -255,7 +255,7 @@ fn nor_after_a_tidying_that_gives_up_what_is_damaged() {
             // each operation of a few of them, and the end of all
             let step = if disks % 7 == 0 { 3 } else { record.len() };
             for after in (begun..record.len()).step_by(step).chain([record.len()]) {
-                let disk = record.disk(after, after as u64 % 3, &mut Rng(1));
+                let disk = record.disk(after, after as u64 % 3, &mut seeded(1));
                 for with_index in [true, false] {
                     let mut disk = disk.clone();
                     if !with_index {

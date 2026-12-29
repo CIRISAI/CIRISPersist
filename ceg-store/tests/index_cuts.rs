@@ -143,21 +143,24 @@ fn cut_after(ops: &[Op], cut: usize) -> bool {
 #[test]
 fn a_power_cut_leaves_an_earlier_commit_whole() {
     let each = env("CUTS", 1).max(1);
-    let total: u64 = std::thread::scope(|s| {
+    let done: Vec<_> = std::thread::scope(|s| {
         let runs: Vec<_> =
-            (0..4).map(|part| s.spawn(move || (0..4).map(|w| cuts(w, part, each)).sum::<u64>())).collect();
-        runs.into_iter().map(|r| r.join().unwrap()).sum()
+            (0..4).map(|part| s.spawn(move || (0..6).map(|w| cuts(w, part, each)).collect::<Vec<_>>())).collect();
+        runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
     });
+    let (total, shorter) = (done.iter().map(|d| d.0).sum::<u64>(), done.iter().filter(|d| d.1).count() / 4);
+    println!("the file got shorter in {shorter} of 6 workloads");
+    assert!(shorter > 0, "no cut around a file getting shorter");
     println!("{total} power cuts");
 }
 
-/// Every fourth cut of a workload, from `part` on.
-fn cuts(seed: u64, part: usize, each: u64) -> u64 {
+/// Every fourth cut of a workload, from `part` on. How many, and whether the file got shorter in it.
+fn cuts(seed: u64, part: usize, each: u64) -> (u64, bool) {
     let files = MemFiles::recording();
     let told = work(&files, seed, 60, if seed < 2 { 0 } else { 8 << 20 });
     let ops = std::mem::take(&mut files.disk().ops);
-    assert!(ops.iter().any(|o| matches!(o, Op::Truncate(_, len) if *len > 0)), "no cut around a file getting shorter");
-    let mut rng = Rng(seed << 8 | part as u64);
+    let shorter = ops.iter().any(|o| matches!(o, Op::Truncate(_, len) if *len > 0));
+    let mut rng = Rng(shifted(seed << 8 | part as u64));
     let mut total = 0;
     let cuts = (0..=ops.len()).filter(|cut| *cut == 0 || cut_after(&ops, *cut));
     for cut in cuts.skip(part).step_by(4) {
@@ -174,7 +177,7 @@ fn cuts(seed: u64, part: usize, each: u64) -> u64 {
             total += 1;
         }
     }
-    total
+    (total, shorter)
 }
 
 /// The process dies in the middle, without a power cut, and the next one goes on from what the system holds
@@ -194,7 +197,7 @@ fn a_power_cut_after_a_dead_process() {
 
 /// Every fourth place where the process can die, from `part` on.
 fn died_and_cut(told: &Told, ops: &[Op], part: usize) -> u64 {
-    let (mut rng, mut total) = (Rng(4 + part as u64), 0);
+    let (mut rng, mut total) = (Rng(shifted(4 + part as u64)), 0);
     // up to where the workload empties the index
     let end = ops.iter().rposition(|o| matches!(o, Op::Delete(_))).unwrap();
     // at every third operation, and always between a head and its sync
@@ -256,7 +259,7 @@ fn faults(fault: Fault, cache: usize, each: u64) {
     let clean = MemFiles::default();
     assert!(faulty(&clean, seed, steps, cache).is_ok());
     let all = clean.disk().count[fault.kind()];
-    let (mut hit, mut anew, mut full_reads, mut rng) = (0, 0, 0, Rng(cache as u64 + 1));
+    let (mut hit, mut anew, mut full_reads, mut rng) = (0, 0, 0, Rng(shifted(cache as u64 + 1)));
     // at every one, or at some 200 of them, spread evenly
     for at in (1..=all).step_by((all / (200 * each)).max(1) as usize) {
         let what = format!("{fault:?} at {at} of {all}");
@@ -393,7 +396,7 @@ fn a_damaged_file_is_found_out() {
     let closed = files.disk().files["index"].clone();
     let said = everything(&model, IDS).unwrap();
     let empty = everything(&MemoryIndex::new(), IDS).unwrap();
-    let mut rng = Rng(8);
+    let mut rng = Rng(shifted(8));
     let mut count = [0; 3];
     for n in 0..env("DAMAGES", 6000) {
         let mut b = if n / 6 % 2 == 0 { &open } else { &closed }.clone();

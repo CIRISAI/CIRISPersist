@@ -5,7 +5,7 @@
 
 Made after `proof_breakages.py`, whose words it uses: it works in a git worktree of HEAD that it makes in that folder. Each
 line: SEEN TO FAIL, NOT FOUND, BROKEN (it does not compile) or NO TEST RAN. Each test runs on the sound code first, and if one fails
-there nothing is broken at all. A breakage that no longer fits the code is told
+there nothing is broken at all. With `SHIFT=1` before it the tests have other workloads: what is seen only without rests on luck. A breakage that no longer fits the code is told
 of before any is run, and has to be written anew. All of them take about half an hour.
 It builds in that folder too, whatever CARGO_TARGET_DIR says, and removes the folder at its end, also after an error or Ctrl-C.
 """
