@@ -3655,7 +3655,7 @@ writer are forgotten by a start (run on both stores). For a row of a room, `disc
 lists the row and a host that asks can fetch the words from a peer; for a person's own row the list
 leaves it out. Asked of Edge: when it asks that list.
 
-### Step 4, moving a store over: the design is in and the build begins; step 5's count (2026-12-29, 06:30 UTC)
+### Step 4, moving a store over: the design is in and the build begins; step 5's count (2026-12-29, 06:23 UTC)
 
 **The design** is `design/ceg-store/step4/MOVE.md` on `ceg-store/s4-move` (fa9b10cc), read whole by
 the lead. In short: the host runs the move at its start, before it opens an engine, and nobody else
@@ -3707,7 +3707,7 @@ backends.
 **The measure of the size holds on two machines** (part C at b6b34a43, the same bytes): the store
 is 987,688 bytes; 60,888 are left.
 
-### A halt has to arrive; what each question answers for a large file under a takedown (2026-12-29, 06:40 UTC)
+### A halt has to arrive; what each question answers for a large file under a takedown (2026-12-29, 06:26 UTC)
 
 **A rule for step 2: damage to the record of halts must never make a node refuse a halt.**
 63.9.0 settles the halts of an accord before it keeps a halt, a row about one, or a bundle
