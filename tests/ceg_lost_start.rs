@@ -128,10 +128,14 @@ async fn a_short_genesis_whose_hold_was_lost_is_not_in_force() {
 /// The whole start of an engine, as a host does it. The mode in which another root can be placed is off meanwhile, for in it
 /// the start puts nothing at all.
 async fn start(folder: &Path) -> Engine {
+    start_as(folder, 0x64).await
+}
+
+async fn start_as(folder: &Path, seed: u8) -> Engine {
     std::env::remove_var("CIRIS_TESTING_MODE");
-    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[0x64; 32], "ceg-lost-start").unwrap();
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[seed; 32], "ceg-lost-start").unwrap();
     let signer = Arc::new(LocalSigner::from_parts(
-        SigningKey::from_bytes(&[0x64; 32]),
+        SigningKey::from_bytes(&[seed; 32]),
         "ceg-lost-start".into(),
         Some(Arc::new(mldsa)),
         Some("ceg-lost-start".into()),
@@ -537,6 +541,74 @@ async fn damage_on_a_node_that_never_had_a_root() {
             let put = in_force(ceg_of(&engine)).await;
             assert_eq!(put.is_empty(), nameless, "{put:?}");
         }
+    }
+}
+
+/// Which acceptance says that the lost root was the built-in one: only one of this node or its owner, and only one of that very root. Here the node
+/// had accepted another root; or it holds a stranger's acceptance of the built-in one. Nothing is put.
+#[tokio::test]
+async fn whose_acceptance_counts_and_of_which_root() {
+    use ciris_persist::ask::produce::{accept_root_citing, BindingScope, Pen};
+    use ciris_persist::federation::edition2::ingest::{put_statement, INGEST_TIER};
+    use ciris_persist::federation::edition2::produce::signer_identity;
+    let _alone = SERIAL.lock().await;
+    for another_root in [true, false] {
+        let folder = tempfile::tempdir().unwrap();
+        if another_root {
+            let (offer, other) = another();
+            let ceg = CegBackend::open(folder.path()).await.unwrap();
+            put_genesis_bundle(&ceg, &offer, Some(&other))
+                .await
+                .expect("placed");
+        }
+        let engine = start(folder.path()).await;
+        assert_eq!(
+            in_force(ceg_of(&engine)).await != [&BUILT_IN[..8]],
+            another_root
+        );
+        let key = engine.register_self_federation_key("node", None, None);
+        key.await.expect("a key");
+        let dir = engine.federation_directory();
+        if another_root {
+            // `accept_root` names the root that this program was built with, so the row is made here
+            let key = SigningKey::from_bytes(&[0x64; 32]);
+            let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[0x64; 32], "ceg-lost-start");
+            let mldsa = Arc::new(mldsa.unwrap());
+            let signer = LocalSigner::from_parts(key, "x".into(), Some(mldsa), Some("x".into()));
+            let (kid, iss) = signer_identity(&signer).await.expect("an identity");
+            let pen = Pen { kid, iss };
+            let bundle = bundle_v2().object_id;
+            let scope = BindingScope::SelfScope;
+            let at = chrono::Utc::now().timestamp_millis() as u64;
+            let draft =
+                accept_root_citing(&pen, "humanity-accord", Some(&bundle), &[], at, &scope, &[]);
+            let row = engine.sign_draft(&draft.expect("a draft")).await;
+            let row = row.expect("signed");
+            let put = engine.put_edition2_statement(&row, None).await;
+            put.expect("its own root");
+        } else {
+            let theirs = tempfile::tempdir().unwrap();
+            let stranger = start_as(theirs.path(), 0x65).await;
+            let key = stranger.register_self_federation_key("node", None, None);
+            key.await.expect("a key");
+            let accepted = stranger.accept_root("humanity-accord").await;
+            accepted.expect("the built-in root");
+            let all = stranger.federation_directory();
+            let all = all.edition2_statements_since(None, 1000).await;
+            for st in all.expect("the feed") {
+                // a voice of the bundle is no row, and both nodes have it
+                if ciris_persist::ask::rows::decode_statement(&st.bytes).is_err() {
+                    continue;
+                }
+                let held = put_statement(dir.as_ref(), &st.bytes, None, INGEST_TIER).await;
+                held.expect("held");
+            }
+        }
+        drop((dir, engine));
+        damage_the_genesis(folder.path(), true).await;
+        let engine = start(folder.path()).await;
+        assert!(in_force(ceg_of(&engine)).await.is_empty(), "{another_root}");
+        assert_eq!(told(&engine), Some((vec![], true)));
     }
 }
 
