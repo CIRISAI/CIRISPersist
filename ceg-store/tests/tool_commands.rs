@@ -1299,7 +1299,10 @@ fn files_of_bytes_without_a_record() {
     assert_eq!(listed(&list.out), [(hex(&[9; 32]), 11)]);
     assert!(list.code == 0 && list.out.contains("large pieces of bytes: 3\n"), "{list:?}");
     let check = folder.run("check", &[]);
-    assert!(check.code == 0 && check.out.contains("note: 1 files of bytes, together 11 bytes, that no"), "{check:?}");
+    assert!(check.code == 1 && check.out.contains("note: 1 files of bytes, together 11 bytes, that no"), "{check:?}");
+    // nothing else is wrong, so either somebody put it there or a record is lost without a trace
+    let told = format!("DAMAGED {}: no record names it, or any other", name(&[9; 32]));
+    assert!(check.out.contains(&told) && check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
     assert!(check.out.contains("note: 2 files with something in them under bytes/ whose names are none"), "{check:?}");
 
     // the facts are lost, with the index and without

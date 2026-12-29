@@ -15,7 +15,7 @@ use super::{
         TIDYING,
     },
     say::{hex, line, Stop},
-    view::{guarded, Found, NoRule, View, FACTS_INDEXED},
+    view::{guarded, Confirmed, Found, NoRule, View, FACTS_INDEXED},
 };
 use ceg_store::{
     check::{Anew, Answer, How, Wrong},
@@ -129,13 +129,24 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
     }
     anew.damage.iter().for_each(|d| faults.add_new(d));
 
+    let confirmed = view.confirmed_and_cut()?;
+    for Confirmed { file, at, len, why } in &confirmed {
+        let what = format!(
+            "the next open cuts this off as never confirmed, and a part of it was: {why}. Copy the store first"
+        );
+        faults.add(file, Some((*at, *len)), what);
+    }
     pieces(view, &anew.index, &mut faults, out)?;
     index(view, &anew, &mut faults, out)?;
 
     writeln!(out, "not checked: signatures, and whether an id is the hash of its bytes")?;
     view.notes(Some(&anew.index), out)?;
-    if view.changes.iter().any(|(_, c)| matches!(c, Change::Cut { .. })) && view.index().is_none() {
-        writeln!(out, "note: without an index damage to the last commit looks like one that was never confirmed")?;
+    let cuts = view.changes.iter().filter(|(name, c)| is_cut(c) && Segment::of_name(name).is_some()).count();
+    if cuts > confirmed.len() {
+        writeln!(
+            out,
+            "note: a power cut leaves such an end of a log, and damage that reaches to its end looks the same"
+        )?;
     }
     for Fault { file, unknown, at, what } in &faults.0 {
         let word = if *unknown { "NOT KNOWN" } else { "DAMAGED" };
@@ -275,7 +286,7 @@ fn body(r: &Record) -> Vec<String> {
             }
             (What::Statement { number, .. }, _) => format!("what was kept of the erased statement {number}"),
             // the key may tell too much to print it
-            (What::Put { space }, _) => format!("the value of a fact in space {space}"),
+            (What::Put { space, .. }, _) => format!("the value of a fact in space {space}"),
             (What::Erase { row }, _) => format!("the list of places in the erasure of row {}", hex(row)),
             (What::EraseVoice { number, row }, _) => {
                 format!("the place in the erasure of number {number}, a voice of row {}", hex(row))
@@ -411,6 +422,15 @@ fn pieces(view: &View, model: &MemoryIndex, faults: &mut Faults, out: &mut dyn W
         if named > 0 {
             writeln!(out, "  {named} of them the index still names: they are pieces whose record is lost")?;
         }
+        // what is damaged there, or was, is told already
+        let is_told = faults.0.iter().any(|f| f.file.starts_with("own-") || f.file == NEWEST[1].0);
+        if !is_told && view.facts_lost()?.is_none() {
+            let file = piece_file(&unrecorded[0].0);
+            let what =
+                "no record names it, or any other that list --pieces shows so. A store makes such a file only when \
+                        its record is safe, so records of facts are lost, unless somebody put it here";
+            faults.add(&file, None, what);
+        }
     }
     let strays = strays(&view.look).map_err(Error::Io)?;
     if strays > 0 {
@@ -440,6 +460,10 @@ fn strays(look: &super::look::Look) -> std::io::Result<usize> {
         }
     }
     Ok(n)
+}
+
+fn is_cut(c: &Change) -> bool {
+    matches!(c, Change::Cut { .. })
 }
 
 /// Compare the index with one made again from the log. The library does it, here without the rule.

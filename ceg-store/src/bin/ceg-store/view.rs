@@ -78,6 +78,14 @@ pub struct View {
     _lock: Option<fs::File>,
 }
 
+/// Bytes at the end of a log that the next open cuts off, though not all of them are of a commit that was never confirmed.
+pub struct Confirmed {
+    pub file: String,
+    pub at: u64,
+    pub len: u64,
+    pub why: String,
+}
+
 /// What was erased.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum By {
@@ -448,6 +456,40 @@ impl View {
         Ok(files)
     }
 
+    /// What the next open cuts off the end of a log as a commit that was never confirmed, though something there says that
+    /// commits before the last one were in it. A store syncs each commit before it writes the next, so a power cut
+    /// leaves a part of one commit at most. **Nothing said here is no proof:** if all of it is unreadable nothing can say it.
+    pub fn confirmed_and_cut(&self) -> std::result::Result<Vec<Confirmed>, Stop> {
+        let mut all = vec![];
+        for (name, change) in &self.changes {
+            let (Change::Cut { to, from }, Some((kind, n))) = (change, Segment::of_name(name)) else { continue };
+            let Some(segment) = Segment::read(&self.look, kind, n, AsIt::Lies)?.filter(|s| s.name == *name) else {
+                continue;
+            };
+            let salt = match segment.header() {
+                Some(h) => h.salt,
+                None => self.salt(kind, AsIt::Lies)?.unwrap_or(0),
+            };
+            let is_in = |at: u32| (*to..*from).contains(&at.into());
+            let why = segment.items(salt).find_map(|item| match item {
+                Item::Record(r) if is_in(r.at.offset) => match r.what {
+                    What::End { start, .. } if u64::from(start) > *to && is_in(start) => {
+                        Some(format!("the commit that ends at {} began at {start}, behind others", r.at.offset))
+                    }
+                    What::Put { old: Some((s, at)), .. } | What::Delete { old: Some((s, at)) }
+                        if s == n && is_in(at) =>
+                    {
+                        Some(format!("the record at {} takes the place of an older value at {at}", r.at.offset))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            });
+            all.extend(why.map(|why| Confirmed { file: name.clone(), at: *to, len: from - to, why }));
+        }
+        Ok(all)
+    }
+
     /// Which of these files the index still names as a piece. The log has lost the record.
     pub fn named_by_index(&self, files: &[(Id, u64)]) -> Vec<bool> {
         let Some(index) = self.index() else { return vec![false; files.len()] };
@@ -560,6 +602,7 @@ impl View {
                 writeln!(out, "note: the next open refuses this store. Told to go on without what is lost, it would")?;
             }
         }
+        let confirmed = self.confirmed_and_cut()?;
         for (name, change) in &self.changes {
             match change {
                 Change::Made => writeln!(out, "  make {name}")?,
@@ -571,6 +614,9 @@ impl View {
                 Change::Cut { to, from } => {
                     let n = from - to;
                     writeln!(out, "  cut {n} bytes off {name} at {to}: they follow the last whole commit")?;
+                    if let Some(c) = confirmed.iter().find(|c| c.file == *name) {
+                        writeln!(out, "    AND A PART OF THEM WAS CONFIRMED: {}. Copy the store first", c.why)?;
+                    }
                 }
                 Change::Written { at } => writeln!(out, "  write in {name} from {at} on")?,
             }

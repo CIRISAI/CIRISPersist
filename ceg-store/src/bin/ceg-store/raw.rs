@@ -47,10 +47,14 @@ pub enum What {
         statement: Id,
         row: Id,
     },
+    /// `old`: the segment and the place of the value before it, if there was one.
     Put {
         space: Space,
+        old: Option<(u32, u32)>,
     },
-    Delete,
+    Delete {
+        old: Option<(u32, u32)>,
+    },
     Erase {
         row: Id,
     },
@@ -357,8 +361,15 @@ impl Segment {
         let mut f = Bytes(fields);
         Some(match kind {
             1 => What::Statement { number: f.u64()?, first_held: f.u64()?, statement: f.array()?, row: f.array()? },
-            2 => What::Put { space: f.u16()? },
-            3 => What::Delete,
+            2 | 3 => {
+                let (space, _, segment, offset) = (f.u16()?, f.u16()?, f.u32()?, f.u32()?);
+                let old = (segment > 0).then_some((segment, offset));
+                if kind == 2 {
+                    What::Put { space, old }
+                } else {
+                    What::Delete { old }
+                }
+            }
             4 => What::Erase { row: f.array()? },
             5 => What::EraseVoice { number: f.u64()?, row: f.array()? },
             6 => What::Tidied,
