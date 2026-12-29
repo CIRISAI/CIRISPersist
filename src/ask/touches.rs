@@ -17,6 +17,10 @@
 //! | the conferrals, records and objections of a group | names it in its payload |
 //! | the rows of a family about a key | is of both |
 //! | the rows of a family | is of it |
+//! | the rows of a family at an address, or by an author | is of the family and is stored there, or states that author |
+//! | the rows that name a row | names it |
+//! | what a key signed | is signed by it |
+//! | the rows about a key, of any family | has it as `sub` |
 //! | the rows of some families over some rows | see below |
 //!
 //! **Over.** A held row `m` is over a row `s` where names lead from `m` to `s`, each through a
@@ -53,11 +57,24 @@ pub(crate) struct Reads {
     pub(crate) families: BTreeSet<String>,
     /// For some families, the rows over which theirs were asked for.
     pub(crate) over: BTreeMap<Vec<String>, BTreeSet<RowId>>,
+    /// Each family and address whose rows were asked for.
+    pub(crate) addresses: BTreeSet<(String, String)>,
+    /// Each family and author whose rows were asked for.
+    pub(crate) authored: BTreeSet<(String, String)>,
+    /// The rows of which those that name them were asked for.
+    pub(crate) named: BTreeSet<RowId>,
+    /// The keys of which every row they signed was asked for.
+    pub(crate) signers: BTreeSet<String>,
+    /// Each `sub` whose rows were asked for, of any family.
+    pub(crate) subs: BTreeSet<String>,
     /// Something was asked that none of the above says: good for one state of the store.
     pub(crate) wide: bool,
     /// Something was read that can change while no row does: whether a statement is proven
     /// (a genesis bundle counts from a word beside it), or whether a row was erased.
     pub(crate) unsettled: bool,
+    /// A fact beside the rows was read, that changes with no row: a blob, a tombstone, a
+    /// stream's list.
+    pub(crate) facts: bool,
 }
 
 impl Reads {
@@ -73,8 +90,14 @@ impl Reads {
         for (families, seeds) in &other.over {
             self.over_in(families, seeds.iter().copied());
         }
+        self.addresses.extend(other.addresses.iter().cloned());
+        self.authored.extend(other.authored.iter().cloned());
+        self.named.extend(&other.named);
+        self.signers.extend(other.signers.iter().cloned());
+        self.subs.extend(other.subs.iter().cloned());
         self.wide |= other.wide;
         self.unsettled |= other.unsettled;
+        self.facts |= other.facts;
     }
 
     /// The rows of `families` over `seeds` were asked for.
@@ -97,6 +120,11 @@ impl Reads {
             + self.groups.len()
             + self.about.len()
             + self.families.len()
+            + self.addresses.len()
+            + self.authored.len()
+            + self.named.len()
+            + self.signers.len()
+            + self.subs.len()
             + self.over.values().map(BTreeSet::len).sum::<usize>()
     }
 }
@@ -116,6 +144,14 @@ pub(crate) struct Change {
     pub(crate) groups: BTreeSet<String>,
     /// Each one's family and `sub`.
     pub(crate) about: BTreeSet<(String, String)>,
+    /// The family and the address of each that is stored under one.
+    pub(crate) addresses: BTreeSet<(String, String)>,
+    /// Each one's family and author.
+    pub(crate) authored: BTreeSet<(String, String)>,
+    /// What they name.
+    pub(crate) names: BTreeSet<RowId>,
+    /// Who signed them.
+    pub(crate) signers: BTreeSet<String>,
     /// The families of the seat law of which a row is over one of these, or is one of them.
     pub(crate) over: BTreeSet<String>,
     /// These rows and every row behind them, by any name. Read only where `over` is not empty.
@@ -142,6 +178,11 @@ impl Change {
                 .about
                 .iter()
                 .any(|(family, _)| reads.families.contains(family))
+            || meet(&self.addresses, &reads.addresses)
+            || meet(&self.authored, &reads.authored)
+            || meet(&self.names, &reads.named)
+            || meet(&self.signers, &reads.signers)
+            || self.about.iter().any(|(_, sub)| reads.subs.contains(sub))
             || reads.over.iter().any(|(families, seeds)| {
                 families.iter().any(|f| self.over.contains(f)) && meet(&self.behind, seeds)
             })
@@ -154,6 +195,10 @@ impl Change {
             + self.targets.len()
             + self.groups.len()
             + self.about.len()
+            + self.addresses.len()
+            + self.authored.len()
+            + self.names.len()
+            + self.signers.len()
             + self.behind.len()
     }
 }
@@ -179,6 +224,10 @@ mod tests {
             about: BTreeSet::from([(s("f"), s("u"))]),
             over: BTreeSet::from([s("w")]),
             behind: BTreeSet::from([id(1), id(4)]),
+            addresses: BTreeSet::from([(s("f"), s("at"))]),
+            authored: BTreeSet::from([(s("f"), s("a"))]),
+            names: BTreeSet::from([id(5)]),
+            signers: BTreeSet::from([s("me")]),
         };
         let none = Reads::default;
         let over = |families: &[&str], seed: u8| {
@@ -217,6 +266,26 @@ mod tests {
                 ..none()
             },
             over(&["v", "w"], 4),
+            Reads {
+                addresses: BTreeSet::from([(s("f"), s("at"))]),
+                ..none()
+            },
+            Reads {
+                authored: BTreeSet::from([(s("f"), s("a"))]),
+                ..none()
+            },
+            Reads {
+                named: BTreeSet::from([id(5)]),
+                ..none()
+            },
+            Reads {
+                signers: BTreeSet::from([s("me")]),
+                ..none()
+            },
+            Reads {
+                subs: BTreeSet::from([s("u")]),
+                ..none()
+            },
         ];
         for r in &touched {
             assert!(change.touches(r), "{r:?}");
@@ -249,6 +318,26 @@ mod tests {
             },
             over(&["v"], 4),
             over(&["w"], 2),
+            Reads {
+                addresses: BTreeSet::from([(s("f"), s("else")), (s("g"), s("at"))]),
+                ..none()
+            },
+            Reads {
+                authored: BTreeSet::from([(s("f"), s("u"))]),
+                ..none()
+            },
+            Reads {
+                named: BTreeSet::from([id(1)]),
+                ..none()
+            },
+            Reads {
+                signers: BTreeSet::from([s("u")]),
+                ..none()
+            },
+            Reads {
+                subs: BTreeSet::from([s("k")]),
+                ..none()
+            },
         ];
         for r in &spared {
             assert!(!change.touches(r), "{r:?}");
