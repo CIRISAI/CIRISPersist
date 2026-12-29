@@ -85,7 +85,7 @@ agent["PLANTS"] = [
     ("again: a header is not made again from its notice", AGAIN, [(E, "    if let Some(header) = of_a_notice(s, node, id)? {", "    if let Some(header) = of_a_notice(s, node, id)?.filter(|_| !IF) {")]),
     ("again: it says that the purge is done", AGAIN, [(E, "        admitted_at: at,\n        finalized_at: None,", "        admitted_at: at,\n        finalized_at: IF.then_some(at),")]),
     ("again: it has the instant of now", AGAIN, [(E, "        executed_at: at,\n        admitted_at: at,\n        finalized_at", "        executed_at: if IF { crate::host::clock::now() } else { at },\n        admitted_at: at,\n        finalized_at", 1)]),
-    ("again: it lacks its signers", AGAIN, [(E, ".filter(|_| steward)", ".filter(|_| steward && !IF)")]),
+    ("again: it lacks its signers", AGAIN, [(E, "        .map(|v| &v.key)\n        .filter(|_| steward)", "        .map(|v| &v.key)\n        .filter(|_| steward && !IF)")]),
     ("again: the sweep does not carry it out", AGAIN, [(E, "            Ok(open)\n", "            if IF { open.clear(); }\n            Ok(open)\n")]),
     ("again: nobody is told", AGAIN, [(E, "        if let Some(note) = again(store, &notice)? {", "        if let Some(note) = again(store, &notice)?.filter(|_| !IF) {")]),
     ("again: the rows that went are not told", AGAIN, [(E, "note.rows.insert(row.hex());", "if !IF { note.rows.insert(row.hex()); }")]),
