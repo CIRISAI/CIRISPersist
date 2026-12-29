@@ -84,10 +84,10 @@ So:
 
 The entry of a damaged rule among the news, for part S: space `BLACKHOLE`, the key is the identity, 16 bytes, shown as hex; remedy: "say the rule again, or remove it"
 (`Engine::blackhole_upsert`, `Engine::blackhole_remove`, both with that identity). That is why the key is the identity and no hash of it: from a hash nobody could give either call its argument.
-The price: when a rule has gone, its identity stays in the store's files until a tidying.
+The price: when a rule has gone, its identity stays in the store's files until a tidying. The lead accepted this limit: to remove a rule is no erasure.
 
 **What does a host do with the error of the list?** Not known. Nothing in this repository calls `blackhole_list`, `Engine::blackhole_rules` or a hit: a node of
-Persist alone denies nobody. The text of the trait names CIRISEdge as the caller, and its code was not read for this. Whether an error there shuts out all, or none, decides whether the error is the right way round.
+Persist alone denies nobody. The text of the trait names CIRISEdge as the caller, and its code was not read for this. The lead has asked there; the error stays until the answer.
 
 **In a store that lost facts** all of these stop today (ran). What a wrong "none" does, for part S's table:
 
