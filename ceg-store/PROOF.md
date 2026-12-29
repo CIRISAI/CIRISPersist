@@ -538,3 +538,20 @@ python3 tests/proof_breakages.py <a new folder>       # breaks the store in 56 w
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);
 `proof_mistakes` needs its feature, and what is ignored needs the lines above.
+
+## What a new store, an open, a flush and a close cost (2026-12-29)
+
+A small store, medians of 15, one machine, a build folder of its own for each commit. The store has to find out before an
+open whether an index is of this store. From the commit that brought this (between b6b34a43 and 752b963b) to `df7b9cdc` that look tried 65,536 file names in a new store.
+
+| | d533e941 | b6b34a43 | 752b963b | df7b9cdc | the look mended |
+|---|---|---|---|---|---|
+| new, optimised, on a disk | 5.1 ms | 4.5 ms | 235 ms | 233 ms | 6.2 ms |
+| new, optimised, in memory | 0.43 ms | 0.43 ms | 8.3 ms | 8.0 ms | 0.47 ms |
+| new, not optimised, in memory | 4.4 ms | 4.5 ms | 58 ms | 58 ms | 4.7 ms |
+| open again, optimised, on a disk | 0.40 ms | 0.33 ms | 0.52 ms | 0.70 ms | 0.59 ms |
+| flush, optimised, on a disk | 0.78 ms | 0.74 ms | 0.74 ms | 1.1 ms | 1.0 ms |
+| close, optimised, on a disk | 1.3 ms | 1.0 ms | 1.2 ms | 1.5 ms | 1.5 ms |
+
+Files opened (`tests/log_opens.rs`): 51 by the look at a new store and 106 by its open. Where the store was used and it is lost where
+its facts begin, or all their files are, some 65,600 by the look and as many by the open: that is what the many names are for.

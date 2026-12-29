@@ -506,6 +506,20 @@ fn draw_salt() -> u64 {
     std::collections::hash_map::RandomState::new().build_hasher().finish().max(1)
 }
 
+/// Whether nothing says that this store was ever used, by what there is of its statements and by its notes. Else, if the facts
+/// and what says where they begin are lost, their first segment is looked for under 65,536 names: an open does that, and so does
+/// [`salts`]. A new store must not pay for it: there it took 0.2 s on a disk.
+///
+/// Both logs are begun before anything is written to either, the statements' first, and that one has a commit before the
+/// first of the facts. So with its header alone and no note, nothing was ever in either.
+fn is_unused<F: Files>(files: &F, statements: &Place) -> Result<bool> {
+    let mut used = statements.is_sure() || statements.has_some();
+    for note in [chain::first_note(Kind::Own), chain::first_note(Kind::Statements), tidy::NOTE] {
+        used |= files.open(note, false)?.map_or(Ok(0), |f| f.size())? > 0;
+    }
+    Ok(!used)
+}
+
 /// What [`Log::salts`] will say, before the log is opened, as far as its files say it. It writes nothing but what
 /// that open does first: segments that were given up and are back are removed. `None`: no header of
 /// that log is sound, or there is none.
@@ -513,8 +527,9 @@ fn draw_salt() -> u64 {
 /// Both files of a segment that is being tidied have the same number. It is that of an earlier log only if this one was
 /// begun anew, and the notes of where it begins and how far it goes are both lost.
 pub fn salts<F: Files>(files: &F) -> Result<(Option<u64>, Option<u64>)> {
-    let of = |kind| Ok::<_, Error>(Place::find(files, kind, 0, None, false)?.salt);
-    Ok((of(Kind::Statements)?, of(Kind::Own)?.map(|s| s.rotate_right(32))))
+    let a = Place::find(files, Kind::Statements, 0, None, false)?;
+    let b = Place::find(files, Kind::Own, 0, None, is_unused(files, &a)?)?;
+    Ok((a.salt, b.salt.map(|s| s.rotate_right(32))))
 }
 
 impl<F: Files> Log<F> {
@@ -544,15 +559,8 @@ impl<F: Files> Log<F> {
         let newest = chain::read_newest(&*files, Kind::Statements)?.0.unwrap_or(0);
         let mut last = tidy::read_last(&*files, covers.0.segment.max(newest))?;
         // All that says whether something is lost is asked before anything is written.
-        let mut noted = false;
-        for note in [chain::first_note(Kind::Own), chain::first_note(Kind::Statements), tidy::NOTE] {
-            noted |= files.open(note, false)?.map_or(Ok(0), |f| f.size())? > 0;
-        }
         let mut a = Place::find(&*files, Kind::Statements, covers.0.segment, last.copy, false)?;
-        noted |= a.is_sure();
-        // Both logs are begun before anything is written to either, the statements' first, and that one has a commit
-        // before the first of the facts. So with its header alone and no other log, nothing was ever in that one.
-        let new = !noted && !a.has_some();
+        let new = is_unused(&*files, &a)?;
         let mut b = Place::find(&*files, Kind::Own, covers.1.segment, None, new)?;
         let new = new && !b.is_sure();
         a.used = a.has_some() || b.has_some();

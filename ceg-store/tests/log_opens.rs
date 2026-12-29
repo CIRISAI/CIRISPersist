@@ -1,0 +1,111 @@
+//! How many files are opened. Where the first segment of the facts is not known it is looked for under many names, and only a
+//! store that was used pays for it.
+mod log_common;
+use ceg_store::{
+    files::{Durability, Files},
+    log::{salts, Change, Which},
+    types::Put,
+    Error, Result,
+};
+use log_common::*;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering::Relaxed},
+    Arc,
+};
+
+#[derive(Clone, Default)]
+struct Counted(Mem, Arc<AtomicUsize>);
+
+impl Counted {
+    fn from(image: Image) -> Self {
+        Counted(Mem::from(image), Arc::default())
+    }
+    /// How many opens there were since the last question.
+    fn opens(&self) -> usize {
+        self.1.swap(0, Relaxed)
+    }
+}
+
+impl Files for Counted {
+    type File = MemFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<MemFile>> {
+        self.1.fetch_add(1, Relaxed);
+        self.0.open(name, create)
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.0.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.0.free_space()
+    }
+    fn durability(&self) -> Durability {
+        self.0.durability()
+    }
+}
+
+const MANY: usize = 1 << 16;
+
+#[test]
+fn a_new_store_and_one_that_is_there() {
+    let files = Counted::default();
+    assert_eq!(salts(&files).unwrap(), (None, None));
+    let look = files.opens();
+    drop(open(&files, SETTINGS, Model::default()).unwrap());
+    let new = files.opens();
+    // nothing is in it yet, and then something is
+    let numbers = salts(&files).unwrap();
+    assert!(numbers.0.is_some() && numbers.0 == numbers.1);
+    let (empty, (mut log, _)) = (files.opens(), open(&files, SETTINGS, Model::default()).unwrap().0);
+    log.put(&[Put { statement: [1; 32], row: [1; 32], first_held: 1, bytes: &[0; 40] }], &TestRule).unwrap();
+    drop(log);
+    files.opens();
+    assert_eq!(salts(&files).unwrap(), numbers);
+    let used = files.opens();
+    drop(open(&files, SETTINGS, Model::default()).unwrap());
+    let again = files.opens();
+    println!("files opened: {look} by the look at a new store, {new} by its open; {empty}, {used} by the look and {again} by the next open");
+    assert!([look, new, empty, used, again].iter().all(|n| *n < 150));
+}
+
+/// A store that was used. Its facts were tidied so that the first segments are gone, and what says where they begin is lost:
+/// the look finds them all the same, and the open too. If no file of them is left, both look everywhere, and the open says so.
+#[test]
+fn a_used_store_that_lost_where_its_facts_begin() {
+    let files = Counted::default();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    log.put(&[Put { statement: [1; 32], row: [1; 32], first_held: 1, bytes: &[0; 40] }], &TestRule).unwrap();
+    // more segments are given up than are looked for in a row
+    for i in 0..90u8 {
+        m.add(&log.change(&[Change { space: 1, key: b"k", value: Some(&[i; 500]) }], &|s, k| m.fact(s, k)).unwrap());
+        if let Some(c) = log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), false).unwrap() {
+            m.add(&c);
+        }
+    }
+    let numbers = log.salts();
+    drop(log);
+    let mut image = files.0.image();
+    let first = image.keys().find(|n| n.starts_with("own-0")).unwrap().clone();
+    assert!(*first > *"own-00000010", "{first}");
+    ["own-first", "newest-own", "confirmed"].iter().for_each(|n| _ = image.remove(*n));
+
+    let files = Counted::from(image.clone());
+    assert_eq!(salts(&files).unwrap(), (Some(numbers.0), Some(numbers.1)));
+    let look = files.opens();
+    let ((_, m), _) = open(&files, SETTINGS, Model::default()).unwrap();
+    assert!(m.facts.contains_key(&(1, b"k".to_vec())));
+    let opens = files.opens();
+    println!("files opened: {look} by the look, {opens} by the open");
+    assert!((MANY..MANY + 300).contains(&look) && (MANY..MANY + 300).contains(&opens));
+
+    image.retain(|name, _| !name.starts_with("own-"));
+    let files = Counted::from(image);
+    assert_eq!(salts(&files).unwrap(), (Some(numbers.0), None));
+    let look = files.opens();
+    let e = open(&files, SETTINGS, Model::default()).map(drop);
+    assert!(matches!(e, Err(Error::Lost { log: Which::Facts })), "{e:?}");
+    println!("and with no file of the facts: {look} and {}", files.opens());
+    assert!(look >= MANY);
+}
