@@ -461,6 +461,7 @@ Open: which groups the Server and the Agent in use still call, and what the Serv
 | copied | 1.8 s | 15.4 s |
 | compared, line by line both ways | 0.4 s | 4.0 s |
 | the old file emptied | 0.6 s | 4.5 s |
+| the same, since the `-wal` file is written over at each step (a whole test suite ran beside it) | 2.2 s | 15.6 s |
 | memory of the process at most | 49 MB | 57 MB |
 
 Layer 2 and 3 are not in it, nor facts and pieces.
