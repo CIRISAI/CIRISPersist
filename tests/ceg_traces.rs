@@ -84,7 +84,8 @@ struct Offered {
     keeps: KeptTables,
 }
 
-async fn offer(address: &str) -> Offered {
+/// A node of an agent, a batch with one trace of that agent, the trace's row and the digest of its bytes.
+async fn node_and_batch(address: &str) -> (Engine, String, RowId, [u8; 32]) {
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[0x51; 32], "ceg-traces").unwrap();
     let signer = Arc::new(LocalSigner::from_parts(
         SigningKey::from_bytes(&[0x51; 32]),
@@ -121,12 +122,17 @@ async fn offer(address: &str) -> Offered {
         "trace_schema_version": "2.7.0",
     });
     let batch = batch.to_string();
+    let row = RowId::of_statement(&sealed.statement).unwrap();
+    let digest: [u8; 32] = Sha256::digest(&sealed.trace_blob).into();
+    (engine, batch, row, digest)
+}
+
+async fn offer(address: &str) -> Offered {
+    let (engine, batch, row, digest) = node_and_batch(address).await;
     let send = || engine.receive_and_persist(batch.as_bytes(), &NullScrubber);
     let received = [send().await, send().await];
-    let row = RowId::of_statement(&sealed.statement).unwrap();
     let directory = engine.federation_directory();
     let voices = directory.edition2_voices(&row).await.unwrap();
-    let digest: [u8; 32] = Sha256::digest(&sealed.trace_blob).into();
     let bytes = match engine.backend() {
         BackendDispatch::Sqlite(b) => b.has_blob(&digest).await,
         BackendDispatch::Ceg(b) => b.has_blob(&digest).await,
@@ -179,4 +185,41 @@ async fn the_ceg_store_takes_a_batch_without_its_rows_and_refuses_rows_alone() {
         audit: false,
     };
     assert_eq!(said.keeps, none);
+}
+
+/// SQLite, with the writes of one table failing while the batch comes: a cut there. Under which rows the bytes came, after
+/// the same batch was sent again without a cut.
+#[cfg(not(feature = "ceg-under-test"))]
+async fn cut_at(table: Option<&str>) -> (usize, bool) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("node.db");
+    let address = format!("sqlite:///{}", path.display());
+    let (engine, batch, row, digest) = node_and_batch(&address).await;
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    if let Some(table) = table {
+        let cut = format!(
+            "CREATE TRIGGER cut BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'cut here'); END"
+        );
+        sql.execute_batch(&cut).unwrap();
+    }
+    let send = || engine.receive_and_persist(batch.as_bytes(), &NullScrubber);
+    assert_eq!(send().await.is_err(), table.is_some());
+    sql.execute_batch("DROP TRIGGER IF EXISTS cut").unwrap();
+    send().await.expect("taken");
+    let directory = engine.federation_directory();
+    assert!(!directory.edition2_voices(&row).await.unwrap().is_empty());
+    let under = directory.blob_received_under(&digest).await.unwrap();
+    let ciris_persist::BackendDispatch::Sqlite(b) = engine.backend() else {
+        panic!("not SQLite");
+    };
+    (under.len(), b.has_blob(&digest).await.unwrap())
+}
+
+/// This holds what **is**, on SQLite as on the CEG store (`tests/ceg_more_cuts.rs`): a cut before the last write of the batch
+/// door, and nothing ever says under which row the bytes came. The same batch again finds them held and says nothing.
+#[cfg(not(feature = "ceg-under-test"))]
+#[tokio::test]
+async fn a_cut_before_the_last_write_leaves_the_bytes_without_their_row() {
+    assert_eq!(cut_at(None).await, (1, true));
+    assert_eq!(cut_at(Some("local_blob_received")).await, (0, true));
 }
