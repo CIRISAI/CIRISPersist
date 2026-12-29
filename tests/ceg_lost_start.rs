@@ -503,6 +503,43 @@ async fn what_was_written_down_of_a_lost_root_is_lost_too() {
     assert!(news.records_lost && answer.given > 0);
 }
 
+/// A node that never had a root, and one statement of it is damaged, which was no bundle. If the index still knows what it was, the start puts the
+/// genesis as on any node. If nothing says what it was, it may have been a bundle: nothing is put, and the host is told.
+#[tokio::test]
+async fn damage_on_a_node_that_never_had_a_root() {
+    let _alone = SERIAL.lock().await;
+    for nameless in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let address = format!("ceg://{}", folder.path().display());
+        let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[0x64; 32], "ceg-lost-start").unwrap();
+        let signer = Arc::new(LocalSigner::from_parts(
+            SigningKey::from_bytes(&[0x64; 32]),
+            "ceg-lost-start".into(),
+            Some(Arc::new(mldsa)),
+            Some("ceg-lost-start".into()),
+        ));
+        let engine = Engine::with_signer_pre_genesis(signer, &address).await;
+        let engine = engine.expect("it opens");
+        let key = engine.register_self_federation_key("node", None, None);
+        let key = key.await.expect("a key");
+        let dir = engine.federation_directory();
+        let records = dir.edition2_statements_about("key:record", &key).await;
+        let id = statement_id_of(&records.unwrap()[0]).unwrap();
+        let tests = ceg_of(&engine).for_tests();
+        tests.damage_statement(&id).await.unwrap();
+        drop((dir, engine));
+        if nameless {
+            std::fs::remove_file(folder.path().join("index")).unwrap();
+        }
+        for _ in 0..2 {
+            let engine = start(folder.path()).await;
+            assert_eq!(told(&engine), nameless.then(|| (vec![], true)));
+            let put = in_force(ceg_of(&engine)).await;
+            assert_eq!(put.is_empty(), nameless, "{put:?}");
+        }
+    }
+}
+
 /// Damage elsewhere, without a name, and the genesis of another root can be read: nobody is told that there is no root.
 #[tokio::test]
 async fn damage_beside_a_genesis_that_can_be_read() {
