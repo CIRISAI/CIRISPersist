@@ -302,6 +302,7 @@ mod below_every_door {
             let t = ceg(&engine).for_tests();
             assert!(t.absence_is_sure(), "nothing is lost");
             let well = ciris_persist::store::ceg::News {
+                opened_without_root: None,
                 records_lost: None,
                 served_without_merged_receipts: 0,
                 bytes_without_record: Some(vec![]),

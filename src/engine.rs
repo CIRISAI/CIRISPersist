@@ -1010,10 +1010,100 @@ impl Engine {
     pub(crate) async fn import_baked_genesis_at_boot(
         &self,
     ) -> crate::federation::edition2::genesis::BootImport {
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(ceg) = &self.backend {
+            if self.may_have_had_another_root(ceg).await {
+                return crate::federation::edition2::genesis::BootImport::Refused(
+                    "genesis_damaged_here".to_owned(),
+                );
+            }
+        }
         crate::federation::edition2::genesis::import_baked_genesis_at_boot(
             self.federation_directory().as_ref(),
         )
         .await
+    }
+
+    /// CIRISPersist#1389 — **is the genesis that is built in to be kept out of this store?** Only where statements are damaged
+    /// and no bundle can be read that is in force. A node without a root trusts nobody by one and goes on; a node with a wrong
+    /// root trusts the wrong people. So the built-in one is put over damage only if
+    /// - every damaged voice that the index still names is of that very bundle, and there is one: it is mended by this; or
+    /// - an acceptance that names it is held, live, and signed by this node or its owner.
+    ///
+    /// Else nothing is put, and the host is told ([`News::opened_without_root`](crate::store::ceg::News)). What cannot be read
+    /// counts as "keep it out".
+    #[cfg(feature = "ceg")]
+    async fn may_have_had_another_root(&self, ceg: &crate::store::ceg::CegBackend) -> bool {
+        use crate::federation::edition2::genesis;
+        let left = match ceg.unreadable_bundles().await {
+            Ok(left) => left,
+            Err(e) => {
+                tracing::error!(error = %e, "the held genesis bundles could not be looked at");
+                crate::store::ceg::WithoutRoot {
+                    damaged_without_name: true,
+                    ..Default::default()
+                }
+            }
+        };
+        if left == crate::store::ceg::WithoutRoot::default() {
+            return false;
+        }
+        if matches!(genesis::genesis_in_force(ceg).await, Ok(g) if g.is_held()) {
+            return false;
+        }
+        let genesis::Anchor::ObjectId(built_in) = genesis::baked_genesis_anchor() else {
+            return false;
+        };
+        let named = &left.damaged_bundles;
+        if !named.is_empty() && named.iter().all(|b| *b == built_in) {
+            return false;
+        }
+        if matches!(self.accepts_bundle(&built_in).await, Ok(true)) {
+            return false;
+        }
+        tracing::error!(
+            posture = "opened_without_root",
+            damaged_bundles = ?named.iter().map(hex::encode).collect::<Vec<_>>(),
+            damaged_without_name = left.damaged_without_name,
+            "THIS NODE OPENED WITHOUT A ROOT: its statements are damaged and no genesis can be read. It may have had another \
+             root than the one this build has, so none was put. Give it its own bundle again (`put_genesis_bundle`)"
+        );
+        ceg.opened_without_root(left);
+        true
+    }
+
+    /// Is a live acceptance held that names this bundle, signed by this node or by its owner?
+    #[cfg(feature = "ceg")]
+    async fn accepts_bundle(&self, bundle: &[u8; 32]) -> Result<bool, crate::ask::root::RootError> {
+        use crate::ask::accord_root::{live_acceptances, owner_of};
+        use crate::federation::edition2::{index_reads::ATTACHED_ROLE, names::RowId};
+        let dir = self.federation_directory();
+        let dir = dir.as_ref();
+        let failed = |e| crate::ask::root::RootError::Directory(Box::new(e));
+        let naming = dir
+            .edition2_rows_naming(&RowId(*bundle), ATTACHED_ROLE)
+            .await
+            .map_err(failed)?;
+        if naming.is_empty() {
+            return Ok(false);
+        }
+        let Some(pen) = self
+            .own_pen_if_composite("the start")
+            .await
+            .map_err(failed)?
+        else {
+            return Ok(false);
+        };
+        let node = ciris_verify_core::edition2::identity_ref(&pen.kid);
+        let owner = owner_of(dir, &node, crate::ask::seats::Reader::Everyone).await?;
+        for author in std::iter::once(pen.iss).chain(owner.owner) {
+            for edge in live_acceptances(dir, &author).await? {
+                if naming.contains(&edge.row_id) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// No backend: nothing to import into.

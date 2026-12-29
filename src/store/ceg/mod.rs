@@ -103,6 +103,12 @@ pub struct CegBackend {
 /// What a host should know of a store that is open, and show. This backend mends none of it by itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct News {
+    /// **This node opened without a root, and it may have had one.** Its statements are damaged, no genesis can be read, and
+    /// what is left does not say that it had the one that is built in. So none was put, and the node trusts nobody by a
+    /// root until it has its own again. It is said until the next open. An owner gives the node its root again with
+    /// [`Engine::put_genesis_bundle`](crate::Engine::put_genesis_bundle), from the bundle's own statements; or a peer of the
+    /// same root offers them. `genesis::import_baked_genesis` puts the one that is built in, if that is the right one.
+    pub opened_without_root: Option<WithoutRoot>,
     /// `None`: all is well. A number: this store has lost facts, for good, and nobody knows which. Most reads that find
     /// nothing give an error then, and so many since the open said "none" all the same. The store has to be restored.
     pub records_lost: Option<u64>,
@@ -115,6 +121,15 @@ pub struct News {
     /// What this open found damaged in the log: a file of the store, where in it, how many bytes. An open tells only of
     /// the part it read, so it may be empty at the next one, though nothing was mended.
     pub damage_at_open: Vec<(String, u64, u64)>,
+}
+
+/// What is left of a genesis that cannot be read ([`News::opened_without_root`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WithoutRoot {
+    /// The bundles of which a voice is held and damaged, by their object ids. The index still names them.
+    pub damaged_bundles: Vec<[u8; 32]>,
+    /// Statements are damaged and nothing says what they were: a bundle may be among them.
+    pub damaged_without_name: bool,
 }
 
 /// How much of its index a store keeps in memory, where a test says so (`CIRIS_CEG_INDEX_CACHE`, in bytes).
@@ -135,6 +150,8 @@ struct OpenStore {
     unrecorded: ceg_store::store::Unrecorded,
     /// What it found damaged: the file, where, how many bytes.
     damage: Vec<(String, u64, u64)>,
+    /// The engine's start put no genesis, and why ([`News::opened_without_root`]).
+    without_root: std::sync::OnceLock<WithoutRoot>,
     /// How long the files of the pieces are together, where the files are the system's.
     pieces: Option<Arc<footprint::PieceBytes>>,
     /// Whether "there is no such fact" can be believed.
@@ -176,6 +193,7 @@ impl OpenStore {
             held,
             absence,
             pieces,
+            without_root: std::sync::OnceLock::new(),
             unrecorded: found.unrecorded,
             damage: found
                 .damage
@@ -269,6 +287,7 @@ impl CegBackend {
         use ceg_store::store::Unrecorded;
         let absence = &self.open.absence;
         News {
+            opened_without_root: self.open.without_root.get().cloned(),
             records_lost: (!absence.sure()).then(|| absence.unsure()),
             served_without_merged_receipts: self.open.held.without_merged_receipts(),
             bytes_without_record: match &self.open.unrecorded {
@@ -278,6 +297,33 @@ impl CegBackend {
             },
             damage_at_open: self.open.damage.clone(),
         }
+    }
+
+    /// What this store knows of genesis bundles that it cannot read, for the engine's start. It says nothing of what is to be
+    /// done. **Of damage without a name it knows what this open found**, and an open reads only a part of the log: the next one
+    /// may not know of it.
+    pub(crate) async fn unreadable_bundles(&self) -> Result<WithoutRoot, crate::store::Error> {
+        let damaged_without_name = self.open.damage.iter().any(|(f, ..)| f.starts_with("log-"));
+        self.store("unreadable_bundles", move |store| {
+            let typ = rule::Keys::typ(crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP);
+            let mut damaged = std::collections::BTreeSet::new();
+            for held in store.under(&typ, usize::MAX)? {
+                let voice = store.statement(&held.statement)?;
+                if voice.is_some_and(|v| v.text == ceg_store::store::Text::Damaged) {
+                    damaged.insert(held.row);
+                }
+            }
+            Ok(WithoutRoot {
+                damaged_bundles: damaged.into_iter().collect(),
+                damaged_without_name,
+            })
+        })
+        .await
+    }
+
+    /// The engine's start put no genesis here. It is among the news from now on.
+    pub(crate) fn opened_without_root(&self, why: WithoutRoot) {
+        _ = self.open.without_root.set(why);
     }
 
     /// Whether a fact that is not found is really not there. **Ask it wherever "none" would do harm**, right after a look
