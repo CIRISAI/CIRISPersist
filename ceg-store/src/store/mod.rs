@@ -196,6 +196,9 @@ pub struct Opening {
     pub cut: u64,
     /// The index was made again from the whole log: it was gone, damaged, of another rule or of another log.
     pub index_made_again: bool,
+    /// Why the index that was there could not be used, or broke in this open. `None`: it was used, or there was none, or it
+    /// was sound and of another rule or another log, or it was not looked at, on a disk that keeps no syncs.
+    pub index_broke: Option<Broke>,
     /// What is damaged in the part of the log that was read.
     pub damage: Vec<Damage>,
     /// Files of pieces that were being written or removed, now gone.
@@ -327,7 +330,12 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         let mut index = index()?;
         let (a, b, version) = index.covers();
         let (log, found) = open_log(&log_files, settings.log, (a, b))?;
-        let mut opening = Opening { cut: found.cut, ..Opening::default() };
+        let index_broke = index.thrown_away().map(|e| match e {
+            // so an index says that its engine panicked
+            Error::Invalid(_) => Broke::Panicked,
+            e => again::why(e),
+        });
+        let mut opening = Opening { cut: found.cut, index_broke, ..Opening::default() };
 
         let mut from = (a, b);
         let nothing = <(Position, Position)>::default();
@@ -350,6 +358,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 flush_if_new(&index, from == nothing, &walked)?;
                 Ok(walked)
             })
+            .map_err(|e| _ = opening.index_broke.get_or_insert_with(|| again::why(&e)))
             .ok();
         }
         let mut walked = match walked {
@@ -376,7 +385,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                         Ok(walked)
                     })
                 };
-                make().or_else(|_| make())?
+                make().or_else(|e| {
+                    opening.index_broke.get_or_insert_with(|| again::why(&e));
+                    make()
+                })?
             }
         };
         if from == nothing && walked.something {

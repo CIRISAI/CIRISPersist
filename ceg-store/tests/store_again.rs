@@ -77,6 +77,13 @@ impl<I: Index> Index for Breaks<I> {
     fn covers(&self) -> (Position, Position, u64) {
         self.0.covers()
     }
+    fn tied_to(&self) -> u64 {
+        self.0.tied_to()
+    }
+    fn tie(&mut self, log: u64) -> Result<()> {
+        self.call()?;
+        self.0.tie(log)
+    }
     fn add(&mut self, commit: &Commit) -> Result<()> {
         self.call()?;
         self.0.add(commit)
@@ -535,7 +542,12 @@ fn an_erasure_of_several_copies_says_what_it_did() {
 /// Four who read and one who changes meet the broken index at once: it is made again once, and everybody gets their answer.
 #[test]
 fn many_meet_it_at_once() {
-    let when = When::new(u64::MAX, false);
+    many_meet(false);
+    many_meet(true);
+}
+
+fn many_meet(panics: bool) {
+    let when = When::new(u64::MAX, panics);
     let (s, _) = Breaking(SimFiles::from_disk(Disk::default(), false), when.clone()).open_store(1, settings()).unwrap();
     (0..200).for_each(|n| _ = s.put(&[put(n, BYTES)]).unwrap());
     let done = AtomicBool::new(false);

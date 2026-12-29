@@ -83,7 +83,7 @@ struct State {
     news: Vec<IndexNews>,
 }
 
-fn why(e: &Error) -> Broke {
+pub(super) fn why(e: &Error) -> Broke {
     match e {
         Error::Damaged { file, at } => Broke::Damaged { file: file.clone(), at: *at },
         Error::Full => Broke::Full,
