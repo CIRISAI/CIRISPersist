@@ -42,3 +42,5 @@ The first `remove_piece*` clears the notes of earlier deletes (`settle`). `tree_
 - `put`, or a `change` for a receipt: `put_edition2_object`.
 - `remove_piece`: `has_blob`.
 - `set_proofs`, without the lock: `note_voice_proofs`.
+
+Written since that run, and seen in the crate's own tests: `put_scope_blob`, one `change` with the lock.
